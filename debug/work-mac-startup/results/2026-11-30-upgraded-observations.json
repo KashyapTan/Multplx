@@ -1,0 +1,218 @@
+{
+  "schema": "multplx-reviewed-diagnostic.v1",
+  "run_id": "work-mac-upgraded-20261130T233304Z",
+  "runtime_commit": "4a53ec676c4f3776f7bb84b2e7a42b0051f5b057",
+  "runtime_binary_sha256": "d15e4092742c8d93e819d4a1a3a6dcccfb58dcc53aa374b5075ce266a81ee81b",
+  "installed_files_checked": 262,
+  "installed_file_mismatches": 0,
+  "kit_source_commit": "50697d244f6154acbb74b657e674cc37c9a27c3f",
+  "requested_profile": {
+    "harness": "codex",
+    "model": "gpt-6-luna",
+    "effort": "medium",
+    "backend": "herdr",
+    "lifecycle": "persistent"
+  },
+  "task_id": "wmu-20261130t233304z-impl",
+  "request_id": "wmu-20261130t233304z-impl-r1",
+  "attempt": {
+    "id": "attempt-18ecf6b12ee01920-26308-0",
+    "generation": 1,
+    "brief_revision": 1
+  },
+  "synthetic_base": "8b648490bc756463470e185fb3a11fb0cc742873",
+  "observer": {
+    "start_utc": "2026-11-30T23:33:11.739813+00:00",
+    "end_utc": "2026-11-30T23:33:41.744897+00:00",
+    "elapsed_s": 30.005,
+    "exit_code": 0,
+    "end_event": true
+  },
+  "spawn": {
+    "exit_code": 1,
+    "diagnostic": "error: harness process startup is unverified after submission: launcher PID 27346 still reports executable env (the requested harness has not been verified); retain endpoint and launch intent, inspect before retry (shell receipt is not model acceptance)"
+  },
+  "launcher_observations": [
+    {
+      "observer_elapsed_s": 6.66,
+      "at": "2026-11-30T23:33:18.399679+00:00",
+      "rc": 0,
+      "pid": 27346,
+      "executable": "env",
+      "observation": "PID observed"
+    },
+    {
+      "observer_elapsed_s": 8.106,
+      "at": "2026-11-30T23:33:19.845360+00:00",
+      "rc": 0,
+      "pid": 27346,
+      "executable": "env",
+      "observation": "PID observed"
+    },
+    {
+      "observer_elapsed_s": 9.262,
+      "at": "2026-11-30T23:33:21.001540+00:00",
+      "rc": 0,
+      "pid": 27346,
+      "executable": "env",
+      "observation": "PID observed"
+    },
+    {
+      "observer_elapsed_s": 10.267,
+      "at": "2026-11-30T23:33:22.006764+00:00",
+      "rc": 0,
+      "pid": 27346,
+      "executable": "env",
+      "observation": "PID observed"
+    },
+    {
+      "observer_elapsed_s": 11.291,
+      "at": "2026-11-30T23:33:23.031198+00:00",
+      "rc": 0,
+      "pid": 27346,
+      "executable": "env",
+      "observation": "PID observed"
+    },
+    {
+      "observer_elapsed_s": 12.438,
+      "at": "2026-11-30T23:33:24.177701+00:00",
+      "rc": 0,
+      "pid": 27346,
+      "executable": "env",
+      "observation": "PID observed"
+    },
+    {
+      "observer_elapsed_s": 13.645,
+      "at": "2026-11-30T23:33:25.384556+00:00",
+      "rc": 0,
+      "pid": 27346,
+      "executable": "env",
+      "observation": "PID observed"
+    },
+    {
+      "observer_elapsed_s": 14.806,
+      "at": "2026-11-30T23:33:26.546088+00:00",
+      "rc": 0,
+      "pid": 27346,
+      "executable": "env",
+      "observation": "PID observed"
+    },
+    {
+      "observer_elapsed_s": 15.997,
+      "at": "2026-11-30T23:33:27.736892+00:00",
+      "rc": 0,
+      "pid": 27346,
+      "executable": "env",
+      "observation": "PID observed"
+    },
+    {
+      "observer_elapsed_s": 17.174,
+      "at": "2026-11-30T23:33:28.913787+00:00",
+      "rc": 0,
+      "pid": 27346,
+      "executable": "env",
+      "observation": "PID observed"
+    },
+    {
+      "observer_elapsed_s": 18.359,
+      "at": "2026-11-30T23:33:30.098947+00:00",
+      "rc": 0,
+      "pid": 27346,
+      "executable": "env",
+      "observation": "PID observed"
+    },
+    {
+      "observer_elapsed_s": 19.54,
+      "at": "2026-11-30T23:33:31.279571+00:00",
+      "rc": 0,
+      "pid": 27346,
+      "executable": "env",
+      "observation": "PID observed"
+    },
+    {
+      "observer_elapsed_s": 20.713,
+      "at": "2026-11-30T23:33:32.452624+00:00",
+      "rc": 1,
+      "pid": 27346,
+      "executable": null,
+      "observation": "PID query found no process"
+    },
+    {
+      "observer_elapsed_s": 21.871,
+      "at": "2026-11-30T23:33:33.610436+00:00",
+      "rc": 1,
+      "pid": 27346,
+      "executable": null,
+      "observation": "PID query found no process"
+    },
+    {
+      "observer_elapsed_s": 23.046,
+      "at": "2026-11-30T23:33:34.786020+00:00",
+      "rc": 1,
+      "pid": 27346,
+      "executable": null,
+      "observation": "PID query found no process"
+    },
+    {
+      "observer_elapsed_s": 24.227,
+      "at": "2026-11-30T23:33:35.966115+00:00",
+      "rc": 1,
+      "pid": 27346,
+      "executable": null,
+      "observation": "PID query found no process"
+    },
+    {
+      "observer_elapsed_s": 25.396,
+      "at": "2026-11-30T23:33:37.135904+00:00",
+      "rc": 1,
+      "pid": 27346,
+      "executable": null,
+      "observation": "PID query found no process"
+    },
+    {
+      "observer_elapsed_s": 26.573,
+      "at": "2026-11-30T23:33:38.312838+00:00",
+      "rc": 1,
+      "pid": 27346,
+      "executable": null,
+      "observation": "PID query found no process"
+    },
+    {
+      "observer_elapsed_s": 27.767,
+      "at": "2026-11-30T23:33:39.506774+00:00",
+      "rc": 1,
+      "pid": 27346,
+      "executable": null,
+      "observation": "PID query found no process"
+    },
+    {
+      "observer_elapsed_s": 28.934,
+      "at": "2026-11-30T23:33:40.674104+00:00",
+      "rc": 1,
+      "pid": 27346,
+      "executable": null,
+      "observation": "PID query found no process"
+    }
+  ],
+  "sample": {
+    "executable": "env",
+    "main_thread": "_dyld_start + 0",
+    "binary_images": "unavailable"
+  },
+  "endpoint_excerpt": [
+    "zsh: killed",
+    "took 13s"
+  ],
+  "provider_receipt": {
+    "available": false,
+    "reason": "no exact managed SessionStart receipt"
+  },
+  "remaining_workers_launched": 0,
+  "private_evidence": "PRIVATE_RUN/manifest.json",
+  "limitations": [
+    "Observation times are relative to observer startup, not process launch.",
+    "Shell timing and sampled process elapsed time are separate observations.",
+    "No host-policy or security-vendor cause established.",
+    "No model acceptance, question round trip, completion or concurrency coverage."
+  ]
+}
