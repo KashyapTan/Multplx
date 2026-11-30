@@ -215,7 +215,8 @@ No raw evidence is committed by this kit.
 Create a separate `reviewed/` folder containing the filled report, a minimal chronology and relevant redacted excerpts.
 Replace host/user paths consistently, remove credentials/private URLs/prompt history and unrelated root conversation content, but retain relative times, task/attempt mapping, executable basename, version/revision, verdicts and failure boundary.
 Record each reviewed excerpt's original private file/hash/range in a private index so redaction does not erase provenance.
-A claim such as “host policy killed Codex” requires administrator evidence; absent that, state exactly which PID/executable was last observed and what remained unverified.
+A claim such as “host policy killed Codex” requires direct kernel or administrator evidence; absent that, state exactly which PID/executable was last observed and what remained unverified.
+The [non-root follow-up](results/2026-11-30-endpoint-denial.md) records an own-child exit-reason capture that identified an Endpoint Security execution denial without an ES recorder.
 
 Review the explicit candidate file list and diff before sharing.
 Result publication requires explicit human approval after review of the concrete file list/content.

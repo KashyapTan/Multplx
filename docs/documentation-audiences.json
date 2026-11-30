@@ -587,6 +587,10 @@
     {
       "path": "debug/work-mac-startup/results/2026-11-30-upgraded.md",
       "audience": "maintainer-verification"
+    },
+    {
+      "path": "debug/work-mac-startup/results/2026-11-30-endpoint-denial.md",
+      "audience": "maintainer-verification"
     }
   ]
 }

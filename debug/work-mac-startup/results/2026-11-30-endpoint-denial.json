@@ -1,0 +1,21 @@
+{
+  "diagnosis": "Endpoint Security execution denial",
+  "parent_pid": 26749,
+  "pid": 44869,
+  "start_utc": "2026-11-30T23:52:33+00:00",
+  "exit_utc": "2026-11-30T23:52:46+00:00",
+  "observed_seconds": 13,
+  "namespace": 27,
+  "code": 1,
+  "flags": 1,
+  "kernel_description": "An Endpoint Security product on the system denied the process from executing.",
+  "signal": 9,
+  "helper_timeout": false,
+  "vendor_attribution": "unknown",
+  "policy_attribution": "unknown",
+  "model_request": false,
+  "last_live_executable": "/usr/bin/env",
+  "private_source": "PRIVATE_FOLLOWUP/zshmodule.jsonl",
+  "original_managed_run": "work-mac-upgraded-20261130T233304Z",
+  "scope": "separate version-only termination reproduction; no worker completion"
+}
