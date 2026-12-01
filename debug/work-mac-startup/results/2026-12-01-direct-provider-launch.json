@@ -1,0 +1,121 @@
+{
+  "schema_version": 1,
+  "result": "managed workload completed; late-start CLI accounting warning retained",
+  "source_revision": "646a0c02b5987ca4d67b6d15ea45c08ae4def55c",
+  "launch_fix_revision": "f78d1717f7fd4dd1000ab0c9964c06f5b80a7105",
+  "installed_binary_sha256": "734a04c7dc68acfba896f5af05a7ef0833c5bfc8907c14fef104c22ae38755ff",
+  "installed_asset_hashes_verified": 262,
+  "host": "macOS arm64 work laptop",
+  "backend": "herdr",
+  "managed_provider_version": "Codex 0.172.0",
+  "single_worker_gate": {
+    "completed_before_batch_dispatch": true,
+    "native_receipt_verified": true,
+    "assignment_accepted": true,
+    "completion_proven": true,
+    "model": "gpt-6-luna",
+    "effort": "medium"
+  },
+  "workers": [
+    {
+      "repository_scope": "public-repository",
+      "model": "gpt-6-luna",
+      "effort": "medium",
+      "dispatch_started_at": "2026-12-01T01:00:46.451372+00:00",
+      "dispatch_finished_at": "2026-12-01T01:00:59.766301+00:00",
+      "dispatch_exit_code": 1,
+      "native_receipt_verified": true,
+      "initial_observation_at": "2026-12-01T01:01:15.744656+00:00",
+      "provider_elapsed_seconds": 15,
+      "assignment_accepted": true,
+      "completion_proven": true,
+      "accepted_brief_revision": 1,
+      "attempt_generation": 1,
+      "html": {
+        "bytes": 22203,
+        "sha256": "8eecd235bc2222d6eb961498de7d075569d1f24938f6429ed62a1deb0171f6ca",
+        "validation": "accepted",
+        "validated_at": "2026-12-01T01:05:44.130494+00:00"
+      }
+    },
+    {
+      "repository_scope": "private-repository-a",
+      "model": "gpt-6-luna",
+      "effort": "medium",
+      "dispatch_started_at": "2026-12-01T01:00:46.451699+00:00",
+      "dispatch_finished_at": "2026-12-01T01:00:51.239469+00:00",
+      "dispatch_exit_code": 0,
+      "native_receipt_verified": true,
+      "initial_observation_at": "2026-12-01T01:01:15.848970+00:00",
+      "provider_elapsed_seconds": 25,
+      "assignment_accepted": true,
+      "completion_proven": true,
+      "accepted_brief_revision": 1,
+      "attempt_generation": 1,
+      "html": {
+        "bytes": 17965,
+        "sha256": "6d2ac826f9d51e1fe722247930b408d0d21d22a5db8ae04036b0f95aed6aea72",
+        "validation": "accepted",
+        "validated_at": "2026-12-01T01:04:51.367140+00:00"
+      }
+    },
+    {
+      "repository_scope": "private-repository-b",
+      "model": "gpt-6-luna",
+      "effort": "medium",
+      "dispatch_started_at": "2026-12-01T01:00:46.452835+00:00",
+      "dispatch_finished_at": "2026-12-01T01:00:55.674087+00:00",
+      "dispatch_exit_code": 1,
+      "native_receipt_verified": true,
+      "initial_observation_at": "2026-12-01T01:01:15.939164+00:00",
+      "provider_elapsed_seconds": 19,
+      "assignment_accepted": true,
+      "completion_proven": true,
+      "accepted_brief_revision": 1,
+      "attempt_generation": 1,
+      "html": {
+        "bytes": 23929,
+        "sha256": "f0210a57edd746f6b85ad01cda448c74d2f808e1ba73d0b3adff64d3b9ee4261",
+        "validation": "accepted",
+        "validated_at": "2026-12-01T01:08:30.976911+00:00"
+      }
+    }
+  ],
+  "concurrency": "All three exact provider processes simultaneously observed alive past 13 seconds, then each completed with its own artifact.",
+  "supervision": "Exact-session native readiness, live bridge and fresh watcher verified; durable completion wakes handled through the queue bridge.",
+  "remaining_issue": {
+    "startup_verification_seconds": 3,
+    "batch_nonzero_cli_results": 2,
+    "probe_nonzero_cli_result": true,
+    "native_workers_completed": true,
+    "warning_is_harmless": false,
+    "single_probe_retry": "uncertain admission refused same-identity retry; no duplicate created",
+    "batch_retries": 0,
+    "impact": "Uncertain action/reservation can block retries and complicate admission or upgrades."
+  },
+  "controls": {
+    "prior_denial": "Separate version-only native-parent capture: namespace 27, code 1, signal 9; last executable env.",
+    "direct_provider_version_only": "Codex 0.171.0 exited zero in the same terminal context with preserved provider arguments and 24 environment assignments.",
+    "model_request_in_version_only_control": false,
+    "security_configuration_changes_for_install_and_workload": false,
+    "wrapper_parent_substitution": false
+  },
+  "local_validation": {
+    "cli_library_tests_passed": 202,
+    "focused_retired_lease_tests_passed": 1,
+    "clippy": "passed with -D warnings",
+    "release_workspace_build": "passed",
+    "behavior_suites": [
+      "mx-spawn-dispatch-profile.test.sh",
+      "mx-spawn-batch.test.sh",
+      "mx-spawn-worktree-settle.test.sh"
+    ],
+    "ci_coverage_gate_percent": 93,
+    "ci_at_this_pr_head": "reported separately by GitHub checks"
+  },
+  "limits": [
+    "Three concurrent workers only; configured 20-worker scale not exercised.",
+    "Codex/Herdr live workload only; other adapters not freshly qualified.",
+    "Raw logs, native receipts, commands, security diagnostics and private repository HTML are retained locally and omitted here."
+  ]
+}

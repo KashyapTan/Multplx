@@ -13,8 +13,8 @@ script=${script%\'}
 [ -f "$script" ] || exit 0
 trace_inert_stage tail-begin
 case "$(tail -n 1 "$script")" in
-  *' hooks.'*|*' MX_CODEX_IDLE_CLI='*) harness=codex ;;
-  *CLAUDE_CODE_ENABLE*) harness=claude ;;
+  *'hooks.SessionStart='*) harness=codex ;;
+  *--mcp-config*) harness=claude ;;
   *--plugin-dir*) harness=agent ;;
   *) harness=pi ;;
 esac

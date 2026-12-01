@@ -83,6 +83,8 @@ For example, an entirely separate installation is:
 ```
 
 A verified retired private home can retain an unsubmitted replacement reservation from an interrupted retry.
+It can also retain the exact submitted first-launch intent when startup failed before the Running receipt was recorded.
+That case requires a matching retained private-home archive and unchanged initial launch binding; it still requires fresh endpoint and process checks before upgrade.
 Upgrades include that exact reservation in the same safe-cleanup preview and quarantine it only after successful installation and consent.
 Declining or failing installation preserves it.
 Unknown ownership, an occupied old home, a changed lease, a partial retirement or a progressed successor launch remains refused.
@@ -98,7 +100,8 @@ Inspect is read-only.
 Apply requires all runtime users to be quiescent and never starts or stops sessions.
 It retains the exact intent bytes, retired-home lease and launch receipts in `state/.retired-spawn-intents/`; repeating it recovers an interrupted quarantine without creating another launch.
 Task records, private archives, project worktrees and completion facts survive.
-This command is for a proven retired task's unsubmitted successor, not a general launch retry or home migration.
+This command handles a proven retired task's exact unsubmitted successor or submitted first-launch intent.
+It does not perform general launch retries or home migration.
 
 Use `./install.sh --help` for supported options.
 Keep the source checkout for future `git pull` and upgrades, or use the download bootstrap below.
