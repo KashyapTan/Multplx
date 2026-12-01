@@ -2918,16 +2918,34 @@ fn write_verified_launch_script(
     task_tmp: &Path,
     launch: &str,
     identity: &str,
+    environment: &str,
+    unset_environment: &[&str],
 ) -> Result<String, String> {
     let receipt = task_tmp.join("launch-started");
     let pending = task_tmp.join("launch-started.pending");
-    let script = format!(
-        "umask 077\nprintf '%s\\n%s\\n' {} \"$$\" > {} && mv {} {} || exit 1\nexec env {launch}",
+    let mut script = format!(
+        "umask 077\nprintf '%s\\n%s\\n' {} \"$$\" > {} && mv {} {} || exit 1\n",
         launch_shell_word(identity),
         launch_path_word(&pending)?,
         launch_path_word(&pending)?,
         launch_path_word(&receipt)?
     );
+    if !unset_environment.is_empty() {
+        script.push_str(&format!(
+            "unset {} || exit 1\n",
+            unset_environment
+                .iter()
+                .map(|name| launch_shell_word(name))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ));
+    }
+    if !environment.trim().is_empty() {
+        script.push_str(&format!("export {environment} || exit 1\n"));
+    }
+    // The shell already owns this environment. Exec the provider directly so
+    // its arguments are not duplicated as arguments to an intermediary env.
+    script.push_str(&format!("exec {launch}"));
     write_terminal_launch_script(task_tmp, &script)
 }
 
@@ -5552,17 +5570,29 @@ fn run_spawn(args: &[OsString]) -> i32 {
         } else {
             String::new()
         };
+        let environment = match request.harness.as_str() {
+            "codex" => format!(
+                "{common_environment} {provider_environment} MX_CODEX_IDLE_CLI=1 MX_CODEX_SHARED_WORKER_HOOKS=1"
+            ),
+            "claude" => format!("{common_environment} CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false"),
+            _ => common_environment,
+        };
+        let unset_environment: &[&str] = if request.harness == "codex" {
+            &["CODEX_HOME", "CODEX_THREAD_ID", "CODEX_SESSION_ID"]
+        } else {
+            &[]
+        };
         let launch = match request.harness.as_str() {
             "codex" => format!(
-                "-u CODEX_HOME -u CODEX_THREAD_ID -u CODEX_SESSION_ID {common_environment} {provider_environment} MX_CODEX_IDLE_CLI=1 MX_CODEX_SHARED_WORKER_HOOKS=1 {harness_word} {codex_mcp}{codex_native_hooks}{model}{codex_effort}--dangerously-bypass-approvals-and-sandbox {brief_command}"
+                "{harness_word} {codex_mcp}{codex_native_hooks}{model}{codex_effort}--dangerously-bypass-approvals-and-sandbox {brief_command}"
             ),
             "claude" => format!(
-                "{common_environment} CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false {harness_word} --dangerously-skip-permissions --mcp-config {} --settings {} {model}{effort}{brief_command}",
+                "{harness_word} --dangerously-skip-permissions --mcp-config {} --settings {} {model}{effort}{brief_command}",
                 launch_path_word(&mcp_config)?,
                 launch_path_word(&claude_observer_settings)?
             ),
             "pi" => format!(
-                "{common_environment} {harness_word} {model}{}{}-e {} -e {} {brief_command}",
+                "{harness_word} {model}{}{}-e {} -e {} {brief_command}",
                 if request.effort != "default" {
                     format!("--thinking {} ", launch_shell_word(&request.effort))
                 } else {
@@ -5601,7 +5631,7 @@ fn run_spawn(args: &[OsString]) -> i32 {
                     )
                 };
                 format!(
-                    "{common_environment} {harness_word} --sandbox enabled --trust --plugin-dir {} {cursor_model}{brief_command}",
+                    "{harness_word} --sandbox enabled --trust --plugin-dir {} {cursor_model}{brief_command}",
                     launch_path_word(&cursor_plugin)?
                 )
             }
@@ -5612,7 +5642,13 @@ fn run_spawn(args: &[OsString]) -> i32 {
             "brief_revision": request.binding.as_ref().and_then(|binding| binding.accepted_brief_revision),
             "nonce": multplx_domain::maintainer_override::sha256_text(&format!("{}:{}:{:?}", std::process::id(), named_endpoint, std::time::SystemTime::now()))
         })).map_err(|error| error.to_string())?;
-        let short_launch = write_verified_launch_script(&task_tmp, &launch, &launch_identity)?;
+        let short_launch = write_verified_launch_script(
+            &task_tmp,
+            &launch,
+            &launch_identity,
+            &environment,
+            unset_environment,
+        )?;
         multplx_domain::lifecycle::spawn::advance_action(
             &context,
             &admission_record.request_id,
@@ -9364,10 +9400,11 @@ mod tests {
         fs::write(&harness, "import time\ntime.sleep(2)\n").unwrap();
         let launch = format!("python3 {}", launch_path_word(&harness).unwrap());
         let _script =
-            write_verified_launch_script(dir.path(), &launch, "exact-attempt-endpoint").unwrap();
+            write_verified_launch_script(dir.path(), &launch, "exact-attempt-endpoint", "", &[])
+                .unwrap();
         let delayed = fs::read_to_string(dir.path().join("launch.sh"))
             .unwrap()
-            .replace("exec env ", "read -r _mx_test_release\nexec env ");
+            .replace("exec ", "read -r _mx_test_release\nexec ");
         fs::write(dir.path().join("launch.sh"), delayed).unwrap();
         let mut child = Command::new("sh")
             .arg(dir.path().join("launch.sh"))
@@ -9418,7 +9455,8 @@ mod tests {
             "codex"
         ));
         let _script =
-            write_verified_launch_script(dir.path(), "/missing-harness", "failed-exec").unwrap();
+            write_verified_launch_script(dir.path(), "/missing-harness", "failed-exec", "", &[])
+                .unwrap();
         assert!(
             !Command::new("sh")
                 .arg(dir.path().join("launch.sh"))
@@ -9429,7 +9467,7 @@ mod tests {
         );
         assert!(!launch_process_started(dir.path(), "failed-exec", "codex"));
         fs::write(&harness, "import sys\nsys.exit(0)\n").unwrap();
-        write_verified_launch_script(dir.path(), &launch, "quick-exit").unwrap();
+        write_verified_launch_script(dir.path(), &launch, "quick-exit", "", &[]).unwrap();
         assert!(
             Command::new("sh")
                 .arg(dir.path().join("launch.sh"))
@@ -9439,7 +9477,8 @@ mod tests {
         );
         assert!(!launch_process_started(dir.path(), "quick-exit", "codex"));
         let _script =
-            write_verified_launch_script(dir.path(), "sh -c 'sleep 1'", "shell-only").unwrap();
+            write_verified_launch_script(dir.path(), "sh -c 'sleep 1'", "shell-only", "", &[])
+                .unwrap();
         let mut child = Command::new("sh")
             .arg(dir.path().join("launch.sh"))
             .spawn()
@@ -9448,6 +9487,82 @@ mod tests {
         assert!(!launch_process_started(dir.path(), "shell-only", "codex"));
         child.kill().unwrap();
         child.wait().unwrap();
+    }
+
+    #[test]
+    fn direct_terminal_launch_preserves_arguments_environment_and_pid() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+
+        let dir = tempfile::Builder::new()
+            .prefix("mx launch's ")
+            .tempdir()
+            .unwrap();
+        let capture = dir.path().join("received.json");
+        let provider = dir.path().join("provider's capture.py");
+        fs::write(
+            &provider,
+            "import json, os, sys\nfrom pathlib import Path\nPath(os.environ['MX_CAPTURE_PATH']).write_text(json.dumps({'argv': sys.argv[1:], 'pid': os.getpid(), 'env': {key: os.environ.get(key) for key in ['MX_TEST_VALUE', 'CODEX_HOME', 'CODEX_THREAD_ID', 'CODEX_SESSION_ID', 'MX_KEEP']}}))\n",
+        )
+        .unwrap();
+        let arguments = [
+            "",
+            "space and 'quote'",
+            "literal $(false); `false`\nnext line",
+        ];
+        let environment_value = "value with spaces, 'quotes', $(false) and\na newline";
+        let environment = [
+            launch_environment("MX_CAPTURE_PATH", capture.to_str().unwrap()),
+            launch_environment("MX_TEST_VALUE", environment_value),
+            launch_environment("CODEX_HOME", "/explicit provider's home"),
+        ]
+        .join(" ");
+        let launch = format!(
+            "python3 {} {}",
+            launch_path_word(&provider).unwrap(),
+            arguments
+                .iter()
+                .map(|value| launch_shell_word(value))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        write_verified_launch_script(
+            dir.path(),
+            &launch,
+            "direct-provider-attempt",
+            &environment,
+            &["CODEX_HOME", "CODEX_THREAD_ID", "CODEX_SESSION_ID"],
+        )
+        .unwrap();
+        let script = dir.path().join("launch.sh");
+        assert!(!fs::read_to_string(&script).unwrap().contains("exec env "));
+        let mut child = Command::new("sh")
+            .arg(&script)
+            .env("CODEX_HOME", "/stale inherited home")
+            .env("CODEX_THREAD_ID", "stale-thread")
+            .env("CODEX_SESSION_ID", "stale-session")
+            .env("MX_KEEP", "inherited value")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        assert!(child.wait().unwrap().success());
+        let received: serde_json::Value =
+            serde_json::from_slice(&fs::read(&capture).unwrap()).unwrap();
+        assert_eq!(received["argv"], serde_json::json!(arguments));
+        assert_eq!(received["pid"], pid);
+        assert_eq!(received["env"]["MX_TEST_VALUE"], environment_value);
+        assert_eq!(received["env"]["CODEX_HOME"], "/explicit provider's home");
+        assert!(received["env"]["CODEX_THREAD_ID"].is_null());
+        assert!(received["env"]["CODEX_SESSION_ID"].is_null());
+        assert_eq!(received["env"]["MX_KEEP"], "inherited value");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("launch-started")).unwrap(),
+            format!("direct-provider-attempt\n{pid}\n")
+        );
+        assert_eq!(
+            fs::metadata(capture).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 
     #[test]

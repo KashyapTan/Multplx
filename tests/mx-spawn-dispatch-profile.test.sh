@@ -224,8 +224,10 @@ test_no_profile_keeps_claude_profile_defaults() {
   assert_report_binding "$launch" "$HOME_DIR" "$HOME_DIR/state" "$id"
   assert_remote_write_credentials_inherited "$launch"
   assert_claude_report_mcp_config "$launch" "$HOME_DIR" "$HOME_DIR/state" "$id"
-  assert_contains "$launch" "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --dangerously-skip-permissions" \
-    "no-profile claude launch lost its harness flags"
+  assert_contains "$launch" "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false" \
+    "no-profile claude launch lost its environment"
+  assert_contains "$launch" "exec claude --dangerously-skip-permissions" \
+    "no-profile claude launch lost its direct harness execution or flags"
   assert_contains "$launch" "MX_MULTICALL_EXPLICIT=1 '$MX_RUST_BIN' operational-input encode launch-brief" \
     "no-profile claude launch did not use the direct canonical launch-kind encoder"
   pass "no --model/--effort records defaults and types the claude launch instructions"
