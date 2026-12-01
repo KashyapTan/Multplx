@@ -1,5 +1,8 @@
 # WORK Mac follow-up: confirmed Endpoint Security execution denial
 
+This is the historical failing capture.
+The later [direct-provider fix and completed managed workload](2026-12-01-direct-provider-launch.md) record the runtime remediation and its remaining launch-accounting limit.
+
 ## Finding
 
 **The version-only reproduction was terminated by an Endpoint Security execution denial.**

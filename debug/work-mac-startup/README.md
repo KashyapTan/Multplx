@@ -3,6 +3,8 @@
 This experiment is for an existing working Multplx orchestrator on the WORK Mac where managed workers disappear around 13 seconds after launch, before a verified provider receipt.
 A first failed launch is a useful result: it should preserve the transient evidence and stop the workload.
 It does not diagnose a security vendor, change host policy, repair the runtime or establish that any model ran.
+The subsequent [direct-provider fix and managed workload](results/2026-12-01-direct-provider-launch.md) record one completed acceptance worker and three concurrent completed workers, with a remaining late-start CLI accounting warning.
+That runtime fix is separate from this diagnostic kit's capture-only behavior.
 
 ## Start with one paste
 
@@ -43,7 +45,8 @@ No global install, provider launch, live-session inspection or operational sessi
 This kit works with current `main` at `4d8d41e1e520fd43826e3e8159ac9cae0c1e295b` and with [PR #83](https://github.com/KashyapTan/Multplx/pull/83) at `2deb99249c6f775643596888eb6f74630aac2b81`.
 Both have task-bound `tasktmp`, `launch.sh`, the two-line `launch-started` receipt, `task-model inspect`, and exact managed Codex `task-session inspect`.
 PR #83 refreshes unavailable captured harness paths and adds startup error wording with the recorded launcher PID/executable.
-It is not required for the observer, and this branch changes none of PR #83's files or diagnostics.
+It is not required for the observer; the kit itself does not upgrade or change the installed runtime.
+The PR now also contains the separately recorded direct-provider launch fix and retired-first-launch cleanup recovery.
 Record the actual WORK Mac runtime revision/version; fetching this source does not upgrade it.
 An older runtime may lack these fields/commands: capture its help/error, use the scoped fallback below and mark unavailable stages, rather than inventing a compatible receipt.
 

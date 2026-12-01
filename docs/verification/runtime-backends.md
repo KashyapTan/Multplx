@@ -207,6 +207,11 @@ An exact-PID process observation in the same retained diagnostic terminal reache
 This is a real executable-start smoke check, not model acceptance, hook execution, managed delivery or a completed worker assignment.
 The launcher regression additionally checks argument quoting, empty and multiline arguments, explicit provider-home restoration after inherited session cleanup, unrelated environment inheritance, private output permissions and receipt-to-provider PID continuity.
 
+The installed candidate subsequently completed one managed `gpt-6-luna` medium worker, then three independent concurrent workers on the same work laptop with Codex 0.172.0.
+Exact native receipts, concurrent process observations beyond 13 seconds, validated task-bound completion and original HTML artifacts establish the actual workload.
+The [reviewed managed-workload record](../../debug/work-mac-startup/results/2026-12-01-direct-provider-launch.md) preserves build/output hashes and the remaining late-start CLI accounting warning, with raw private material retained outside the repository.
+This qualifies the Codex/Herdr workload only; it does not establish every adapter or configured-capacity scale.
+
 The Portion 05 Rust-selected required family was reverified on 2026-08-11 with Herdr 0.7.4 protocol 16 on macOS aarch64.
 The command below records the current direct native family invocation.
 The run used the release `mx` binary, a short isolated `XDG_CONFIG_HOME`, a PID-owned temporary default server, and the guarded lab and CI cleanup tools.

@@ -591,6 +591,10 @@
     {
       "path": "debug/work-mac-startup/results/2026-11-30-endpoint-denial.md",
       "audience": "maintainer-verification"
+    },
+    {
+      "path": "debug/work-mac-startup/results/2026-12-01-direct-provider-launch.md",
+      "audience": "maintainer-verification"
     }
   ]
 }
