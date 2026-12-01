@@ -1781,12 +1781,18 @@ pub fn inspect_retired_launch(context: &Context, action: &LaunchAction) -> Resul
     else {
         return Ok(false);
     };
-    Ok(action.stage == LaunchStage::Running
+    let retired = matches!(action.stage, LaunchStage::Running | LaunchStage::Submitted)
         && allocation.state == "retired"
         && allocation.binding == *binding
         && allocation.runtime_root == context.root
         && binding.owner_home == context.home
-        && !binding.path.exists())
+        && !binding.path.exists();
+    if retired && action.stage == LaunchStage::Submitted {
+        // A failed first launch can be retired before its Running receipt.
+        // Require the retained home itself, not just a historical lease.
+        super::home_seed::verify_retired_home(&allocation)?;
+    }
+    Ok(retired)
 }
 
 fn same_launch_identity(

@@ -2279,7 +2279,14 @@ fn inspect_retained_users(
         }
         let all_actions: Vec<_> = receipts.iter().map(|(_, action)| action.clone()).collect();
         for (path, action) in receipts {
-            if !matches!(action.stage, LaunchStage::Running | LaunchStage::Reserved)
+            let retired_submitted = action.stage == LaunchStage::Submitted
+                && !home
+                    .join("state")
+                    .join(format!("{}.meta", action.task_id))
+                    .exists()
+                && inspect_retired_launch(&context, &action)?;
+            if !(matches!(action.stage, LaunchStage::Running | LaunchStage::Reserved)
+                || retired_submitted)
                 || action.backend != action.binding.runtime.provider
                 || action.binding.legacy_unknown
                 || action.binding.owning_coordinator.is_some()
@@ -2413,7 +2420,7 @@ fn inspect_retained_users(
                 inspection
                     .standing
                     .insert(path.clone(), format!("{:x}", Sha256::digest(&bytes)));
-                inspection.inert.insert(path.clone(), "unsubmitted successor of verified retired home; quarantine only after successful consented upgrade".into());
+                inspection.inert.insert(path.clone(), "spawn intent of verified retired home; quarantine only after successful consented upgrade".into());
                 continue;
             }
             let (current, _) = retained_worker_is_quiescent(

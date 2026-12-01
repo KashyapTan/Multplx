@@ -67,7 +67,7 @@ impl Plan {
         }
         for task in self.retired_intents.keys() {
             eprintln!(
-                "  QUARANTINE retired task {task} unsubmitted spawn intent; retain exact retirement and launch evidence"
+                "  QUARANTINE retired task {task} spawn intent; retain exact retirement and launch evidence"
             );
         }
         for task in self.tasks.keys() {

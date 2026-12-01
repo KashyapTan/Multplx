@@ -1,4 +1,4 @@
-//! Administrative quarantine of exact, unsubmitted successors of retired homes.
+//! Administrative quarantine of exact spawn intents of retired homes.
 //! This owner never resumes a launch or changes task/worktree completion truth.
 use multplx_core::{
     filesystem::{atomic_replace, read_bounded_regular},
@@ -152,6 +152,33 @@ pub(crate) fn inspect(root: &Path, home: &Path, task: &str) -> Result<Proof, Str
             actions.push(action);
         }
         snapshots.insert(path, bytes);
+    }
+    if reserved.prior_attempts.is_empty() {
+        if actions.len() != 1
+            || actions[0].stage != spawn::LaunchStage::Submitted
+            || actions[0].binding != reserved
+            || actions[0].backend != reserved.runtime.provider
+            || actions[0].endpoint.as_deref().is_none_or(str::is_empty)
+            || reserved
+                .runtime
+                .endpoint
+                .as_ref()
+                .is_some_and(|endpoint| Some(endpoint) != actions[0].endpoint.as_ref())
+            || reserved.allocation.as_ref().map(|a| Path::new(&a.path))
+                != actions[0].worktree.as_deref()
+            || !spawn::inspect_retired_launch(&context, &actions[0])?
+        {
+            return Err(
+                "retired initial intent lacks exact submitted launch proof; retained".into(),
+            );
+        }
+        return Ok(Proof {
+            task: task.into(),
+            intent,
+            snapshots,
+            archive,
+            archive_identity: (archive_meta.dev(), archive_meta.ino()),
+        });
     }
     let previous = reserved
         .prior_attempts
@@ -317,7 +344,7 @@ pub(crate) fn run(args: &[OsString]) -> i32 {
 fn run_inner(args: &[OsString]) -> Result<(), String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "Usage: mx upgrade-cleanup retired-intent inspect|apply --root PATH --home PATH --task ID\nAdministrative recovery of an exact unsubmitted successor of a verified retired private home.\nInspect is read-only. Apply quarantines only the intent, preserving task/action/home/worktree evidence.\nApply refuses live or uncertain runtime users and requires lifecycle maintenance exclusion; it never starts or stops sessions."
+            "Usage: mx upgrade-cleanup retired-intent inspect|apply --root PATH --home PATH --task ID\nAdministrative recovery of an exact unsubmitted successor or submitted first-launch intent of a verified retired private home.\nInspect is read-only. Apply quarantines only the intent, preserving task/action/home/worktree evidence.\nApply refuses live or uncertain runtime users and requires lifecycle maintenance exclusion; it never starts or stops sessions."
         );
         return Ok(());
     }
@@ -548,6 +575,59 @@ mod tests {
                 serde_json::from_slice(&fs::read(self.intent()).unwrap()).unwrap();
             f(&mut record);
             fs::write(self.intent(), serde_json::to_vec(&record).unwrap()).unwrap();
+        }
+    }
+    #[test]
+    fn retired_submitted_first_launch_requires_exact_binding_and_preserves_receipt() {
+        for change in [
+            "none",
+            "binding",
+            "stage",
+            "endpoint",
+            "worktree",
+            "duplicate",
+            "archive",
+        ] {
+            let f = Fixture::new();
+            let mut action = f.action.clone();
+            action.stage = spawn::LaunchStage::Submitted;
+            action.binding.runtime.endpoint = None;
+            fs::write(f.intent(), serde_json::to_vec(&action.binding).unwrap()).unwrap();
+            match change {
+                "none" => {}
+                "binding" => action.binding.accepted_brief_path = Some("/changed".into()),
+                "stage" => action.stage = spawn::LaunchStage::EndpointCreated,
+                "endpoint" => action.endpoint = None,
+                "worktree" => action.worktree = Some("/foreign".into()),
+                "duplicate" => {
+                    let mut duplicate = action.clone();
+                    duplicate.request_id = "other".into();
+                    fs::write(
+                        f.home.join("state/.spawn-actions/other.json"),
+                        serde_json::to_vec(&duplicate).unwrap(),
+                    )
+                    .unwrap();
+                }
+                "archive" => fs::remove_dir_all(&f.archive).unwrap(),
+                _ => unreachable!(),
+            }
+            let action_path = f.home.join("state/.spawn-actions/old-launch.json");
+            let receipt = serde_json::to_vec(&action).unwrap();
+            fs::write(&action_path, &receipt).unwrap();
+            if change == "none" {
+                let proof = inspect(&f.root, &f.home, "task").unwrap();
+                let plan = crate::upgrade_cleanup::inspect(&f.root, &f.home).unwrap();
+                assert!(plan.actionable());
+                crate::upgrade_cleanup::apply(&f.root, &f.home, &plan).unwrap();
+                assert!(!f.intent().exists());
+                quarantine(&f.root, &f.home, &proof).unwrap();
+                assert_eq!(fs::read(action_path).unwrap(), receipt);
+                assert!(f.archive.join("private.txt").is_file());
+                assert!(!f.home.join("state/task.meta").exists());
+            } else {
+                assert!(inspect(&f.root, &f.home, "task").is_err(), "{change}");
+                assert!(f.intent().exists());
+            }
         }
     }
     #[test]
