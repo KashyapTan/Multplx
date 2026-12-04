@@ -18,7 +18,7 @@ codex_home = os.environ.get("CODEX_HOME")
 thread = "7591f52a-4782-436e-b841-2c353913a0c3"
 older = "ff6ce0de-a33d-460b-93a5-05d3247ba321"
 other = "24b8b80f-d2a0-4b46-87f9-38d88843bb70"
-invoked = Path(sys.argv[0]).name
+invoked = os.environ.get("MX_TEST_CHAT_COMMAND", Path(sys.argv[0]).name)
 arguments = sys.argv[1:]
 
 
