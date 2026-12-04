@@ -195,7 +195,7 @@ def stdio():
             if flag("hold-list"):
                 continue
             cwd = params["cwd"]
-            workspace = Path(cwd).resolve() == home.resolve()
+            workspace = cwd == str(home) or (not flag("strict-history-path") and Path(cwd).resolve() == home.resolve())
             current = saved(thread, cwd if workspace else home, "  Latest conversation  ", 100)
             past = saved(older, runtime, "\u2063MULTPLX_OP: Hidden", 50)
             if flag("repeat-cursor"):

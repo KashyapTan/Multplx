@@ -56,8 +56,17 @@ struct SavedConversation: Identifiable, Hashable {
             try Task.checkCancellation()
             guard opening == operation else { return }
             var roots: Set<String> = [home.path]
-            for line in String(decoding: paths, as: UTF8.self).split(separator: "\n") where line.hasPrefix("root=/") {
-                roots.insert(String(line.dropFirst(5)))
+            let resolvedHome = home.resolvingSymlinksInPath().path
+            for line in String(decoding: paths, as: UTF8.self).split(separator: "\n") {
+                if line.hasPrefix("root=/") {
+                    roots.insert(String(line.dropFirst(5)))
+                } else if line.hasPrefix("home=/") {
+                    let reported = String(line.dropFirst(5))
+                    // Codex compares saved working directories by their recorded spelling.
+                    if URL(fileURLWithPath: reported).resolvingSymlinksInPath().path == resolvedHome {
+                        roots.insert(reported)
+                    }
+                }
             }
             let defaultHome = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex").path
             let codexHome = URL(fileURLWithPath: env["CODEX_HOME"] ?? ChatRuntime.target(home: home)?.codexHome ?? defaultHome)

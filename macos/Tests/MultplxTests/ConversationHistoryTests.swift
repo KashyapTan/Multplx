@@ -78,6 +78,26 @@ import Testing
     #expect(fixture.calls("thread/list").count == 3)
 }
 
+@Test @MainActor func conversationHistoryUsesTheLaunchersExactWorkspacePath() async throws {
+    let fixture = try ChatProviderFixture()
+    let reportedHome = fixture.root.appendingPathComponent("Workspace alias")
+    try FileManager.default.createSymbolicLink(at: reportedHome, withDestinationURL: fixture.home)
+    try fixture.mark("strict-history-path")
+    var environment = fixture.environment
+    environment["MX_TEST_CHAT_HOME"] = reportedHome.path
+    let library = HistoryLibrary(environment: environment)
+    defer { library.close() }
+
+    await library.open(fixture.home)
+
+    #expect(library.error == nil)
+    #expect(library.threads.map(\.id) == [ChatProviderFixture.thread, ChatProviderFixture.olderThread])
+    let paths = fixture.calls("thread/list").compactMap { call in
+        (fixture.request(call)?["params"] as? ChatObject)?["cwd"] as? String
+    }
+    #expect(paths.contains(reportedHome.path))
+}
+
 @Test @MainActor func chatAlternateProviderUsesDetachedLaunchAndNativeConsole() async throws {
     let fixture = try ChatProviderFixture()
     let config = fixture.home.appendingPathComponent("config", isDirectory: true)

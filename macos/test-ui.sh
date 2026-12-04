@@ -51,6 +51,7 @@ trap cleanup EXIT
 "${fixture_env[@]}" /bin/bash "$app/Contents/Resources/RuntimeSetup.sh" install
 provider="$directory/Tests/Fixtures/chat-provider.py"
 install -m 755 "$provider" "$fixture/bin/codex"
+touch "$fixture/strict-history-path"
 for command in mx multplx codex; do install -m 755 "$provider" "$connected/$command"; done
 "${fixture_env[@]}" "MX_TEST_CHAT_ROOT=$connected" "CODEX_HOME=$connected/Codex Home" \
   "$connected/codex" prepare-native-ui "$$"
