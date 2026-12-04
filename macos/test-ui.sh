@@ -52,10 +52,22 @@ trap cleanup EXIT
 provider="$directory/Tests/Fixtures/chat-provider.py"
 install -m 755 "$provider" "$fixture/bin/codex"
 for command in mx multplx codex; do install -m 755 "$provider" "$connected/$command"; done
+"${fixture_env[@]}" "MX_TEST_CHAT_ROOT=$connected" "CODEX_HOME=$connected/Codex Home" \
+  "$connected/codex" prepare-native-ui "$$"
 for key in "${!MX_@}"; do unset "$key"; done
 echo "Native UI results: $result"
+status=0
 xcodebuild test \
   -project "$directory/MultplxUITests.xcodeproj" -scheme MultplxUITests \
   -destination "platform=macOS,arch=$(uname -m)" -parallel-testing-enabled NO \
   -derivedDataPath "$scratch/DerivedData" -resultBundlePath "$result" \
-  "MULTPLX_APP_PATH=$app" "MULTPLX_FIXTURE_PATH=$fixture"
+  "MULTPLX_APP_PATH=$app" "MULTPLX_FIXTURE_PATH=$fixture" || status=$?
+if (( status )); then
+  for log in "$fixture/calls.jsonl" "$connected/calls.jsonl"; do
+    if [[ -f "$log" ]]; then
+      echo "Recorded calls in $log"
+      tail -50 "$log"
+    fi
+  done
+fi
+exit "$status"

@@ -12,11 +12,11 @@ final class MultplxUITests: XCTestCase {
 
         let zoom = app.staticTexts["graph-zoom-level"]
         XCTAssertTrue(zoom.waitForExistence(timeout: 5))
-        let fittedZoom = zoom.label
+        let fittedZoom = try XCTUnwrap(zoom.value as? String)
         app.buttons["Zoom in"].click()
-        XCTAssertNotEqual(zoom.label, fittedZoom)
+        XCTAssertNotEqual(try XCTUnwrap(zoom.value as? String), fittedZoom)
         app.buttons["Fit hierarchy"].click()
-        XCTAssertEqual(zoom.label, fittedZoom)
+        XCTAssertEqual(zoom.value as? String, fittedZoom)
 
         let checkout = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", checkoutTitle + ",")).firstMatch
         let branch = app.buttons["agent-branch-/sample/Multplx#task:commerce"]
@@ -50,7 +50,7 @@ final class MultplxUITests: XCTestCase {
         let unrelated = app.buttons["task-row-/sample/Multplx#task:library"]
         XCTAssertTrue(unrelated.exists)
         search.click()
-        search.typeText("Checkout brief")
+        search.typeText("Accepted brief")
         XCTAssertTrue(checkout.exists)
         XCTAssertFalse(unrelated.exists)
         XCTAssertTrue(app.staticTexts[checkoutTitle].exists)
@@ -62,7 +62,7 @@ final class MultplxUITests: XCTestCase {
         XCTAssertTrue(brief.waitForExistence(timeout: 5))
         brief.click()
         let contents = app.staticTexts.matching(NSPredicate(
-            format: "label CONTAINS %@", "Keep the current purchase flow usable while introducing explicit invoice payment."
+            format: "value CONTAINS %@", "Keep the current purchase flow usable while introducing explicit invoice payment."
         )).firstMatch
         XCTAssertTrue(contents.waitForExistence(timeout: 5))
         app.buttons["Done"].click()
@@ -155,7 +155,7 @@ final class MultplxUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts[request].exists)
         XCTAssertFalse(send.isEnabled)
         let internalOutput = app.staticTexts.matching(NSPredicate(
-            format: "label CONTAINS %@ OR label CONTAINS %@",
+            format: "value CONTAINS %@ OR value CONTAINS %@",
             "Fixture internal operational message", "Fixture internal tool command"
         ))
         XCTAssertEqual(internalOutput.count, 0)
@@ -185,7 +185,16 @@ final class MultplxUITests: XCTestCase {
             "PATH": fixture + "/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         ]
         if connectedChat {
-            environment.merge(try prepareChatFixture(in: fixture)) { _, new in new }
+            let root = fixture + "/chat"
+            environment.merge([
+                "CODEX_HOME": root + "/Codex Home",
+                "MX_HOME": root + "/Workspace",
+                "MX_MACOS_EXECUTABLE": root + "/mx",
+                "MX_TEST_CHAT_HOME": root + "/Workspace",
+                "MX_TEST_CHAT_ROOT": root,
+                "MX_TEST_CHAT_VIZ_EXECUTABLE": fixture + "/bin/mx",
+                "PATH": root + ":/usr/bin:/bin:/usr/sbin:/sbin"
+            ]) { _, new in new }
         }
         app.launchEnvironment = environment
         addTeardownBlock { @MainActor in
@@ -206,50 +215,5 @@ final class MultplxUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.windows["Multplx"].waitForExistence(timeout: 10))
         return app
-    }
-
-    private func prepareChatFixture(in fixture: String) throws -> [String: String] {
-        let root = URL(fileURLWithPath: fixture, isDirectory: true).appendingPathComponent("chat", isDirectory: true)
-        let home = root.appendingPathComponent("Workspace", isDirectory: true)
-        let state = home.appendingPathComponent("state", isDirectory: true)
-        let codex = root.appendingPathComponent("Codex Home", isDirectory: true)
-        let control = codex.appendingPathComponent("app-server-control", isDirectory: true)
-        try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: control, withIntermediateDirectories: true)
-        try Data().write(to: control.appendingPathComponent("app-server-control.sock"))
-
-        // Bind the fixture to this test process to exercise the application's owner verification.
-        let pid = ProcessInfo.processInfo.processIdentifier
-        let identity = Process()
-        identity.executableURL = URL(fileURLWithPath: "/bin/ps")
-        identity.arguments = ["-p", String(pid), "-o", "lstart=", "-o", "command="]
-        identity.environment = ["LC_ALL": "C"]
-        let output = Pipe()
-        identity.standardOutput = output
-        try identity.run()
-        let description = output.fileHandleForReading.readDataToEndOfFile()
-        identity.waitUntilExit()
-        XCTAssertEqual(identity.terminationStatus, 0)
-        let marker = String(decoding: description, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        XCTAssertFalse(marker.isEmpty)
-
-        let binding: [String: Any] = [
-            "thread": "7591f52a-4782-436e-b841-2c353913a0c3",
-            "codex_home": codex.path,
-            "executable": root.appendingPathComponent("codex").path,
-            "owner": ["pid": pid, "marker": marker]
-        ]
-        try JSONSerialization.data(withJSONObject: binding).write(to: state.appendingPathComponent(".codex-idle-hook-ready.json"))
-        try "\(pid)\n".write(to: state.appendingPathComponent(".lock"), atomically: true, encoding: .utf8)
-        try Data().write(to: root.appendingPathComponent("live"))
-        return [
-            "CODEX_HOME": codex.path,
-            "MX_HOME": home.path,
-            "MX_MACOS_EXECUTABLE": root.appendingPathComponent("mx").path,
-            "MX_TEST_CHAT_HOME": home.path,
-            "MX_TEST_CHAT_ROOT": root.path,
-            "MX_TEST_CHAT_VIZ_EXECUTABLE": fixture + "/bin/mx",
-            "PATH": root.path + ":/usr/bin:/bin:/usr/sbin:/sbin"
-        ]
     }
 }

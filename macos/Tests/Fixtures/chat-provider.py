@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import struct
+import subprocess
 import sys
 
 
@@ -194,14 +195,15 @@ def stdio():
             if flag("hold-list"):
                 continue
             cwd = params["cwd"]
-            current = saved(thread, home, "  Latest conversation  ", 100)
+            workspace = Path(cwd).resolve() == home.resolve()
+            current = saved(thread, cwd if workspace else home, "  Latest conversation  ", 100)
             past = saved(older, runtime, "\u2063MULTPLX_OP: Hidden", 50)
             if flag("repeat-cursor"):
                 replies = [respond(request, data=[current], nextCursor="again")]
-            elif cwd == str(home) and params.get("cursor") is None:
-                replies = [respond(request, data=[current, saved(other, home, "Worker", 120, agentRole="worker"),
-                           saved(other, home, "Child", 130, parentThreadId=thread)], nextCursor="next")]
-            elif cwd == str(home):
+            elif workspace and params.get("cursor") is None:
+                replies = [respond(request, data=[current, saved(other, cwd, "Worker", 120, agentRole="worker"),
+                           saved(other, cwd, "Child", 130, parentThreadId=thread)], nextCursor="next")]
+            elif workspace:
                 replies = [respond(request, data=[current, saved(other, root / "Foreign", "Unrelated", 140)])]
             else:
                 replies = [respond(request, data=[past, saved("corrupted-id", runtime, "Invalid", 150)])]
@@ -227,7 +229,26 @@ def stdio():
             print(text[12:], flush=True)
 
 
-if invoked == "mx" and arguments[0] == "viz" and os.environ.get("MX_TEST_CHAT_VIZ_EXECUTABLE"):
+def prepare_native_ui(pid):
+    state = home / "state"
+    state.mkdir(parents=True)
+    control = Path(codex_home) / "app-server-control"
+    control.mkdir(parents=True)
+    (control / "app-server-control.sock").touch()
+    # The shell wrapper owns the fixture and remains live until XCUITest exits.
+    marker = subprocess.check_output(["/bin/ps", "-p", str(pid), "-o", "lstart=", "-o", "command="],
+                                     env={"LC_ALL": "C"}, text=True).lstrip().rstrip("\n")
+    assert marker
+    binding = dict(thread=thread, codex_home=codex_home, executable=str(root / "codex"),
+                   owner=dict(pid=pid, marker=marker))
+    (state / ".codex-idle-hook-ready.json").write_text(json.dumps(binding), encoding="utf-8")
+    (state / ".lock").write_text(f"{pid}\n", encoding="utf-8")
+    (root / "live").touch()
+
+
+if invoked == "codex" and arguments[0] == "prepare-native-ui":
+    prepare_native_ui(int(arguments[1]))
+elif invoked == "mx" and arguments[0] == "viz" and os.environ.get("MX_TEST_CHAT_VIZ_EXECUTABLE"):
     runtime_executable = os.environ["MX_TEST_CHAT_VIZ_EXECUTABLE"]
     os.execv(runtime_executable, [runtime_executable] + arguments)
 elif invoked == "mx" and arguments[0] == "primary-observation":
