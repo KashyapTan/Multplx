@@ -1,0 +1,76 @@
+#!/bin/bash
+# Exercise the signed Multplx application with native macOS XCUITest.
+set -euo pipefail
+directory=$(cd "$(dirname "$0")" && pwd)
+if [[ ${1:-} == --help || $# -gt 2 ]]; then
+  echo "Usage: $0 [Multplx.app] [result.xcresult]"
+  [[ $# -le 2 ]]
+  exit
+fi
+if pgrep -x Multplx >/dev/null; then
+  echo "Quit the running Multplx app before running its UI tests." >&2
+  exit 1
+fi
+xcodebuild -version
+app=$(realpath "${1:-"$directory/dist/Multplx.app"}")
+codesign --verify --strict "$app"
+
+result=${2:-}
+if [[ -z "$result" ]]; then
+  mkdir -p "$directory/dist"
+  result="$(mktemp -d "$directory/dist/ui-results.XXXXXXXX")/Multplx.xcresult"
+fi
+mkdir -p "$(dirname "$result")"
+result="$(cd "$(dirname "$result")" && pwd)/$(basename "$result")"
+
+scratch=$(realpath "$(mktemp -d "${TMPDIR:-/tmp}/multplx-ui.XXXXXXXX")")
+fixture="$scratch/workspace"
+connected="$fixture/chat"
+mkdir -p "$fixture/user" "$fixture/codex" "$connected"
+fixture_env=(
+  /usr/bin/env -i "HOME=$fixture/user" "PATH=/usr/bin:/bin:/usr/sbin:/sbin"
+  "XDG_BIN_HOME=$fixture/bin" "XDG_CONFIG_HOME=$fixture/config" "XDG_DATA_HOME=$fixture/data"
+)
+cleanup() {
+  local status=$? workspace retained=0
+  trap - EXIT
+  for workspace in "$fixture/data/multplx/home" "$connected/Workspace"; do
+    if [[ -e "$workspace/state/.viz/server.run" ]]; then
+      "${fixture_env[@]}" "MX_HOME=$workspace" "$fixture/bin/mx" viz stop || retained=1
+    fi
+  done
+  if (( retained )); then
+    echo "Could not stop a fixture Viz process. Kept $scratch for diagnosis." >&2
+    exit 1
+  fi
+  rm -rf "$scratch"
+  exit "$status"
+}
+trap cleanup EXIT
+
+"${fixture_env[@]}" /bin/bash "$app/Contents/Resources/RuntimeSetup.sh" install
+provider="$directory/Tests/Fixtures/chat-provider.py"
+install -m 755 "$provider" "$fixture/bin/codex"
+touch "$fixture/strict-history-path"
+for command in mx multplx codex; do install -m 755 "$provider" "$connected/$command"; done
+"${fixture_env[@]}" "MX_TEST_CHAT_ROOT=$connected" "CODEX_HOME=$connected/Codex Home" \
+  "$connected/codex" prepare-native-ui "$$"
+for key in "${!MX_@}"; do unset "$key"; done
+echo "Native UI results: $result"
+status=0
+xcodebuild test \
+  -project "$directory/MultplxUITests.xcodeproj" -scheme MultplxUITests \
+  -destination "platform=macOS,arch=$(uname -m)" -parallel-testing-enabled NO \
+  -derivedDataPath "$scratch/DerivedData" -resultBundlePath "$result" \
+  "MULTPLX_APP_PATH=$app" "MULTPLX_FIXTURE_PATH=$fixture" || status=$?
+if (( status )); then
+  /usr/bin/log show --last 3m --style compact \
+    --predicate 'subsystem == "com.kashyaptan.multplx" AND category == "Sample graph"' || true
+  for log in "$fixture/calls.jsonl" "$connected/calls.jsonl"; do
+    if [[ -f "$log" ]]; then
+      echo "Recorded calls in $log"
+      tail -50 "$log"
+    fi
+  done
+fi
+exit "$status"

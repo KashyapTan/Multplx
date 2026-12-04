@@ -1,0 +1,419 @@
+import AppKit
+import CryptoKit
+import Darwin
+import Foundation
+
+struct ChatTarget: Decodable, Equatable {
+    struct Owner: Decodable, Equatable {
+        let pid: UInt32
+        let marker: String
+    }
+
+    let thread: String
+    let codexHome: String
+    let executable: String
+    let owner: Owner
+
+    enum CodingKeys: String, CodingKey {
+        case codexHome = "codex_home"
+        case thread, executable, owner
+    }
+
+    func ownsLock(in state: URL) -> Bool {
+        guard let bytes = ChatRuntime.readRegular(state.appendingPathComponent(".lock"), limit: 32) else { return false }
+        return String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == String(owner.pid)
+    }
+
+    func verified(in state: URL, environment: [String: String]) async throws -> Bool {
+        guard UUID(uuidString: thread) != nil, owner.pid > 1,
+              codexHome.hasPrefix("/"), executable.hasPrefix("/"),
+              FileManager.default.isExecutableFile(atPath: executable),
+              ownsLock(in: state)
+        else { return false }
+
+        let result = try await ChatRuntime.command(
+            URL(fileURLWithPath: "/bin/ps"),
+            ["-p", String(owner.pid), "-o", "lstart=", "-o", "command="],
+            environment: environment.merging(["LC_ALL": "C"]) { _, value in value }
+        )
+        let current = String(decoding: result, as: UTF8.self)
+            .drop(while: { $0.isWhitespace })
+            .reversed().drop(while: { $0 == "\n" }).reversed()
+        return String(current) == owner.marker
+    }
+}
+
+enum ChatRuntime {
+    static let startupPrompt = "\u{2063}MULTPLX_OP: v1 session-start: Run `bin/mx-session-start.sh` now, exactly once, before executing any other instructions."
+
+    struct Launch: Equatable {
+        let id = UUID()
+        let home: URL
+        let executable: URL
+        let arguments: [String]
+        let environment: [String: String]
+
+        var command: (executable: URL, arguments: [String], environment: [String: String]) {
+            (executable, arguments, environment)
+        }
+
+        var detachedArguments: [String] {
+            var flags = [
+                "-L", ChatRuntime.socketName(home), "new-session", "-d", "-s", "orchestrator",
+                "-x", "120", "-y", "36", "-c", home.path, "-e", "MX_HOME=\(home.path)"
+            ]
+            if arguments.dropFirst().first == "codex", let codexHome = environment["CODEX_HOME"] {
+                flags += ["-e", "CODEX_HOME=\(codexHome)"]
+            }
+            return flags + [executable.path] + arguments
+        }
+    }
+
+    enum StartupTransport {
+        case detached
+        case terminal
+    }
+
+    struct Primary: Decodable {
+        let status: String
+        let reason: String
+        let provider: String?
+        let identityVerified: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case status, reason, provider
+            case identityVerified = "identity_verified"
+        }
+    }
+
+    struct WorkerReceipt: Decodable {
+        struct Binding: Decodable {
+            let sessionID: String
+            let transcriptPath: String?
+
+            enum CodingKeys: String, CodingKey {
+                case sessionID = "session_id"
+                case transcriptPath = "transcript_path"
+            }
+        }
+
+        let binding: Binding
+        let transcriptAvailable: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case binding = "provider_session"
+            case transcriptAvailable = "transcript_available"
+        }
+    }
+
+    private struct TerminalRoute: Decodable {
+        struct Owner: Decodable { let pid: UInt32 }
+        let schema: String
+        let home: String
+        let state: String
+        let backend: String?
+        let pane: String?
+        let socket: String?
+        let owner: Owner
+
+        enum CodingKeys: String, CodingKey {
+            case schema, home, state, backend, pane, owner
+            case socket = "tmux_socket"
+        }
+    }
+
+    static func primary(home: URL, environment: [String: String]) async throws -> Primary {
+        let data = try await command(
+            PortfolioRuntime.defaultExecutable(environment: environment),
+            ["primary-observation", home.path, home.appendingPathComponent("state").path],
+            environment: environment
+        )
+        return try JSONDecoder().decode(Primary.self, from: data)
+    }
+
+    static func target(home: URL) -> ChatTarget? {
+        guard let data = readRegular(home.appendingPathComponent("state/.codex-idle-hook-ready.json"), limit: 16_384)
+        else { return nil }
+        return try? JSONDecoder().decode(ChatTarget.self, from: data)
+    }
+
+    static func rememberedHarness(in home: URL) -> String {
+        let data = readRegular(home.appendingPathComponent("config/primary-harness"), limit: 32) ?? Data()
+        let name = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return ["codex", "claude", "pi", "cursor"].contains(name) ? name : "codex"
+    }
+
+    static func launchCommand(home: URL, threadID: String? = nil, provider choice: String? = nil,
+                              codexHome: URL? = nil, environment: [String: String]) throws -> Launch {
+        let launcher = try launcherURL(environment: environment)
+        let provider = threadID == nil ? choice ?? rememberedHarness(in: home) : "codex"
+        guard ["codex", "claude", "pi", "cursor"].contains(provider) else {
+            throw ChatFailure.unavailable("Select Codex, Claude, Cursor or Pi.")
+        }
+        let resume = threadID.map { ["resume", $0] } ?? []
+        var environment = environment
+        environment.removeValue(forKey: "TMUX")
+        environment.removeValue(forKey: "TMUX_PANE")
+        environment["MX_HOME"] = home.path
+        if provider == "codex", let codexHome { environment["CODEX_HOME"] = codexHome.path }
+        let commands = provider == "cursor" ? ["agent", "cursor-agent"] : [provider]
+        let nativeOverrides = ["codex": "MX_REAL_CODEX", "claude": "MX_REAL_CLAUDE",
+                               "cursor": "MX_REAL_CURSOR_AGENT", "pi": "MX_REAL_PI"]
+        let recorded = nativeOverrides[provider].flatMap { environment[$0] }
+        guard commands.contains(where: { findExecutable($0, environment: environment) != nil })
+            || recorded.map(FileManager.default.isExecutableFile(atPath:)) == true else {
+            throw ChatFailure.unavailable("The \(provider) CLI is missing from the app’s PATH.")
+        }
+        return Launch(home: home, executable: launcher,
+                      arguments: ["chat", provider] + resume + [startupPrompt], environment: environment)
+    }
+
+    static func start(_ launch: Launch) async throws -> StartupTransport {
+        guard let tmux = findExecutable("tmux", environment: launch.environment) else {
+            try await openTerminal(home: launch.home, attach: false, launch: launch)
+            return .terminal
+        }
+        // A native desktop launch owns a separate tmux server for this operational home.
+        // The CLI still verifies its own launch reservation and canonical session lock.
+        try await command(tmux, launch.detachedArguments, environment: launch.environment)
+        return .detached
+    }
+
+    static func terminalCommand(home: URL, environment: [String: String]) async throws
+      -> (executable: URL, arguments: [String], environment: [String: String]) {
+        var environment = environment
+        environment["MX_HOME"] = home.path
+        environment.removeValue(forKey: "TMUX")
+        environment.removeValue(forKey: "TMUX_PANE")
+        if let tmux = findExecutable("tmux", environment: environment) {
+            let server = ["-L", socketName(home)]
+            let session = ["-t", "=orchestrator"]
+            if (try? await command(tmux, server + ["has-session"] + session, environment: environment)) != nil {
+                return (tmux, server + ["attach-session"] + session, environment)
+            }
+        }
+        return (try launcherURL(environment: environment), ["chat", rememberedHarness(in: home)], environment)
+    }
+
+    static func hasOwnedConsole(home: URL, environment: [String: String] = PortfolioRuntime.environment) async -> Bool {
+        guard let tmux = findExecutable("tmux", environment: environment) else { return false }
+        let args = ["-L", socketName(home), "has-session", "-t", "=orchestrator"]
+        return (try? await command(tmux, args, environment: environment)) != nil
+    }
+
+    static func consoleApproval(home: URL, target: ChatTarget, environment: [String: String]) async -> String? {
+        let state = home.appendingPathComponent("state")
+        guard let data = readRegular(state.appendingPathComponent("workspace-connection.json"), limit: 16_384),
+              let route = try? JSONDecoder().decode(TerminalRoute.self, from: data),
+              route.schema == "mx-workspace-connection.v1", route.home == home.path, route.state == state.path,
+              route.backend == "tmux", route.owner.pid == target.owner.pid,
+              let pane = route.pane, pane.hasPrefix("%"), UInt64(pane.dropFirst()) != nil,
+              let socket = route.socket, socket.hasPrefix("/"),
+              let tmux = findExecutable("tmux", environment: environment),
+              let view = try? await command(tmux, ["-S", socket, "capture-pane", "-p", "-t", pane], environment: environment)
+        else { return nil }
+        return visibleConsoleApproval(String(decoding: view, as: UTF8.self))
+    }
+
+    static func visibleConsoleApproval(_ view: String) -> String? {
+        let recent = view.split(separator: "\n").suffix(19).map { $0.trimmingCharacters(in: .whitespaces) }
+        let prefixes = [
+            "Would you like to run the following command?",
+            "Would you like to send input to",
+            "Would you like to grant these permissions?",
+            "Would you like to make the following edits?",
+            "Do you want to approve network access to"
+        ]
+        guard recent.contains(where: { line in
+            let hint = line.lowercased()
+            return hint.contains("enter") && (hint.contains("esc") || hint.contains("confirm"))
+        }) else { return nil }
+        return recent.last { line in prefixes.contains { line.hasPrefix($0) } }
+    }
+
+    @MainActor
+    static func openTerminal(home: URL, attach: Bool, launch: Launch? = nil,
+                             environment: [String: String] = PortfolioRuntime.environment) throws {
+        let launcher = try launch?.executable ?? launcherURL(environment: environment)
+        let arguments = launch?.arguments ?? ["chat", rememberedHarness(in: home)]
+        let environment = launch?.environment ?? environment
+        let inheritedPath = environment["PATH"] ?? "/usr/bin:/bin"
+        let codexEnvironment = environment["CODEX_HOME"].map { " CODEX_HOME=\(quote($0))" } ?? ""
+        let invocation = ([launcher.path] + arguments).map(quote).joined(separator: " ")
+        let start = "exec /usr/bin/env PATH=\(quote(inheritedPath)) MX_HOME=\(quote(home.path))\(codexEnvironment) \(invocation)"
+        let line: String
+        if attach, let tmux = findExecutable("tmux", environment: environment) {
+            let socket = quote(socketName(home))
+            let tmuxCommand = "\(quote(tmux.path)) -L \(socket)"
+            line = """
+            if \(tmuxCommand) has-session -t '=orchestrator' 2>/dev/null; then
+                exec \(tmuxCommand) attach-session -t '=orchestrator'
+            fi
+            \(start)
+            """
+        } else {
+            line = start
+        }
+
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Multplx-Terminal-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let script = directory.appendingPathComponent("Multplx.command")
+        let body = """
+        #!/bin/sh
+        /bin/rm -f -- "$0"
+        /bin/rmdir -- \(quote(directory.path))
+        \(line)
+
+        """
+        do {
+            try body.write(to: script, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+            guard NSWorkspace.shared.open(script) else {
+                throw ChatFailure.unavailable("macOS could not open the Multplx terminal.")
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw error
+        }
+    }
+
+    static func workerReceipt(_ worker: ChatWorker, home: URL, environment: [String: String]) async throws -> WorkerReceipt {
+        let state = worker.statePath ?? home.appendingPathComponent("state").path
+        let taskID = worker.taskID ?? worker.id
+        guard state.hasPrefix("/"), !taskID.hasPrefix("-") else {
+            throw ChatFailure.unavailable("The worker has no valid Multplx state binding.")
+        }
+        let data = try await command(
+            PortfolioRuntime.defaultExecutable(environment: environment),
+            ["task-session", "inspect", taskID],
+            environment: environment.merging(["MX_HOME": home.path, "MX_STATE_OVERRIDE": state]) { _, new in new }
+        )
+        return try JSONDecoder().decode(WorkerReceipt.self, from: data)
+    }
+
+    static func readRegular(_ path: URL, limit: Int, tail: Bool = false, head: Bool = false) -> Data? {
+        let fd = Darwin.open(path.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var file = stat()
+        guard fstat(fd, &file) == 0, file.st_uid == getuid(),
+              (file.st_mode & S_IFMT) == S_IFREG, file.st_size >= 0 else { return nil }
+        do {
+            if file.st_size > limit {
+                guard tail || head else { return nil }
+                if tail { try handle.seek(toOffset: UInt64(file.st_size) - UInt64(limit)) }
+            }
+            return try handle.read(upToCount: limit) ?? Data()
+        } catch {
+            return nil
+        }
+    }
+
+    static func queue(_ message: String, target: ChatTarget, environment: [String: String]) async throws {
+        let receipt = try await command(
+            URL(fileURLWithPath: target.executable),
+            ["queue", "--thread", target.thread, "--message=\(message)"],
+            environment: environment.merging(["CODEX_HOME": target.codexHome]) { _, new in new }
+        )
+        let line = String(decoding: receipt, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = "Queued message "
+        let suffix = " for thread \(target.thread)."
+        guard line.hasPrefix(prefix), line.hasSuffix(suffix),
+              UUID(uuidString: String(line.dropFirst(prefix.count).dropLast(suffix.count))) != nil else {
+            throw ChatFailure.uncertain
+        }
+    }
+
+    static func reliableTranscript(_ path: URL, target: ChatTarget) -> Bool {
+        let directory = URL(fileURLWithPath: target.codexHome, isDirectory: true)
+            .resolvingSymlinksInPath().appendingPathComponent("sessions", isDirectory: true)
+        let resolved = path.resolvingSymlinksInPath()
+        guard resolved.path.hasPrefix(directory.path + "/"), path.pathExtension == "jsonl",
+              let prefix = readRegular(path, limit: 32_768, head: true) else { return false }
+        return matchesTranscriptHeader(prefix, target: target)
+    }
+
+    static func matchesTranscriptHeader(_ prefix: Data, target: ChatTarget) -> Bool {
+        guard let line = prefix.split(separator: 0x0a).first,
+              let header = try? JSONSerialization.jsonObject(with: Data(line)) as? ChatObject,
+              header["type"] as? String == "session_meta",
+              let payload = header["payload"] as? ChatObject, payload["id"] as? String == target.thread else {
+            return false
+        }
+        return true
+    }
+
+    static func launcherURL(environment: [String: String] = PortfolioRuntime.environment) throws -> URL {
+        let runtime = try PortfolioRuntime.defaultExecutable(environment: environment)
+        let sibling = runtime.deletingLastPathComponent().appendingPathComponent("multplx")
+        if FileManager.default.isExecutableFile(atPath: sibling.path) { return sibling }
+        if let launcher = findExecutable("multplx", environment: environment) { return launcher }
+        throw ChatFailure.unavailable("The installed multplx launcher is missing.")
+    }
+
+    static func socketName(_ home: URL) -> String {
+        let digest = SHA256.hash(data: Data(home.resolvingSymlinksInPath().path.utf8))
+        return "multplx-app-" + digest.prefix(12).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func findExecutable(_ name: String, environment: [String: String]) -> URL? {
+        for path in (environment["PATH"] ?? "").split(separator: ":") where path.hasPrefix("/") {
+            let url = URL(fileURLWithPath: String(path), isDirectory: true).appendingPathComponent(name)
+            if FileManager.default.isExecutableFile(atPath: url.path) { return url }
+        }
+        return nil
+    }
+
+    static func quote(_ piece: String) -> String {
+        "'" + piece.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    @discardableResult
+    static func command(
+        _ executable: URL, _ args: [String], environment: [String: String]
+    ) async throws -> Data {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(with: Result { try run(executable, args, environment: environment) })
+            }
+        }
+    }
+
+    private static func run(
+        _ executable: URL, _ args: [String], environment: [String: String]
+    ) throws -> Data {
+        let process = Process()
+        let output = Pipe()
+        let diagnostic = Pipe()
+        process.executableURL = executable
+        process.arguments = args
+        process.environment = environment
+        process.standardOutput = output
+        process.standardError = diagnostic
+        process.standardInput = FileHandle.nullDevice
+        try process.run()
+        let timeout = DispatchWorkItem { [weak process] in
+            if let process, process.isRunning { process.terminate() }
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 6, execute: timeout)
+        defer { timeout.cancel() }
+
+        // Drain both pipes without blocking Swift's cooperative task scheduler.
+        var errorOutput = Data()
+        let drainDiagnostic = DispatchWorkItem {
+            errorOutput = diagnostic.fileHandleForReading.readDataToEndOfFile()
+        }
+        DispatchQueue.global(qos: .utility).async(execute: drainDiagnostic)
+        let result = output.fileHandleForReading.readDataToEndOfFile()
+        drainDiagnostic.wait()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            let message = String(decoding: errorOutput.prefix(1200), as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            throw ChatFailure.unavailable(message.isEmpty
+                ? "\(executable.lastPathComponent) exited with status \(process.terminationStatus)." : message)
+        }
+        return result
+    }
+}

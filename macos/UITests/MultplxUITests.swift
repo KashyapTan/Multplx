@@ -1,0 +1,249 @@
+import Foundation
+import XCTest
+
+final class MultplxUITests: XCTestCase {
+    private let checkoutTitle = "Add invoice payment to checkout"
+    private let checkoutQuestion = "Should customers need approval for invoices over $5,000, or should all invoice payments use the same approval policy?"
+
+    @MainActor
+    func testZoomAndToggleGraphBranch() throws {
+        let app = try launch(demo: true)
+        XCTAssertTrue(app.staticTexts["Agent hierarchy"].waitForExistence(timeout: 10))
+
+        let zoom = app.staticTexts["graph-zoom-level"]
+        XCTAssertTrue(zoom.waitForExistence(timeout: 5))
+        let fittedZoom = try XCTUnwrap(zoom.value as? String)
+        app.buttons["Zoom in"].click()
+        XCTAssertNotEqual(try XCTUnwrap(zoom.value as? String), fittedZoom)
+        app.buttons["Fit hierarchy"].click()
+        XCTAssertEqual(zoom.value as? String, fittedZoom)
+
+        let checkout = checkoutNode(in: app)
+        let branchID = "agent-branch-/sample/Multplx#task:commerce"
+        let branch = app.buttons[branchID]
+        XCTAssertTrue(checkout.isHittable)
+        XCTAssertTrue(branch.isHittable)
+        XCTAssertTrue(branch.label.hasPrefix("Collapse branch"))
+        let branchFrame = branch.frame
+        branch.click()
+        XCTAssertFalse(checkout.exists)
+
+        let expand = app.buttons.matching(identifier: branchID)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Expand branch (2 hidden)")).firstMatch
+        XCTAssertTrue(expand.waitForExistence(timeout: 5))
+        XCTAssertEqual(expand.frame.midX, branchFrame.midX, accuracy: 1)
+        XCTAssertEqual(expand.frame.midY, branchFrame.midY, accuracy: 1)
+        expand.click()
+        let collapse = app.buttons.matching(identifier: branchID)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Collapse branch")).firstMatch
+        XCTAssertTrue(collapse.waitForExistence(timeout: 5))
+        XCTAssertTrue(checkout.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testOpenTaskDetailsFromGraph() throws {
+        let app = try launch(demo: true)
+        let checkout = checkoutNode(in: app)
+        XCTAssertTrue(checkout.waitForExistence(timeout: 5))
+        checkout.click()
+
+        let openDetails = app.buttons["Open task details"]
+        XCTAssertTrue(openDetails.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts[checkoutQuestion].exists)
+        openDetails.click()
+        let search = app.textFields["task-search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts[checkoutTitle].exists)
+        XCTAssertTrue(app.staticTexts[checkoutQuestion].exists)
+        XCTAssertFalse(app.staticTexts["Agent hierarchy"].exists)
+        let answer = app.buttons["Answer in conversation"]
+        XCTAssertTrue(answer.exists)
+        XCTAssertFalse(answer.isEnabled)
+    }
+
+    @MainActor
+    func testSearchForTaskByArtifactAndReadPreview() throws {
+        let app = try launch(demo: true)
+        app.typeKey("3", modifierFlags: .command)
+        let search = app.textFields["task-search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        let checkout = app.buttons["task-row-/sample/Commerce#task:checkout"]
+        let unrelated = app.buttons["task-row-/sample/Multplx#task:library"]
+        XCTAssertTrue(unrelated.exists)
+        search.click()
+        search.typeText("Accepted brief")
+        XCTAssertTrue(checkout.exists)
+        XCTAssertFalse(unrelated.exists)
+        XCTAssertTrue(app.staticTexts[checkoutTitle].exists)
+        app.buttons["Clear search"].click()
+        XCTAssertTrue(unrelated.waitForExistence(timeout: 5))
+
+        app.buttons["Browse artifacts"].click()
+        let brief = app.buttons["artifact-result-/artifact/data/checkout/brief.md"]
+        XCTAssertTrue(brief.waitForExistence(timeout: 5))
+        brief.click()
+        let contents = app.staticTexts.matching(NSPredicate(
+            format: "value CONTAINS %@", "Keep the current purchase flow usable while introducing explicit invoice payment."
+        )).firstMatch
+        XCTAssertTrue(contents.waitForExistence(timeout: 5))
+        app.buttons["Done"].click()
+        XCTAssertFalse(contents.exists)
+
+        app.buttons["task-project-picker"].click()
+        let studio = app.buttons["task-project-studio"]
+        XCTAssertTrue(studio.waitForExistence(timeout: 5))
+        studio.click()
+        XCTAssertTrue(unrelated.exists)
+        XCTAssertFalse(checkout.exists)
+        let archived = app.buttons["task-row-/sample/Multplx#task:docs"]
+        XCTAssertFalse(archived.exists)
+        let heading = app.descendants(matching: .any).matching(identifier: "task-history-heading").firstMatch
+        XCTAssertTrue(heading.exists)
+        heading.click()
+        XCTAssertTrue(archived.waitForExistence(timeout: 5))
+        archived.click()
+        XCTAssertTrue(app.staticTexts["Document local setup"].exists)
+    }
+
+    @MainActor
+    func testSampleChatAndNotificationSettings() throws {
+        let app = try launch(demo: true)
+        app.typeKey("1", modifierFlags: .command)
+        XCTAssertTrue(app.staticTexts["Open Multplx normally to connect your conversation."].waitForExistence(timeout: 5))
+
+        app.typeKey(",", modifierFlags: .command)
+        let notifications = app.descendants(matching: .any).matching(identifier: "notification-preference").firstMatch
+        XCTAssertTrue(notifications.waitForExistence(timeout: 5))
+        XCTAssertTrue(notifications.isEnabled)
+    }
+
+    @MainActor
+    func testPackagedRuntimeOpensChatAndWorkspace() throws {
+        let app = try launch(demo: false)
+        let chatTitle = app.staticTexts["Orchestrator"]
+        XCTAssertTrue(chatTitle.waitForExistence(timeout: 20))
+        XCTAssertTrue(app.buttons["Resume Conversation"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["No agents are running"].exists)
+        let send = app.windows["Multplx"].buttons["Send"]
+        XCTAssertTrue(send.exists)
+        let composer = app.descendants(matching: .any).matching(identifier: "chat-composer").firstMatch
+        XCTAssertTrue(composer.exists)
+        composer.click()
+        composer.typeText("Keep this as a draft")
+        XCTAssertEqual(composer.value as? String, "Keep this as a draft")
+        XCTAssertFalse(send.isEnabled)
+
+        app.buttons["Resume Conversation"].click()
+        let saved = app.staticTexts["Latest conversation"]
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["Worker"].exists)
+        saved.click()
+        XCTAssertTrue(app.staticTexts["Saved request"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Saved answer"].waitForExistence(timeout: 5))
+        app.buttons["Done"].click()
+
+        app.toolbars.buttons["Workspace setup"].click()
+        XCTAssertTrue(app.staticTexts["Multplx installed"].waitForExistence(timeout: 10))
+        let testBundle = Bundle(for: MultplxUITests.self)
+        let fixture = try XCTUnwrap(testBundle.object(forInfoDictionaryKey: "MultplxFixturePath") as? String)
+        XCTAssertTrue(app.staticTexts[fixture + "/bin/multplx"].exists)
+        app.buttons["Done"].click()
+
+        app.typeKey("3", modifierFlags: .command)
+        XCTAssertTrue(app.staticTexts["No active tasks"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["Select a task"].exists)
+        app.typeKey("1", modifierFlags: .command)
+        XCTAssertTrue(chatTitle.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testSendMessageAndReadStreamedReply() throws {
+        let app = try launch(demo: false, connectedChat: true)
+        app.typeKey("2", modifierFlags: .command)
+        XCTAssertTrue(app.staticTexts["Agent hierarchy"].waitForExistence(timeout: 20))
+        app.typeKey("1", modifierFlags: .command)
+        XCTAssertTrue(app.staticTexts["Previous response"].waitForExistence(timeout: 20))
+        let composer = app.descendants(matching: .any).matching(identifier: "chat-composer").firstMatch
+        let send = app.windows["Multplx"].buttons["Send"]
+        XCTAssertTrue(composer.exists)
+        XCTAssertTrue(send.exists)
+        XCTAssertFalse(send.isEnabled)
+
+        let request = "Send from the Mac app"
+        composer.click()
+        composer.typeText(request)
+        XCTAssertTrue(send.isEnabled)
+        send.click()
+
+        let reply = app.staticTexts["Streamed reply from the fixture."]
+        XCTAssertTrue(reply.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts[request].exists)
+        XCTAssertFalse(send.isEnabled)
+        let internalOutput = app.staticTexts.matching(NSPredicate(
+            format: "value CONTAINS %@ OR value CONTAINS %@",
+            "Fixture internal operational message", "Fixture internal tool command"
+        ))
+        XCTAssertEqual(internalOutput.count, 0)
+    }
+
+    @MainActor
+    private func checkoutNode(in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", checkoutTitle + ",")).firstMatch
+    }
+
+    @MainActor
+    private func launch(demo: Bool, connectedChat: Bool = false) throws -> XCUIApplication {
+        continueAfterFailure = false
+        let testBundle = Bundle(for: MultplxUITests.self)
+        let path = try XCTUnwrap(testBundle.object(forInfoDictionaryKey: "MultplxApplicationPath") as? String)
+        let fixture = try XCTUnwrap(testBundle.object(forInfoDictionaryKey: "MultplxFixturePath") as? String)
+        let app = XCUIApplication(url: URL(fileURLWithPath: path, isDirectory: true))
+        app.launchArguments = ["-ApplePersistenceIgnoreState", "YES", "-alertsEnabled", "NO"]
+        if demo { app.launchArguments.append("--demo") }
+        var environment = [
+            "HOME": fixture + "/user",
+            "CFFIXED_USER_HOME": fixture + "/user",
+            "CODEX_HOME": fixture + "/codex",
+            "XDG_BIN_HOME": fixture + "/bin",
+            "XDG_CONFIG_HOME": fixture + "/config",
+            "XDG_DATA_HOME": fixture + "/data",
+            "MX_HOME": fixture + "/data/multplx/home",
+            "MX_MACOS_EXECUTABLE": fixture + "/bin/mx",
+            "MX_TEST_CHAT_HOME": fixture + "/data/multplx/home",
+            "MX_TEST_CHAT_ROOT": fixture,
+            "MX_VIZ_IDLE_SECS": "30",
+            "PATH": fixture + "/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        ]
+        if connectedChat {
+            let root = fixture + "/chat"
+            environment.merge([
+                "CODEX_HOME": root + "/Codex Home",
+                "MX_HOME": root + "/Workspace",
+                "MX_MACOS_EXECUTABLE": root + "/mx",
+                "MX_TEST_CHAT_HOME": root + "/Workspace",
+                "MX_TEST_CHAT_ROOT": root,
+                "MX_TEST_CHAT_VIZ_EXECUTABLE": fixture + "/bin/mx",
+                "PATH": root + ":/usr/bin:/bin:/usr/sbin:/sbin"
+            ]) { _, new in new }
+        }
+        app.launchEnvironment = environment
+        addTeardownBlock { @MainActor in
+            if app.state != .notRunning {
+                if (self.testRun?.failureCount ?? 0) > 0 {
+                    let screenshot = XCTAttachment(screenshot: app.screenshot())
+                    screenshot.name = "Multplx window at failure"
+                    screenshot.lifetime = .keepAlways
+                    self.add(screenshot)
+                    let hierarchy = XCTAttachment(string: app.debugDescription)
+                    hierarchy.name = "Multplx accessibility hierarchy at failure"
+                    hierarchy.lifetime = .keepAlways
+                    self.add(hierarchy)
+                }
+                app.terminate()
+            }
+        }
+        app.launch()
+        XCTAssertTrue(app.windows["Multplx"].waitForExistence(timeout: 10))
+        return app
+    }
+}
