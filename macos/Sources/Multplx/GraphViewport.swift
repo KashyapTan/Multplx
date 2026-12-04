@@ -323,7 +323,9 @@ private struct GraphScrollEvents: NSViewRepresentable {
             super.viewDidMoveToWindow()
             stopMonitoring()
             if window != nil {
-                monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .magnify, .smartMagnify]) { [weak self] event in
+                var events: NSEvent.EventTypeMask = [.scrollWheel, .magnify, .smartMagnify]
+                if CommandLine.arguments.contains("--demo") { events.insert(.leftMouseDown) }
+                monitor = NSEvent.addLocalMonitorForEvents(matching: events) { [weak self] event in
                     guard let self else { return event }
                     return self.handle(event)
                 }
@@ -341,6 +343,13 @@ private struct GraphScrollEvents: NSViewRepresentable {
             let location = convert(event.locationInWindow, from: nil)
             guard visibleRect.contains(location) else { return event }
             switch event.type {
+            case .leftMouseDown:
+                if let content = window.contentView, let container = content.superview {
+                    let point = container.convert(event.locationInWindow, from: nil)
+                    let hit = content.hitTest(point).map { String(describing: type(of: $0)) } ?? "none"
+                    sampleGraphLog.notice("Graph pointer hit AppKit view \(hit, privacy: .public)")
+                }
+                return event
             case .magnify:
                 actions.zoom(1 + event.magnification, location)
             case .smartMagnify:

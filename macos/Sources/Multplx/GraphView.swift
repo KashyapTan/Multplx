@@ -1,9 +1,10 @@
+import AppKit
 import OSLog
 import SwiftUI
 
-struct AgentGraphView: View {
-    private static let branchLog = Logger(subsystem: "com.kashyaptan.multplx", category: "Sample graph")
+let sampleGraphLog = Logger(subsystem: "com.kashyaptan.multplx", category: "Sample graph")
 
+struct AgentGraphView: View {
     let snapshot: PortfolioSnapshot
     var focusedTask: String? = nil
     var isReadOnly = false
@@ -40,7 +41,7 @@ struct AgentGraphView: View {
                     onSetBranchCollapsed: { id, desired in
                         let changed = GraphLayout.setCollapsed(desired, branch: id, in: &collapsed)
                         if isReadOnly {
-                            Self.branchLog.notice("Branch action requested collapsed=\(desired, privacy: .public), changed=\(changed, privacy: .public)")
+                            sampleGraphLog.notice("Branch action requested collapsed=\(desired, privacy: .public), changed=\(changed, privacy: .public)")
                         }
                         return changed
                     },
@@ -275,22 +276,16 @@ struct GraphNodeCard: View {
         .background(background, in: shape)
         .overlay(alignment: .topTrailing) {
             if !compact && hasBranchControl {
-                let isCollapsed = placement.collapsedDescendants > 0
-                Button(action: onToggleBranch) {
-                    Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                        .font(.system(size: 8, weight: .semibold))
-                        .frame(width: 22, height: 22)
-                        .background(foreground.opacity(0.07), in: RoundedRectangle(cornerRadius: 5))
-                        .padding(8)
-                        .contentShape(Rectangle())
+                GraphDisclosureButton(
+                    isCollapsed: placement.collapsedDescendants > 0,
+                    label: "\(branchHelp) for \(node.title)", identifier: "agent-branch-\(node.id)",
+                    tint: foreground, action: onToggleBranch
+                )
+                .frame(width: 38, height: 38)
+                .background {
+                    RoundedRectangle(cornerRadius: 5).fill(foreground.opacity(0.07))
+                        .frame(width: 22, height: 22).allowsHitTesting(false)
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(foreground)
-                .help(branchHelp)
-                .accessibilityLabel("\(branchHelp) for \(node.title)")
-                .accessibilityIdentifier("agent-branch-\(node.id)")
-                .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
-                .id(isCollapsed)
             }
         }
         .overlay {
@@ -306,5 +301,54 @@ struct GraphNodeCard: View {
     private var branchHelp: String {
         if placement.collapsedDescendants > 0 { "Expand branch (\(placement.collapsedDescendants) hidden)" }
         else { "Collapse branch" }
+    }
+}
+
+private struct GraphDisclosureButton: NSViewRepresentable {
+    let isCollapsed: Bool
+    let label: String
+    let identifier: String
+    let tint: Color
+    let action: () -> Void
+
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeNSView(context: Context) -> NSButton {
+        let button = DisclosureButton(frame: .zero)
+        button.isBordered = false
+        button.imagePosition = .imageOnly
+        button.setButtonType(.momentaryChange)
+        button.target = context.coordinator
+        button.action = #selector(Coordinator.activate(_:))
+        return button
+    }
+
+    func updateNSView(_ button: NSButton, context: Context) {
+        button.isEnabled = isEnabled
+        button.image = NSImage(systemSymbolName: isCollapsed ? "chevron.right" : "chevron.down", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 8, weight: .semibold))
+        button.contentTintColor = NSColor(tint)
+        button.toolTip = label
+        button.setAccessibilityIdentifier(identifier)
+        button.setAccessibilityLabel(label)
+        button.setAccessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
+        context.coordinator.action = action
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    final class Coordinator: NSObject {
+        var action: (() -> Void)?
+        @objc func activate(_ sender: NSButton) { action?() }
+    }
+
+    private final class DisclosureButton: NSButton {
+        override func mouseDown(with event: NSEvent) {
+            if CommandLine.arguments.contains("--demo") {
+                let point = convert(event.locationInWindow, from: nil)
+                sampleGraphLog.notice("Native branch mouse down inside=\(self.bounds.contains(point), privacy: .public)")
+            }
+            super.mouseDown(with: event)
+        }
     }
 }
