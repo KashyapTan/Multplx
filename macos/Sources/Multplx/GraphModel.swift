@@ -1,0 +1,192 @@
+import Foundation
+
+struct GraphNode: Identifiable {
+    enum Status {
+        case active, waiting, attention, complete, unavailable
+
+        var symbol: String {
+            switch self {
+            case .active: "circle.fill"
+            case .waiting: "circle.lefthalf.filled"
+            case .attention: "exclamationmark.circle.fill"
+            case .complete: "checkmark.circle"
+            case .unavailable: "circle.dashed"
+            }
+        }
+    }
+
+    let id: String
+    let parentID: String?
+    let title: String
+    let subtitle: String
+    let role: String
+    let symbol: String
+    let status: Status
+    let statusLabel: String
+    let isHistorical: Bool
+    var task: PortfolioTask?
+    var native: PortfolioNativeChild?
+    var primary: PortfolioPrimary?
+    var attention: [PortfolioAttention] = []
+
+    var isRoot: Bool { id == GraphModel.rootID }
+    var branch: GraphLayout.Branch { GraphLayout.Branch(id: id, parentID: parentID, isHistorical: isHistorical) }
+}
+
+struct GraphModel {
+    static let rootID = "graph:orchestrator"
+
+    private struct TaskAddress: Hashable {
+        let home: String
+        let id: String
+    }
+
+    let nodes: [GraphNode]
+    let byID: [String: GraphNode]
+
+    init(_ snapshot: PortfolioSnapshot) {
+        let attention = Dictionary(grouping: snapshot.attention, by: \.taskKey)
+        let tasks = Dictionary(snapshot.tasks.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        let scoped = Set(snapshot.domains.compactMap(\.coordinatorKey))
+        let taskAddresses = Dictionary(grouping: tasks.values, by: {
+            TaskAddress(home: $0.ownerHome ?? snapshot.home, id: $0.taskID)
+        })
+
+        var homeOwners: [String: Set<String>] = [:]
+        for descendant in snapshot.descendants where descendant.valid && descendant.ownershipVerified {
+            if let home = descendant.validatedHome, let parent = descendant.parentTaskKey, tasks[parent] != nil {
+                homeOwners[home, default: []].insert(parent)
+            }
+        }
+        for domain in snapshot.domains {
+            if let home = domain.validatedHome, let parent = domain.coordinatorKey, tasks[parent] != nil {
+                homeOwners[home, default: []].insert(parent)
+            }
+        }
+
+        func parentForTask(_ task: PortfolioTask) -> String {
+            let ownerHome = task.ownerHome ?? snapshot.home
+            if let parentID = task.parentID {
+                let address = TaskAddress(home: task.parentHome ?? ownerHome, id: parentID)
+                if let matches = taskAddresses[address], matches.count == 1, let parent = matches.first, parent.id != task.id {
+                    return parent.id
+                }
+            }
+            if let owners = homeOwners[ownerHome], owners.count == 1, let parent = owners.first, parent != task.id {
+                return parent
+            }
+            return Self.rootID
+        }
+
+        let primary = snapshot.primary
+        let verifiedLive = primary?.status == "live" && primary?.identityVerified == true
+        let rootLabel = switch primary?.status {
+        case "live" where verifiedLive: "Connected"
+        case "stale": "Connection stale"
+        case "unavailable": "Unavailable"
+        case "unregistered": "Unregistered"
+        default: "Connection unknown"
+        }
+        let root = GraphNode(
+            id: Self.rootID, parentID: nil, title: "Orchestrator", subtitle: "Main conversation",
+            role: "Orchestrator", symbol: "point.3.connected.trianglepath.dotted", status: verifiedLive ? .active : .unavailable,
+            statusLabel: rootLabel, isHistorical: false, primary: primary
+        )
+
+        let managed = snapshot.tasks.map { task in
+            let attention = attention[task.id, default: []]
+            let coordinator = scoped.contains(task.id) || task.role.lowercased().contains("coordinator")
+                || task.role.lowercased().contains("orchestrator")
+            let role = coordinator ? "Coordinator" : Self.roleLabel(task.role)
+            let status = Self.taskStatus(task, attention: attention)
+            return GraphNode(
+                id: task.id, parentID: parentForTask(task), title: task.title,
+                subtitle: task.project.id == "unassigned" ? role : "\(role) · \(task.project.name)",
+                role: role, symbol: coordinator ? "point.3.connected.trianglepath.dotted" : Self.taskSymbol(task.role),
+                status: status, statusLabel: status == .attention && attention.contains(where: { $0.kind == .question })
+                    ? "Answer needed" : task.statusLabel,
+                isHistorical: task.isHistory && attention.isEmpty, task: task, attention: attention
+            )
+        }
+
+        let nativeKeys = Set(snapshot.nativeChildren.map(\.key))
+        let native = snapshot.nativeChildren.map { child in
+            let parent = child.parentNativeKey.flatMap { nativeKeys.contains($0) ? $0 : nil } ?? child.parentTaskKey
+            let status: GraphNode.Status = switch child.state {
+            case "result": .complete
+            case "interrupted": .attention
+            case "started": .waiting
+            default: .unavailable
+            }
+            let label = switch child.state {
+            case "started": "Start observed"
+            case "result": "Result observed"
+            case "interrupted": "Interrupted"
+            default: "State unknown"
+            }
+            return GraphNode(
+                id: child.key, parentID: parent, title: child.provider.map { "\(Self.display($0)) subagent" } ?? "Native subagent",
+                subtitle: child.childID, role: "Native subagent", symbol: "terminal", status: status,
+                statusLabel: label, isHistorical: child.historical || child.state == "result", native: child
+            )
+        }
+
+        var seen: Set<String> = []
+        let nodes = ([root] + managed + native).filter { seen.insert($0.id).inserted }
+        self.nodes = nodes
+        self.byID = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) })
+    }
+
+    private static func taskStatus(_ task: PortfolioTask, attention: [PortfolioAttention]) -> GraphNode.Status {
+        if !attention.isEmpty { return .attention }
+        if task.isHistory { return .complete }
+        if task.isReconciliation { return .unavailable }
+        let observed = task.observationQuality == "current" ? task.observationState ?? task.state : task.state
+        switch observed {
+        case "working", "running": return .active
+        case "blocked", "failed", "waiting-human": return .attention
+        default: return .waiting
+        }
+    }
+
+    static func display(_ value: String) -> String {
+        value.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ").capitalized
+    }
+
+    private static func roleLabel(_ role: String) -> String {
+        switch role.lowercased() {
+        case "implementation", "implementer": "Implementer"
+        case "research", "researcher": "Researcher"
+        case "review", "reviewer": "Reviewer"
+        case "test", "tester": "Tester"
+        case "", "unknown": "Agent"
+        default: display(role)
+        }
+    }
+
+    private static func taskSymbol(_ role: String) -> String {
+        switch role.lowercased() {
+        case "implementation", "implementer": "hammer"
+        case "research", "researcher": "magnifyingglass"
+        case "review", "reviewer": "checkmark.seal"
+        case "test", "tester": "checklist"
+        default: "person"
+        }
+    }
+}
+
+struct GraphQuestionIdentity: Hashable {
+    let id: String
+    let taskKey: String
+    let text: String
+    let brief: Int?
+    let workflow: String?
+
+    init(_ item: PortfolioAttention) {
+        id = item.id
+        taskKey = item.taskKey
+        text = item.decision?.question ?? item.text
+        brief = item.decision?.briefRevision
+        workflow = item.decision?.workflowRevision
+    }
+}

@@ -1,0 +1,179 @@
+import SwiftUI
+
+struct SavedConversation: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let date: Date
+
+    init?(_ row: ChatObject, roots: Set<String>) {
+        guard let id = row["id"] as? String, UUID(uuidString: id) != nil,
+              let cwd = row["cwd"] as? String, roots.contains(cwd),
+              !(row["parentThreadId"] is String), !(row["agentRole"] is String) else { return nil }
+        self.id = id
+        date = Date(timeIntervalSince1970: row["updatedAt"] as? Double ?? 0)
+        let label = (row["name"] as? String ?? row["preview"] as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        title = label.isEmpty || ChatTranscript.isOperational(label) ? "Orchestrator conversation" : String(label.prefix(220))
+    }
+}
+
+/// The history connection only reads persisted threads. The managed launcher owns resume.
+@MainActor @Observable final class HistoryLibrary {
+    private(set) var threads: [SavedConversation] = []
+    private(set) var messages: [ChatMessage] = []
+    private(set) var loading = false
+    private(set) var error: String?
+    private(set) var providerHome: URL?
+    private var rpc: ChatRPC?
+    private var roots = Set<String>()
+    private var selection: String?
+
+    func open(_ home: URL) async {
+        close()
+        loading = true
+        error = nil
+        threads = []
+        defer { loading = false }
+        do {
+            let env = PortfolioRuntime.environment
+            guard let codex = ChatRuntime.findExecutable("codex", environment: env) else {
+                throw WorkspaceFailure("Install Codex in Workspace setup to browse Codex conversations.")
+            }
+            let paths = try await ChatRuntime.command(ChatRuntime.launcherURL(), ["paths"], environment: env)
+            roots = [home.path]
+            for line in String(decoding: paths, as: UTF8.self).split(separator: "\n") where line.hasPrefix("root=/") {
+                roots.insert(String(line.dropFirst(5)))
+            }
+            try Task.checkCancellation()
+            let defaultHome = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex").path
+            let codexHome = URL(fileURLWithPath: env["CODEX_HOME"] ?? ChatRuntime.target(home: home)?.codexHome ?? defaultHome)
+            providerHome = codexHome
+            let client = ChatRPC(executable: codex, codexHome: codexHome, environment: env, stdio: true)
+            rpc = client
+            try await client.connect()
+            _ = try await client.request("initialize", ["clientInfo": ["name": "multplx_history", "version": "1"]])
+            try client.notify("initialized")
+            var seen = Set<String>()
+            for path in roots.sorted() {
+                var cursor: String?
+                repeat {
+                    try Task.checkCancellation()
+                    var params: ChatObject = ["cwd": path, "limit": 50, "sortKey": "updated_at"]
+                    params["cursor"] = cursor
+                    let page = try await client.request("thread/list", params)
+                    guard let rows = page["data"] as? [ChatObject] else { throw WorkspaceFailure("Invalid Codex history response.") }
+                    threads += rows.compactMap { SavedConversation($0, roots: roots) }.filter { seen.insert($0.id).inserted }
+                    cursor = page["nextCursor"] as? String
+                } while cursor != nil
+            }
+            threads.sort { $0.date > $1.date }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func read(_ id: String) async {
+        guard let rpc, threads.contains(where: { $0.id == id }) else { return }
+        selection = id
+        messages = []
+        error = nil
+        loading = true
+        defer { if selection == id { loading = false } }
+        do {
+            var cursor: String?
+            var seen = Set<String>()
+            repeat {
+                var params: ChatObject = ["threadId": id, "itemsView": "full", "sortDirection": "asc", "limit": 8]
+                params["cursor"] = cursor
+                let page = try await rpc.request("thread/turns/list", params)
+                try Task.checkCancellation()
+                guard selection == id else { return }
+                guard let turns = page["data"] as? [ChatObject] else { throw WorkspaceFailure("Invalid conversation page.") }
+                messages += turns.flatMap { ($0["items"] as? [ChatObject] ?? []).compactMap(ChatTranscript.visibleItem) }
+                    .filter { seen.insert($0.id).inserted }
+                cursor = page["nextCursor"] as? String
+            } while cursor != nil
+        } catch {
+            if selection == id && !Task.isCancelled { self.error = error.localizedDescription }
+        }
+    }
+
+    func close() {
+        selection = nil
+        rpc?.close()
+        rpc = nil
+    }
+}
+
+struct ConversationHistory: View {
+    let home: URL
+    @ObservedObject var controller: ChatController
+    let revealChat: () -> Void
+    @State private var library = HistoryLibrary()
+    @State private var selected: String?
+    @State private var search = ""
+    @State private var console = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Conversations").font(.title2.bold())
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            }.padding()
+            Divider()
+            HStack(spacing: 0) {
+                VStack(alignment: .leading) {
+                    TextField("Search Codex conversations", text: $search).textFieldStyle(.roundedBorder).padding(10)
+                    List(selection: $selected) {
+                        ForEach(library.threads.filter { search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) }) { thread in
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(thread.title).lineLimit(2)
+                                Text(thread.date.formatted()).font(.caption).foregroundStyle(.secondary)
+                            }.padding(.vertical, 6).tag(thread.id)
+                        }
+                    }
+                }.frame(width: 272)
+                Divider()
+                if selected == nil {
+                    ContentUnavailableView("Codex history", systemImage: "clock.arrow.circlepath",
+                        description: Text("Browse conversations saved in the Multplx runtime and home. Select one to read or resume it."))
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 20) {
+                            ForEach(library.messages) { message in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(message.role == .user ? "You" : "Orchestrator").font(.headline)
+                                    Text(verbatim: message.text).textSelection(.enabled).lineSpacing(3)
+                                }
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading).padding(24)
+                    }.id(selected)
+                }
+            }
+            if library.loading { ProgressView().controlSize(.small).padding(6) }
+            if let error = library.error { Text(error).textSelection(.enabled).padding(8) }
+            Divider()
+            HStack {
+                if controller.status.canStart {
+                    Button("Start fresh in Codex") { controller.start(provider: "codex"); revealChat(); dismiss() }
+                    Spacer()
+                    Button("Resume conversation") {
+                        if let selected {
+                            controller.resume(threadID: selected, codexHome: library.providerHome)
+                            revealChat()
+                            dismiss()
+                        }
+                    }.disabled(selected == nil || library.loading || library.error != nil).keyboardShortcut(.defaultAction)
+                } else {
+                    Text("To switch conversations, finish or exit the current session in the CLI first.")
+                    Spacer()
+                    Button("Open CLI") { console = true }
+                }
+            }.padding()
+        }.frame(width: 820, height: 560)
+        .task { await library.open(home) }
+        .task(id: selected) { if let selected { await library.read(selected) } }
+        .onDisappear { library.close() }
+        .sheet(isPresented: $console) { EmbeddedConsole(controller: controller, initialText: "/exit") }
+    }
+}

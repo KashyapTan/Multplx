@@ -68,6 +68,13 @@ Missing, partial and stale observations are shown explicitly; an unobserved agen
 
 ## Getting Started
 
+### Native Mac app
+
+On macOS, build and install the Swift app with `./macos/build.sh --install`, then open **Multplx** in Applications.
+Use Chat for the orchestrator, Agents for the interactive hierarchy and Tasks for project files and decisions.
+The app includes the Multplx runtime and an interactive CLI.
+See the [Mac app guide](./docs/mac-app.md) for build requirements, setup, conversation history and provider support.
+
 ### Prerequisites
 
 Use **macOS or Linux** with Bash, Git and current stable Rust/Cargo for the source build.
