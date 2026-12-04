@@ -19,12 +19,18 @@ final class MultplxUITests: XCTestCase {
         XCTAssertEqual(zoom.value as? String, fittedZoom)
 
         let checkout = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", checkoutTitle + ",")).firstMatch
-        let branch = app.buttons["agent-branch-/sample/Multplx#task:commerce"]
+        let branchID = "agent-branch-/sample/Multplx#task:commerce"
+        let branch = app.buttons[branchID]
         XCTAssertTrue(checkout.isHittable)
         XCTAssertTrue(branch.isHittable)
         branch.click()
         XCTAssertFalse(checkout.exists)
-        branch.click()
+
+        // Collapsing a branch refits the graph and moves the chevron.
+        let expand = app.buttons.matching(identifier: branchID)
+            .matching(NSPredicate(format: "label == %@", "Expand branch (2 hidden)")).firstMatch
+        XCTAssertTrue(expand.waitForExistence(timeout: 5))
+        expand.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
         XCTAssertTrue(checkout.waitForExistence(timeout: 5))
         checkout.click()
 
@@ -37,7 +43,9 @@ final class MultplxUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts[checkoutTitle].exists)
         XCTAssertTrue(app.staticTexts[checkoutQuestion].exists)
         XCTAssertFalse(app.staticTexts["Agent hierarchy"].exists)
-        XCTAssertFalse(app.buttons["Answer in conversation"].isEnabled)
+        let answer = app.buttons["Answer in conversation"]
+        XCTAssertTrue(answer.exists)
+        XCTAssertFalse(answer.isEnabled)
     }
 
     @MainActor
@@ -76,9 +84,12 @@ final class MultplxUITests: XCTestCase {
         XCTAssertFalse(checkout.exists)
         let archived = app.buttons["task-row-/sample/Multplx#task:docs"]
         XCTAssertFalse(archived.exists)
-        let history = app.descendants(matching: .any).matching(identifier: "task-history").firstMatch
-        XCTAssertTrue(history.exists)
-        history.click()
+        let history = app.disclosureTriangles["task-history"]
+        let heading = history.staticTexts["Completed & archived"]
+        XCTAssertTrue(heading.exists)
+        // The disclosure element spans the whole row, while only its chevron toggles it.
+        heading.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+            .withOffset(CGVector(dx: -16, dy: 0)).click()
         XCTAssertTrue(archived.waitForExistence(timeout: 5))
         archived.click()
         XCTAssertTrue(app.staticTexts["Document local setup"].exists)
