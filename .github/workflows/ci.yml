@@ -18,20 +18,41 @@ jobs:
     name: Native Mac app
     runs-on: macos-latest
     timeout-minutes: 20
+    env:
+      NATIVE_BUILD_CACHE_PATHS: |
+        ~/.cargo/registry
+        target/release/.fingerprint
+        target/release/build
+        target/release/deps
+        macos/.build/repositories
     steps:
       - uses: actions/checkout@v6
       - name: Install runtime test dependencies
+        id: native_tools
         run: |
-          set -eu
+          set -euo pipefail
           command -v jq >/dev/null || brew install jq
           command -v rg >/dev/null || brew install ripgrep
           command -v tmux >/dev/null || brew install tmux
           swift --version
-          xcodebuild -version
           tmux -V
+          fingerprint=$( (rustc -vV && xcodebuild -version) | shasum -a 256 | cut -d ' ' -f 1)
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+      - name: Restore native build dependencies
+        id: native_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.NATIVE_BUILD_CACHE_PATHS }}
+          key: multplx-native-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.native_tools.outputs.fingerprint }}-${{ hashFiles('Cargo.lock', 'macos/Package.resolved') }}
       - name: Build signed application bundle
         id: mac_build
         run: ./macos/build.sh
+      - name: Save native build dependencies
+        if: ${{ steps.native_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.NATIVE_BUILD_CACHE_PATHS }}
+          key: ${{ steps.native_cache.outputs.cache-primary-key }}
       - name: Verify bundle and run Swift unit and integration tests
         id: swift_tests
         run: ./macos/test-bundle.sh --swift-tests macos/dist/Multplx.app --enable-code-coverage
