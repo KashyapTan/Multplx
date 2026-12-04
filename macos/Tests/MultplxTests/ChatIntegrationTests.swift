@@ -237,9 +237,10 @@ func chatEventually(_ test: () -> Bool) async throws -> Bool {
         _ = try await rpc.request("timeout")
         Issue.record("The provider left this request unanswered.")
     } catch { #expect(error.localizedDescription == ChatFailure.uncertain.errorDescription) }
-    #expect(fixture.calls("timeout").count == 1)
     let initialized = try await rpc.request("initialize")
     #expect(initialized["codexHome"] as? String == fixture.codexHome.path)
+    // The provider logs requests in pipe order before replying to initialize.
+    #expect(fixture.calls("timeout").count == 1)
 }
 
 @Test @MainActor func chatFallsBackToVerifiedEmbeddedTranscriptWhenThreadIsNotLoaded() async throws {
