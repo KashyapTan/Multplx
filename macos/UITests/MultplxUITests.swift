@@ -6,7 +6,7 @@ final class MultplxUITests: XCTestCase {
     private let checkoutQuestion = "Should customers need approval for invoices over $5,000, or should all invoice payments use the same approval policy?"
 
     @MainActor
-    func testGraphControlsAndOpenTask() throws {
+    func testZoomAndToggleGraphBranch() throws {
         let app = try launch(demo: true)
         XCTAssertTrue(app.staticTexts["Agent hierarchy"].waitForExistence(timeout: 10))
 
@@ -18,7 +18,7 @@ final class MultplxUITests: XCTestCase {
         app.buttons["Fit hierarchy"].click()
         XCTAssertEqual(zoom.value as? String, fittedZoom)
 
-        let checkout = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", checkoutTitle + ",")).firstMatch
+        let checkout = checkoutNode(in: app)
         let branchID = "agent-branch-/sample/Multplx#task:commerce"
         let branch = app.buttons[branchID]
         XCTAssertTrue(checkout.isHittable)
@@ -28,9 +28,16 @@ final class MultplxUITests: XCTestCase {
 
         // Collapsing a branch refits the graph and moves the chevron.
         let expand = app.buttons.matching(identifier: branchID)
-            .matching(NSPredicate(format: "label == %@", "Expand branch (2 hidden)")).firstMatch
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Expand branch (2 hidden)")).firstMatch
         XCTAssertTrue(expand.waitForExistence(timeout: 5))
-        expand.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        expand.click()
+        XCTAssertTrue(checkout.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testOpenTaskDetailsFromGraph() throws {
+        let app = try launch(demo: true)
+        let checkout = checkoutNode(in: app)
         XCTAssertTrue(checkout.waitForExistence(timeout: 5))
         checkout.click()
 
@@ -84,16 +91,17 @@ final class MultplxUITests: XCTestCase {
         XCTAssertFalse(checkout.exists)
         let archived = app.buttons["task-row-/sample/Multplx#task:docs"]
         XCTAssertFalse(archived.exists)
-        let history = app.disclosureTriangles["task-history"]
-        let heading = history.staticTexts["Completed & archived"]
+        let heading = app.descendants(matching: .any).matching(identifier: "task-history-heading").firstMatch
         XCTAssertTrue(heading.exists)
-        // The disclosure element spans the whole row, while only its chevron toggles it.
-        heading.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
-            .withOffset(CGVector(dx: -16, dy: 0)).click()
+        heading.click()
         XCTAssertTrue(archived.waitForExistence(timeout: 5))
         archived.click()
         XCTAssertTrue(app.staticTexts["Document local setup"].exists)
+    }
 
+    @MainActor
+    func testSampleChatAndNotificationSettings() throws {
+        let app = try launch(demo: true)
         app.typeKey("1", modifierFlags: .command)
         XCTAssertTrue(app.staticTexts["Open Multplx normally to connect your conversation."].waitForExistence(timeout: 5))
 
@@ -170,6 +178,11 @@ final class MultplxUITests: XCTestCase {
             "Fixture internal operational message", "Fixture internal tool command"
         ))
         XCTAssertEqual(internalOutput.count, 0)
+    }
+
+    @MainActor
+    private func checkoutNode(in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", checkoutTitle + ",")).firstMatch
     }
 
     @MainActor

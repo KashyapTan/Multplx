@@ -247,21 +247,6 @@ struct GraphNodeCard: View {
             .accessibilityAddTraits(selected ? .isSelected : [])
             .help(node.title)
 
-            if !compact && hasBranchControl {
-                Button(action: onToggleBranch) {
-                    Image(systemName: placement.collapsedDescendants > 0 ? "chevron.right" : "chevron.down")
-                        .font(.system(size: 8, weight: .semibold))
-                        .frame(width: 22, height: 22)
-                        .background(foreground.opacity(0.07), in: RoundedRectangle(cornerRadius: 5))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .padding(8)
-                .help(branchHelp)
-                .accessibilityLabel(branchHelp)
-                .accessibilityIdentifier("agent-branch-\(node.id)")
-            }
-
             if !compact && (placement.hiddenHistory > 0 || showingHistory) && placement.collapsedDescendants == 0 {
                 Button(action: onRevealHistory) {
                     Text(showingHistory ? "Hide history" : "+\(placement.hiddenHistory) history")
@@ -279,6 +264,23 @@ struct GraphNodeCard: View {
         .foregroundStyle(foreground)
         .frame(width: placement.frame.width, height: placement.frame.height)
         .background(background, in: shape)
+        .overlay(alignment: .topTrailing) {
+            if !compact && hasBranchControl {
+                Button(action: onToggleBranch) {
+                    Image(systemName: placement.collapsedDescendants > 0 ? "chevron.right" : "chevron.down")
+                        .font(.system(size: 8, weight: .semibold))
+                        .frame(width: 22, height: 22)
+                        .background(foreground.opacity(0.07), in: RoundedRectangle(cornerRadius: 5))
+                        .padding(8)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(foreground)
+                .help(branchHelp)
+                .accessibilityLabel("\(branchHelp) for \(node.title)")
+                .accessibilityIdentifier("agent-branch-\(node.id)")
+            }
+        }
         .overlay {
             shape.strokeBorder(Color.primary.opacity(selected ? 0.78 : hovered ? 0.36 : 0.17), lineWidth: selected ? 2 : 1)
                 .allowsHitTesting(false)

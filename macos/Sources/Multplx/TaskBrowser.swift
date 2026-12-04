@@ -92,9 +92,11 @@ struct TaskBrowser: View {
                                 rows(past, current)
                             } label: {
                                 heading("Completed & archived", past.count)
+                                    .contentShape(Rectangle())
+                                    .onTapGesture { history.toggle() }
+                                    .accessibilityIdentifier("task-history-heading")
                             }
                             .padding(.top, 8)
-                            .accessibilityIdentifier("task-history")
                         }
                     }
                 }
