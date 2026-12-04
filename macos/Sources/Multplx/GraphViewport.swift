@@ -14,7 +14,7 @@ struct GraphViewport: View {
     let footnote: String?
     let revealedHistory: Set<String>
     let onSelect: (String?) -> Void
-    let onToggleBranch: (String) -> Void
+    let onSetBranchCollapsed: (_ id: String, _ collapsed: Bool) -> Bool
     let onRevealHistory: (String) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -54,8 +54,9 @@ struct GraphViewport: View {
                                 showingHistory: revealedHistory.contains(node.id),
                                 onSelect: { onSelect(node.id) },
                                 onToggleBranch: {
-                                    branchAnchor = node.id
-                                    onToggleBranch(node.id)
+                                    if onSetBranchCollapsed(node.id, placement.collapsedDescendants == 0) {
+                                        branchAnchor = node.id
+                                    }
                                 },
                                 onRevealHistory: { onRevealHistory(node.id) }
                             )

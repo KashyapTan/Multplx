@@ -23,6 +23,7 @@ final class MultplxUITests: XCTestCase {
         let branch = app.buttons[branchID]
         XCTAssertTrue(checkout.isHittable)
         XCTAssertTrue(branch.isHittable)
+        XCTAssertTrue(branch.label.hasPrefix("Collapse branch"))
         let branchFrame = branch.frame
         branch.click()
         XCTAssertFalse(checkout.exists)
@@ -33,6 +34,9 @@ final class MultplxUITests: XCTestCase {
         XCTAssertEqual(expand.frame.midX, branchFrame.midX, accuracy: 1)
         XCTAssertEqual(expand.frame.midY, branchFrame.midY, accuracy: 1)
         expand.click()
+        let collapse = app.buttons.matching(identifier: branchID)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Collapse branch")).firstMatch
+        XCTAssertTrue(collapse.waitForExistence(timeout: 5))
         XCTAssertTrue(checkout.waitForExistence(timeout: 5))
     }
 
@@ -120,7 +124,7 @@ final class MultplxUITests: XCTestCase {
         XCTAssertTrue(chatTitle.waitForExistence(timeout: 20))
         XCTAssertTrue(app.buttons["Resume Conversation"].waitForExistence(timeout: 20))
         XCTAssertTrue(app.staticTexts["No agents are running"].exists)
-        let send = app.buttons["Send"]
+        let send = app.windows["Multplx"].buttons["Send"]
         XCTAssertTrue(send.exists)
         let composer = app.descendants(matching: .any).matching(identifier: "chat-composer").firstMatch
         XCTAssertTrue(composer.exists)
@@ -160,7 +164,7 @@ final class MultplxUITests: XCTestCase {
         app.typeKey("1", modifierFlags: .command)
         XCTAssertTrue(app.staticTexts["Previous response"].waitForExistence(timeout: 20))
         let composer = app.descendants(matching: .any).matching(identifier: "chat-composer").firstMatch
-        let send = app.buttons["Send"]
+        let send = app.windows["Multplx"].buttons["Send"]
         XCTAssertTrue(composer.exists)
         XCTAssertTrue(send.exists)
         XCTAssertFalse(send.isEnabled)

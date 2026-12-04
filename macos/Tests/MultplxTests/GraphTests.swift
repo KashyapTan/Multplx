@@ -22,10 +22,19 @@ import Testing
     #expect(partiallyRevealed["finished-worker"] != nil)
     #expect(partiallyRevealed["closed"] == nil)
 
-    let collapsed = GraphLayout(rootID: "root", branches: branches, showHistory: true, collapsed: ["finished-coordinator"])
+    var collapsedBranches = Set<String>()
+    #expect(GraphLayout.setCollapsed(true, branch: "finished-coordinator", in: &collapsedBranches))
+    #expect(!GraphLayout.setCollapsed(true, branch: "finished-coordinator", in: &collapsedBranches))
+    let collapsed = GraphLayout(rootID: "root", branches: branches, showHistory: true, collapsed: collapsedBranches)
     #expect(collapsed["finished-coordinator"]?.collapsedDescendants == 2)
     #expect(collapsed["active-worker"] == nil)
     #expect(collapsed["closed-child"] != nil)
+
+    #expect(GraphLayout.setCollapsed(false, branch: "finished-coordinator", in: &collapsedBranches))
+    #expect(!GraphLayout.setCollapsed(false, branch: "finished-coordinator", in: &collapsedBranches))
+    let expanded = GraphLayout(rootID: "root", branches: branches, showHistory: true, collapsed: collapsedBranches)
+    #expect(expanded["finished-coordinator"]?.collapsedDescendants == 0)
+    #expect(expanded["active-worker"] != nil)
 }
 
 @Test func graphLaysOutDeepAndWideBranchesWithoutOverlap() throws {

@@ -64,6 +64,8 @@ xcodebuild test \
   -derivedDataPath "$scratch/DerivedData" -resultBundlePath "$result" \
   "MULTPLX_APP_PATH=$app" "MULTPLX_FIXTURE_PATH=$fixture" || status=$?
 if (( status )); then
+  /usr/bin/log show --last 3m --style compact \
+    --predicate 'subsystem == "com.kashyaptan.multplx" AND category == "Sample graph"' || true
   for log in "$fixture/calls.jsonl" "$connected/calls.jsonl"; do
     if [[ -f "$log" ]]; then
       echo "Recorded calls in $log"

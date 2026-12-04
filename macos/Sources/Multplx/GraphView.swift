@@ -1,6 +1,9 @@
+import OSLog
 import SwiftUI
 
 struct AgentGraphView: View {
+    private static let branchLog = Logger(subsystem: "com.kashyaptan.multplx", category: "Sample graph")
+
     let snapshot: PortfolioSnapshot
     var focusedTask: String? = nil
     var isReadOnly = false
@@ -34,7 +37,13 @@ struct AgentGraphView: View {
                     footnote: footnote(shown: layout.placements.count, total: model.nodes.count),
                     revealedHistory: showHistory ? [] : revealedHistory,
                     onSelect: { selectedID = $0 },
-                    onToggleBranch: { toggle($0, in: &collapsed) },
+                    onSetBranchCollapsed: { id, desired in
+                        let changed = GraphLayout.setCollapsed(desired, branch: id, in: &collapsed)
+                        if isReadOnly {
+                            Self.branchLog.notice("Branch action requested collapsed=\(desired, privacy: .public), changed=\(changed, privacy: .public)")
+                        }
+                        return changed
+                    },
                     onRevealHistory: { toggle($0, in: &revealedHistory) }
                 )
                 .id(snapshot.home)
@@ -266,8 +275,9 @@ struct GraphNodeCard: View {
         .background(background, in: shape)
         .overlay(alignment: .topTrailing) {
             if !compact && hasBranchControl {
+                let isCollapsed = placement.collapsedDescendants > 0
                 Button(action: onToggleBranch) {
-                    Image(systemName: placement.collapsedDescendants > 0 ? "chevron.right" : "chevron.down")
+                    Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
                         .font(.system(size: 8, weight: .semibold))
                         .frame(width: 22, height: 22)
                         .background(foreground.opacity(0.07), in: RoundedRectangle(cornerRadius: 5))
@@ -279,6 +289,8 @@ struct GraphNodeCard: View {
                 .help(branchHelp)
                 .accessibilityLabel("\(branchHelp) for \(node.title)")
                 .accessibilityIdentifier("agent-branch-\(node.id)")
+                .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
+                .id(isCollapsed)
             }
         }
         .overlay {

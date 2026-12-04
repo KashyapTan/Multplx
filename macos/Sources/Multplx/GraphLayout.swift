@@ -28,6 +28,11 @@ struct GraphLayout: Equatable {
         positions[id].map { placements[$0] }
     }
 
+    static func setCollapsed(_ collapsed: Bool, branch id: String, in branches: inout Set<String>) -> Bool {
+        if collapsed { return branches.insert(id).inserted }
+        return branches.remove(id) != nil
+    }
+
     init(
         rootID: String,
         branches: [Branch],
