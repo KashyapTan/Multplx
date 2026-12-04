@@ -1,19 +1,63 @@
 #!/bin/bash
 # Verify the shipped installer and upgrade in disposable XDG directories.
+# Usage: test-bundle.sh [--swift-tests] [APP_BUNDLE [SWIFT_TEST_OPTIONS...]]
 set -euo pipefail
-app=${1:-"$(dirname "$0")/dist/Multplx.app"}
+directory=$(cd "$(dirname "$0")" && pwd -P)
+swift_tests=false
+if [[ ${1:-} == --swift-tests ]]; then
+  swift_tests=true
+  shift
+fi
+app=${1:-"$directory/dist/Multplx.app"}
+if [[ $# -gt 0 ]]; then shift; fi
+if [[ $swift_tests == false && $# -gt 0 ]]; then
+  echo "Swift test options require --swift-tests." >&2
+  exit 2
+fi
 codesign --verify --strict "$app"
 plutil -lint "$app/Contents/Info.plist"
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/multplx-bundle-test.XXXXXXXX")
-trap 'rm -rf "$scratch"' EXIT
 scratch=$(realpath "$scratch")
+runtime_home="$scratch/data/multplx/home"
+cleanup() {
+  if [[ $swift_tests == true && -f "$runtime_home/state/.viz/server.run" ]]; then
+    "$scratch/bin/multplx" viz stop >/dev/null || {
+      echo "Could not stop Viz for the test home at $runtime_home." >&2
+      return 1
+    }
+  fi
+  rm -rf "$scratch"
+}
+trap 'cleanup || exit 1' EXIT
+# Ambient agent or runtime overrides must not select a personal home, state
+# directory, backend, Viz reader, or existing provider conversation.
+for name in ${!MX_@} ${!MULTPLX_@}; do
+  unset "$name"
+done
+unset CLAUDECODE CODEX_THREAD_ID PI_CODING_AGENT DEEP_REVIEW_GATE TMUX TMUX_PANE
 export XDG_BIN_HOME="$scratch/bin"
 export XDG_CONFIG_HOME="$scratch/config"
 export XDG_DATA_HOME="$scratch/data"
-unset MX_HOME MX_ROOT_OVERRIDE MX_CONFIG_OVERRIDE MX_STATE_OVERRIDE MX_DATA_OVERRIDE
 setup="$app/Contents/Resources/RuntimeSetup.sh"
 bash "$setup" install
-"$scratch/bin/multplx" paths | grep -Fx "home=$scratch/data/multplx/home"
+"$XDG_BIN_HOME/multplx" paths | grep -Fx "home=$runtime_home"
 bash "$setup" upgrade </dev/null
-"$scratch/bin/mx" spawn --help >/dev/null
-cmp "$scratch/bin/mx" "$scratch/bin/multplx"
+"$XDG_BIN_HOME/mx" spawn --help >/dev/null
+cmp "$XDG_BIN_HOME/mx" "$XDG_BIN_HOME/multplx"
+
+if [[ $swift_tests == true ]]; then
+  export MX_MAC_TEST_RUNTIME_HOME="$runtime_home"
+  export MX_MAC_TEST_NESTED_HOME="$scratch/nested"
+  export MX_MACOS_EXECUTABLE="$XDG_BIN_HOME/mx"
+  export MX_VIZ_IDLE_SECS=30
+  export MX_VIZ_REFRESH_SECS=1
+  "$directory/../tests/fixtures/viz/nested-portfolio-home.sh" "$runtime_home" "$scratch/child" "$MX_MAC_TEST_NESTED_HOME"
+  cat >"$runtime_home/data/backlog.md" <<'EOF'
+# Backlog
+
+## In flight
+
+- [ ] docs - Verify a separate project (repo: docs-site, kind: delivery)
+EOF
+  "$directory/test.sh" "$@"
+fi

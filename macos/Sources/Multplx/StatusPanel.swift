@@ -125,6 +125,7 @@ struct NotificationSettings: View {
         Form {
             Toggle("Notify me about questions and pull requests", isOn: Binding(
                 get: { notices.enabled }, set: { value in Task { await notices.setEnabled(value) } }))
+                .accessibilityIdentifier("notification-preference")
             Text("Alerts include task titles. Click an alert to open the task. Keep Multplx running in the menu bar to receive updates.")
                 .foregroundStyle(.secondary)
             if let issue = notices.issue { Text(issue) }

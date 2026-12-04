@@ -27,7 +27,24 @@ struct WorkspaceNotice: Equatable {
 
 @MainActor
 final class Notices: NSObject, UNUserNotificationCenterDelegate, ObservableObject {
-    @Published private(set) var enabled = UserDefaults.standard.bool(forKey: "alertsEnabled")
+    struct Delivery {
+        let available: Bool
+        let authorize: () async throws -> Bool
+        let add: (UNNotificationRequest) async throws -> Void
+        let remove: ([String]) -> Void
+
+        static var system: Self {
+            Self(available: Bundle.main.bundleURL.pathExtension == "app", authorize: {
+                try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+            }, add: {
+                try await UNUserNotificationCenter.current().add($0)
+            }, remove: {
+                UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: $0)
+            })
+        }
+    }
+
+    @Published private(set) var enabled: Bool
     @Published private(set) var issue: String?
     private var deferredRoute: (() -> Void)?
     var navigate: ((String?) -> Void)? {
@@ -38,37 +55,48 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, ObservableObjec
     }
     private var pending: [WorkspaceNotice] = []
     private var inFlight = Set<String>()
-    private var delivered = UserDefaults.standard.stringArray(forKey: "deliveredNotices") ?? []
-    private var available: Bool { Bundle.main.bundleURL.pathExtension == "app" }
+    private let defaults: UserDefaults
+    private let delivery: Delivery
+    private var delivered: [String]
+
+    override convenience init() { self.init(defaults: .standard, delivery: .system) }
+
+    init(defaults: UserDefaults, delivery: Delivery) {
+        self.defaults = defaults
+        self.delivery = delivery
+        enabled = defaults.bool(forKey: "alertsEnabled")
+        delivered = defaults.stringArray(forKey: "deliveredNotices") ?? []
+        super.init()
+    }
 
     func install() {
-        if available { UNUserNotificationCenter.current().delegate = self }
+        if delivery.available { UNUserNotificationCenter.current().delegate = self }
     }
 
     func setEnabled(_ value: Bool) async {
         issue = nil
         var allowed = false
         if value {
-            guard available else { issue = "Open the app bundle to enable notifications."; return }
+            guard delivery.available else { issue = "Open the app bundle to enable notifications."; return }
             do {
-                allowed = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+                allowed = try await delivery.authorize()
                 if !allowed { issue = "Allow Multplx in System Settings → Notifications." }
             } catch { issue = error.localizedDescription }
         }
         enabled = allowed
-        UserDefaults.standard.set(allowed, forKey: "alertsEnabled")
+        defaults.set(allowed, forKey: "alertsEnabled")
         update(pending)
     }
 
     func update(_ items: [WorkspaceNotice]) {
-        if available {
+        if delivery.available {
             let removed = Set(pending.map(\.key)).subtracting(items.map(\.key))
             if !removed.isEmpty {
-                UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: Array(removed))
+                delivery.remove(Array(removed))
             }
         }
         pending = items
-        guard enabled, available else { return }
+        guard enabled, delivery.available else { return }
         for item in items where !delivered.contains(item.key) && inFlight.insert(item.key).inserted {
             Task {
                 defer { inFlight.remove(item.key) }
@@ -78,16 +106,21 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, ObservableObjec
                 content.sound = .default
                 if let task = item.task { content.userInfo = ["task": task] }
                 do {
-                    try await UNUserNotificationCenter.current().add(.init(identifier: item.key, content: content, trigger: nil))
+                    try await delivery.add(.init(identifier: item.key, content: content, trigger: nil))
                     guard enabled, pending.contains(item) else {
-                        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [item.key])
+                        delivery.remove([item.key])
                         return
                     }
                     delivered = Array((delivered + [item.key]).suffix(512))
-                    UserDefaults.standard.set(delivered, forKey: "deliveredNotices")
+                    defaults.set(delivered, forKey: "deliveredNotices")
                 } catch { issue = error.localizedDescription }
             }
         }
+    }
+
+    func route(to task: String?) {
+        if let navigate { navigate(task) }
+        else { deferredRoute = { [weak self] in self?.navigate?(task) } }
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
@@ -96,9 +129,6 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, ObservableObjec
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse) async {
         let task = response.notification.request.content.userInfo["task"] as? String
-        await MainActor.run {
-            if let navigate { navigate(task) }
-            else { deferredRoute = { [weak self] in self?.navigate?(task) } }
-        }
+        await route(to: task)
     }
 }

@@ -16,7 +16,33 @@ Omit `--install` to build `macos/dist/Multplx.app` without copying it to `~/Appl
 The bundle targets the build Mac’s architecture and uses an ad hoc signature by default.
 Set `MULTPLX_SIGN_IDENTITY` to use a specific signing identity.
 To replace the app in `~/Applications`, quit Multplx before rerunning the build with `--install`.
-Run `./macos/test.sh` for the Swift tests and `./macos/test-bundle.sh` after a local bundle build to test the included installer in a temporary workspace.
+
+## Verify a checkout
+
+Install `jq`, `ripgrep`, and `tmux` for the full Mac test run.
+Run the following commands from the repository root.
+
+```sh
+./macos/build.sh
+./macos/test-bundle.sh --swift-tests macos/dist/Multplx.app --enable-code-coverage
+swift test --package-path macos --show-codecov-path
+```
+
+The bundle check verifies code signing and exercises install and upgrade in disposable XDG directories.
+The Swift suite checks app models and chat behavior and starts the bundled Rust runtime's Viz service against a disposable workspace.
+The Viz test checks nested ownership, project filtering, brief previews, snapshot refresh, and reconnection after stopping the service.
+Run `./macos/test-bundle.sh` for the installer check alone, or `./macos/test.sh` for the standalone Swift suite.
+
+Run the native UI suite from a logged-in macOS desktop with full Xcode selected.
+
+```sh
+./macos/test-ui.sh macos/dist/Multplx.app "$(mktemp -d)/multplx-native-ui.xcresult"
+```
+
+XCTest drives the signed app with controlled fixtures and saves its results in an `.xcresult` bundle.
+It covers graph navigation, task search and previews, workspace setup, saved conversations, and sending a message to a fixture provider.
+The Mac CI job runs alongside the other Multplx jobs and shares one signed app build across the bundle, packaged-runtime, and UI checks.
+It publishes Swift unit and integration line coverage and the separate XCTest result bundle.
 
 ## First launch
 

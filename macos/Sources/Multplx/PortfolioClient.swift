@@ -16,8 +16,7 @@ enum PortfolioRuntime {
         return environment
     }
 
-    static func defaultExecutable() throws -> URL {
-        let environment = environment
+    static func defaultExecutable(environment: [String: String] = PortfolioRuntime.environment) throws -> URL {
         if let override = environment["MX_MACOS_EXECUTABLE"] {
             guard override.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: override) else {
                 throw PortfolioError.runtimeMissing

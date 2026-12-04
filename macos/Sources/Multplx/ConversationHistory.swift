@@ -24,27 +24,41 @@ struct SavedConversation: Identifiable, Hashable {
     private(set) var loading = false
     private(set) var error: String?
     private(set) var providerHome: URL?
+    private let environment: [String: String]
     private var rpc: ChatRPC?
-    private var roots = Set<String>()
-    private var selection: String?
+    private var opening: UUID?
+    private var reading: UUID?
+
+    init(environment: [String: String] = PortfolioRuntime.environment) {
+        self.environment = environment
+    }
 
     func open(_ home: URL) async {
         close()
+        let operation = UUID()
+        opening = operation
         loading = true
         error = nil
         threads = []
-        defer { loading = false }
+        messages = []
+        defer {
+            if opening == operation {
+                opening = nil
+                loading = reading != nil
+            }
+        }
         do {
-            let env = PortfolioRuntime.environment
+            let env = environment
             guard let codex = ChatRuntime.findExecutable("codex", environment: env) else {
                 throw WorkspaceFailure("Install Codex in Workspace setup to browse Codex conversations.")
             }
-            let paths = try await ChatRuntime.command(ChatRuntime.launcherURL(), ["paths"], environment: env)
-            roots = [home.path]
+            let paths = try await ChatRuntime.command(ChatRuntime.launcherURL(environment: env), ["paths"], environment: env)
+            try Task.checkCancellation()
+            guard opening == operation else { return }
+            var roots: Set<String> = [home.path]
             for line in String(decoding: paths, as: UTF8.self).split(separator: "\n") where line.hasPrefix("root=/") {
                 roots.insert(String(line.dropFirst(5)))
             }
-            try Task.checkCancellation()
             let defaultHome = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex").path
             let codexHome = URL(fileURLWithPath: env["CODEX_HOME"] ?? ChatRuntime.target(home: home)?.codexHome ?? defaultHome)
             providerHome = codexHome
@@ -52,54 +66,72 @@ struct SavedConversation: Identifiable, Hashable {
             rpc = client
             try await client.connect()
             _ = try await client.request("initialize", ["clientInfo": ["name": "multplx_history", "version": "1"]])
+            try Task.checkCancellation()
+            guard opening == operation else { return }
             try client.notify("initialized")
             var seen = Set<String>()
             for path in roots.sorted() {
                 var cursor: String?
+                var cursors = Set<String>()
                 repeat {
-                    try Task.checkCancellation()
                     var params: ChatObject = ["cwd": path, "limit": 50, "sortKey": "updated_at"]
                     params["cursor"] = cursor
                     let page = try await client.request("thread/list", params)
+                    try Task.checkCancellation()
+                    guard opening == operation else { return }
                     guard let rows = page["data"] as? [ChatObject] else { throw WorkspaceFailure("Invalid Codex history response.") }
                     threads += rows.compactMap { SavedConversation($0, roots: roots) }.filter { seen.insert($0.id).inserted }
                     cursor = page["nextCursor"] as? String
+                    if let cursor, !cursors.insert(cursor).inserted { throw WorkspaceFailure("Codex history pagination repeated a page.") }
                 } while cursor != nil
             }
             threads.sort { $0.date > $1.date }
-        } catch { self.error = error.localizedDescription }
+        } catch {
+            if opening == operation && !Task.isCancelled { self.error = error.localizedDescription }
+        }
     }
 
     func read(_ id: String) async {
         guard let rpc, threads.contains(where: { $0.id == id }) else { return }
-        selection = id
+        let operation = UUID()
+        reading = operation
         messages = []
         error = nil
         loading = true
-        defer { if selection == id { loading = false } }
+        defer {
+            if reading == operation {
+                reading = nil
+                loading = opening != nil
+            }
+        }
         do {
             var cursor: String?
+            var cursors = Set<String>()
             var seen = Set<String>()
             repeat {
                 var params: ChatObject = ["threadId": id, "itemsView": "full", "sortDirection": "asc", "limit": 8]
                 params["cursor"] = cursor
                 let page = try await rpc.request("thread/turns/list", params)
                 try Task.checkCancellation()
-                guard selection == id else { return }
+                guard reading == operation else { return }
                 guard let turns = page["data"] as? [ChatObject] else { throw WorkspaceFailure("Invalid conversation page.") }
                 messages += turns.flatMap { ($0["items"] as? [ChatObject] ?? []).compactMap(ChatTranscript.visibleItem) }
                     .filter { seen.insert($0.id).inserted }
                 cursor = page["nextCursor"] as? String
+                if let cursor, !cursors.insert(cursor).inserted { throw WorkspaceFailure("Codex history pagination repeated a page.") }
             } while cursor != nil
         } catch {
-            if selection == id && !Task.isCancelled { self.error = error.localizedDescription }
+            if reading == operation && !Task.isCancelled { self.error = error.localizedDescription }
         }
     }
 
     func close() {
-        selection = nil
+        opening = nil
+        reading = nil
         rpc?.close()
         rpc = nil
+        providerHome = nil
+        loading = false
     }
 }
 

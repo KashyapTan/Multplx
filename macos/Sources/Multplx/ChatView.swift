@@ -168,6 +168,7 @@ struct ChatView: View {
                 .padding(.vertical, 7)
                 .onSubmit(submit)
                 .accessibilityLabel("Message the orchestrator")
+                .accessibilityIdentifier("chat-composer")
             Button(action: submit) {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 14, weight: .semibold))

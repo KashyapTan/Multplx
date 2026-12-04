@@ -188,6 +188,7 @@ struct GraphViewport: View {
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                 .foregroundStyle(.secondary)
                 .frame(minWidth: 38)
+                .accessibilityIdentifier("graph-zoom-level")
 
             Button { zoom(1.25, at: center, minimum: minimum, animated: true) } label: {
                 controlLabel("plus")

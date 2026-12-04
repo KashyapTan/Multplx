@@ -62,6 +62,43 @@ struct PortfolioTests {
         #expect(try PortfolioSnapshot.decode(data).primary == nil)
     }
 
+    @Test func marksMalformedTaskRowsAsPartialAndRejectsUnknownSchemas() throws {
+        let envelope = """
+        {"snapshot":{"mx_home":"/example","portfolio":{"schema":"SCHEMA",
+          "freshness":{"status":"fresh","partial":false,"age_seconds":2},
+          "tasks":[{"key":"valid","id":"valid","state":"completed"},{"title":"Missing identity"}]}}}
+        """
+        let data = Data(envelope.replacingOccurrences(of: "SCHEMA", with: "mx-portfolio.v1").utf8)
+        let snapshot = try PortfolioSnapshot.decode(data)
+        #expect(snapshot.tasks.map(\.id) == ["valid"])
+        #expect(snapshot.freshness.status == "partial")
+        #expect(snapshot.freshness.partial)
+        #expect(snapshot.freshness.ageSeconds == 2)
+        #expect(snapshot.freshness.reasons.count == 1)
+
+        let unsupported = Data(envelope.replacingOccurrences(of: "SCHEMA", with: "mx-portfolio.v2").utf8)
+        #expect(throws: PortfolioError.self) { try PortfolioSnapshot.decode(unsupported) }
+    }
+
+    @Test func keepsWorkerClaimsAndStaleObservationsOutOfCompletedHistory() throws {
+        let data = Data("""
+        {"snapshot":{"mx_home":"/example","portfolio":{"schema":"mx-portfolio.v1","tasks":[
+          {"key":"reported","id":"reported","state":"working","completion":{"kind":"worker-reported-done"}},
+          {"key":"observed","id":"observed","state":"running","freshness":{"status":"stale"},
+            "observation":{"quality":"historical","state":"working"}},
+          {"key":"delivered","id":"delivered","state":"completed","completion":{"kind":"implementation-complete"}}
+        ]}}}
+        """.utf8)
+        let snapshot = try PortfolioSnapshot.decode(data)
+        let tasks = Dictionary(uniqueKeysWithValues: snapshot.tasks.map { ($0.id, $0) })
+        #expect(tasks["reported"]?.statusLabel == "Awaiting parent verification")
+        #expect(tasks["reported"]?.isHistory == false)
+        #expect(tasks["observed"]?.isReconciliation == true)
+        #expect(tasks["observed"]?.isHistory == false)
+        #expect(tasks["delivered"]?.statusLabel == "Implementation complete")
+        #expect(tasks["delivered"]?.isHistory == true)
+    }
+
     @Test func previewsOnlyCataloguedEvidenceAndOmitsAbsentReports() throws {
         let data = Data("""
         {

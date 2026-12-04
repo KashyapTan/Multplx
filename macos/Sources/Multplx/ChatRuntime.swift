@@ -19,12 +19,16 @@ struct ChatTarget: Decodable, Equatable {
         case thread, executable, owner
     }
 
+    func ownsLock(in state: URL) -> Bool {
+        guard let bytes = ChatRuntime.readRegular(state.appendingPathComponent(".lock"), limit: 32) else { return false }
+        return String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == String(owner.pid)
+    }
+
     func verified(in state: URL, environment: [String: String]) async throws -> Bool {
         guard UUID(uuidString: thread) != nil, owner.pid > 1,
               codexHome.hasPrefix("/"), executable.hasPrefix("/"),
               FileManager.default.isExecutableFile(atPath: executable),
-              let bytes = ChatRuntime.readRegular(state.appendingPathComponent(".lock"), limit: 32),
-              String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == String(owner.pid)
+              ownsLock(in: state)
         else { return false }
 
         let result = try await ChatRuntime.command(
@@ -118,11 +122,11 @@ enum ChatRuntime {
         }
     }
 
-    static func primary(home: URL) async throws -> Primary {
+    static func primary(home: URL, environment: [String: String]) async throws -> Primary {
         let data = try await command(
-            PortfolioRuntime.defaultExecutable(),
+            PortfolioRuntime.defaultExecutable(environment: environment),
             ["primary-observation", home.path, home.appendingPathComponent("state").path],
-            environment: PortfolioRuntime.environment
+            environment: environment
         )
         return try JSONDecoder().decode(Primary.self, from: data)
     }
@@ -139,14 +143,15 @@ enum ChatRuntime {
         return ["codex", "claude", "pi", "cursor"].contains(name) ? name : "codex"
     }
 
-    static func launchCommand(home: URL, threadID: String? = nil, provider choice: String? = nil, codexHome: URL? = nil) throws -> Launch {
-        let launcher = try launcherURL()
+    static func launchCommand(home: URL, threadID: String? = nil, provider choice: String? = nil,
+                              codexHome: URL? = nil, environment: [String: String]) throws -> Launch {
+        let launcher = try launcherURL(environment: environment)
         let provider = threadID == nil ? choice ?? rememberedHarness(in: home) : "codex"
         guard ["codex", "claude", "pi", "cursor"].contains(provider) else {
             throw ChatFailure.unavailable("Select Codex, Claude, Cursor or Pi.")
         }
         let resume = threadID.map { ["resume", $0] } ?? []
-        var environment = PortfolioRuntime.environment
+        var environment = environment
         environment.removeValue(forKey: "TMUX")
         environment.removeValue(forKey: "TMUX_PANE")
         environment["MX_HOME"] = home.path
@@ -174,9 +179,9 @@ enum ChatRuntime {
         return .detached
     }
 
-    static func terminalCommand(home: URL) async throws
+    static func terminalCommand(home: URL, environment: [String: String]) async throws
       -> (executable: URL, arguments: [String], environment: [String: String]) {
-        var environment = PortfolioRuntime.environment
+        var environment = environment
         environment["MX_HOME"] = home.path
         environment.removeValue(forKey: "TMUX")
         environment.removeValue(forKey: "TMUX_PANE")
@@ -187,19 +192,17 @@ enum ChatRuntime {
                 return (tmux, server + ["attach-session"] + session, environment)
             }
         }
-        return (try launcherURL(), ["chat", rememberedHarness(in: home)], environment)
+        return (try launcherURL(environment: environment), ["chat", rememberedHarness(in: home)], environment)
     }
 
-    static func hasOwnedConsole(home: URL) async -> Bool {
-        let environment = PortfolioRuntime.environment
+    static func hasOwnedConsole(home: URL, environment: [String: String] = PortfolioRuntime.environment) async -> Bool {
         guard let tmux = findExecutable("tmux", environment: environment) else { return false }
         let args = ["-L", socketName(home), "has-session", "-t", "=orchestrator"]
         return (try? await command(tmux, args, environment: environment)) != nil
     }
 
-    static func consoleApproval(home: URL, target: ChatTarget) async -> String? {
+    static func consoleApproval(home: URL, target: ChatTarget, environment: [String: String]) async -> String? {
         let state = home.appendingPathComponent("state")
-        let environment = PortfolioRuntime.environment
         guard let data = readRegular(state.appendingPathComponent("workspace-connection.json"), limit: 16_384),
               let route = try? JSONDecoder().decode(TerminalRoute.self, from: data),
               route.schema == "mx-workspace-connection.v1", route.home == home.path, route.state == state.path,
@@ -229,10 +232,11 @@ enum ChatRuntime {
     }
 
     @MainActor
-    static func openTerminal(home: URL, attach: Bool, launch: Launch? = nil) throws {
-        let launcher = try launch?.executable ?? launcherURL()
+    static func openTerminal(home: URL, attach: Bool, launch: Launch? = nil,
+                             environment: [String: String] = PortfolioRuntime.environment) throws {
+        let launcher = try launch?.executable ?? launcherURL(environment: environment)
         let arguments = launch?.arguments ?? ["chat", rememberedHarness(in: home)]
-        let environment = launch?.environment ?? PortfolioRuntime.environment
+        let environment = launch?.environment ?? environment
         let inheritedPath = environment["PATH"] ?? "/usr/bin:/bin"
         let codexEnvironment = environment["CODEX_HOME"].map { " CODEX_HOME=\(quote($0))" } ?? ""
         let invocation = ([launcher.path] + arguments).map(quote).joined(separator: " ")
@@ -274,16 +278,16 @@ enum ChatRuntime {
         }
     }
 
-    static func workerReceipt(_ worker: ChatWorker, home: URL) async throws -> WorkerReceipt {
+    static func workerReceipt(_ worker: ChatWorker, home: URL, environment: [String: String]) async throws -> WorkerReceipt {
         let state = worker.statePath ?? home.appendingPathComponent("state").path
         let taskID = worker.taskID ?? worker.id
         guard state.hasPrefix("/"), !taskID.hasPrefix("-") else {
             throw ChatFailure.unavailable("The worker has no valid Multplx state binding.")
         }
         let data = try await command(
-            PortfolioRuntime.defaultExecutable(),
+            PortfolioRuntime.defaultExecutable(environment: environment),
             ["task-session", "inspect", taskID],
-            environment: PortfolioRuntime.environment.merging(["MX_HOME": home.path, "MX_STATE_OVERRIDE": state]) { _, new in new }
+            environment: environment.merging(["MX_HOME": home.path, "MX_STATE_OVERRIDE": state]) { _, new in new }
         )
         return try JSONDecoder().decode(WorkerReceipt.self, from: data)
     }
@@ -306,11 +310,11 @@ enum ChatRuntime {
         }
     }
 
-    static func queue(_ message: String, target: ChatTarget) async throws {
+    static func queue(_ message: String, target: ChatTarget, environment: [String: String]) async throws {
         let receipt = try await command(
             URL(fileURLWithPath: target.executable),
             ["queue", "--thread", target.thread, "--message=\(message)"],
-            environment: PortfolioRuntime.environment.merging(["CODEX_HOME": target.codexHome]) { _, new in new }
+            environment: environment.merging(["CODEX_HOME": target.codexHome]) { _, new in new }
         )
         let line = String(decoding: receipt, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         let prefix = "Queued message "
@@ -340,11 +344,11 @@ enum ChatRuntime {
         return true
     }
 
-    static func launcherURL() throws -> URL {
-        let runtime = try PortfolioRuntime.defaultExecutable()
+    static func launcherURL(environment: [String: String] = PortfolioRuntime.environment) throws -> URL {
+        let runtime = try PortfolioRuntime.defaultExecutable(environment: environment)
         let sibling = runtime.deletingLastPathComponent().appendingPathComponent("multplx")
         if FileManager.default.isExecutableFile(atPath: sibling.path) { return sibling }
-        if let launcher = findExecutable("multplx", environment: PortfolioRuntime.environment) { return launcher }
+        if let launcher = findExecutable("multplx", environment: environment) { return launcher }
         throw ChatFailure.unavailable("The installed multplx launcher is missing.")
     }
 

@@ -57,6 +57,7 @@ struct ChatPrompt: Identifiable {
         requestID is String ? "s:\(requestID)" : "n:\(requestID)"
     }
     let requestID: Any
+    fileprivate let token = UUID()
     let title: String
     let detail: String?
     let kind: Kind
@@ -232,6 +233,7 @@ final class ChatController: ObservableObject {
     @Published private(set) var error: String?
 
     private(set) var home: URL?
+    private let environment: [String: String]
     private var target: ChatTarget?
     private var rpc: ChatRPC?
     private var rollout: ChatRolloutObserver?
@@ -241,8 +243,13 @@ final class ChatController: ObservableObject {
     private var startupFailure: StartupFailure?
     private var transcript = ChatTranscript()
     private var activeTurn: String?
+    private var completedTurn: String?
     private var sendInProgress = false
     private var lastThread: String?
+
+    init(environment: [String: String] = PortfolioRuntime.environment) {
+        self.environment = environment
+    }
 
     func configure(home: URL?) {
         let exactHome = home?.resolvingSymlinksInPath().standardizedFileURL
@@ -289,27 +296,27 @@ final class ChatController: ObservableObject {
 
     func terminalCommand() async throws -> (executable: URL, arguments: [String], environment: [String: String]) {
         guard let home else { throw ChatFailure.unavailable("The Multplx home is still being located.") }
-        if status.canStart, !(await ChatRuntime.hasOwnedConsole(home: home)) {
+        if status.canStart, !(await ChatRuntime.hasOwnedConsole(home: home, environment: environment)) {
             // Keep console-only or setup paths under the same detached owner as native chat.
-            let primary = try await ChatRuntime.primary(home: home)
+            let primary = try await ChatRuntime.primary(home: home, environment: environment)
             if !primary.identityVerified, let retry = startupFailure?.launch, retry.home == home {
                 return retry.command
             }
             if !primary.identityVerified,
-               ChatRuntime.findExecutable("tmux", environment: PortfolioRuntime.environment) != nil {
+               ChatRuntime.findExecutable("tmux", environment: environment) != nil {
                 startingUntil = Date().addingTimeInterval(25)
                 startupFailure = nil
                 status = .starting
                 let launch: ChatRuntime.Launch
                 do {
-                    launch = try ChatRuntime.launchCommand(home: home)
+                    launch = try ChatRuntime.launchCommand(home: home, environment: environment)
                 } catch {
                     failStartup(launch: nil, reason: error.localizedDescription)
                     throw error
                 }
                 do {
                     try await start(launch)
-                    if detachedStartup?.id == launch.id, !(await ChatRuntime.hasOwnedConsole(home: home)) {
+                    if detachedStartup?.id == launch.id, !(await ChatRuntime.hasOwnedConsole(home: home, environment: environment)) {
                         failDetachedStartup(launch)
                         return launch.command
                     }
@@ -319,13 +326,13 @@ final class ChatController: ObservableObject {
                 }
             }
         }
-        return try await ChatRuntime.terminalCommand(home: home)
+        return try await ChatRuntime.terminalCommand(home: home, environment: environment)
     }
 
     func openTerminal() {
         do {
             guard let home else { throw ChatFailure.unavailable("The Multplx home is still being located.") }
-            try ChatRuntime.openTerminal(home: home, attach: true)
+            try ChatRuntime.openTerminal(home: home, attach: true, environment: environment)
         } catch {
             self.error = error.localizedDescription
         }
@@ -341,14 +348,14 @@ final class ChatController: ObservableObject {
         guard !sendInProgress else { throw ChatFailure.unavailable("A message is still being sent.") }
         sendInProgress = true
         defer { sendInProgress = false }
-        guard try await target.verified(in: home.appendingPathComponent("state"), environment: PortfolioRuntime.environment),
+        guard try await target.verified(in: home.appendingPathComponent("state"), environment: environment),
               self.rpc === rpc, self.target == target, ChatRuntime.target(home: home) == target else {
-            reconnect()
+            if self.home == home, self.rpc === rpc, self.target == target { reconnect() }
             throw ChatFailure.unavailable("The orchestrator connection changed. Reconnect before sending.")
         }
 
         guard let rpc else {
-            try await ChatRuntime.queue(text, target: target)
+            try await ChatRuntime.queue(text, target: target, environment: environment)
             return
         }
         let method = isWorking ? "thread/queue/add" : "turn/start"
@@ -357,11 +364,11 @@ final class ChatController: ObservableObject {
             "clientUserMessageId": UUID().uuidString,
             "input": [["type": "text", "text": text, "text_elements": []]]
         ])
-        if let turn = result["turn"] as? ChatObject, let id = turn["id"] as? String {
-            if self.rpc === rpc, activeTurn != nil || turn["status"] as? String == "inProgress" {
-                activeTurn = id
-                isWorking = true
-            }
+        if method == "turn/start", self.rpc === rpc,
+           let turn = result["turn"] as? ChatObject, let id = turn["id"] as? String,
+           turn["status"] as? String == "inProgress", completedTurn != id, activeTurn == nil {
+            activeTurn = id
+            isWorking = true
         }
     }
 
@@ -381,7 +388,7 @@ final class ChatController: ObservableObject {
 
     func workerMessages(_ worker: ChatWorker) async throws -> [ChatMessage] {
         guard let home else { throw ChatFailure.unavailable("The Multplx home is still being located.") }
-        let receipt = try await ChatRuntime.workerReceipt(worker, home: home)
+        let receipt = try await ChatRuntime.workerReceipt(worker, home: home, environment: environment)
         guard receipt.transcriptAvailable, let path = receipt.binding.transcriptPath, path.hasPrefix("/") else {
             throw ChatFailure.unavailable("This worker has no verified Codex transcript.")
         }
@@ -403,11 +410,12 @@ final class ChatController: ObservableObject {
         Task {
             var launch: ChatRuntime.Launch?
             do {
-                let primary = try await ChatRuntime.primary(home: home)
+                let primary = try await ChatRuntime.primary(home: home, environment: environment)
                 guard !primary.identityVerified else {
                     throw ChatFailure.unavailable("The orchestrator is already running. Connect to the live session first.")
                 }
-                let command = try ChatRuntime.launchCommand(home: home, threadID: threadID, provider: provider, codexHome: codexHome)
+                let command = try ChatRuntime.launchCommand(home: home, threadID: threadID, provider: provider,
+                                                            codexHome: codexHome, environment: environment)
                 launch = command
                 try await start(command)
                 guard self.home == home else { return }
@@ -442,9 +450,9 @@ final class ChatController: ObservableObject {
             let state = home.appendingPathComponent("state")
             if let target, rpc != nil || rollout != nil {
                 if ChatRuntime.target(home: home) == target,
-                   try await target.verified(in: state, environment: PortfolioRuntime.environment) {
+                   try await target.verified(in: state, environment: environment) {
                     if rollout != nil, isWorking || needsNativeInput {
-                        let reason = await ChatRuntime.consoleApproval(home: home, target: target)
+                        let reason = await ChatRuntime.consoleApproval(home: home, target: target, environment: environment)
                         guard !Task.isCancelled, self.target == target, rollout != nil else { return }
                         updateConsoleApproval(reason, threadID: target.thread)
                     }
@@ -453,17 +461,17 @@ final class ChatController: ObservableObject {
                 guard !Task.isCancelled, self.home == home else { return }
                 disconnect()
             }
-            let primary = try await ChatRuntime.primary(home: home)
+            let primary = try await ChatRuntime.primary(home: home, environment: environment)
             guard !Task.isCancelled, self.home == home else { return }
             guard primary.identityVerified, primary.status == "live" else {
-                if let launch = detachedStartup, !(await ChatRuntime.hasOwnedConsole(home: home)) {
+                if let launch = detachedStartup, !(await ChatRuntime.hasOwnedConsole(home: home, environment: environment)) {
                     guard !Task.isCancelled, self.home == home, detachedStartup?.id == launch.id else { return }
                     failDetachedStartup(launch)
                 } else if let startupFailure {
                     status = startupFailure.status
                 } else if let deadline = startingUntil, deadline > Date() {
                     status = .starting
-                } else if await ChatRuntime.hasOwnedConsole(home: home) {
+                } else if await ChatRuntime.hasOwnedConsole(home: home, environment: environment) {
                     guard !Task.isCancelled, self.home == home else { return }
                     status = ChatConnectionStatus(label: "Orchestrator setup",
                         detail: "Open the console to complete provider startup.", needsTerminal: true)
@@ -486,7 +494,7 @@ final class ChatController: ObservableObject {
                 return
             }
             guard let target = ChatRuntime.target(home: home),
-                  try await target.verified(in: state, environment: PortfolioRuntime.environment) else {
+                  try await target.verified(in: state, environment: environment) else {
                 status = ChatConnectionStatus(label: "Codex setup required",
                     detail: "Open the console and complete any sign-in, folder or hook review. Then reconnect.",
                     isStarting: startingUntil.map { $0 > Date() } ?? false, needsTerminal: true)
@@ -514,7 +522,7 @@ final class ChatController: ObservableObject {
     private func attachEmbedded(target: ChatTarget, home: URL) async throws {
         let codexHome = URL(fileURLWithPath: target.codexHome, isDirectory: true)
         let reader = ChatRPC(executable: URL(fileURLWithPath: target.executable),
-                             codexHome: codexHome, environment: PortfolioRuntime.environment, stdio: true)
+                             codexHome: codexHome, environment: environment, stdio: true)
         defer { reader.close() }
         try await reader.connect()
         let info = try await reader.request("initialize", [
@@ -536,7 +544,7 @@ final class ChatController: ObservableObject {
 
     private func activateRollout(_ url: URL, target: ChatTarget, home: URL) async throws {
         guard ChatRuntime.reliableTranscript(url, target: target),
-              try await target.verified(in: home.appendingPathComponent("state"), environment: PortfolioRuntime.environment),
+              try await target.verified(in: home.appendingPathComponent("state"), environment: environment),
               ChatRuntime.target(home: home) == target, self.home == home, !Task.isCancelled else {
             throw ChatFailure.unavailable("The session owner or its transcript changed while connecting.")
         }
@@ -563,7 +571,7 @@ final class ChatController: ObservableObject {
     private func attach(target: ChatTarget, home: URL) async throws {
         let codexHome = URL(fileURLWithPath: target.codexHome, isDirectory: true)
         let rpc = ChatRPC(executable: URL(fileURLWithPath: target.executable),
-                          codexHome: codexHome, environment: PortfolioRuntime.environment)
+                          codexHome: codexHome, environment: environment)
         self.rpc = rpc
         self.target = target
         status = .connecting
@@ -609,7 +617,7 @@ final class ChatController: ObservableObject {
         guard loaded else {
             throw ChatFailure.unavailable("The managed Codex thread is unavailable on the local daemon. Check the console for provider startup or compatibility issues.")
         }
-        guard try await target.verified(in: home.appendingPathComponent("state"), environment: PortfolioRuntime.environment),
+        guard try await target.verified(in: home.appendingPathComponent("state"), environment: environment),
               ChatRuntime.target(home: home) == target, self.rpc === rpc, !Task.isCancelled
         else { throw ChatFailure.unavailable("The Codex session owner changed while connecting.") }
 
@@ -619,6 +627,7 @@ final class ChatController: ObservableObject {
             throw ChatFailure.unavailable("The Codex daemon did not subscribe to the expected conversation.")
         }
         applyThreadStatus(thread["status"] as? ChatObject)
+        guard self.rpc === rpc else { return }
         startingUntil = nil
         status = .ready
         await loadHistory(rpc: rpc, target: target)
@@ -659,6 +668,7 @@ final class ChatController: ObservableObject {
         rollout?.close()
         rollout = nil
         activeTurn = nil
+        completedTurn = nil
         isWorking = false
         needsNativeInput = false
         pendingPrompts = []
@@ -666,7 +676,9 @@ final class ChatController: ObservableObject {
     }
 
     private func answer(_ prompt: ChatPrompt, result: ChatObject) {
-        guard pendingPrompts.contains(where: { $0.id == prompt.id }), let rpc else { return }
+        guard pendingPrompts.contains(where: { $0.token == prompt.token }), let rpc, let home,
+              let target, ChatRuntime.target(home: home) == target,
+              target.ownsLock(in: home.appendingPathComponent("state")) else { return }
         do {
             try rpc.reply(prompt.requestID, result: result)
             pendingPrompts.removeAll { $0.id == prompt.id }
@@ -727,11 +739,12 @@ final class ChatController: ObservableObject {
             error = nil
         case "turn/completed":
             let turn = params["turn"] as? ChatObject
-            if activeTurn == nil || turn?["id"] as? String == activeTurn {
-                activeTurn = nil
-                isWorking = false
-                pendingPrompts = []
-            }
+            let id = turn?["id"] as? String
+            guard activeTurn == nil || activeTurn == id else { return }
+            activeTurn = nil
+            completedTurn = id
+            isWorking = false
+            pendingPrompts = []
             if let failure = turn?["error"] as? ChatObject { error = failure["message"] as? String }
         case "thread/status/changed":
             applyThreadStatus(params["status"] as? ChatObject)

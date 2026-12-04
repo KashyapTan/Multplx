@@ -47,6 +47,7 @@ struct TaskBrowser: View {
                     }.padding(10).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("task-project-picker")
                 .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
                 .popover(isPresented: $picking) {
                     ProjectChooser(projects: snapshot.projects, selection: $filter.project, readOnly: readOnly) {
@@ -55,7 +56,9 @@ struct TaskBrowser: View {
                 }
                 HStack {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("Search tasks and artifacts", text: $filter.search).textFieldStyle(.plain)
+                    TextField("Search tasks and artifacts", text: $filter.search)
+                        .textFieldStyle(.plain)
+                        .accessibilityIdentifier("task-search")
                     if !filter.search.isEmpty {
                         Button { filter.search = "" } label: { Image(systemName: "xmark.circle.fill") }
                             .buttonStyle(.plain).accessibilityLabel("Clear search")
@@ -89,7 +92,9 @@ struct TaskBrowser: View {
                                 rows(past, current)
                             } label: {
                                 heading("Completed & archived", past.count)
-                            }.padding(.top, 8)
+                            }
+                            .padding(.top, 8)
+                            .accessibilityIdentifier("task-history")
                         }
                     }
                 }
@@ -129,6 +134,7 @@ struct TaskBrowser: View {
                 .background(.primary.opacity(current?.id == task.id ? 0.1 : 0), in: RoundedRectangle(cornerRadius: 9))
                 .contentShape(Rectangle())
             }.buttonStyle(.plain).help(task.title)
+                .accessibilityIdentifier("task-row-\(task.id)")
         }
     }
 
@@ -239,6 +245,7 @@ private struct ArtifactList: View {
                             Label(file.title, systemImage: "doc.text").lineLimit(2)
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(7).contentShape(Rectangle())
                         }.buttonStyle(.plain)
+                            .accessibilityIdentifier("artifact-result-\(file.id)")
                     }
                 }
             }
@@ -308,6 +315,7 @@ private struct ProjectChooser: View {
                 if selection == id { Image(systemName: "checkmark") }
             }.padding(8).contentShape(Rectangle())
         }.buttonStyle(.plain)
+            .accessibilityIdentifier("task-project-\(id ?? "all")")
     }
 }
 

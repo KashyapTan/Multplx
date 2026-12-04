@@ -147,6 +147,7 @@ final class ChatRPC {
     private let diagnostic = Pipe()
     private var wire = ChatWebSocket()
     private let stdio: Bool
+    private let requestTimeout: Duration
     private var partialLine = Data()
     private var waiting: [Int: CheckedContinuation<ChatObject, Error>] = [:]
     private var nextID = 0
@@ -157,8 +158,10 @@ final class ChatRPC {
     var onEvent: ((ChatObject) -> Void)?
     var onClose: ((String) -> Void)?
 
-    init(executable: URL, codexHome: URL, environment: [String: String], stdio: Bool = false) {
+    init(executable: URL, codexHome: URL, environment: [String: String], stdio: Bool = false,
+         requestTimeout: Duration = .seconds(12)) {
         self.stdio = stdio
+        self.requestTimeout = requestTimeout
         process = Process()
         process.executableURL = executable
         process.arguments = stdio ? ["app-server", "--listen", "stdio://"] : ["app-server", "proxy"]
@@ -203,8 +206,8 @@ final class ChatRPC {
         return try await withCheckedThrowingContinuation { continuation in
             waiting[id] = continuation
             write(frame)
-            Task { [weak self] in
-                try await Task.sleep(for: .seconds(12))
+            Task { [weak self, requestTimeout] in
+                try await Task.sleep(for: requestTimeout)
                 self?.waiting.removeValue(forKey: id)?.resume(throwing: ChatFailure.uncertain)
             }
         }

@@ -10,8 +10,10 @@ struct StartupReport: Decodable {
     let findings: [Finding]
     var problems: [Finding] { findings.filter { $0.severity == "FAIL" || $0.severity == "WARN" } }
 
-    static func inspect(launcher: URL, home: URL) async throws -> Self {
-        try await Task.detached(priority: .utility) {
+    static func inspect(launcher: URL, home: URL, environment: [String: String] = PortfolioRuntime.environment,
+                        timeout: Duration = .seconds(45)) async throws -> Self {
+        let operation = Task.detached(priority: .utility) {
+            try Task.checkCancellation()
             // An inherited file descriptor cannot delay reading this output when the doctor exits.
             let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
             let descriptor = Darwin.open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
@@ -23,7 +25,7 @@ struct StartupReport: Decodable {
             let process = Process()
             process.executableURL = launcher
             process.arguments = ["doctor", "--fix", "--json"]
-            var environment = PortfolioRuntime.environment
+            var environment = environment
             environment["MX_HOME"] = home.path
             process.environment = environment
             process.standardInput = FileHandle.nullDevice
@@ -33,13 +35,17 @@ struct StartupReport: Decodable {
 
             let pid = process.processIdentifier
             let ownsProcessGroup = pid > 1 && getpgid(pid) == pid
-            let clock = ContinuousClock()
-            let deadline = clock.now.advanced(by: .seconds(45))
-            while process.isRunning {
-                if clock.now >= deadline {
+            defer {
+                if process.isRunning {
                     // A blocked Git probe can outlive its doctor. Signal only this dedicated process group.
                     if ownsProcessGroup, getpgid(pid) == pid { _ = Darwin.kill(-pid, SIGKILL) }
-                    else if process.isRunning { process.terminate() }
+                    else { process.terminate() }
+                }
+            }
+            let clock = ContinuousClock()
+            let deadline = clock.now.advanced(by: timeout)
+            while process.isRunning {
+                if clock.now >= deadline {
                     throw WorkspaceFailure("Workspace diagnostics timed out. Open Workspace setup to run diagnostics again.")
                 }
                 try await Task.sleep(for: .milliseconds(100))
@@ -51,7 +57,12 @@ struct StartupReport: Decodable {
                 throw WorkspaceFailure("Workspace diagnostics returned no report. Open Workspace setup to run them again.")
             }
             return report
-        }.value
+        }
+        return try await withTaskCancellationHandler {
+            try await operation.value
+        } onCancel: {
+            operation.cancel()
+        }
     }
 }
 

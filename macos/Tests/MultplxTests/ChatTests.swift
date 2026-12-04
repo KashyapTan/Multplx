@@ -85,6 +85,35 @@ import Testing
     #expect(ChatRuntime.visibleConsoleApproval(question + "\n  enter confirm · esc cancel") == question)
 }
 
+@Test(arguments: ["codex", "claude", "cursor", "pi"])
+func chatLaunchCommandUsesManagedProviderArguments(provider: String) throws {
+    let fixture = try ChatProviderFixture()
+    var environment = fixture.environment
+    environment["TMUX"] = "parent socket"
+    environment["TMUX_PANE"] = "%9"
+    let launch = try ChatRuntime.launchCommand(home: fixture.home, provider: provider, environment: environment)
+    #expect(launch.executable == fixture.launcher)
+    #expect(launch.arguments == ["chat", provider, ChatRuntime.startupPrompt])
+    #expect(launch.environment["TMUX"] == nil)
+    #expect(launch.environment["TMUX_PANE"] == nil)
+    #expect(launch.detachedArguments.contains("CODEX_HOME=\(fixture.codexHome.path)") == (provider == "codex"))
+}
+
+@Test(arguments: [
+    Data([0x80, 0]),                       // Continuation without an opening frame.
+    Data([0x81, 0x80]),                    // A server frame must be unmasked.
+    Data([0x09, 0]),                       // Control frames cannot be fragmented.
+    Data([0x81, 0x7f, 0, 0, 0, 0, 2, 0, 0, 0]) // 32 MiB declared payload.
+])
+func chatFrameRejectsInvalidServerFrames(frame: Data) throws {
+    var wire = ChatWebSocket()
+    let raw = Data((wire.key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8)
+    let accept = Data(Insecure.SHA1.hash(data: raw)).base64EncodedString()
+    let hello = Data("HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Accept: \(accept)\r\n\r\n".utf8)
+    _ = try wire.receive(hello)
+    #expect(throws: ChatFailure.self) { try wire.receive(frame) }
+}
+
 @Test(.enabled(if: ChatRuntime.findExecutable("tmux", environment: PortfolioRuntime.environment) != nil))
 func detachedStartupCanExitBeforeHandshakeAndKeepsForegroundCommand() async throws {
     let directory = FileManager.default.temporaryDirectory

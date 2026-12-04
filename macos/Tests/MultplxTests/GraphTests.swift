@@ -121,3 +121,26 @@ import Testing
     #expect(GraphQuestionIdentity(question).workflow == "flow-2")
     #expect(model.byID["main:question"]?.statusLabel == "Answer needed")
 }
+
+@Test func graphDoesNotLinkToAmbiguousHomeOrTaskOwners() throws {
+    let data = Data("""
+    {"snapshot":{
+      "mx_home":"/main",
+      "descendants":{"records":[
+        {"validated_home":"/scope","parent_task_key":"owner:a","valid":true,"ownership_verified":true},
+        {"validated_home":"/scope","parent_task_key":"owner:b","valid":true,"ownership_verified":true}
+      ]},
+      "portfolio":{"schema":"mx-portfolio.v1","tasks":[
+        {"key":"owner:a","id":"coordinator","owner":{"home":"/main"}},
+        {"key":"owner:b","id":"coordinator","owner":{"home":"/main"}},
+        {"key":"worker","id":"worker","parent_id":"coordinator","owner":{"home":"/scope","parent_home":"/main"}},
+        {"key":"owned-here","id":"parent","owner":{"home":"/scope"}},
+        {"key":"local-worker","id":"local-worker","parent_id":"parent","owner":{"home":"/scope"}}
+      ]}
+    }}
+    """.utf8)
+    let model = GraphModel(try PortfolioSnapshot.decode(data))
+
+    #expect(model.byID["worker"]?.parentID == GraphModel.rootID)
+    #expect(model.byID["local-worker"]?.parentID == "owned-here")
+}

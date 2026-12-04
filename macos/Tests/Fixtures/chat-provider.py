@@ -1,0 +1,264 @@
+#!/usr/bin/python3
+"""Isolated stand-in for the commands used by the native conversation client."""
+
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import struct
+import sys
+
+
+root = Path(os.environ["MX_TEST_CHAT_ROOT"])
+home = Path(os.environ.get("MX_TEST_CHAT_HOME", root / "Workspace"))
+runtime = root / "Runtime source"
+codex_home = os.environ.get("CODEX_HOME")
+thread = "7591f52a-4782-436e-b841-2c353913a0c3"
+older = "ff6ce0de-a33d-460b-93a5-05d3247ba321"
+other = "24b8b80f-d2a0-4b46-87f9-38d88843bb70"
+invoked = Path(sys.argv[0]).name
+arguments = sys.argv[1:]
+
+
+def flag(name):
+    return (root / name).exists()
+
+
+def log(method, **fields):
+    line = json.dumps(dict(method=method, **fields), separators=(",", ":")) + "\n"
+    with (root / "calls.jsonl").open("a", encoding="utf-8") as stream:
+        stream.write(line)
+
+
+def respond(request, **data):
+    return {"id": request["id"], "result": data}
+
+
+def reject(request, code, message):
+    return {"id": request["id"], "error": {"code": code, "message": message}}
+
+
+def event(method, **params):
+    return {"method": method, "params": dict({"threadId": thread}, **params)}
+
+
+def user(item_id, text):
+    return {"type": "userMessage", "id": item_id, "content": [{"type": "text", "text": text}]}
+
+
+def agent(item_id, text):
+    return {"type": "agentMessage", "id": item_id, "text": text}
+
+
+def remote_frame(payload, opcode=1):
+    if len(payload) < 126:
+        return bytes([0x80 | opcode, len(payload)]) + payload
+    return bytes([0x80 | opcode, 126]) + struct.pack("!H", len(payload)) + payload
+
+
+def json_frame(message):
+    return remote_frame(json.dumps(message).encode())
+
+
+def read_exact(stream, count):
+    data = stream.read(count)
+    if len(data) != count:
+        raise EOFError()
+    return data
+
+
+def websocket_messages():
+    stream = sys.stdin.buffer
+    headers = {}
+    assert stream.readline().startswith(b"GET / HTTP/1.1")
+    for header in iter(stream.readline, b"\r\n"):
+        if not header:
+            return
+        key, value = header.split(b":", 1)
+        headers[key.lower()] = value.strip()
+    token = headers[b"sec-websocket-key"] + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+    accept = base64.b64encode(hashlib.sha1(token).digest())
+    sys.stdout.buffer.write(b"HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Accept: " + accept + b"\r\n\r\n"
+                            + remote_frame(b"fixture-ping", 9))
+    sys.stdout.buffer.flush()
+    while True:
+        try:
+            opcode, length = read_exact(stream, 2)
+            assert length & 0x80
+            length &= 0x7f
+            if length == 126:
+                length, = struct.unpack("!H", read_exact(stream, 2))
+            elif length == 127:
+                length, = struct.unpack("!Q", read_exact(stream, 8))
+            mask = read_exact(stream, 4)
+            payload = bytes(byte ^ mask[i % 4] for i, byte in enumerate(read_exact(stream, length)))
+            if opcode == 0x8a:
+                log("pong", payload=payload.decode())
+            else:
+                assert opcode == 0x81
+                yield json.loads(payload)
+        except EOFError:
+            return
+
+
+def proxy():
+    queue_count = 0
+    for request in websocket_messages():
+        method = request.get("method", "reply")
+        params = request.get("params", {})
+        log(method, request=request, transport="proxy")
+        replies = []
+        if method == "initialize":
+            replies = [respond(request, codexHome=codex_home)]
+        elif method == "thread/loaded/list":
+            replies = [respond(request, data=[other]) if flag("thread-not-loaded") else
+                       respond(request, data=[thread]) if params.get("cursor") == "more"
+                       else respond(request, data=[other], nextCursor="more")]
+        elif method == "thread/resume":
+            replies = [respond(request, thread={"id": thread, "status": {"type": "idle"}})]
+        elif method == "thread/items/list":
+            replies = [reject(request, -32601, "Use turns instead")]
+        elif method == "thread/turns/list":
+            replies = [respond(request, data=[{"items": [user("previous", "Previous request"),
+                                                         agent("previous-answer", "Previous response")]}])]
+        elif method == "thread/queue/list":
+            replies = [respond(request, data=[{}] * queue_count)]
+        elif method == "turn/start":
+            message = params["input"][0]["text"]
+            turn_id = request.get("params", {})["clientUserMessageId"]
+            if message == "rejected":
+                replies = [reject(request, -32000, "Fixture rejected the turn")]
+            elif message == "disconnect":
+                sys.stdout.buffer.write(remote_frame(b"", 8))
+                sys.stdout.buffer.flush()
+                return
+            elif message == "finish early":
+                replies = [event("turn/started", turn={"id": turn_id}),
+                           event("turn/completed", turn={"id": turn_id, "error": {"message": "Turn failed"}}),
+                           respond(request, turn={"id": turn_id, "status": "inProgress"})]
+            elif message == "Send from the Mac app":
+                replies = [event("turn/started", turn={"id": turn_id}),
+                           event("item/completed", item=user("ui-user", message)),
+                           event("item/completed", item=user("ui-internal", "\u2063MULTPLX_OP: Fixture internal operational message")),
+                           event("item/completed", item={"type": "commandExecution", "id": "ui-tool",
+                                                         "command": "Fixture internal tool command"}),
+                           event("item/agentMessage/delta", itemId="ui-response", delta="Streamed reply "),
+                           event("item/agentMessage/delta", itemId="ui-response", delta="from the fixture."),
+                           event("turn/completed", turn={"id": turn_id}),
+                           respond(request, turn={"id": turn_id, "status": "completed"})]
+            else:
+                current_turn = turn_id
+                replies = [event("turn/started", turn={"id": turn_id}),
+                           event("turn/completed", turn={"id": "stale", "error": {"message": "Stale failure"}}),
+                           event("item/completed", threadId=other, item=agent("ghost", "Unrelated")),
+                           event("item/completed", item=user("current", message)),
+                           event("item/agentMessage/delta", itemId="current-answer", delta="Streamed "),
+                           event("item/agentMessage/delta", itemId="current-answer", delta="reply"),
+                           event("error", willRetry=True, error={"message": "Retrying quietly"}),
+                           dict(event("item/commandExecution/requestApproval", command="fixture command"), id=19),
+                           dict(event("item/permissions/requestApproval", permissions={"network": {"enabled": True}}), id="19"),
+                           dict(event("item/tool/requestUserInput", questions=[{"id": "answer", "question": "Proceed?"}]), id=20),
+                           respond(request, turn={"id": turn_id, "status": "inProgress"})]
+        elif method == "thread/queue/add":
+            queue_count += 1
+            replies = [respond(request), event("thread/queue/changed"),
+                       event("item/completed", item=agent("current-answer", "Streamed reply.")),
+                       event("turn/completed", turn={"id": current_turn})]
+        elif method == "reply" and request["id"] == 19:
+            replies = [event("serverRequest/resolved", requestId="19")]
+        elif method not in ("reply", "initialized"):
+            raise ValueError(method)
+        sys.stdout.buffer.write(b"".join(map(json_frame, replies)))
+        sys.stdout.buffer.flush()
+
+
+def saved(id, cwd, title, timestamp, **metadata):
+    return dict(id=id, cwd=str(cwd), name=title, updatedAt=timestamp, **metadata)
+
+
+def stdio():
+    held = None
+    for line in sys.stdin:
+        request = json.loads(line)
+        method = request["method"]
+        params = request.get("params", {})
+        log(method, request=request, transport="stdio")
+        replies = []
+        if method == "initialize":
+            replies = [respond(request, codexHome=codex_home)]
+        elif method == "thread/read":
+            rollout = Path(codex_home) / "sessions" / "rollout.jsonl"
+            replies = [respond(request, thread={"id": thread, "path": str(rollout)})]
+        elif method == "thread/list":
+            if flag("hold-list"):
+                continue
+            cwd = params["cwd"]
+            current = saved(thread, home, "  Latest conversation  ", 100)
+            past = saved(older, runtime, "\u2063MULTPLX_OP: Hidden", 50)
+            if flag("repeat-cursor"):
+                replies = [respond(request, data=[current], nextCursor="again")]
+            elif cwd == str(home) and params.get("cursor") is None:
+                replies = [respond(request, data=[current, saved(other, home, "Worker", 120, agentRole="worker"),
+                           saved(other, home, "Child", 130, parentThreadId=thread)], nextCursor="next")]
+            elif cwd == str(home):
+                replies = [respond(request, data=[current, saved(other, root / "Foreign", "Unrelated", 140)])]
+            else:
+                replies = [respond(request, data=[past, saved("corrupted-id", runtime, "Invalid", 150)])]
+        elif method == "thread/turns/list":
+            if flag("hold-read") and held is None and params.get("cursor") is None:
+                held = request
+                continue
+            if held:
+                replies.append(respond(held, data=[{"items": [agent("stale-read", "Stale read")]}]))
+                held = None
+            first = user("first", "Saved request")
+            items = [first, agent("last", "Saved answer")] if params.get("cursor") else [
+                first, user("private", "\u2063MULTPLX_OP: Private"), {"type": "commandExecution", "id": "tool"}]
+            result = {"data": [{"items": items}]}
+            if not params.get("cursor"):
+                result["nextCursor"] = "next"
+            replies.append(respond(request, **result))
+        elif method not in ("initialized", "timeout"):
+            raise ValueError(method)
+        for reply in replies:
+            text = json.dumps(reply)
+            print(text[:12], end="", flush=True)
+            print(text[12:], flush=True)
+
+
+if invoked == "mx" and arguments[0] == "viz" and os.environ.get("MX_TEST_CHAT_VIZ_EXECUTABLE"):
+    runtime_executable = os.environ["MX_TEST_CHAT_VIZ_EXECUTABLE"]
+    os.execv(runtime_executable, [runtime_executable] + arguments)
+elif invoked == "mx" and arguments[0] == "primary-observation":
+    log("primary-observation", args=arguments)
+    live = flag("live")
+    provider = "claude" if flag("console-provider") else "codex"
+    print(json.dumps(dict(status="live" if live else "unregistered", reason="Fixture owner",
+                          provider=provider, identity_verified=live)))
+elif invoked == "multplx" and arguments == ["paths"]:
+    print(f"home={home}\nroot={runtime}")
+elif invoked == "multplx" and arguments == ["doctor", "--fix", "--json"]:
+    log("doctor", home=os.environ["MX_HOME"])
+    if flag("doctor-invalid"):
+        print("Invalid diagnostic output")
+    else:
+        print(json.dumps({"findings": [{"severity": severity, "name": severity.lower(), "message": f"Fixture {severity}"}
+                                      for severity in ("PASS", "WARN", "FAIL")]}))
+    sys.exit(41)
+elif invoked == "multplx" and arguments[0] == "chat":
+    log("launch", args=arguments, codexHome=codex_home, home=os.environ["MX_HOME"])
+    sys.exit("Fixture provider rejected startup")
+elif invoked == "tmux":
+    log(arguments[2], args=arguments, codexHome=codex_home)
+    sys.exit(0 if arguments[2] == "new-session" or flag("console-owned") else 1)
+elif invoked == "codex" and arguments == ["app-server", "proxy"]:
+    proxy()
+elif invoked == "codex" and arguments == ["app-server", "--listen", "stdio://"]:
+    stdio()
+elif invoked == "codex" and arguments[:2] == ["queue", "--thread"]:
+    log("queue", args=arguments, codexHome=codex_home)
+    if not flag("queue-uncertain"):
+        print(f"Queued message {other} for thread {arguments[2]}.")
+else:
+    sys.exit(f"Unsupported fixture command: {invoked} {arguments}")

@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-# Standalone Command Line Tools ship Swift Testing outside the SDK search path.
+# Standalone Command Line Tools place Swift Testing outside the SDK search path.
 frameworks="$(xcode-select -p)/Library/Developer/Frameworks"
 flags=()
 if [[ -d "$frameworks/Testing.framework" ]]; then

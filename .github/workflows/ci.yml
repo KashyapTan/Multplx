@@ -20,12 +20,61 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
-      - name: Test Swift app
-        run: ./macos/test.sh
-      - name: Build and verify application bundle
+      - name: Install runtime test dependencies
         run: |
-          ./macos/build.sh
-          ./macos/test-bundle.sh
+          set -eu
+          command -v jq >/dev/null || brew install jq
+          command -v rg >/dev/null || brew install ripgrep
+          command -v tmux >/dev/null || brew install tmux
+          swift --version
+          xcodebuild -version
+          tmux -V
+      - name: Build signed application bundle
+        id: mac_build
+        run: ./macos/build.sh
+      - name: Verify bundle and run Swift unit and integration tests
+        id: swift_tests
+        run: ./macos/test-bundle.sh --swift-tests macos/dist/Multplx.app --enable-code-coverage
+      - name: Report Swift line coverage
+        if: ${{ !cancelled() && steps.swift_tests.outcome == 'success' }}
+        run: |
+          set -eu
+          coverage=$(swift test --package-path macos --show-codecov-path)
+          cp "$coverage" "$RUNNER_TEMP/multplx-swift-coverage.json"
+          python3 - "$coverage" >>"$GITHUB_STEP_SUMMARY" <<'PY'
+          import json, pathlib, sys
+
+          report = json.loads(pathlib.Path(sys.argv[1]).read_text())
+          source = pathlib.Path("macos/Sources/Multplx").resolve()
+          files = [
+              row["summary"]["lines"]
+              for unit in report["data"] for row in unit["files"]
+              if pathlib.Path(row["filename"]).is_relative_to(source)
+          ]
+          covered = sum(row["covered"] for row in files)
+          measured = sum(row["count"] for row in files)
+          if not measured:
+              raise SystemExit("Swift report contains no Multplx source coverage")
+          print("### Swift unit and integration line coverage")
+          print(f"{covered:,} / {measured:,} measured Multplx source lines ({covered / measured:.1%}).")
+          PY
+      - name: Upload Swift coverage report
+        if: ${{ !cancelled() && steps.swift_tests.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: multplx-swift-coverage
+          path: ${{ runner.temp }}/multplx-swift-coverage.json
+          if-no-files-found: error
+      - name: Exercise the native app with XCTest
+        if: ${{ !cancelled() && steps.mac_build.outcome == 'success' }}
+        run: ./macos/test-ui.sh macos/dist/Multplx.app "$RUNNER_TEMP/multplx-native-ui.xcresult"
+      - name: Upload native UI results
+        if: ${{ !cancelled() && steps.mac_build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: multplx-native-ui
+          path: ${{ runner.temp }}/multplx-native-ui.xcresult
+          if-no-files-found: warn
 
   rust:
     # The existing required macOS check remains the final artifact consumer.

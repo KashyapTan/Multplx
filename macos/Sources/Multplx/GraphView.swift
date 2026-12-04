@@ -259,6 +259,7 @@ struct GraphNodeCard: View {
                 .padding(8)
                 .help(branchHelp)
                 .accessibilityLabel(branchHelp)
+                .accessibilityIdentifier("agent-branch-\(node.id)")
             }
 
             if !compact && (placement.hiddenHistory > 0 || showingHistory) && placement.collapsedDescendants == 0 {
