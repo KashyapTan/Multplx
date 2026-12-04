@@ -22,6 +22,7 @@ struct GraphViewport: View {
     @Environment(\.isEnabled) private var isEnabled
     @State private var camera = GraphCamera()
     @State private var hasMoved = false
+    @State private var branchAnchor: String?
     @GestureState private var dragOffset: CGSize = .zero
 
     var body: some View {
@@ -37,7 +38,11 @@ struct GraphViewport: View {
             ZStack(alignment: .bottomTrailing) {
                 ZStack {
                     grid(camera: visibleCamera)
+                        .contentShape(Rectangle())
                         .onTapGesture { onSelect(nil) }
+                        .simultaneousGesture(DragGesture(minimumDistance: 4)
+                            .updating($dragOffset) { value, state, _ in state = value.translation }
+                            .onEnded { value in pan(value.translation) })
                     connections(camera: visibleCamera, visibleRect: visibleRect)
                     ForEach(layout.placements.filter { $0.frame.intersects(visibleRect) }) { placement in
                         if let node = nodes[placement.id] {
@@ -48,7 +53,10 @@ struct GraphViewport: View {
                                 compact: visibleCamera.scale < 0.40,
                                 showingHistory: revealedHistory.contains(node.id),
                                 onSelect: { onSelect(node.id) },
-                                onToggleBranch: { onToggleBranch(node.id) },
+                                onToggleBranch: {
+                                    branchAnchor = node.id
+                                    onToggleBranch(node.id)
+                                },
                                 onRevealHistory: { onRevealHistory(node.id) }
                             )
                             .scaleEffect(visibleCamera.scale)
@@ -56,10 +64,6 @@ struct GraphViewport: View {
                         }
                     }
                 }
-                .contentShape(Rectangle())
-                .simultaneousGesture(DragGesture(minimumDistance: 4)
-                    .updating($dragOffset) { value, state, _ in state = value.translation }
-                    .onEnded { value in pan(value.translation) })
                 .background {
                     GraphScrollEvents(
                         enabled: isEnabled,
@@ -107,13 +111,13 @@ struct GraphViewport: View {
                 camera.pan(by: CGSize(width: (current.width - previous.width) / 2, height: (current.height - previous.height) / 2))
             }
             .onChange(of: layout) { previous, current in
-                if !hasMoved {
+                let anchorID = branchAnchor ?? selectedID ?? GraphModel.rootID
+                let preserveAnchor = hasMoved || branchAnchor != nil
+                branchAnchor = nil
+                if preserveAnchor, let before = previous[anchorID]?.frame, let after = current[anchorID]?.frame {
+                    camera.pan(by: CGSize(width: (before.midX - after.midX) * camera.scale, height: (before.midY - after.midY) * camera.scale))
+                } else if !hasMoved {
                     camera = fitted
-                } else {
-                    let anchorID = selectedID ?? GraphModel.rootID
-                    if let before = previous[anchorID]?.frame, let after = current[anchorID]?.frame {
-                        camera.pan(by: CGSize(width: (before.midX - after.midX) * camera.scale, height: (before.midY - after.midY) * camera.scale))
-                    }
                 }
             }
             .onChange(of: focus) { _, request in locate(request, in: size) }

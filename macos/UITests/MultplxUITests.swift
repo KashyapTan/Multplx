@@ -23,13 +23,15 @@ final class MultplxUITests: XCTestCase {
         let branch = app.buttons[branchID]
         XCTAssertTrue(checkout.isHittable)
         XCTAssertTrue(branch.isHittable)
+        let branchFrame = branch.frame
         branch.click()
         XCTAssertFalse(checkout.exists)
 
-        // Collapsing a branch refits the graph and moves the chevron.
         let expand = app.buttons.matching(identifier: branchID)
             .matching(NSPredicate(format: "label BEGINSWITH %@", "Expand branch (2 hidden)")).firstMatch
         XCTAssertTrue(expand.waitForExistence(timeout: 5))
+        XCTAssertEqual(expand.frame.midX, branchFrame.midX, accuracy: 1)
+        XCTAssertEqual(expand.frame.midY, branchFrame.midY, accuracy: 1)
         expand.click()
         XCTAssertTrue(checkout.waitForExistence(timeout: 5))
     }
