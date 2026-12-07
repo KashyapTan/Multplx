@@ -20,7 +20,9 @@ extension MultplxUITests {
         let viewOptions = app.descendants(matching: .any).matching(identifier: "View Options").firstMatch
         if viewOptions.exists, viewOptions.label.localizedCaseInsensitiveContains("column") {
             viewOptions.click()
-            let list = app.menuItems.matching(NSPredicate(format: "label CONTAINS[c] %@", "list")).firstMatch
+            let list = viewOptions.descendants(matching: .menuItem).matching(
+                NSPredicate(format: "identifier == %@ OR title == %@", "cmdViewAsList:", "List")
+            ).firstMatch
             try require(list, timeout: 5, message: "The picker view menu did not offer list view")
             list.click()
         }
@@ -72,7 +74,9 @@ extension MultplxUITests {
         removeButton.click()
         XCTAssertFalse(removeButton.exists)
 
-        let image = try composerImage()
+        let imageBytes = try composerImagePNG()
+        let image = NSPasteboardItem()
+        XCTAssertTrue(image.setData(imageBytes, forType: .png))
         editor.click()
         paste(image, in: app)
         let preview = app.buttons["Preview Pasted Image.png"]
@@ -99,7 +103,7 @@ extension MultplxUITests {
         XCTAssertEqual(actualPasted, clipboardBytes)
         let localImage = try XCTUnwrap(inputs.first { $0["type"] as? String == "localImage" }?["path"] as? String)
         let actualImage = try await fixtureResponse("attachment", query: [.init(name: "path", value: localImage)])
-        XCTAssertEqual(actualImage, image.data(forType: .png))
+        XCTAssertEqual(actualImage, imageBytes)
 
         XCTAssertTrue(app.staticTexts[request].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts[clipboardFile.lastPathComponent].exists)
@@ -271,7 +275,7 @@ extension MultplxUITests {
         return item
     }
 
-    private func composerImage() throws -> NSPasteboardItem {
+    private func composerImagePNG() throws -> Data {
         let context = try XCTUnwrap(CGContext(data: nil, width: 16, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
                                                space: CGColorSpaceCreateDeviceRGB(),
                                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
@@ -281,9 +285,7 @@ extension MultplxUITests {
         let destination = try XCTUnwrap(CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil))
         CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), nil)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
-        let item = NSPasteboardItem()
-        item.setData(data as Data, forType: .png)
-        return item
+        return data as Data
     }
 
     private func composerFixture() throws -> URL {
