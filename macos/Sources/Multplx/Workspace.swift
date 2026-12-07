@@ -13,6 +13,11 @@ enum SectionTab: String, CaseIterable, Identifiable {
     }
 }
 
+enum WorkspaceSheet: Identifiable {
+    case setup, conversations
+    var id: Self { self }
+}
+
 struct WorkspaceFailure: LocalizedError {
     let errorDescription: String?
     init(_ message: String) { errorDescription = message }
@@ -52,8 +57,7 @@ extension PortfolioSnapshot {
     var selected: String?
     var filter = TaskFilter()
     var history = false
-    var setup = false
-    var conversations = false
+    var sheet: WorkspaceSheet?
     private var promptSubscription: AnyCancellable?
     private(set) var prompts: [WorkspaceNotice] = []
     var attentionCount: Int { prompts.count + (store.snapshot?.attention.count ?? 0) }
@@ -74,7 +78,7 @@ extension PortfolioSnapshot {
     func start(navigate: @escaping (String?) -> Void) {
         notices.navigate = navigate
         guard run == nil, !demo else { return }
-        setup = (try? PortfolioRuntime.defaultExecutable()) == nil
+        if (try? PortfolioRuntime.defaultExecutable()) == nil { sheet = .setup }
         promptSubscription = chat.$pendingPrompts.sink { [weak self] pending in
             guard let self else { return }
             prompts = pending.map { WorkspaceNotice.prompt($0, home: self.home) }
@@ -191,7 +195,7 @@ private struct WorkspaceView: View {
                 HStack {
                     Label(warning, systemImage: "exclamationmark.triangle").lineLimit(3).textSelection(.enabled)
                     Spacer()
-                    Button("Workspace setup") { workspace.setup = true }
+                    Button("Workspace setup") { workspace.sheet = .setup }
                 }.padding(12).background(.primary.opacity(0.06))
             }
             if let snapshot = workspace.store.snapshot {
@@ -202,7 +206,7 @@ private struct WorkspaceView: View {
                     } else if !workspace.demo {
                         ChatView(controller: workspace.chat,
                                  workers: snapshot.active.map { WorkerChatTarget(task: $0, statePath: snapshot.statePath) },
-                                 onWorker: workspace.showTask, onHistory: { workspace.conversations = true },
+                                 onWorker: workspace.showTask, onHistory: { workspace.sheet = .conversations },
                                  onWorkerMessage: workspace.send)
                         .visibleTab(workspace.tab == .chat)
                     }
@@ -215,7 +219,7 @@ private struct WorkspaceView: View {
                 }.animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: workspace.tab)
             } else if workspace.tab == .chat && workspace.home != nil {
                 ChatView(controller: workspace.chat, workers: [], onWorker: workspace.showTask,
-                         onHistory: { workspace.conversations = true })
+                         onHistory: { workspace.sheet = .conversations })
             } else if workspace.store.error == nil {
                 ProgressView("Opening workspace…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -232,15 +236,16 @@ private struct WorkspaceView: View {
             }
             ToolbarItemGroup {
                 if !workspace.demo {
-                    Button { workspace.conversations = true } label: { Image(systemName: "clock.arrow.circlepath") }
+                    Button { workspace.sheet = .conversations } label: { Image(systemName: "clock.arrow.circlepath") }
                         .help("Conversation history").accessibilityLabel("Conversation history")
                         .disabled(workspace.home == nil)
-                    Button { workspace.setup = true } label: {
+                    Button { workspace.sheet = .setup } label: {
                         Image(systemName: workspace.startupError != nil || workspace.diagnosticsWarning != nil
                               || workspace.report?.problems.isEmpty == false
                               ? "wrench.and.screwdriver" : "slider.horizontal.3")
                     }
                         .help("Workspace setup").accessibilityLabel("Workspace setup")
+                        .accessibilityIdentifier("workspace-setup")
                 }
                 if workspace.store.isStale && !workspace.demo {
                     Image(systemName: "clock.badge.exclamationmark").help("Showing the last available workspace update")
@@ -266,11 +271,15 @@ private struct WorkspaceView: View {
             }
         }
         .onAppear { registerWindow(open) }
-        .sheet(isPresented: $workspace.setup) { RuntimeSetup(workspace: workspace) }
-        .sheet(isPresented: $workspace.conversations) {
-            if let home = workspace.home {
-                ConversationHistory(home: home, controller: workspace.chat) {
-                    workspace.tab = .chat
+        .sheet(item: $workspace.sheet) { sheet in
+            switch sheet {
+            case .setup:
+                RuntimeSetup(workspace: workspace)
+            case .conversations:
+                if let home = workspace.home {
+                    ConversationHistory(home: home, controller: workspace.chat) {
+                        workspace.tab = .chat
+                    }
                 }
             }
         }

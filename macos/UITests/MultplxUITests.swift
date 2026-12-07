@@ -141,8 +141,9 @@ final class MultplxUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Saved request"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Saved answer"].waitForExistence(timeout: 5))
         app.buttons["Done"].click()
+        XCTAssertTrue(saved.waitForNonExistence(timeout: 5))
 
-        app.toolbars.buttons["Workspace setup"].click()
+        app.toolbars.buttons["workspace-setup"].click()
         XCTAssertTrue(app.staticTexts["Multplx installed"].waitForExistence(timeout: 10))
         let testBundle = Bundle(for: MultplxUITests.self)
         let fixture = try XCTUnwrap(testBundle.object(forInfoDictionaryKey: "MultplxFixturePath") as? String)
