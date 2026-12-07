@@ -15,15 +15,23 @@ struct ChatView: View {
     @ObservedObject var controller: ChatController
     let workers: [WorkerChatTarget]
     var onWorker: (String) -> Void = { _ in }
-    var onHistory: (() -> Void)? = nil
+    var onHistory: ((ChatHarness) -> Void)? = nil
     var onWorkerMessage: ((String, ChatRecipient, [ChatAttachment]) async throws -> Void)? = nil
 
     @State private var console: ConsolePresentation?
     @State private var worker: WorkerChatTarget?
+    @State private var chosenHarness: ChatHarness?
+    @State private var showingSwitch = false
+
+    private var selectedHarness: ChatHarness? {
+        if let chosenHarness, controller.detectedHarnesses.contains(chosenHarness) { return chosenHarness }
+        return controller.suggestedHarness
+    }
 
     private struct ConsolePresentation: Identifiable {
         let id = UUID()
         let text: String?
+        var existingOnly = false
     }
 
     var body: some View {
@@ -33,35 +41,48 @@ struct ChatView: View {
             VStack(spacing: 0) {
                 conversationHeader
                 Divider()
-                conversation
-                if let error = controller.error {
-                    Label(error, systemImage: "exclamationmark.circle")
-                        .font(.callout)
-                        .foregroundStyle(Color.orange)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .conversationColumn()
-                        .padding(.bottom, 10)
-                        .textSelection(.enabled)
+                if let provider = controller.inlineProvider {
+                    ProviderConsole(controller: controller, provider: provider).id(provider)
+                } else {
+                    nativeConversation
                 }
-                if let prompt = controller.pendingPrompts.first {
-                    ChatPromptView(prompt: prompt, controller: controller) { openConsole() }
-                        .id(prompt.id)
-                        .conversationColumn()
-                        .padding(.bottom, 12)
-                } else if controller.needsNativeInput {
-                    Button("Review in Console") { openConsole() }
-                        .padding(.bottom, 12)
-                }
-                composer
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .sheet(item: $console) { panel in
-            EmbeddedConsole(controller: controller, initialText: panel.text)
+            EmbeddedConsole(controller: controller, initialText: panel.text, existingOnly: panel.existingOnly)
         }
         .sheet(item: $worker) { selected in
             WorkerConversation(controller: controller, target: selected, onSend: onWorkerMessage)
         }
+        .confirmationDialog("Switch conversation?", isPresented: $showingSwitch) {
+            Button("Open provider console") { console = ConsolePresentation(text: nil, existingOnly: true) }
+        } message: {
+            Text("Finish any work in the live \(controller.primaryProvider?.displayName ?? "provider") session and exit it from its console or the terminal where it started. You can then start or resume a conversation.")
+        }
+    }
+
+    @ViewBuilder private var nativeConversation: some View {
+        conversation
+        if let error = controller.error {
+            Label(error, systemImage: "exclamationmark.circle")
+                .font(.callout)
+                .foregroundStyle(Color.orange)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .conversationColumn()
+                .padding(.bottom, 10)
+                .textSelection(.enabled)
+        }
+        if let prompt = controller.pendingPrompts.first {
+            ChatPromptView(prompt: prompt, controller: controller) { openConsole() }
+                .id(prompt.id)
+                .conversationColumn()
+                .padding(.bottom, 12)
+        } else if controller.needsNativeInput {
+            Button("Review in Console") { openConsole() }
+                .padding(.bottom, 12)
+        }
+        composer
     }
 
     private var conversationHeader: some View {
@@ -75,7 +96,12 @@ struct ChatView: View {
                     Circle()
                         .fill(controller.status.canSend ? Color.primary.opacity(0.68) : Color.secondary.opacity(0.38))
                         .frame(width: 5, height: 5)
-                    Text(controller.status.label).font(.caption).foregroundStyle(.secondary)
+                    if let provider = controller.primaryProvider {
+                        Text("\(provider.displayName) · \(controller.status.label)")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text(controller.status.label).font(.caption).foregroundStyle(.secondary)
+                    }
                 }
             }
             Spacer(minLength: 12)
@@ -88,10 +114,14 @@ struct ChatView: View {
             }
             .help("Reconnect")
             .accessibilityLabel("Reconnect")
+            if controller.primaryProvider != nil {
+                Button("Switch conversation") { showingSwitch = true }
+            }
             Button { openConsole() } label: {
                 Label("Console", systemImage: "terminal")
             }
             .help("Open the native provider console")
+            .disabled(controller.status.canStart && !controller.status.hasConsoleRetry)
         }
         .buttonStyle(.borderless)
         .padding(.horizontal, 24)
@@ -143,22 +173,44 @@ struct ChatView: View {
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 420)
             }
-            HStack {
-                if controller.status.canStart {
-                    Menu("Start Fresh") {
-                        Button("Codex") { controller.start(provider: "codex") }
-                        Button("Claude") { controller.start(provider: "claude") }
-                        Button("Cursor") { controller.start(provider: "cursor") }
-                        Button("Pi") { controller.start(provider: "pi") }
+            if controller.status.canStart {
+                HStack(spacing: 8) {
+                    ForEach(ChatHarness.allCases) { harness in
+                        let detected = controller.detectedHarnesses.contains(harness)
+                        Button { chosenHarness = harness } label: {
+                            VStack(spacing: 3) {
+                                Text(harness.displayName)
+                                Text(detected ? "Detected" : "Not detected").font(.caption)
+                            }
+                            .frame(minWidth: 78).padding(.vertical, 4)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(!detected)
+                        .accessibilityIdentifier("chat-harness-\(harness.rawValue)")
+                        .accessibilityAddTraits(selectedHarness == harness ? .isSelected : [])
+                        .background {
+                            if selectedHarness == harness {
+                                RoundedRectangle(cornerRadius: 6).stroke(.primary.opacity(0.7))
+                            }
+                        }
                     }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                    if let onHistory {
-                        Button("Resume Conversation", action: onHistory)
-                            .buttonStyle(.borderedProminent)
-                    }
+                }.accessibilityElement(children: .contain).accessibilityLabel("Provider")
+                if controller.detectedHarnesses.isEmpty {
+                    Text("Install a supported provider CLI, then reconnect.").foregroundStyle(.secondary)
                 }
-                if controller.status.needsTerminal {
+                HStack {
+                    Button("Start Fresh") {
+                        if let selectedHarness { controller.start(provider: selectedHarness) }
+                    }.buttonStyle(.borderedProminent)
+                    if let onHistory {
+                        Button("Resume Conversation") {
+                            if let selectedHarness { onHistory(selectedHarness) }
+                        }
+                    }
+                }.disabled(selectedHarness == nil)
+            }
+            HStack {
+                if controller.status.hasConsoleRetry || (!controller.status.canStart && controller.status.needsTerminal) {
                     Button(controller.status.hasConsoleRetry ? "Retry in Console" : "Open Console") { openConsole() }
                 }
             }
@@ -170,15 +222,10 @@ struct ChatView: View {
     private var composer: some View {
         MessageComposer(
             placeholder: "Message the orchestrator", editorID: "chat-composer",
-            canSend: { text, attachments in
-                controller.status.canSend || (text.hasPrefix("/") && attachments.isEmpty)
-            }
+            slash: controller.primarySlashContext,
+            canSend: { _, _ in controller.status.canSend }
         ) { text, attachments in
-            if text.hasPrefix("/") && attachments.isEmpty {
-                openConsole(command: text)
-            } else {
-                try await controller.send(text, attachments: attachments)
-            }
+            try await controller.send(text, attachments: attachments)
         }
         .conversationColumn()
         .padding(.bottom, 18)
@@ -411,7 +458,8 @@ private struct WorkerConversation: View {
             .defaultScrollAnchor(.bottom)
             if let onSend, target.task.chatRoute != nil {
                 MessageComposer(placeholder: "Message \(worker.title)", editorID: "worker-composer",
-                                sendLabel: "Send to \(worker.title)", focusOnAppear: true) { text, attachments in
+                                sendLabel: "Send to \(worker.title)", focusOnAppear: true,
+                                slash: controller.slashContext(for: .managedTask(target.task))) { text, attachments in
                     let message = ChatMessage(id: UUID().uuidString, role: .user, text: text, attachments: attachments)
                     let matches = Outgoing(message: message, occurrence: 0).matches
                     let knownCount = messages.filter(matches).count

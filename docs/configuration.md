@@ -23,6 +23,8 @@ The producing Rust review helpers own the fields they append, `multplx-core::cla
 Wake, watcher, and away-mode state mechanics remain with the Rust supervision runtime and their reference sections rather than being duplicated into one exhaustive state tree here.
 
 `multplx-cli::session_start` is the single implementation owner of session-start ordering, composed commands, digest contents, and the digest's startup mechanism.
+The digest shows compact facts for the 24 most recently updated task records, bounded status tails and excerpts of long local context and backlog listings.
+It provides exact source paths and commands for retrieving an individual task record, backlog body or status history.
 `docs/sessionstart-nudge.md` owns the native session-open adapter mechanics that nudge the digest command.
 The dormant contract retains ownership and reconciliation requirements without a mandatory startup interview.
 [Sub-agent recovery](../.agents/skills/subagent-recovery/SKILL.md) and [persistent operations](../.agents/skills/persistent-subagents/SKILL.md) point to the relevant CLI owners.
@@ -251,8 +253,13 @@ Managed primary and worker Codex launches use one canonical CLI hook bundle cove
 Managed Codex workers retain the caller's explicit absolute `CODEX_HOME` across terminal launches and deferred dispatch, so provider configuration and native hook approvals stay with the selected Codex home.
 An absent or empty caller value uses Codex's default home; unrelated provider environments are not copied into the worker launch.
 The first primary native review includes that bundle alongside any separately loaded project hooks; standing and nested workers using the same installed runtime reuse its native session-flag identity across working directories.
-The bundle hashes the actual observer, merge-check, idle bridge and turn-end wrapper scripts plus executed Rust binary bytes into every command definition, so owned runtime changes require native review again.
-Byte-identical public launcher and packaged runtime copies select the same stable package executable for hook identity; genuinely different explicit executable overrides keep separate identities.
+The bundle fingerprints the deployed observer, merge-check, idle bridge, turn-end and watcher adapters.
+An installed runtime whose executable matches the running launcher uses a build identity covering Rust dispatch, supervision, shared runtime sources, pinned dependencies and target configuration.
+Independent app and UI changes and rebuilds with the same hook inputs retain the native approval in the same `CODEX_HOME` and installation.
+Changes to hook definitions or covered inputs require native review again, including changes in conservatively covered shared code.
+Byte-identical public launcher and packaged runtime copies select the same executable path for hook identity.
+Source checkouts and different executable overrides keep a separate identity based on executable bytes.
+Existing installations require one native review to move from the older whole-executable fingerprint to the new identity.
 Tracked Multplx observer and merge hooks skip their duplicate worker call only when both task identity and the shared bundle activation flag are present; direct Codex launches retain their original project handlers.
 Tracked primary registration, Stop and SessionEnd hooks skip duplicate calls under the shared bundle flag; their direct-launch project handlers remain available.
 The installed primary predicate verifies the exact packaged `target/release/mx` executable against the installer-owned package/root/home binding, as well as the public launcher entry.

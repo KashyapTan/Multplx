@@ -2,11 +2,13 @@ import SwiftUI
 
 struct RuntimeSetup: View {
     let workspace: Workspace
+    let restoreStatusItem: () -> String
     @Environment(\.dismiss) private var dismiss
     @State private var command: ConsoleCommand?
     @State private var finished = false
     @State private var confirmUpgrade = false
     @State private var revision = 0
+    @State private var statusItemResult: String?
     private var environment: [String: String] { PortfolioRuntime.environment }
     private var installed: URL? { try? ChatRuntime.launcherURL() }
     private func tool(_ name: String) -> URL? { ChatRuntime.findExecutable(name, environment: environment) }
@@ -45,8 +47,9 @@ struct RuntimeSetup: View {
             if let installed {
                 Label("Multplx installed", systemImage: "checkmark.circle")
                 Text(verbatim: installed.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                if workspace.checking { ProgressView("Checking previous sessions…").controlSize(.small) }
+                if workspace.checking { ProgressView("Running workspace checks…").controlSize(.small) }
                 if let error = workspace.startupError { Text(error).textSelection(.enabled) }
+                if let warning = workspace.diagnosticsWarning { Text(warning).textSelection(.enabled) }
                 if let report = workspace.report, !report.problems.isEmpty {
                     DisclosureGroup("Startup checks · \(report.problems.count) to review") {
                         ScrollView {
@@ -59,11 +62,16 @@ struct RuntimeSetup: View {
                             }
                         }.frame(height: 160)
                     }
+                } else if workspace.report != nil && !workspace.checking && workspace.diagnosticsWarning == nil {
+                    Label("Workspace checks passed", systemImage: "checkmark.circle")
                 }
                 HStack {
-                    Button("Run diagnostics") { launch(installed, ["doctor"]) }
+                    Button("Run diagnostics") { Task { await workspace.checkWorkspace(full: true) } }
+                        .disabled(workspace.checking || workspace.home == nil)
                     Button("Review upgrade and cleanup…") { confirmUpgrade = true }
                 }
+                Text("If macOS asks for folder access, respond to the prompt to include registered projects in diagnostics.")
+                    .font(.caption).foregroundStyle(.secondary)
                 if let snapshot = workspace.store.snapshot {
                     Text(snapshot.home).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                     let uncertain = snapshot.tasks.filter(\.isReconciliation)
@@ -76,7 +84,12 @@ struct RuntimeSetup: View {
                 }
             } else {
                 Text("Install the included Multplx runtime in your user account. This creates the shared workspace for the app and CLI.")
-                Button("Install Multplx") { install("install") }.buttonStyle(.borderedProminent)
+                if workspace.installing {
+                    ProgressView("Installing Multplx…").controlSize(.small)
+                } else {
+                    if let error = workspace.startupError { Text(error).textSelection(.enabled) }
+                    Button("Install Multplx") { install("install") }.buttonStyle(.borderedProminent)
+                }
             }
             Divider()
             Text("Local tools").font(.headline)
@@ -105,6 +118,13 @@ struct RuntimeSetup: View {
                     .foregroundStyle(.secondary)
                 Button("Open Multplx CLI") { launch(installed, []) }
             }
+            Divider()
+            HStack {
+                Text("Menu bar").font(.headline)
+                Spacer()
+                Button("Restore menu bar item") { statusItemResult = restoreStatusItem() }
+            }
+            if let statusItemResult { Text(statusItemResult).font(.caption).foregroundStyle(.secondary) }
         }.frame(width: 450, alignment: .leading)
     }
 

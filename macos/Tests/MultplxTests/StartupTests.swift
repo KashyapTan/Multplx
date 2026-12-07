@@ -3,13 +3,26 @@ import Foundation
 import Testing
 @testable import Multplx
 
+@Test func startupOnlyRunsOwnedLocalChecks() async throws {
+    let fixture = try ChatProviderFixture()
+    let report = try await StartupReport.reconcile(launcher: fixture.launcher, home: fixture.home,
+                                                  environment: fixture.environment)
+    let checks = ["session-lock", "watcher-lock", "wake-queue-orphans"]
+    #expect(report.findings.map(\.name) == checks)
+    #expect(fixture.calls("doctor").compactMap { $0["check"] as? String } == checks)
+    #expect(fixture.calls("doctor").allSatisfy { $0["home"] as? String == fixture.home.path })
+    #expect(fixture.calls("doctor").allSatisfy { $0["repair"] as? Bool == true })
+}
+
 @Test func startupDiagnosticsPreserveFindingsOnUnhealthyExit() async throws {
     let fixture = try ChatProviderFixture()
-    let report = try await StartupReport.inspect(launcher: fixture.launcher, home: fixture.home, environment: fixture.environment)
+    let report = try await StartupReport.inspect(launcher: fixture.launcher, home: fixture.home,
+                                                 environment: fixture.environment, repair: false)
     #expect(report.findings.map(\.severity) == ["PASS", "WARN", "FAIL"])
     #expect(report.problems.map(\.name) == ["warn", "fail"])
     #expect(report.problems.map(\.message) == ["Fixture WARN", "Fixture FAIL"])
     #expect(fixture.calls("doctor").first?["home"] as? String == fixture.home.path)
+    #expect(fixture.calls("doctor").first?["repair"] as? Bool == false)
     try fixture.mark("doctor-invalid")
     do {
         _ = try await StartupReport.inspect(launcher: fixture.launcher, home: fixture.home, environment: fixture.environment)
@@ -47,7 +60,7 @@ import Testing
                                             environment: fixture.environment, timeout: .seconds(2))
         Issue.record("A blocked doctor should time out.")
     } catch {
-        #expect(error.localizedDescription == "Workspace diagnostics timed out. Open Workspace setup to run diagnostics again.")
+        #expect(error.localizedDescription == "Workspace diagnostics timed out. If macOS is asking for folder access, respond to the prompt and retry.")
     }
     let timedOut = try #require(processGroups().first)
     try #require(timedOut.count == 2)

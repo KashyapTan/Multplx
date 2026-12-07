@@ -396,6 +396,34 @@ impl<R: CommandRunner> CmuxBackend<R> {
         Ok(found)
     }
 
+    /// Open only the selected workspace/surface from a verified terminal route.
+    pub fn verify_or_focus_surface(
+        &mut self,
+        target: &BackendTarget,
+        focus: bool,
+    ) -> Result<(), BackendError> {
+        let (workspace, surface) = self.ensure_target(target)?;
+        if !self.surface_exists(&workspace, &surface)? {
+            return Err(BackendError::Missing("cmux target is absent".to_owned()));
+        }
+        if focus {
+            self.success(["select-workspace", "--workspace", &workspace])?;
+            if !self.surface_exists(&workspace, &surface)? {
+                return Err(BackendError::Missing(
+                    "cmux target changed before focus".into(),
+                ));
+            }
+            self.success([
+                "focus-panel",
+                "--workspace",
+                &workspace,
+                "--panel",
+                &surface,
+            ])?;
+        }
+        Ok(())
+    }
+
     fn workspace_title(&mut self, workspace: &str) -> Result<Option<String>, BackendError> {
         let value = self.json(["workspace", "list", "--json", "--id-format", "uuids"])?;
         Ok(value

@@ -618,6 +618,22 @@ Claude and Pi executables were unavailable for this verification, so their adapt
 Installed Cursor `2026.10.01-e373342` help/source confirmed that its existing worker `--trust` is broader persistent workspace permission; it was not expanded to primary launches, and no new authenticated Cursor trial is claimed.
 Historical worker hook files, fresh Multplx worktree project hooks and unrelated user hooks retain independent native review; shared CLI approval does not transfer those approvals.
 
+### Packaged Codex hook identity on 0.174.0
+
+The six actual session-flag definitions from an installed macOS root were listed by an isolated Codex CLI 0.174.0 app-server.
+Their native hashes matched all six saved approvals after review, with the original user configuration read only.
+The earlier bundle inserted the whole multicall executable's SHA-256 into every hook definition, so even an unrelated executable rebuild changed all six native hashes at once.
+
+The revised runtime generated matching definitions from the public launcher and packaged executable through the real launch owner, with an inert provider-command capture.
+In separate temporary Codex homes, the native terminal opened its six-hook review, accepted the fixture hooks through its ordinary UI and reached the idle composer.
+Two optimized binaries differing in startup digest code had different executable SHA-256 values and identical six-hook definitions.
+The rebuilt version reached the idle composer under the original fixture approvals, and `hooks/list` confirmed trusted entries in two distinct working directories.
+Changing a deployed observer adapter changed all six native hashes and the terminal reopened its startup review.
+The changed bundle was left unapproved.
+The compiled build script kept its identity after an isolated edit to startup digest source and changed it after edits to the Codex idle handler and shared supervision sources.
+Rust fixtures verify that an updated covered Rust source identity changes the bundle and that a different selected executable retains byte-based invalidation.
+The tests used synthetic credentials and made no model request or write to the user's provider configuration.
+
 Hosted macOS CI exposed an acknowledgement/deadline fixture race: its 20 ms total window could expire before the asynchronous test server acknowledgement was scheduled, correctly producing an acknowledgement timeout instead of the intended post-ack clean end.
 The post-ack fixture now advances a private test clock only after the real socket acknowledgement is parsed and emitted, and holds the server socket through a channel until the deadline result is asserted.
 Public transport callers continue to use the real monotonic clock with unchanged acknowledgement and overall deadlines.

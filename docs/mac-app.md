@@ -41,7 +41,7 @@ Run the native UI suite from a logged-in macOS desktop with full Xcode selected.
 ```
 
 XCTest drives the signed app with controlled fixtures and saves its results in an `.xcresult` bundle.
-It covers graph navigation, task search and previews, workspace setup, saved conversations, and sending a message to a fixture provider.
+It covers graph navigation, task search and previews, automatic workspace setup, provider selection, saved conversations, and sending a message to a fixture provider.
 It opens the menu bar from Finder with the workspace window closed, checks each activity view, and verifies that menu actions reopen the workspace.
 It also checks that a fixture provider console fits the display, follows light and dark appearance, and updates the provider's terminal when you change the text size.
 The Mac CI job runs alongside the other Multplx jobs and shares one signed app build across the bundle, packaged-runtime, and UI checks.
@@ -50,38 +50,42 @@ It publishes Swift unit and integration line coverage, XCTest case outcomes, and
 ## First launch
 
 The app shares the operational home used by your installed `multplx` command.
-If the runtime is missing, open **Workspace setup** and choose **Install Multplx** to install the bundled runtime in your account.
+If the runtime is missing, the app installs its bundled runtime and initializes the workspace in your user account.
+If installation needs attention, **Workspace setup** shows the installer's message and lets you retry.
 The runtime uses Git, GitHub CLI, and `jq`.
 Install `tmux` to let the app manage a detached session that can run while its windows are closed.
 Without `tmux`, **Start Fresh** can open the provider in Terminal.
 Workspace setup can install missing tools with Homebrew and install or sign in to Codex.
 Install and sign in to your chosen provider’s CLI before starting a conversation.
 
-On launch, Multplx locates your home through the installed launcher and reconnects to a verified primary session when one is running.
-You can browse history and start or resume a conversation while startup diagnostics run, subject to the launcher’s session ownership checks.
+Multplx locates your home through the installed launcher and reconnects to a verified primary session when one is running.
+Otherwise Chat shows the provider picker as soon as the workspace is ready.
 Agents and Tasks read from the local Viz service over loopback.
-Startup runs `doctor --fix`, which can clear proven stale watcher locks and remove proven orphan wake rows. [System doctor](doctor.md)
-Expand **Startup checks** in Workspace setup to inspect warnings and unresolved records, or use **Run diagnostics** to inspect the current state.
-If macOS asks for access to Documents, allow it to inspect registered projects and worktrees stored there.
-If diagnostics time out, Chat stays available and you can use **Run diagnostics** after responding to any folder access prompts.
+Startup checks session and watcher locks and the wake queue, including repairs for proven stale watcher locks and proven orphan wake rows. [System doctor](doctor.md)
+Expand **Startup checks** in Workspace setup to inspect findings, or choose **Run diagnostics** for a full report that includes registered projects and worktrees.
+If macOS asks for access to Documents, respond to the prompt before retrying diagnostics.
+Ad hoc signed builds can prompt again after a rebuild.
 When you want to replace the installed runtime with the bundled version, choose **Review upgrade and cleanup** and follow the installer’s ownership checks and prompts.
 Finish active work and exit the primary provider before upgrading the runtime if you want to avoid interrupting the conversation.
 Replacing the desktop app itself leaves the installed runtime and live provider processes in place.
 
 ## Conversations
 
-When there is no live primary, **Resume Conversation** opens saved Codex threads and **Start Fresh** starts a new conversation with Codex, Claude, Cursor, or Pi.
-The conversation picker is also available from the toolbar, where you can search and read saved Codex conversations associated with the Multplx runtime or home.
-Select a thread to resume it when the current primary has exited.
+When there is no live primary, Chat shows which of the Codex, Claude, Cursor, and Pi CLIs are available.
+Select a provider and click **Start Fresh** to open a new conversation.
+Use **Resume Conversation** to pick up saved work.
+For Codex, the toolbar history lets you search and read saved conversations associated with the Multplx runtime or home.
+Claude, Cursor, and Pi open their own saved-conversation picker in the interactive provider terminal.
 Tasks and worktrees belong to the workspace and persist across conversations.
 
 With a compatible Codex app-server connection, **Chat** streams messages from the running conversation.
 For a managed Codex console session without that connection, Chat follows completed messages in the verified transcript and sends through the Codex queue when supported.
 If a Codex upgrade replaces the executable, reconnect to use the current Codex CLI with the verified running session.
 Use **Console** to handle prompts and approvals in that mode.
-Claude, Cursor, and Pi conversations run in the provider console.
-Use the console for slash commands, sign-in, folder access and hook reviews.
-When the app offers to insert a command, press Enter in the console to run it.
+With tmux, Claude, Cursor, and Pi run in their interactive terminals inside Chat.
+Type `/` or use **Commands** to show the provider’s live command menu.
+For a primary started in a terminal without tmux, use the original terminal to continue.
+Use the terminal for sign-in, folder access and hook reviews.
 The console sheet adapts to the available space on the display and follows the app's light or dark appearance.
 
 Use **+** in a message composer to attach files, or paste a file, screenshot, or text from the clipboard.
@@ -93,12 +97,35 @@ Text-only delivery includes the saved local paths and asks the selected agent to
 Use **−** and **+** to change the console text size, or click the point size to reset it to 13 points.
 Multplx remembers the text size and updates the provider's terminal rows and columns when the console or its text changes size.
 
-To switch conversations, let the current turn finish, then exit the provider from its console.
+### Slash commands
+
+Type `/` in a message composer to see suggestions for its active provider.
+Use the arrow keys to highlight a command, Tab to complete its name, or Return to run the selection.
+Choose **Browse all** to open the live provider menu, including commands from configured skills, plugins, and extensions.
+Command availability depends on the provider version, account, and session.
+You can also type `/` in the provider terminal to open that menu.
+For a native Codex connection, `/model` shows the models and reasoning levels reported by its app server, and `/effort` shows the levels for the current model.
+In a managed Codex terminal, `/model` and `/effort` open Codex's own model and reasoning picker.
+Claude provides `/model` and `/effort`, Cursor exposes available options through `/model`, and Pi offers `/model` and `/thinking`.
+Multplx sends console commands to the verified recipient's terminal when its composer is empty and the provider recognizes the selected completion.
+Worker chat and Graph use the selected worker's harness and exact task attempt, including workers owned by nested coordinators.
+The app embeds tmux panes and Herdr terminals when the running Herdr server exposes direct terminal attachment.
+For cmux workers, **Open cmux** focuses the verified surface so you can enter the displayed command there.
+If the provider is busy or requires input, finish the interaction in its terminal to continue.
+If a terminal route cannot be verified or attached, open the provider's original terminal.
+Slash commands require their own draft without attachments.
+
+Choose **Switch conversation** in Chat to open the current provider's console.
+Let the current turn finish, then exit the provider.
 In Codex, enter `/exit` and return to Chat to choose a conversation.
 Closing the window leaves the menu bar app running, and **Quit Multplx** stops desktop updates.
 A detached `tmux` session can keep running in both cases.
 Click the monochrome Multplx mark at the right of the macOS menu bar and choose **Open workspace** to bring the window back.
 The menu bar and Dock use the same Xpdite mark.
+If the mark is hidden, click Multplx in the Dock or reopen it from Spotlight.
+Click **Workspace Activity** in the toolbar or press **Shift-Command-M** to open the same activity views.
+In **Workspace setup**, **Restore menu bar item** checks the item's visibility.
+On macOS 26, check that Multplx is enabled in **System Settings → Menu Bar** and make space in the menu bar if it is full.
 
 ## If the workspace disconnects
 

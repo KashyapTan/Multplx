@@ -217,7 +217,9 @@ struct GraphComposeRequest: Identifiable {
 
 struct GraphComposeSheet: View {
     let request: GraphComposeRequest
+    let workspaceHome: String
     let onSend: (String, ChatRecipient, [ChatAttachment]) async throws -> Void
+    @EnvironmentObject private var controller: ChatController
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -240,6 +242,7 @@ struct GraphComposeSheet: View {
             MessageComposer(
                 placeholder: request.mode.placeholder, editorID: "graph-composer",
                 sendLabel: "Send to \(request.title)", editorHeight: 125, focusOnAppear: true,
+                slash: controller.home?.path == workspaceHome ? controller.slashContext(for: request.recipient) : nil,
                 onCancel: { dismiss() }, onSent: { dismiss() }
             ) { text, attachments in
                 try await onSend(request.mode.message(for: text), request.recipient, attachments)

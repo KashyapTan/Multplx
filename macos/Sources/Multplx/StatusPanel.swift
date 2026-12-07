@@ -1,35 +1,5 @@
 import SwiftUI
 
-struct Inbox: View {
-    let items: [PortfolioAttention]
-    let select: (String) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Needs you").font(.headline)
-            if items.isEmpty { Text("No pending task decisions or reviews").foregroundStyle(.secondary) }
-            else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 4) {
-                        ForEach(items) { item in
-                            Button { select(item.taskKey) } label: {
-                                VStack(alignment: .leading, spacing: 5) {
-                                    Label(item.kind == .question ? "Answer a question" : "Review a pull request",
-                                          systemImage: item.kind == .question ? "bubble.left" : "arrow.up.right")
-                                        .font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                                    Text(item.kind == .question ? item.text : item.title).lineLimit(3)
-                                        .multilineTextAlignment(.leading)
-                                }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
-                            }.buttonStyle(.plain)
-                        }
-                    }
-                }.frame(height: min(238, CGFloat(items.count * 90)))
-            }
-        }.frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
 enum StatusScope: String, CaseIterable, Identifiable {
     case attention, active, completed
     var id: Self { self }

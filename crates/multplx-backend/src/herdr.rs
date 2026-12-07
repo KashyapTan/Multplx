@@ -675,6 +675,28 @@ impl<R: CommandRunner> HerdrBackend<R> {
             })
     }
 
+    /// Look up the direct attach identifier without starting or focusing a session.
+    pub fn pane_terminal_id(&mut self, target: &BackendTarget) -> Result<String, BackendError> {
+        let (session, pane) = self.ensure_target(target)?;
+        let info = self.json_scoped(session, ["pane", "get", pane])?;
+        if string_at(&info, "/result/pane/pane_id") != Some(pane) {
+            return Err(BackendError::Malformed(
+                "Herdr returned a different pane".into(),
+            ));
+        }
+        string_at(&info, "/result/pane/terminal_id")
+            .filter(|id| {
+                id.starts_with("term_")
+                    && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            })
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                BackendError::Malformed(
+                    "This Herdr session does not expose an exact direct-attach terminal.".into(),
+                )
+            })
+    }
+
     /// Submit a human draft only while this native pane and its foreground owner remain current.
     pub fn submit_exact(
         &mut self,

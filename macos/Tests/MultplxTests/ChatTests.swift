@@ -132,6 +132,38 @@ func chatLaunchCommandUsesManagedProviderArguments(provider: String) throws {
     #expect(launch.detachedArguments.contains("CODEX_HOME=\(fixture.codexHome.path)") == (provider == "codex"))
 }
 
+@Test func harnessDetectionExcludesLaunchShimsAndFindsCursorAlias() throws {
+    let fixture = try ChatProviderFixture()
+    let files = FileManager.default
+    let shim = fixture.root.appendingPathComponent("share/shell/shims", isDirectory: true)
+    let tools = fixture.root.appendingPathComponent("provider tools", isDirectory: true)
+    try files.createDirectory(at: shim, withIntermediateDirectories: true)
+    try files.createDirectory(at: tools, withIntermediateDirectories: false)
+    try files.copyItem(at: fixture.executable, to: shim.appendingPathComponent("codex"))
+    try files.copyItem(at: fixture.executable, to: tools.appendingPathComponent("cursor-agent"))
+    try files.createDirectory(at: tools.appendingPathComponent("pi"), withIntermediateDirectories: false)
+    var environment = fixture.environment
+    environment["PATH"] = "\(shim.path):\(tools.path)"
+    #expect(ChatRuntime.detectedHarnesses(environment: environment) == [.cursor])
+    environment["MULTPLX_ACTIVE"] = "1"
+    environment["MX_REAL_CODEX"] = fixture.executable.path
+    #expect(ChatRuntime.detectedHarnesses(environment: environment) == [.cursor, .codex])
+}
+
+@Test(arguments: [ChatHarness.claude, .cursor, .pi])
+func nativeResumeLaunchOpensOnlyTheChosenProviderPicker(provider: ChatHarness) throws {
+    let fixture = try ChatProviderFixture()
+    let launch = try ChatRuntime.launchCommand(home: fixture.home, provider: provider.rawValue,
+                                               resumePicker: true, environment: fixture.environment)
+    #expect(launch.arguments == ["chat", provider.rawValue, "--resume"])
+    #expect(launch.provider == provider)
+    #expect(launch.detachedArguments.contains("MX_HOME=\(fixture.home.path)"))
+    #expect(throws: ChatFailure.self) {
+        try ChatRuntime.launchCommand(home: fixture.home, provider: "codex",
+                                      resumePicker: true, environment: fixture.environment)
+    }
+}
+
 @Test(arguments: [
     Data([0x80, 0]),                       // Continuation without an opening frame.
     Data([0x81, 0x80]),                    // A server frame must be unmasked.

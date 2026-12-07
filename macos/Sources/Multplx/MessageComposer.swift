@@ -14,6 +14,7 @@ struct MessageComposer: View {
     var sendLabel = "Send"
     var editorHeight: CGFloat? = nil
     var focusOnAppear = false
+    var slash: ComposerSlashContext? = nil
     var canSend: (String, [ChatAttachment]) -> Bool = { _, _ in true }
     var onCancel: (() -> Void)? = nil
     var onSent: (() -> Void)? = nil
@@ -29,16 +30,28 @@ struct MessageComposer: View {
     @State private var visible = false
     @State private var error: String?
     @State private var consoleDraft: ConsoleDraft?
+    @State private var slashResult: SlashResult?
+    @State private var selectedSuggestion: String?
+    @State private var hiddenSuggestionsFor: String?
 
     private let store = ChatAttachmentStore()
     private var trimmedText: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var busy: Bool { sending || importing }
+    private var isSlash: Bool { SlashInvocation.isCommand(draft) }
     private var ready: Bool {
-        !busy && (!trimmedText.isEmpty || !attachments.isEmpty) && canSend(trimmedText, attachments)
+        !busy && (isSlash || ((!trimmedText.isEmpty || !attachments.isEmpty) && canSend(trimmedText, attachments)))
+    }
+    private var suggestions: [SlashSuggestion] {
+        guard let slash, hiddenSuggestionsFor != draft, attachments.isEmpty else { return [] }
+        return HarnessSlashCatalog.suggestions(for: slash.provider, input: draft)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if let slash, isSlash, attachments.isEmpty, hiddenSuggestionsFor != draft,
+               !draft.drop(while: \.isWhitespace).contains(where: \.isWhitespace) {
+                slashMenu(slash.provider)
+            }
             VStack(alignment: .leading, spacing: 6) {
                 if !attachments.isEmpty {
                     AttachmentRow(attachments: attachments, onRemove: remove)
@@ -61,7 +74,7 @@ struct MessageComposer: View {
 
                     ComposerTextInput(text: $draft, placeholder: placeholder, identifier: editorID,
                                       focusOnAppear: focusOnAppear, height: editorHeight,
-                                      onSubmit: submit, onAttachments: importAttachments)
+                                      onSubmit: submit, onAttachments: importAttachments, onCommand: handleCommand)
                         .overlay(alignment: .topLeading) {
                             if draft.isEmpty {
                                 Text(placeholder)
@@ -128,6 +141,13 @@ struct MessageComposer: View {
             }
         }
         .consoleDraft($consoleDraft)
+        .sheet(item: $slashResult) { result in
+            switch result {
+            case .console(let request): SlashConsoleView(request: request)
+            case .model(let request): CodexSlashModelView(request: request)
+            }
+        }
+        .onChange(of: draft) { _, _ in selectedSuggestion = nil }
         .onAppear { visible = true }
         .onDisappear {
             visible = false
@@ -136,15 +156,103 @@ struct MessageComposer: View {
         }
     }
 
+    private func slashMenu(_ provider: ChatHarness) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text("\(provider.displayName) commands")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 7)
+            if !suggestions.isEmpty {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(spacing: 1) {
+                            ForEach(suggestions) { suggestion in
+                                Button { submit(command: suggestion.text) } label: {
+                                    HStack(spacing: 10) {
+                                        Text(suggestion.text).font(.system(.callout, design: .monospaced))
+                                        Spacer(minLength: 2)
+                                        if let detail = suggestion.detail {
+                                            Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                        }
+                                    }
+                                    .padding(.horizontal, 7)
+                                    .frame(height: 25)
+                                    .contentShape(Rectangle())
+                                    .background(selectedSuggestion == suggestion.id ? Color.accentColor.opacity(0.18) : .clear,
+                                                in: RoundedRectangle(cornerRadius: 4))
+                                }
+                                .buttonStyle(.plain)
+                                .id(suggestion.id)
+                                .accessibilityIdentifier(editorID + "-slash-" + suggestion.id)
+                            }
+                        }
+                    }
+                    .frame(height: CGFloat(min(suggestions.count, 6)) * 26)
+                    .onChange(of: selectedSuggestion) { _, selection in
+                        if let selection { proxy.scrollTo(selection) }
+                    }
+                }
+            }
+            Button { submit(command: "/") } label: {
+                Label("Browse all in \(provider.displayName) console", systemImage: "terminal")
+                    .font(.callout)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(5)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier(editorID + "-slash-console")
+        }
+        .padding(7)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
+        .overlay {
+            RoundedRectangle(cornerRadius: 9).strokeBorder(.primary.opacity(0.12)).allowsHitTesting(false)
+        }
+        .accessibilityIdentifier(editorID + "-slash-menu")
+    }
+
+    private func handleCommand(_ command: Selector) -> Bool {
+        let items = suggestions
+        guard !items.isEmpty else { return false }
+        let selected = items.firstIndex { $0.id == selectedSuggestion }
+        switch command {
+        case #selector(NSResponder.moveDown(_:)):
+            selectedSuggestion = items[min((selected ?? -1) + 1, items.count - 1)].id
+        case #selector(NSResponder.moveUp(_:)):
+            selectedSuggestion = items[max((selected ?? items.count) - 1, 0)].id
+        case #selector(NSResponder.insertTab(_:)):
+            draft = items[selected ?? 0].text
+        case #selector(NSResponder.cancelOperation(_:)):
+            hiddenSuggestionsFor = draft
+        default: return false
+        }
+        return true
+    }
+
     private func submit() {
+        submit(command: selectedSuggestion.flatMap { id in suggestions.first { $0.id == id }?.text })
+    }
+
+    private func submit(command: String?) {
         guard ready else { return }
-        let text = trimmedText
+        let text = command ?? trimmedText
         let pending = attachments
         sending = true
         error = nil
         Task {
             defer { sending = false }
             do {
+                if isSlash {
+                    guard pending.isEmpty else {
+                        throw ChatFailure.unavailable("Remove the attachments before running a slash command.")
+                    }
+                    guard let slash else {
+                        throw ChatFailure.unavailable("Connect to the selected provider before running a slash command.")
+                    }
+                    slashResult = try await slash.execute(SlashInvocation(text))
+                    draft = ""
+                    return
+                }
                 try await onSend(text, pending)
                 draft = ""
                 attachments.removeAll()
@@ -355,6 +463,7 @@ private struct ComposerTextInput: NSViewRepresentable {
     let height: CGFloat?
     let onSubmit: () -> Void
     let onAttachments: ([ChatAttachmentSource]) -> Void
+    let onCommand: (Selector) -> Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -423,7 +532,9 @@ private struct ComposerTextInput: NSViewRepresentable {
         }
 
         func textView(_ textView: NSTextView, doCommandBy command: Selector) -> Bool {
-            guard command == #selector(NSResponder.insertNewline(_:)), !textView.hasMarkedText() else { return false }
+            guard !textView.hasMarkedText() else { return false }
+            if parent.onCommand(command) { return true }
+            guard command == #selector(NSResponder.insertNewline(_:)) else { return false }
             let modifiers = NSApp.currentEvent?.modifierFlags ?? []
             if modifiers.contains(.shift) || modifiers.contains(.option) {
                 textView.insertNewlineIgnoringFieldEditor(nil)

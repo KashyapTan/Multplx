@@ -1,6 +1,71 @@
 import Darwin
 import Foundation
 
+struct WorkspaceCommandResult {
+    let output: Data
+    let diagnostic: String
+    let status: Int32
+}
+
+enum WorkspaceCommand {
+    static func run(_ executable: URL, _ arguments: [String], environment: [String: String],
+                    timeout: Duration, timeoutMessage: String) async throws -> WorkspaceCommandResult {
+        let operation = Task.detached(priority: .utility) {
+            try Task.checkCancellation()
+            // A descendant retaining a descriptor cannot delay reading an exited command's report.
+            let output = try captureFile()
+            let diagnostic = try captureFile()
+            let process = Process()
+            process.executableURL = executable
+            process.arguments = arguments
+            process.currentDirectoryURL = FileManager.default.temporaryDirectory
+            process.environment = environment
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = output
+            process.standardError = diagnostic
+            try process.run()
+
+            let pid = process.processIdentifier
+            let ownsProcessGroup = pid > 1 && getpgid(pid) == pid
+            defer {
+                if process.isRunning {
+                    // A blocked Git probe can outlive the doctor. Signal only this process's group.
+                    if ownsProcessGroup, getpgid(pid) == pid { _ = Darwin.kill(-pid, SIGKILL) }
+                    else { process.terminate() }
+                }
+            }
+            let clock = ContinuousClock()
+            let deadline = clock.now.advanced(by: timeout)
+            while process.isRunning {
+                if clock.now >= deadline { throw WorkspaceFailure(timeoutMessage) }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            try Task.checkCancellation()
+
+            try output.seek(toOffset: 0)
+            try diagnostic.seek(toOffset: 0)
+            let data = try output.read(upToCount: 8 * 1024 * 1024) ?? Data()
+            let detail = try diagnostic.read(upToCount: 2_000) ?? Data()
+            return WorkspaceCommandResult(output: data,
+                diagnostic: String(decoding: detail, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines),
+                status: process.terminationStatus)
+        }
+        return try await withTaskCancellationHandler {
+            try await operation.value
+        } onCancel: {
+            operation.cancel()
+        }
+    }
+
+    private static func captureFile() throws -> FileHandle {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        let descriptor = Darwin.open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { throw WorkspaceFailure("Could not capture the workspace command output.") }
+        _ = Darwin.unlink(path)
+        return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+    }
+}
+
 struct StartupReport: Decodable {
     struct Finding: Decodable {
         let severity: String
@@ -10,87 +75,110 @@ struct StartupReport: Decodable {
     let findings: [Finding]
     var problems: [Finding] { findings.filter { $0.severity == "FAIL" || $0.severity == "WARN" } }
 
+    // These checks inspect and reconcile owned state without opening project directories.
+    private static let localChecks = ["session-lock", "watcher-lock", "wake-queue-orphans"]
+
+    static func reconcile(launcher: URL, home: URL,
+                          environment: [String: String] = PortfolioRuntime.environment) async throws -> Self {
+        var findings: [Finding] = []
+        for check in localChecks {
+            do {
+                let report = try await inspect(launcher: launcher, home: home, environment: environment,
+                                               check: check, repair: true, timeout: .seconds(8))
+                findings += report.findings
+            } catch {
+                try Task.checkCancellation()
+                findings.append(Finding(severity: "WARN", name: check, message: error.localizedDescription))
+            }
+        }
+        return Self(findings: findings)
+    }
+
     static func inspect(launcher: URL, home: URL, environment: [String: String] = PortfolioRuntime.environment,
-                        timeout: Duration = .seconds(45)) async throws -> Self {
-        let operation = Task.detached(priority: .utility) {
-            try Task.checkCancellation()
-            // An inherited file descriptor cannot delay reading this output when the doctor exits.
-            let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
-            let descriptor = Darwin.open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
-            guard descriptor >= 0 else {
-                throw WorkspaceFailure("Could not capture workspace diagnostics. Open Workspace setup to run them again.")
-            }
-            let output = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-            _ = Darwin.unlink(path)
-            let process = Process()
-            process.executableURL = launcher
-            process.arguments = ["doctor", "--fix", "--json"]
-            var environment = environment
-            environment["MX_HOME"] = home.path
-            process.environment = environment
-            process.standardInput = FileHandle.nullDevice
-            process.standardOutput = output
-            process.standardError = FileHandle.nullDevice
-            try process.run()
+                        check: String? = nil, repair: Bool = true, timeout: Duration = .seconds(180)) async throws -> Self {
+        var environment = environment
+        environment["MX_HOME"] = home.path
+        let arguments = ["doctor"] + (repair ? ["--fix"] : []) + ["--json"] + (check.map { ["--check", $0] } ?? [])
+        let timeoutMessage = check.map { "Startup check \($0) timed out. Use Workspace setup to retry diagnostics." }
+            ?? "Workspace diagnostics timed out. If macOS is asking for folder access, respond to the prompt and retry."
+        let result = try await WorkspaceCommand.run(launcher, arguments, environment: environment,
+                                                    timeout: timeout, timeoutMessage: timeoutMessage)
+        // The doctor's nonzero exit can still carry valid findings.
+        if let report = try? JSONDecoder().decode(Self.self, from: result.output) { return report }
+        throw WorkspaceFailure(result.diagnostic.isEmpty
+            ? "Workspace diagnostics returned no report. Open Workspace setup to run them again." : result.diagnostic)
+    }
+}
 
-            let pid = process.processIdentifier
-            let ownsProcessGroup = pid > 1 && getpgid(pid) == pid
-            defer {
-                if process.isRunning {
-                    // A blocked Git probe can outlive its doctor. Signal only this dedicated process group.
-                    if ownsProcessGroup, getpgid(pid) == pid { _ = Darwin.kill(-pid, SIGKILL) }
-                    else { process.terminate() }
-                }
-            }
-            let clock = ContinuousClock()
-            let deadline = clock.now.advanced(by: timeout)
-            while process.isRunning {
-                if clock.now >= deadline {
-                    throw WorkspaceFailure("Workspace diagnostics timed out. Open Workspace setup to run diagnostics again.")
-                }
-                try await Task.sleep(for: .milliseconds(100))
-            }
+enum WorkspaceBootstrap {
+    static func install(script: URL, environment: [String: String]) async throws {
+        let result = try await WorkspaceCommand.run(URL(fileURLWithPath: "/bin/bash"), [script.path, "install"],
+            environment: environment, timeout: .seconds(90),
+            timeoutMessage: "Multplx installation timed out. Open Workspace setup to retry.")
+        guard result.status == 0 else {
+            throw WorkspaceFailure(result.diagnostic.isEmpty ? "The bundled Multplx installer exited with status \(result.status)."
+                : result.diagnostic)
+        }
+    }
 
-            // The doctor's nonzero exit can still carry valid findings.
-            try output.seek(toOffset: 0)
-            guard let data = try output.readToEnd(), let report = try? JSONDecoder().decode(Self.self, from: data) else {
-                throw WorkspaceFailure("Workspace diagnostics returned no report. Open Workspace setup to run them again.")
-            }
-            return report
+    static func locate(launcher: URL, environment: [String: String] = PortfolioRuntime.environment) async throws -> URL {
+        let result = try await WorkspaceCommand.run(launcher, ["paths"], environment: environment,
+            timeout: .seconds(12), timeoutMessage: "Locating the workspace timed out. Respond to any macOS folder access prompt and retry.")
+        guard result.status == 0 else {
+            throw WorkspaceFailure(result.diagnostic.isEmpty ? "The installed launcher could not open its workspace." : result.diagnostic)
         }
-        return try await withTaskCancellationHandler {
-            try await operation.value
-        } onCancel: {
-            operation.cancel()
+        guard let line = String(decoding: result.output, as: UTF8.self).split(separator: "\n")
+            .first(where: { $0.hasPrefix("home=/") }) else {
+            throw WorkspaceFailure("The installed launcher did not identify its workspace.")
         }
+        return URL(fileURLWithPath: String(line.dropFirst(5)), isDirectory: true).resolvingSymlinksInPath()
     }
 }
 
 extension Workspace {
     func reconcile() async {
-        guard !demo, !checking else { return }
-        checking = true
+        guard !demo, !opening else { return }
+        opening = true
         startupError = nil
+        defer { opening = false; installing = false }
         do {
-            let launcher = try ChatRuntime.launcherURL()
-            let data = try await ChatRuntime.command(launcher, ["paths"], environment: PortfolioRuntime.environment)
-            guard let line = String(decoding: data, as: UTF8.self).split(separator: "\n")
-                .first(where: { $0.hasPrefix("home=/") }) else {
-                throw WorkspaceFailure("The installed launcher did not identify its workspace.")
+            let environment = PortfolioRuntime.environment
+            let launcher: URL
+            if let installed = try? ChatRuntime.launcherURL(environment: environment) {
+                launcher = installed
+            } else {
+                guard environment["MX_MACOS_EXECUTABLE"] == nil,
+                      let script = Bundle.main.url(forResource: "RuntimeSetup", withExtension: "sh") else {
+                    throw PortfolioError.runtimeMissing
+                }
+                installing = true
+                try await WorkspaceBootstrap.install(script: script, environment: environment)
+                installing = false
+                launcher = try ChatRuntime.launcherURL(environment: environment)
             }
-            let url = URL(fileURLWithPath: String(line.dropFirst(5))).resolvingSymlinksInPath()
+            let url = try await WorkspaceBootstrap.locate(launcher: launcher, environment: environment)
             home = url
             chat.configure(home: url)
-            diagnosticsWarning = nil
-            report = nil
-            Task {
-                defer { checking = false }
-                do { report = try await StartupReport.inspect(launcher: launcher, home: url) }
-                catch { diagnosticsWarning = error.localizedDescription }
-            }
+            startPortfolio()
+            Task { await checkWorkspace(full: false) }
         } catch {
             startupError = error.localizedDescription
-            checking = false
+            if home == nil { sheet = .setup }
         }
+    }
+
+    func checkWorkspace(full: Bool) async {
+        guard !checking, let home else { return }
+        checking = true
+        diagnosticsWarning = nil
+        defer { checking = false }
+        do {
+            let launcher = try ChatRuntime.launcherURL()
+            if full {
+                report = try await StartupReport.inspect(launcher: launcher, home: home, repair: false)
+            } else {
+                report = try await StartupReport.reconcile(launcher: launcher, home: home)
+            }
+        } catch { diagnosticsWarning = error.localizedDescription }
     }
 }

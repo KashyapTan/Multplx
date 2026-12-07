@@ -24,6 +24,7 @@ private struct ConsoleDraftView: View {
 struct EmbeddedConsole: View {
     @ObservedObject var controller: ChatController
     var initialText: String? = nil
+    var existingOnly = false
     @State private var command: ConsoleCommand?
     @State private var error: String?
     @State private var displaySize: CGSize?
@@ -36,7 +37,7 @@ struct EmbeddedConsole: View {
             .frame(width: size.width, height: size.height)
             .background(ConsoleDisplayReader { displaySize = $0 }.allowsHitTesting(false))
             .task {
-                do { command = try await controller.terminalCommand() }
+                do { command = try await controller.terminalCommand(existingOnly: existingOnly) }
                 catch { self.error = error.localizedDescription }
             }
             .onDisappear { controller.reconnect() }
@@ -89,9 +90,12 @@ private struct ConsoleDisplayReader: NSViewRepresentable {
 
 struct ConsolePane: View {
     let command: ConsoleCommand?
-    var draft: String?
-    var error: String?
-    var close: (() -> Void)?
+    var draft: String? = nil
+    var error: String? = nil
+    var close: (() -> Void)? = nil
+    var title = "Orchestrator CLI"
+    var onCommands: (() -> Void)? = nil
+    var onReady: (LocalProcessTerminalView) -> Void = { _ in }
     var onExit: (Int32?) -> Void = { _ in }
     @State private var terminal: LocalProcessTerminalView?
     @State private var status: String?
@@ -106,9 +110,18 @@ struct ConsolePane: View {
         VStack(spacing: 12) {
             HStack(spacing: 14) {
                 if close != nil {
-                    Label("Orchestrator CLI", systemImage: "terminal")
+                    Label(title, systemImage: "terminal")
                         .font(.headline)
                         .lineLimit(1)
+                }
+                if let onCommands {
+                    Button("Commands", systemImage: "command") {
+                        terminal?.window?.makeFirstResponder(terminal)
+                        onCommands()
+                    }
+                    .disabled(terminal == nil || status != nil)
+                    .help("Show the provider’s slash commands")
+                    .accessibilityIdentifier("provider-commands")
                 }
                 Spacer(minLength: 0)
                 if command != nil { textSizeControls }
@@ -130,7 +143,10 @@ struct ConsolePane: View {
                         .disabled(terminal == nil || status != nil || draft.contains("\u{1b}"))
                     }
                 }
-                TerminalHost(command: command, fontSize: fontSize, palette: palette, ready: { terminal = $0 },
+                TerminalHost(command: command, fontSize: fontSize, palette: palette, ready: {
+                    terminal = $0
+                    onReady($0)
+                },
                              ended: { message, code in
                     status = message
                     onExit(code)

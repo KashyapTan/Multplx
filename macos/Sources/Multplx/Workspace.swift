@@ -14,8 +14,13 @@ enum SectionTab: String, CaseIterable, Identifiable {
 }
 
 enum WorkspaceSheet: Identifiable {
-    case setup, conversations
-    var id: Self { self }
+    case setup, conversations(ChatHarness)
+    var id: String {
+        switch self {
+        case .setup: "workspace-setup"
+        case .conversations(let harness): "conversations-\(harness.rawValue)"
+        }
+    }
 }
 
 struct WorkspaceFailure: LocalizedError {
@@ -58,11 +63,15 @@ extension PortfolioSnapshot {
     var filter = TaskFilter()
     var history = false
     var sheet: WorkspaceSheet?
+    var showingActivity = false
     private var promptSubscription: AnyCancellable?
     private(set) var prompts: [WorkspaceNotice] = []
     var attentionCount: Int { prompts.count + (store.snapshot?.attention.count ?? 0) }
     private var run: Task<Void, Never>?
+    private var started = false
     var home: URL?
+    var opening = false
+    var installing = false
     var checking = false
     var report: StartupReport?
     var startupError: String?
@@ -77,8 +86,8 @@ extension PortfolioSnapshot {
 
     func start(navigate: @escaping (String?) -> Void) {
         notices.navigate = navigate
-        guard run == nil, !demo else { return }
-        if (try? PortfolioRuntime.defaultExecutable()) == nil { sheet = .setup }
+        guard !started, !demo else { return }
+        started = true
         promptSubscription = chat.$pendingPrompts.sink { [weak self] pending in
             guard let self else { return }
             prompts = pending.map { WorkspaceNotice.prompt($0, home: self.home) }
@@ -89,6 +98,10 @@ extension PortfolioSnapshot {
             notices.update(snapshot.attention.map(WorkspaceNotice.attention) + prompts)
         }
         Task { await reconcile() }
+    }
+
+    func startPortfolio() {
+        guard run == nil else { return }
         run = Task { [store] in await store.run() }
     }
 
@@ -97,6 +110,15 @@ extension PortfolioSnapshot {
         filter = TaskFilter()
         history = store.snapshot?.tasks.first { $0.id == key }?.isHistory == true
         tab = .tasks
+    }
+
+    func resumeConversation(in provider: ChatHarness) {
+        if provider == .codex {
+            sheet = .conversations(provider)
+        } else {
+            tab = .chat
+            chat.resume(provider: provider)
+        }
     }
 
     func send(_ text: String, to recipient: ChatRecipient, attachments: [ChatAttachment]) async throws {
@@ -147,20 +169,25 @@ struct MultplxApp: App {
 
     var body: some Scene {
         WindowGroup("Multplx", id: "workspace", for: WorkspaceWindow.self) { _ in
-            WorkspaceView(workspace: workspace, registerWindow: statusMenu.register)
+            WorkspaceView(workspace: workspace, registerWindow: statusMenu.register,
+                          restoreStatusItem: statusMenu.restoreStatusItem)
         } defaultValue: {
             .main
         }
         .defaultSize(width: 1130, height: 740)
         .windowToolbarStyle(.unified)
         .commands {
-            CommandGroup(replacing: .newItem) {}
+            CommandGroup(replacing: .newItem) {
+                Button("Open Workspace", action: statusMenu.showWorkspace).keyboardShortcut("n")
+            }
             CommandMenu("Navigate") {
                 ForEach(SectionTab.allCases) { tab in
                     Button(tab.rawValue) { workspace.tab = tab }
                         .keyboardShortcut(KeyEquivalent(Character(String(SectionTab.allCases.firstIndex(of: tab)! + 1))))
                 }
                 Divider()
+                Button("Workspace Activity", action: statusMenu.showWorkspaceActivity)
+                    .keyboardShortcut("m", modifiers: [.command, .shift])
                 Button("Refresh workspace") { Task { await workspace.store.refresh() } }
                     .keyboardShortcut("r").disabled(workspace.demo)
             }
@@ -172,43 +199,39 @@ struct MultplxApp: App {
 private struct WorkspaceView: View {
     @Bindable var workspace: Workspace
     let registerWindow: (OpenWindowAction) -> Void
+    let restoreStatusItem: () -> String
     @Environment(\.openWindow) private var open
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var showingInbox = false
 
     var body: some View {
         VStack(spacing: 0) {
             if workspace.demo {
                 Text("Sample workspace · Read only").font(.caption).padding(5)
             }
-            if workspace.checking {
-                HStack { ProgressView().controlSize(.small); Text("Checking previous sessions…") }.padding(8)
-            }
             if let error = workspace.startupError ?? workspace.store.error {
                 HStack {
                     Label(error, systemImage: "exclamationmark.triangle").lineLimit(3).textSelection(.enabled)
                     Spacer()
-                    Button("Retry") { Task { await workspace.reconcile(); await workspace.store.refresh() } }
+                    Button("Retry") { Task {
+                        await workspace.reconcile()
+                        if workspace.home != nil { await workspace.store.refresh() }
+                    } }
                 }.padding(12).background(.primary.opacity(0.06))
             }
-            if let warning = workspace.diagnosticsWarning {
-                HStack {
-                    Label(warning, systemImage: "exclamationmark.triangle").lineLimit(3).textSelection(.enabled)
-                    Spacer()
-                    Button("Workspace setup") { workspace.sheet = .setup }
-                }.padding(12).background(.primary.opacity(0.06))
-            }
-            if let snapshot = workspace.store.snapshot {
-                ZStack {
-                    if workspace.demo && workspace.tab == .chat {
+            ZStack {
+                if !workspace.demo && workspace.home != nil {
+                    let snapshot = workspace.store.snapshot
+                    ChatView(controller: workspace.chat,
+                             workers: (snapshot?.active ?? []).map { WorkerChatTarget(task: $0, statePath: snapshot?.statePath) },
+                             onWorker: workspace.showTask, onHistory: workspace.resumeConversation,
+                             onWorkerMessage: workspace.send)
+                    .visibleTab(workspace.tab == .chat)
+                }
+                if let snapshot = workspace.store.snapshot {
+                    if workspace.demo {
                         ContentUnavailableView("Sample workspace", systemImage: "bubble.left",
                             description: Text("Open Multplx normally to connect your conversation."))
-                    } else if !workspace.demo {
-                        ChatView(controller: workspace.chat,
-                                 workers: snapshot.active.map { WorkerChatTarget(task: $0, statePath: snapshot.statePath) },
-                                 onWorker: workspace.showTask, onHistory: { workspace.sheet = .conversations },
-                                 onWorkerMessage: workspace.send)
-                        .visibleTab(workspace.tab == .chat)
+                            .visibleTab(workspace.tab == .chat)
                     }
                     AgentGraphView(snapshot: snapshot, isReadOnly: workspace.demo, isStale: workspace.store.isStale, onMessage: workspace.send,
                                    onAnswer: workspace.answer, onOpenTask: workspace.showTask)
@@ -216,16 +239,16 @@ private struct WorkspaceView: View {
                     TaskBrowser(snapshot: snapshot, store: workspace.store, readOnly: workspace.demo, selected: $workspace.selected,
                                 filter: $workspace.filter, history: $workspace.history, answer: workspace.answer)
                         .visibleTab(workspace.tab == .tasks)
-                }.animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: workspace.tab)
-            } else if workspace.tab == .chat && workspace.home != nil {
-                ChatView(controller: workspace.chat, workers: [], onWorker: workspace.showTask,
-                         onHistory: { workspace.sheet = .conversations })
-            } else if workspace.store.error == nil {
-                ProgressView("Opening workspace…").frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ContentUnavailableView("Workspace unavailable", systemImage: "rectangle.connected.to.line.below",
-                    description: Text("Check the installed Multplx CLI and retry."))
-            }
+                } else if workspace.tab != .chat || workspace.home == nil {
+                    if workspace.startupError == nil && workspace.store.error == nil {
+                        ProgressView(workspace.installing ? "Installing Multplx…" : "Opening workspace…")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        ContentUnavailableView("Workspace unavailable", systemImage: "rectangle.connected.to.line.below",
+                            description: Text("Check the installed Multplx CLI and retry."))
+                    }
+                }
+            }.animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: workspace.tab)
         }
         .frame(minWidth: 850, minHeight: 540)
         .environmentObject(workspace.chat)
@@ -236,7 +259,9 @@ private struct WorkspaceView: View {
             }
             ToolbarItemGroup {
                 if !workspace.demo {
-                    Button { workspace.sheet = .conversations } label: { Image(systemName: "clock.arrow.circlepath") }
+                    Button {
+                        workspace.sheet = .conversations(workspace.chat.primaryProvider ?? workspace.chat.suggestedHarness ?? .codex)
+                    } label: { Image(systemName: "clock.arrow.circlepath") }
                         .help("Conversation history").accessibilityLabel("Conversation history")
                         .disabled(workspace.home == nil)
                     Button { workspace.sheet = .setup } label: {
@@ -250,23 +275,16 @@ private struct WorkspaceView: View {
                 if workspace.store.isStale && !workspace.demo {
                     Image(systemName: "clock.badge.exclamationmark").help("Showing the last available workspace update")
                 }
-                Button { showingInbox.toggle() } label: {
+                Button { workspace.showingActivity.toggle() } label: {
                     let count = workspace.attentionCount
                     HStack {
                         Image(systemName: count > 0 ? "bell.badge" : "bell")
                         if count > 0 { Text(String(count)) }
                     }
-                }.help("Needs your attention").accessibilityLabel("Needs your attention")
-                    .popover(isPresented: $showingInbox) {
-                        VStack(alignment: .leading) {
-                            if !workspace.prompts.isEmpty {
-                                Button("Review orchestrator prompt") { showingInbox = false; workspace.tab = .chat }
-                            }
-                            Inbox(items: workspace.store.snapshot?.attention ?? []) {
-                                showingInbox = false
-                                workspace.showTask($0)
-                            }
-                        }.padding(16).frame(width: 340)
+                }.help("Workspace activity").accessibilityLabel("Workspace activity")
+                    .accessibilityIdentifier("workspace-activity")
+                    .popover(isPresented: $workspace.showingActivity) {
+                        StatusPanel(workspace: workspace, notices: workspace.notices) { workspace.showingActivity = false }
                     }
             }
         }
@@ -274,9 +292,11 @@ private struct WorkspaceView: View {
         .sheet(item: $workspace.sheet) { sheet in
             switch sheet {
             case .setup:
-                RuntimeSetup(workspace: workspace)
-            case .conversations:
-                if let home = workspace.home {
+                RuntimeSetup(workspace: workspace, restoreStatusItem: restoreStatusItem)
+            case .conversations(let provider):
+                if provider != .codex {
+                    ProviderHistory(provider: provider, controller: workspace.chat) { workspace.tab = .chat }
+                } else if let home = workspace.home {
                     ConversationHistory(home: home, controller: workspace.chat) {
                         workspace.tab = .chat
                     }

@@ -5,6 +5,79 @@ import XCTest
 
 extension MultplxUITests {
     @MainActor @objc
+    func testSlashAutocompleteOpensTheCodexModelAndEffortPickers() async throws {
+        let app = try launch(demo: false, connectedChat: true, composerGraph: true)
+        XCTAssertTrue(app.staticTexts["Previous response"].waitForExistence(timeout: 20))
+        let editor = composer("chat-composer", in: app)
+        editor.click()
+        editor.typeText("/mo")
+        XCTAssertTrue(app.buttons["chat-composer-slash-model"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["chat-composer-slash-thinking"].exists)
+        app.typeKey(XCUIKeyboardKey.downArrow.rawValue, modifierFlags: [])
+        pressReturn(app)
+        XCTAssertTrue(app.popUpButtons["slash-model-picker"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.popUpButtons["slash-effort-picker"].exists)
+        app.buttons["slash-model-apply"].click()
+        XCTAssertFalse(app.popUpButtons["slash-model-picker"].exists)
+        let rootPrompt = try await composerCall(method: "turn/start", containing: "/model")
+        XCTAssertNil(rootPrompt)
+
+        app.typeKey("2", modifierFlags: .command)
+        XCTAssertTrue(app.staticTexts["Agent hierarchy"].waitForExistence(timeout: 8))
+        app.buttons["graph-message"].click()
+        let graphEditor = composer("graph-composer", in: app)
+        XCTAssertTrue(graphEditor.waitForExistence(timeout: 5))
+        graphEditor.click()
+        graphEditor.typeText("/eff")
+        let effort = app.buttons["graph-composer-slash-effort"]
+        XCTAssertTrue(effort.waitForExistence(timeout: 5))
+        effort.click()
+        XCTAssertTrue(app.popUpButtons["slash-effort-picker"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.popUpButtons["slash-model-picker"].exists)
+        app.buttons["slash-model-apply"].click()
+        let graphPrompt = try await composerCall(method: "turn/start", containing: "/effort")
+        XCTAssertNil(graphPrompt)
+    }
+
+    @MainActor @objc
+    func testWorkerSlashCommandsUseTheSelectedHarnessAndExactNestedPane() async throws {
+        let fixture = try composerFixture()
+        let owner = fixture.appendingPathComponent("Workspace/Coordinator Home")
+        let app = try launch(demo: false, connectedChat: true, composerGraph: true)
+        app.typeKey("2", modifierFlags: .command)
+        XCTAssertTrue(app.staticTexts["Agent hierarchy"].waitForExistence(timeout: 20))
+        chooseGraphNode("Nested Fixture Worker", in: app)
+        app.buttons["graph-agent-message"].click()
+        let graph = composer("graph-composer", in: app)
+        graph.click()
+        graph.typeText("/eff")
+        XCTAssertFalse(app.buttons["graph-composer-slash-daybreak"].exists)
+        let effort = app.buttons["graph-composer-slash-effort"]
+        XCTAssertTrue(effort.waitForExistence(timeout: 5))
+        effort.click()
+        let graphCommand = try await waitForComposerCall(method: "worker-slash", containing: "/effort")
+        XCTAssertEqual(graphCommand["pane"] as? String, "%101")
+        let route = try await waitForComposerCall(method: "workspace-console", containing: "attempt-nested")
+        try assertManagedRoute(route, task: "nested", home: owner)
+        XCTAssertEqual((route["payload"] as? [String: Any])?["harness"] as? String, "claude")
+        app.buttons["Back to chat"].click()
+        app.buttons["Cancel"].click()
+        app.typeKey("1", modifierFlags: .command)
+
+        let chat = app.buttons["worker-chat-" + owner.path + "#task:nested"]
+        XCTAssertTrue(chat.waitForExistence(timeout: 8))
+        chat.click()
+        let worker = composer("worker-composer", in: app)
+        worker.click()
+        worker.typeText("/mo")
+        app.buttons["worker-composer-slash-model"].click()
+        let chatCommand = try await waitForComposerCall(method: "worker-slash", containing: "/model")
+        XCTAssertEqual(chatCommand["pane"] as? String, "%101")
+        let prompt = try await composerCall(method: "workspace-send", containing: "/model")
+        XCTAssertNil(prompt)
+    }
+
+    @MainActor @objc
     func testChatPicksFileAndSendsItsContents() async throws {
         let fixture = try composerFixture()
         let app = try launch(demo: false, connectedChat: true)
@@ -334,7 +407,11 @@ extension MultplxUITests {
             (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any]
         }.last { call in
             guard call["method"] as? String == method else { return false }
+            if let command = call["command"] as? String { return command == text }
             if let payload = call["payload"] as? [String: Any] {
+                if method == "workspace-console", let route = payload["route"] as? [String: Any] {
+                    return route["attempt"] as? String == text
+                }
                 return (payload["text"] as? String)?.hasPrefix(text) == true
             }
             let request = call["request"] as? [String: Any]

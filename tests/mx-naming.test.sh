@@ -47,6 +47,10 @@ while IFS= read -r file; do
       crates/multplx-cli/src/tooling/documentation.rs)
         sed -e 's#firstmate/##g' "$ROOT/$file"
         ;;
+      macos/Sources/Multplx/HarnessSlash.swift)
+        # Claude Code names one of its bundled workflows /ship.
+        sed -e 's# /ship # #g' "$ROOT/$file"
+        ;;
       *)
         cat "$ROOT/$file"
         ;;

@@ -1575,7 +1575,7 @@ fn portfolio(
             || observation_source.is_none()
             || matches!(observation_source, Some("error" | "timeout" | "none"));
         projected.push(json!({
-            "key":task_key,"id":id,"title":title,
+            "key":task_key,"id":id,"title":title,"harness":task["harness"].as_str().filter(|name| matches!(*name,"codex"|"claude"|"cursor"|"pi")),
             "description":accepted_brief.and_then(|brief|brief["scope"].as_str()).map(|scope|bounded_label(scope_title(scope).as_deref().unwrap_or(scope), 500)),
             "observation":{
                 "state":task.pointer("/current_state/state"),"source":observation_source,

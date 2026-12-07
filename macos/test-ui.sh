@@ -39,7 +39,7 @@ cleanup() {
     kill "$composer_viz_pid" 2>/dev/null || true
     wait "$composer_viz_pid" 2>/dev/null || true
   fi
-  for workspace in "$fixture/data/multplx/home" "$connected/Workspace"; do
+  for workspace in "$fixture/data/multplx/home" "$connected/Workspace" "$fixture/first-run/data/multplx/home"; do
     if [[ -e "$workspace/state/.viz/server.run" ]]; then
       "${fixture_env[@]}" "MX_HOME=$workspace" "$fixture/bin/mx" viz stop || retained=1
     fi

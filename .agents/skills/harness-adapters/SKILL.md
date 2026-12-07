@@ -44,8 +44,11 @@ Codex Desktop event delivery is unverified.
 If native hook review was skipped or hooks are disabled, retain the readiness blocker until the provider's native hook trust review and SessionStart registration establish readiness.
 Do not repeat quiet checkpoints, sleeps or manual re-arm commands while waiting for that repair.
 The integration does not override disabled hooks or change private trust state.
-Primary and worker Codex launches share the same canonical primary/worker CLI hook bundle, including a fingerprint of the actual owned scripts and runtime executable.
-Complete its first native review at primary startup; unchanged standing/nested workers reuse that definition across homes, while owned bundle changes require review again.
+Primary and worker Codex launches share the same CLI hook bundle and native identity in one `CODEX_HOME`.
+An installed bundle fingerprints the deployed scripts and covered Rust runtime source and build configuration; a different executable override is fingerprinted by bytes.
+Complete the native review at primary startup when the identity is new or changed.
+Unchanged standing and nested workers reuse the approval across working directories.
+After migrating from the older executable fingerprint, independent app and UI updates and equivalent rebuilds retain approval.
 Tracked project hooks, historical home hook files and unrelated user hooks keep separate native review; CLI hook-array overrides that collide with the bundle receive a setup error.
 Claude/Pi native project or extension trust and Cursor primary workspace consent remain provider-owned; do not infer trust from ordinary permission flags.
 A created endpoint proves neither assignment acceptance nor model execution; inspect native readiness or the first actual worker response.

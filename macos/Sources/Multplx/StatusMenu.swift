@@ -1,4 +1,5 @@
 import SwiftUI
+import OSLog
 
 enum AppBrand {
     private static let source: NSImage? = {
@@ -12,9 +13,9 @@ enum AppBrand {
 
     private static func makeStatusMark(attention: Bool) -> NSImage {
         let source = source ?? NSImage(systemSymbolName: "arrow.up.right.circle", accessibilityDescription: nil)!
-        let width: CGFloat = 22
+        let width: CGFloat = 17
         let height = width * source.size.height / source.size.width
-        let image = NSImage(size: NSSize(width: 26, height: 17), flipped: false) { rect in
+        let image = NSImage(size: NSSize(width: 21, height: 17), flipped: false) { rect in
             source.draw(in: NSRect(x: rect.midX - width / 2, y: rect.midY - height / 2, width: width, height: height))
             if attention {
                 NSColor.white.setFill()
@@ -36,6 +37,7 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
     private var openWorkspace: OpenWindowAction?
     private var statusItem: NSStatusItem?
     private let popover = NSPopover()
+    private let logger = Logger(subsystem: "com.kashyaptan.multplx", category: "Menu bar")
 
     func register(window: OpenWindowAction) { openWorkspace = window }
 
@@ -50,7 +52,16 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let item = NSStatusBar.system.statusItem(withLength: 34)
+        installStatusItem()
+        workspace.start { [weak self] key in
+            guard let self else { return }
+            if let key { workspace.showTask(key) } else { workspace.tab = .chat }
+            showWorkspace()
+        }
+    }
+
+    private func installStatusItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.autosaveName = "Multplx.status"
         item.isVisible = true
         item.button?.setAccessibilityLabel("Multplx")
@@ -60,14 +71,52 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
         statusItem = item
         popover.behavior = .transient
         updateAttention()
-        workspace.start { [weak self] key in
-            guard let self else { return }
-            if let key { workspace.showTask(key) } else { workspace.tab = .chat }
-            showWorkspace()
-        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard !flag, openWorkspace != nil else { return true }
+        showWorkspace()
+        return false
+    }
+
+    func restoreStatusItem() -> String {
+        if let statusItem { statusItem.isVisible = true }
+        else { installStatusItem() }
+        if visibleStatusButton() != nil { return "The Multplx menu bar item is visible." }
+        return "Check Multplx in System Settings → Menu Bar. If the menu bar is full, open Workspace Activity here or with Shift-Command-M."
+    }
+
+    func showWorkspaceActivity() {
+        if visibleStatusButton() != nil {
+            togglePopover()
+        } else {
+            showWorkspace()
+            workspace.showingActivity.toggle()
+        }
+    }
+
+    private func visibleStatusButton() -> NSStatusBarButton? {
+        guard let statusItem, statusItem.isVisible,
+              let button = statusItem.button, let window = button.window,
+              window.isVisible, window.occlusionState.contains(.visible), !button.isHidden else {
+            logger.debug("The registered status item has no visible window.")
+            return nil
+        }
+        let frame = window.convertToScreen(button.convert(button.bounds, to: nil))
+        guard !frame.isEmpty, NSScreen.screens.contains(where: { screen in
+            guard screen.frame.contains(frame) else { return false }
+            let left = screen.auxiliaryTopLeftArea
+            let right = screen.auxiliaryTopRightArea
+            guard let left, let right, frame.minY >= left.minY else { return true }
+            return left.contains(frame) || right.contains(frame)
+        }) else {
+            logger.debug("Status item frame is outside the visible menu bar: \(NSStringFromRect(frame), privacy: .public)")
+            return nil
+        }
+        return button
+    }
 
     private func updateAttention() {
         let count = withObservationTracking { workspace.attentionCount } onChange: { [weak self] in
@@ -90,7 +139,7 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
     }
 
-    private func showWorkspace() {
+    func showWorkspace() {
         popover.performClose(nil)
         NSApp.activate(ignoringOtherApps: true)
         openWorkspace?(id: "workspace", value: WorkspaceWindow.main)

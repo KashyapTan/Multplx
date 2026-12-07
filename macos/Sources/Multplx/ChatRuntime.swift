@@ -3,8 +3,34 @@ import CryptoKit
 import Darwin
 import Foundation
 
+enum ChatHarness: String, CaseIterable, Identifiable, Codable {
+    case codex, claude, cursor, pi
+
+    var id: Self { self }
+
+    var displayName: String {
+        switch self {
+        case .codex: "Codex"
+        case .claude: "Claude"
+        case .cursor: "Cursor"
+        case .pi: "Pi"
+        }
+    }
+
+    fileprivate var executableNames: [String] { self == .cursor ? ["agent", "cursor-agent"] : [rawValue] }
+
+    fileprivate var executableOverride: String {
+        switch self {
+        case .codex: "MX_REAL_CODEX"
+        case .claude: "MX_REAL_CLAUDE"
+        case .cursor: "MX_REAL_CURSOR_AGENT"
+        case .pi: "MX_REAL_PI"
+        }
+    }
+}
+
 struct ChatTarget: Decodable, Equatable {
-    struct Owner: Decodable, Equatable {
+    struct Owner: Codable, Equatable {
         let pid: UInt32
         let marker: String
     }
@@ -70,6 +96,10 @@ enum ChatRuntime {
         let executable: URL
         let arguments: [String]
         let environment: [String: String]
+
+        var provider: ChatHarness? {
+            arguments.dropFirst().first.flatMap(ChatHarness.init(rawValue:))
+        }
 
         var command: (executable: URL, arguments: [String], environment: [String: String]) {
             (executable, arguments, environment)
@@ -156,34 +186,64 @@ enum ChatRuntime {
     }
 
     static func rememberedHarness(in home: URL) -> String {
+        preferredHarness(in: home)?.rawValue ?? ChatHarness.codex.rawValue
+    }
+
+    static func preferredHarness(in home: URL) -> ChatHarness? {
         let data = readRegular(home.appendingPathComponent("config/primary-harness"), limit: 32) ?? Data()
         let name = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        return ["codex", "claude", "pi", "cursor"].contains(name) ? name : "codex"
+        return ChatHarness(rawValue: name)
+    }
+
+    static func detectedHarnesses(environment: [String: String]) -> Set<ChatHarness> {
+        Set(ChatHarness.allCases.filter { harnessExecutable($0, environment: environment) != nil })
+    }
+
+    private static func harnessExecutable(_ harness: ChatHarness, environment: [String: String]) -> URL? {
+        let shim = environment["MX_SHIM_DIR"].map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
+        func isProvider(_ url: URL) -> Bool {
+            let directory = url.deletingLastPathComponent().resolvingSymlinksInPath().path
+            return directory != shim && !directory.hasSuffix("/share/shell/shims")
+                && FileManager.default.isExecutableFile(atPath: url.path)
+                && (try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+        }
+        if environment["MULTPLX_ACTIVE"] == "1",
+           let recorded = environment[harness.executableOverride], recorded.hasPrefix("/") {
+            let url = URL(fileURLWithPath: recorded)
+            if isProvider(url) { return url }
+        }
+        let path = (environment["PATH"] ?? "").split(separator: ":").filter { $0.hasPrefix("/") }
+        for name in harness.executableNames {
+            for directory in path {
+                let url = URL(fileURLWithPath: String(directory), isDirectory: true).appendingPathComponent(name)
+                if isProvider(url) { return url }
+            }
+        }
+        return nil
     }
 
     static func launchCommand(home: URL, threadID: String? = nil, provider choice: String? = nil,
-                              codexHome: URL? = nil, environment: [String: String]) throws -> Launch {
+                              codexHome: URL? = nil, resumePicker: Bool = false,
+                              environment: [String: String]) throws -> Launch {
         let launcher = try launcherURL(environment: environment)
-        let provider = threadID == nil ? choice ?? rememberedHarness(in: home) : "codex"
-        guard ["codex", "claude", "pi", "cursor"].contains(provider) else {
+        let providerName = threadID == nil ? choice ?? rememberedHarness(in: home) : "codex"
+        guard let provider = ChatHarness(rawValue: providerName) else {
             throw ChatFailure.unavailable("Select Codex, Claude, Cursor or Pi.")
         }
-        let resume = threadID.map { ["resume", $0] } ?? []
+        guard !resumePicker || (provider != .codex && threadID == nil) else {
+            throw ChatFailure.unavailable("Choose a saved Codex conversation from its history.")
+        }
+        let providerArguments = resumePicker ? ["--resume"] : (threadID.map { ["resume", $0] } ?? []) + [startupPrompt]
         var environment = environment
         environment.removeValue(forKey: "TMUX")
         environment.removeValue(forKey: "TMUX_PANE")
         environment["MX_HOME"] = home.path
-        if provider == "codex", let codexHome { environment["CODEX_HOME"] = codexHome.path }
-        let commands = provider == "cursor" ? ["agent", "cursor-agent"] : [provider]
-        let nativeOverrides = ["codex": "MX_REAL_CODEX", "claude": "MX_REAL_CLAUDE",
-                               "cursor": "MX_REAL_CURSOR_AGENT", "pi": "MX_REAL_PI"]
-        let recorded = nativeOverrides[provider].flatMap { environment[$0] }
-        guard commands.contains(where: { findExecutable($0, environment: environment) != nil })
-            || recorded.map(FileManager.default.isExecutableFile(atPath:)) == true else {
-            throw ChatFailure.unavailable("The \(provider) CLI is missing from the app’s PATH.")
+        if provider == .codex, let codexHome { environment["CODEX_HOME"] = codexHome.path }
+        guard harnessExecutable(provider, environment: environment) != nil else {
+            throw ChatFailure.unavailable("The \(provider.displayName) CLI is missing from the app’s PATH.")
         }
         return Launch(home: home, executable: launcher,
-                      arguments: ["chat", provider] + resume + [startupPrompt], environment: environment)
+                      arguments: ["chat", provider.rawValue] + providerArguments, environment: environment)
     }
 
     static func start(_ launch: Launch) async throws -> StartupTransport {
@@ -197,21 +257,28 @@ enum ChatRuntime {
         return .detached
     }
 
-    static func terminalCommand(home: URL, environment: [String: String]) async throws
+    static func terminalCommand(home: URL, provider: ChatHarness? = nil, environment: [String: String]) async throws
       -> (executable: URL, arguments: [String], environment: [String: String]) {
         var environment = environment
         environment["MX_HOME"] = home.path
         environment.removeValue(forKey: "TMUX")
         environment.removeValue(forKey: "TMUX_PANE")
-        if let tmux = findExecutable("tmux", environment: environment) {
-            let server = ["-L", socketName(home)]
-            let session = ["-t", "=orchestrator"]
-            if (try? await command(tmux, server + ["has-session"] + session, environment: environment)) != nil {
-                await adjustStockConsoleStatus(tmux: tmux, server: server, environment: environment)
-                return (tmux, server + ["attach-session"] + session, environment)
-            }
+        if let command = await ownedConsoleCommand(home: home, environment: environment) {
+            return command
         }
-        return (try launcherURL(environment: environment), ["chat", rememberedHarness(in: home)], environment)
+        return (try launcherURL(environment: environment), ["chat", provider?.rawValue ?? rememberedHarness(in: home)], environment)
+    }
+
+    static func ownedConsoleCommand(home: URL, environment: [String: String]) async -> ConsoleCommand? {
+        var environment = environment
+        environment.removeValue(forKey: "TMUX")
+        environment.removeValue(forKey: "TMUX_PANE")
+        guard let tmux = findExecutable("tmux", environment: environment) else { return nil }
+        let server = ["-L", socketName(home)]
+        let session = ["-t", "=orchestrator"]
+        guard (try? await command(tmux, server + ["has-session"] + session, environment: environment)) != nil else { return nil }
+        await adjustStockConsoleStatus(tmux: tmux, server: server, environment: environment)
+        return (tmux, server + ["attach-session"] + session, environment)
     }
 
     private static func adjustStockConsoleStatus(tmux: URL, server: [String], environment: [String: String]) async {

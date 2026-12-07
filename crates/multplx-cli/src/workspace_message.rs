@@ -8,6 +8,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use multplx_backend::cmux::CmuxBackend;
 use multplx_backend::command::{CommandRequest, CommandRunner, SystemCommandRunner};
 use multplx_backend::facade::{BackendName, BackendTarget, SubmitRequest};
 use multplx_backend::herdr::HerdrBackend;
@@ -289,7 +290,19 @@ fn tmux_pane(
     ))
 }
 
-fn send(root: &Path, request: &Request) -> Result<Value, String> {
+struct WorkspaceTask {
+    _lock: DirectoryLock,
+    harness: String,
+    owner: ProcessIdentity,
+    target: BackendTarget,
+    homes: BTreeSet<PathBuf>,
+}
+
+fn resolve_task(
+    root: &Path,
+    route: &Route,
+    probe: &impl ProcessProbe,
+) -> Result<WorkspaceTask, String> {
     let Route {
         task: id,
         owner_home,
@@ -299,27 +312,14 @@ fn send(root: &Path, request: &Request) -> Result<Value, String> {
         revision,
         backend,
         endpoint,
-    } = &request.route;
+    } = route;
     if !same_directory(root) || !same_directory(owner_home) || !same_directory(owner_state) {
         return Err("workspace task is missing a canonical home or state directory".into());
     }
-    if request.text.trim().is_empty()
-        || request.text.len() > 256_000
-        || request
-            .text
-            .chars()
-            .any(|character| character.is_control() && !matches!(character, '\t' | '\n'))
-    {
-        return Err(
-            "workspace message is empty, oversized or contains unsupported control characters"
-                .into(),
-        );
-    }
     TaskId::parse(id).map_err(|e| e.to_string())?;
-    let probe = SystemProcessProbe::default();
-    let _task_lock = DirectoryLock::acquire_wait(
+    let lock = DirectoryLock::acquire_wait(
         owner_state.join(format!(".{id}.identity.lock")),
-        &probe,
+        probe,
         Duration::from_secs(2),
     )
     .map_err(|e| e.to_string())?;
@@ -363,52 +363,147 @@ fn send(root: &Path, request: &Request) -> Result<Value, String> {
     let launch_dir = field("tasktmp")?
         .map(Path::new)
         .ok_or("task has no recorded launch directory")?;
-    let owner = launch_owner(owner_state, &task, harness, launch_dir, &probe)?;
+    let owner = launch_owner(owner_state, &task, harness, launch_dir, probe)?;
     let backend = BackendName::parse(backend).map_err(|e| e.to_string())?;
     let target = BackendTarget::new(backend, endpoint, None).map_err(|e| e.to_string())?;
-    let verify_foreground = || owns_foreground(&owner, &probe);
-    if !verify_foreground() {
+    if !owns_foreground(&owner, probe) {
         return Err("the selected agent no longer owns its terminal's foreground input".into());
     }
+    Ok(WorkspaceTask {
+        _lock: lock,
+        harness: harness.into(),
+        owner,
+        target,
+        homes,
+    })
+}
+
+fn send(root: &Path, request: &Request) -> Result<Value, String> {
+    if request.text.trim().is_empty()
+        || request.text.len() > 256_000
+        || request
+            .text
+            .chars()
+            .any(|character| character.is_control() && !matches!(character, '\t' | '\n'))
+    {
+        return Err(
+            "workspace message is empty, oversized or contains unsupported control characters"
+                .into(),
+        );
+    }
+    let probe = SystemProcessProbe::default();
+    let resolved = resolve_task(root, &request.route, &probe)?;
+    let WorkspaceTask {
+        owner,
+        target,
+        homes,
+        ..
+    } = &resolved;
+    let verify_foreground = || owns_foreground(owner, &probe);
     let submission = SubmitRequest {
         text: &request.text,
         retries: 3,
         settle: Duration::from_millis(300),
         enter_delay: Duration::from_millis(400),
     };
-    let verdict = match backend {
+    let verdict = match target.backend() {
         BackendName::Tmux => {
-            let (socket, pane) = tmux_pane(&homes, &target, &owner, &probe)?;
+            let (socket, pane) = tmux_pane(homes, target, owner, &probe)?;
             TmuxBackend::system().on_socket(&socket)
                 .submit_exact_paste(&pane, submission, &verify_foreground).map_err(|e| e.to_string())
         }
         BackendName::Herdr => {
             let mut herdr = HerdrBackend::system();
-            let pane_pid = herdr.pane_shell_pid(&target).map_err(|e| format!("the selected Herdr pane could not be verified: {e}"))?;
+            let pane_pid = herdr.pane_shell_pid(target).map_err(|e| format!("the selected Herdr pane could not be verified: {e}"))?;
             if !ancestry_contains(owner.pid, pane_pid, &probe) {
                 return Err("the selected Herdr pane no longer contains the launched agent process".into());
             }
-            herdr.submit_exact(&target, submission, pane_pid, &verify_foreground).map_err(|e| e.to_string())
+            herdr.submit_exact(target, submission, pane_pid, &verify_foreground).map_err(|e| e.to_string())
         }
         BackendName::Cmux => {
-            if !super::send_target_ready(&target) {
+            if !super::send_target_ready(target) {
                 return Err("the selected agent's live cmux surface is unavailable".into());
             }
-            super::send_text_to(&target, submission.text, submission.retries, submission.enter_delay, submission.settle)
+            super::send_text_to(target, submission.text, submission.retries, submission.enter_delay, submission.settle)
         }
     }.map_err(|error| format!("delivery to the selected endpoint could not be confirmed; check its conversation before retrying ({error})"))?;
     if verdict == multplx_core::composer::ComposerState::Pending {
         return Err("message may still be in the selected agent's terminal composer; check it before retrying".into());
     }
-    Ok(json!({"schema":"mx-workspace-send.v1", "task":id, "attempt":attempt}))
+    Ok(
+        json!({"schema":"mx-workspace-send.v1", "task":request.route.task, "attempt":request.route.attempt}),
+    )
 }
 
-pub(super) fn run(args: &[OsString]) -> i32 {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConsoleRequest {
+    route: Route,
+    harness: String,
+    focus_owner: Option<ProcessIdentity>,
+}
+
+fn console(root: &Path, request: &ConsoleRequest) -> Result<Value, String> {
+    let probe = SystemProcessProbe::default();
+    let task = resolve_task(root, &request.route, &probe)?;
+    if task.harness != request.harness {
+        return Err("the selected agent's provider changed; reopen its conversation".into());
+    }
+    if request
+        .focus_owner
+        .as_ref()
+        .is_some_and(|owner| owner != &task.owner)
+    {
+        return Err("the selected agent's terminal owner changed; reopen its conversation".into());
+    }
+    let target = &task.target;
+    let focus = request.focus_owner.is_some();
+    let binding = match target.backend() {
+        BackendName::Tmux if !focus => {
+            let (socket, pane) = tmux_pane(&task.homes, target, &task.owner, &probe)?;
+            json!({"socket":socket,"pane":pane.endpoint()})
+        }
+        BackendName::Herdr if !focus => {
+            let mut backend = HerdrBackend::system();
+            let (session, pane) = multplx_backend::herdr::parse_target(target.endpoint())
+                .ok_or("the selected Herdr endpoint is malformed")?;
+            let shell_pid = backend
+                .pane_shell_pid(target)
+                .map_err(|error| error.to_string())?;
+            if !ancestry_contains(task.owner.pid, shell_pid, &probe) {
+                return Err(
+                    "the selected Herdr pane no longer contains the launched agent process".into(),
+                );
+            }
+            let terminal = backend
+                .pane_terminal_id(target)
+                .map_err(|error| error.to_string())?;
+            json!({"session":session,"pane":pane,"terminal":terminal})
+        }
+        BackendName::Cmux => {
+            let mut backend =
+                CmuxBackend::system_for_home(root.to_owned(), root.to_owned(), root.join("config"));
+            backend
+                .verify_or_focus_surface(target, focus)
+                .map_err(|error| error.to_string())?;
+            json!({"surface":target.endpoint()})
+        }
+        _ => return Err("focus is only available for external terminal surfaces".into()),
+    };
+    if !owns_foreground(&task.owner, &probe) {
+        return Err("the selected agent no longer owns its terminal's foreground input".into());
+    }
+    Ok(json!({
+        "schema":"mx-workspace-console.v1", "task":request.route.task,
+        "attempt":request.route.attempt, "harness":request.harness,
+        "backend":request.route.backend, "owner":task.owner, "binding":binding
+    }))
+}
+
+pub(super) fn run(args: &[OsString], is_console: bool) -> i32 {
     let outcome = (|| {
         let [root] = args else {
-            return Err(
-                "usage: mx send --workspace-task <absolute-root-home> < request.json".into(),
-            );
+            return Err("usage: mx send --workspace-task|--workspace-console <absolute-root-home> < request.json".into());
         };
         let root = Path::new(root);
         if multplx_core::gate_refuse::is_gate_agent(
@@ -425,8 +520,17 @@ pub(super) fn run(args: &[OsString]) -> i32 {
         if input.len() > MAX_REQUEST {
             return Err("workspace message request is too large".into());
         }
-        let request = serde_json::from_slice::<Request>(&input).map_err(|e| e.to_string())?;
-        send(root, &request)
+        if is_console {
+            console(
+                root,
+                &serde_json::from_slice(&input).map_err(|e| e.to_string())?,
+            )
+        } else {
+            send(
+                root,
+                &serde_json::from_slice(&input).map_err(|e| e.to_string())?,
+            )
+        }
     })();
     match outcome {
         Ok(receipt) => {

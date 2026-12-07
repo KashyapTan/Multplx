@@ -6,9 +6,13 @@ enum PortfolioRuntime {
         var environment = ProcessInfo.processInfo.environment
         var paths = (environment["PATH"] ?? "").split(separator: ":").map(String.init)
             .filter { $0.hasPrefix("/") }
-        let localBin = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin").path
-        for path in [environment["XDG_BIN_HOME"], localBin, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"] {
-            if let path, path.hasPrefix("/"), !paths.contains(path) {
+        let home = environment["HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil }
+            ?? FileManager.default.homeDirectoryForCurrentUser.path
+        let userPaths = [".local/bin", ".bun/bin", ".npm-global/bin", "bin"].map { home + "/" + $0 }
+        let pathsToAdd = [environment["XDG_BIN_HOME"]].compactMap { $0 } + userPaths
+            + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+        for path in pathsToAdd {
+            if path.hasPrefix("/"), !paths.contains(path) {
                 paths.append(path)
             }
         }
@@ -203,7 +207,7 @@ actor PortfolioClient {
                 }
                 baseURL = validated
             } else {
-                let runtime = try executable ?? PortfolioRuntime.defaultExecutable()
+                let runtime = try executable ?? PortfolioRuntime.defaultExecutable(environment: environment)
                 baseURL = try await PortfolioRuntime.vizURL(executable: runtime, environment: environment)
             }
         }

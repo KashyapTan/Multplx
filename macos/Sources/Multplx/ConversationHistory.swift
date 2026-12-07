@@ -215,6 +215,41 @@ struct ConversationHistory: View {
         .task { await library.open(home) }
         .task(id: selected) { if let selected { await library.read(selected) } }
         .onDisappear { library.close() }
-        .sheet(isPresented: $console) { EmbeddedConsole(controller: controller, initialText: "/exit") }
+        .sheet(isPresented: $console) { EmbeddedConsole(controller: controller, existingOnly: true) }
+    }
+}
+
+struct ProviderHistory: View {
+    let provider: ChatHarness
+    @ObservedObject var controller: ChatController
+    let revealChat: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("\(provider.displayName) conversations").font(.title2.bold())
+            if controller.status.canStart {
+                Text("Choose a saved conversation in the \(provider.displayName) console.")
+            } else {
+                Text("Finish and exit the active session before opening the provider’s saved conversations.")
+            }
+            HStack {
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                if controller.status.canStart {
+                    Button("Resume Conversation") {
+                        controller.resume(provider: provider)
+                        revealChat()
+                        dismiss()
+                    }.keyboardShortcut(.defaultAction)
+                } else {
+                    Button("Back to Chat") {
+                        revealChat()
+                        dismiss()
+                    }.keyboardShortcut(.defaultAction)
+                }
+            }
+        }
+        .padding(24).frame(width: 420)
     }
 }

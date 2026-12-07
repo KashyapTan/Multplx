@@ -281,7 +281,8 @@ private func portfolioTask(
         observationState: observation.text("state"), observationQuality: observation.text("quality"),
         completionKind: completion, dependencies: dependencies, sessions: sessions,
         deliveryCommit: deliveryCommit, deliveryStatus: deliveryState, recordedPRURL: webURL(recordedPR),
-        ownerState: owner.text("state"), attemptGeneration: row.row("attempt")["generation"] as? Int
+        ownerState: owner.text("state"), attemptGeneration: row.row("attempt")["generation"] as? Int,
+        harness: row.text("harness").flatMap(ChatHarness.init(rawValue:))
     )
 }
 

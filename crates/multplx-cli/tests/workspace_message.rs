@@ -178,8 +178,19 @@ with path.open('wb', buffering=0) as output:
     }
 
     fn send(&self, route: &Value, text: &str) -> Output {
+        self.request("--workspace-task", json!({"route":route,"text":text}))
+    }
+
+    fn console(&self, route: &Value, harness: &str) -> Output {
+        self.request(
+            "--workspace-console",
+            json!({"route":route,"harness":harness}),
+        )
+    }
+
+    fn request(&self, command: &str, payload: Value) -> Output {
         let mut child = Command::new(env!("CARGO_BIN_EXE_mx"))
-            .args(["send", "--workspace-task"])
+            .args(["send", command])
             .arg(&self.root)
             .env_remove("DEEP_REVIEW_GATE")
             .env_remove("MX_TASK_ID")
@@ -194,7 +205,7 @@ with path.open('wb', buffering=0) as output:
             .stdin
             .take()
             .unwrap()
-            .write_all(json!({"route":route,"text":text}).to_string().as_bytes())
+            .write_all(payload.to_string().as_bytes())
             .unwrap();
         child.wait_with_output().unwrap()
     }
@@ -259,9 +270,47 @@ fn workspace_chat_targets_exact_managed_pane_and_rejects_reused_task_ids() {
             !result.status.success(),
             "stale {key} retargeted the message"
         );
+        let result = f.console(&stale, "codex");
+        assert!(!result.status.success(), "stale {key} opened a terminal");
     }
     for log in [&top_log, &coord_log, &nested_log] {
         assert!(fs::read(log).unwrap().is_empty());
+    }
+    for (route, pid) in [
+        (&nested, nested_pid),
+        (&coordinator, coord_pid),
+        (&top, top_pid),
+    ] {
+        assert!(
+            !f.console(route, "claude").status.success(),
+            "provider mismatch opened a terminal"
+        );
+        let result = f.console(route, "codex");
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let receipt: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(receipt["schema"], "mx-workspace-console.v1");
+        assert_eq!(receipt["task"], route["task"]);
+        assert_eq!(receipt["owner"]["pid"], pid);
+        assert_eq!(receipt["binding"]["socket"], f.socket.to_str().unwrap());
+        let pane = f
+            .tmux()
+            .args([
+                "display-message",
+                "-p",
+                "-t",
+                route["endpoint"].as_str().unwrap(),
+                "#{pane_id}",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(
+            receipt["binding"]["pane"],
+            String::from_utf8_lossy(&pane.stdout).trim()
+        );
     }
     let draft = "A literal multi-line draft\nAn attachment location with spaces and 'quotes'.";
     for (route, log) in [

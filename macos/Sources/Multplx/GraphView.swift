@@ -64,7 +64,7 @@ struct AgentGraphView: View {
             }
         }
         .sheet(item: $composing) { request in
-            GraphComposeSheet(request: request, onSend: onMessage)
+            GraphComposeSheet(request: request, workspaceHome: snapshot.home, onSend: onMessage)
         }
         .onAppear { revealAndFocus(focusedTask, branches: branches) }
         .onChange(of: focusedTask) { _, key in revealAndFocus(key, branches: branches) }

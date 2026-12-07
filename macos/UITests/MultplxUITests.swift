@@ -212,7 +212,7 @@ final class MultplxUITests: XCTestCase {
     }
 
     @MainActor
-    func launch(demo: Bool, connectedChat: Bool = false, composerGraph: Bool = false,
+    func launch(demo: Bool, connectedChat: Bool = false, composerGraph: Bool = false, freshWorkspace: Bool = false,
                 extraEnvironment: [String: String] = [:]) throws -> XCUIApplication {
         continueAfterFailure = false
         let testBundle = Bundle(for: MultplxUITests.self)
@@ -245,6 +245,27 @@ final class MultplxUITests: XCTestCase {
                 "MX_TEST_CHAT_ROOT": root,
                 "MX_TEST_CHAT_VIZ_EXECUTABLE": fixture + "/bin/mx",
                 "PATH": root + ":/usr/bin:/bin:/usr/sbin:/sbin"
+            ]) { _, new in new }
+        }
+        if freshWorkspace {
+            let fresh = URL(fileURLWithPath: fixture).appendingPathComponent("first-run")
+            let user = fresh.appendingPathComponent("user")
+            let tools = fresh.appendingPathComponent("provider tools")
+            try FileManager.default.createDirectory(at: user, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: tools, withIntermediateDirectories: true)
+            for name in ["codex", "claude", "cursor-agent", "pi"] {
+                try FileManager.default.copyItem(at: URL(fileURLWithPath: fixture + "/bin/codex"),
+                                                 to: tools.appendingPathComponent(name))
+            }
+            environment.removeValue(forKey: "MX_MACOS_EXECUTABLE")
+            environment.removeValue(forKey: "MX_HOME")
+            environment.merge([
+                "HOME": user.path,
+                "CFFIXED_USER_HOME": user.path,
+                "XDG_BIN_HOME": fresh.appendingPathComponent("bin").path,
+                "XDG_CONFIG_HOME": fresh.appendingPathComponent("config").path,
+                "XDG_DATA_HOME": fresh.appendingPathComponent("data").path,
+                "PATH": tools.path + ":/usr/bin:/bin:/usr/sbin:/sbin"
             ]) { _, new in new }
         }
         if composerGraph { environment["MX_TEST_COMPOSER_VIZ"] = "1" }

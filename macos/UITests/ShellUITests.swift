@@ -43,6 +43,44 @@ extension MultplxUITests {
         open.click()
         XCTAssertTrue(workspace.waitForExistence(timeout: 5))
         XCTAssertEqual(app.windows.matching(identifier: "Multplx").count, 1)
+
+        workspace.buttons["workspace-activity"].click()
+        XCTAssertTrue(app.buttons["status-tab-active"].waitForExistence(timeout: 5))
+        app.buttons["status-tab-active"].click()
+        XCTAssertTrue(app.buttons["status-task-/sample/Multplx#task:commerce"].exists)
+    }
+
+    @MainActor @objc
+    func testFirstLaunchInstallsWorkspaceAndShowsDetectedHarnesses() throws {
+        let app = try launch(demo: false, freshWorkspace: true)
+        let start = app.buttons["Start Fresh"]
+        XCTAssertTrue(start.waitForExistence(timeout: 45))
+        for harness in ["codex", "claude", "cursor", "pi"] {
+            let choice = app.buttons["chat-harness-\(harness)"]
+            XCTAssertTrue(choice.exists)
+            XCTAssertTrue(choice.isEnabled)
+        }
+        app.buttons["chat-harness-pi"].click()
+        XCTAssertTrue(start.isEnabled)
+        XCTAssertTrue(app.buttons["Resume Conversation"].isEnabled)
+        app.toolbars.buttons["workspace-setup"].click()
+        XCTAssertTrue(app.staticTexts["Multplx installed"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Run diagnostics"].exists)
+        XCTAssertTrue(app.buttons["Restore menu bar item"].exists)
+    }
+
+    @MainActor @objc
+    func testSwitchConversationKeepsLiveProviderUntilItExits() throws {
+        let app = try launch(demo: false, connectedChat: true)
+        let switchConversation = app.buttons["Switch conversation"]
+        XCTAssertTrue(switchConversation.waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["Codex · Connected"].exists)
+        switchConversation.click()
+        XCTAssertTrue(app.buttons["Open provider console"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Start Fresh"].exists)
+        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        XCTAssertTrue(switchConversation.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Codex · Connected"].exists)
     }
 
     @MainActor @objc

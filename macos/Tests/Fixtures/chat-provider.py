@@ -107,6 +107,8 @@ def websocket_messages():
 
 def proxy():
     queue_count = 0
+    model = "fixture-primary"
+    effort = "medium"
     for request in websocket_messages():
         method = request.get("method", "reply")
         params = request.get("params", {})
@@ -119,7 +121,28 @@ def proxy():
                        respond(request, data=[thread]) if params.get("cursor") == "more"
                        else respond(request, data=[other], nextCursor="more")]
         elif method == "thread/resume":
-            replies = [respond(request, thread={"id": thread, "status": {"type": "idle"}})]
+            replies = [respond(request, thread={"id": thread, "status": {"type": "idle"}},
+                               model=model, modelProvider="fixture-provider", reasoningEffort=effort)]
+        elif method == "model/list":
+            primary = {"model": "fixture-primary", "displayName": "Fixture Primary", "description": "Primary fixture model",
+                       "defaultReasoningEffort": "medium", "supportedReasoningEfforts": [
+                           {"reasoningEffort": "medium", "description": "Balanced"},
+                           {"reasoningEffort": "high", "description": "More reasoning"}]}
+            alternate = {"model": "fixture-alternate", "displayName": "Fixture Alternate", "description": "Alternate fixture model",
+                         "defaultReasoningEffort": "low", "supportedReasoningEfforts": [
+                             {"reasoningEffort": "low", "description": "Quick"},
+                             {"reasoningEffort": "xhigh", "description": "Most reasoning"}]}
+            replies = [respond(request, data=[alternate]) if params.get("cursor") == "models-more"
+                       else respond(request, data=[primary, {"model": "hidden", "hidden": True}], nextCursor="models-more")]
+        elif method == "thread/settings/update":
+            if flag("thread-settings-unavailable"):
+                replies = [reject(request, -32601, "Thread settings unavailable")]
+            elif "model" not in params and "effort" not in params:
+                replies = [respond(request)]
+            else:
+                model = params.get("model", model)
+                effort = params.get("effort", effort)
+                replies = [respond(request), event("thread/settings/updated", threadSettings={"model": model, "effort": effort})]
         elif method == "thread/items/list":
             replies = [reject(request, -32601, "Use turns instead")]
         elif method == "thread/turns/list":
@@ -258,6 +281,7 @@ def composer_task(owner, identifier, title, role, **binding):
     attempt = "attempt-" + identifier
     return {
         "id": identifier, "key": f"{owner}#task:{identifier}", "title": title, "role": role, "state": "running",
+        "harness": "claude" if identifier == "nested" else "codex",
         "owner": {"home": str(owner), "state": str(owner / "state"), **binding},
         "attempt": {"id": attempt, "generation": 1}, "brief": {"revision": 3},
         "sessions": [{"current": True, "provider": "tmux", "attempt_id": attempt,
@@ -343,6 +367,20 @@ elif (invoked == "mx" and arguments[:2] == ["send", "--workspace-task"] and len(
     route = payload["route"]
     log("workspace-send", payload=payload)
     print(json.dumps({"schema": "mx-workspace-send.v1", "task": route["task"], "attempt": route["attempt"]}))
+elif (invoked == "mx" and arguments[:2] == ["send", "--workspace-console"] and len(arguments) == 3
+      and Path(arguments[2]).resolve() == home.resolve() and os.environ.get("MX_TEST_COMPOSER_VIZ")):
+    payload = json.load(sys.stdin)
+    route = payload["route"]
+    log("workspace-console", payload=payload)
+    if flag("worker-terminal-stale"):
+        sys.exit("Fixture terminal changed")
+    expected = "claude" if route["task"] == "nested" else "codex"
+    if payload["harness"] != expected:
+        sys.exit("Fixture provider mismatch")
+    pane = "%101" if expected == "claude" else "%100"
+    print(json.dumps({"schema": "mx-workspace-console.v1", "task": route["task"], "attempt": route["attempt"],
+                      "backend": route["backend"], "harness": expected, "owner": {"pid": 33, "marker": expected},
+                      "binding": {"socket": str(root / "worker-slash.sock"), "pane": pane}}))
 elif invoked == "mx" and arguments[0] == "viz" and os.environ.get("MX_TEST_CHAT_VIZ_EXECUTABLE"):
     runtime_executable = os.environ["MX_TEST_CHAT_VIZ_EXECUTABLE"]
     os.execv(runtime_executable, [runtime_executable] + arguments)
@@ -354,13 +392,15 @@ elif invoked == "mx" and arguments[0] == "primary-observation":
                           provider=provider, identity_verified=live)))
 elif invoked == "multplx" and arguments == ["paths"]:
     print(f"home={home}\nroot={runtime}")
-elif invoked == "multplx" and arguments == ["doctor", "--fix", "--json"]:
-    log("doctor", home=os.environ["MX_HOME"])
+elif invoked == "multplx" and arguments[0] == "doctor" and "--json" in arguments:
+    check = arguments[arguments.index("--check") + 1] if "--check" in arguments else None
+    log("doctor", home=os.environ["MX_HOME"], check=check, repair="--fix" in arguments)
     if flag("doctor-invalid"):
         print("Invalid diagnostic output")
     else:
-        print(json.dumps({"findings": [{"severity": severity, "name": severity.lower(), "message": f"Fixture {severity}"}
-                                      for severity in ("PASS", "WARN", "FAIL")]}))
+        print(json.dumps({"findings": [{"severity": severity, "name": check or severity.lower(),
+                                       "message": f"Fixture {severity}"}
+                                      for severity in (("PASS",) if check else ("PASS", "WARN", "FAIL"))]}))
     sys.exit(41)
 elif invoked == "multplx" and arguments[0] == "chat":
     log("launch", args=arguments, codexHome=codex_home, home=os.environ["MX_HOME"])
