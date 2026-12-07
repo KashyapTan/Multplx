@@ -382,6 +382,8 @@ jobs:
   tests-portable-parallel-1:
     name: Behavior portable parallel 1
     runs-on: ubuntu-latest
+    outputs:
+      timing_artifact_id: ${{ steps.upload_timing.outputs.artifact-id }}
     # Healthy shard wall is normally under five minutes; this cap preserves
     # margin for hosted-runner variance while remaining a bounded hang tripwire.
     timeout-minutes: 15
@@ -400,16 +402,19 @@ jobs:
           target/release/mx test-run --lane portable-parallel-1 --jobs auto \
             --json "$RUNNER_TEMP/mx-test/mx-test-timing-portable-parallel-1.json"
       - name: Upload shard 1 timing artifact
+        id: upload_timing
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mx-test-timing-portable-parallel-1
+          name: mx-test-timing-portable-parallel-1-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/mx-test/mx-test-timing-portable-parallel-1.json
           if-no-files-found: warn
 
   tests-portable-parallel-2:
     name: Behavior portable parallel 2
     runs-on: ubuntu-latest
+    outputs:
+      timing_artifact_id: ${{ steps.upload_timing.outputs.artifact-id }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
@@ -426,10 +431,11 @@ jobs:
           target/release/mx test-run --lane portable-parallel-2 --jobs auto \
             --json "$RUNNER_TEMP/mx-test/mx-test-timing-portable-parallel-2.json"
       - name: Upload shard 2 timing artifact
+        id: upload_timing
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mx-test-timing-portable-parallel-2
+          name: mx-test-timing-portable-parallel-2-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/mx-test/mx-test-timing-portable-parallel-2.json
           if-no-files-found: warn
 
@@ -438,6 +444,8 @@ jobs:
   tests-portable-serial:
     name: Behavior portable serial
     runs-on: ubuntu-latest
+    outputs:
+      timing_artifact_id: ${{ steps.upload_timing.outputs.artifact-id }}
     # Measured serial remainder is ~13 min wall without Herdr. Cap is a hang
     # tripwire above observed p99 script cost and suite wall, not the expected
     # healthy end (interim 25m full-suite slack reduced after sharding).
@@ -475,10 +483,11 @@ jobs:
           target/release/mx test-run --lane portable-serial --jobs auto \
             --json "$RUNNER_TEMP/mx-test/mx-test-timing-portable-serial.json"
       - name: Upload portable serial timing artifact
+        id: upload_timing
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mx-test-timing-portable-serial
+          name: mx-test-timing-portable-serial-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/mx-test/mx-test-timing-portable-serial.json
           if-no-files-found: warn
 
@@ -610,9 +619,15 @@ jobs:
       - name: Build Rust runtime
         run: cargo build --release --workspace --locked
       - name: Download lane timing artifacts
+        if: >-
+          ${{ needs.tests-portable-parallel-1.outputs.timing_artifact_id
+          || needs.tests-portable-parallel-2.outputs.timing_artifact_id
+          || needs.tests-portable-serial.outputs.timing_artifact_id }}
         uses: actions/download-artifact@v4
         with:
-          pattern: mx-test-timing-*
+          artifact-ids: >-
+            ${{ format('{0},{1},{2}', needs.tests-portable-parallel-1.outputs.timing_artifact_id,
+            needs.tests-portable-parallel-2.outputs.timing_artifact_id, needs.tests-portable-serial.outputs.timing_artifact_id) }}
           path: ${{ runner.temp }}/mx-test-aggregate
           merge-multiple: true
       - name: Build aggregate timing summary
@@ -620,7 +635,7 @@ jobs:
           set -eu
           mkdir -p "$RUNNER_TEMP/mx-test"
           shopt -s nullglob
-          inputs=("$RUNNER_TEMP"/mx-test-aggregate/mx-test-timing-*.json)
+          inputs=("$RUNNER_TEMP"/mx-test-aggregate/mx-test-timing-portable-*.json)
           if [ "${#inputs[@]}" -eq 0 ]; then
             echo "::warning::no per-lane timing JSON found to aggregate"
             exit 0
@@ -632,7 +647,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mx-test-timing-aggregate
+          name: mx-test-timing-aggregate-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/mx-test/mx-test-timing-aggregate.json
           if-no-files-found: warn
 
