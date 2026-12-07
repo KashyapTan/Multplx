@@ -90,10 +90,12 @@ jobs:
         id: native_ui
         if: ${{ !cancelled() && steps.mac_build.outcome == 'success' }}
         run: ./macos/test-ui.sh macos/dist/Multplx.app "$RUNNER_TEMP/multplx-native-ui.xcresult"
-      - name: Export native UI test case outcomes
+      - name: Export native UI outcomes and attachments
         if: ${{ !cancelled() && steps.native_ui.outcome == 'success' }}
         run: |
-          xcrun xcresulttool get test-results tests --path "$RUNNER_TEMP/multplx-native-ui.xcresult" > "$RUNNER_TEMP/multplx-native-ui-tests.json"
+          result="$RUNNER_TEMP/multplx-native-ui.xcresult"
+          xcrun xcresulttool get test-results tests --path "$result" > "$RUNNER_TEMP/multplx-native-ui-tests.json"
+          xcrun xcresulttool export attachments --path "$result" --output-path "$RUNNER_TEMP/multplx-native-ui-attachments"
       - name: Upload native UI results
         if: ${{ !cancelled() && steps.mac_build.outcome == 'success' }}
         uses: actions/upload-artifact@v4
@@ -102,6 +104,7 @@ jobs:
           path: |
             ${{ runner.temp }}/multplx-native-ui.xcresult
             ${{ runner.temp }}/multplx-native-ui-tests.json
+            ${{ runner.temp }}/multplx-native-ui-attachments
           if-no-files-found: warn
 
   rust:

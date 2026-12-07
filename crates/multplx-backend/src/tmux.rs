@@ -150,22 +150,20 @@ impl<R: CommandRunner> TmuxBackend<R> {
             "-t",
             target.endpoint(),
             "-F",
-            "#{session_name}:#{window_name}\t#{socket_path}\t#{pane_id}\t#{pane_pid}",
+            "#{session_name}:#{window_name}|#{socket_path}|#{pane_id}|#{pane_pid}",
         ])?;
+        let prefix = format!("{}|", target.endpoint());
         Ok(output
             .lines()
             .filter_map(|line| {
-                let mut fields = line.split('\t');
-                let name = fields.next()?;
-                let socket = PathBuf::from(fields.next()?);
-                let pane = fields.next()?;
+                let mut fields = line.strip_prefix(&prefix)?.rsplitn(3, '|');
                 let pid = fields.next()?.parse::<u32>().ok()?;
-                if name != target.endpoint()
-                    || !socket.is_absolute()
+                let pane = fields.next()?;
+                let socket = PathBuf::from(fields.next()?);
+                if !socket.is_absolute()
                     || !pane.starts_with('%')
                     || pane[1..].parse::<u64>().is_err()
                     || pid <= 1
-                    || fields.next().is_some()
                 {
                     return None;
                 }
@@ -179,6 +177,7 @@ impl<R: CommandRunner> TmuxBackend<R> {
         &mut self,
         target: &BackendTarget,
         request: SubmitRequest<'_>,
+        verify_foreground: &dyn Fn() -> bool,
     ) -> Result<ComposerState, BackendError> {
         self.ensure_tmux_target(target)?;
         if !target
@@ -199,31 +198,42 @@ impl<R: CommandRunner> TmuxBackend<R> {
             name.to_owned(),
             file.path().as_os_str().to_owned(),
         ])?;
-        let pasted = self.success([
-            "paste-buffer".into(),
-            "-dpr".into(),
-            "-b".into(),
-            name.to_owned(),
-            "-t".into(),
-            target.endpoint().into(),
-        ]);
+        let pasted = if verify_foreground() {
+            self.success([
+                "paste-buffer".into(),
+                "-dpr".into(),
+                "-b".into(),
+                name.to_owned(),
+                "-t".into(),
+                target.endpoint().into(),
+            ])
+        } else {
+            Err(BackendError::Command(
+                "the selected agent is no longer in the foreground".into(),
+            ))
+        };
         if pasted.is_err() {
             let _ = self.run(["delete-buffer".into(), "-b".into(), name.to_owned()]);
         }
         pasted?;
-        self.submit_pasted(target, request, true)
+        self.submit_pasted(target, request, Some(verify_foreground))
     }
 
     fn submit_pasted(
         &mut self,
         target: &BackendTarget,
         request: SubmitRequest<'_>,
-        exact: bool,
+        verify_foreground: Option<&dyn Fn() -> bool>,
     ) -> Result<ComposerState, BackendError> {
         crate::facade::compatibility_sleep(request.settle);
         for _ in 0..request.retries.max(1) {
+            if verify_foreground.is_some_and(|verify| !verify()) {
+                return Err(BackendError::Command(
+                    "the selected agent left the foreground before submission".into(),
+                ));
+            }
             let entered = self.success(["send-keys", "-t", target.endpoint(), "Enter"]);
-            if exact {
+            if verify_foreground.is_some() {
                 entered?;
             }
             crate::facade::compatibility_sleep(request.enter_delay);
@@ -557,7 +567,7 @@ impl<R: CommandRunner> RuntimeBackend for TmuxBackend<R> {
         request: SubmitRequest<'_>,
     ) -> Result<ComposerState, BackendError> {
         self.send_literal(target, request.text)?;
-        self.submit_pasted(target, request, false)
+        self.submit_pasted(target, request, None)
     }
 
     fn send_text_line(&mut self, target: &BackendTarget, text: &str) -> Result<(), BackendError> {

@@ -192,7 +192,8 @@ final class MultplxUITests: XCTestCase {
     }
 
     @MainActor
-    func launch(demo: Bool, connectedChat: Bool = false, composerGraph: Bool = false) throws -> XCUIApplication {
+    func launch(demo: Bool, connectedChat: Bool = false, composerGraph: Bool = false,
+                extraEnvironment: [String: String] = [:]) throws -> XCUIApplication {
         continueAfterFailure = false
         let testBundle = Bundle(for: MultplxUITests.self)
         let path = try XCTUnwrap(testBundle.object(forInfoDictionaryKey: "MultplxApplicationPath") as? String)
@@ -227,7 +228,7 @@ final class MultplxUITests: XCTestCase {
             ]) { _, new in new }
         }
         if composerGraph { environment["MX_TEST_COMPOSER_VIZ"] = "1" }
-        app.launchEnvironment = environment
+        app.launchEnvironment = environment.merging(extraEnvironment) { _, new in new }
         addTeardownBlock { @MainActor in
             if app.state != .notRunning {
                 if (self.testRun?.failureCount ?? 0) > 0 {
@@ -246,5 +247,22 @@ final class MultplxUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.windows["Multplx"].waitForExistence(timeout: 10))
         return app
+    }
+
+    func fixtureResponse(_ name: String, method: String = "GET", query: [URLQueryItem] = []) async throws -> Data {
+        let bundle = Bundle(for: MultplxUITests.self)
+        let fixturePort = try XCTUnwrap(bundle.object(forInfoDictionaryKey: "MultplxFixturePort") as? String)
+        var components = URLComponents()
+        components.scheme = "http"
+        components.host = "127.0.0.1"
+        components.port = try XCTUnwrap(Int(fixturePort))
+        components.path = "/test-fixture/" + name
+        if !query.isEmpty { components.queryItems = query }
+        var request = URLRequest(url: try XCTUnwrap(components.url), timeoutInterval: 5)
+        request.httpMethod = method
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let http = try XCTUnwrap(response as? HTTPURLResponse)
+        guard http.statusCode == 200 else { throw URLError(.badServerResponse) }
+        return data
     }
 }

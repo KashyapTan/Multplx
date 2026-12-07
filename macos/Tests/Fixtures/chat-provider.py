@@ -10,6 +10,7 @@ from pathlib import Path
 import struct
 import subprocess
 import sys
+from urllib.parse import parse_qs, urlsplit
 
 
 root = Path(os.environ["MX_TEST_CHAT_ROOT"])
@@ -266,17 +267,37 @@ def composer_task(owner, identifier, title, role, **binding):
 
 
 def serve_composer_viz():
+    picker = root / "Picker Files"
+    picker.mkdir()
+    (picker / "Picked Report.txt").write_bytes(b"Picked attachment bytes.\n")
+    (root / "Clipboard report bin.dat").write_bytes(bytes([0x11, 0x23, 0x00, 0xAE, 0x0A]))
+    (root / "Remove me.txt").write_bytes(b"Removed bytes")
+    (root / "For Nested Worker.txt").write_bytes(b"Exact bytes for the nested worker\n")
+    attachment_home = (root.parent / "user/Library/Application Support/Multplx/Attachments").resolve()
+
     class Viz(BaseHTTPRequestHandler):
         def do_GET(self):
-            if self.path != "/api/state":
+            request = urlsplit(self.path)
+            if request.path == "/test-fixture/calls":
+                calls = root / "calls.jsonl"
+                return self.send_bytes(calls.read_bytes() if calls.is_file() else b"")
+            if request.path == "/test-fixture/console-size":
+                trace = root / "console-size.txt"
+                return self.send_bytes(trace.read_bytes() if trace.is_file() else b"")
+            if request.path == "/test-fixture/attachment":
+                data = parse_qs(request.query).get("path")
+                attachment = Path(data[0]).resolve() if data else None
+                if attachment is None or attachment_home not in attachment.parents or not attachment.is_file():
+                    return self.send_error(404)
+                return self.send_bytes(attachment.read_bytes())
+            if request.path != "/api/state":
                 self.send_error(404)
                 return
             coordinator = composer_task(home, "coordinator", "Fixture Coordinator", "coordinator")
             scope = home / "Coordinator Home"
             worker = composer_task(scope, "nested", "Nested Fixture Worker", "implementer",
                                    parent_id="coordinator", parent_home=str(home))
-            if flag("composer-advance-attempt"):
-                worker["attempt"]["generation"] = 2
+            worker["attempt"]["generation"] = self.server.fixture_generation
             observed = {"key": "provider-native", "child_id": "native-fixture", "parent_task_key": worker["key"],
                         "provider": "codex", "state": "started", "current_attempt": True}
             payload = {"snapshot": {
@@ -286,9 +307,17 @@ def serve_composer_viz():
                 "portfolio": {"schema": "mx-portfolio.v1", "freshness": {"status": "fresh"},
                               "tasks": [coordinator, worker], "native_children": {"records": [observed]}},
             }}
-            body = json.dumps(payload).encode("utf-8")
+            self.send_bytes(json.dumps(payload).encode("utf-8"), "application/json")
+
+        def do_POST(self):
+            if self.path not in ("/test-fixture/attempt/1", "/test-fixture/attempt/2"):
+                return self.send_error(404)
+            self.server.fixture_generation = int(self.path[-1])
+            self.send_bytes(b"")
+
+        def send_bytes(self, body, content_type="application/octet-stream"):
             self.send_response(200)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -297,6 +326,7 @@ def serve_composer_viz():
             pass
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Viz) as server:
+        server.fixture_generation = 1
         (root / "composer-viz-url").write_text(f"http://127.0.0.1:{server.server_port}/", encoding="utf-8")
         server.serve_forever()
 
@@ -307,7 +337,8 @@ elif invoked == "codex" and arguments[0] == "serve-composer-viz":
     serve_composer_viz()
 elif invoked == "mx" and arguments[0] == "viz" and os.environ.get("MX_TEST_COMPOSER_VIZ"):
     print((root / "composer-viz-url").read_text(encoding="utf-8"))
-elif invoked == "mx" and arguments == ["send", "--workspace-task", str(home)] and os.environ.get("MX_TEST_COMPOSER_VIZ"):
+elif (invoked == "mx" and arguments[:2] == ["send", "--workspace-task"] and len(arguments) == 3
+      and Path(arguments[2]).resolve() == home.resolve() and os.environ.get("MX_TEST_COMPOSER_VIZ")):
     payload = json.load(sys.stdin)
     route = payload["route"]
     log("workspace-send", payload=payload)

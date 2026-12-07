@@ -81,6 +81,7 @@ struct MessageComposer: View {
                                 .frame(width: 23, height: 25)
                         }
                         .buttonStyle(.borderedProminent)
+                        .tint(.accentColor)
                         .buttonBorderShape(.roundedRectangle(radius: 8))
                         .keyboardShortcut(.return, modifiers: .command)
                         .disabled(!ready)

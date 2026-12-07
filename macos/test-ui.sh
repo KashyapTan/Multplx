@@ -70,6 +70,9 @@ for attempt in {1..100}; do
   sleep 0.05
 done
 [[ -s "$connected/composer-viz-url" ]]
+composer_viz_url=$(<"$connected/composer-viz-url")
+fixture_port=${composer_viz_url#http://127.0.0.1:}
+fixture_port=${fixture_port%/}
 for key in "${!MX_@}"; do unset "$key"; done
 echo "Native UI results: $result"
 status=0
@@ -77,7 +80,7 @@ xcodebuild test \
   -project "$directory/MultplxUITests.xcodeproj" -scheme MultplxUITests \
   -destination "platform=macOS,arch=$(uname -m)" -parallel-testing-enabled NO \
   -derivedDataPath "$scratch/DerivedData" -resultBundlePath "$result" \
-  "MULTPLX_APP_PATH=$app" "MULTPLX_FIXTURE_PATH=$fixture" || status=$?
+  "MULTPLX_APP_PATH=$app" "MULTPLX_FIXTURE_PATH=$fixture" "MULTPLX_FIXTURE_PORT=$fixture_port" || status=$?
 if (( status )); then
   /usr/bin/log show --last 3m --style compact \
     --predicate 'subsystem == "com.kashyaptan.multplx" AND category == "Sample graph"' || true

@@ -8,7 +8,9 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use multplx_backend::facade::{BackendName, BackendTarget};
+use multplx_backend::command::{CommandRequest, CommandRunner, SystemCommandRunner};
+use multplx_backend::facade::{BackendName, BackendTarget, SubmitRequest};
+use multplx_backend::herdr::HerdrBackend;
 use multplx_backend::tmux::TmuxBackend;
 use multplx_core::filesystem::{atomic_replace, read_bounded_regular};
 use multplx_core::identifiers::TaskId;
@@ -116,6 +118,28 @@ fn ancestry_contains(mut pid: u32, ancestor: u32, probe: &impl ProcessProbe) -> 
         pid = row.parent_pid;
     }
     false
+}
+
+fn owns_foreground(process: &ProcessIdentity, probe: &impl ProcessProbe) -> bool {
+    let request = CommandRequest::new(
+        "/bin/ps",
+        ["-p", &process.pid.to_string(), "-o", "pgid=,tpgid="],
+    );
+    let Ok(output) = SystemCommandRunner.run(&request) else {
+        return false;
+    };
+    let groups = String::from_utf8_lossy(&output.stdout);
+    let mut groups = groups.split_whitespace();
+    let own = groups
+        .next()
+        .and_then(|group| group.parse::<u32>().ok())
+        .filter(|group| *group > 1);
+    let foreground = groups.next().and_then(|group| group.parse::<u32>().ok());
+    output.status.success()
+        && own.is_some()
+        && own == foreground
+        && groups.next().is_none()
+        && probe.identity(process.pid).ok().as_ref() == Some(process)
 }
 
 fn workspace_ancestry(root: &Path, task: &TaskRecord) -> Result<BTreeSet<PathBuf>, String> {
@@ -342,25 +366,36 @@ fn send(root: &Path, request: &Request) -> Result<Value, String> {
     let owner = launch_owner(owner_state, &task, harness, launch_dir, &probe)?;
     let backend = BackendName::parse(backend).map_err(|e| e.to_string())?;
     let target = BackendTarget::new(backend, endpoint, None).map_err(|e| e.to_string())?;
-    let tty = if backend == BackendName::Tmux {
-        Some(tmux_pane(&homes, &target, &owner, &probe)?)
-    } else {
-        None
+    let verify_foreground = || owns_foreground(&owner, &probe);
+    if !verify_foreground() {
+        return Err("the selected agent no longer owns its terminal's foreground input".into());
+    }
+    let submission = SubmitRequest {
+        text: &request.text,
+        retries: 3,
+        settle: Duration::from_millis(300),
+        enter_delay: Duration::from_millis(400),
     };
-    if tty.is_none() && !super::send_target_ready(&target) {
-        return Err("the selected agent's live backend endpoint is unavailable".into());
-    }
-    if probe.identity(owner.pid).ok().as_ref() != Some(&owner) {
-        return Err("the selected agent process changed before delivery".into());
-    }
-    let settle = Duration::from_millis(300);
-    let delay = Duration::from_millis(400);
-    let verdict = if let Some((socket, pane)) = tty {
-        TmuxBackend::system().on_socket(&socket).submit_exact_paste(&pane, multplx_backend::facade::SubmitRequest {
-            text: &request.text, retries: 3, settle, enter_delay: delay,
-        }).map_err(|e| e.to_string())
-    } else {
-        super::send_text_to(&target, &request.text, 3, delay, settle)
+    let verdict = match backend {
+        BackendName::Tmux => {
+            let (socket, pane) = tmux_pane(&homes, &target, &owner, &probe)?;
+            TmuxBackend::system().on_socket(&socket)
+                .submit_exact_paste(&pane, submission, &verify_foreground).map_err(|e| e.to_string())
+        }
+        BackendName::Herdr => {
+            let mut herdr = HerdrBackend::system();
+            let pane_pid = herdr.pane_shell_pid(&target).map_err(|e| format!("the selected Herdr pane could not be verified: {e}"))?;
+            if !ancestry_contains(owner.pid, pane_pid, &probe) {
+                return Err("the selected Herdr pane no longer contains the launched agent process".into());
+            }
+            herdr.submit_exact(&target, submission, pane_pid, &verify_foreground).map_err(|e| e.to_string())
+        }
+        BackendName::Cmux => {
+            if !super::send_target_ready(&target) {
+                return Err("the selected agent's live cmux surface is unavailable".into());
+            }
+            super::send_text_to(&target, submission.text, submission.retries, submission.enter_delay, submission.settle)
+        }
     }.map_err(|error| format!("delivery to the selected endpoint could not be confirmed; check its conversation before retrying ({error})"))?;
     if verdict == multplx_core::composer::ComposerState::Pending {
         return Err("message may still be in the selected agent's terminal composer; check it before retrying".into());

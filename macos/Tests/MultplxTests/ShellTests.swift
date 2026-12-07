@@ -1,4 +1,5 @@
 import AppKit
+import Foundation
 import Testing
 @testable import Multplx
 
@@ -13,7 +14,7 @@ func statusMarksUseTemplateRenderingAtMenuBarSize() {
 }
 
 @Test
-func statusSectionsKeepCompletedWorkAvailableAlongsideAttention() {
+func statusSectionsKeepCompletedWorkAvailableAlongsideAttention() throws {
     let sample = PortfolioSnapshot.preview
     let active = Set(StatusScope.active.tasks(in: sample).map(\.taskID))
     let completed = Set(StatusScope.completed.tasks(in: sample).map(\.taskID))
@@ -22,6 +23,15 @@ func statusSectionsKeepCompletedWorkAvailableAlongsideAttention() {
     #expect(active.isDisjoint(with: completed))
     #expect(sample.attention.contains { $0.taskKey.hasSuffix("#task:inventory") })
     #expect(StatusScope.active.tasks(in: nil).isEmpty)
+
+    let claimed = try PortfolioSnapshot.decode(Data("""
+        {"snapshot":{"mx_home":"/example","portfolio":{"schema":"mx-portfolio.v1","tasks":[
+          {"key":"claim","id":"claim","state":"done","completion":{"kind":"worker-reported-done"}},
+          {"key":"archived","id":"archived","state":"retired"}
+        ]}}}
+        """.utf8))
+    #expect(StatusScope.active.tasks(in: claimed).map(\.taskID) == ["claim"])
+    #expect(StatusScope.completed.tasks(in: claimed).isEmpty)
 }
 
 @Test @MainActor

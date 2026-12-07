@@ -33,6 +33,7 @@ extension MultplxUITests {
         let activeTab = workspace.buttons["workspace-tab-tasks"]
         XCTAssertTrue(activeTab.exists)
         XCTAssertTrue(activeTab.isHittable)
+        capture(app.screenshot(), named: "Workspace navigation after reopening from the menu bar")
 
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(workspace.waitForNonExistence(timeout: 5))
@@ -44,17 +45,8 @@ extension MultplxUITests {
     }
 
     @MainActor @objc
-    func testConsoleFillsSheetAndResizesProviderWithTextControls() throws {
-        let fixture = try XCTUnwrap(Bundle(for: MultplxUITests.self)
-            .object(forInfoDictionaryKey: "MultplxFixturePath") as? String)
-        let root = URL(fileURLWithPath: fixture).appendingPathComponent("chat")
-        let flag = root.appendingPathComponent("console-fixture")
-        let trace = root.appendingPathComponent("console-size.txt")
-        try Data().write(to: flag)
-        try? FileManager.default.removeItem(at: trace)
-        defer { try? FileManager.default.removeItem(at: flag) }
-
-        let app = try launch(demo: false, connectedChat: true)
+    func testConsoleFillsSheetAndResizesProviderWithTextControls() async throws {
+        let app = try launch(demo: false, connectedChat: true, extraEnvironment: ["MX_TEST_CONSOLE_FIXTURE": "1"])
         XCTAssertTrue(app.staticTexts["Previous response"].waitForExistence(timeout: 20))
         let console = app.buttons["Console"]
         XCTAssertTrue(console.waitForExistence(timeout: 5))
@@ -69,31 +61,32 @@ extension MultplxUITests {
         XCTAssertTrue(reset.waitForExistence(timeout: 10))
         reset.click()
         let minimumCols = 80
-        let initial = try readConsoleColumns(trace) { $0 >= minimumCols }
+        let initial = try await readConsoleColumns { $0 >= minimumCols }
         capture(app.screenshot(), named: "Provider console · default text size")
 
         let increase = app.buttons["Increase console text size"]
         XCTAssertTrue(increase.isHittable)
         increase.click()
-        _ = try readConsoleColumns(trace) { $0 < initial }
+        _ = try await readConsoleColumns { $0 < initial }
         XCTAssertTrue(close.isHittable)
         reset.click()
-        _ = try readConsoleColumns(trace) { $0 == initial }
+        _ = try await readConsoleColumns { $0 == initial }
         close.click()
         XCTAssertTrue(title.waitForNonExistence(timeout: 5))
         XCTAssertTrue(console.waitForExistence(timeout: 5))
     }
 
     @MainActor
-    private func readConsoleColumns(_ trace: URL, matching predicate: (Int) -> Bool) throws -> Int {
-        let deadline = Date().addingTimeInterval(5)
-        while Date() < deadline {
-            let text = (try? String(contentsOf: trace, encoding: .utf8)) ?? ""
+    private func readConsoleColumns(matching predicate: (Int) -> Bool) async throws -> Int {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(5))
+        while clock.now < deadline {
+            let text = String(decoding: try await fixtureResponse("console-size"), as: UTF8.self)
             if let row = text.split(separator: "\n").last,
                let first = row.split(separator: " ").first, let columns = Int(first), predicate(columns) {
                 return columns
             }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+            try await Task.sleep(for: .milliseconds(50))
         }
         return try XCTUnwrap(nil as Int?, "The provider did not report the expected PTY size.")
     }

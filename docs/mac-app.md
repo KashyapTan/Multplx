@@ -65,6 +65,8 @@ Expand **Startup checks** in Workspace setup to inspect warnings and unresolved 
 If macOS asks for access to Documents, allow it to inspect registered projects and worktrees stored there.
 If diagnostics time out, Chat stays available and you can use **Run diagnostics** after responding to any folder access prompts.
 When you want to replace the installed runtime with the bundled version, choose **Review upgrade and cleanup** and follow the installer’s ownership checks and prompts.
+Finish active work and exit the primary provider before upgrading the runtime if you want to avoid interrupting the conversation.
+Replacing the desktop app itself leaves the installed runtime and live provider processes in place.
 
 ## Conversations
 
@@ -111,6 +113,7 @@ Answering a task question requires a current snapshot so the app can confirm tha
   **Message** opens a draft addressed to the selected orchestrator or managed agent, including managed agents nested under a coordinator.
   Managed agents with a verified route can also receive messages in their worker conversation in Chat.
   Direct messages require an updated runtime and a verifiable launch record for the selected agent.
+  Herdr direct messages also require the running server to expose process information for the selected pane.
   If an older launch has no such record, use its terminal conversation or message the orchestrator until the next managed launch.
   Provider-native child sessions and agents without a verified route show **No direct message connection**.
   **New task** and formal question answers go to the main orchestrator.

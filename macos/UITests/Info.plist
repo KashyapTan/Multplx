@@ -12,5 +12,6 @@
     <key>CFBundleVersion</key><string>1</string>
     <key>MultplxApplicationPath</key><string>$(MULTPLX_APP_PATH)</string>
     <key>MultplxFixturePath</key><string>$(MULTPLX_FIXTURE_PATH)</string>
+    <key>MultplxFixturePort</key><string>$(MULTPLX_FIXTURE_PORT)</string>
 </dict>
 </plist>

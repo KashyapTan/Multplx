@@ -126,6 +126,7 @@ struct AgentGraphView: View {
                 Label("New task", systemImage: "plus")
             }
             .buttonStyle(.borderedProminent)
+            .tint(.accentColor)
             .help("Describe a new task for the orchestrator")
             .disabled(isReadOnly)
         }

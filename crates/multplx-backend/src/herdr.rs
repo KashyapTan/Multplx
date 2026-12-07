@@ -657,6 +657,49 @@ impl<R: CommandRunner> HerdrBackend<R> {
         self.read_agent_status(session, pane).ok()
     }
 
+    /// Read the shell PID for an exact pane on an already running server.
+    pub fn pane_shell_pid(&mut self, target: &BackendTarget) -> Result<u32, BackendError> {
+        let (session, pane) = self.ensure_target(target)?;
+        let info = self.json_scoped(session, ["pane", "process-info", "--pane", pane])?;
+        if string_at(&info, "/result/process_info/pane_id") != Some(pane) {
+            return Err(BackendError::Malformed(
+                "Herdr process-info names a different pane".into(),
+            ));
+        }
+        info.pointer("/result/process_info/shell_pid")
+            .and_then(Value::as_u64)
+            .and_then(|pid| u32::try_from(pid).ok())
+            .filter(|pid| *pid > 1)
+            .ok_or_else(|| {
+                BackendError::Malformed("Herdr pane shell process is unavailable".into())
+            })
+    }
+
+    /// Submit a human draft only while this native pane and its foreground owner remain current.
+    pub fn submit_exact(
+        &mut self,
+        target: &BackendTarget,
+        request: SubmitRequest<'_>,
+        shell_pid: u32,
+        verify_foreground: &dyn Fn() -> bool,
+    ) -> Result<ComposerState, BackendError> {
+        self.submit_text(target, request, Some((shell_pid, verify_foreground)))
+    }
+
+    fn verify_input_owner(
+        &mut self,
+        target: &BackendTarget,
+        shell_pid: u32,
+        verify_foreground: &dyn Fn() -> bool,
+    ) -> Result<(), BackendError> {
+        if self.pane_shell_pid(target)? == shell_pid && verify_foreground() {
+            return Ok(());
+        }
+        Err(BackendError::Command(
+            "the selected Herdr pane or its foreground agent changed".into(),
+        ))
+    }
+
     fn read_agent_status(&mut self, session: &str, pane: &str) -> Result<String, BackendError> {
         let value = self.json_scoped(session, ["agent", "get", pane])?;
         string_at(&value, "/result/agent/agent_status")
@@ -1140,33 +1183,7 @@ impl<R: CommandRunner> RuntimeBackend for HerdrBackend<R> {
         target: &BackendTarget,
         request: SubmitRequest<'_>,
     ) -> Result<ComposerState, BackendError> {
-        let (session, pane) = self.ensure_target(target)?;
-        let session = session.to_owned();
-        let pane = pane.to_owned();
-        self.send_literal(target, request.text)?;
-        crate::facade::compatibility_sleep(request.settle);
-        let baseline = classify_submit(self.agent_status_raw(&session, &pane).as_deref());
-        let attempts = request.retries.max(1);
-        let budget = request.enter_delay.max(Duration::from_millis(600));
-        for _ in 0..attempts {
-            let _ = self.send_key(target, "Enter");
-            let verdict = if baseline == SubmitState::Idle {
-                self.wait_for_working(&session, &pane, budget, 6)
-            } else {
-                crate::facade::compatibility_sleep(request.enter_delay);
-                match self.composer_state(target)? {
-                    ComposerState::Empty => SubmitState::Busy,
-                    ComposerState::Pending => SubmitState::Idle,
-                    ComposerState::Unknown => SubmitState::Unknown,
-                }
-            };
-            match verdict {
-                SubmitState::Busy => return Ok(ComposerState::Empty),
-                SubmitState::Unknown => return Ok(ComposerState::Unknown),
-                SubmitState::Idle => {}
-            }
-        }
-        Ok(ComposerState::Pending)
+        self.submit_text(target, request, None)
     }
 
     fn send_text_line(&mut self, target: &BackendTarget, text: &str) -> Result<(), BackendError> {
@@ -1326,6 +1343,48 @@ impl<R: CommandRunner> LiveInventory for HerdrBackend<R> {
 }
 
 impl<R: CommandRunner> HerdrBackend<R> {
+    fn submit_text(
+        &mut self,
+        target: &BackendTarget,
+        request: SubmitRequest<'_>,
+        owner: Option<(u32, &dyn Fn() -> bool)>,
+    ) -> Result<ComposerState, BackendError> {
+        let (session, pane) = self.ensure_target(target)?;
+        if let Some((pid, verify)) = owner {
+            self.verify_input_owner(target, pid, verify)?;
+            self.success_scoped(session, ["pane", "send-text", pane, request.text])?;
+        } else {
+            self.send_literal(target, request.text)?;
+        }
+        crate::facade::compatibility_sleep(request.settle);
+        let baseline = classify_submit(self.agent_status_raw(session, pane).as_deref());
+        let budget = request.enter_delay.max(Duration::from_millis(600));
+        for _ in 0..request.retries.max(1) {
+            if let Some((pid, verify)) = owner {
+                self.verify_input_owner(target, pid, verify)?;
+                self.success_scoped(session, ["pane", "send-keys", pane, "enter"])?;
+            } else {
+                let _ = self.send_key(target, "Enter");
+            }
+            let verdict = if baseline == SubmitState::Idle {
+                self.wait_for_working(session, pane, budget, 6)
+            } else {
+                crate::facade::compatibility_sleep(request.enter_delay);
+                match self.composer_state(target)? {
+                    ComposerState::Empty => SubmitState::Busy,
+                    ComposerState::Pending => SubmitState::Idle,
+                    ComposerState::Unknown => SubmitState::Unknown,
+                }
+            };
+            match verdict {
+                SubmitState::Busy => return Ok(ComposerState::Empty),
+                SubmitState::Unknown => return Ok(ComposerState::Unknown),
+                SubmitState::Idle => {}
+            }
+        }
+        Ok(ComposerState::Pending)
+    }
+
     fn wait_for_working(
         &mut self,
         session: &str,
@@ -2327,6 +2386,60 @@ mod tests {
             let record = TransitionRecord::new("w:p", "w", "", status, "");
             assert!(!apply_transition(temp.path(), "named", &record).expect("transition"));
         }
+    }
+
+    #[test]
+    fn exact_workspace_submit_refuses_missing_or_replaced_panes_before_input() {
+        let target = herdr_target("named:w:p");
+        let submission = SubmitRequest {
+            text: "literal multiline\nmessage",
+            retries: 1,
+            enter_delay: Duration::ZERO,
+            settle: Duration::ZERO,
+        };
+        let proof = |pane: &str, pid: u32| {
+            success(
+                serde_json::to_vec(&serde_json::json!({
+                    "result": {"process_info": {"pane_id": pane, "shell_pid": pid}}
+                }))
+                .unwrap(),
+            )
+        };
+        for result in [
+            failure("missing named server"),
+            proof("w:other", 100),
+            proof("w:p", 101),
+        ] {
+            let mut backend = HerdrBackend::new(
+                SequenceRunner::new([result]),
+                "herdr",
+                "named",
+                PathBuf::from("/unused"),
+            );
+            assert!(
+                backend
+                    .submit_exact(&target, submission, 100, &|| true)
+                    .is_err()
+            );
+            assert!(backend.runner.outputs.is_empty());
+        }
+        let mut changed_during_submit = HerdrBackend::new(
+            SequenceRunner::new([
+                proof("w:p", 100),
+                success(Vec::new()),
+                success(br#"{"result":{"agent":{"agent_status":"idle"}}}"#),
+                proof("w:p", 101),
+            ]),
+            "herdr",
+            "named",
+            PathBuf::from("/unused"),
+        );
+        assert!(
+            changed_during_submit
+                .submit_exact(&target, submission, 100, &|| true)
+                .is_err()
+        );
+        assert!(changed_during_submit.runner.outputs.is_empty());
     }
 
     #[test]

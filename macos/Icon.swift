@@ -18,7 +18,7 @@ func png(width: Int, height: Int, render: (CGContext) -> Void) -> Data {
     return bitmap.representation(using: .png, properties: [:])!
 }
 
-// Ship a transparent image that AppKit can load as a status template on every supported macOS version.
+// Use a transparent PNG for status template support on every supported macOS version.
 try png(width: Int(mark.size.width), height: Int(mark.size.height)) { _ in
     mark.draw(in: NSRect(origin: .zero, size: mark.size))
 }.write(to: statusLogo)

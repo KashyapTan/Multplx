@@ -285,6 +285,7 @@ private struct WorkspaceNavigation: View {
             ForEach(SectionTab.allCases) { tab in
                 Button { selection = tab } label: {
                     Label(tab.rawValue, systemImage: tab.icon)
+                        .labelStyle(.titleAndIcon)
                         .font(.callout.weight(selection == tab ? .semibold : .medium))
                         .foregroundStyle(selection == tab ? .primary : .secondary)
                         .fixedSize()

@@ -53,7 +53,9 @@ enum StatusScope: String, CaseIterable, Identifiable {
 
 private extension PortfolioTask {
     var isCompletedForStatus: Bool {
-        ["done", "complete", "completed"].contains(state) || deliveryStatus == "merged"
+        let completed = ["done", "complete", "completed"].contains(state)
+        return (isHistory && (completed || deliveryStatus == "merged"))
+            || (completed && completionKind == "implementation-complete" && reviewURL != nil)
     }
 }
 
