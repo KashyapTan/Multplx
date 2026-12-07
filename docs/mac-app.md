@@ -43,7 +43,7 @@ Run the native UI suite from a logged-in macOS desktop with full Xcode selected.
 XCTest drives the signed app with controlled fixtures and saves its results in an `.xcresult` bundle.
 It covers graph navigation, task search and previews, workspace setup, saved conversations, and sending a message to a fixture provider.
 It opens the menu bar from Finder with the workspace window closed, checks each activity view, and verifies that menu actions reopen the workspace.
-It also opens a fixture provider console and checks that the text controls resize the provider's terminal.
+It also checks that a fixture provider console fits the display, follows light and dark appearance, and updates the provider's terminal when you change the text size.
 The Mac CI job runs alongside the other Multplx jobs and shares one signed app build across the bundle, packaged-runtime, and UI checks.
 It publishes Swift unit and integration line coverage, XCTest case outcomes, and the XCTest result bundle with screenshots.
 
@@ -82,6 +82,7 @@ Use **Console** to handle prompts and approvals in that mode.
 Claude, Cursor, and Pi conversations run in the provider console.
 Use the console for slash commands, sign-in, folder access and hook reviews.
 When the app offers to insert a command, press Enter in the console to run it.
+The console sheet adapts to the available space on the display and follows the app's light or dark appearance.
 
 Use **+** in a message composer to attach files, or paste a file, screenshot, or text from the clipboard.
 File names appear above the draft, with previews for images and a remove button for each attachment.
@@ -89,8 +90,8 @@ Press Return to send or Shift-Return to add a line.
 Multplx keeps local copies of sent attachments so the recipient can read the files and the conversation can show them after the original moves.
 Codex receives images as native inputs when its app-server connection supports them.
 Text-only delivery includes the saved local paths and asks the selected agent to open the files or view the images.
-Use **−** and **+** to change the console text size, or click the point size to reset it.
-Multplx remembers the text size and updates the provider's terminal rows and columns when the console changes size.
+Use **−** and **+** to change the console text size, or click the point size to reset it to 13 points.
+Multplx remembers the text size and updates the provider's terminal rows and columns when the console or its text changes size.
 
 To switch conversations, let the current turn finish, then exit the provider from its console.
 In Codex, enter `/exit` and return to Chat to choose a conversation.

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import XCTest
 
@@ -46,35 +47,63 @@ extension MultplxUITests {
 
     @MainActor @objc
     func testConsoleFillsSheetAndResizesProviderWithTextControls() async throws {
-        let app = try launch(demo: false, connectedChat: true, extraEnvironment: ["MX_TEST_CONSOLE_FIXTURE": "1"])
-        XCTAssertTrue(app.staticTexts["Previous response"].waitForExistence(timeout: 20))
-        let console = app.buttons["Console"]
-        XCTAssertTrue(console.waitForExistence(timeout: 5))
-        console.click()
-
+        let app = try openConsole(dark: false)
         let title = app.staticTexts["Orchestrator CLI"]
         let close = app.buttons["Back to chat"]
-        XCTAssertTrue(title.waitForExistence(timeout: 10))
         XCTAssertTrue(close.isHittable)
-        XCTAssertGreaterThan(close.frame.minX, title.frame.maxX)
+        XCTAssertGreaterThan(close.frame.maxX - title.frame.minX, app.windows["Multplx"].frame.width * 0.85)
+        let sheet = app.sheets.firstMatch
+        XCTAssertTrue(sheet.exists)
+        let primaryScreen = try XCTUnwrap(NSScreen.screens.first)
+        XCTAssertTrue(NSScreen.screens.contains { screen in
+            let visible = screen.visibleFrame
+            let screenInAccessibilityCoordinates = CGRect(x: visible.minX, y: primaryScreen.frame.maxY - visible.maxY,
+                                                           width: visible.width, height: visible.height)
+            return screenInAccessibilityCoordinates.insetBy(dx: -1, dy: -1).contains(sheet.frame)
+        }, "The entire console sheet should fit inside the usable display.")
         let reset = app.buttons["console-font-size"]
         XCTAssertTrue(reset.waitForExistence(timeout: 10))
         reset.click()
-        let minimumCols = 80
-        let initial = try await readConsoleGrid { $0.columns >= minimumCols }
-        capture(app.screenshot(), named: "Provider console · default text size")
+        XCTAssertEqual(reset.value as? String, "13 points")
+        let initial = try await readConsoleGrid(appearance: "light") { $0.columns >= 96 && $0.rows >= 28 }
+        try captureConsole(app.screenshot(), dark: false, named: "Provider console · light · 13 pt")
 
         let increase = app.buttons["Increase console text size"]
         XCTAssertTrue(increase.isHittable)
         increase.click()
-        _ = try await readConsoleGrid { $0.columns < initial.columns || $0.rows < initial.rows }
-        capture(app.screenshot(), named: "Provider console · increased text size")
+        _ = try await readConsoleGrid(appearance: "light") { $0.columns < initial.columns || $0.rows < initial.rows }
+        try captureConsole(app.screenshot(), dark: false, named: "Provider console · light · 14 pt")
         XCTAssertTrue(close.isHittable)
         reset.click()
-        _ = try await readConsoleGrid { $0 == initial }
+        _ = try await readConsoleGrid(appearance: "light") { $0 == initial }
         close.click()
         XCTAssertTrue(title.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Console"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor @objc
+    func testConsoleRendersProviderContentInDarkAppearance() async throws {
+        let app = try openConsole(dark: true)
+        let reset = app.buttons["console-font-size"]
+        XCTAssertTrue(reset.waitForExistence(timeout: 10))
+        reset.click()
+        _ = try await readConsoleGrid(appearance: "dark") { $0.columns >= 96 && $0.rows >= 28 }
+        try captureConsole(app.screenshot(), dark: true, named: "Provider console · dark · 13 pt")
+    }
+
+    @MainActor
+    private func openConsole(dark: Bool) throws -> XCUIApplication {
+        let appearance = dark
+            ? ["-NSRequiresAquaSystemAppearance", "NO", "-AppleInterfaceStyle", "Dark"]
+            : ["-NSRequiresAquaSystemAppearance", "YES"]
+        let app = try launch(demo: false, connectedChat: true, extraArguments: appearance,
+                             extraEnvironment: ["MX_TEST_CONSOLE_FIXTURE": "1"])
+        XCTAssertTrue(app.staticTexts["Previous response"].waitForExistence(timeout: 20))
+        let console = app.buttons["Console"]
         XCTAssertTrue(console.waitForExistence(timeout: 5))
+        console.click()
+        XCTAssertTrue(app.staticTexts["Orchestrator CLI"].waitForExistence(timeout: 10))
+        return app
     }
 
     private struct ConsoleGrid: Equatable {
@@ -83,21 +112,32 @@ extension MultplxUITests {
     }
 
     @MainActor
-    private func readConsoleGrid(matching predicate: (ConsoleGrid) -> Bool) async throws -> ConsoleGrid {
+    private func readConsoleGrid(appearance: String, matching predicate: (ConsoleGrid) -> Bool) async throws -> ConsoleGrid {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(5))
         while clock.now < deadline {
             let text = String(decoding: try await fixtureResponse("console-size"), as: UTF8.self)
             if let row = text.split(separator: "\n").last {
-                let size = row.split(separator: " ").compactMap { Int($0) }
-                if size.count == 2 {
-                    let grid = ConsoleGrid(columns: size[0], rows: size[1])
+                let fields = row.split(separator: " ")
+                if fields.count == 3, fields[2] == appearance, let columns = Int(fields[0]), let rows = Int(fields[1]) {
+                    let grid = ConsoleGrid(columns: columns, rows: rows)
                     if predicate(grid) { return grid }
                 }
             }
             try await Task.sleep(for: .milliseconds(50))
         }
         return try XCTUnwrap(nil as ConsoleGrid?, "The provider did not report the expected PTY size.")
+    }
+
+    @MainActor
+    private func captureConsole(_ screenshot: XCUIScreenshot, dark: Bool, named name: String) throws {
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: screenshot.pngRepresentation))
+        // The fixture leaves the lower center of the terminal clear in both appearances.
+        let color = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh * 2 / 3)?
+            .usingColorSpace(.sRGB))
+        capture(screenshot, named: name)
+        XCTAssertEqual(color.redComponent, dark ? 25.0 / 255 : 249.0 / 255, accuracy: 0.08)
+        XCTAssertEqual(color.blueComponent, dark ? 37.0 / 255 : 252.0 / 255, accuracy: 0.08)
     }
 
     @MainActor

@@ -39,14 +39,14 @@ struct ChatView: View {
                         .font(.callout)
                         .foregroundStyle(Color.orange)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 24)
+                        .conversationColumn()
                         .padding(.bottom, 10)
                         .textSelection(.enabled)
                 }
                 if let prompt = controller.pendingPrompts.first {
                     ChatPromptView(prompt: prompt, controller: controller) { openConsole() }
                         .id(prompt.id)
-                        .padding(.horizontal, 24)
+                        .conversationColumn()
                         .padding(.bottom, 12)
                 } else if controller.needsNativeInput {
                     Button("Review in Console") { openConsole() }
@@ -58,7 +58,6 @@ struct ChatView: View {
         }
         .sheet(item: $console) { panel in
             EmbeddedConsole(controller: controller, initialText: panel.text)
-                .frame(minWidth: 700, minHeight: 420)
         }
         .sheet(item: $worker) { selected in
             WorkerConversation(controller: controller, target: selected, onSend: onWorkerMessage)
@@ -116,9 +115,8 @@ struct ChatView: View {
                             ForEach(controller.messages) { ChatMessageView(message: $0) }
                             Color.clear.frame(height: 1).id("conversation-end")
                         }
-                        .frame(maxWidth: 780)
-                        .padding(24)
-                        .frame(maxWidth: .infinity)
+                        .conversationColumn()
+                        .padding(.vertical, 24)
                     }
                 }
                 .defaultScrollAnchor(.bottom)
@@ -182,9 +180,8 @@ struct ChatView: View {
                 try await controller.send(text, attachments: attachments)
             }
         }
-        .padding(.horizontal, 24)
+        .conversationColumn()
         .padding(.bottom, 18)
-        .frame(maxWidth: 830)
     }
 
     private var workerSidebar: some View {
@@ -248,6 +245,14 @@ struct ChatView: View {
 
     private func openConsole(command: String? = nil) {
         console = ConsolePresentation(text: command)
+    }
+}
+
+private extension View {
+    func conversationColumn() -> some View {
+        frame(maxWidth: 720)
+            .padding(.horizontal, 24)
+            .frame(maxWidth: .infinity)
     }
 }
 

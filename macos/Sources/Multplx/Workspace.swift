@@ -293,22 +293,25 @@ private struct WorkspaceNavigation: View {
         HStack(spacing: 2) {
             ForEach(SectionTab.allCases) { tab in
                 Button { selection = tab } label: {
-                    Label(tab.rawValue, systemImage: tab.icon)
-                        .labelStyle(.titleAndIcon)
-                        .font(.callout.weight(selection == tab ? .semibold : .medium))
-                        .foregroundStyle(selection == tab ? .primary : .secondary)
-                        .fixedSize()
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 5)
-                        .background {
-                            if selection == tab {
-                                Capsule().fill(.background)
-                                    .shadow(color: .black.opacity(0.12), radius: 1, y: 1)
-                            }
+                    HStack(spacing: 6) {
+                        Image(systemName: tab.icon)
+                            .font(.system(size: 12, weight: .medium))
+                            .frame(width: 16, height: 16)
+                        Text(tab.rawValue)
+                            .font(.callout.weight(.medium))
+                    }
+                    .foregroundStyle(selection == tab ? .primary : .secondary)
+                    .frame(width: 84, height: 26)
+                    .background {
+                        if selection == tab {
+                            Capsule().fill(.background)
+                                .shadow(color: .black.opacity(0.12), radius: 1, y: 1)
                         }
-                        .contentShape(Capsule())
+                    }
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(tab.rawValue)
                 .accessibilityIdentifier("workspace-tab-\(tab.rawValue.lowercased())")
                 .accessibilityAddTraits(selection == tab ? .isSelected : [])
             }

@@ -64,6 +64,11 @@ extension MultplxUITests {
         let clipboardFile = fixture.appendingPathComponent("Clipboard report bin.dat")
         let clipboardBytes = Data([0x11, 0x23, 0x00, 0xAE, 0x0A])
         let editor = composer("chat-composer", in: app)
+        assertComposerAlignment("chat-composer", in: app)
+        let singleLine = editor.frame
+        let composerBounds = composer("chat-composer-container", in: app).frame
+        XCTAssertEqual(composerBounds.minX, app.staticTexts["Previous response"].frame.minX, accuracy: 2)
+        XCTAssertEqual(composerBounds.maxX, app.staticTexts["Previous request"].frame.maxX + 12, accuracy: 2)
         editor.click()
         paste(fileItem(clipboardFile), in: app)
         XCTAssertTrue(app.buttons["Remove Clipboard report bin.dat"].waitForExistence(timeout: 8))
@@ -95,6 +100,9 @@ extension MultplxUITests {
         editor.typeText("Second line")
         let request = "Composer root attachment test\nSecond line"
         XCTAssertEqual(editor.value as? String, request)
+        XCTAssertGreaterThan(editor.frame.height, singleLine.height + 10)
+        assertComposerAlignment("chat-composer", in: app, hasAttachments: true)
+        captureComposer(app, named: "Chat composer with two lines and attachments")
         pressReturn(app)
 
         let inputs = try await rootMessageInput(containing: request)
@@ -140,6 +148,7 @@ extension MultplxUITests {
         editor.click()
         paste(fileItem(attachment), in: app)
         XCTAssertTrue(app.buttons["Remove For Nested Worker.txt"].waitForExistence(timeout: 5))
+        assertComposerAlignment("graph-composer", in: app, hasAttachments: true)
         captureComposer(app, named: "Graph draft addressed to the nested worker")
         sendGraphDraft("Composer to nested worker", to: "Nested Fixture Worker", in: app)
         let nested = try await waitForComposerCall(method: "workspace-send", containing: "Composer to nested worker")
@@ -167,9 +176,16 @@ extension MultplxUITests {
 
         let editor = composer("worker-composer", in: app)
         XCTAssertTrue(editor.waitForExistence(timeout: 5))
-        let request = "Composer from worker chat"
+        assertComposerAlignment("worker-composer", in: app)
+        let firstLine = "Composer from worker chat"
+        let secondLine = "Second line in the worker chat"
+        let request = firstLine + "\n" + secondLine
         editor.click()
-        editor.typeText(request)
+        editor.typeText(firstLine)
+        pressReturn(app, shift: true)
+        editor.typeText(secondLine)
+        XCTAssertEqual(editor.value as? String, request)
+        assertComposerAlignment("worker-composer", in: app)
         pressReturn(app)
 
         let call = try await waitForComposerCall(method: "workspace-send", containing: request)
@@ -227,6 +243,24 @@ extension MultplxUITests {
     @MainActor
     private func composer(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
         app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
+
+    @MainActor
+    private func assertComposerAlignment(_ identifier: String, in app: XCUIApplication, hasAttachments: Bool = false) {
+        let attach = app.buttons[identifier + "-attach"]
+        let send = app.buttons[identifier + "-send"]
+        let editor = composer(identifier, in: app)
+        XCTAssertTrue(attach.exists && send.exists && editor.exists)
+        XCTAssertEqual(attach.frame.midY, send.frame.midY, accuracy: 1)
+        XCTAssertEqual(attach.frame.minY, editor.frame.minY, accuracy: 1)
+        XCTAssertLessThan(attach.frame.maxX, editor.frame.minX)
+        XCTAssertLessThan(editor.frame.maxX, send.frame.minX)
+        if hasAttachments {
+            let chips = composer("draft-attachments", in: app)
+            XCTAssertTrue(chips.exists)
+            XCTAssertEqual(chips.frame.minX, editor.frame.minX, accuracy: 1)
+            XCTAssertLessThan(chips.frame.maxY, editor.frame.minY)
+        }
     }
 
     @MainActor

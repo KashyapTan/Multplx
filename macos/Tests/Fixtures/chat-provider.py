@@ -367,6 +367,8 @@ elif invoked == "multplx" and arguments[0] == "chat":
     sys.exit("Fixture provider rejected startup")
 elif invoked == "tmux":
     log(arguments[2], args=arguments, codexHome=codex_home)
+    if arguments[2] == "show-options" and flag("console-owned"):
+        print("fg=white,bg=blue" if flag("custom-console-style") else "bg=green,fg=black")
     sys.exit(0 if arguments[2] == "new-session" or flag("console-owned") else 1)
 elif invoked == "codex" and arguments == ["app-server", "proxy"]:
     proxy()

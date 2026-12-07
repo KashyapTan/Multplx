@@ -207,10 +207,23 @@ enum ChatRuntime {
             let server = ["-L", socketName(home)]
             let session = ["-t", "=orchestrator"]
             if (try? await command(tmux, server + ["has-session"] + session, environment: environment)) != nil {
+                await adjustStockConsoleStatus(tmux: tmux, server: server, environment: environment)
                 return (tmux, server + ["attach-session"] + session, environment)
             }
         }
         return (try launcherURL(environment: environment), ["chat", rememberedHarness(in: home)], environment)
+    }
+
+    private static func adjustStockConsoleStatus(tmux: URL, server: [String], environment: [String: String]) async {
+        // This socket belongs to the app. Keep existing session styles and custom defaults.
+        let session = ["-t", "=orchestrator:"]
+        guard let data = try? await command(tmux, server + ["show-options", "-Av"] + session + ["status-style"],
+                                            environment: environment)
+        else { return }
+        let style = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard style == "bg=green,fg=black" || style == "fg=black,bg=green" else { return }
+        _ = try? await command(tmux, server + ["set-option", "-o"] + session + ["status-style", "fg=default,bg=default,dim"],
+                               environment: environment)
     }
 
     static func hasOwnedConsole(home: URL, environment: [String: String] = PortfolioRuntime.environment) async -> Bool {

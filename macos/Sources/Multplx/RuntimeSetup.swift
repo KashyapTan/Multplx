@@ -23,11 +23,11 @@ struct RuntimeSetup: View {
             }
             Divider()
             if let command {
-                ConsolePane(command: command) { _ in
+                ConsolePane(command: command, onExit: { _ in
                     finished = true
                     revision += 1
                     Task { await workspace.reconcile(); await workspace.store.refresh(); workspace.chat.reconnect() }
-                }.frame(width: 760, height: 430)
+                }).frame(width: 760, height: 430)
             } else {
                 options.id(revision)
             }

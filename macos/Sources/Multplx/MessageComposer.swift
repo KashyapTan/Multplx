@@ -1,6 +1,13 @@
 import AppKit
 import SwiftUI
 
+private enum ComposerMetrics {
+    static let controlSize: CGFloat = 34
+    static let controlSpacing: CGFloat = 6
+    static let fontSize: CGFloat = 14
+    static let verticalTextInset: CGFloat = 8
+}
+
 struct MessageComposer: View {
     let placeholder: String
     let editorID: String
@@ -36,18 +43,17 @@ struct MessageComposer: View {
                 if !attachments.isEmpty {
                     AttachmentRow(attachments: attachments, onRemove: remove)
                         .disabled(busy)
-                        .padding(.horizontal, 10)
-                        .padding(.top, 9)
+                        .padding(.leading, ComposerMetrics.controlSize + ComposerMetrics.controlSpacing)
                         .transition(.opacity.combined(with: .offset(y: 3)))
                 }
-                HStack(alignment: .bottom, spacing: 8) {
+                HStack(alignment: .top, spacing: ComposerMetrics.controlSpacing) {
                     Button(action: pickFiles) {
                         Image(systemName: "plus")
                             .font(.system(size: 14, weight: .medium))
-                            .frame(width: 28, height: 28)
+                            .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(.plain)
                     .disabled(busy)
                     .help("Attach files")
                     .accessibilityLabel("Attach files")
@@ -59,10 +65,9 @@ struct MessageComposer: View {
                         .overlay(alignment: .topLeading) {
                             if draft.isEmpty {
                                 Text(placeholder)
-                                    .font(.system(size: 14))
+                                    .font(.system(size: ComposerMetrics.fontSize))
                                     .foregroundStyle(.secondary)
-                                    .padding(.top, 8)
-                                    .padding(.leading, 1)
+                                    .frame(height: ComposerMetrics.controlSize, alignment: .leading)
                                     .allowsHitTesting(false)
                                     .accessibilityHidden(true)
                             }
@@ -72,17 +77,14 @@ struct MessageComposer: View {
                     if busy {
                         ProgressView()
                             .controlSize(.small)
-                            .frame(width: 28, height: 28)
+                            .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
                             .accessibilityLabel(sending ? "Sending" : "Adding attachments")
                     } else {
                         Button(action: submit) {
                             Image(systemName: "arrow.up")
                                 .font(.system(size: 13, weight: .semibold))
-                                .frame(width: 23, height: 25)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.accentColor)
-                        .buttonBorderShape(.roundedRectangle(radius: 8))
+                        .buttonStyle(ComposerSendStyle())
                         .keyboardShortcut(.return, modifiers: .command)
                         .disabled(!ready)
                         .help(sendLabel)
@@ -90,14 +92,16 @@ struct MessageComposer: View {
                         .accessibilityIdentifier(editorID + "-send")
                     }
                 }
-                .padding(8)
             }
+            .padding(8)
             .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 13))
             .overlay {
                 RoundedRectangle(cornerRadius: 13)
                     .strokeBorder(.primary.opacity(0.12))
                     .allowsHitTesting(false)
             }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier(editorID + "-container")
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: attachments.map(\.id))
 
             if let error {
@@ -219,6 +223,20 @@ struct MessageComposer: View {
     }
 }
 
+private struct ComposerSendStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
+            .foregroundStyle(isEnabled ? Color.white : Color.secondary)
+            .background(isEnabled ? Color.accentColor : Color.primary.opacity(0.08),
+                        in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(RoundedRectangle(cornerRadius: 8))
+            .opacity(configuration.isPressed ? 0.75 : 1)
+    }
+}
+
 struct AttachmentRow: View {
     let attachments: [ChatAttachment]
     var onRemove: ((ChatAttachment) -> Void)? = nil
@@ -232,6 +250,7 @@ struct AttachmentRow: View {
             .scrollIndicators(.hidden)
             .fixedSize(horizontal: false, vertical: true)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier(onRemove == nil ? "message-attachments" : "draft-attachments")
     }
 
@@ -346,12 +365,12 @@ private struct ComposerTextInput: NSViewRepresentable {
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
 
-        let initialHeight = height ?? 34
+        let initialHeight = height ?? ComposerMetrics.controlSize
         let editor = Editor(frame: NSRect(x: 0, y: 0, width: 180, height: initialHeight))
         editor.isRichText = false
         editor.importsGraphics = false
         editor.drawsBackground = false
-        editor.font = .systemFont(ofSize: 14)
+        editor.font = .systemFont(ofSize: ComposerMetrics.fontSize)
         editor.textColor = .labelColor
         editor.insertionPointColor = .labelColor
         editor.allowsUndo = true
@@ -364,7 +383,7 @@ private struct ComposerTextInput: NSViewRepresentable {
         editor.textContainer?.heightTracksTextView = false
         editor.textContainer?.containerSize = NSSize(width: 180, height: CGFloat.greatestFiniteMagnitude)
         editor.textContainer?.lineFragmentPadding = 0
-        editor.textContainerInset = NSSize(width: 1, height: 8)
+        editor.textContainerInset = NSSize(width: 0, height: ComposerMetrics.verticalTextInset)
         editor.setAccessibilityLabel(placeholder)
         editor.setAccessibilityIdentifier(identifier)
         editor.delegate = context.coordinator
@@ -386,12 +405,13 @@ private struct ComposerTextInput: NSViewRepresentable {
         guard let width = proposal.width, let editor = scroll.documentView as? Editor else { return nil }
         if let height { return CGSize(width: width, height: height) }
         // Measure using the proposed width so wrapped lines grow the same way as explicit newlines.
-        let attributes: [NSAttributedString.Key: Any] = [.font: editor.font ?? NSFont.systemFont(ofSize: 14)]
+        let attributes: [NSAttributedString.Key: Any] = [.font: editor.font ?? NSFont.systemFont(ofSize: ComposerMetrics.fontSize)]
         let measured = (text + "\u{200B}").boundingRect(
-            with: CGSize(width: max(1, width - 2), height: .greatestFiniteMagnitude),
+            with: CGSize(width: max(1, width), height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attributes
         ).height
-        return CGSize(width: width, height: min(146, max(34, ceil(measured) + 16)))
+        let fullHeight = ceil(measured) + ComposerMetrics.verticalTextInset * 2
+        return CGSize(width: width, height: min(146, max(ComposerMetrics.controlSize, fullHeight)))
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {

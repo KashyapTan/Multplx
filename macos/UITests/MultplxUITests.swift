@@ -45,6 +45,7 @@ final class MultplxUITests: XCTestCase {
         let app = try launch(demo: true)
         let checkout = checkoutNode(in: app)
         XCTAssertTrue(checkout.waitForExistence(timeout: 5))
+        assertCenteredNavigation(in: app)
         checkout.click()
 
         let openDetails = app.buttons["Open task details"]
@@ -53,6 +54,7 @@ final class MultplxUITests: XCTestCase {
         openDetails.click()
         let search = app.textFields["task-search"]
         XCTAssertTrue(search.waitForExistence(timeout: 5))
+        assertCenteredNavigation(in: app)
         XCTAssertTrue(app.staticTexts[checkoutTitle].exists)
         XCTAssertTrue(app.staticTexts[checkoutQuestion].exists)
         XCTAssertFalse(app.staticTexts["Agent hierarchy"].exists)
@@ -164,6 +166,7 @@ final class MultplxUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Agent hierarchy"].waitForExistence(timeout: 20))
         app.typeKey("1", modifierFlags: .command)
         XCTAssertTrue(app.staticTexts["Previous response"].waitForExistence(timeout: 20))
+        assertCenteredNavigation(in: app)
         let composer = app.descendants(matching: .any).matching(identifier: "chat-composer").firstMatch
         let send = app.windows["Multplx"].buttons["Send"]
         XCTAssertTrue(composer.exists)
@@ -188,19 +191,35 @@ final class MultplxUITests: XCTestCase {
     }
 
     @MainActor
+    private func assertCenteredNavigation(in app: XCUIApplication) {
+        let chat = app.buttons["workspace-tab-chat"]
+        let agents = app.buttons["workspace-tab-agents"]
+        let tasks = app.buttons["workspace-tab-tasks"]
+        XCTAssertTrue(chat.exists && agents.exists && tasks.exists)
+
+        let tabFrames = chat.frame.union(tasks.frame)
+        XCTAssertEqual(tabFrames.midX, app.windows["Multplx"].frame.midX, accuracy: 2)
+        XCTAssertEqual(agents.frame.midX, tabFrames.midX, accuracy: 1)
+        for side in [chat.frame, tasks.frame] {
+            XCTAssertEqual(side.width, agents.frame.width, accuracy: 1)
+            XCTAssertEqual(side.midY, agents.frame.midY, accuracy: 1)
+        }
+    }
+
+    @MainActor
     private func checkoutNode(in app: XCUIApplication) -> XCUIElement {
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", checkoutTitle + ",")).firstMatch
     }
 
     @MainActor
     func launch(demo: Bool, connectedChat: Bool = false, composerGraph: Bool = false,
-                extraEnvironment: [String: String] = [:]) throws -> XCUIApplication {
+                extraArguments: [String] = [], extraEnvironment: [String: String] = [:]) throws -> XCUIApplication {
         continueAfterFailure = false
         let testBundle = Bundle(for: MultplxUITests.self)
         let path = try XCTUnwrap(testBundle.object(forInfoDictionaryKey: "MultplxApplicationPath") as? String)
         let fixture = try XCTUnwrap(testBundle.object(forInfoDictionaryKey: "MultplxFixturePath") as? String)
         let app = XCUIApplication(url: URL(fileURLWithPath: path, isDirectory: true))
-        app.launchArguments = ["-ApplePersistenceIgnoreState", "YES", "-alertsEnabled", "NO"]
+        app.launchArguments = ["-ApplePersistenceIgnoreState", "YES", "-alertsEnabled", "NO"] + extraArguments
         if demo { app.launchArguments.append("--demo") }
         var environment = [
             "HOME": fixture + "/user",

@@ -38,8 +38,9 @@ struct TaskBrowser: View {
         HSplitView {
             VStack(alignment: .leading, spacing: 14) {
                 Button { picking.toggle() } label: {
-                    HStack {
+                    HStack(spacing: 9) {
                         Image(systemName: "folder")
+                            .frame(width: 16, height: 16)
                         Text(snapshot.projects.first { $0.id == filter.project }?.name ?? "All projects")
                             .font(.headline).lineLimit(1)
                         Spacer()
@@ -54,8 +55,10 @@ struct TaskBrowser: View {
                         await store.refresh()
                     }
                 }
-                HStack {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                HStack(spacing: 9) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 16, height: 16)
                     TextField("Search tasks and artifacts", text: $filter.search)
                         .textFieldStyle(.plain)
                         .accessibilityIdentifier("task-search")
@@ -72,7 +75,7 @@ struct TaskBrowser: View {
                                 artifact = file
                             }
                         }
-                }.padding(.horizontal, 9)
+                }.padding(.horizontal, 10)
                 Divider()
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 5) {
