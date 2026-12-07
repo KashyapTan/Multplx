@@ -13,7 +13,8 @@ extension MultplxUITests {
         let directory = fixture.appendingPathComponent("Picker Files", isDirectory: true)
         let picked = directory.appendingPathComponent("Picked Report.txt")
         app.buttons["chat-composer-attach"].click()
-        let attach = app.buttons["Attach"]
+        let panel = app.windows["Multplx"].sheets["open-panel"]
+        let attach = panel.buttons["OKButton"]
         XCTAssertTrue(attach.waitForExistence(timeout: 8))
 
         // Column view can leave the current folder several columns off screen after Go to Folder.
