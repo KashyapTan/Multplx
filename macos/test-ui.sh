@@ -27,6 +27,7 @@ scratch=$(realpath "$(mktemp -d "${TMPDIR:-/tmp}/multplx-ui.XXXXXXXX")")
 fixture="$scratch/workspace"
 connected="$fixture/chat"
 mkdir -p "$fixture/user" "$fixture/codex" "$connected"
+composer_viz_pid=
 fixture_env=(
   /usr/bin/env -i "HOME=$fixture/user" "PATH=/usr/bin:/bin:/usr/sbin:/sbin"
   "XDG_BIN_HOME=$fixture/bin" "XDG_CONFIG_HOME=$fixture/config" "XDG_DATA_HOME=$fixture/data"
@@ -34,6 +35,10 @@ fixture_env=(
 cleanup() {
   local status=$? workspace retained=0
   trap - EXIT
+  if [[ -n "$composer_viz_pid" ]]; then
+    kill "$composer_viz_pid" 2>/dev/null || true
+    wait "$composer_viz_pid" 2>/dev/null || true
+  fi
   for workspace in "$fixture/data/multplx/home" "$connected/Workspace"; do
     if [[ -e "$workspace/state/.viz/server.run" ]]; then
       "${fixture_env[@]}" "MX_HOME=$workspace" "$fixture/bin/mx" viz stop || retained=1
@@ -53,8 +58,18 @@ provider="$directory/Tests/Fixtures/chat-provider.py"
 install -m 755 "$provider" "$fixture/bin/codex"
 touch "$fixture/strict-history-path"
 for command in mx multplx codex; do install -m 755 "$provider" "$connected/$command"; done
+install -m 755 "$directory/Tests/Fixtures/console-provider.py" "$connected/tmux"
 "${fixture_env[@]}" "MX_TEST_CHAT_ROOT=$connected" "CODEX_HOME=$connected/Codex Home" \
   "$connected/codex" prepare-native-ui "$$"
+"${fixture_env[@]}" "MX_TEST_CHAT_ROOT=$connected" "MX_TEST_CHAT_HOME=$connected/Workspace" \
+  "$connected/codex" serve-composer-viz &
+composer_viz_pid=$!
+for attempt in {1..100}; do
+  [[ -s "$connected/composer-viz-url" ]] && break
+  kill -0 "$composer_viz_pid"
+  sleep 0.05
+done
+[[ -s "$connected/composer-viz-url" ]]
 for key in "${!MX_@}"; do unset "$key"; done
 echo "Native UI results: $result"
 status=0
@@ -66,9 +81,9 @@ xcodebuild test \
 if (( status )); then
   /usr/bin/log show --last 3m --style compact \
     --predicate 'subsystem == "com.kashyaptan.multplx" AND category == "Sample graph"' || true
-  for log in "$fixture/calls.jsonl" "$connected/calls.jsonl"; do
+  for log in "$fixture/calls.jsonl" "$connected/calls.jsonl" "$connected/console-size.txt"; do
     if [[ -f "$log" ]]; then
-      echo "Recorded calls in $log"
+      echo "Fixture evidence in $log"
       tail -50 "$log"
     fi
   done

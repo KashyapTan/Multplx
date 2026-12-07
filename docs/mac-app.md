@@ -28,8 +28,9 @@ Run the following commands from the repository root.
 swift test --package-path macos --show-codecov-path
 ```
 
-The bundle check verifies code signing and exercises install and upgrade in disposable XDG directories.
+The bundle check verifies code signing and the shipped artwork, then exercises install and upgrade in disposable XDG directories.
 The Swift suite checks app models and chat behavior and starts the bundled Rust runtime's Viz service against a disposable workspace.
+The console integration test compares the terminal grid with the dimensions received by a child process at startup and after size changes.
 The Viz test checks nested ownership, project filtering, brief previews, snapshot refresh, and reconnection after stopping the service.
 Run `./macos/test-bundle.sh` for the installer check alone, or `./macos/test.sh` for the standalone Swift suite.
 
@@ -41,8 +42,10 @@ Run the native UI suite from a logged-in macOS desktop with full Xcode selected.
 
 XCTest drives the signed app with controlled fixtures and saves its results in an `.xcresult` bundle.
 It covers graph navigation, task search and previews, workspace setup, saved conversations, and sending a message to a fixture provider.
+It opens the menu bar from Finder with the workspace window closed, checks each activity view, and verifies that menu actions reopen the workspace.
+It also opens a fixture provider console and checks that the text controls resize the provider's terminal.
 The Mac CI job runs alongside the other Multplx jobs and shares one signed app build across the bundle, packaged-runtime, and UI checks.
-It publishes Swift unit and integration line coverage and the separate XCTest result bundle.
+It publishes Swift unit and integration line coverage, XCTest case outcomes, and the XCTest result bundle with screenshots.
 
 ## First launch
 
@@ -72,16 +75,27 @@ Tasks and worktrees belong to the workspace and persist across conversations.
 
 With a compatible Codex app-server connection, **Chat** streams messages from the running conversation.
 For a managed Codex console session without that connection, Chat follows completed messages in the verified transcript and sends through the Codex queue when supported.
+If a Codex upgrade replaces the executable, reconnect to use the current Codex CLI with the verified running session.
 Use **Console** to handle prompts and approvals in that mode.
 Claude, Cursor, and Pi conversations run in the provider console.
 Use the console for slash commands, sign-in, folder access and hook reviews.
 When the app offers to insert a command, press Enter in the console to run it.
 
+Use **+** in a message composer to attach files, or paste a file, screenshot, or text from the clipboard.
+File names appear above the draft, with previews for images and a remove button for each attachment.
+Press Return to send or Shift-Return to add a line.
+Multplx keeps local copies of sent attachments so the recipient can read the files and the conversation can show them after the original moves.
+Codex receives images as native inputs when its app-server connection supports them.
+Text-only delivery includes the saved local paths and asks the selected agent to open the files or view the images.
+Use **−** and **+** to change the console text size, or click the point size to reset it.
+Multplx remembers the text size and updates the provider's terminal rows and columns when the console changes size.
+
 To switch conversations, let the current turn finish, then exit the provider from its console.
 In Codex, enter `/exit` and return to Chat to choose a conversation.
 Closing the window leaves the menu bar app running, and **Quit Multplx** stops desktop updates.
 A detached `tmux` session can keep running in both cases.
-Reopen the workspace from the menu bar, or relaunch Multplx to reconnect.
+Click the monochrome Multplx mark at the right of the macOS menu bar and choose **Open workspace** to bring the window back.
+The menu bar and Dock use the same Xpdite mark.
 
 ## If the workspace disconnects
 
@@ -94,13 +108,20 @@ Answering a task question requires a current snapshot so the app can confirm tha
 
 - **Agents** shows the ownership tree.
   Pan and zoom, select a node for details, and unfold completed branches when needed.
-  Send a request through the orchestrator or answer a question on the relevant node.
+  **Message** opens a draft addressed to the selected orchestrator or managed agent, including managed agents nested under a coordinator.
+  Managed agents with a verified route can also receive messages in their worker conversation in Chat.
+  Direct messages require an updated runtime and a verifiable launch record for the selected agent.
+  If an older launch has no such record, use its terminal conversation or message the orchestrator until the next managed launch.
+  Provider-native child sessions and agents without a verified route show **No direct message connection**.
+  **New task** and formal question answers go to the main orchestrator.
 - **Tasks** filters by project and searches titles, roles, and artifacts.
   Select a task to see its summary, review link, open questions, and available text artifacts.
   Expand **Completed & archived** to see task history.
 - **Answers** go to the main orchestrator with task and question context.
   The orchestrator verifies the current revision and records the decision through Multplx.
-- **Menu bar** shows outstanding questions, reviews, and current work.
+- **Menu bar** shows **Needs attention**, **Active**, and **Completed** views from any app.
+  Select a question, review, or task to open it in the workspace.
+  A dot beside the menu bar mark indicates items that need your attention.
   Enable alerts there or in Settings and allow macOS notifications.
   Select an alert to reopen the workspace.
 

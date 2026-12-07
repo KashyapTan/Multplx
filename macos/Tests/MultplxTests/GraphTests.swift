@@ -153,3 +153,42 @@ import Testing
     #expect(model.byID["worker"]?.parentID == GraphModel.rootID)
     #expect(model.byID["local-worker"]?.parentID == "owned-here")
 }
+
+@Test func graphMessageTargetsOnlyTheSelectedManagedEndpoint() throws {
+    let data = Data("""
+    {"snapshot":{
+      "mx_home":"/main",
+      "portfolio":{"schema":"mx-portfolio.v1","tasks":[
+        {"key":"/main#task:review","id":"review","title":"Root review","state":"running","role":"coordinator",
+         "owner":{"home":"/main","state":"/main/state"},"brief":{"revision":2},
+         "attempt":{"id":"attempt-main","generation":1},
+         "sessions":[{"provider":"tmux","endpoint":"session:main-review","current":true,"attempt_id":"attempt-main"}]},
+        {"key":"/scope#task:review","id":"review","title":"Nested review","state":"running","parent_id":"review",
+         "owner":{"home":"/scope","state":"/scope/state","parent_home":"/main"},"brief":{"revision":3},
+         "attempt":{"id":"attempt-scope","generation":1},
+         "sessions":[{"provider":"tmux","endpoint":"session:scope-review","current":true,"attempt_id":"attempt-scope"}]}
+      ],
+      "native_children":{"records":[
+        {"key":"observed","child_id":"native","parent_task_key":"/scope#task:review","current_attempt":true,"state":"started"}
+      ]}}
+    }}
+    """.utf8)
+    let model = GraphModel(try PortfolioSnapshot.decode(data))
+    let root = try #require(model.byID[GraphModel.rootID]?.chatRecipient)
+    guard case .orchestrator = root else {
+        Issue.record("The root should message its orchestrator")
+        return
+    }
+    let worker = try #require(model.byID["/scope#task:review"])
+    let recipient = try #require(worker.chatRecipient)
+    guard case .managedTask(let target) = recipient else {
+        Issue.record("The nested node should carry its managed route")
+        return
+    }
+    #expect(worker.parentID == "/main#task:review")
+    #expect(target.key == "/scope#task:review")
+    #expect(target.chatRoute?.ownerState == "/scope/state")
+    #expect(target.chatRoute?.endpoint == "session:scope-review")
+    let native = try #require(model.byID["observed"])
+    #expect(native.chatRecipient == nil)
+}

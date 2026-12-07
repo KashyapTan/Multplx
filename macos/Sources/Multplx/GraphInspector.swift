@@ -45,10 +45,18 @@ struct GraphInspector: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    if !isReadOnly && (node.isRoot || node.task != nil) {
-                        HStack {
-                            Button(node.isRoot ? "Message" : "Discuss with orchestrator") { onCompose(.message) }
-                            if node.isRoot { Button("New task") { onCompose(.task) } }
+                    if !isReadOnly {
+                        if node.chatRecipient != nil {
+                            HStack {
+                                Button("Message") { onCompose(.message) }
+                                    .accessibilityIdentifier("graph-agent-message")
+                                    .accessibilityLabel("Message \(node.title)")
+                                if node.isRoot { Button("New task") { onCompose(.task) } }
+                            }
+                        } else if node.native != nil || node.task != nil {
+                            Label("No direct message connection", systemImage: "bubble.left")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                     }
                     ForEach(node.attention) { item in
@@ -186,10 +194,9 @@ private struct GraphInlineAnswer: View {
     }
 }
 
-enum GraphComposeMode: String, Identifiable {
+enum GraphComposeMode {
     case message, task
-    var id: Self { self }
-    var title: String { self == .task ? "New task" : "Message orchestrator" }
+    var title: String { self == .task ? "New task" : "New message" }
     var placeholder: String { self == .task ? "Describe the task…" : "Write a message…" }
 
     func message(for draft: String) -> String {
@@ -200,60 +207,47 @@ enum GraphComposeMode: String, Identifiable {
     }
 }
 
-struct GraphComposeSheet: View {
-    @State private var consoleDraft: ConsoleDraft?
+struct GraphComposeRequest: Identifiable {
+    let id = UUID()
     let mode: GraphComposeMode
-    let context: PortfolioTask?
-    let onSend: (String) async throws -> Void
+    let recipient: ChatRecipient
+    let title: String
+    let symbol: String
+}
 
+struct GraphComposeSheet: View {
+    let request: GraphComposeRequest
+    let onSend: (String, ChatRecipient, [ChatAttachment]) async throws -> Void
     @Environment(\.dismiss) private var dismiss
-    @FocusState private var focused: Bool
-    @State private var draft = ""
-    @State private var sending = false
-    @State private var error: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(mode.title).font(.title2.weight(.semibold))
-            if let context { Text(context.title).foregroundStyle(.secondary).lineLimit(2) }
-            GraphTextInput(text: $draft, placeholder: mode.placeholder)
-                .frame(height: 142)
-                .focused($focused)
-                .disabled(sending)
-            if let error { Text(error).font(.caption).textSelection(.enabled) }
-            HStack {
-                Spacer()
-                if sending { ProgressView().controlSize(.small) }
-                Button("Cancel", role: .cancel) { dismiss() }.disabled(sending)
-                Button("Send to orchestrator", action: send)
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                Image(systemName: request.symbol)
+                    .font(.system(size: 17, weight: .medium))
+                    .frame(width: 42, height: 42)
+                    .background(.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 11))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(request.mode.title).font(.title2.weight(.semibold))
+                    Text("To \(request.title)")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .accessibilityIdentifier("graph-message-recipient")
+                }
+            }
+            MessageComposer(
+                placeholder: request.mode.placeholder, editorID: "graph-composer",
+                sendLabel: "Send to \(request.title)", editorHeight: 125, focusOnAppear: true,
+                onCancel: { dismiss() }, onSent: { dismiss() }
+            ) { text, attachments in
+                try await onSend(request.mode.message(for: text), request.recipient, attachments)
             }
         }
-        .padding(22)
-        .frame(width: 468)
-        .consoleDraft($consoleDraft)
-        .onAppear { focused = true }
-        .interactiveDismissDisabled(sending)
-    }
-
-    private func send() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let message = context.map { "Regarding \($0.title) (\($0.key)):\n\(text)" } ?? text
-        guard !message.isEmpty, !sending else { return }
-        sending = true
-        error = nil
-        Task { @MainActor in
-            defer { sending = false }
-            do {
-                try await onSend(mode.message(for: message))
-                dismiss()
-            } catch {
-                consoleDraft = error as? ConsoleDraft
-                self.error = error.localizedDescription
-            }
-        }
+        .padding(24)
+        .frame(width: 520)
+        .interactiveDismissDisabled()
     }
 }
 

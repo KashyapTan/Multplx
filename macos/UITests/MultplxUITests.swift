@@ -192,7 +192,7 @@ final class MultplxUITests: XCTestCase {
     }
 
     @MainActor
-    private func launch(demo: Bool, connectedChat: Bool = false) throws -> XCUIApplication {
+    func launch(demo: Bool, connectedChat: Bool = false, composerGraph: Bool = false) throws -> XCUIApplication {
         continueAfterFailure = false
         let testBundle = Bundle(for: MultplxUITests.self)
         let path = try XCTUnwrap(testBundle.object(forInfoDictionaryKey: "MultplxApplicationPath") as? String)
@@ -226,6 +226,7 @@ final class MultplxUITests: XCTestCase {
                 "PATH": root + ":/usr/bin:/bin:/usr/sbin:/sbin"
             ]) { _, new in new }
         }
+        if composerGraph { environment["MX_TEST_COMPOSER_VIZ"] = "1" }
         app.launchEnvironment = environment
         addTeardownBlock { @MainActor in
             if app.state != .notRunning {

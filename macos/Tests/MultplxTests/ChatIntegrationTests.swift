@@ -198,8 +198,27 @@ struct ChatProviderTests {
             Issue.record("Sending must require the original process lock.")
         } catch { #expect(error.localizedDescription == "The orchestrator connection changed. Reconnect before sending.") }
         #expect(fixture.calls("thread/queue/add").count == 1)
-        try #require(await chatEventually { controller.status.label == "Codex setup required" })
+        try #require(await chatEventually { controller.status.label == "Conversation unavailable" })
         #expect(!controller.status.canSend)
+    }
+
+    @Test @MainActor func chatUsesCurrentCodexClientAfterRecordedExecutableIsRemoved() async throws {
+        let fixture = try ChatProviderFixture()
+        try await fixture.bind(webSocket: true)
+        let route = fixture.state.appendingPathComponent(".codex-idle-hook-ready.json")
+        let oldExecutable = fixture.root.appendingPathComponent("prior-install/codex").path
+        var record = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: route)) as? ChatObject)
+        record["executable"] = oldExecutable
+        try JSONSerialization.data(withJSONObject: record).write(to: route)
+
+        let controller = ChatController(environment: fixture.environment)
+        defer { controller.configure(home: nil) }
+        controller.configure(home: fixture.home)
+        try #require(await chatEventually { controller.status == .ready })
+        try await controller.send("Retain the exact thread across a CLI upgrade")
+        let request = fixture.request(fixture.calls("turn/start").first)?["params"] as? ChatObject
+        #expect(request?["threadId"] as? String == ChatProviderFixture.thread)
+        #expect(ChatRuntime.target(home: fixture.home)?.executable == oldExecutable)
     }
 
     @Test @MainActor func chatControllerFollowsEmbeddedRolloutAndValidatesQueueReceipts() async throws {

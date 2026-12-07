@@ -8,7 +8,7 @@ let package = Package(
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.99.5")
     ],
     targets: [
-        .executableTarget(name: "Multplx", dependencies: ["SwiftTerm"]),
+        .executableTarget(name: "Multplx", dependencies: ["SwiftTerm"], resources: [.copy("Resources/xpdite-logo-github-bg.svg")]),
         .testTarget(name: "MultplxTests", dependencies: ["Multplx"])
     ]
 )

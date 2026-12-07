@@ -14,6 +14,26 @@
 			path = MultplxUITests.swift;
 			sourceTree = "<group>";
 		};
+		A00000000000000000000010 /* ComposerUITests.swift in Sources */ = {
+			isa = PBXBuildFile;
+			fileRef = A00000000000000000000011 /* ComposerUITests.swift */;
+		};
+		A00000000000000000000011 /* ComposerUITests.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = ComposerUITests.swift;
+			sourceTree = "<group>";
+		};
+		A00000000000000000000012 /* ShellUITests.swift in Sources */ = {
+			isa = PBXBuildFile;
+			fileRef = A00000000000000000000013 /* ShellUITests.swift */;
+		};
+		A00000000000000000000013 /* ShellUITests.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = ShellUITests.swift;
+			sourceTree = "<group>";
+		};
 		A00000000000000000000003 /* Info.plist */ = {
 			isa = PBXFileReference;
 			lastKnownFileType = text.plist.xml;
@@ -33,7 +53,8 @@
 		};
 		A00000000000000000000006 /* UITests */ = {
 			isa = PBXGroup;
-			children = (A00000000000000000000002, A00000000000000000000003);
+			children = (A00000000000000000000002, A00000000000000000000011,
+				A00000000000000000000013, A00000000000000000000003);
 			path = UITests;
 			sourceTree = "<group>";
 		};
@@ -46,7 +67,7 @@
 		A00000000000000000000008 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = (A00000000000000000000001);
+			files = (A00000000000000000000001, A00000000000000000000010, A00000000000000000000012);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		A00000000000000000000009 /* Frameworks */ = {

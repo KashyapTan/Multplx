@@ -27,7 +27,6 @@ struct ChatTarget: Decodable, Equatable {
     func verified(in state: URL, environment: [String: String]) async throws -> Bool {
         guard UUID(uuidString: thread) != nil, owner.pid > 1,
               codexHome.hasPrefix("/"), executable.hasPrefix("/"),
-              FileManager.default.isExecutableFile(atPath: executable),
               ownsLock(in: state)
         else { return false }
 
@@ -40,6 +39,25 @@ struct ChatTarget: Decodable, Equatable {
             .drop(while: { $0.isWhitespace })
             .reversed().drop(while: { $0 == "\n" }).reversed()
         return String(current) == owner.marker
+    }
+
+    func providerExecutable(environment: [String: String]) throws -> URL {
+        let recorded = URL(fileURLWithPath: executable)
+        if FileManager.default.isExecutableFile(atPath: recorded.path) { return recorded }
+
+        let filesystem = FileManager.default
+        let shimDirectory = environment["MX_SHIM_DIR"].map {
+            URL(fileURLWithPath: $0).resolvingSymlinksInPath().path
+        }
+        let candidates = [environment["MX_REAL_CODEX"]].compactMap { $0 } +
+            (environment["PATH"] ?? "").split(separator: ":").map { String($0) + "/codex" }
+        for path in candidates where path.hasPrefix("/") && filesystem.isExecutableFile(atPath: path) {
+            let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+            let directory = resolved.deletingLastPathComponent().path
+            guard directory != shimDirectory, !directory.hasSuffix("/share/shell/shims") else { continue }
+            return resolved
+        }
+        throw ChatFailure.unavailable("The verified Codex session is running, but its recorded CLI is unavailable. Install Codex or restore it to the app’s PATH, then reconnect.")
     }
 }
 
@@ -312,7 +330,7 @@ enum ChatRuntime {
 
     static func queue(_ message: String, target: ChatTarget, environment: [String: String]) async throws {
         let receipt = try await command(
-            URL(fileURLWithPath: target.executable),
+            try target.providerExecutable(environment: environment),
             ["queue", "--thread", target.thread, "--message=\(message)"],
             environment: environment.merging(["CODEX_HOME": target.codexHome]) { _, new in new }
         )
@@ -323,6 +341,37 @@ enum ChatRuntime {
               UUID(uuidString: String(line.dropFirst(prefix.count).dropLast(suffix.count))) != nil else {
             throw ChatFailure.uncertain
         }
+    }
+
+    static func send(_ input: ChatInput, to route: ManagedChatRoute, home: URL, environment: [String: String]) async throws {
+        struct Request: Encodable {
+            let route: ManagedChatRoute
+            let text: String
+        }
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let payload = try encoder.encode(Request(route: route, text: input.renderedText(nativeImages: false)))
+        var env = environment
+        for name in ["MX_TASK_ID", "MX_REPORT_STATE_OVERRIDE", "MX_STATE_OVERRIDE", "TMUX", "TMUX_PANE"] {
+            env.removeValue(forKey: name)
+        }
+        env["MX_HOME"] = home.path
+        let receipt: Data
+        do {
+            receipt = try await command(
+                PortfolioRuntime.defaultExecutable(environment: environment),
+                ["send", "--workspace-task", home.path], environment: env, input: payload, timeout: 18
+            )
+        } catch let failure as ChatFailure {
+            if failure.localizedDescription.contains("target '--workspace-task'") {
+                throw ChatFailure.unavailable("The installed Multplx runtime does not support direct messages. Use Workspace setup to review the runtime upgrade.")
+            }
+            throw failure
+        }
+        guard let result = try? JSONSerialization.jsonObject(with: receipt) as? ChatObject,
+              result["schema"] as? String == "mx-workspace-send.v1",
+              result["task"] as? String == route.task,
+              result["attempt"] as? String == route.attempt else { throw ChatFailure.uncertain }
     }
 
     static func reliableTranscript(_ path: URL, target: ChatTarget) -> Bool {
@@ -371,17 +420,17 @@ enum ChatRuntime {
 
     @discardableResult
     static func command(
-        _ executable: URL, _ args: [String], environment: [String: String]
+        _ executable: URL, _ args: [String], environment: [String: String], input: Data? = nil, timeout: Double = 6
     ) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
-                continuation.resume(with: Result { try run(executable, args, environment: environment) })
+                continuation.resume(with: Result { try run(executable, args, environment: environment, input: input, deadline: timeout) })
             }
         }
     }
 
     private static func run(
-        _ executable: URL, _ args: [String], environment: [String: String]
+        _ executable: URL, _ args: [String], environment: [String: String], input: Data?, deadline: Double
     ) throws -> Data {
         let process = Process()
         let output = Pipe()
@@ -391,12 +440,20 @@ enum ChatRuntime {
         process.environment = environment
         process.standardOutput = output
         process.standardError = diagnostic
-        process.standardInput = FileHandle.nullDevice
+        let stdin = input.map { _ in Pipe() }
+        process.standardInput = stdin.map { $0 as Any } ?? FileHandle.nullDevice
         try process.run()
+        if let input, let writer = stdin?.fileHandleForWriting {
+            _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
+            DispatchQueue.global(qos: .utility).async {
+                defer { try? writer.close() }
+                try? writer.write(contentsOf: input)
+            }
+        }
         let timeout = DispatchWorkItem { [weak process] in
             if let process, process.isRunning { process.terminate() }
         }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 6, execute: timeout)
+        DispatchQueue.global().asyncAfter(deadline: .now() + deadline, execute: timeout)
         defer { timeout.cancel() }
 
         // Drain both pipes without blocking Swift's cooperative task scheduler.
@@ -408,6 +465,7 @@ enum ChatRuntime {
         let result = output.fileHandleForReading.readDataToEndOfFile()
         drainDiagnostic.wait()
         process.waitUntilExit()
+        if input != nil, process.terminationReason == .uncaughtSignal { throw ChatFailure.uncertain }
         guard process.terminationStatus == 0 else {
             let message = String(decoding: errorOutput.prefix(1200), as: UTF8.self)
                 .trimmingCharacters(in: .whitespacesAndNewlines)

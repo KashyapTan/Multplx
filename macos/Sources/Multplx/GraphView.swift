@@ -9,7 +9,7 @@ struct AgentGraphView: View {
     var focusedTask: String? = nil
     var isReadOnly = false
     var isStale = false
-    let onMessage: (String) async throws -> Void
+    let onMessage: (String, ChatRecipient, [ChatAttachment]) async throws -> Void
     let onAnswer: (PortfolioAttention, String) async throws -> Void
     var onOpenTask: ((String) -> Void)? = nil
 
@@ -18,8 +18,7 @@ struct AgentGraphView: View {
     @State private var revealedHistory: Set<String> = []
     @State private var collapsed: Set<String> = []
     @State private var showHistory = false
-    @State private var composing: GraphComposeMode?
-    @State private var messageContext: PortfolioTask?
+    @State private var composing: GraphComposeRequest?
     @State private var submitted: Set<GraphQuestionIdentity> = []
 
     var body: some View {
@@ -55,10 +54,7 @@ struct AgentGraphView: View {
                         node: node, isReadOnly: isReadOnly, submitted: submitted,
                         onClose: { self.selectedID = nil },
                         onFocus: { revealAndFocus(selectedID, branches: branches) },
-                        onCompose: { mode in
-                            messageContext = node.task
-                            composing = mode
-                        },
+                        onCompose: { mode in compose(mode, to: node) },
                         onAnswer: submit,
                         onOpenTask: onOpenTask
                     )
@@ -67,8 +63,8 @@ struct AgentGraphView: View {
                 }
             }
         }
-        .sheet(item: $composing, onDismiss: { messageContext = nil }) { mode in
-            GraphComposeSheet(mode: mode, context: messageContext, onSend: onMessage)
+        .sheet(item: $composing) { request in
+            GraphComposeSheet(request: request, onSend: onMessage)
         }
         .onAppear { revealAndFocus(focusedTask, branches: branches) }
         .onChange(of: focusedTask) { _, key in revealAndFocus(key, branches: branches) }
@@ -93,6 +89,7 @@ struct AgentGraphView: View {
     private func heading(_ model: GraphModel) -> some View {
         let live = model.nodes.filter { !$0.isRoot && !$0.isHistorical }
         let questions = snapshot.attention.filter { $0.kind == .question }.count
+        let messageNode = model.byID[selectedID ?? GraphModel.rootID]
         return HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Agent hierarchy")
@@ -114,13 +111,18 @@ struct AgentGraphView: View {
 
             Divider().frame(height: 24).padding(.horizontal, 2)
 
-            Button { composing = .message } label: {
+            Button {
+                if let messageNode { compose(.message, to: messageNode) }
+            } label: {
                 Label("Message", systemImage: "bubble.left")
             }
-            .help("Message the orchestrator")
-            .disabled(isReadOnly)
+            .accessibilityIdentifier("graph-message")
+            .help(messageNode.map { "Message \($0.title)" } ?? "Message")
+            .disabled(isReadOnly || messageNode?.chatRecipient == nil)
 
-            Button { composing = .task } label: {
+            Button {
+                if let root = model.byID[GraphModel.rootID] { compose(.task, to: root) }
+            } label: {
                 Label("New task", systemImage: "plus")
             }
             .buttonStyle(.borderedProminent)
@@ -131,6 +133,11 @@ struct AgentGraphView: View {
         .padding(.horizontal, 24)
         .padding(.vertical, 16)
         .background(.background)
+    }
+
+    private func compose(_ mode: GraphComposeMode, to node: GraphNode) {
+        guard !isReadOnly, let recipient = node.chatRecipient else { return }
+        composing = GraphComposeRequest(mode: mode, recipient: recipient, title: node.title, symbol: node.symbol)
     }
 
     private func overview(active: Int, questions: Int) -> String {

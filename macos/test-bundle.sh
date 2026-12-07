@@ -29,6 +29,16 @@ cleanup() {
   rm -rf "$scratch"
 }
 trap 'cleanup || exit 1' EXIT
+logo=xpdite-logo-github-bg.svg
+resources="$app/Contents/Resources"
+cmp "$directory/Sources/Multplx/Resources/$logo" "$resources/$logo"
+icon=$(plutil -extract CFBundleIconFile raw "$app/Contents/Info.plist")
+mkdir "$scratch/expected.iconset"
+swift "$directory/Icon.swift" "$resources/$logo" "$scratch/expected.iconset" "$scratch/StatusLogo.png"
+cmp "$scratch/StatusLogo.png" "$resources/StatusLogo.png"
+iconutil -c icns "$scratch/expected.iconset" -o "$scratch/expected.icns"
+cmp "$scratch/expected.icns" "$resources/$icon"
+
 # Ambient agent or runtime overrides must not select a personal home, state
 # directory, backend, Viz reader, or existing provider conversation.
 for name in ${!MX_@} ${!MULTPLX_@}; do

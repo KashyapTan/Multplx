@@ -30,6 +30,7 @@ struct ChatMessage: Identifiable, Equatable {
     let id: String
     let role: Role
     var text: String
+    var attachments: [ChatAttachment] = []
 }
 
 struct ChatPrompt: Identifiable {
@@ -137,15 +138,10 @@ struct ChatTranscript {
             return ChatMessage(id: id, role: .assistant, text: text)
         }
         if type == "userMessage", let content = row["content"] as? [ChatObject] {
-            let text = content.map { block -> String in
-                if let value = block["text"] as? String { return value }
-                switch block["type"] as? String {
-                case "localImage", "image": return "[Image]"
-                case "audio": return "[Audio]"
-                default: return ""
-                }
-            }.filter { !$0.isEmpty }.joined(separator: "\n")
-            if !text.isEmpty, !isOperational(text) { return ChatMessage(id: id, role: .user, text: text) }
+            let decoded = ChatInput.history(content)
+            if (!decoded.text.isEmpty || !decoded.attachments.isEmpty), !isOperational(decoded.text) {
+                return ChatMessage(id: id, role: .user, text: decoded.text, attachments: decoded.attachments)
+            }
         }
         return nil
     }
@@ -201,12 +197,13 @@ struct ChatTranscript {
                !provenance.contains(where: { $0.hasPrefix("user.") }) {
                 continue
             }
-            let text = content.compactMap { $0["text"] as? String }.joined(separator: "\n")
-            guard !text.isEmpty, role != .user || (!isOperational(text)
-                && !text.hasPrefix("<environment_context>") && !text.hasPrefix("# AGENTS.md instructions"))
+            let decoded = role == .user ? ChatInput.history(content) :
+                (text: content.compactMap { $0["text"] as? String }.joined(separator: "\n"), attachments: [])
+            guard (!decoded.text.isEmpty || !decoded.attachments.isEmpty), role != .user || (!isOperational(decoded.text)
+                && !decoded.text.hasPrefix("<environment_context>") && !decoded.text.hasPrefix("# AGENTS.md instructions"))
             else { continue }
             let id = item["id"] as? String ?? "\(record["timestamp"] as? String ?? "rollout")-\(rollout.scannedLines)"
-            rollout.messages.append(ChatMessage(id: id, role: role, text: text))
+            rollout.messages.append(ChatMessage(id: id, role: role, text: decoded.text, attachments: decoded.attachments))
         }
         if rollout.messages.count > 500 { rollout.messages.removeFirst(rollout.messages.count - 500) }
     }
@@ -338,9 +335,9 @@ final class ChatController: ObservableObject {
         }
     }
 
-    func send(_ text: String) async throws {
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        guard text.utf8.count <= 256_000 else { throw ChatFailure.unavailable("The message exceeds 256 KB.") }
+    func send(_ text: String, attachments: [ChatAttachment] = []) async throws {
+        let input = try ChatInput(text, attachments: attachments)
+        guard !input.isEmpty else { return }
         guard let target, let home, status.canSend else {
             throw ChatFailure.unavailable(status.detail ?? "Connect to the Multplx orchestrator first.")
         }
@@ -355,14 +352,14 @@ final class ChatController: ObservableObject {
         }
 
         guard let rpc else {
-            try await ChatRuntime.queue(text, target: target, environment: environment)
+            try await ChatRuntime.queue(input.renderedText(nativeImages: false), target: target, environment: environment)
             return
         }
         let method = isWorking ? "thread/queue/add" : "turn/start"
         let result = try await rpc.request(method, [
             "threadId": target.thread,
             "clientUserMessageId": UUID().uuidString,
-            "input": [["type": "text", "text": text, "text_elements": []]]
+            "input": try input.nativeInput()
         ])
         if method == "turn/start", self.rpc === rpc,
            let turn = result["turn"] as? ChatObject, let id = turn["id"] as? String,
@@ -370,6 +367,16 @@ final class ChatController: ObservableObject {
             activeTurn = id
             isWorking = true
         }
+    }
+
+    func send(_ text: String, attachments: [ChatAttachment], to route: ManagedChatRoute, home: URL) async throws {
+        let input = try ChatInput(text, attachments: attachments)
+        guard !input.isEmpty else { return }
+        guard self.home == home else { throw ChatFailure.unavailable("The selected agent belongs to a different workspace.") }
+        guard !sendInProgress else { throw ChatFailure.unavailable("A message is still being sent.") }
+        sendInProgress = true
+        defer { sendInProgress = false }
+        try await ChatRuntime.send(input, to: route, home: home, environment: environment)
     }
 
     func resolve(_ prompt: ChatPrompt, approve: Bool) {
@@ -493,12 +500,14 @@ final class ChatController: ObservableObject {
                     detail: "\(primary.provider ?? "This provider") uses its native terminal conversation.", needsTerminal: true)
                 return
             }
-            guard let target = ChatRuntime.target(home: home),
-                  try await target.verified(in: state, environment: environment) else {
+            guard let target = ChatRuntime.target(home: home) else {
                 status = ChatConnectionStatus(label: "Codex setup required",
                     detail: "Open the console and complete any sign-in, folder or hook review. Then reconnect.",
                     isStarting: startingUntil.map { $0 > Date() } ?? false, needsTerminal: true)
                 return
+            }
+            guard try await target.verified(in: state, environment: environment) else {
+                throw ChatFailure.unavailable("Codex is running, but the recorded native chat route could not be verified. Use the console to check the live conversation.")
             }
             guard !Task.isCancelled, self.home == home else { return }
             let socket = URL(fileURLWithPath: target.codexHome).appendingPathComponent("app-server-control/app-server-control.sock")
@@ -521,7 +530,7 @@ final class ChatController: ObservableObject {
 
     private func attachEmbedded(target: ChatTarget, home: URL) async throws {
         let codexHome = URL(fileURLWithPath: target.codexHome, isDirectory: true)
-        let reader = ChatRPC(executable: URL(fileURLWithPath: target.executable),
+        let reader = ChatRPC(executable: try target.providerExecutable(environment: environment),
                              codexHome: codexHome, environment: environment, stdio: true)
         defer { reader.close() }
         try await reader.connect()
@@ -570,7 +579,7 @@ final class ChatController: ObservableObject {
 
     private func attach(target: ChatTarget, home: URL) async throws {
         let codexHome = URL(fileURLWithPath: target.codexHome, isDirectory: true)
-        let rpc = ChatRPC(executable: URL(fileURLWithPath: target.executable),
+        let rpc = ChatRPC(executable: try target.providerExecutable(environment: environment),
                           codexHome: codexHome, environment: environment)
         self.rpc = rpc
         self.target = target

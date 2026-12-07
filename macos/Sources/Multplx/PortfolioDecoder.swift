@@ -280,7 +280,8 @@ private func portfolioTask(
         workflowName: workflow.text("name"), workflowStage: workflow.text("current_stage"), latestChange: latest,
         observationState: observation.text("state"), observationQuality: observation.text("quality"),
         completionKind: completion, dependencies: dependencies, sessions: sessions,
-        deliveryCommit: deliveryCommit, deliveryStatus: deliveryState, recordedPRURL: webURL(recordedPR)
+        deliveryCommit: deliveryCommit, deliveryStatus: deliveryState, recordedPRURL: webURL(recordedPR),
+        ownerState: owner.text("state"), attemptGeneration: row.row("attempt")["generation"] as? Int
     )
 }
 

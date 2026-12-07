@@ -79,6 +79,39 @@ import Testing
     #expect(prompt?.title == "File change approval")
 }
 
+@Test func chatAttachmentPayloadPreservesNativeImageAndTextOnlyFileAccess() throws {
+    let directory = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                                appropriateFor: FileManager.default.temporaryDirectory, create: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = ChatAttachmentStore(directory: directory.appending(path: "Attachments", directoryHint: .isDirectory))
+    let imageData = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMBAAZId1sAAAAASUVORK5CYII="))
+    let image = try store.importAttachment(.image(imageData))
+    let source = directory.appending(path: "Report (final).txt")
+    try Data("Unique fixture content".utf8).write(to: source)
+    let document = try store.importAttachment(.file(source))
+    try FileManager.default.removeItem(at: source)
+    let input = try ChatInput("Check these", attachments: [image, document], store: store)
+    let native = try input.nativeInput()
+    #expect(native.map { $0["type"] as? String } == ["text", "localImage"])
+    #expect(native.last?["path"] as? String == image.url.path)
+    let plain = try input.renderedText(nativeImages: false)
+    #expect(plain.contains("Open and view the image"))
+    #expect(plain.contains(document.url.path))
+    #expect(try Data(contentsOf: document.url) == Data("Unique fixture content".utf8))
+    #expect(try Data(contentsOf: image.url) == imageData)
+    let fromNative = ChatInput.history(native, store: store)
+    #expect(fromNative.text == "Check these")
+    #expect(fromNative.attachments == [image, document])
+    let fromTerminal = ChatInput.history([["type": "input_text", "text": plain]], store: store)
+    #expect(fromTerminal.text == "Check these")
+    #expect(fromTerminal.attachments == fromNative.attachments)
+    let imageOnly = try ChatInput("", attachments: [image], store: store)
+    #expect(try ChatInput.history(imageOnly.nativeInput(), store: store).attachments == [image])
+    store.discard(image)
+    #expect(throws: ChatFailure.self) { try ChatInput("Stale", attachments: [image], store: store) }
+    #expect(ChatInput.history(native, store: store).attachments == [document])
+}
+
 @Test func consoleApprovalRequiresVisibleProviderControls() {
     let question = "Would you like to run the following command?"
     #expect(ChatRuntime.visibleConsoleApproval(question) == nil)

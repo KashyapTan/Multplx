@@ -4,6 +4,107 @@ import Foundation
 
 typealias ChatObject = [String: Any]
 
+struct ChatInput {
+    private struct StoredAttachment: Codable {
+        let id: UUID
+        let name: String
+        let isImage: Bool
+        let byteCount: Int
+
+        init(_ attachment: ChatAttachment) {
+            id = attachment.id
+            name = attachment.name
+            isImage = attachment.isImage
+            byteCount = attachment.byteCount
+        }
+    }
+
+    private static let attachmentHeader = "Attached in Multplx [mx-attachments-v1:"
+    private static let byteLimit = 256_000
+    private let text: String
+    private let attachments: [ChatAttachment]
+
+    var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty }
+
+    init(_ text: String, attachments: [ChatAttachment], store: ChatAttachmentStore = ChatAttachmentStore()) throws {
+        let text = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        guard text.utf8.count <= Self.byteLimit else {
+            throw ChatFailure.unavailable("The message exceeds 256 KB.")
+        }
+        guard !text.unicodeScalars.contains(where: { $0.value < 32 && ![9, 10].contains($0.value) || (127...159).contains($0.value) }) else {
+            throw ChatFailure.unavailable("The message contains unsupported control characters.")
+        }
+        guard attachments.count <= 20, Set(attachments.map(\.id)).count == attachments.count,
+              attachments.allSatisfy(store.validated) else {
+            throw ChatFailure.unavailable("An attachment is unavailable or has changed. Reattach it before sending.")
+        }
+        self.text = text
+        self.attachments = attachments
+    }
+
+    func renderedText(nativeImages: Bool) throws -> String {
+        guard !attachments.isEmpty else { return text }
+        let metadata = try JSONEncoder().encode(attachments.map(StoredAttachment.init)).base64EncodedString()
+        let pathEncoder = JSONEncoder()
+        pathEncoder.outputFormatting = .withoutEscapingSlashes
+        let references = try attachments.map { attachment in
+            let quotedPath = String(decoding: try pathEncoder.encode(attachment.url.path), as: UTF8.self)
+            if attachment.isImage && nativeImages { return "- Image supplied with this message. Local copy \(quotedPath)" }
+            let instruction = attachment.isImage ? "Open and view the image at" : "Open and read the file at"
+            return "- \(instruction) this absolute local path \(quotedPath)"
+        }.joined(separator: "\n")
+        let caption = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : text + "\n\n"
+        let result = caption + Self.attachmentHeader + metadata + "]\n" + references
+        guard result.utf8.count <= Self.byteLimit else {
+            throw ChatFailure.unavailable("The message and attachment references exceed 256 KB.")
+        }
+        return result
+    }
+
+    func nativeInput() throws -> [ChatObject] {
+        [["type": "text", "text": try renderedText(nativeImages: true), "text_elements": []]]
+            + attachments.filter(\.isImage).map { ["type": "localImage", "path": $0.url.path] }
+    }
+
+    static func history(_ blocks: [ChatObject], store: ChatAttachmentStore = ChatAttachmentStore())
+      -> (text: String, attachments: [ChatAttachment]) {
+        var lines: [String] = []
+        var placeholders: [String] = []
+        var attachments: [ChatAttachment] = []
+        var includesManifest = false
+        for block in blocks {
+            if let text = block["text"] as? String {
+                if let marker = text.range(of: attachmentHeader, options: .backwards),
+                   marker.lowerBound == text.startIndex || text[..<marker.lowerBound].hasSuffix("\n\n"),
+                   let close = text[marker.upperBound...].firstIndex(of: "]"),
+                   text.distance(from: marker.upperBound, to: close) <= 50_000,
+                   let bytes = Data(base64Encoded: String(text[marker.upperBound..<close])),
+                   let records = try? JSONDecoder().decode([StoredAttachment].self, from: bytes),
+                   !records.isEmpty, records.count <= 20 {
+                    includesManifest = true
+                    lines.append(String(text[..<marker.lowerBound].dropLast(2)))
+                    for record in records {
+                        if let attachment = store.restored(id: record.id, name: record.name,
+                                                           isImage: record.isImage, byteCount: record.byteCount) {
+                            attachments.append(attachment)
+                        } else {
+                            lines.append("[Attachment unavailable: \(record.name)]")
+                        }
+                    }
+                } else { lines.append(text) }
+            } else {
+                switch block["type"] as? String {
+                case "localImage", "local_image", "image", "input_image": placeholders.append("[Image]")
+                case "audio", "input_audio": lines.append("[Audio]")
+                default: break
+                }
+            }
+        }
+        if !includesManifest { lines += placeholders }
+        return (lines.filter { !$0.isEmpty }.joined(separator: "\n"), attachments)
+    }
+}
+
 enum ChatFailure: LocalizedError {
     case unavailable(String)
     case wire(String)

@@ -1,16 +1,25 @@
 import SwiftUI
 
+struct WorkerChatTarget: Identifiable {
+    let task: PortfolioTask
+    let statePath: String?
+
+    var id: String { task.id }
+    var worker: ChatWorker {
+        ChatWorker(id: id, title: task.title, status: task.statusLabel, provider: task.provider,
+                   statePath: task.ownerState ?? task.ownerHome.map { $0 + "/state" } ?? statePath, taskID: task.taskID)
+    }
+}
+
 struct ChatView: View {
     @ObservedObject var controller: ChatController
-    let workers: [ChatWorker]
+    let workers: [WorkerChatTarget]
     var onWorker: (String) -> Void = { _ in }
     var onHistory: (() -> Void)? = nil
+    var onWorkerMessage: ((String, ChatRecipient, [ChatAttachment]) async throws -> Void)? = nil
 
-    @State private var draft = ""
-    @State private var sending = false
-    @State private var sendError: String?
     @State private var console: ConsolePresentation?
-    @State private var worker: ChatWorker?
+    @State private var worker: WorkerChatTarget?
 
     private struct ConsolePresentation: Identifiable {
         let id = UUID()
@@ -25,7 +34,7 @@ struct ChatView: View {
                 conversationHeader
                 Divider()
                 conversation
-                if let error = sendError ?? controller.error {
+                if let error = controller.error {
                     Label(error, systemImage: "exclamationmark.circle")
                         .font(.callout)
                         .foregroundStyle(Color.orange)
@@ -52,7 +61,7 @@ struct ChatView: View {
                 .frame(minWidth: 700, minHeight: 420)
         }
         .sheet(item: $worker) { selected in
-            WorkerConversation(controller: controller, worker: selected)
+            WorkerConversation(controller: controller, target: selected, onSend: onWorkerMessage)
         }
     }
 
@@ -161,28 +170,18 @@ struct ChatView: View {
     }
 
     private var composer: some View {
-        HStack(alignment: .bottom, spacing: 12) {
-            TextField("Message the orchestrator", text: $draft, axis: .vertical)
-                .textFieldStyle(.plain)
-                .lineLimit(1...7)
-                .padding(.vertical, 7)
-                .onSubmit(submit)
-                .accessibilityLabel("Message the orchestrator")
-                .accessibilityIdentifier("chat-composer")
-            Button(action: submit) {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 14, weight: .semibold))
-                    .frame(width: 27, height: 25)
+        MessageComposer(
+            placeholder: "Message the orchestrator", editorID: "chat-composer",
+            canSend: { text, attachments in
+                controller.status.canSend || (text.hasPrefix("/") && attachments.isEmpty)
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                      || (!controller.status.canSend && !draft.hasPrefix("/")))
-            .accessibilityLabel("Send")
-            .keyboardShortcut(.return, modifiers: [.command])
+        ) { text, attachments in
+            if text.hasPrefix("/") && attachments.isEmpty {
+                openConsole(command: text)
+            } else {
+                try await controller.send(text, attachments: attachments)
+            }
         }
-        .padding(10)
-        .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 11))
-        .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(.primary.opacity(0.09)))
         .padding(.horizontal, 24)
         .padding(.bottom, 18)
         .frame(maxWidth: 830)
@@ -200,7 +199,8 @@ struct ChatView: View {
             }
             ScrollView {
                 LazyVStack(spacing: 6) {
-                    ForEach(workers) { agent in
+                    ForEach(workers) { target in
+                        let agent = target.worker
                         HStack(spacing: 8) {
                             Button {
                                 onWorker(agent.id)
@@ -223,13 +223,14 @@ struct ChatView: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            if agent.provider?.lowercased().contains("codex") == true {
-                                Button { worker = agent } label: {
+                            if agent.provider?.lowercased().contains("codex") == true || target.task.chatRoute != nil {
+                                Button { worker = target } label: {
                                     Image(systemName: "bubble.left")
                                 }
                                 .buttonStyle(.borderless)
-                                .help("Read worker conversation")
-                                .accessibilityLabel("Read worker conversation")
+                                .help("Open conversation with \(agent.title)")
+                                .accessibilityLabel("Open conversation with \(agent.title)")
+                                .accessibilityIdentifier("worker-chat-" + agent.id)
                             }
                         }
                         .padding(8)
@@ -243,27 +244,6 @@ struct ChatView: View {
         .frame(width: 217)
         .frame(maxHeight: .infinity, alignment: .top)
         .background(.regularMaterial.opacity(0.4))
-    }
-
-    private func submit() {
-        let outgoing = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !outgoing.isEmpty, !sending else { return }
-        if outgoing.hasPrefix("/") {
-            openConsole(command: outgoing)
-            draft = ""
-            return
-        }
-        sending = true
-        sendError = nil
-        Task {
-            defer { sending = false }
-            do {
-                try await controller.send(outgoing)
-                if draft.trimmingCharacters(in: .whitespacesAndNewlines) == outgoing { draft = "" }
-            } catch {
-                sendError = error.localizedDescription
-            }
-        }
     }
 
     private func openConsole(command: String? = nil) {
@@ -281,11 +261,16 @@ private struct ChatMessageView: View {
                 Text(message.role == .user ? "You" : "Orchestrator")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                Text(attributed)
-                    .font(.system(size: 13))
-                    .lineSpacing(3)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
+                if !message.text.isEmpty {
+                    Text(attributed)
+                        .font(.system(size: 13))
+                        .lineSpacing(3)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !message.attachments.isEmpty {
+                    AttachmentRow(attachments: message.attachments)
+                }
             }
             .padding(message.role == .user ? 12 : 0)
             .background {
@@ -375,10 +360,27 @@ private struct ChatPromptView: View {
 
 private struct WorkerConversation: View {
     let controller: ChatController
-    let worker: ChatWorker
+    let target: WorkerChatTarget
+    let onSend: ((String, ChatRecipient, [ChatAttachment]) async throws -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var messages: [ChatMessage] = []
+    @State private var outgoing: [Outgoing] = []
     @State private var error: String?
+
+    private struct Outgoing {
+        let message: ChatMessage
+        let occurrence: Int
+
+        func matches(_ candidate: ChatMessage) -> Bool {
+            candidate.role == .user && candidate.text == message.text
+                && candidate.attachments.map(\.id) == message.attachments.map(\.id)
+        }
+    }
+
+    private var worker: ChatWorker { target.worker }
+    private var readsTranscript: Bool {
+        target.task.chatRoute != nil || worker.provider?.lowercased().contains("codex") == true
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -390,22 +392,44 @@ private struct WorkerConversation: View {
             Divider()
             if let error {
                 Label(error, systemImage: "info.circle").foregroundStyle(.secondary)
-            } else if messages.isEmpty {
+            } else if !readsTranscript {
+                Text("Conversation history is unavailable for this provider.").foregroundStyle(.secondary)
+            } else if messages.isEmpty && outgoing.isEmpty {
                 Text("No messages yet").foregroundStyle(.secondary)
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     ForEach(messages) { ChatMessageView(message: $0) }
+                    ForEach(outgoing.map(\.message)) { ChatMessageView(message: $0) }
                 }
             }
             .defaultScrollAnchor(.bottom)
+            if let onSend, target.task.chatRoute != nil {
+                MessageComposer(placeholder: "Message \(worker.title)", editorID: "worker-composer",
+                                sendLabel: "Send to \(worker.title)", focusOnAppear: true) { text, attachments in
+                    let message = ChatMessage(id: UUID().uuidString, role: .user, text: text, attachments: attachments)
+                    let matches = Outgoing(message: message, occurrence: 0).matches
+                    let knownCount = messages.filter(matches).count
+                    let pendingCount = outgoing.last { matches($0.message) }?.occurrence ?? 0
+                    let echo = Outgoing(message: message, occurrence: max(knownCount, pendingCount) + 1)
+                    try await onSend(text, .managedTask(target.task), attachments)
+                    if messages.filter(matches).count < echo.occurrence { outgoing.append(echo) }
+                }
+            } else {
+                Label("No direct message connection", systemImage: "bubble.left")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding(22)
         .frame(minWidth: 560, minHeight: 370)
         .task(id: worker.id) {
+            guard readsTranscript else { return }
             while !Task.isCancelled {
                 do {
-                    messages = try await controller.workerMessages(worker)
+                    let updated = try await controller.workerMessages(worker)
+                    messages = updated
+                    outgoing.removeAll { echo in updated.filter(echo.matches).count >= echo.occurrence }
                     error = nil
                 } catch {
                     self.error = error.localizedDescription

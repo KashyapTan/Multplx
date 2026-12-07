@@ -1,0 +1,406 @@
+//! Exact human-to-task input from the local workspace.
+
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::fs;
+use std::io::{self, Read};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use multplx_backend::facade::{BackendName, BackendTarget};
+use multplx_backend::tmux::TmuxBackend;
+use multplx_core::filesystem::{atomic_replace, read_bounded_regular};
+use multplx_core::identifiers::TaskId;
+use multplx_core::locks::DirectoryLock;
+use multplx_core::process::{ProcessIdentity, ProcessProbe, SystemProcessProbe};
+use multplx_domain::lifecycle::spawn::{admission_context, task_temp_path_for_record};
+use multplx_domain::lifecycle::subagent_model::{
+    MAX_TASK_METADATA_BYTES, TaskRecord, WorkState, read_meta,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+const MAX_REQUEST: usize = 2 * 1024 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    route: Route,
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Route {
+    task: String,
+    owner_home: PathBuf,
+    owner_state: PathBuf,
+    attempt: String,
+    generation: u64,
+    revision: u64,
+    backend: String,
+    endpoint: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct LaunchProcess {
+    launch: String,
+    process: ProcessIdentity,
+}
+
+pub(super) fn record_launch_process(directory: &Path, expected: &str) -> Result<(), String> {
+    let (launch, pid) = read_launch(directory)?;
+    if launch != expected {
+        return Err("the launch receipt changed".into());
+    }
+    let process = SystemProcessProbe::default()
+        .identity(pid)
+        .map_err(|e| e.to_string())?;
+    let receipt =
+        serde_json::to_vec(&LaunchProcess { launch, process }).map_err(|e| e.to_string())?;
+    atomic_replace(directory.join("launch-process.json"), &receipt, 0o600)
+        .map_err(|e| e.to_string())
+}
+
+fn read_launch(directory: &Path) -> Result<(String, u32), String> {
+    let text = read_owned(&directory.join("launch-started"), 16 * 1024)?;
+    let mut lines = text.lines();
+    let launch = lines.next().ok_or("task launch identity missing")?;
+    let pid = lines
+        .next()
+        .and_then(|line| line.parse().ok())
+        .filter(|pid| *pid > 1)
+        .ok_or("task launcher PID missing")?;
+    if lines.next().is_some() {
+        return Err("task launch receipt is ambiguous".into());
+    }
+    Ok((launch.into(), pid))
+}
+
+fn read_owned(path: &Path, limit: usize) -> Result<String, String> {
+    if !fs::symlink_metadata(path).is_ok_and(|metadata| {
+        metadata.is_file() && metadata.uid() == rustix::process::geteuid().as_raw()
+    }) {
+        return Err(format!("no owned regular record at {}", path.display()));
+    }
+    String::from_utf8(read_bounded_regular(path, limit).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())
+}
+
+fn read_task(state: &Path, id: &str) -> Result<(TaskRecord, String), String> {
+    TaskId::parse(id).map_err(|e| e.to_string())?;
+    let raw = read_owned(&state.join(format!("{id}.meta")), MAX_TASK_METADATA_BYTES)?;
+    let task = read_meta(id, &raw)?;
+    if task.legacy_unknown || task.owner_state.as_deref().map(Path::new) != Some(state) {
+        return Err("task record has no matching canonical owner state".into());
+    }
+    Ok((task, raw))
+}
+
+fn same_directory(path: &Path) -> bool {
+    path.is_absolute() && path.is_dir() && fs::canonicalize(path).is_ok_and(|actual| actual == path)
+}
+
+fn ancestry_contains(mut pid: u32, ancestor: u32, probe: &impl ProcessProbe) -> bool {
+    for _ in 0..32 {
+        if pid == ancestor {
+            return true;
+        }
+        let Ok(row) = probe.ancestry_row(pid) else {
+            return false;
+        };
+        if row.parent_pid <= 1 || row.parent_pid == pid {
+            return false;
+        }
+        pid = row.parent_pid;
+    }
+    false
+}
+
+fn workspace_ancestry(root: &Path, task: &TaskRecord) -> Result<BTreeSet<PathBuf>, String> {
+    let mut parents = BTreeSet::new();
+    let mut homes = BTreeSet::from([root.to_owned()]);
+    let mut current = task.clone();
+    loop {
+        let context = admission_context(&current)?;
+        if context.root_home != root
+            || !same_directory(&context.owner_home)
+            || !same_directory(&context.owner_state)
+            || !same_directory(&context.parent_state)
+        {
+            return Err("task ownership is outside the selected workspace".into());
+        }
+        homes.insert(context.owner_home.clone());
+        if context.parent_task_id == format!("root-home:{}", root.display()) {
+            if context.parent_home != root || context.parent_state != root.join("state") {
+                return Err("task does not bind to the selected root's state".into());
+            }
+            return Ok(homes);
+        }
+        if !parents.insert((context.parent_state.clone(), context.parent_task_id.clone()))
+            || parents.len() > 32
+        {
+            return Err("task ancestry is ambiguous".into());
+        }
+        let (parent, _) = read_task(&context.parent_state, &context.parent_task_id)?;
+        let parent_runtime = parent
+            .persistent_home
+            .as_deref()
+            .or(parent.owner_home.as_deref());
+        let parent_home = parent.owner_home.as_deref().map(Path::new);
+        if parent_home != Some(&context.parent_home) {
+            return Err("task parent belongs to a different home".into());
+        }
+        if parent_runtime.map(Path::new) != Some(&context.owner_home) {
+            let runtime = parent_runtime
+                .map(Path::new)
+                .ok_or("parent runtime home missing")?;
+            super::validate_routed_spawn_authority(
+                &context.owner_state,
+                runtime,
+                &current.task_id,
+            )?;
+        }
+        current = parent;
+    }
+}
+
+fn launch_owner(
+    state: &Path,
+    task: &TaskRecord,
+    harness: &str,
+    directory: &Path,
+    probe: &impl ProcessProbe,
+) -> Result<ProcessIdentity, String> {
+    let expected = task_temp_path_for_record(task)?;
+    if !directory.is_absolute()
+        || directory.file_name() != expected.file_name()
+        || !fs::symlink_metadata(directory).is_ok_and(|metadata| {
+            metadata.is_dir() && metadata.uid() == rustix::process::geteuid().as_raw()
+        })
+    {
+        return Err("the selected agent has no matching launch directory".into());
+    }
+    let (launch, pid) = read_launch(directory)?;
+    let details: Value = serde_json::from_str(&launch).map_err(|e| e.to_string())?;
+    if details["task"].as_str() != Some(&task.task_id)
+        || details["attempt"] != json!(task.attempt)
+        || details["brief_revision"].as_u64() != task.accepted_brief_revision
+        || details["endpoint"].as_str() != task.runtime.endpoint.as_deref()
+    {
+        return Err(
+            "launcher receipt belongs to a different task attempt, brief or endpoint".into(),
+        );
+    }
+    let path = directory.join("launch-process.json");
+    let recorded = match fs::symlink_metadata(&path) {
+        Ok(_) => {
+            let receipt: LaunchProcess = serde_json::from_str(&read_owned(&path, 1024 * 1024)?)
+                .map_err(|e| e.to_string())?;
+            if receipt.launch != launch {
+                return Err("launch process receipt is stale".into());
+            }
+            Some(receipt.process)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound && harness == "codex" => {
+            super::task_session::current_provider_owner(state, task)
+        }
+        Err(error) => return Err(format!("launch process identity is unavailable: {error}")),
+    }
+    .filter(|owner| owner.pid == pid)
+    .ok_or("This agent has no exact process lifetime receipt. Use its console or reopen the conversation after its next managed launch.")?;
+    let row = probe.ancestry_row(pid).map_err(|e| e.to_string())?;
+    if !super::harness_process_row_matches(
+        &row,
+        harness,
+        super::worker_harness_executable(harness).as_deref(),
+    ) || probe.identity(pid).ok().as_ref() != Some(&recorded)
+    {
+        return Err("the selected agent process was replaced or has exited".into());
+    }
+    Ok(recorded)
+}
+
+fn tmux_socket(home: &Path) -> Option<PathBuf> {
+    let path = home.join("state/workspace-connection.json");
+    let record: Value = serde_json::from_str(&read_owned(&path, 16 * 1024).ok()?).ok()?;
+    let socket = PathBuf::from(record["tmux_socket"].as_str()?);
+    (record["schema"] == "mx-workspace-connection.v1"
+        && record["backend"] == "tmux"
+        && record["home"].as_str().map(Path::new) == Some(home)
+        && socket.is_absolute())
+    .then_some(socket)
+}
+
+fn tmux_pane(
+    homes: &BTreeSet<PathBuf>,
+    target: &BackendTarget,
+    owner: &ProcessIdentity,
+    probe: &impl ProcessProbe,
+) -> Result<(PathBuf, BackendTarget), String> {
+    let mut matches = BTreeSet::new();
+    let sockets = homes
+        .iter()
+        .filter_map(|home| tmux_socket(home))
+        .collect::<BTreeSet<_>>();
+    for socket in std::iter::once(None).chain(sockets.iter().map(Some)) {
+        let mut backend = TmuxBackend::system();
+        if let Some(socket) = socket {
+            backend = backend.on_socket(socket);
+        }
+        if let Ok(panes) = backend.named_panes(target) {
+            matches.extend(panes.into_iter().filter_map(|(socket, pane, pane_pid)| {
+                ancestry_contains(owner.pid, pane_pid, probe).then_some((socket, pane))
+            }));
+        }
+    }
+    if matches.len() != 1 {
+        return Err("the selected task's live tmux pane could not be verified uniquely".into());
+    }
+    let (socket, pane) = matches.into_iter().next().expect("one verified pane");
+    Ok((
+        socket,
+        BackendTarget::new(BackendName::Tmux, pane, None).map_err(|e| e.to_string())?,
+    ))
+}
+
+fn send(root: &Path, request: &Request) -> Result<Value, String> {
+    let Route {
+        task: id,
+        owner_home,
+        owner_state,
+        attempt,
+        generation,
+        revision,
+        backend,
+        endpoint,
+    } = &request.route;
+    if !same_directory(root) || !same_directory(owner_home) || !same_directory(owner_state) {
+        return Err("workspace task is missing a canonical home or state directory".into());
+    }
+    if request.text.trim().is_empty()
+        || request.text.len() > 256_000
+        || request
+            .text
+            .chars()
+            .any(|character| character.is_control() && !matches!(character, '\t' | '\n'))
+    {
+        return Err(
+            "workspace message is empty, oversized or contains unsupported control characters"
+                .into(),
+        );
+    }
+    TaskId::parse(id).map_err(|e| e.to_string())?;
+    let probe = SystemProcessProbe::default();
+    let _task_lock = DirectoryLock::acquire_wait(
+        owner_state.join(format!(".{id}.identity.lock")),
+        &probe,
+        Duration::from_secs(2),
+    )
+    .map_err(|e| e.to_string())?;
+    let (task, raw) = read_task(owner_state, id)?;
+    if task.owner_home.as_deref().map(Path::new) != Some(owner_home)
+        || task.schedule.state == WorkState::Completed
+        || task
+            .attempt
+            .as_ref()
+            .is_none_or(|value| value.id != *attempt || value.generation != *generation)
+        || task.accepted_brief_revision != Some(*revision)
+        || task.runtime.provider != *backend
+        || task.runtime.endpoint.as_deref() != Some(endpoint)
+    {
+        return Err(
+            "the selected agent's owner, assignment or endpoint changed; reopen its conversation"
+                .into(),
+        );
+    }
+    let field = |key: &str| -> Result<Option<&str>, String> {
+        let mut values = raw
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .filter(|(name, _)| *name == key);
+        let value = values.next().map(|(_, value)| value);
+        if values.next().is_some() {
+            Err(format!("runtime metadata contains multiple {key} fields"))
+        } else {
+            Ok(value)
+        }
+    };
+    if field("window")? != Some(endpoint) || field("backend")?.unwrap_or("tmux") != backend {
+        return Err(
+            "runtime endpoint metadata is ambiguous or conflicts with the selected agent".into(),
+        );
+    }
+    let harness = field("harness")?
+        .filter(|name| matches!(*name, "codex" | "claude" | "cursor" | "pi"))
+        .ok_or("task has no unambiguous supported provider")?;
+    let homes = workspace_ancestry(root, &task)?;
+    let launch_dir = field("tasktmp")?
+        .map(Path::new)
+        .ok_or("task has no recorded launch directory")?;
+    let owner = launch_owner(owner_state, &task, harness, launch_dir, &probe)?;
+    let backend = BackendName::parse(backend).map_err(|e| e.to_string())?;
+    let target = BackendTarget::new(backend, endpoint, None).map_err(|e| e.to_string())?;
+    let tty = if backend == BackendName::Tmux {
+        Some(tmux_pane(&homes, &target, &owner, &probe)?)
+    } else {
+        None
+    };
+    if tty.is_none() && !super::send_target_ready(&target) {
+        return Err("the selected agent's live backend endpoint is unavailable".into());
+    }
+    if probe.identity(owner.pid).ok().as_ref() != Some(&owner) {
+        return Err("the selected agent process changed before delivery".into());
+    }
+    let settle = Duration::from_millis(300);
+    let delay = Duration::from_millis(400);
+    let verdict = if let Some((socket, pane)) = tty {
+        TmuxBackend::system().on_socket(&socket).submit_exact_paste(&pane, multplx_backend::facade::SubmitRequest {
+            text: &request.text, retries: 3, settle, enter_delay: delay,
+        }).map_err(|e| e.to_string())
+    } else {
+        super::send_text_to(&target, &request.text, 3, delay, settle)
+    }.map_err(|error| format!("delivery to the selected endpoint could not be confirmed; check its conversation before retrying ({error})"))?;
+    if verdict == multplx_core::composer::ComposerState::Pending {
+        return Err("message may still be in the selected agent's terminal composer; check it before retrying".into());
+    }
+    Ok(json!({"schema":"mx-workspace-send.v1", "task":id, "attempt":attempt}))
+}
+
+pub(super) fn run(args: &[OsString]) -> i32 {
+    let outcome = (|| {
+        let [root] = args else {
+            return Err(
+                "usage: mx send --workspace-task <absolute-root-home> < request.json".into(),
+            );
+        };
+        let root = Path::new(root);
+        if multplx_core::gate_refuse::is_gate_agent(
+            std::env::var_os("DEEP_REVIEW_GATE").is_some(),
+            false,
+        ) {
+            return Err(multplx_core::gate_refuse::REFUSAL_MESSAGE.into());
+        }
+        let mut input = Vec::new();
+        io::stdin()
+            .take(MAX_REQUEST as u64 + 1)
+            .read_to_end(&mut input)
+            .map_err(|e| e.to_string())?;
+        if input.len() > MAX_REQUEST {
+            return Err("workspace message request is too large".into());
+        }
+        let request = serde_json::from_slice::<Request>(&input).map_err(|e| e.to_string())?;
+        send(root, &request)
+    })();
+    match outcome {
+        Ok(receipt) => {
+            println!("{receipt}");
+            0
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            1
+        }
+    }
+}

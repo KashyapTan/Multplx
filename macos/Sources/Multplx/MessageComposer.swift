@@ -1,0 +1,447 @@
+import AppKit
+import SwiftUI
+
+struct MessageComposer: View {
+    let placeholder: String
+    let editorID: String
+    var sendLabel = "Send"
+    var editorHeight: CGFloat? = nil
+    var focusOnAppear = false
+    var canSend: (String, [ChatAttachment]) -> Bool = { _, _ in true }
+    var onCancel: (() -> Void)? = nil
+    var onSent: (() -> Void)? = nil
+    let onSend: (String, [ChatAttachment]) async throws -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var draft = ""
+    @State private var attachments: [ChatAttachment] = []
+    @State private var releasedAttachmentIDs: Set<UUID> = []
+    @State private var sending = false
+    @State private var importing = false
+    @State private var queuedImports: [ChatAttachmentSource] = []
+    @State private var visible = false
+    @State private var error: String?
+    @State private var consoleDraft: ConsoleDraft?
+
+    private let store = ChatAttachmentStore()
+    private var trimmedText: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var busy: Bool { sending || importing }
+    private var ready: Bool {
+        !busy && (!trimmedText.isEmpty || !attachments.isEmpty) && canSend(trimmedText, attachments)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 6) {
+                if !attachments.isEmpty {
+                    AttachmentRow(attachments: attachments, onRemove: remove)
+                        .disabled(busy)
+                        .padding(.horizontal, 10)
+                        .padding(.top, 9)
+                        .transition(.opacity.combined(with: .offset(y: 3)))
+                }
+                HStack(alignment: .bottom, spacing: 8) {
+                    Button(action: pickFiles) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 14, weight: .medium))
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(busy)
+                    .help("Attach files")
+                    .accessibilityLabel("Attach files")
+                    .accessibilityIdentifier(editorID + "-attach")
+
+                    ComposerTextInput(text: $draft, placeholder: placeholder, identifier: editorID,
+                                      focusOnAppear: focusOnAppear, height: editorHeight,
+                                      onSubmit: submit, onAttachments: importAttachments)
+                        .overlay(alignment: .topLeading) {
+                            if draft.isEmpty {
+                                Text(placeholder)
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.top, 8)
+                                    .padding(.leading, 1)
+                                    .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .disabled(sending)
+
+                    if busy {
+                        ProgressView()
+                            .controlSize(.small)
+                            .frame(width: 28, height: 28)
+                            .accessibilityLabel(sending ? "Sending" : "Adding attachments")
+                    } else {
+                        Button(action: submit) {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 13, weight: .semibold))
+                                .frame(width: 23, height: 25)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.roundedRectangle(radius: 8))
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .disabled(!ready)
+                        .help(sendLabel)
+                        .accessibilityLabel(sendLabel)
+                        .accessibilityIdentifier(editorID + "-send")
+                    }
+                }
+                .padding(8)
+            }
+            .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 13))
+            .overlay {
+                RoundedRectangle(cornerRadius: 13)
+                    .strokeBorder(.primary.opacity(0.12))
+                    .allowsHitTesting(false)
+            }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: attachments.map(\.id))
+
+            if let error {
+                Label(error, systemImage: "exclamationmark.circle")
+                    .font(.callout)
+                    .foregroundStyle(.orange)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier(editorID + "-error")
+            }
+
+            if let onCancel {
+                HStack {
+                    Text("⇧ Return for a new line")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Cancel", role: .cancel) {
+                        discardDraftAttachments()
+                        onCancel()
+                    }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(busy)
+                }
+            }
+        }
+        .consoleDraft($consoleDraft)
+        .onAppear { visible = true }
+        .onDisappear {
+            visible = false
+            queuedImports.removeAll()
+            if !sending { discardDraftAttachments() }
+        }
+    }
+
+    private func submit() {
+        guard ready else { return }
+        let text = trimmedText
+        let pending = attachments
+        sending = true
+        error = nil
+        Task {
+            defer { sending = false }
+            do {
+                try await onSend(text, pending)
+                draft = ""
+                attachments.removeAll()
+                releasedAttachmentIDs.removeAll()
+                onSent?()
+            } catch {
+                consoleDraft = error as? ConsoleDraft
+                if consoleDraft != nil {
+                    // The console draft contains local paths that can outlive the composer.
+                    releasedAttachmentIDs.formUnion(pending.map(\.id))
+                }
+                self.error = error.localizedDescription
+                if !visible { discardDraftAttachments() }
+            }
+        }
+    }
+
+    private func pickFiles() {
+        let panel = NSOpenPanel()
+        panel.title = "Attach files"
+        panel.prompt = "Attach"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        let completion: @MainActor (NSApplication.ModalResponse) -> Void = { result in
+            if result == .OK { importAttachments(panel.urls.map(ChatAttachmentSource.file)) }
+        }
+        if let window = NSApp.keyWindow, window.attachedSheet == nil {
+            panel.beginSheetModal(for: window, completionHandler: completion)
+        } else {
+            panel.begin(completionHandler: completion)
+        }
+    }
+
+    private func importAttachments(_ sources: [ChatAttachmentSource]) {
+        guard visible, !sending, !sources.isEmpty else { return }
+        queuedImports.append(contentsOf: sources)
+        guard !importing else { return }
+        importing = true
+        error = nil
+        Task {
+            var failures: [String] = []
+            while !queuedImports.isEmpty {
+                let pending = queuedImports
+                queuedImports.removeAll()
+                let imported = await Task.detached {
+                    pending.map { source in Result { try store.importAttachment(source) } }
+                }.value
+                for result in imported {
+                    switch result {
+                    case .success(let attachment):
+                        if visible { attachments.append(attachment) } else { store.discard(attachment) }
+                    case .failure(let error): failures.append(error.localizedDescription)
+                    }
+                }
+            }
+            if let first = failures.first {
+                error = failures.count == 1 ? first : "\(failures.count) attachments couldn’t be added. \(first)"
+            }
+            importing = false
+        }
+    }
+
+    private func remove(_ attachment: ChatAttachment) {
+        guard !busy else { return }
+        attachments.removeAll { $0.id == attachment.id }
+        if releasedAttachmentIDs.remove(attachment.id) == nil { store.discard(attachment) }
+    }
+
+    private func discardDraftAttachments() {
+        for attachment in attachments where !releasedAttachmentIDs.contains(attachment.id) {
+            store.discard(attachment)
+        }
+        attachments.removeAll()
+        releasedAttachmentIDs.removeAll()
+    }
+}
+
+struct AttachmentRow: View {
+    let attachments: [ChatAttachment]
+    var onRemove: ((ChatAttachment) -> Void)? = nil
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            chips.fixedSize(horizontal: true, vertical: false)
+            ScrollView(.horizontal) {
+                chips
+            }
+            .scrollIndicators(.hidden)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityIdentifier(onRemove == nil ? "message-attachments" : "draft-attachments")
+    }
+
+    private var chips: some View {
+        HStack(spacing: 6) {
+            ForEach(attachments) { attachment in
+                AttachmentChip(attachment: attachment, onRemove: onRemove)
+            }
+        }
+    }
+}
+
+private struct AttachmentChip: View {
+    let attachment: ChatAttachment
+    let onRemove: ((ChatAttachment) -> Void)?
+    @State private var preview: CGImage?
+    @State private var showingPreview = false
+
+    var body: some View {
+        HStack(spacing: 7) {
+            if attachment.isImage {
+                Button { showingPreview.toggle() } label: {
+                    thumbnail
+                }
+                .buttonStyle(.plain)
+                .help("Preview \(attachment.name)")
+                .accessibilityLabel("Preview \(attachment.name)")
+                .popover(isPresented: $showingPreview, arrowEdge: .bottom) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(attachment.name).font(.headline).textSelection(.enabled)
+                        if let image = attachment.preview(maxPixelSize: 960) {
+                            Image(decorative: image, scale: 1)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(maxWidth: 420, maxHeight: 330)
+                                .clipShape(RoundedRectangle(cornerRadius: 7))
+                                .accessibilityLabel(attachment.name)
+                                .accessibilityIdentifier("attachment-image-preview")
+                        } else {
+                            Label("Preview unavailable", systemImage: "photo")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(14)
+                }
+            } else {
+                Image(systemName: "doc")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 20, height: 24)
+                    .accessibilityHidden(true)
+            }
+            Text(attachment.name)
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: 150)
+                .help(attachment.name)
+            if let onRemove {
+                Button { onRemove(attachment) } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 18, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Remove \(attachment.name)")
+                .accessibilityLabel("Remove \(attachment.name)")
+            }
+        }
+        .padding(.vertical, 4)
+        .padding(.horizontal, 6)
+        .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(.primary.opacity(0.10))
+                .allowsHitTesting(false)
+        }
+        .task(id: attachment.id) {
+            preview = await Task.detached(priority: .utility) { attachment.preview(maxPixelSize: 64) }.value
+        }
+    }
+
+    private var thumbnail: some View {
+        Group {
+            if let preview {
+                Image(decorative: preview, scale: 1).resizable().scaledToFill()
+            } else {
+                Image(systemName: "photo").foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: 24, height: 24)
+        .clipShape(RoundedRectangle(cornerRadius: 4))
+        .accessibilityHidden(true)
+    }
+}
+
+private struct ComposerTextInput: NSViewRepresentable {
+    @Binding var text: String
+    let placeholder: String
+    let identifier: String
+    let focusOnAppear: Bool
+    let height: CGFloat?
+    let onSubmit: () -> Void
+    let onAttachments: ([ChatAttachmentSource]) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+
+        let initialHeight = height ?? 34
+        let editor = Editor(frame: NSRect(x: 0, y: 0, width: 180, height: initialHeight))
+        editor.isRichText = false
+        editor.importsGraphics = false
+        editor.drawsBackground = false
+        editor.font = .systemFont(ofSize: 14)
+        editor.textColor = .labelColor
+        editor.insertionPointColor = .labelColor
+        editor.allowsUndo = true
+        editor.isVerticallyResizable = true
+        editor.isHorizontallyResizable = false
+        editor.minSize = NSSize(width: 0, height: initialHeight)
+        editor.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        editor.autoresizingMask = [.width]
+        editor.textContainer?.widthTracksTextView = true
+        editor.textContainer?.heightTracksTextView = false
+        editor.textContainer?.containerSize = NSSize(width: 180, height: CGFloat.greatestFiniteMagnitude)
+        editor.textContainer?.lineFragmentPadding = 0
+        editor.textContainerInset = NSSize(width: 1, height: 8)
+        editor.setAccessibilityLabel(placeholder)
+        editor.setAccessibilityIdentifier(identifier)
+        editor.delegate = context.coordinator
+        editor.focusOnAppear = focusOnAppear
+        editor.onAttachments = onAttachments
+        scroll.documentView = editor
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let editor = scroll.documentView as? Editor else { return }
+        context.coordinator.parent = self
+        editor.onAttachments = onAttachments
+        editor.isEditable = context.environment.isEnabled
+        if editor.string != text { editor.string = text }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView scroll: NSScrollView, context: Context) -> CGSize? {
+        guard let width = proposal.width, let editor = scroll.documentView as? Editor else { return nil }
+        if let height { return CGSize(width: width, height: height) }
+        // Measure using the proposed width so wrapped lines grow the same way as explicit newlines.
+        let attributes: [NSAttributedString.Key: Any] = [.font: editor.font ?? NSFont.systemFont(ofSize: 14)]
+        let measured = (text + "\u{200B}").boundingRect(
+            with: CGSize(width: max(1, width - 2), height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attributes
+        ).height
+        return CGSize(width: width, height: min(146, max(34, ceil(measured) + 16)))
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: ComposerTextInput
+        init(parent: ComposerTextInput) { self.parent = parent }
+
+        func textDidChange(_ notification: Notification) {
+            if let editor = notification.object as? NSTextView { parent.text = editor.string }
+        }
+
+        func textView(_ textView: NSTextView, doCommandBy command: Selector) -> Bool {
+            guard command == #selector(NSResponder.insertNewline(_:)), !textView.hasMarkedText() else { return false }
+            let modifiers = NSApp.currentEvent?.modifierFlags ?? []
+            if modifiers.contains(.shift) || modifiers.contains(.option) {
+                textView.insertNewlineIgnoringFieldEditor(nil)
+            } else {
+                parent.onSubmit()
+            }
+            return true
+        }
+    }
+
+    private final class Editor: NSTextView {
+        var focusOnAppear = false
+        var onAttachments: (([ChatAttachmentSource]) -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard focusOnAppear, window != nil else { return }
+            focusOnAppear = false
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                window?.makeFirstResponder(self)
+            }
+        }
+
+        override func paste(_ sender: Any?) {
+            let attachments = ChatAttachmentSource.read(from: .general)
+            if !attachments.isEmpty, let onAttachments {
+                onAttachments(attachments)
+            } else {
+                super.paste(sender)
+            }
+        }
+
+        override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+            if item.action == #selector(paste(_:)), isEditable, ChatAttachmentSource.canRead(from: .general) {
+                return true
+            }
+            return super.validateUserInterfaceItem(item)
+        }
+    }
+}

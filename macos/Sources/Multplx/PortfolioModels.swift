@@ -68,6 +68,37 @@ struct PortfolioTask: Identifiable, Sendable {
     let deliveryCommit: String?
     let deliveryStatus: String?
     let recordedPRURL: URL?
+    var ownerState: String? = nil
+    var attemptGeneration: Int? = nil
+
+    var chatRoute: ManagedChatRoute? {
+        guard !isHistory, let ownerHome, let ownerState, let attemptID, let attemptGeneration,
+              let briefRevision, ownerHome.hasPrefix("/"), ownerState.hasPrefix("/"),
+              key == "\(ownerHome)#task:\(taskID)" else { return nil }
+        let current = sessions.filter { $0.current && $0.source != "native-observation" }
+        guard current.count == 1, let session = current.first,
+              session.attemptID == attemptID, let endpoint = session.endpoint,
+              let backend = session.provider, ["tmux", "herdr", "cmux"].contains(backend) else { return nil }
+        return ManagedChatRoute(task: taskID, ownerHome: ownerHome, ownerState: ownerState,
+                                attempt: attemptID, generation: attemptGeneration, revision: briefRevision,
+                                backend: backend, endpoint: endpoint)
+    }
+}
+
+enum ChatRecipient {
+    case orchestrator
+    case managedTask(PortfolioTask)
+}
+
+struct ManagedChatRoute: Encodable, Equatable, Sendable {
+    let task: String
+    let ownerHome: String
+    let ownerState: String
+    let attempt: String
+    let generation: Int
+    let revision: Int
+    let backend: String
+    let endpoint: String
 }
 
 struct PortfolioDependency: Identifiable, Sendable {

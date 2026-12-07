@@ -31,6 +31,12 @@ struct GraphNode: Identifiable {
 
     var isRoot: Bool { id == GraphModel.rootID }
     var branch: GraphLayout.Branch { GraphLayout.Branch(id: id, parentID: parentID, isHistorical: isHistorical) }
+
+    var chatRecipient: ChatRecipient? {
+        if isRoot { return .orchestrator }
+        if let task, task.chatRoute != nil { return .managedTask(task) }
+        return nil
+    }
 }
 
 struct GraphModel {

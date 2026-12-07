@@ -53,7 +53,7 @@ jobs:
         with:
           path: ${{ env.NATIVE_BUILD_CACHE_PATHS }}
           key: ${{ steps.native_cache.outputs.cache-primary-key }}
-      - name: Verify bundle and run Swift unit and integration tests
+      - name: Verify bundle and branding, then run Swift unit and integration tests
         id: swift_tests
         run: ./macos/test-bundle.sh --swift-tests macos/dist/Multplx.app --enable-code-coverage
       - name: Report Swift line coverage
@@ -87,14 +87,21 @@ jobs:
           path: ${{ runner.temp }}/multplx-swift-coverage.json
           if-no-files-found: error
       - name: Exercise the native app with XCTest
+        id: native_ui
         if: ${{ !cancelled() && steps.mac_build.outcome == 'success' }}
         run: ./macos/test-ui.sh macos/dist/Multplx.app "$RUNNER_TEMP/multplx-native-ui.xcresult"
+      - name: Export native UI test case outcomes
+        if: ${{ !cancelled() && steps.native_ui.outcome == 'success' }}
+        run: |
+          xcrun xcresulttool get test-results tests --path "$RUNNER_TEMP/multplx-native-ui.xcresult" > "$RUNNER_TEMP/multplx-native-ui-tests.json"
       - name: Upload native UI results
         if: ${{ !cancelled() && steps.mac_build.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: multplx-native-ui
-          path: ${{ runner.temp }}/multplx-native-ui.xcresult
+          path: |
+            ${{ runner.temp }}/multplx-native-ui.xcresult
+            ${{ runner.temp }}/multplx-native-ui-tests.json
           if-no-files-found: warn
 
   rust:

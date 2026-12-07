@@ -71,12 +71,8 @@ extension PortfolioSnapshot {
         else { notices.install() }
     }
 
-    func start(open: OpenWindowAction) {
-        notices.navigate = { [weak self] key in
-            if let key { self?.showTask(key) } else { self?.tab = .chat }
-            open(id: "workspace")
-            NSApp.activate(ignoringOtherApps: true)
-        }
+    func start(navigate: @escaping (String?) -> Void) {
+        notices.navigate = navigate
         guard run == nil, !demo else { return }
         setup = (try? PortfolioRuntime.defaultExecutable()) == nil
         promptSubscription = chat.$pendingPrompts.sink { [weak self] pending in
@@ -99,13 +95,34 @@ extension PortfolioSnapshot {
         tab = .tasks
     }
 
-    func send(_ text: String) async throws {
+    func send(_ text: String, to recipient: ChatRecipient, attachments: [ChatAttachment]) async throws {
         guard !demo else { throw WorkspaceFailure("Sample workspace is read-only.") }
-        guard let path = store.snapshot?.home, URL(fileURLWithPath: path).resolvingSymlinksInPath() == home else {
+        guard let home, let path = store.snapshot?.home,
+              URL(fileURLWithPath: path).resolvingSymlinksInPath() == home else {
             throw WorkspaceFailure("The dashboard and chat are connected to different homes. Check Workspace setup.")
         }
-        if !chat.status.canSend && chat.status.needsTerminal { throw ConsoleDraft(text: text) }
-        try await chat.send(text)
+        switch recipient {
+        case .orchestrator:
+            if !chat.status.canSend && chat.status.needsTerminal {
+                let input = try ChatInput(text, attachments: attachments)
+                throw ConsoleDraft(text: try input.renderedText(nativeImages: false))
+            }
+            try await chat.send(text, attachments: attachments)
+        case .managedTask(let selected):
+            guard let route = selected.chatRoute else {
+                throw WorkspaceFailure("The selected agent has no verified message route.")
+            }
+            await store.refresh()
+            guard let snapshot = store.snapshot, store.error == nil, !store.isStale,
+                  URL(fileURLWithPath: snapshot.home).resolvingSymlinksInPath() == home else {
+                throw WorkspaceFailure("Reconnect to confirm the selected agent before sending.")
+            }
+            let candidates = snapshot.tasks.filter { $0.key == selected.key }
+            guard candidates.count == 1, candidates.first?.chatRoute == route else {
+                throw WorkspaceFailure("The selected agent’s assignment or session changed. Reopen its conversation before sending.")
+            }
+            try await chat.send(text, attachments: attachments, to: route, home: home)
+        }
     }
 
     func answer(_ item: PortfolioAttention, _ text: String) async throws {
@@ -114,22 +131,26 @@ extension PortfolioSnapshot {
         guard let snapshot = store.snapshot, store.error == nil, !store.isStale else {
             throw WorkspaceFailure("Reconnect to confirm the current question before answering.")
         }
-        try await send(snapshot.answerMessage(for: item, text: text))
+        try await send(snapshot.answerMessage(for: item, text: text), to: .orchestrator, attachments: [])
     }
 }
 
 @main
 @MainActor
 struct MultplxApp: App {
-    @State private var workspace = Workspace()
+    @NSApplicationDelegateAdaptor private var statusMenu: StatusMenu
+    private var workspace: Workspace { statusMenu.workspace }
 
     var body: some Scene {
-        Window("Multplx", id: "workspace") {
-            WorkspaceView(workspace: workspace)
+        WindowGroup("Multplx", id: "workspace", for: WorkspaceWindow.self) { _ in
+            WorkspaceView(workspace: workspace, registerWindow: statusMenu.register)
+        } defaultValue: {
+            .main
         }
         .defaultSize(width: 1130, height: 740)
         .windowToolbarStyle(.unified)
         .commands {
+            CommandGroup(replacing: .newItem) {}
             CommandMenu("Navigate") {
                 ForEach(SectionTab.allCases) { tab in
                     Button(tab.rawValue) { workspace.tab = tab }
@@ -140,20 +161,13 @@ struct MultplxApp: App {
                     .keyboardShortcut("r").disabled(workspace.demo)
             }
         }
-        MenuBarExtra {
-            StatusPanel(workspace: workspace, notices: workspace.notices)
-        } label: {
-            let count = workspace.attentionCount
-            Image(systemName: count > 0 ? "bell.badge.fill" : "point.3.connected.trianglepath.dotted")
-                .accessibilityLabel("Multplx")
-            if count > 0 { Text(String(count)) }
-        }.menuBarExtraStyle(.window)
         Settings { NotificationSettings(notices: workspace.notices) }
     }
 }
 
 private struct WorkspaceView: View {
     @Bindable var workspace: Workspace
+    let registerWindow: (OpenWindowAction) -> Void
     @Environment(\.openWindow) private var open
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showingInbox = false
@@ -186,10 +200,10 @@ private struct WorkspaceView: View {
                         ContentUnavailableView("Sample workspace", systemImage: "bubble.left",
                             description: Text("Open Multplx normally to connect your conversation."))
                     } else if !workspace.demo {
-                        ChatView(controller: workspace.chat, workers: snapshot.active.map {
-                            ChatWorker(id: $0.id, title: $0.title, status: $0.statusLabel, provider: $0.provider,
-                                       statePath: $0.ownerHome.map { $0 + "/state" } ?? snapshot.statePath, taskID: $0.taskID)
-                        }, onWorker: workspace.showTask, onHistory: { workspace.conversations = true })
+                        ChatView(controller: workspace.chat,
+                                 workers: snapshot.active.map { WorkerChatTarget(task: $0, statePath: snapshot.statePath) },
+                                 onWorker: workspace.showTask, onHistory: { workspace.conversations = true },
+                                 onWorkerMessage: workspace.send)
                         .visibleTab(workspace.tab == .chat)
                     }
                     AgentGraphView(snapshot: snapshot, isReadOnly: workspace.demo, isStale: workspace.store.isStale, onMessage: workspace.send,
@@ -214,11 +228,7 @@ private struct WorkspaceView: View {
         .tint(.primary)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                Picker("View", selection: $workspace.tab) {
-                    ForEach(SectionTab.allCases) { tab in
-                        Text(tab.rawValue).tag(tab)
-                    }
-                }.labelsHidden().pickerStyle(.segmented).frame(width: 258)
+                WorkspaceNavigation(selection: $workspace.tab)
             }
             ToolbarItemGroup {
                 if !workspace.demo {
@@ -255,7 +265,7 @@ private struct WorkspaceView: View {
                     }
             }
         }
-        .onAppear { workspace.start(open: open) }
+        .onAppear { registerWindow(open) }
         .sheet(isPresented: $workspace.setup) { RuntimeSetup(workspace: workspace) }
         .sheet(isPresented: $workspace.conversations) {
             if let home = workspace.home {
@@ -264,6 +274,39 @@ private struct WorkspaceView: View {
                 }
             }
         }
+    }
+}
+
+private struct WorkspaceNavigation: View {
+    @Binding var selection: SectionTab
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(SectionTab.allCases) { tab in
+                Button { selection = tab } label: {
+                    Label(tab.rawValue, systemImage: tab.icon)
+                        .font(.callout.weight(selection == tab ? .semibold : .medium))
+                        .foregroundStyle(selection == tab ? .primary : .secondary)
+                        .fixedSize()
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background {
+                            if selection == tab {
+                                Capsule().fill(.background)
+                                    .shadow(color: .black.opacity(0.12), radius: 1, y: 1)
+                            }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("workspace-tab-\(tab.rawValue.lowercased())")
+                .accessibilityAddTraits(selection == tab ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(.primary.opacity(0.07), in: Capsule())
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Workspace navigation")
     }
 }
 

@@ -3,6 +3,7 @@
 
 import base64
 import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -148,6 +149,12 @@ def proxy():
                            event("item/agentMessage/delta", itemId="ui-response", delta="from the fixture."),
                            event("turn/completed", turn={"id": turn_id}),
                            respond(request, turn={"id": turn_id, "status": "completed"})]
+            elif message.startswith("Composer root"):
+                item = {"type": "userMessage", "id": turn_id, "content": params["input"]}
+                replies = [event("turn/started", turn={"id": turn_id}),
+                           event("item/completed", item=item),
+                           event("turn/completed", turn={"id": turn_id}),
+                           respond(request, turn={"id": turn_id, "status": "completed"})]
             else:
                 current_turn = turn_id
                 replies = [event("turn/started", turn={"id": turn_id}),
@@ -246,8 +253,65 @@ def prepare_native_ui(pid):
     (root / "live").touch()
 
 
+def composer_task(owner, identifier, title, role, **binding):
+    attempt = "attempt-" + identifier
+    return {
+        "id": identifier, "key": f"{owner}#task:{identifier}", "title": title, "role": role, "state": "running",
+        "owner": {"home": str(owner), "state": str(owner / "state"), **binding},
+        "attempt": {"id": attempt, "generation": 1}, "brief": {"revision": 3},
+        "sessions": [{"current": True, "provider": "tmux", "attempt_id": attempt,
+                      "endpoint": "session:mx-" + identifier}],
+        "freshness": {"status": "fresh"}, "observation": {"quality": "current", "state": "running"},
+    }
+
+
+def serve_composer_viz():
+    class Viz(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != "/api/state":
+                self.send_error(404)
+                return
+            coordinator = composer_task(home, "coordinator", "Fixture Coordinator", "coordinator")
+            scope = home / "Coordinator Home"
+            worker = composer_task(scope, "nested", "Nested Fixture Worker", "implementer",
+                                   parent_id="coordinator", parent_home=str(home))
+            if flag("composer-advance-attempt"):
+                worker["attempt"]["generation"] = 2
+            observed = {"key": "provider-native", "child_id": "native-fixture", "parent_task_key": worker["key"],
+                        "provider": "codex", "state": "started", "current_attempt": True}
+            payload = {"snapshot": {
+                "mx_home": str(home), "roots": {"state": str(home / "state")},
+                "primary": {"schema": "mx-primary-observation.v1", "home": str(home), "state": str(home / "state"),
+                            "status": "live", "provider": "codex", "identity_verified": True},
+                "portfolio": {"schema": "mx-portfolio.v1", "freshness": {"status": "fresh"},
+                              "tasks": [coordinator, worker], "native_children": {"records": [observed]}},
+            }}
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Viz) as server:
+        (root / "composer-viz-url").write_text(f"http://127.0.0.1:{server.server_port}/", encoding="utf-8")
+        server.serve_forever()
+
+
 if invoked == "codex" and arguments[0] == "prepare-native-ui":
     prepare_native_ui(int(arguments[1]))
+elif invoked == "codex" and arguments[0] == "serve-composer-viz":
+    serve_composer_viz()
+elif invoked == "mx" and arguments[0] == "viz" and os.environ.get("MX_TEST_COMPOSER_VIZ"):
+    print((root / "composer-viz-url").read_text(encoding="utf-8"))
+elif invoked == "mx" and arguments == ["send", "--workspace-task", str(home)] and os.environ.get("MX_TEST_COMPOSER_VIZ"):
+    payload = json.load(sys.stdin)
+    route = payload["route"]
+    log("workspace-send", payload=payload)
+    print(json.dumps({"schema": "mx-workspace-send.v1", "task": route["task"], "attempt": route["attempt"]}))
 elif invoked == "mx" and arguments[0] == "viz" and os.environ.get("MX_TEST_CHAT_VIZ_EXECUTABLE"):
     runtime_executable = os.environ["MX_TEST_CHAT_VIZ_EXECUTABLE"]
     os.execv(runtime_executable, [runtime_executable] + arguments)

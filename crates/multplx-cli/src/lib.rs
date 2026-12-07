@@ -21,6 +21,7 @@ mod task_transfer;
 mod tooling;
 mod upgrade_cleanup;
 mod workflow_runtime;
+mod workspace_message;
 mod workspace_tui;
 
 use std::ffi::{OsStr, OsString};
@@ -732,6 +733,13 @@ impl Cli {
                         }
                     }
                 }
+            }
+            Command::Send { args }
+                if args
+                    .first()
+                    .is_some_and(|argument| argument == "--workspace-task") =>
+            {
+                workspace_message::run(&args[1..])
             }
             Command::Send { args } => match routed_task_arguments(&args, 0) {
                 Ok((args, Some((home, state)))) => run_send_in_home(&args, home, state),
@@ -1880,7 +1888,7 @@ fn send_resolve(raw: &str, state: &Path) -> Result<SendResolution, String> {
 }
 
 fn run_send(args: &[OsString]) -> i32 {
-    const USAGE: &str = "Usage: mx send <task-id> <text...> [--authority-state <absolute-path>]\n       mx send <task-id> --key <key> [--authority-state <absolute-path>]\n\n--authority-state routes a transferred task through its retained canonical record after validating the current owning coordinator.\n";
+    const USAGE: &str = "Usage: mx send <task-id> <text...> [--authority-state <absolute-path>]\n       mx send <task-id> --key <key> [--authority-state <absolute-path>]\n       mx send --workspace-task <absolute-root-home> < request.json\n\n--authority-state routes a transferred task through its retained canonical record after validating the current owning coordinator. --workspace-task requires the exact current task, owner, attempt, brief and runtime endpoint selected in the workspace.\n";
     if args
         .iter()
         .any(|value| matches!(value.to_str(), Some("-h" | "--help")))
@@ -5715,6 +5723,9 @@ fn run_spawn(args: &[OsString]) -> i32 {
                 ));
             }
             std::thread::sleep(Duration::from_millis(100));
+        }
+        if let Err(error) = workspace_message::record_launch_process(&task_tmp, &launch_identity) {
+            eprintln!("warning: direct workspace messaging could not bind this launch: {error}");
         }
         {
             let _identity_lock = multplx_core::locks::DirectoryLock::acquire_wait(
