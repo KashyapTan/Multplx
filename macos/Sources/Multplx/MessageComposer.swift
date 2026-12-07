@@ -263,12 +263,11 @@ private struct AttachmentChip: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Text(attachment.name).font(.headline).textSelection(.enabled)
                         if let image = attachment.preview(maxPixelSize: 960) {
-                            Image(decorative: image, scale: 1)
+                            Image(image, scale: 1, label: Text(attachment.name))
                                 .resizable()
                                 .scaledToFit()
                                 .frame(maxWidth: 420, maxHeight: 330)
                                 .clipShape(RoundedRectangle(cornerRadius: 7))
-                                .accessibilityLabel(attachment.name)
                                 .accessibilityIdentifier("attachment-image-preview")
                         } else {
                             Label("Preview unavailable", systemImage: "photo")

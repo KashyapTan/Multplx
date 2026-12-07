@@ -5,27 +5,58 @@ import XCTest
 
 extension MultplxUITests {
     @MainActor @objc
-    func testChatPicksFilesPastesImageFileAndTextAndSendsOnReturn() async throws {
+    func testChatPicksFileAndSendsItsContents() async throws {
+        let fixture = try composerFixture()
+        let app = try launch(demo: false, connectedChat: true)
+        XCTAssertTrue(app.staticTexts["Previous response"].waitForExistence(timeout: 20))
+
+        let directory = fixture.appendingPathComponent("Picker Files", isDirectory: true)
+        let picked = directory.appendingPathComponent("Picked Report.txt")
+        app.buttons["chat-composer-attach"].click()
+        let attach = app.buttons["Attach"]
+        XCTAssertTrue(attach.waitForExistence(timeout: 8))
+
+        // Column view can leave the current folder several columns off screen after Go to Folder.
+        let viewOptions = app.descendants(matching: .any).matching(identifier: "View Options").firstMatch
+        if viewOptions.exists, viewOptions.label.localizedCaseInsensitiveContains("column") {
+            viewOptions.click()
+            let list = app.menuItems.matching(NSPredicate(format: "label CONTAINS[c] %@", "list")).firstMatch
+            try require(list, timeout: 5, message: "The picker view menu did not offer list view")
+            list.click()
+        }
+
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        app.typeText(directory.path)
+        pressReturn(app)
+        let fileName = picked.lastPathComponent
+        let pickedRow = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label == %@ OR value == %@", fileName, fileName)
+        ).firstMatch
+        try require(pickedRow, timeout: 8, message: "The picker did not show the fixture file")
+        pickedRow.click()
+        attach.click()
+        try require(app.buttons["Remove Picked Report.txt"], timeout: 8, message: "The picker did not add the file")
+
+        let editor = composer("chat-composer", in: app)
+        let request = "Composer root picker test"
+        editor.click()
+        editor.typeText(request)
+        pressReturn(app)
+
+        let inputs = try await rootMessageInput(containing: request)
+        let text = try XCTUnwrap(inputs.first?["text"] as? String)
+        let copiedFile = try await attachedFile(named: fileName, in: text)
+        XCTAssertEqual(copiedFile, Data("Picked attachment bytes.\n".utf8))
+        XCTAssertTrue(app.staticTexts[fileName].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Remove Picked Report.txt"].exists)
+    }
+
+    @MainActor @objc
+    func testChatPastesImageFileAndTextAndSendsOnReturn() async throws {
         let fixture = try composerFixture()
         let app = try launch(demo: false, connectedChat: true)
         XCTAssertTrue(app.staticTexts["Previous response"].waitForExistence(timeout: 20))
         prepareClipboard()
-
-        let directory = fixture.appendingPathComponent("Picker Files", isDirectory: true)
-        let picked = directory.appendingPathComponent("Picked Report.txt")
-        let fileBytes = Data("Picked attachment bytes.\n".utf8)
-
-        app.buttons["chat-composer-attach"].click()
-        let attach = app.buttons["Attach"]
-        XCTAssertTrue(attach.waitForExistence(timeout: 8))
-        app.typeKey("g", modifierFlags: [.command, .shift])
-        app.typeText(directory.path)
-        pressReturn(app)
-        let pickedRow = app.staticTexts[picked.lastPathComponent].firstMatch
-        XCTAssertTrue(pickedRow.waitForExistence(timeout: 8))
-        pickedRow.click()
-        attach.click()
-        XCTAssertTrue(app.buttons["Remove Picked Report.txt"].waitForExistence(timeout: 8))
 
         let clipboardFile = fixture.appendingPathComponent("Clipboard report bin.dat")
         let clipboardBytes = Data([0x11, 0x23, 0x00, 0xAE, 0x0A])
@@ -61,23 +92,17 @@ extension MultplxUITests {
         XCTAssertEqual(editor.value as? String, request)
         pressReturn(app)
 
-        let call = try await waitForComposerCall(method: "turn/start", containing: request)
-        let envelope = try XCTUnwrap(call["request"] as? [String: Any])
-        let params = try XCTUnwrap(envelope["params"] as? [String: Any])
-        let inputs = try XCTUnwrap(params["input"] as? [[String: String]])
-        XCTAssertEqual(params["threadId"] as? String, "7591f52a-4782-436e-b841-2c353913a0c3")
-        let text = try XCTUnwrap(inputs.first?["text"])
+        let inputs = try await rootMessageInput(containing: request)
+        let text = try XCTUnwrap(inputs.first?["text"] as? String)
         XCTAssertFalse(text.contains("Remove me.txt"))
-        let actualPicked = try await attachedFile(named: picked.lastPathComponent, in: text)
         let actualPasted = try await attachedFile(named: clipboardFile.lastPathComponent, in: text)
-        XCTAssertEqual(actualPicked, fileBytes)
         XCTAssertEqual(actualPasted, clipboardBytes)
-        let localImage = try XCTUnwrap(inputs.first { $0["type"] == "localImage" }?["path"])
+        let localImage = try XCTUnwrap(inputs.first { $0["type"] as? String == "localImage" }?["path"] as? String)
         let actualImage = try await fixtureResponse("attachment", query: [.init(name: "path", value: localImage)])
         XCTAssertEqual(actualImage, image.data(forType: .png))
 
         XCTAssertTrue(app.staticTexts[request].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts[picked.lastPathComponent].exists)
+        XCTAssertTrue(app.staticTexts[clipboardFile.lastPathComponent].exists)
         XCTAssertTrue(app.buttons["Preview Pasted Image.png"].exists)
         XCTAssertFalse(app.buttons["Remove Pasted Image.png"].exists)
     }
@@ -93,7 +118,7 @@ extension MultplxUITests {
 
         app.buttons["graph-message"].click()
         sendGraphDraft("Composer root from graph", to: "Orchestrator", in: app)
-        _ = try await waitForComposerCall(method: "turn/start", containing: "Composer root from graph")
+        _ = try await rootMessageInput(containing: "Composer root from graph")
 
         chooseGraphNode("Fixture Coordinator", in: app)
         app.buttons["graph-agent-message"].click()
@@ -200,6 +225,11 @@ extension MultplxUITests {
     }
 
     @MainActor
+    private func require(_ element: XCUIElement, timeout: TimeInterval, message: String) throws {
+        _ = try XCTUnwrap(element.waitForExistence(timeout: timeout) ? element : nil, message)
+    }
+
+    @MainActor
     private func pressReturn(_ app: XCUIApplication, shift: Bool = false) {
         app.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: shift ? .shift : [])
     }
@@ -272,9 +302,17 @@ extension MultplxUITests {
             }
             let request = call["request"] as? [String: Any]
             let params = request?["params"] as? [String: Any]
-            let inputs = params?["input"] as? [[String: String]]
-            return inputs?.first?["text"]?.hasPrefix(text) == true
+            let inputs = params?["input"] as? [[String: Any]]
+            return (inputs?.first?["text"] as? String)?.hasPrefix(text) == true
         }
+    }
+
+    private func rootMessageInput(containing text: String) async throws -> [[String: Any]] {
+        let call = try await waitForComposerCall(method: "turn/start", containing: text)
+        let envelope = try XCTUnwrap(call["request"] as? [String: Any])
+        let params = try XCTUnwrap(envelope["params"] as? [String: Any])
+        XCTAssertEqual(params["threadId"] as? String, "7591f52a-4782-436e-b841-2c353913a0c3")
+        return try XCTUnwrap(params["input"] as? [[String: Any]])
     }
 
     private func waitForComposerCall(method: String, containing text: String) async throws -> [String: Any] {
