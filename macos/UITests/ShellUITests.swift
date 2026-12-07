@@ -93,11 +93,9 @@ extension MultplxUITests {
 
     @MainActor
     private func openConsole(dark: Bool) throws -> XCUIApplication {
-        let appearance = dark
-            ? ["-NSRequiresAquaSystemAppearance", "NO", "-AppleInterfaceStyle", "Dark"]
-            : ["-NSRequiresAquaSystemAppearance", "YES"]
-        let app = try launch(demo: false, connectedChat: true, extraArguments: appearance,
-                             extraEnvironment: ["MX_TEST_CONSOLE_FIXTURE": "1"])
+        let app = try launch(demo: false, connectedChat: true, extraEnvironment: [
+            "MX_TEST_CONSOLE_FIXTURE": "1", "MX_TEST_CONSOLE_APPEARANCE": dark ? "dark" : "light"
+        ])
         XCTAssertTrue(app.staticTexts["Previous response"].waitForExistence(timeout: 20))
         let console = app.buttons["Console"]
         XCTAssertTrue(console.waitForExistence(timeout: 5))
@@ -115,9 +113,11 @@ extension MultplxUITests {
     private func readConsoleGrid(appearance: String, matching predicate: (ConsoleGrid) -> Bool) async throws -> ConsoleGrid {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(5))
+        var lastReport = "none"
         while clock.now < deadline {
             let text = String(decoding: try await fixtureResponse("console-size"), as: UTF8.self)
             if let row = text.split(separator: "\n").last {
+                lastReport = String(row)
                 let fields = row.split(separator: " ")
                 if fields.count == 3, fields[2] == appearance, let columns = Int(fields[0]), let rows = Int(fields[1]) {
                     let grid = ConsoleGrid(columns: columns, rows: rows)
@@ -126,7 +126,8 @@ extension MultplxUITests {
             }
             try await Task.sleep(for: .milliseconds(50))
         }
-        return try XCTUnwrap(nil as ConsoleGrid?, "The provider did not report the expected PTY size.")
+        return try XCTUnwrap(nil as ConsoleGrid?,
+                            "Expected a matching \(appearance) terminal grid. Last provider report: \(lastReport).")
     }
 
     @MainActor

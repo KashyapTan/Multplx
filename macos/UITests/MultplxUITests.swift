@@ -213,13 +213,13 @@ final class MultplxUITests: XCTestCase {
 
     @MainActor
     func launch(demo: Bool, connectedChat: Bool = false, composerGraph: Bool = false,
-                extraArguments: [String] = [], extraEnvironment: [String: String] = [:]) throws -> XCUIApplication {
+                extraEnvironment: [String: String] = [:]) throws -> XCUIApplication {
         continueAfterFailure = false
         let testBundle = Bundle(for: MultplxUITests.self)
         let path = try XCTUnwrap(testBundle.object(forInfoDictionaryKey: "MultplxApplicationPath") as? String)
         let fixture = try XCTUnwrap(testBundle.object(forInfoDictionaryKey: "MultplxFixturePath") as? String)
         let app = XCUIApplication(url: URL(fileURLWithPath: path, isDirectory: true))
-        app.launchArguments = ["-ApplePersistenceIgnoreState", "YES", "-alertsEnabled", "NO"] + extraArguments
+        app.launchArguments = ["-ApplePersistenceIgnoreState", "YES", "-alertsEnabled", "NO"]
         if demo { app.launchArguments.append("--demo") }
         var environment = [
             "HOME": fixture + "/user",

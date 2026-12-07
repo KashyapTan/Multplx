@@ -39,6 +39,16 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
 
     func register(window: OpenWindowAction) { openWorkspace = window }
 
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MX_TEST_CONSOLE_FIXTURE"] == "1" else { return }
+        switch environment["MX_TEST_CONSOLE_APPEARANCE"] {
+        case "light": NSApp.appearance = NSAppearance(named: .aqua)
+        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+        default: break
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         let item = NSStatusBar.system.statusItem(withLength: 34)
         item.autosaveName = "Multplx.status"
