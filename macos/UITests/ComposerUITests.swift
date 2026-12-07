@@ -50,8 +50,10 @@ extension MultplxUITests {
         app.buttons["graph-agent-message"].click()
         let graph = composer("graph-composer", in: app)
         graph.click()
-        graph.typeText("/eff")
+        graph.typeText("/")
+        XCTAssertTrue(app.buttons["graph-composer-slash-access"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["graph-composer-slash-daybreak"].exists)
+        graph.typeText("eff")
         let effort = app.buttons["graph-composer-slash-effort"]
         XCTAssertTrue(effort.waitForExistence(timeout: 5))
         effort.click()

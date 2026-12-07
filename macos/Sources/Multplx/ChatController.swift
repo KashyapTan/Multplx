@@ -324,11 +324,7 @@ final class ChatController: ObservableObject {
             guard let primaryProvider else {
                 throw ChatFailure.unavailable("The primary session has exited. Return to Chat to choose a conversation.")
             }
-            let session = try await ChatRuntime.primarySlashConsole(provider: primaryProvider, home: home, environment: environment)
-            guard let command = session.command else {
-                throw ChatFailure.unavailable("The primary session has no embedded terminal.")
-            }
-            return command
+            return try await ChatRuntime.existingPrimaryConsole(provider: primaryProvider, home: home, environment: environment)
         }
         if status.canStart, !(await ChatRuntime.hasOwnedConsole(home: home, environment: environment)) {
             // Keep console-only or setup paths under the same detached owner as native chat.

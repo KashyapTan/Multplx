@@ -65,17 +65,7 @@ struct SlashConsoleView: View {
             do {
                 // The transport checks the live recipient and composer again before sending keys.
                 if let activate = session.activateInTerminal, let terminal {
-                    let input = SlashTerminalInput(snapshot: { [weak terminal] in
-                        guard let terminal, terminal.process.running else { return nil }
-                        guard let snapshot = terminal.terminalContentSnapshot(region: .history(maximumScrollbackRows: 0)),
-                              let row = snapshot.rows.firstIndex(where: { $0.absoluteRow == snapshot.cursorRow }) else { return nil }
-                        let screen = SlashTerminalScreen(snapshot.rows.map(\.text).joined(separator: "\n"), y: row)
-                        let draft = snapshot.rows[row].cells.dropFirst(snapshot.cursorColumn).contains { cell in
-                            !cell.isBlank && !cell.text.trimmingCharacters(in: .whitespaces).isEmpty && !cell.isSlashPlaceholder
-                        }
-                        return (screen, snapshot.cursorColumn, draft)
-                    }, send: { [weak terminal] text in terminal?.send(txt: text) })
-                    try await activate(request.invocation, input)
+                    try await activate(request.invocation, SlashTerminalInput(terminal: terminal))
                 } else if let activate = session.activate {
                     try await activate(request.invocation)
                 }
@@ -84,6 +74,22 @@ struct SlashConsoleView: View {
                 if !Task.isCancelled { self.error = error.localizedDescription }
             }
         }
+    }
+}
+
+extension SlashTerminalInput {
+    @MainActor
+    init(terminal: LocalProcessTerminalView) {
+        self.init(snapshot: { [weak terminal] in
+            guard let terminal, terminal.process.running,
+                  let snapshot = terminal.terminalContentSnapshot(region: .history(maximumScrollbackRows: 0)),
+                  let row = snapshot.rows.firstIndex(where: { $0.absoluteRow == snapshot.cursorRow }) else { return nil }
+            let screen = SlashTerminalScreen(snapshot.rows.map(\.text).joined(separator: "\n"), y: row)
+            let draft = snapshot.rows[row].cells.dropFirst(snapshot.cursorColumn).contains { cell in
+                !cell.isBlank && !cell.text.trimmingCharacters(in: .whitespaces).isEmpty && !cell.isSlashPlaceholder
+            }
+            return (screen, snapshot.cursorColumn, draft)
+        }, send: { [weak terminal] text in terminal?.send(txt: text) })
     }
 }
 

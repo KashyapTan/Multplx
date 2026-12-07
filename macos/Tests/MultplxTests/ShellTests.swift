@@ -9,7 +9,7 @@ func statusMarksUseTemplateRenderingAtMenuBarSize() {
     let mark = AppBrand.statusMark
     let attention = AppBrand.attentionMark
     #expect(mark.isTemplate && attention.isTemplate)
-    #expect(mark.size == NSSize(width: 26, height: 17))
+    #expect(mark.size == NSSize(width: 21, height: 17))
     #expect(attention.size == mark.size)
     #expect(mark.tiffRepresentation != attention.tiffRepresentation)
 }

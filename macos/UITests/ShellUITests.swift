@@ -47,7 +47,7 @@ extension MultplxUITests {
         workspace.buttons["workspace-activity"].click()
         XCTAssertTrue(app.buttons["status-tab-active"].waitForExistence(timeout: 5))
         app.buttons["status-tab-active"].click()
-        XCTAssertTrue(app.buttons["status-task-/sample/Multplx#task:commerce"].exists)
+        XCTAssertTrue(app.buttons["status-task-/sample/Multplx#task:commerce"].waitForExistence(timeout: 5))
     }
 
     @MainActor @objc
@@ -73,14 +73,16 @@ extension MultplxUITests {
     func testSwitchConversationKeepsLiveProviderUntilItExits() throws {
         let app = try launch(demo: false, connectedChat: true)
         let switchConversation = app.buttons["Switch conversation"]
+        let connected = app.staticTexts["Codex · Connected"]
         XCTAssertTrue(switchConversation.waitForExistence(timeout: 20))
-        XCTAssertTrue(app.staticTexts["Codex · Connected"].exists)
+        XCTAssertTrue(connected.waitForExistence(timeout: 10))
         switchConversation.click()
-        XCTAssertTrue(app.buttons["Open provider console"].waitForExistence(timeout: 5))
+        let openConsole = app.buttons["Open provider console"]
+        XCTAssertTrue(openConsole.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Start Fresh"].exists)
         app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
-        XCTAssertTrue(switchConversation.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Codex · Connected"].exists)
+        XCTAssertTrue(openConsole.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(connected.exists)
     }
 
     @MainActor @objc

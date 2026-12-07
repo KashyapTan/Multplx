@@ -378,9 +378,13 @@ elif (invoked == "mx" and arguments[:2] == ["send", "--workspace-console"] and l
     if payload["harness"] != expected:
         sys.exit("Fixture provider mismatch")
     pane = "%101" if expected == "claude" else "%100"
+    binding = {"socket": str(root / "worker-slash.sock"), "pane": pane}
+    if route["backend"] == "herdr":
+        session, pane = route["endpoint"].split(":", 1)
+        binding = {"session": session, "pane": pane, "terminal": os.environ["MX_TEST_WORKER_HERDR_TERMINAL"]}
     print(json.dumps({"schema": "mx-workspace-console.v1", "task": route["task"], "attempt": route["attempt"],
                       "backend": route["backend"], "harness": expected, "owner": {"pid": 33, "marker": expected},
-                      "binding": {"socket": str(root / "worker-slash.sock"), "pane": pane}}))
+                      "binding": binding}))
 elif invoked == "mx" and arguments[0] == "viz" and os.environ.get("MX_TEST_CHAT_VIZ_EXECUTABLE"):
     runtime_executable = os.environ["MX_TEST_CHAT_VIZ_EXECUTABLE"]
     os.execv(runtime_executable, [runtime_executable] + arguments)

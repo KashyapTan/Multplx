@@ -41,6 +41,9 @@ struct ManagedSlashPane {
             env.removeValue(forKey: key)
         }
         env["MX_HOME"] = home.path
+        if env["HOME"]?.hasPrefix("/") != true {
+            env["HOME"] = FileManager.default.homeDirectoryForCurrentUser.path
+        }
         let receipt = try await read(route: route, provider: provider, home: home, environment: env)
         return Self(route: route, provider: provider, home: home, environment: env, receipt: receipt)
     }
@@ -117,8 +120,12 @@ struct ManagedSlashPane {
         guard invocation.name != "effort" || provider != .codex || invocation.arguments.isEmpty else {
             throw ChatFailure.unavailable("Open /effort without an argument to choose Codex reasoning effort.")
         }
-        // SwiftTerm starts its local client before the backend renders the provider's current screen.
-        try await Task.sleep(for: .milliseconds(250))
+        // SwiftTerm starts its client before the backend sends the first live frame.
+        for _ in 0..<8 {
+            if let start = input.snapshot(), !start.hasDraft,
+               start.screen.isEmptyPrompt(provider: provider, x: start.x) { break }
+            try await Task.sleep(for: .milliseconds(125))
+        }
         try await verify()
         guard let start = input.snapshot(), !start.hasDraft, start.screen.isEmptyPrompt(provider: provider, x: start.x) else {
             throw ChatFailure.unavailable("The provider console is busy or its composer is in use. Finish there, then try the command again.")

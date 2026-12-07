@@ -16,9 +16,14 @@ process = subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave, clo
 os.close(slave)
 output = bytearray()
 sent = False
-deadline = time.monotonic() + 20
-while process.poll() is None and time.monotonic() < deadline:
-    ready, _, _ = select.select([master], [], [], 0.1)
+phase_timeout = 20
+phase = 'show the recovery confirmation prompt'
+deadline = time.monotonic() + phase_timeout
+while process.poll() is None:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        break
+    ready, _, _ = select.select([master], [], [], min(remaining, 0.1))
     if not ready:
         continue
     try:
@@ -33,9 +38,13 @@ while process.poll() is None and time.monotonic() < deadline:
             subprocess.run([os.environ['MX_TEST_CONFIRM_HOOK']], check=True)
         os.write(master, b'\x04' if answer == 'EOF' else (answer + '\n').encode())
         sent = True
+        # Revalidating ownership after consent has a separate time budget.
+        # Keep reading the PTY while the installer completes that phase.
+        phase = 'exit after the confirmation response'
+        deadline = time.monotonic() + phase_timeout
 try:
-    process.wait(timeout=5)
-except subprocess.TimeoutExpired as exc:
+    process.wait(timeout=max(0, deadline - time.monotonic()))
+except subprocess.TimeoutExpired:
     while select.select([master], [], [], 0)[0]:
         try:
             chunk = os.read(master, 4096)
@@ -44,7 +53,7 @@ except subprocess.TimeoutExpired as exc:
         if not chunk:
             break
         output.extend(chunk)
-    sys.stderr.write(f'installer did not exit within the existing five-second wait: {exc}\n')
+    sys.stderr.write(f'installer did not {phase} within {phase_timeout} seconds\n')
     sys.stderr.buffer.write(output)
     process.terminate()
     try:

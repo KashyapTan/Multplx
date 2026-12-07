@@ -1,4 +1,5 @@
 import Testing
+import SwiftTerm
 import Foundation
 @testable import Multplx
 
@@ -91,6 +92,63 @@ struct SlashCommandTests {
         try await activate(SlashInvocation("/model"), input)
         #expect(sent == ["/model", "\r"])
         #expect(fixture.calls("workspace-send").isEmpty)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MX_TEST_WORKER_HERDR_TERMINAL"] != nil))
+    @MainActor func workerSlashUsesTheRealHerdrEmbeddedTerminalAndCodexPicker() async throws {
+        let live = ProcessInfo.processInfo.environment
+        let sessionName = try #require(live["MX_TEST_WORKER_HERDR_SESSION"])
+        let paneID = try #require(live["MX_TEST_WORKER_HERDR_PANE"])
+        let fixture = try ChatProviderFixture()
+        var environment = fixture.environment
+        for key in ["HOME", "TMPDIR", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "HERDR_CONFIG_PATH",
+                    "MX_TEST_WORKER_HERDR_TERMINAL", "MX_HERDR_BIN"] {
+            environment[key] = live[key]
+        }
+        environment["MX_TEST_COMPOSER_VIZ"] = "1"
+        environment["TERM"] = "xterm-256color"
+        let route = ManagedChatRoute(task: "coordinator", ownerHome: fixture.home.path,
+                                     ownerState: fixture.state.path, attempt: "attempt-coordinator",
+                                     generation: 1, revision: 3, backend: "herdr",
+                                     endpoint: "\(sessionName):\(paneID)")
+        let pane = try await ManagedSlashPane.connect(route: route, provider: .codex, home: fixture.home,
+                                                       environment: environment)
+        let session = try await pane.session()
+        let command = try #require(session.command)
+        let terminal = LocalProcessTerminalView(frame: CGRect(x: 0, y: 0, width: 960, height: 600))
+        defer { terminal.terminate() }
+        terminal.startProcess(executable: command.executable.path, args: command.arguments,
+                              environment: command.environment.map { "\($0.key)=\($0.value)" })
+        let input = SlashTerminalInput(terminal: terminal)
+        let ready = try await chatEventually {
+            guard let start = input.snapshot() else { return false }
+            return start.screen.isEmptyPrompt(provider: .codex, x: start.x) && !start.hasDraft
+        }
+        if !ready {
+            let state = terminal.terminalStateSnapshot()
+            print("Worker console ready=\(ready) running=\(terminal.process.running) cursor=\(state.cursor) input=\(String(describing: input.snapshot()))")
+            print(state.visibleRows.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n"))
+        }
+        try #require(ready)
+        let activate = try #require(session.activateInTerminal)
+        do {
+            try await activate(SlashInvocation("/model"), input)
+        } catch {
+            if let snapshot = input.snapshot() {
+                print(snapshot.screen.rows.filter { !$0.isEmpty }.joined(separator: "\n"))
+            }
+            throw error
+        }
+        try #require(await chatEventually {
+            input.snapshot()?.screen.rows.contains("Select Model and Effort") == true
+        })
+        input.send("\r")
+        try #require(await chatEventually {
+            input.snapshot()?.screen.rows.contains { $0.hasPrefix("Select Reasoning Level") } == true
+        })
+        input.send("\u{1B}")
+        input.send("\u{1B}")
+        input.send("\u{02}q")
     }
 
     @Test @MainActor func nativeModelAndEffortChangeTheVerifiedThreadWithoutSendingATurn() async throws {
