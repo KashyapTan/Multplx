@@ -251,17 +251,12 @@ final class MultplxUITests: XCTestCase {
             let fresh = URL(fileURLWithPath: fixture).appendingPathComponent("first-run")
             let user = fresh.appendingPathComponent("user")
             let tools = fresh.appendingPathComponent("provider tools")
-            try FileManager.default.createDirectory(at: user, withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: tools, withIntermediateDirectories: true)
-            for name in ["codex", "claude", "cursor-agent", "pi"] {
-                try FileManager.default.copyItem(at: URL(fileURLWithPath: fixture + "/bin/codex"),
-                                                 to: tools.appendingPathComponent(name))
-            }
             environment.removeValue(forKey: "MX_MACOS_EXECUTABLE")
             environment.removeValue(forKey: "MX_HOME")
             environment.merge([
                 "HOME": user.path,
                 "CFFIXED_USER_HOME": user.path,
+                "CODEX_HOME": user.appendingPathComponent(".codex").path,
                 "XDG_BIN_HOME": fresh.appendingPathComponent("bin").path,
                 "XDG_CONFIG_HOME": fresh.appendingPathComponent("config").path,
                 "XDG_DATA_HOME": fresh.appendingPathComponent("data").path,

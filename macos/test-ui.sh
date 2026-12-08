@@ -26,7 +26,9 @@ result="$(cd "$(dirname "$result")" && pwd)/$(basename "$result")"
 scratch=$(realpath "$(mktemp -d "${TMPDIR:-/tmp}/multplx-ui.XXXXXXXX")")
 fixture="$scratch/workspace"
 connected="$fixture/chat"
-mkdir -p "$fixture/user" "$fixture/codex" "$connected"
+first_run="$fixture/first-run"
+first_run_tools="$first_run/provider tools"
+mkdir -p "$fixture/user" "$fixture/codex" "$connected" "$first_run/user" "$first_run_tools"
 composer_viz_pid=
 fixture_env=(
   /usr/bin/env -i "HOME=$fixture/user" "PATH=/usr/bin:/bin:/usr/sbin:/sbin"
@@ -39,7 +41,7 @@ cleanup() {
     kill "$composer_viz_pid" 2>/dev/null || true
     wait "$composer_viz_pid" 2>/dev/null || true
   fi
-  for workspace in "$fixture/data/multplx/home" "$connected/Workspace" "$fixture/first-run/data/multplx/home"; do
+  for workspace in "$fixture/data/multplx/home" "$connected/Workspace" "$first_run/data/multplx/home"; do
     if [[ -e "$workspace/state/.viz/server.run" ]]; then
       "${fixture_env[@]}" "MX_HOME=$workspace" "$fixture/bin/mx" viz stop || retained=1
     fi
@@ -56,6 +58,7 @@ trap cleanup EXIT
 "${fixture_env[@]}" /bin/bash "$app/Contents/Resources/RuntimeSetup.sh" install
 provider="$directory/Tests/Fixtures/chat-provider.py"
 install -m 755 "$provider" "$fixture/bin/codex"
+for command in codex claude cursor-agent pi; do install -m 755 "$provider" "$first_run_tools/$command"; done
 touch "$fixture/strict-history-path"
 for command in mx multplx codex; do install -m 755 "$provider" "$connected/$command"; done
 install -m 755 "$directory/Tests/Fixtures/console-provider.py" "$connected/tmux"

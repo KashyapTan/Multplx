@@ -8,6 +8,7 @@ extension MultplxUITests {
     func testSlashAutocompleteOpensTheCodexModelAndEffortPickers() async throws {
         let app = try launch(demo: false, connectedChat: true, composerGraph: true)
         XCTAssertTrue(app.staticTexts["Previous response"].waitForExistence(timeout: 20))
+        let priorUpdates = try await codexSettingsUpdates().count
         let editor = composer("chat-composer", in: app)
         editor.click()
         editor.typeText("/mo")
@@ -15,10 +16,17 @@ extension MultplxUITests {
         XCTAssertFalse(app.buttons["chat-composer-slash-thinking"].exists)
         app.typeKey(XCUIKeyboardKey.downArrow.rawValue, modifierFlags: [])
         pressReturn(app)
-        XCTAssertTrue(app.popUpButtons["slash-model-picker"].waitForExistence(timeout: 5))
+        let modelPicker = app.popUpButtons["slash-model-picker"]
+        try require(modelPicker, timeout: 5, message: "The Codex model picker did not open")
         XCTAssertTrue(app.popUpButtons["slash-effort-picker"].exists)
         app.buttons["slash-model-apply"].click()
-        XCTAssertFalse(app.popUpButtons["slash-model-picker"].exists)
+        try requireDismissal(of: modelPicker)
+        let modelUpdates = try await codexSettingsUpdates()
+        XCTAssertEqual(modelUpdates.count, priorUpdates + 1)
+        let modelSettings = try XCTUnwrap(modelUpdates.last)
+        XCTAssertEqual(modelSettings["threadId"] as? String, "7591f52a-4782-436e-b841-2c353913a0c3")
+        XCTAssertEqual(modelSettings["model"] as? String, "fixture-primary")
+        XCTAssertEqual(modelSettings["effort"] as? String, "medium")
         let rootPrompt = try await composerCall(method: "turn/start", containing: "/model")
         XCTAssertNil(rootPrompt)
 
@@ -32,9 +40,17 @@ extension MultplxUITests {
         let effort = app.buttons["graph-composer-slash-effort"]
         XCTAssertTrue(effort.waitForExistence(timeout: 5))
         effort.click()
-        XCTAssertTrue(app.popUpButtons["slash-effort-picker"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.popUpButtons["slash-model-picker"].exists)
+        let effortPicker = app.popUpButtons["slash-effort-picker"]
+        try require(effortPicker, timeout: 5, message: "The Codex effort picker did not open")
+        XCTAssertFalse(modelPicker.exists)
         app.buttons["slash-model-apply"].click()
+        try requireDismissal(of: effortPicker)
+        let effortUpdates = try await codexSettingsUpdates()
+        XCTAssertEqual(effortUpdates.count, priorUpdates + 2)
+        let effortSettings = try XCTUnwrap(effortUpdates.last)
+        XCTAssertEqual(effortSettings["threadId"] as? String, modelSettings["threadId"] as? String)
+        XCTAssertNil(effortSettings["model"])
+        XCTAssertEqual(effortSettings["effort"] as? String, "medium")
         let graphPrompt = try await composerCall(method: "turn/start", containing: "/effort")
         XCTAssertNil(graphPrompt)
     }
@@ -403,11 +419,30 @@ extension MultplxUITests {
         return URL(fileURLWithPath: path).appendingPathComponent("chat", isDirectory: true)
     }
 
-    private func composerCall(method: String, containing text: String) async throws -> [String: Any]? {
+    private func composerCalls() async throws -> [[String: Any]] {
         let log = String(decoding: try await fixtureResponse("calls"), as: UTF8.self)
         return log.split(separator: "\n").compactMap { line in
             (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any]
-        }.last { call in
+        }
+    }
+
+    private func codexSettingsUpdates() async throws -> [[String: Any]] {
+        try await composerCalls().compactMap { call in
+            guard call["method"] as? String == "thread/settings/update",
+                  let request = call["request"] as? [String: Any],
+                  let params = request["params"] as? [String: Any], params["effort"] != nil else { return nil }
+            return params
+        }
+    }
+
+    @MainActor
+    private func requireDismissal(of picker: XCUIElement, file: StaticString = #filePath, line: UInt = #line) throws {
+        _ = try XCTUnwrap(picker.waitForNonExistence(timeout: 5) ? true : nil,
+                          "The settings picker did not dismiss after Apply", file: file, line: line)
+    }
+
+    private func composerCall(method: String, containing text: String) async throws -> [String: Any]? {
+        try await composerCalls().last { call in
             guard call["method"] as? String == method else { return false }
             if let command = call["command"] as? String { return command == text }
             if let payload = call["payload"] as? [String: Any] {

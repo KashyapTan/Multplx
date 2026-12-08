@@ -1,4 +1,4 @@
-//! Dispatch literal chat input across real, isolated tmux panes.
+//! Verify workspace routes against isolated foreground providers and backend responses.
 
 use std::fs;
 use std::io::Write;
@@ -110,7 +110,15 @@ with path.open('wb', buffering=0) as output:
         )
     }
 
-    fn task(&self, home: &Path, id: &str, endpoint: &str, pid: u32, coordinator: bool) -> Value {
+    fn task(
+        &self,
+        home: &Path,
+        id: &str,
+        backend_endpoint: (&str, &str),
+        pid: u32,
+        coordinator: bool,
+    ) -> Value {
+        let (backend, endpoint) = backend_endpoint;
         let root_id = format!("root-home:{}", self.root.display());
         let state = home.join("state");
         let parent_id = if home == self.root {
@@ -140,7 +148,7 @@ with path.open('wb', buffering=0) as output:
         if coordinator {
             task.persistent_home = self.nested.to_str().map(str::to_owned);
         }
-        task.runtime.provider = "tmux".into();
+        task.runtime.provider = backend.into();
         task.runtime.endpoint = Some(endpoint.into());
         task.schedule.state = WorkState::Running;
         let directory = self.root.join(
@@ -165,7 +173,7 @@ with path.open('wb', buffering=0) as output:
         )
         .unwrap();
         let raw = format!(
-            "window={endpoint}\nharness=codex\ntasktmp={}\n",
+            "window={endpoint}\nbackend={backend}\nharness=codex\ntasktmp={}\n",
             directory.display()
         );
         fs::write(
@@ -174,7 +182,7 @@ with path.open('wb', buffering=0) as output:
         )
         .unwrap();
         json!({"task":id, "owner_home":home, "owner_state":state, "attempt":task.attempt.as_ref().unwrap().id,
-            "generation":1,"revision":1,"backend":"tmux","endpoint":endpoint})
+            "generation":1,"revision":1,"backend":backend,"endpoint":endpoint})
     }
 
     fn send(&self, route: &Value, text: &str) -> Output {
@@ -189,7 +197,16 @@ with path.open('wb', buffering=0) as output:
     }
 
     fn request(&self, command: &str, payload: Value) -> Output {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_mx"))
+        let mut child = self.command(command);
+        child
+            .env_remove("MX_HERDR_BIN")
+            .env_remove("MX_BACKEND_CMUX_BIN");
+        request_output(child, payload)
+    }
+
+    fn command(&self, command: &str) -> Command {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_mx"));
+        child
             .args(["send", command])
             .arg(&self.root)
             .env_remove("DEEP_REVIEW_GATE")
@@ -198,17 +215,400 @@ with path.open('wb', buffering=0) as output:
             .env_remove("TMUX")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+            .stderr(Stdio::piped());
         child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(payload.to_string().as_bytes())
-            .unwrap();
-        child.wait_with_output().unwrap()
     }
+}
+
+fn request_output(mut command: Command, payload: Value) -> Output {
+    let mut child = command.spawn().unwrap();
+    let written = child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(payload.to_string().as_bytes());
+    let outcome = child.wait_with_output().unwrap();
+    if let Err(error) = written {
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+        assert!(!outcome.status.success());
+    }
+    outcome
+}
+
+fn terminal_tools_available() -> bool {
+    ["tmux", "python3"]
+        .iter()
+        .all(|program| Command::new(program).arg("-V").output().is_ok())
+}
+
+struct BackendFixture {
+    executable: PathBuf,
+    calls: PathBuf,
+    responses: PathBuf,
+}
+
+impl BackendFixture {
+    fn new(root: &Path) -> Self {
+        let backend = Self {
+            executable: root.join("fixture-backend"),
+            calls: root.join("backend-calls.jsonl"),
+            responses: root.join("backend-responses.json"),
+        };
+        fs::write(
+            &backend.executable,
+            r#"#!/usr/bin/env python3
+import json, pathlib, sys
+root = pathlib.Path(__file__).parent
+trace = root / 'backend-calls.jsonl'
+index = len(trace.read_text().splitlines())
+with trace.open('a') as file:
+    file.write(json.dumps(sys.argv[1:]) + '\n')
+responses = json.loads((root / 'backend-responses.json').read_text())
+assert index < len(responses), 'unexpected backend call'
+print(json.dumps(responses[index]))
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&backend.executable, fs::Permissions::from_mode(0o700)).unwrap();
+        backend
+    }
+
+    fn console(
+        &self,
+        workspace: &Fixture,
+        route: &Value,
+        focus_owner: Option<&Value>,
+        responses: &[Value],
+    ) -> (Output, Vec<Value>) {
+        fs::write(&self.calls, "").unwrap();
+        fs::write(&self.responses, serde_json::to_vec(responses).unwrap()).unwrap();
+        let mut command = workspace.command("--workspace-console");
+        command
+            .env("MX_HERDR_BIN", &self.executable)
+            .env("MX_BACKEND_CMUX_BIN", &self.executable);
+        let outcome = request_output(
+            command,
+            json!({"route":route,"harness":"codex","focus_owner":focus_owner}),
+        );
+        let calls = fs::read_to_string(&self.calls)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        (outcome, calls)
+    }
+}
+
+fn receipt(output: Output) -> Value {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn refusal(output: Output, reason: &str) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "unexpected success: {output:?}");
+    assert!(stderr.contains(reason), "expected {reason:?} in {stderr:?}");
+    assert!(
+        output.stdout.is_empty(),
+        "failure returned a routing receipt"
+    );
+}
+
+#[test]
+fn workspace_console_binds_herdr_terminal_to_the_exact_pane_and_foreground_process() {
+    if !terminal_tools_available() {
+        eprintln!("isolated terminal fixture needs tmux and python3");
+        return;
+    }
+    let workspace = Fixture::new();
+    let (pid, input) = workspace.start("workspace-herdr", "worker", true);
+    let (decoy, decoy_input) = workspace.start("workspace-herdr", "decoy", false);
+    let backend = BackendFixture::new(&workspace.root);
+    let route = workspace.task(
+        &workspace.root,
+        "worker",
+        ("herdr", "isolated-session:w2:p3"),
+        pid,
+        false,
+    );
+    let process =
+        |pane, shell_pid| json!({"result":{"process_info":{"pane_id":pane,"shell_pid":shell_pid}}});
+    let pane = |pane, terminal| json!({"result":{"pane":{"pane_id":pane,"terminal_id":terminal}}});
+    let process_query = json!([
+        "pane",
+        "process-info",
+        "--pane",
+        "w2:p3",
+        "--session",
+        "isolated-session"
+    ]);
+    let pane_query = json!(["pane", "get", "w2:p3", "--session", "isolated-session"]);
+    let (outcome, calls) = backend.console(
+        &workspace,
+        &route,
+        None,
+        &[process("w2:p3", pid), pane("w2:p3", "term_aabbcc")],
+    );
+    let binding = receipt(outcome);
+    assert_eq!(binding["owner"]["pid"], pid);
+    assert_eq!(
+        binding["binding"],
+        json!({"session":"isolated-session","pane":"w2:p3","terminal":"term_aabbcc"})
+    );
+    assert_eq!(calls, [process_query.clone(), pane_query.clone()]);
+
+    let (outcome, calls) = backend.console(&workspace, &route, Some(&binding["owner"]), &[]);
+    refusal(
+        outcome,
+        "focus is only available for external terminal surfaces",
+    );
+    assert!(calls.is_empty(), "Herdr focus request touched the backend");
+
+    for (response, reason) in [
+        (process("w0:p1", pid), "process-info names a different pane"),
+        (
+            process("w2:p3", decoy),
+            "no longer contains the launched agent process",
+        ),
+        (process("w2:p3", 1), "pane shell process is unavailable"),
+    ] {
+        let (outcome, calls) = backend.console(&workspace, &route, None, &[response]);
+        refusal(outcome, reason);
+        assert_eq!(calls.as_slice(), std::slice::from_ref(&process_query));
+    }
+    for (response, reason) in [
+        (
+            pane("w0:p1", "term_aabbcc"),
+            "Herdr returned a different pane",
+        ),
+        (
+            pane("w2:p3", "not-a-terminal"),
+            "does not expose an exact direct-attach terminal",
+        ),
+    ] {
+        let (outcome, calls) =
+            backend.console(&workspace, &route, None, &[process("w2:p3", pid), response]);
+        refusal(outcome, reason);
+        assert_eq!(calls, [process_query.clone(), pane_query.clone()]);
+    }
+    let malformed = workspace.task(
+        &workspace.root,
+        "malformed",
+        ("herdr", "unqualified"),
+        pid,
+        false,
+    );
+    let (outcome, calls) = backend.console(&workspace, &malformed, None, &[]);
+    refusal(outcome, "selected Herdr endpoint is malformed");
+    assert!(calls.is_empty(), "malformed endpoint touched the backend");
+    assert!(fs::read(input).unwrap().is_empty());
+    assert!(fs::read(decoy_input).unwrap().is_empty());
+}
+
+#[test]
+fn workspace_console_focuses_only_the_verified_cmux_surface_for_the_same_process_lifetime() {
+    if !terminal_tools_available() {
+        eprintln!("isolated terminal fixture needs tmux and python3");
+        return;
+    }
+    let workspace = Fixture::new();
+    let (pid, input) = workspace.start("workspace-cmux", "worker", true);
+    let backend = BackendFixture::new(&workspace.root);
+    let route = workspace.task(
+        &workspace.root,
+        "worker",
+        ("cmux", "window-id:surface-id"),
+        pid,
+        false,
+    );
+    let inventory = json!({"panes":[{"surface_ids":["surface-id", "decoy-id"]}]});
+    let missing = json!({"panes":[{"surface_ids":["decoy-id"]}]});
+    let list = json!([
+        "list-panes",
+        "--workspace",
+        "window-id",
+        "--json",
+        "--id-format",
+        "uuids"
+    ]);
+    let select = json!(["select-workspace", "--workspace", "window-id"]);
+    let focus = json!([
+        "focus-panel",
+        "--workspace",
+        "window-id",
+        "--panel",
+        "surface-id"
+    ]);
+    let (outcome, calls) =
+        backend.console(&workspace, &route, None, std::slice::from_ref(&inventory));
+    let verified = receipt(outcome);
+    assert_eq!(
+        verified["binding"],
+        json!({"surface":"window-id:surface-id"})
+    );
+    assert_eq!(verified["owner"]["pid"], pid);
+    assert_eq!(
+        calls.as_slice(),
+        std::slice::from_ref(&list),
+        "checking a surface changed workspace focus"
+    );
+
+    let mut stale = verified["owner"].clone();
+    stale["marker"] = json!("different pid lifetime");
+    let (outcome, calls) = backend.console(&workspace, &route, Some(&stale), &[]);
+    refusal(outcome, "selected agent's terminal owner changed");
+    assert!(calls.is_empty(), "stale focus request touched cmux");
+
+    let (outcome, calls) = backend.console(
+        &workspace,
+        &route,
+        Some(&verified["owner"]),
+        &[inventory.clone(), json!({}), inventory.clone(), json!({})],
+    );
+    assert_eq!(receipt(outcome), verified);
+    assert_eq!(calls, [list.clone(), select.clone(), list.clone(), focus]);
+
+    let (outcome, calls) = backend.console(
+        &workspace,
+        &route,
+        Some(&verified["owner"]),
+        std::slice::from_ref(&missing),
+    );
+    refusal(outcome, "cmux target is absent");
+    assert_eq!(calls.as_slice(), std::slice::from_ref(&list));
+    let (outcome, calls) = backend.console(
+        &workspace,
+        &route,
+        Some(&verified["owner"]),
+        &[inventory, json!({}), missing],
+    );
+    refusal(outcome, "cmux target changed before focus");
+    assert_eq!(
+        calls,
+        [list.clone(), select, list],
+        "a stale surface retargeted focus"
+    );
+    assert!(fs::read(input).unwrap().is_empty());
+}
+
+#[test]
+fn workspace_console_refuses_ambiguous_records_and_changed_launch_receipts() {
+    if !terminal_tools_available() {
+        eprintln!("isolated terminal fixture needs tmux and python3");
+        return;
+    }
+    let workspace = Fixture::new();
+    let (pid, input) = workspace.start("workspace-refusal", "worker", true);
+    let route = workspace.task(
+        &workspace.root,
+        "worker",
+        ("tmux", "workspace-refusal:worker"),
+        pid,
+        false,
+    );
+    let meta = workspace.state.join("worker.meta");
+    let original = fs::read_to_string(&meta).unwrap();
+    let launch_dir = original
+        .lines()
+        .find_map(|line| line.strip_prefix("tasktmp="))
+        .map(PathBuf::from)
+        .unwrap();
+    for (metadata, reason) in [
+        (
+            format!("{original}harness=codex\n"),
+            "duplicate task metadata field: harness",
+        ),
+        (
+            original.replace("harness=codex\n", ""),
+            "task has no unambiguous supported provider",
+        ),
+        (
+            original.replace(
+                "window=workspace-refusal:worker\n",
+                "window=workspace-refusal:decoy\n",
+            ),
+            "legacy and canonical endpoint conflict",
+        ),
+    ] {
+        fs::write(&meta, metadata).unwrap();
+        refusal(workspace.console(&route, "codex"), reason);
+    }
+    fs::write(&meta, original).unwrap();
+
+    let launch_started = launch_dir.join("launch-started");
+    let original = fs::read_to_string(&launch_started).unwrap();
+    for (record, reason) in [
+        (
+            format!("{original}extra\n"),
+            "task launch receipt is ambiguous",
+        ),
+        (
+            original.replace("workspace-refusal:worker", "workspace-refusal:decoy"),
+            "launcher receipt belongs to a different task attempt, brief or endpoint",
+        ),
+        (
+            original.replace(&format!("\n{pid}\n"), "\n1\n"),
+            "task launcher PID missing",
+        ),
+    ] {
+        fs::write(&launch_started, record).unwrap();
+        refusal(workspace.console(&route, "codex"), reason);
+    }
+    fs::write(&launch_started, original).unwrap();
+
+    let launch_process = launch_dir.join("launch-process.json");
+    let mut owner: Value = serde_json::from_slice(&fs::read(&launch_process).unwrap()).unwrap();
+    owner["process"]["marker"] = json!("stale process lifetime");
+    fs::write(launch_process, owner.to_string()).unwrap();
+    refusal(
+        workspace.console(&route, "codex"),
+        "selected agent process was replaced or has exited",
+    );
+    assert!(fs::read(input).unwrap().is_empty());
+}
+
+#[test]
+fn workspace_requests_refuse_gate_and_malformed_input_before_touching_task_state() {
+    let workspace = Fixture::new();
+    let mut gate = workspace.command("--workspace-console");
+    gate.env("DEEP_REVIEW_GATE", "1");
+    refusal(
+        request_output(gate, json!({})),
+        "deep-review agent must not drive Multplx lifecycle",
+    );
+    refusal(
+        workspace.request(
+            "--workspace-console",
+            json!({"route":null,"harness":"codex"}),
+        ),
+        "invalid type",
+    );
+    let route = json!({
+        "task":"worker","owner_home":workspace.root,"owner_state":workspace.state,
+        "attempt":"attempt-worker","generation":1,"revision":1,
+        "backend":"tmux","endpoint":"workspace:worker"
+    });
+    for text in ["", "   ", "\u{1b}[A"] {
+        refusal(
+            workspace.send(&route, text),
+            "unsupported control characters",
+        );
+    }
+    let mut outside = route.clone();
+    outside["owner_state"] = json!("state");
+    refusal(
+        workspace.console(&outside, "codex"),
+        "missing a canonical home or state directory",
+    );
+    assert_eq!(
+        fs::read_dir(&workspace.state).unwrap().count(),
+        1,
+        "a refused request touched task state"
+    );
 }
 
 impl Drop for Fixture {
@@ -219,10 +619,7 @@ impl Drop for Fixture {
 
 #[test]
 fn workspace_chat_targets_exact_managed_pane_and_rejects_reused_task_ids() {
-    if !["tmux", "python3"]
-        .iter()
-        .all(|program| Command::new(program).arg("-V").output().is_ok())
-    {
+    if !terminal_tools_available() {
         eprintln!("isolated terminal fixture needs tmux and python3");
         return;
     }
@@ -233,21 +630,21 @@ fn workspace_chat_targets_exact_managed_pane_and_rejects_reused_task_ids() {
     let top = f.task(
         &f.root,
         "worker",
-        "workspace-chat-top:mx-worker",
+        ("tmux", "workspace-chat-top:mx-worker"),
         top_pid,
         false,
     );
     let coordinator = f.task(
         &f.root,
         "coordinator",
-        "workspace-chat-top:mx-coordinator",
+        ("tmux", "workspace-chat-top:mx-coordinator"),
         coord_pid,
         true,
     );
     let nested = f.task(
         &f.nested,
         "worker",
-        "workspace-chat-nested:mx-worker",
+        ("tmux", "workspace-chat-nested:mx-worker"),
         nested_pid,
         false,
     );

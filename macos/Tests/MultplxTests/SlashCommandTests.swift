@@ -186,7 +186,10 @@ struct SlashCommandTests {
         defer { controller.configure(home: nil) }
         controller.configure(home: fixture.home)
         try #require(await chatEventually { controller.status == .ready && controller.primaryProvider == .codex })
-        let context = try #require(controller.primarySlashContext)
+        let alias = fixture.root.appendingPathComponent("Workspace Alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: fixture.home)
+        let context = try #require(controller.slashContext(for: .orchestrator, workspaceHome: alias.path))
+        #expect(controller.slashContext(for: .orchestrator, workspaceHome: fixture.root.path) == nil)
         let result = try await context.execute(SlashInvocation("/model"))
         guard case .model(let request) = result else { Issue.record("Expected native model selection"); return }
         #expect(request.models.map(\.id) == ["fixture-primary", "fixture-alternate"])

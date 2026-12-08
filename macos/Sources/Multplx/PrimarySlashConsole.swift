@@ -2,6 +2,16 @@ import Darwin
 import Foundation
 
 extension ChatRuntime {
+    // Foundation may remove /private from the spelling of a resolved URL. The
+    // runtime compares launch and route records against the filesystem path.
+    static func canonicalSlashHome(_ home: URL) throws -> URL {
+        guard let resolved = realpath(home.path, nil) else {
+            throw ChatFailure.unavailable("The Multplx home could not be resolved.")
+        }
+        defer { free(resolved) }
+        return URL(fileURLWithPath: String(cString: resolved), isDirectory: true)
+    }
+
     static func existingPrimaryConsole(provider: ChatHarness, home: URL,
                                        environment: [String: String]) async throws -> ConsoleCommand {
         try await PrimarySlashPane.connect(provider: provider, home: home, environment: environment).command
@@ -44,11 +54,7 @@ struct PrimarySlashPane {
 
     static func connect(provider: ChatHarness, home: URL,
                         environment: [String: String]) async throws -> Self {
-        guard let resolved = realpath(home.path, nil) else {
-            throw ChatFailure.unavailable("The Multplx home could not be resolved.")
-        }
-        defer { free(resolved) }
-        let home = URL(fileURLWithPath: String(cString: resolved), isDirectory: true)
+        let home = try ChatRuntime.canonicalSlashHome(home)
         let record = try readRecord(home: home)
         guard record.harness == provider, record.backend == "tmux",
               let pane = record.pane, pane.hasPrefix("%"), UInt64(pane.dropFirst()) != nil,

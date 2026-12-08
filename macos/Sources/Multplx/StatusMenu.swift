@@ -93,7 +93,7 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
             togglePopover()
         } else {
             showWorkspace()
-            workspace.showingActivity.toggle()
+            workspace.sheet = .activity
         }
     }
 

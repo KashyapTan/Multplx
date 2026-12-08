@@ -463,7 +463,12 @@ final class ChatController: ObservableObject {
         }
     }
 
-    func slashContext(for recipient: ChatRecipient) -> ComposerSlashContext? {
+    func slashContext(for recipient: ChatRecipient, workspaceHome: String? = nil) -> ComposerSlashContext? {
+        if let workspaceHome {
+            guard workspaceHome.hasPrefix("/") else { return nil }
+            let exactHome = URL(fileURLWithPath: workspaceHome).resolvingSymlinksInPath().standardizedFileURL
+            guard exactHome.path == home?.path else { return nil }
+        }
         switch recipient {
         case .orchestrator:
             return primarySlashContext

@@ -45,9 +45,14 @@ extension MultplxUITests {
         XCTAssertEqual(app.windows.matching(identifier: "Multplx").count, 1)
 
         workspace.buttons["workspace-activity"].click()
-        XCTAssertTrue(app.buttons["status-tab-active"].waitForExistence(timeout: 5))
-        app.buttons["status-tab-active"].click()
-        XCTAssertTrue(app.buttons["status-task-/sample/Multplx#task:commerce"].waitForExistence(timeout: 5))
+        let activity = workspace.sheets.firstMatch
+        XCTAssertTrue(activity.waitForExistence(timeout: 5))
+        let activeScope = activity.buttons["status-tab-active"]
+        XCTAssertTrue(activeScope.waitForExistence(timeout: 5))
+        activeScope.click()
+        XCTAssertTrue(activity.buttons["status-task-/sample/Multplx#task:commerce"].waitForExistence(timeout: 5))
+        activity.buttons["Done"].click()
+        XCTAssertTrue(activity.waitForNonExistence(timeout: 5))
     }
 
     @MainActor @objc
@@ -65,6 +70,9 @@ extension MultplxUITests {
         XCTAssertTrue(app.buttons["Resume Conversation"].isEnabled)
         app.toolbars.buttons["workspace-setup"].click()
         XCTAssertTrue(app.staticTexts["Multplx installed"].waitForExistence(timeout: 10))
+        let fixture = try XCTUnwrap(Bundle(for: MultplxUITests.self)
+            .object(forInfoDictionaryKey: "MultplxFixturePath") as? String)
+        XCTAssertTrue(app.staticTexts[fixture + "/first-run/bin/multplx"].exists)
         XCTAssertTrue(app.buttons["Run diagnostics"].exists)
         XCTAssertTrue(app.buttons["Restore menu bar item"].exists)
     }

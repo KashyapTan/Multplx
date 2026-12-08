@@ -648,12 +648,25 @@ mod tests {
         ArtifactKind, AssignmentRole, TaskRecord, WorkState, write_meta,
     };
 
+    fn fixture_paths(home: &Path) -> Paths {
+        let paths = Paths {
+            root: home.to_owned(),
+            home: home.to_owned(),
+            data: home.join("data"),
+            state: home.join("state"),
+            config: home.join("config"),
+            source_root: home.to_owned(),
+        };
+        for directory in [&paths.data, &paths.state, &paths.config] {
+            fs::create_dir(directory).unwrap();
+        }
+        paths
+    }
+
     #[test]
     fn large_task_records_and_status_history_leave_a_complete_compact_digest() {
         let temp = tempfile::tempdir().unwrap();
-        let home = temp.path().to_owned();
-        let state = home.join("state");
-        fs::create_dir(&state).unwrap();
+        let paths = fixture_paths(temp.path());
         for index in 0..19 {
             let id = format!("task-{index:02}");
             let mut task = TaskRecord::new(
@@ -663,15 +676,15 @@ mod tests {
                 false,
                 "root".into(),
                 "root".into(),
-                home.to_string_lossy().into_owned(),
+                paths.home.to_string_lossy().into_owned(),
             );
             task.schedule.state = WorkState::WaitingHuman;
             task.schedule.waiting_condition = Some("the fixture decision".into());
             task.briefs[0].scope = "large-brief-payload ".repeat(15_000);
             let metadata = write_meta("kind=delivery\nharness=codex\n", &task).unwrap();
-            fs::write(state.join(format!("{id}.meta")), metadata).unwrap();
+            fs::write(paths.state.join(format!("{id}.meta")), metadata).unwrap();
             fs::write(
-                state.join(format!("{id}.status")),
+                paths.state.join(format!("{id}.status")),
                 format!(
                     "working: {}\nneeds-decision: fixture choice\n",
                     "é".repeat(20_000)
@@ -679,14 +692,6 @@ mod tests {
             )
             .unwrap();
         }
-        let paths = Paths {
-            root: home.clone(),
-            home: home.clone(),
-            data: home.join("data"),
-            state: state.clone(),
-            config: home.join("config"),
-            source_root: home,
-        };
         let mut output = String::new();
         state_digest(&mut output, &paths, 5);
         assert!(output.len() < 15_000, "digest length {}", output.len());
@@ -697,6 +702,81 @@ mod tests {
             19
         );
         assert!(output.contains("mx task-model inspect <task-id> --full --authority-state"));
-        assert!(output.contains(&state.join("task-18.status").display().to_string()));
+        assert!(output.contains(&paths.state.join("task-18.status").display().to_string()));
+    }
+
+    #[test]
+    fn long_context_and_backlog_have_bounded_excerpts_and_exact_lookup_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = fixture_paths(temp.path());
+        let context = paths.data.join("maintainer-shared.md");
+        fs::write(
+            &context,
+            format!("Visible prefix\n{}\nOmitted detail", "é🧰".repeat(500)),
+        )
+        .unwrap();
+        let mut output = String::new();
+        print_file(&mut output, &context, "Shared preferences");
+        assert!(output.contains("Visible prefix"));
+        assert!(output.contains(&format!("Open {} for the full context", context.display())));
+        assert!(!output.contains("Omitted detail"));
+        assert!(!output.contains('\u{fffd}'));
+        assert!(output.len() < CONTEXT_EXCERPT_BYTES + 512);
+
+        fs::write(paths.config.join("backlog-backend"), "manual\n").unwrap();
+        let mut items = String::from("# Backlog\n\n## Queued\n");
+        for index in 0..80 {
+            items.push_str(&format!(
+                "- [ ] queued-{index:02} - {}\n",
+                "task details ".repeat(9)
+            ));
+        }
+        fs::write(paths.data.join("backlog.md"), items).unwrap();
+        output.clear();
+        backlog(&mut output, &paths, 80);
+        assert!(output.contains("queued-00"));
+        assert!(!output.contains("queued-79"));
+        assert!(output.contains("bin/mx-backlog.sh list"));
+        assert!(output.contains("bin/mx-backlog.sh show <id>"));
+        assert!(output.len() < BACKLOG_EXCERPT_BYTES + 512);
+    }
+
+    #[test]
+    fn digest_keeps_recent_tasks_and_reports_omitted_orphan_logs() {
+        use std::fs::FileTimes;
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let temp = tempfile::tempdir().unwrap();
+        let paths = fixture_paths(temp.path());
+        for index in 0..=TASK_ROWS {
+            let path = paths.state.join(format!("task-{index:02}.meta"));
+            let mut file = fs::File::create(path).unwrap();
+            use std::io::Write;
+            writeln!(file, "kind=delivery\nharness=codex\nproject=fixture\nbackend=fixture\nwindow=test-pane\nworktree=/fixture/worktree").unwrap();
+            if index == TASK_ROWS {
+                writeln!(file, "canonical_model={{broken").unwrap();
+            }
+            file.set_times(
+                FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(index as u64 + 1)),
+            )
+            .unwrap();
+        }
+        for index in 0..=ORPHAN_STATUS_ROWS {
+            fs::write(
+                paths.state.join(format!("orphan-{index:02}.status")),
+                "omitted status text\n",
+            )
+            .unwrap();
+        }
+        let mut output = String::new();
+        state_digest(&mut output, &paths, 0);
+        assert_eq!(output.matches("\n--- task-").count(), TASK_ROWS);
+        assert_eq!(output.matches("\n--- orphan-").count(), ORPHAN_STATUS_ROWS);
+        assert!(!output.contains("--- task-00 ---"));
+        assert!(output.contains("worktree=/fixture/worktree"));
+        assert!(output.contains("Canonical metadata could not be parsed"));
+        assert!(output.contains("1 older task records omitted"));
+        assert!(output.contains("1 additional orphan logs omitted"));
+        assert!(!output.contains("omitted status text"));
     }
 }

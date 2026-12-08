@@ -14,10 +14,11 @@ enum SectionTab: String, CaseIterable, Identifiable {
 }
 
 enum WorkspaceSheet: Identifiable {
-    case setup, conversations(ChatHarness)
+    case setup, activity, conversations(ChatHarness)
     var id: String {
         switch self {
         case .setup: "workspace-setup"
+        case .activity: "workspace-activity"
         case .conversations(let harness): "conversations-\(harness.rawValue)"
         }
     }
@@ -63,7 +64,6 @@ extension PortfolioSnapshot {
     var filter = TaskFilter()
     var history = false
     var sheet: WorkspaceSheet?
-    var showingActivity = false
     private var promptSubscription: AnyCancellable?
     private(set) var prompts: [WorkspaceNotice] = []
     var attentionCount: Int { prompts.count + (store.snapshot?.attention.count ?? 0) }
@@ -275,7 +275,7 @@ private struct WorkspaceView: View {
                 if workspace.store.isStale && !workspace.demo {
                     Image(systemName: "clock.badge.exclamationmark").help("Showing the last available workspace update")
                 }
-                Button { workspace.showingActivity.toggle() } label: {
+                Button { workspace.sheet = .activity } label: {
                     let count = workspace.attentionCount
                     HStack {
                         Image(systemName: count > 0 ? "bell.badge" : "bell")
@@ -283,9 +283,6 @@ private struct WorkspaceView: View {
                     }
                 }.help("Workspace activity").accessibilityLabel("Workspace activity")
                     .accessibilityIdentifier("workspace-activity")
-                    .popover(isPresented: $workspace.showingActivity) {
-                        StatusPanel(workspace: workspace, notices: workspace.notices) { workspace.showingActivity = false }
-                    }
             }
         }
         .onAppear { registerWindow(open) }
@@ -293,6 +290,10 @@ private struct WorkspaceView: View {
             switch sheet {
             case .setup:
                 RuntimeSetup(workspace: workspace, restoreStatusItem: restoreStatusItem)
+            case .activity:
+                StatusPanel(workspace: workspace, notices: workspace.notices, inWorkspace: true) {
+                    workspace.sheet = nil
+                }
             case .conversations(let provider):
                 if provider != .codex {
                     ProviderHistory(provider: provider, controller: workspace.chat) { workspace.tab = .chat }

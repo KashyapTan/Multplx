@@ -32,6 +32,7 @@ private extension PortfolioTask {
 struct StatusPanel: View {
     let workspace: Workspace
     @ObservedObject var notices: Notices
+    var inWorkspace = false
     let openWorkspace: () -> Void
     @State private var scope: StatusScope?
 
@@ -113,7 +114,11 @@ struct StatusPanel: View {
 
             Divider()
             HStack(spacing: 12) {
-                Button("Open workspace", systemImage: "arrow.up.forward.app", action: openWorkspace)
+                if inWorkspace {
+                    Button("Done", action: openWorkspace).keyboardShortcut(.cancelAction)
+                } else {
+                    Button("Open workspace", systemImage: "arrow.up.forward.app", action: openWorkspace)
+                }
                 Spacer()
                 if !workspace.demo {
                     Button {

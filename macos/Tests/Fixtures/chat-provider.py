@@ -368,7 +368,7 @@ elif (invoked == "mx" and arguments[:2] == ["send", "--workspace-task"] and len(
     log("workspace-send", payload=payload)
     print(json.dumps({"schema": "mx-workspace-send.v1", "task": route["task"], "attempt": route["attempt"]}))
 elif (invoked == "mx" and arguments[:2] == ["send", "--workspace-console"] and len(arguments) == 3
-      and Path(arguments[2]).resolve() == home.resolve() and os.environ.get("MX_TEST_COMPOSER_VIZ")):
+      and Path(arguments[2]) == home.resolve() and os.environ.get("MX_TEST_COMPOSER_VIZ")):
     payload = json.load(sys.stdin)
     route = payload["route"]
     log("workspace-console", payload=payload)

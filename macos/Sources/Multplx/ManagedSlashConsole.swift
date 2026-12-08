@@ -35,6 +35,7 @@ struct ManagedSlashPane {
 
     static func connect(route: ManagedChatRoute, provider: ChatHarness, home: URL,
                         environment: [String: String]) async throws -> Self {
+        let home = try ChatRuntime.canonicalSlashHome(home)
         var env = environment
         for key in ["MX_TASK_ID", "MX_REPORT_STATE_OVERRIDE", "MX_STATE_OVERRIDE", "TMUX", "TMUX_PANE",
                     "HERDR_ENV", "HERDR_PANE_ID", "CMUX_WORKSPACE_ID", "CMUX_SURFACE_ID"] {
