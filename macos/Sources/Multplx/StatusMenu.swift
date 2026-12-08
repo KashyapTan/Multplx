@@ -33,6 +33,10 @@ enum WorkspaceWindow: Codable, Hashable { case main }
 
 @MainActor
 final class StatusMenu: NSObject, NSApplicationDelegate {
+    private enum ItemVisibility: String {
+        case visible, unavailable, hidden, occluded, outsideMenuArea, unknownDisplay
+    }
+
     let workspace = Workspace()
     private var openWorkspace: OpenWindowAction?
     private var statusItem: NSStatusItem?
@@ -81,41 +85,96 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
         return false
     }
 
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let menu = NSMenu()
+        let item = NSMenuItem(title: "Workspace Activity", action: #selector(openActivityInWorkspace), keyEquivalent: "")
+        item.target = self
+        menu.addItem(item)
+        return menu
+    }
+
     func restoreStatusItem() -> String {
         if let statusItem { statusItem.isVisible = true }
         else { installStatusItem() }
-        if visibleStatusButton() != nil { return "The Multplx menu bar item is visible." }
-        return "Check Multplx in System Settings → Menu Bar. If the menu bar is full, open Workspace Activity here or with Shift-Command-M."
+        let (_, visibility) = statusButton(logGeometry: true)
+        let fallback = "Open Workspace Activity from the toolbar or with Shift-Command-M."
+        switch visibility {
+        case .visible:
+            return "The Multplx menu bar item is visible."
+        case .outsideMenuArea:
+            return "The Multplx item is outside the display’s usable menu bar. \(fallback)"
+        case .occluded:
+            return "macOS reports that the Multplx item is obscured. \(fallback)"
+        case .unavailable, .hidden, .unknownDisplay:
+            return "Check Multplx in System Settings → Menu Bar. \(fallback)"
+        }
     }
 
     func showWorkspaceActivity() {
-        if visibleStatusButton() != nil {
+        if statusButton().button != nil {
             togglePopover()
         } else {
-            showWorkspace()
-            workspace.sheet = .activity
+            openActivityInWorkspace()
         }
     }
 
-    private func visibleStatusButton() -> NSStatusBarButton? {
-        guard let statusItem, statusItem.isVisible,
-              let button = statusItem.button, let window = button.window,
-              window.isVisible, window.occlusionState.contains(.visible), !button.isHidden else {
-            logger.debug("The registered status item has no visible window.")
-            return nil
+    @objc private func openActivityInWorkspace() {
+        showWorkspace()
+        workspace.sheet = .activity
+    }
+
+    private func statusButton(logGeometry: Bool = false) -> (button: NSStatusBarButton?, visibility: ItemVisibility) {
+        let button = statusItem?.button
+        let window = button?.window
+        let frame: NSRect? = if let button, let window {
+            window.convertToScreen(button.convert(button.bounds, to: nil))
+        } else { nil }
+        let screen = frame.flatMap { frame in
+            NSScreen.screens.first { $0.frame.contains(NSPoint(x: frame.midX, y: frame.midY)) }
+        } ?? window?.screen ?? NSScreen.main
+        let nominalThickness = NSStatusBar.system.thickness
+        let auxiliaryLeft = screen?.auxiliaryTopLeftArea
+        let auxiliaryRight = screen?.auxiliaryTopRightArea
+        let areas = screen.map { screen in
+            Self.usableMenuAreas(display: screen.frame, workArea: screen.visibleFrame, thickness: nominalThickness,
+                                 left: auxiliaryLeft, right: auxiliaryRight)
+        } ?? []
+        let itemVisible = statusItem?.isVisible == true
+        let windowVisible = window?.isVisible == true
+        let buttonHidden = button?.isHidden == true
+        let windowUnoccluded = window?.occlusionState.contains(.visible) == true
+        let visibility: ItemVisibility
+        if button == nil || window == nil { visibility = .unavailable }
+        else if !itemVisible || !windowVisible || buttonHidden { visibility = .hidden }
+        else if let frame, !frame.isEmpty, screen != nil {
+            if !Self.statusItemFits(frame, in: areas) { visibility = .outsideMenuArea }
+            else { visibility = windowUnoccluded ? .visible : .occluded }
+        } else { visibility = .unknownDisplay }
+        if logGeometry {
+            let buttonFrame = frame.map(NSStringFromRect) ?? "none"
+            let displayFrame = screen.map { NSStringFromRect($0.frame) } ?? "none"
+            let workArea = screen.map { NSStringFromRect($0.visibleFrame) } ?? "none"
+            let left = auxiliaryLeft.map(NSStringFromRect) ?? "none"
+            let right = auxiliaryRight.map(NSStringFromRect) ?? "none"
+            let menuAreas = areas.map(NSStringFromRect).joined(separator: ", ")
+            logger.notice("Restore status item: reason=\(visibility.rawValue, privacy: .public) itemVisible=\(itemVisible) buttonHidden=\(buttonHidden) windowVisible=\(windowVisible) windowUnoccluded=\(windowUnoccluded) frame=\(buttonFrame, privacy: .public) display=\(displayFrame, privacy: .public) workArea=\(workArea, privacy: .public) nominalThickness=\(nominalThickness) auxiliaryLeft=\(left, privacy: .public) auxiliaryRight=\(right, privacy: .public) usableMenuAreas=[\(menuAreas, privacy: .public)]")
         }
-        let frame = window.convertToScreen(button.convert(button.bounds, to: nil))
-        guard !frame.isEmpty, NSScreen.screens.contains(where: { screen in
-            guard screen.frame.contains(frame) else { return false }
-            let left = screen.auxiliaryTopLeftArea
-            let right = screen.auxiliaryTopRightArea
-            guard let left, let right, frame.minY >= left.minY else { return true }
-            return left.contains(frame) || right.contains(frame)
-        }) else {
-            logger.debug("Status item frame is outside the visible menu bar: \(NSStringFromRect(frame), privacy: .public)")
-            return nil
-        }
-        return button
+        return (visibility == .visible ? button : nil, visibility)
+    }
+
+    static func usableMenuAreas(display: NSRect, workArea: NSRect, thickness: CGFloat,
+                                left: NSRect?, right: NSRect?) -> [NSRect] {
+        // AppKit supplies the unobscured areas on either side of a camera notch in screen coordinates.
+        let auxiliary = [left, right].compactMap { $0?.intersection(display) }.filter { !$0.isEmpty }
+        if !auxiliary.isEmpty { return auxiliary }
+
+        // The display can reserve more room than the system status bar's nominal thickness.
+        let height = min(display.height, max(thickness, display.maxY - workArea.maxY))
+        return [NSRect(x: display.minX, y: display.maxY - height, width: display.width, height: height)]
+    }
+
+    static func statusItemFits(_ frame: NSRect, in areas: [NSRect]) -> Bool {
+        areas.contains { $0.insetBy(dx: -1, dy: -1).contains(frame) }
     }
 
     private func updateAttention() {

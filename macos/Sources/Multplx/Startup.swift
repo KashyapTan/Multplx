@@ -71,9 +71,15 @@ struct StartupReport: Decodable {
         let severity: String
         let name: String
         let message: String
+
+        var isPreviousSessionLock: Bool {
+            name == "session-lock" && message.hasPrefix("session lock owner ")
+                && message.hasSuffix("; retained for owned reconciliation")
+        }
     }
     let findings: [Finding]
     var problems: [Finding] { findings.filter { $0.severity == "FAIL" || $0.severity == "WARN" } }
+    var hasPreviousSessionLock: Bool { findings.contains(where: \.isPreviousSessionLock) }
 
     // These checks inspect and reconcile owned state without opening project directories.
     private static let localChecks = ["session-lock", "watcher-lock", "wake-queue-orphans"]
@@ -171,7 +177,12 @@ extension Workspace {
         guard !checking, let home else { return }
         checking = true
         diagnosticsWarning = nil
-        defer { checking = false }
+        defer {
+            checking = false
+            if chat.primaryProvider != nil && report?.hasPreviousSessionLock == true {
+                Task { await refreshPreviousSessionLock() }
+            }
+        }
         do {
             let launcher = try ChatRuntime.launcherURL()
             if full {
@@ -180,5 +191,17 @@ extension Workspace {
                 report = try await StartupReport.reconcile(launcher: launcher, home: home)
             }
         } catch { diagnosticsWarning = error.localizedDescription }
+    }
+
+    func refreshPreviousSessionLock() async {
+        guard !checking, report?.hasPreviousSessionLock == true, let home,
+              let launcher = try? ChatRuntime.launcherURL(),
+              let current = try? await StartupReport.inspect(launcher: launcher, home: home,
+                  check: "session-lock", repair: false, timeout: .seconds(8)),
+              let lock = current.findings.first(where: { $0.name == "session-lock" }),
+              !checking, self.home == home, let report else { return }
+        self.report = StartupReport(findings: report.findings.map {
+            $0.isPreviousSessionLock ? lock : $0
+        })
     }
 }

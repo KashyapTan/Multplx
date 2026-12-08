@@ -4,6 +4,28 @@ import SwiftTerm
 import Testing
 @testable import Multplx
 
+@Test @MainActor func menuBarGeometryUsesTheDisplayTopAndExcludesTheNotch() {
+    let display = CGRect(x: -500, y: 100, width: 1_000, height: 600)
+    let strip = CGRect(x: -500, y: 670, width: 1_000, height: 30)
+    let workArea = CGRect(x: -500, y: 100, width: 1_000, height: 570)
+    #expect(StatusMenu.usableMenuAreas(display: display, workArea: workArea, thickness: 22,
+                                     left: nil, right: nil) == [strip])
+    #expect(StatusMenu.usableMenuAreas(display: display, workArea: display, thickness: 30,
+                                     left: nil, right: nil) == [strip])
+}
+
+@Test @MainActor func statusItemFitsInFullHeightBesideCameraNotch() {
+    let display = CGRect(x: 0, y: 0, width: 1_512, height: 982)
+    let workArea = CGRect(x: 0, y: 0, width: 1_512, height: 949)
+    let left = CGRect(x: 0, y: 949, width: 663, height: 33)
+    let right = CGRect(x: 848, y: 949, width: 664, height: 33)
+    let areas = StatusMenu.usableMenuAreas(display: display, workArea: workArea, thickness: 22,
+                                         left: left, right: right)
+    #expect(areas == [left, right])
+    #expect(StatusMenu.statusItemFits(CGRect(x: 642, y: 954.5, width: 22, height: 22), in: areas))
+    #expect(!StatusMenu.statusItemFits(CGRect(x: 660, y: 954.5, width: 22, height: 22), in: areas))
+}
+
 @Test @MainActor
 func statusMarksUseTemplateRenderingAtMenuBarSize() {
     let mark = AppBrand.statusMark

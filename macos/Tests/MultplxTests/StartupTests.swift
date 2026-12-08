@@ -3,6 +3,15 @@ import Foundation
 import Testing
 @testable import Multplx
 
+@Test func startupRecognizesThePreviousOwnerWithoutMarkingUnreadableLocksAsRecoverable() {
+    let previous = StartupReport.Finding(severity: "FAIL", name: "session-lock",
+        message: "session lock owner 99468 is dead or not a verified harness; retained for owned reconciliation")
+    let unreadable = StartupReport.Finding(severity: "FAIL", name: "session-lock",
+        message: "session lock is unreadable; ownership remains unknown")
+    #expect(StartupReport(findings: [previous]).hasPreviousSessionLock)
+    #expect(!StartupReport(findings: [unreadable]).hasPreviousSessionLock)
+}
+
 @Test func startupOnlyRunsOwnedLocalChecks() async throws {
     let fixture = try ChatProviderFixture()
     let report = try await StartupReport.reconcile(launcher: fixture.launcher, home: fixture.home,

@@ -56,8 +56,12 @@ struct RuntimeSetup: View {
                             VStack(alignment: .leading, spacing: 12) {
                                 ForEach(report.problems.indices, id: \.self) { index in
                                     let item = report.problems[index]
-                                    Text(item.name).font(.headline)
+                                    Text(item.isPreviousSessionLock ? "Previous session lock" : item.name).font(.headline)
                                     Text(item.message).textSelection(.enabled)
+                                    if item.isPreviousSessionLock {
+                                        Text("Start or resume a managed conversation to claim the workspace during startup.")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
                                 }
                             }
                         }.frame(height: 160)

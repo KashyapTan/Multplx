@@ -65,6 +65,7 @@ extension PortfolioSnapshot {
     var history = false
     var sheet: WorkspaceSheet?
     private var promptSubscription: AnyCancellable?
+    private var primarySubscription: AnyCancellable?
     private(set) var prompts: [WorkspaceNotice] = []
     var attentionCount: Int { prompts.count + (store.snapshot?.attention.count ?? 0) }
     private var run: Task<Void, Never>?
@@ -92,6 +93,10 @@ extension PortfolioSnapshot {
             guard let self else { return }
             prompts = pending.map { WorkspaceNotice.prompt($0, home: self.home) }
             notices.update((store.snapshot?.attention.map(WorkspaceNotice.attention) ?? []) + prompts)
+        }
+        primarySubscription = chat.$primaryProvider.compactMap { $0 }.sink { [weak self] _ in
+            guard let self, self.report?.hasPreviousSessionLock == true else { return }
+            Task { await self.refreshPreviousSessionLock() }
         }
         store.onSnapshot = { [weak self] snapshot in
             guard let self else { return }

@@ -62,6 +62,7 @@ Multplx locates your home through the installed launcher and reconnects to a ver
 Otherwise Chat shows the provider picker as soon as the workspace is ready.
 Agents and Tasks read from the local Viz service over loopback.
 Startup checks session and watcher locks and the wake queue, including repairs for proven stale watcher locks and proven orphan wake rows. [System doctor](doctor.md)
+A stale primary lock remains available for the next managed conversation to claim during verified startup.
 Expand **Startup checks** in Workspace setup to inspect findings, or choose **Run diagnostics** for a full report that includes registered projects and worktrees.
 If macOS asks for access to Documents, respond to the prompt before retrying diagnostics.
 Ad hoc signed builds can prompt again after a rebuild.
@@ -123,9 +124,11 @@ A detached `tmux` session can keep running in both cases.
 Click the monochrome Multplx mark at the right of the macOS menu bar and choose **Open workspace** to bring the window back.
 The menu bar and Dock use the same Xpdite mark.
 If the mark is hidden, click Multplx in the Dock or reopen it from Spotlight.
+You can also Control-click Multplx in the Dock and choose **Workspace Activity**.
 Click **Workspace Activity** in the toolbar or press **Shift-Command-M** to open the same activity views.
 In **Workspace setup**, **Restore menu bar item** checks the item's visibility.
 On macOS 26, check that Multplx is enabled in **System Settings → Menu Bar** and make space in the menu bar if it is full.
+When the mark is visible, hold Command and drag it to move it within the menu bar. [Apple menu bar guide](https://support.apple.com/guide/mac-help/mchlp1446/mac)
 
 ## If the workspace disconnects
 
