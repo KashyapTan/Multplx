@@ -65,30 +65,42 @@ extension MultplxUITests {
         chooseGraphNode("Nested Fixture Worker", in: app)
         app.buttons["graph-agent-message"].click()
         let graph = composer("graph-composer", in: app)
+        try require(graph, timeout: 5, message: "The nested worker Graph composer did not open")
         graph.click()
         graph.typeText("/")
-        XCTAssertTrue(app.buttons["graph-composer-slash-access"].waitForExistence(timeout: 5))
+        try require(app.buttons["graph-composer-slash-access"], timeout: 5, message: "The Claude command list did not open")
         XCTAssertFalse(app.buttons["graph-composer-slash-daybreak"].exists)
         graph.typeText("eff")
         let effort = app.buttons["graph-composer-slash-effort"]
-        XCTAssertTrue(effort.waitForExistence(timeout: 5))
+        try require(effort, timeout: 5, message: "The Graph composer did not offer /effort")
         effort.click()
         let graphCommand = try await waitForComposerCall(method: "worker-slash", containing: "/effort")
         XCTAssertEqual(graphCommand["pane"] as? String, "%101")
         let route = try await waitForComposerCall(method: "workspace-console", containing: "attempt-nested")
         try assertManagedRoute(route, task: "nested", home: owner)
         XCTAssertEqual((route["payload"] as? [String: Any])?["harness"] as? String, "claude")
-        app.buttons["Back to chat"].click()
-        app.buttons["Cancel"].click()
+        let graphPrompt = try await composerCall(method: "workspace-send", containing: "/effort")
+        XCTAssertNil(graphPrompt)
+        let closeConsole = app.buttons["Back to chat"]
+        try require(closeConsole, timeout: 5, message: "The provider console did not open")
+        closeConsole.click()
+        try requireDismissal(of: closeConsole, message: "The provider console did not close")
+        let cancelGraph = app.buttons["Cancel"]
+        try require(cancelGraph, timeout: 5, message: "The Graph composer did not return after closing the console")
+        cancelGraph.click()
+        try requireDismissal(of: graph, message: "The Graph composer did not close")
         app.typeKey("1", modifierFlags: .command)
 
-        let chat = app.buttons["worker-chat-" + owner.path + "#task:nested"]
-        XCTAssertTrue(chat.waitForExistence(timeout: 8))
+        let chat = workerChatButton(taskKey: owner.path + "#task:nested", in: app)
+        try require(chat, timeout: 8, message: "Chat did not show the selected nested worker conversation button")
         chat.click()
         let worker = composer("worker-composer", in: app)
+        try require(worker, timeout: 5, message: "The nested worker Chat composer did not open")
         worker.click()
         worker.typeText("/mo")
-        app.buttons["worker-composer-slash-model"].click()
+        let model = app.buttons["worker-composer-slash-model"]
+        try require(model, timeout: 5, message: "The worker Chat composer did not offer /model")
+        model.click()
         let chatCommand = try await waitForComposerCall(method: "worker-slash", containing: "/model")
         XCTAssertEqual(chatCommand["pane"] as? String, "%101")
         let prompt = try await composerCall(method: "workspace-send", containing: "/model")
@@ -260,8 +272,7 @@ extension MultplxUITests {
         let fixture = try composerFixture()
         let app = try launch(demo: false, connectedChat: true, composerGraph: true)
         let owner = fixture.appendingPathComponent("Workspace/Coordinator Home")
-        let chatID = "worker-chat-" + owner.path + "#task:nested"
-        let chat = app.buttons.matching(NSPredicate(format: "identifier == %@", chatID)).firstMatch
+        let chat = workerChatButton(taskKey: owner.path + "#task:nested", in: app)
         XCTAssertTrue(chat.waitForExistence(timeout: 20))
         chat.click()
 
@@ -334,6 +345,12 @@ extension MultplxUITests {
     @MainActor
     private func composer(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
         app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
+
+    @MainActor
+    private func workerChatButton(taskKey: String, in app: XCUIApplication) -> XCUIElement {
+        // Pass the path-qualified task key as a literal identifier to XCTest.
+        app.buttons.matching(NSPredicate(format: "identifier == %@", "worker-chat-" + taskKey)).firstMatch
     }
 
     @MainActor
@@ -436,9 +453,9 @@ extension MultplxUITests {
     }
 
     @MainActor
-    private func requireDismissal(of picker: XCUIElement, file: StaticString = #filePath, line: UInt = #line) throws {
-        _ = try XCTUnwrap(picker.waitForNonExistence(timeout: 5) ? true : nil,
-                          "The settings picker did not dismiss after Apply", file: file, line: line)
+    private func requireDismissal(of element: XCUIElement, message: String = "The settings picker did not dismiss after Apply",
+                                  file: StaticString = #filePath, line: UInt = #line) throws {
+        _ = try XCTUnwrap(element.waitForNonExistence(timeout: 5) ? true : nil, message, file: file, line: line)
     }
 
     private func composerCall(method: String, containing text: String) async throws -> [String: Any]? {
