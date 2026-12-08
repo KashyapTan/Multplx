@@ -119,7 +119,9 @@ struct SlashConsoleSession {
 }
 
 struct SlashTerminalInput {
-    let snapshot: () -> (screen: SlashTerminalScreen, x: Int, hasDraft: Bool)?
+    typealias Snapshot = (screen: SlashTerminalScreen, x: Int, hasDraft: Bool)
+
+    let snapshot: () -> Snapshot?
     let send: (String) -> Void
 }
 

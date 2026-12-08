@@ -59,15 +59,17 @@ struct SlashCommandTests {
         let fixture = try ChatProviderFixture()
         var environment = fixture.environment
         environment["MX_TEST_COMPOSER_VIZ"] = "1"
+        environment["MX_TEST_WORKER_HERDR_TERMINAL"] = "term_fixture"
+        environment["MX_HERDR_BIN"] = "/usr/bin/true"
         let owner = fixture.home.appendingPathComponent("Coordinator Home")
         let route = ManagedChatRoute(task: "nested", ownerHome: owner.path,
                                      ownerState: owner.appendingPathComponent("state").path,
                                      attempt: "attempt-nested", generation: 1, revision: 3,
-                                     backend: "tmux", endpoint: "session:mx-nested")
+                                     backend: "herdr", endpoint: "fixture:w1:p1")
         let pane = try await ManagedSlashPane.connect(route: route, provider: .claude, home: fixture.home,
                                                        environment: environment)
         let session = try await pane.session()
-        #expect(session.command?.arguments.last == "%101")
+        #expect(session.command?.arguments.last == "term_fixture")
         let activate = try #require(session.activateInTerminal)
         let rule = "────────────────"
         var draft = ""
@@ -91,6 +93,32 @@ struct SlashCommandTests {
         try fixture.unmark("worker-terminal-stale")
         try await activate(SlashInvocation("/model"), input)
         #expect(sent == ["/model", "\r"])
+        #expect(fixture.calls("workspace-send").isEmpty)
+    }
+
+    @Test @MainActor func tmuxWorkerCommandsReadAndWriteTheVerifiedPaneWithoutAnAttachedClient() async throws {
+        let fixture = try ChatProviderFixture()
+        let console = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/console-provider.py")
+        let executable = fixture.root.appendingPathComponent("slash-tmux")
+        try FileManager.default.copyItem(at: console, to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        var environment = fixture.environment
+        environment["MX_TEST_COMPOSER_VIZ"] = "1"
+        environment["MX_TMUX_BIN"] = executable.path
+        let owner = fixture.home.appendingPathComponent("Coordinator Home")
+        let route = ManagedChatRoute(task: "nested", ownerHome: owner.path,
+                                     ownerState: owner.appendingPathComponent("state").path,
+                                     attempt: "attempt-nested", generation: 1, revision: 3,
+                                     backend: "tmux", endpoint: "session:mx-nested")
+        let pane = try await ManagedSlashPane.connect(route: route, provider: .claude, home: fixture.home,
+                                                       environment: environment)
+        let session = try await pane.session()
+        let activate = try #require(session.activate)
+        try await activate(SlashInvocation("/model"))
+        let command = try #require(fixture.calls("worker-slash").last)
+        #expect(command["command"] as? String == "/model")
+        #expect(command["pane"] as? String == "%101")
         #expect(fixture.calls("workspace-send").isEmpty)
     }
 

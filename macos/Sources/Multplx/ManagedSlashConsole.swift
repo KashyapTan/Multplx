@@ -57,7 +57,9 @@ struct ManagedSlashPane {
                pane.hasPrefix("%"), UInt64(pane.dropFirst()) != nil,
                let tmux = executable("tmux", override: "MX_TMUX_BIN") {
                 let arguments = ["-S", socket, "attach-session", "-f", "active-pane", "-t", pane]
-                return SlashConsoleSession(command: (tmux, arguments, environment), activateInTerminal: activate)
+                return SlashConsoleSession(command: (tmux, arguments, environment), activate: { invocation in
+                    try await activateTmux(invocation, tmux: tmux, socket: socket, pane: pane)
+                })
             }
         case "herdr":
             if let session = binding.session, let terminal = binding.terminal,
@@ -116,42 +118,83 @@ struct ManagedSlashPane {
 
     @MainActor
     private func activate(_ invocation: SlashInvocation, input: SlashTerminalInput) async throws {
+        try await drive(invocation, read: { input.snapshot() }, write: { input.send($0) })
+    }
+
+    private func activateTmux(_ invocation: SlashInvocation, tmux: URL, socket: String, pane: String) async throws {
+        func run(_ arguments: [String]) async throws -> String {
+            String(decoding: try await ChatRuntime.command(tmux, ["-S", socket] + arguments, environment: environment),
+                   as: UTF8.self)
+        }
+        try await drive(invocation, read: {
+            let coordinates = try await run(["display-message", "-p", "-t", pane,
+                                             "#{pane_id} #{pane_dead} #{pane_in_mode} #{cursor_x} #{cursor_y}"])
+            let fields = coordinates.split(whereSeparator: \.isWhitespace)
+            guard fields.count == 5, fields[0] == pane, fields[1] == "0", fields[2] == "0",
+                  let x = Int(fields[3]), let y = Int(fields[4]) else { return nil }
+            let capture = try await run(["capture-pane", "-p", "-t", pane])
+            let screen = SlashTerminalScreen(capture, y: y)
+            var hasDraft = false
+            if screen.isEmptyPrompt(provider: provider, x: x) {
+                let row = String(y)
+                let styled = try await run(["capture-pane", "-e", "-p", "-t", pane, "-S", row, "-E", row])
+                let plain = try await ChatRuntime.command(
+                    PortfolioRuntime.defaultExecutable(environment: environment),
+                    ["primitive", "composer-strip-ghost"], environment: environment, input: Data(styled.utf8)
+                )
+                let content = String(decoding: plain, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                hasDraft = !content.isEmpty && content != SlashTerminalScreen.promptMarker(for: provider)
+            }
+            return (screen, x, hasDraft)
+        }, write: { text in
+            try await verify()
+            if text == "\r" {
+                _ = try await run(["send-keys", "-t", pane, "Enter"])
+            } else {
+                _ = try await run(["send-keys", "-t", pane, "-l", "--", text])
+            }
+        })
+    }
+
+    @MainActor
+    private func drive(_ invocation: SlashInvocation, read: () async throws -> SlashTerminalInput.Snapshot?,
+                       write: (String) async throws -> Void) async throws {
         let name = provider == .codex && invocation.name == "effort" ? "model" : invocation.name
         guard invocation.name != "effort" || provider != .codex || invocation.arguments.isEmpty else {
             throw ChatFailure.unavailable("Open /effort without an argument to choose Codex reasoning effort.")
         }
         // SwiftTerm starts its client before the backend sends the first live frame.
         for _ in 0..<8 {
-            if let start = input.snapshot(), !start.hasDraft,
+            if let start = try await read(), !start.hasDraft,
                start.screen.isEmptyPrompt(provider: provider, x: start.x) { break }
             try await Task.sleep(for: .milliseconds(125))
         }
         try await verify()
-        guard let start = input.snapshot(), !start.hasDraft, start.screen.isEmptyPrompt(provider: provider, x: start.x) else {
+        guard let start = try await read(), !start.hasDraft, start.screen.isEmptyPrompt(provider: provider, x: start.x) else {
             throw ChatFailure.unavailable("The provider console is busy or its composer is in use. Finish there, then try the command again.")
         }
         let command = "/" + name
-        input.send(command)
+        try await write(command)
         if invocation.isBrowser { return }
         for _ in 0..<8 {
             try await Task.sleep(for: .milliseconds(100))
-            if let draft = input.snapshot(), draft.screen.hasDraft(command, provider: provider),
+            if let draft = try await read(), draft.screen.hasDraft(command, provider: provider),
                draft.screen.selects(name, provider: provider) { break }
         }
         try await verify()
-        guard let draft = input.snapshot(), draft.screen.hasDraft(command, provider: provider),
+        guard let draft = try await read(), draft.screen.hasDraft(command, provider: provider),
               draft.screen.selects(name, provider: provider) else {
             throw ChatFailure.unavailable("The command is in the provider console. Check its live suggestions before submitting it.")
         }
         if !invocation.arguments.isEmpty {
-            input.send(" " + invocation.arguments)
+            try await write(" " + invocation.arguments)
             try await Task.sleep(for: .milliseconds(125))
             try await verify()
-            guard let draft = input.snapshot(),
+            guard let draft = try await read(),
                   draft.screen.hasDraft(command + " " + invocation.arguments, provider: provider) else {
                 throw ChatFailure.unavailable("Review the command and its arguments in the provider console before submitting.")
             }
         }
-        input.send("\r")
+        try await write("\r")
     }
 }

@@ -1,39 +1,43 @@
 #!/usr/bin/python3
 """Synthetic provider attached through the native app's tmux console path."""
 
-import os
 import json
+import os
 from pathlib import Path
 import signal
 import sys
-import tty
 
 
 root = Path(os.environ["MX_TEST_CHAT_ROOT"])
 enabled = os.environ.get("MX_TEST_CONSOLE_FIXTURE") == "1"
 command = sys.argv[3] if len(sys.argv) > 3 else ""
-if command == "attach-session" and sys.argv[2] == str(root / "worker-slash.sock"):
-    pane = sys.argv[-1]
+if sys.argv[2:3] == [str(root / "worker-slash.sock")]:
+    pane = sys.argv[sys.argv.index("-t") + 1]
     marker = "❯" if pane == "%101" else "›"
     rule = "─" * 42
-    tty.setraw(0)
-    draft = ""
-    while True:
-        row = f"\r\n{rule}" if draft == "" else f"{marker} {draft}  Choose an option\r\n{rule}"
-        visible_draft = draft or "\033[2mTry a task\033[0m"
-        print(f"\033[2J\033[H{row}\r\n{marker} {visible_draft}\r\n{rule}\033[3;{3 + len(draft)}H",
-              end="", flush=True)
-        block = os.read(0, 4096)
-        if not block:
-            break
-        if b"\r" in block:
+    path = root / f"worker-slash-{pane}.txt"
+    draft = path.read_text() if path.is_file() else ""
+    if command == "display-message":
+        print(f"{pane} 0 0 {2 + len(draft)} {2 if draft else 1}")
+    elif command == "capture-pane":
+        if "-e" in sys.argv:
+            print(f"{marker} \033[2mTry a task\033[0m")
+        elif draft:
+            print(f"{marker} {draft}  Choose an option\n{rule}\n{marker} {draft}\n{rule}")
+        else:
+            print(f"{rule}\n{marker} Try a task\n{rule}")
+    elif command == "send-keys":
+        if sys.argv[-1] == "Enter":
             with (root / "calls.jsonl").open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps({"method": "worker-slash", "pane": pane, "command": draft}) + "\n")
-            print("\033[2J\033[HSelect Model and Reasoning Effort", end="", flush=True)
-            while os.read(0, 4096):
-                pass
-            break
-        draft += block.decode()
+            path.write_text("")
+        else:
+            path.write_text(draft + sys.argv[-1])
+    elif command == "attach-session":
+        print(f"{rule}\r\n{marker} Try a task\r\n{rule}", flush=True)
+        signal.pause()
+    else:
+        sys.exit(1)
     sys.exit(0)
 
 if command == "has-session":

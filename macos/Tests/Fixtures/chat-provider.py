@@ -388,6 +388,8 @@ elif (invoked == "mx" and arguments[:2] == ["send", "--workspace-console"] and l
 elif invoked == "mx" and arguments[0] == "viz" and os.environ.get("MX_TEST_CHAT_VIZ_EXECUTABLE"):
     runtime_executable = os.environ["MX_TEST_CHAT_VIZ_EXECUTABLE"]
     os.execv(runtime_executable, [runtime_executable] + arguments)
+elif invoked == "mx" and arguments == ["primitive", "composer-strip-ghost"]:
+    print(sys.stdin.read().split("\033[2m", 1)[0])
 elif invoked == "mx" and arguments[0] == "primary-observation":
     log("primary-observation", args=arguments)
     live = flag("live")
