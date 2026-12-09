@@ -42,6 +42,7 @@ Run the native UI suite from a logged-in macOS desktop with full Xcode selected.
 
 XCTest drives the signed app with controlled fixtures and saves its results in an `.xcresult` bundle.
 It covers graph navigation, task search and previews, automatic workspace setup, provider selection, saved conversations, and sending a message to a fixture provider.
+It also exercises editing and retrying user messages, including keeping the original transcript, attachments, and any open draft.
 It opens the menu bar from Finder with the workspace window closed, checks each activity view, and verifies that menu actions reopen the workspace.
 It also checks that a fixture provider console fits the display, follows light and dark appearance, and updates the provider's terminal when you change the text size.
 The Mac CI job runs alongside the other Multplx jobs and shares one signed app build across the bundle, packaged-runtime, and UI checks.
@@ -89,6 +90,18 @@ For a primary started in a terminal without tmux, use the original terminal to c
 Use the terminal for sign-in, folder access and hook reviews.
 The console sheet adapts to the available space on the display and follows the app's light or dark appearance.
 
+Open **Chat appearance** to pick **Fit Window**, **Comfortable**, or **Compact** and set the chat text size between 12 and 24 points.
+Click the point size to reset it to 16 points.
+Multplx remembers these preferences and uses them in the main conversation, worker chats, and saved conversation previews.
+Message rows show timestamps when available and label assistant responses with the model reported for that turn.
+Use the copy button below a message to copy its text.
+
+In a connected native chat, use **Edit message** to revise the text of an earlier user message, or **Retry message** to send the same message again.
+Both actions ask you to confirm before sending a new turn and keep the original conversation, saved attachments, and unsent composer draft intact.
+The provider receives the new message in its current session, so an earlier request can run again.
+The same actions are available for sent messages in worker chats with a verified direct route.
+Saved conversation previews are read-only, and the actions are unavailable for provider commands, internal messages, and messages with missing input.
+
 Use **+** in a message composer to attach files, or paste a file, screenshot, or text from the clipboard.
 File names appear above the draft, with previews for images and a remove button for each attachment.
 Press Return to send or Shift-Return to add a line.
@@ -97,6 +110,11 @@ Codex receives images as native inputs when its app-server connection supports t
 Text-only delivery includes the saved local paths and asks the selected agent to open the files or view the images.
 Use **−** and **+** to change the console text size, or click the point size to reset it to 13 points.
 Multplx remembers the text size and updates the provider's terminal rows and columns when the console or its text changes size.
+
+In native Codex Chat, the controls below the draft open the model and reasoning effort pickers.
+For a managed console connection, Multplx opens Codex's picker in the verified console.
+Hover over the context ring to see the context window percentage and token counts when Codex reports them.
+The ring shows an unavailable state while those measurements are missing.
 
 ### Slash commands
 

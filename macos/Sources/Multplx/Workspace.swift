@@ -207,6 +207,10 @@ private struct WorkspaceView: View {
     let restoreStatusItem: () -> String
     @Environment(\.openWindow) private var open
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("chatReadingWidth") private var chatReadingWidth = ChatReadingWidth.fitWindow
+    @AppStorage("chatTextSize") private var chatTextSize = ChatLayout.defaultTextSize
+
+    private var showsChat: Bool { workspace.tab == .chat && !workspace.demo && workspace.home != nil }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -229,7 +233,8 @@ private struct WorkspaceView: View {
                     ChatView(controller: workspace.chat,
                              workers: (snapshot?.active ?? []).map { WorkerChatTarget(task: $0, statePath: snapshot?.statePath) },
                              onWorker: workspace.showTask, onHistory: workspace.resumeConversation,
-                             onWorkerMessage: workspace.send)
+                             onWorkerMessage: workspace.send,
+                             readingWidth: $chatReadingWidth, textSize: $chatTextSize)
                     .visibleTab(workspace.tab == .chat)
                 }
                 if let snapshot = workspace.store.snapshot {
@@ -258,6 +263,7 @@ private struct WorkspaceView: View {
         .frame(minWidth: 850, minHeight: 540)
         .environmentObject(workspace.chat)
         .tint(.primary)
+        .background(ChatTitlebarBackground(showsSidebar: showsChat).allowsHitTesting(false).accessibilityHidden(true))
         .toolbar {
             ToolbarItem(placement: .principal) {
                 WorkspaceNavigation(selection: $workspace.tab)
@@ -309,6 +315,8 @@ private struct WorkspaceView: View {
                 }
             }
         }
+        .environment(\.chatReadingWidth, chatReadingWidth)
+        .environment(\.chatTextSize, CGFloat(min(max(chatTextSize, ChatLayout.textSizes.lowerBound), ChatLayout.textSizes.upperBound)))
     }
 }
 

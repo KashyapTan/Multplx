@@ -124,11 +124,29 @@ struct SavedConversation: Identifiable, Hashable {
                 try Task.checkCancellation()
                 guard reading == operation else { return }
                 guard let turns = page["data"] as? [ChatObject] else { throw WorkspaceFailure("Invalid conversation page.") }
-                messages += turns.flatMap { ($0["items"] as? [ChatObject] ?? []).compactMap(ChatTranscript.visibleItem) }
+                messages += turns.flatMap(ChatTranscript.visibleTurn)
                     .filter { seen.insert($0.id).inserted }
                 cursor = page["nextCursor"] as? String
                 if let cursor, !cursors.insert(cursor).inserted { throw WorkspaceFailure("Codex history pagination repeated a page.") }
             } while cursor != nil
+            if let providerHome, !messages.isEmpty,
+               let result = try? await rpc.request("thread/read", ["threadId": id, "includeTurns": false]),
+               let thread = result["thread"] as? ChatObject, thread["id"] as? String == id,
+               let path = thread["path"] as? String, path.hasPrefix("/"), reading == operation {
+                let ids = Set(messages.map(\.id))
+                let reader = Task.detached(priority: .utility) {
+                    ChatRolloutObserver.historyMetadata(in: URL(fileURLWithPath: path), codexHome: providerHome,
+                                                       threadID: id, ids: ids)
+                }
+                let metadata = await withTaskCancellationHandler {
+                    await reader.value
+                } onCancel: {
+                    reader.cancel()
+                }
+                if reading == operation, !Task.isCancelled {
+                    messages = ChatTranscript.enriched(messages, with: metadata)
+                }
+            }
         } catch {
             if reading == operation && !Task.isCancelled { self.error = error.localizedDescription }
         }
@@ -181,13 +199,8 @@ struct ConversationHistory: View {
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 20) {
-                            ForEach(library.messages) { message in
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text(message.role == .user ? "You" : "Orchestrator").font(.headline)
-                                    Text(verbatim: message.text).textSelection(.enabled).lineSpacing(3)
-                                }
-                            }
-                        }.frame(maxWidth: .infinity, alignment: .leading).padding(24)
+                            ChatMessageRows(messages: library.messages)
+                        }.chatConversationColumn().padding(.vertical, 24)
                     }.id(selected)
                 }
             }

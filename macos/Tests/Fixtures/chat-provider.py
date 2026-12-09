@@ -10,6 +10,7 @@ from pathlib import Path
 import struct
 import subprocess
 import sys
+import time
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -46,12 +47,33 @@ def event(method, **params):
     return {"method": method, "params": dict({"threadId": thread}, **params)}
 
 
-def user(item_id, text):
-    return {"type": "userMessage", "id": item_id, "content": [{"type": "text", "text": text}]}
+def user(item_id, text, **fields):
+    return {"type": "userMessage", "id": item_id, "content": [{"type": "text", "text": text}], **fields}
 
 
-def agent(item_id, text):
-    return {"type": "agentMessage", "id": item_id, "text": text}
+def agent(item_id, text, **fields):
+    return {"type": "agentMessage", "id": item_id, "text": text, **fields}
+
+
+def metadata_rollout(name, thread_id, assistant_id):
+    path = Path(codex_home) / "sessions" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    records = [
+        {"type": "session_meta", "payload": {"id": thread_id}},
+        {"type": "turn_context", "payload": {"model": "fixture-historical", "effort": "low"}},
+        {"type": "response_item", "timestamp": "2026-07-08T14:30:05.789Z", "payload": {
+            "id": assistant_id, "type": "message", "role": "assistant",
+            "content": [{"type": "output_text", "text": "A historical answer"}],
+        }},
+    ]
+    path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+    return str(path)
+
+
+def token_usage(turn_id, used=34_000, limit=258_400, **params):
+    return event("thread/tokenUsage/updated", turnId=turn_id, tokenUsage={
+        "last": {"totalTokens": used}, "total": {"totalTokens": 980_000}, "modelContextWindow": limit,
+    }, **params)
 
 
 def remote_frame(payload, opcode=1):
@@ -121,8 +143,12 @@ def proxy():
                        respond(request, data=[thread]) if params.get("cursor") == "more"
                        else respond(request, data=[other], nextCursor="more")]
         elif method == "thread/resume":
-            replies = [respond(request, thread={"id": thread, "status": {"type": "idle"}},
-                               model=model, modelProvider="fixture-provider", reasoningEffort=effort)]
+            path = metadata_rollout("native-history.jsonl", thread, "previous-answer")
+            replies = [respond(request, thread={"id": thread, "status": {"type": "idle"}, "path": path},
+                               model=model, modelProvider="fixture-provider", reasoningEffort=effort),
+                       token_usage("previous-turn"), token_usage("wrong-turn", used=900_000, threadId=other)]
+        elif method == "thread/read":
+            replies = [respond(request, thread={"id": thread, "model": model, "reasoningEffort": effort})]
         elif method == "model/list":
             primary = {"model": "fixture-primary", "displayName": "Fixture Primary", "description": "Primary fixture model",
                        "defaultReasoningEffort": "medium", "supportedReasoningEfforts": [
@@ -146,7 +172,7 @@ def proxy():
         elif method == "thread/items/list":
             replies = [reject(request, -32601, "Use turns instead")]
         elif method == "thread/turns/list":
-            replies = [respond(request, data=[{"items": [user("previous", "Previous request"),
+            replies = [respond(request, data=[{"items": [user("previous", "Previous request", startedAtMs=1783521000000),
                                                          agent("previous-answer", "Previous response")]}])]
         elif method == "thread/queue/list":
             replies = [respond(request, data=[{}] * queue_count)]
@@ -165,15 +191,20 @@ def proxy():
                            respond(request, turn={"id": turn_id, "status": "inProgress"})]
             elif message == "Send from the Mac app":
                 replies = [event("turn/started", turn={"id": turn_id}),
-                           event("item/completed", item=user("ui-user", message)),
+                           event("item/completed", item=user("ui-user", message, startedAtMs=1783521008000)),
                            event("item/completed", item=user("ui-internal", "\u2063MULTPLX_OP: Fixture internal operational message")),
                            event("item/completed", item={"type": "commandExecution", "id": "ui-tool",
                                                          "command": "Fixture internal tool command"}),
+                           event("item/started", item=agent("ui-response", "", startedAtMs=1783521009000)),
                            event("item/agentMessage/delta", itemId="ui-response", delta="Streamed reply "),
                            event("item/agentMessage/delta", itemId="ui-response", delta="from the fixture."),
+                           token_usage(turn_id, used=41_000),
                            event("turn/completed", turn={"id": turn_id}),
                            respond(request, turn={"id": turn_id, "status": "completed"})]
             elif message.startswith("Composer root"):
+                deadline = time.monotonic() + 5
+                while flag("hold-replay-response") and time.monotonic() < deadline:
+                    time.sleep(0.02)
                 item = {"type": "userMessage", "id": turn_id, "content": params["input"]}
                 replies = [event("turn/started", turn={"id": turn_id}),
                            event("item/completed", item=item),
@@ -220,8 +251,13 @@ def stdio():
         if method == "initialize":
             replies = [respond(request, codexHome=codex_home)]
         elif method == "thread/read":
-            rollout = Path(codex_home) / "sessions" / "rollout.jsonl"
-            replies = [respond(request, thread={"id": thread, "path": str(rollout)})]
+            if flag("saved-history-metadata"):
+                selected = params["threadId"]
+                path = metadata_rollout("saved-history.jsonl", selected, "last")
+                replies = [respond(request, thread={"id": selected, "path": path})]
+            else:
+                rollout = Path(codex_home) / "sessions" / "rollout.jsonl"
+                replies = [respond(request, thread={"id": thread, "path": str(rollout)})]
         elif method == "thread/list":
             if flag("hold-list"):
                 continue
@@ -245,7 +281,7 @@ def stdio():
             if held:
                 replies.append(respond(held, data=[{"items": [agent("stale-read", "Stale read")]}]))
                 held = None
-            first = user("first", "Saved request")
+            first = user("first", "Saved request", startedAtMs=1783521000000)
             items = [first, agent("last", "Saved answer")] if params.get("cursor") else [
                 first, user("private", "\u2063MULTPLX_OP: Private"), {"type": "commandExecution", "id": "tool"}]
             result = {"data": [{"items": items}]}
@@ -361,11 +397,15 @@ elif invoked == "codex" and arguments[0] == "serve-composer-viz":
     serve_composer_viz()
 elif invoked == "mx" and arguments[0] == "viz" and os.environ.get("MX_TEST_COMPOSER_VIZ"):
     print((root / "composer-viz-url").read_text(encoding="utf-8"))
+elif invoked == "mx" and arguments[:2] == ["task-session", "inspect"] and (root / "worker-receipt.json").is_file():
+    print((root / "worker-receipt.json").read_text(encoding="utf-8"))
 elif (invoked == "mx" and arguments[:2] == ["send", "--workspace-task"] and len(arguments) == 3
       and Path(arguments[2]).resolve() == home.resolve() and os.environ.get("MX_TEST_COMPOSER_VIZ")):
     payload = json.load(sys.stdin)
     route = payload["route"]
     log("workspace-send", payload=payload)
+    if flag("worker-send-uncertain"):
+        sys.exit("error: message may still be in the selected agent's terminal composer; check it before retrying")
     print(json.dumps({"schema": "mx-workspace-send.v1", "task": route["task"], "attempt": route["attempt"]}))
 elif (invoked == "mx" and arguments[:2] == ["send", "--workspace-console"] and len(arguments) == 3
       and Path(arguments[2]) == home.resolve() and os.environ.get("MX_TEST_COMPOSER_VIZ")):

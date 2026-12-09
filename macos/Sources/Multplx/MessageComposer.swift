@@ -4,8 +4,17 @@ import SwiftUI
 private enum ComposerMetrics {
     static let controlSize: CGFloat = 34
     static let controlSpacing: CGFloat = 6
-    static let fontSize: CGFloat = 14
     static let verticalTextInset: CGFloat = 8
+}
+
+enum MessageComposerLayout {
+    case inline
+    case primary(ChatSessionTelemetry?)
+
+    var isPrimary: Bool {
+        if case .primary = self { return true }
+        return false
+    }
 }
 
 struct MessageComposer: View {
@@ -15,12 +24,14 @@ struct MessageComposer: View {
     var editorHeight: CGFloat? = nil
     var focusOnAppear = false
     var slash: ComposerSlashContext? = nil
+    var layout: MessageComposerLayout = .inline
     var canSend: (String, [ChatAttachment]) -> Bool = { _, _ in true }
     var onCancel: (() -> Void)? = nil
     var onSent: (() -> Void)? = nil
     let onSend: (String, [ChatAttachment]) async throws -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.chatTextSize) private var textSize
     @State private var draft = ""
     @State private var attachments: [ChatAttachment] = []
     @State private var releasedAttachmentIDs: Set<UUID> = []
@@ -45,6 +56,7 @@ struct MessageComposer: View {
         guard let slash, hiddenSuggestionsFor != draft, attachments.isEmpty else { return [] }
         return HarnessSlashCatalog.suggestions(for: slash.provider, input: draft)
     }
+    private var cornerRadius: CGFloat { layout.isPrimary ? 16 : 13 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -56,60 +68,15 @@ struct MessageComposer: View {
                 if !attachments.isEmpty {
                     AttachmentRow(attachments: attachments, onRemove: remove)
                         .disabled(busy)
-                        .padding(.leading, ComposerMetrics.controlSize + ComposerMetrics.controlSpacing)
+                        .padding(.leading, layout.isPrimary ? 6 : ComposerMetrics.controlSize + ComposerMetrics.controlSpacing)
                         .transition(.opacity.combined(with: .offset(y: 3)))
                 }
-                HStack(alignment: .top, spacing: ComposerMetrics.controlSpacing) {
-                    Button(action: pickFiles) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 14, weight: .medium))
-                            .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(busy)
-                    .help("Attach files")
-                    .accessibilityLabel("Attach files")
-                    .accessibilityIdentifier(editorID + "-attach")
-
-                    ComposerTextInput(text: $draft, placeholder: placeholder, identifier: editorID,
-                                      focusOnAppear: focusOnAppear, height: editorHeight,
-                                      onSubmit: submit, onAttachments: importAttachments, onCommand: handleCommand)
-                        .overlay(alignment: .topLeading) {
-                            if draft.isEmpty {
-                                Text(placeholder)
-                                    .font(.system(size: ComposerMetrics.fontSize))
-                                    .foregroundStyle(.secondary)
-                                    .frame(height: ComposerMetrics.controlSize, alignment: .leading)
-                                    .allowsHitTesting(false)
-                                    .accessibilityHidden(true)
-                            }
-                        }
-                        .disabled(sending)
-
-                    if busy {
-                        ProgressView()
-                            .controlSize(.small)
-                            .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
-                            .accessibilityLabel(sending ? "Sending" : "Adding attachments")
-                    } else {
-                        Button(action: submit) {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 13, weight: .semibold))
-                        }
-                        .buttonStyle(ComposerSendStyle())
-                        .keyboardShortcut(.return, modifiers: .command)
-                        .disabled(!ready)
-                        .help(sendLabel)
-                        .accessibilityLabel(sendLabel)
-                        .accessibilityIdentifier(editorID + "-send")
-                    }
-                }
+                inputArea
             }
             .padding(8)
-            .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 13))
+            .background(.primary.opacity(layout.isPrimary ? 0.055 : 0.035), in: RoundedRectangle(cornerRadius: cornerRadius))
             .overlay {
-                RoundedRectangle(cornerRadius: 13)
+                RoundedRectangle(cornerRadius: cornerRadius)
                     .strokeBorder(.primary.opacity(0.12))
                     .allowsHitTesting(false)
             }
@@ -153,6 +120,81 @@ struct MessageComposer: View {
             visible = false
             queuedImports.removeAll()
             if !sending { discardDraftAttachments() }
+        }
+    }
+
+    @ViewBuilder private var inputArea: some View {
+        switch layout {
+        case .inline:
+            HStack(alignment: .top, spacing: ComposerMetrics.controlSpacing) {
+                attachButton
+                editor
+                sendButton
+            }
+        case .primary(let telemetry):
+            VStack(alignment: .leading, spacing: 3) {
+                editor.padding(.horizontal, 6)
+                HStack(spacing: ComposerMetrics.controlSpacing) {
+                    attachButton
+                    Spacer(minLength: 8)
+                    if let telemetry {
+                        ChatSessionControls(telemetry: telemetry, slash: slash)
+                            .disabled(busy)
+                    }
+                    sendButton
+                }
+            }
+        }
+    }
+
+    private var editor: some View {
+        ComposerTextInput(text: $draft, placeholder: placeholder, identifier: editorID,
+                          focusOnAppear: focusOnAppear, height: editorHeight, textSize: textSize,
+                          onSubmit: submit, onAttachments: importAttachments, onCommand: handleCommand)
+            .overlay(alignment: .topLeading) {
+                if draft.isEmpty {
+                    Text(placeholder)
+                        .font(.system(size: textSize))
+                        .foregroundStyle(.secondary)
+                        .padding(.top, ComposerMetrics.verticalTextInset)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .disabled(sending)
+    }
+
+    private var attachButton: some View {
+        Button(action: pickFiles) {
+            Image(systemName: "plus")
+                .font(.system(size: 14, weight: .medium))
+                .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(busy)
+        .help("Attach files")
+        .accessibilityLabel("Attach files")
+        .accessibilityIdentifier(editorID + "-attach")
+    }
+
+    @ViewBuilder private var sendButton: some View {
+        if busy {
+            ProgressView()
+                .controlSize(.small)
+                .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
+                .accessibilityLabel(sending ? "Sending" : "Adding attachments")
+        } else {
+            Button(action: submit) {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: layout.isPrimary ? 16 : 13, weight: .semibold))
+            }
+            .buttonStyle(ComposerSendStyle(circular: layout.isPrimary))
+            .keyboardShortcut(.return, modifiers: .command)
+            .disabled(!ready)
+            .help(sendLabel)
+            .accessibilityLabel(sendLabel)
+            .accessibilityIdentifier(editorID + "-send")
         }
     }
 
@@ -332,15 +374,18 @@ struct MessageComposer: View {
 }
 
 private struct ComposerSendStyle: ButtonStyle {
+    let circular: Bool
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+        let shape = RoundedRectangle(cornerRadius: circular ? ComposerMetrics.controlSize / 2 : 8)
+        let fill = isEnabled ? (circular ? Color.primary : Color.accentColor) : Color.primary.opacity(0.08)
+        let ink = isEnabled ? (circular ? Color(nsColor: .windowBackgroundColor) : .white) : .secondary
+        return configuration.label
             .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
-            .foregroundStyle(isEnabled ? Color.white : Color.secondary)
-            .background(isEnabled ? Color.accentColor : Color.primary.opacity(0.08),
-                        in: RoundedRectangle(cornerRadius: 8))
-            .contentShape(RoundedRectangle(cornerRadius: 8))
+            .foregroundStyle(ink)
+            .background(fill, in: shape)
+            .contentShape(shape)
             .opacity(configuration.isPressed ? 0.75 : 1)
     }
 }
@@ -461,6 +506,7 @@ private struct ComposerTextInput: NSViewRepresentable {
     let identifier: String
     let focusOnAppear: Bool
     let height: CGFloat?
+    let textSize: CGFloat
     let onSubmit: () -> Void
     let onAttachments: ([ChatAttachmentSource]) -> Void
     let onCommand: (Selector) -> Bool
@@ -479,7 +525,7 @@ private struct ComposerTextInput: NSViewRepresentable {
         editor.isRichText = false
         editor.importsGraphics = false
         editor.drawsBackground = false
-        editor.font = .systemFont(ofSize: ComposerMetrics.fontSize)
+        editor.font = .systemFont(ofSize: textSize)
         editor.textColor = .labelColor
         editor.insertionPointColor = .labelColor
         editor.allowsUndo = true
@@ -507,14 +553,15 @@ private struct ComposerTextInput: NSViewRepresentable {
         context.coordinator.parent = self
         editor.onAttachments = onAttachments
         editor.isEditable = context.environment.isEnabled
+        if editor.font?.pointSize != textSize { editor.font = .systemFont(ofSize: textSize) }
         if editor.string != text { editor.string = text }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView scroll: NSScrollView, context: Context) -> CGSize? {
-        guard let width = proposal.width, let editor = scroll.documentView as? Editor else { return nil }
+        guard let width = proposal.width else { return nil }
         if let height { return CGSize(width: width, height: height) }
         // Measure using the proposed width so wrapped lines grow the same way as explicit newlines.
-        let attributes: [NSAttributedString.Key: Any] = [.font: editor.font ?? NSFont.systemFont(ofSize: ComposerMetrics.fontSize)]
+        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: textSize)]
         let measured = (text + "\u{200B}").boundingRect(
             with: CGSize(width: max(1, width), height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attributes

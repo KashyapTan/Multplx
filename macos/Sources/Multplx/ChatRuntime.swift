@@ -136,21 +136,48 @@ enum ChatRuntime {
 
     struct WorkerReceipt: Decodable {
         struct Binding: Decodable {
+            struct Attempt: Decodable {
+                let id: String
+                let generation: Int
+                let revision: Int
+
+                enum CodingKeys: String, CodingKey {
+                    case id, generation
+                    case revision = "brief_revision"
+                }
+            }
+
             let sessionID: String
             let transcriptPath: String?
+            let taskID: String?
+            let ownerState: String?
+            let backend: String?
+            let attempt: Attempt?
 
             enum CodingKeys: String, CodingKey {
                 case sessionID = "session_id"
                 case transcriptPath = "transcript_path"
+                case taskID = "task_id"
+                case ownerState = "owner_state"
+                case backend, attempt
             }
         }
 
         let binding: Binding
         let transcriptAvailable: Bool
+        let bindingKind: String?
 
         enum CodingKeys: String, CodingKey {
             case binding = "provider_session"
             case transcriptAvailable = "transcript_available"
+            case bindingKind = "binding"
+        }
+
+        func matches(_ route: ManagedChatRoute) -> Bool {
+            bindingKind == "current-task-attempt"
+                && binding.taskID == route.task && binding.ownerState == route.ownerState
+                && binding.backend == route.backend && binding.attempt?.id == route.attempt
+                && binding.attempt?.generation == route.generation && binding.attempt?.revision == route.revision
         }
     }
 
@@ -412,7 +439,8 @@ enum ChatRuntime {
         let receipt = try await command(
             try target.providerExecutable(environment: environment),
             ["queue", "--thread", target.thread, "--message=\(message)"],
-            environment: environment.merging(["CODEX_HOME": target.codexHome]) { _, new in new }
+            environment: environment.merging(["CODEX_HOME": target.codexHome]) { _, new in new },
+            submitsMessage: true
         )
         let line = String(decoding: receipt, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         let prefix = "Queued message "
@@ -436,6 +464,7 @@ enum ChatRuntime {
             env.removeValue(forKey: name)
         }
         env["MX_HOME"] = home.path
+        let unconfirmed = "The selected agent’s terminal did not confirm delivery. Check its conversation before sending again."
         let receipt: Data
         do {
             receipt = try await command(
@@ -443,31 +472,40 @@ enum ChatRuntime {
                 ["send", "--workspace-task", home.path], environment: env, input: payload, timeout: 18
             )
         } catch let failure as ChatFailure {
-            if failure.localizedDescription.contains("target '--workspace-task'") {
+            let message = failure.localizedDescription
+            if message.contains("target '--workspace-task'") {
                 throw ChatFailure.unavailable("The installed Multplx runtime does not support direct messages. Use Workspace setup to review the runtime upgrade.")
+            }
+            if failure.isDeliveryUnconfirmed { throw ChatFailure.managedDeliveryUnconfirmed(unconfirmed) }
+            if message.hasPrefix("error: delivery to the selected endpoint could not be confirmed")
+                || message.hasPrefix("error: message may still be in the selected agent's terminal composer") {
+                throw ChatFailure.managedDeliveryUnconfirmed(message)
             }
             throw failure
         }
         guard let result = try? JSONSerialization.jsonObject(with: receipt) as? ChatObject,
               result["schema"] as? String == "mx-workspace-send.v1",
               result["task"] as? String == route.task,
-              result["attempt"] as? String == route.attempt else { throw ChatFailure.uncertain }
+              result["attempt"] as? String == route.attempt else { throw ChatFailure.managedDeliveryUnconfirmed(unconfirmed) }
     }
 
     static func reliableTranscript(_ path: URL, target: ChatTarget) -> Bool {
-        let directory = URL(fileURLWithPath: target.codexHome, isDirectory: true)
-            .resolvingSymlinksInPath().appendingPathComponent("sessions", isDirectory: true)
+        reliableTranscript(path, codexHome: URL(fileURLWithPath: target.codexHome, isDirectory: true), threadID: target.thread)
+    }
+
+    static func reliableTranscript(_ path: URL, codexHome: URL, threadID: String) -> Bool {
+        let directory = codexHome.resolvingSymlinksInPath().appendingPathComponent("sessions", isDirectory: true)
         let resolved = path.resolvingSymlinksInPath()
         guard resolved.path.hasPrefix(directory.path + "/"), path.pathExtension == "jsonl",
               let prefix = readRegular(path, limit: 32_768, head: true) else { return false }
-        return matchesTranscriptHeader(prefix, target: target)
+        return matchesTranscriptHeader(prefix, threadID: threadID)
     }
 
-    static func matchesTranscriptHeader(_ prefix: Data, target: ChatTarget) -> Bool {
+    static func matchesTranscriptHeader(_ prefix: Data, threadID: String) -> Bool {
         guard let line = prefix.split(separator: 0x0a).first,
               let header = try? JSONSerialization.jsonObject(with: Data(line)) as? ChatObject,
               header["type"] as? String == "session_meta",
-              let payload = header["payload"] as? ChatObject, payload["id"] as? String == target.thread else {
+              let payload = header["payload"] as? ChatObject, payload["id"] as? String == threadID else {
             return false
         }
         return true
@@ -500,17 +538,22 @@ enum ChatRuntime {
 
     @discardableResult
     static func command(
-        _ executable: URL, _ args: [String], environment: [String: String], input: Data? = nil, timeout: Double = 6
+        _ executable: URL, _ args: [String], environment: [String: String], input: Data? = nil, timeout: Double = 6,
+        submitsMessage: Bool = false
     ) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
-                continuation.resume(with: Result { try run(executable, args, environment: environment, input: input, deadline: timeout) })
+                continuation.resume(with: Result {
+                    try run(executable, args, environment: environment, input: input, deadline: timeout,
+                            submitsMessage: submitsMessage)
+                })
             }
         }
     }
 
     private static func run(
-        _ executable: URL, _ args: [String], environment: [String: String], input: Data?, deadline: Double
+        _ executable: URL, _ args: [String], environment: [String: String], input: Data?, deadline: Double,
+        submitsMessage: Bool
     ) throws -> Data {
         let process = Process()
         let output = Pipe()
@@ -545,7 +588,7 @@ enum ChatRuntime {
         let result = output.fileHandleForReading.readDataToEndOfFile()
         drainDiagnostic.wait()
         process.waitUntilExit()
-        if input != nil, process.terminationReason == .uncaughtSignal { throw ChatFailure.uncertain }
+        if (submitsMessage || input != nil), process.terminationReason == .uncaughtSignal { throw ChatFailure.uncertain }
         guard process.terminationStatus == 0 else {
             let message = String(decoding: errorOutput.prefix(1200), as: UTF8.self)
                 .trimmingCharacters(in: .whitespacesAndNewlines)

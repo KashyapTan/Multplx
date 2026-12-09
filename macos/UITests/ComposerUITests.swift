@@ -170,8 +170,8 @@ extension MultplxUITests {
         assertComposerAlignment("chat-composer", in: app)
         let singleLine = editor.frame
         let composerBounds = composer("chat-composer-container", in: app).frame
-        XCTAssertEqual(composerBounds.minX, app.staticTexts["Previous response"].frame.minX, accuracy: 2)
-        XCTAssertEqual(composerBounds.maxX, app.staticTexts["Previous request"].frame.maxX + 12, accuracy: 2)
+        XCTAssertEqual(composerBounds.minX + 16, app.staticTexts["Previous response"].frame.minX, accuracy: 2)
+        XCTAssertEqual(composerBounds.minX + 16, app.staticTexts["Previous request"].frame.minX, accuracy: 2)
         editor.click()
         paste(fileItem(clipboardFile), in: app)
         XCTAssertTrue(app.buttons["Remove Clipboard report bin.dat"].waitForExistence(timeout: 8))
@@ -221,6 +221,76 @@ extension MultplxUITests {
         XCTAssertTrue(app.staticTexts[clipboardFile.lastPathComponent].exists)
         XCTAssertTrue(app.buttons["Preview Pasted Image.png"].exists)
         XCTAssertFalse(app.buttons["Remove Pasted Image.png"].exists)
+    }
+
+    @MainActor @objc
+    func testChatEditsAndRetriesTheSelectedMessageWithoutReplacingDraftOrAttachments() async throws {
+        let fixture = try composerFixture()
+        let app = try launch(demo: false, connectedChat: true)
+        XCTAssertTrue(app.staticTexts["Previous response"].waitForExistence(timeout: 20))
+        prepareClipboard()
+
+        let file = fixture.appendingPathComponent("Clipboard report bin.dat")
+        let editor = composer("chat-composer", in: app)
+        let original = "Composer root replay with attachment"
+        let edited = "Composer root revised with attachment"
+        editor.click()
+        paste(fileItem(file), in: app)
+        XCTAssertTrue(app.buttons["Remove " + file.lastPathComponent].waitForExistence(timeout: 8))
+        editor.typeText(original)
+        pressReturn(app)
+        let originalInput = try await rootMessageInput(containing: original)
+        let originalText = try XCTUnwrap(originalInput.first?["text"] as? String)
+        let originalReferences = originalText.components(separatedBy: "\n\n").dropFirst().joined(separator: "\n\n")
+        XCTAssertFalse(originalReferences.isEmpty)
+
+        let pendingDraft = "Keep this separate draft"
+        editor.click()
+        editor.typeText(pendingDraft)
+        let row = userMessage(original, in: app)
+        let editButton = row.buttons["chat-message-edit"]
+        try require(editButton, timeout: 8, message: "The original message did not offer Edit")
+        editButton.click()
+        let edit = composer("chat-message-edit-draft", in: app)
+        try require(edit, timeout: 5, message: "The edit popover did not open")
+        XCTAssertEqual(edit.value as? String, original)
+        let send = app.buttons["chat-message-action-send"]
+        XCTAssertFalse(send.isEnabled)
+        edit.click()
+        app.typeKey("a", modifierFlags: .command)
+        edit.typeText(edited)
+        captureComposer(app, named: "Edit message with original attachment")
+        app.buttons["chat-message-action-cancel"].click()
+        try requireDismissal(of: edit, message: "Cancel did not close the message editor")
+        XCTAssertEqual(editor.value as? String, pendingDraft)
+        let cancelled = try await composerCall(method: "turn/start", containing: edited)
+        XCTAssertNil(cancelled)
+
+        editButton.click()
+        try require(edit, timeout: 5, message: "The message editor did not reopen")
+        edit.click()
+        app.typeKey("a", modifierFlags: .command)
+        edit.typeText(edited)
+        send.click()
+        let editedInput = try await rootMessageInput(containing: edited)
+        let editedText = try XCTUnwrap(editedInput.first?["text"] as? String)
+        XCTAssertEqual(editedText, edited + "\n\n" + originalReferences)
+        try require(userMessage(edited, in: app), timeout: 5, message: "The edited message did not appear as a new turn")
+        XCTAssertTrue(row.exists)
+        XCTAssertEqual(editor.value as? String, pendingDraft)
+
+        userMessage(edited, in: app).buttons["chat-message-retry"].click()
+        try require(send, timeout: 5, message: "Retry did not offer confirmation")
+        XCTAssertEqual(send.label, "Send again")
+        captureComposer(app, named: "Retry message confirmation")
+        send.click()
+        try requireDismissal(of: send, message: "Retry did not close after confirmed delivery")
+        let duplicates = app.staticTexts.matching(identifier: edited)
+        let twice = XCTNSPredicateExpectation(predicate: NSPredicate(format: "count == 2"), object: duplicates)
+        XCTAssertEqual(XCTWaiter.wait(for: [twice], timeout: 8), .completed)
+        let replayed = try await rootMessageInput(containing: edited)
+        XCTAssertEqual(replayed.first?["text"] as? String, editedText)
+        XCTAssertEqual(editor.value as? String, pendingDraft)
     }
 
     @MainActor @objc
@@ -293,6 +363,21 @@ extension MultplxUITests {
         let call = try await waitForComposerCall(method: "workspace-send", containing: request)
         try assertManagedRoute(call, task: "nested", home: owner)
         XCTAssertTrue(app.staticTexts[request].waitForExistence(timeout: 5))
+
+        let edit = userMessage(request, in: app).buttons["chat-message-edit"]
+        try require(edit, timeout: 5, message: "The delivered worker message did not offer Edit")
+        edit.click()
+        let workerEdit = composer("chat-message-edit-draft", in: app)
+        try require(workerEdit, timeout: 5, message: "The worker message editor did not open")
+        workerEdit.click()
+        app.typeKey("a", modifierFlags: .command)
+        let edited = "Composer revised in worker chat"
+        workerEdit.typeText(edited)
+        app.buttons["chat-message-action-send"].click()
+        let editCall = try await waitForComposerCall(method: "workspace-send", containing: edited)
+        try assertManagedRoute(editCall, task: "nested", home: owner)
+        XCTAssertTrue(app.staticTexts[request].exists)
+        XCTAssertTrue(app.staticTexts[edited].waitForExistence(timeout: 5))
     }
 
     @MainActor @objc
@@ -354,15 +439,36 @@ extension MultplxUITests {
     }
 
     @MainActor
+    private func userMessage(_ text: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: "chat-message-user")
+            .containing(.staticText, identifier: text).firstMatch
+    }
+
+    @MainActor
     private func assertComposerAlignment(_ identifier: String, in app: XCUIApplication, hasAttachments: Bool = false) {
         let attach = app.buttons[identifier + "-attach"]
         let send = app.buttons[identifier + "-send"]
         let editor = composer(identifier, in: app)
         XCTAssertTrue(attach.exists && send.exists && editor.exists)
         XCTAssertEqual(attach.frame.midY, send.frame.midY, accuracy: 1)
-        XCTAssertEqual(attach.frame.minY, editor.frame.minY, accuracy: 1)
-        XCTAssertLessThan(attach.frame.maxX, editor.frame.minX)
-        XCTAssertLessThan(editor.frame.maxX, send.frame.minX)
+        if identifier == "chat-composer" {
+            let context = composer("chat-session-context", in: app)
+            let model = app.buttons["chat-session-model"]
+            let effort = app.buttons["chat-session-effort"]
+            XCTAssertTrue(context.exists && model.exists && effort.exists)
+            XCTAssertLessThanOrEqual(editor.frame.maxY, attach.frame.minY)
+            XCTAssertLessThan(attach.frame.minX, editor.frame.minX)
+            XCTAssertLessThan(attach.frame.maxX, context.frame.minX)
+            XCTAssertLessThanOrEqual(context.frame.maxX, model.frame.minX)
+            XCTAssertLessThanOrEqual(model.frame.maxX, effort.frame.minX)
+            XCTAssertLessThanOrEqual(effort.frame.maxX, send.frame.minX)
+            XCTAssertEqual(model.frame.midY, send.frame.midY, accuracy: 2)
+            XCTAssertEqual(effort.frame.midY, send.frame.midY, accuracy: 2)
+        } else {
+            XCTAssertEqual(attach.frame.minY, editor.frame.minY, accuracy: 1)
+            XCTAssertLessThan(attach.frame.maxX, editor.frame.minX)
+            XCTAssertLessThan(editor.frame.maxX, send.frame.minX)
+        }
         if hasAttachments {
             let chips = composer("draft-attachments", in: app)
             XCTAssertTrue(chips.exists)

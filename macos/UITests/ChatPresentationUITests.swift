@@ -1,0 +1,159 @@
+import AppKit
+import XCTest
+
+extension MultplxUITests {
+    @MainActor @objc
+    func testComposerContextAndNativeSettingsPopovers() throws {
+        let app = try launch(demo: false, connectedChat: true)
+        let window = app.windows["Multplx"]
+        let composer = window.descendants(matching: .any).matching(identifier: "chat-composer-container").firstMatch
+        let context = composer.buttons["chat-session-context"]
+        let model = composer.buttons["chat-session-model"]
+        let effort = composer.buttons["chat-session-effort"]
+        XCTAssertTrue(context.waitForExistence(timeout: 20))
+        XCTAssertEqual(model.value as? String, "fixture-primary")
+        XCTAssertEqual(effort.value as? String, "Medium")
+
+        context.hover()
+        let percent = app.staticTexts["chat-context-percent"]
+        let tokens = app.staticTexts["chat-context-tokens"]
+        XCTAssertTrue(percent.waitForExistence(timeout: 4))
+        XCTAssertEqual(percent.label, "13% used")
+        XCTAssertEqual(tokens.label, "34,000 / 258,400 tokens")
+
+        window.staticTexts["Previous response"].hover()
+        XCTAssertTrue(percent.waitForNonExistence(timeout: 4))
+        model.click()
+        let alternate = app.buttons["chat-session-option-model-fixture-alternate"]
+        XCTAssertTrue(alternate.waitForExistence(timeout: 4))
+        alternate.click()
+        let changedModel = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "fixture-alternate"), object: model)
+        XCTAssertEqual(XCTWaiter.wait(for: [changedModel], timeout: 5), .completed)
+
+        effort.click()
+        let extraHigh = app.buttons["chat-session-option-effort-xhigh"]
+        XCTAssertTrue(extraHigh.waitForExistence(timeout: 4))
+        extraHigh.click()
+        let changedEffort = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Extra High"), object: effort)
+        XCTAssertEqual(XCTWaiter.wait(for: [changedEffort], timeout: 5), .completed)
+        XCTAssertTrue(window.staticTexts["Previous response"].exists)
+    }
+
+    @MainActor @objc
+    func testChatAppearanceChangesLayoutAndPersists() throws {
+        let app = try launch(demo: false, connectedChat: true, extraEnvironment: chatAppearance(dark: false))
+        let response = app.staticTexts["Previous response"]
+        XCTAssertTrue(response.waitForExistence(timeout: 20))
+        let window = app.windows["Multplx"]
+        let composer = chatElement("chat-composer-container", in: window)
+        let appearance = window.buttons["chat-appearance"]
+        let reset = app.buttons["chat-font-size"]
+        let fitWindow = chatAppearanceChoice("Fit Window", in: app)
+        let compact = chatAppearanceChoice("Compact", in: app)
+
+        appearance.click()
+        XCTAssertTrue(reset.waitForExistence(timeout: 4))
+        XCTAssertTrue(fitWindow.exists)
+        fitWindow.click()
+        reset.click()
+        XCTAssertEqual(reset.value as? String, "16 points")
+        dismissChatAppearance(in: app)
+        let expanded = composer.frame
+        let defaultTextHeight = response.frame.height
+        XCTAssertGreaterThan(expanded.width, window.frame.width - 285)
+
+        let copy = chatElement("chat-message-assistant", in: window).buttons["chat-message-copy"]
+        XCTAssertTrue(copy.isHittable)
+        copy.click()
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), "Previous response")
+        captureChat(window.screenshot(), name: "Chat · light · fit window · 16 pt")
+
+        appearance.click()
+        XCTAssertTrue(compact.waitForExistence(timeout: 4))
+        compact.click()
+        let increase = app.buttons["Increase chat text size"]
+        for _ in 0..<3 { increase.click() }
+        XCTAssertEqual(reset.value as? String, "19 points")
+        dismissChatAppearance(in: app)
+        XCTAssertEqual(composer.frame.width, min(expanded.width, 600), accuracy: 2)
+        XCTAssertEqual(composer.frame.midX, expanded.midX, accuracy: 2)
+        XCTAssertGreaterThan(response.frame.height, defaultTextHeight)
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(response.waitForExistence(timeout: 20))
+        XCTAssertEqual(composer.frame.width, min(window.frame.width - 265, 600), accuracy: 4)
+        XCTAssertGreaterThan(response.frame.height, defaultTextHeight)
+        appearance.click()
+        XCTAssertTrue(reset.waitForExistence(timeout: 4))
+        XCTAssertEqual(reset.value as? String, "19 points")
+        captureChat(app.screenshot(), name: "Chat appearance · persisted reading preferences")
+        fitWindow.click()
+        reset.click()
+    }
+
+    @MainActor @objc
+    func testDarkChatKeepsUserAndAssistantRowsDistinct() throws {
+        let app = try launch(demo: false, connectedChat: true, extraEnvironment: chatAppearance(dark: true))
+        let window = app.windows["Multplx"]
+        let request = window.staticTexts["Previous request"]
+        let response = window.staticTexts["Previous response"]
+        XCTAssertTrue(response.waitForExistence(timeout: 20))
+        XCTAssertTrue(request.isHittable)
+        XCTAssertTrue(window.buttons["chat-appearance"].isHittable)
+        let composer = chatElement("chat-composer-container", in: window)
+        XCTAssertEqual(request.frame.minX, response.frame.minX, accuracy: 2)
+        XCTAssertEqual(request.frame.minX, composer.frame.minX + 16, accuracy: 2)
+
+        let screenshot = window.screenshot()
+        captureChat(screenshot, name: "Chat · dark · aligned user and assistant messages")
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: screenshot.pngRepresentation))
+        let scale = CGFloat(bitmap.pixelsWide) / window.frame.width
+        let emptySpaceX = Int((composer.frame.maxX - window.frame.minX - 24) * scale)
+        func brightness(x: Int, y: Int) throws -> CGFloat {
+            let pixel = try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+            return (pixel.redComponent + pixel.greenComponent + pixel.blueComponent) / 3
+        }
+        let userY = Int((request.frame.midY - window.frame.minY) * scale)
+        let assistantY = Int((response.frame.midY - window.frame.minY) * scale)
+        XCTAssertGreaterThan(try brightness(x: emptySpaceX, y: userY), try brightness(x: emptySpaceX, y: assistantY) + 0.025)
+
+        // The chat split has the same x coordinate within the title bar and the transcript.
+        let splitX = Int(217 * scale)
+        for height in [12, 28, 82] {
+            let y = Int(CGFloat(height) * scale)
+            let rule = try (splitX - 2...splitX + 2).map { try brightness(x: $0, y: y) }.max()
+            let nearby = max(try brightness(x: splitX - 6, y: y), try brightness(x: splitX + 6, y: y))
+            XCTAssertGreaterThan(try XCTUnwrap(rule), nearby + 0.025, "No sidebar divider at \(height) points from the top")
+        }
+    }
+
+    @MainActor
+    private func chatAppearance(dark: Bool) -> [String: String] {
+        ["MX_TEST_CONSOLE_FIXTURE": "1", "MX_TEST_CONSOLE_APPEARANCE": dark ? "dark" : "light"]
+    }
+
+    @MainActor
+    private func chatElement(_ identifier: String, in element: XCUIElement) -> XCUIElement {
+        element.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
+
+    @MainActor
+    private func chatAppearanceChoice(_ title: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", title)).firstMatch
+    }
+
+    @MainActor
+    private func dismissChatAppearance(in app: XCUIApplication) {
+        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        XCTAssertTrue(app.buttons["chat-font-size"].waitForNonExistence(timeout: 4))
+    }
+
+    @MainActor
+    private func captureChat(_ screenshot: XCUIScreenshot, name: String) {
+        let attachment = XCTAttachment(screenshot: screenshot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}

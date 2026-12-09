@@ -17,7 +17,10 @@ struct ChatView: View {
     var onWorker: (String) -> Void = { _ in }
     var onHistory: ((ChatHarness) -> Void)? = nil
     var onWorkerMessage: ((String, ChatRecipient, [ChatAttachment]) async throws -> Void)? = nil
+    @Binding var readingWidth: ChatReadingWidth
+    @Binding var textSize: Int
 
+    @Environment(\.displayScale) private var displayScale
     @State private var console: ConsolePresentation?
     @State private var worker: WorkerChatTarget?
     @State private var chosenHarness: ChatHarness?
@@ -37,7 +40,11 @@ struct ChatView: View {
     var body: some View {
         HStack(spacing: 0) {
             workerSidebar
-            Divider()
+            Rectangle()
+                .fill(.primary.opacity(ChatLayout.sidebarRuleOpacity))
+                .frame(width: 1 / displayScale)
+                .ignoresSafeArea(.container, edges: .top)
+                .accessibilityHidden(true)
             VStack(spacing: 0) {
                 conversationHeader
                 Divider()
@@ -69,14 +76,14 @@ struct ChatView: View {
                 .font(.callout)
                 .foregroundStyle(Color.orange)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .conversationColumn()
+                .chatConversationColumn()
                 .padding(.bottom, 10)
                 .textSelection(.enabled)
         }
         if let prompt = controller.pendingPrompts.first {
             ChatPromptView(prompt: prompt, controller: controller) { openConsole() }
                 .id(prompt.id)
-                .conversationColumn()
+                .chatConversationColumn()
                 .padding(.bottom, 12)
         } else if controller.needsNativeInput {
             Button("Review in Console") { openConsole() }
@@ -86,6 +93,17 @@ struct ChatView: View {
     }
 
     private var conversationHeader: some View {
+        HStack(spacing: 12) {
+            conversationIdentity
+            Spacer(minLength: 0)
+            conversationControls
+        }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, ChatLayout.columnInset)
+        .padding(.vertical, 12)
+    }
+
+    private var conversationIdentity: some View {
         HStack(spacing: 10) {
             Image(systemName: "bubble.left.and.bubble.right")
                 .font(.system(size: 16, weight: .medium))
@@ -104,10 +122,17 @@ struct ChatView: View {
                     }
                 }
             }
-            Spacer(minLength: 12)
+        }
+    }
+
+    private var conversationControls: some View {
+        HStack(spacing: 12) {
             if controller.isWorking { ProgressView().controlSize(.small).help("Codex is working") }
             if controller.queuedCount > 0 {
                 Text("\(controller.queuedCount) queued").font(.caption).foregroundStyle(.secondary)
+            }
+            if controller.inlineProvider == nil {
+                ChatAppearanceButton(width: $readingWidth, textSize: $textSize)
             }
             Button { controller.reconnect() } label: {
                 Image(systemName: "arrow.clockwise")
@@ -123,9 +148,6 @@ struct ChatView: View {
             .help("Open the native provider console")
             .disabled(controller.status.canStart && !controller.status.hasConsoleRetry)
         }
-        .buttonStyle(.borderless)
-        .padding(.horizontal, 24)
-        .padding(.vertical, 12)
     }
 
     private var conversation: some View {
@@ -136,17 +158,24 @@ struct ChatView: View {
                         emptyConversation
                             .frame(minHeight: geometry.size.height)
                     } else {
-                        LazyVStack(alignment: .leading, spacing: 17) {
+                        LazyVStack(alignment: .leading, spacing: 19) {
                             if !controller.status.canSend, let detail = controller.status.detail {
                                 Label(detail, systemImage: "info.circle")
                                     .font(.callout)
                                     .foregroundStyle(.secondary)
                             }
-                            ForEach(controller.messages) { ChatMessageView(message: $0) }
+                            ChatMessageRows(messages: controller.messages) { message in
+                                let destination = controller.primaryReplayDestination
+                                ChatMessageActions(message: message,
+                                                   unavailable: controller.replayAvailability(for: message, destination: destination)) {
+                                    try await controller.replay($0, to: destination)
+                                }
+                            }
                             Color.clear.frame(height: 1).id("conversation-end")
                         }
-                        .conversationColumn()
-                        .padding(.vertical, 24)
+                        .chatConversationColumn()
+                        .padding(.top, 22)
+                        .padding(.bottom, 10)
                     }
                 }
                 .defaultScrollAnchor(.bottom)
@@ -223,11 +252,12 @@ struct ChatView: View {
         MessageComposer(
             placeholder: "Message the orchestrator", editorID: "chat-composer",
             slash: controller.primarySlashContext,
+            layout: .primary(controller.primaryProvider == .codex && controller.status.canSend ? controller.sessionTelemetry : nil),
             canSend: { _, _ in controller.status.canSend }
         ) { text, attachments in
             try await controller.send(text, attachments: attachments)
         }
-        .conversationColumn()
+        .chatConversationColumn()
         .padding(.bottom, 18)
     }
 
@@ -285,59 +315,17 @@ struct ChatView: View {
             }
         }
         .padding(.top, 16)
-        .frame(width: 217)
+        .frame(width: ChatLayout.sidebarWidth)
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(.regularMaterial.opacity(0.4))
+        .background {
+            Rectangle()
+                .fill(.regularMaterial.opacity(0.4))
+                .ignoresSafeArea(.container, edges: .top)
+        }
     }
 
     private func openConsole(command: String? = nil) {
         console = ConsolePresentation(text: command)
-    }
-}
-
-private extension View {
-    func conversationColumn() -> some View {
-        frame(maxWidth: 720)
-            .padding(.horizontal, 24)
-            .frame(maxWidth: .infinity)
-    }
-}
-
-private struct ChatMessageView: View {
-    let message: ChatMessage
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            if message.role == .user { Spacer(minLength: 28) }
-            VStack(alignment: .leading, spacing: 5) {
-                Text(message.role == .user ? "You" : "Orchestrator")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                if !message.text.isEmpty {
-                    Text(attributed)
-                        .font(.system(size: 13))
-                        .lineSpacing(3)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if !message.attachments.isEmpty {
-                    AttachmentRow(attachments: message.attachments)
-                }
-            }
-            .padding(message.role == .user ? 12 : 0)
-            .background {
-                if message.role == .user {
-                    RoundedRectangle(cornerRadius: 11).fill(Color.accentColor.opacity(0.08))
-                }
-            }
-            if message.role == .assistant { Spacer(minLength: 24) }
-        }
-    }
-
-    private var attributed: AttributedString {
-        guard message.role == .assistant else { return AttributedString(message.text) }
-        return (try? AttributedString(markdown: message.text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-            ?? AttributedString(message.text)
     }
 }
 
@@ -411,11 +399,12 @@ private struct ChatPromptView: View {
 }
 
 private struct WorkerConversation: View {
-    let controller: ChatController
+    @ObservedObject var controller: ChatController
     let target: WorkerChatTarget
     let onSend: ((String, ChatRecipient, [ChatAttachment]) async throws -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var messages: [ChatMessage] = []
+    @State private var replayDestination: ChatController.WorkerReplayDestination?
     @State private var outgoing: [Outgoing] = []
     @State private var error: String?
 
@@ -450,24 +439,27 @@ private struct WorkerConversation: View {
                 Text("No messages yet").foregroundStyle(.secondary)
             }
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    ForEach(messages) { ChatMessageView(message: $0) }
-                    ForEach(outgoing.map(\.message)) { ChatMessageView(message: $0) }
+                LazyVStack(alignment: .leading, spacing: 18) {
+                    ChatMessageRows(messages: messages, assistant: worker.title) { message in
+                        let destination = replayDestination
+                        ChatMessageActions(message: message, unavailable: replayReason(for: message, canDeliver: destination != nil)) {
+                            try await controller.replay($0, worker: worker, to: destination, onSend: sendWorkerMessage)
+                        }
+                    }
+                    ChatMessageRows(messages: outgoing.map(\.message), assistant: worker.title) { message in
+                        ChatMessageActions(message: message, unavailable: replayReason(for: message, canDeliver: true)) {
+                            try await $0.deliver(using: sendWorkerMessage)
+                        }
+                    }
                 }
+                .chatConversationColumn(inset: 0)
             }
             .defaultScrollAnchor(.bottom)
-            if let onSend, target.task.chatRoute != nil {
+            if onSend != nil, target.task.chatRoute != nil {
                 MessageComposer(placeholder: "Message \(worker.title)", editorID: "worker-composer",
                                 sendLabel: "Send to \(worker.title)", focusOnAppear: true,
-                                slash: controller.slashContext(for: .managedTask(target.task))) { text, attachments in
-                    let message = ChatMessage(id: UUID().uuidString, role: .user, text: text, attachments: attachments)
-                    let matches = Outgoing(message: message, occurrence: 0).matches
-                    let knownCount = messages.filter(matches).count
-                    let pendingCount = outgoing.last { matches($0.message) }?.occurrence ?? 0
-                    let echo = Outgoing(message: message, occurrence: max(knownCount, pendingCount) + 1)
-                    try await onSend(text, .managedTask(target.task), attachments)
-                    if messages.filter(matches).count < echo.occurrence { outgoing.append(echo) }
-                }
+                                slash: controller.slashContext(for: .managedTask(target.task)), onSend: sendWorkerMessage)
+                .chatConversationColumn(inset: 0)
             } else {
                 Label("No direct message connection", systemImage: "bubble.left")
                     .font(.caption)
@@ -480,15 +472,38 @@ private struct WorkerConversation: View {
             guard readsTranscript else { return }
             while !Task.isCancelled {
                 do {
-                    let updated = try await controller.workerMessages(worker)
-                    messages = updated
-                    outgoing.removeAll { echo in updated.filter(echo.matches).count >= echo.occurrence }
+                    let snapshot = try await controller.workerConversation(worker, route: target.task.chatRoute)
+                    messages = snapshot.messages
+                    replayDestination = snapshot.replayDestination
+                    outgoing.removeAll { echo in snapshot.messages.filter(echo.matches).count >= echo.occurrence }
                     error = nil
                 } catch {
+                    replayDestination = nil
                     self.error = error.localizedDescription
                 }
                 do { try await Task.sleep(for: .seconds(4)) } catch { return }
             }
         }
+    }
+
+    private func replayReason(for message: ChatMessage, canDeliver: Bool) -> String? {
+        if let reason = ChatReplay.unavailableReason(for: message) { return reason }
+        guard canDeliver, onSend != nil, target.task.chatRoute != nil else {
+            return "This message has no verified live agent connection."
+        }
+        return controller.sendingMessage ? "A message is being sent." : nil
+    }
+
+    private func sendWorkerMessage(_ text: String, _ attachments: [ChatAttachment]) async throws {
+        guard let onSend, target.task.chatRoute != nil else {
+            throw WorkspaceFailure("This message has no verified live agent connection.")
+        }
+        let message = ChatMessage(id: UUID().uuidString, role: .user, text: text, attachments: attachments, timestamp: .now)
+        let matches = Outgoing(message: message, occurrence: 0).matches
+        let knownCount = messages.filter(matches).count
+        let pendingCount = outgoing.last { matches($0.message) }?.occurrence ?? 0
+        let echo = Outgoing(message: message, occurrence: max(knownCount, pendingCount) + 1)
+        try await onSend(text, .managedTask(target.task), attachments)
+        if messages.filter(matches).count < echo.occurrence { outgoing.append(echo) }
     }
 }

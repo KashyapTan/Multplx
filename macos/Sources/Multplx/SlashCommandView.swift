@@ -3,6 +3,7 @@ import SwiftTerm
 
 struct SlashConsoleView: View {
     let request: SlashConsoleRequest
+    var compact = false
     @Environment(\.dismiss) private var dismiss
     @State private var session: SlashConsoleSession?
     @State private var error: String?
@@ -13,7 +14,10 @@ struct SlashConsoleView: View {
     @State private var activationTask: Task<Void, Never>?
 
     var body: some View {
-        let size = ConsoleSheetLayout.size(on: NSScreen.main?.visibleFrame.size)
+        let available = NSScreen.main?.visibleFrame.size
+        let size = compact
+            ? CGSize(width: min(688, (available?.width ?? 720) - 40), height: min(384, (available?.height ?? 420) - 40))
+            : ConsoleSheetLayout.size(on: available)
         VStack(alignment: .leading, spacing: 9) {
             if let error, session != nil {
                 HStack {

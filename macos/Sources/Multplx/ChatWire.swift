@@ -67,20 +67,28 @@ struct ChatInput {
     }
 
     static func history(_ blocks: [ChatObject], store: ChatAttachmentStore = ChatAttachmentStore())
-      -> (text: String, attachments: [ChatAttachment]) {
+      -> (text: String, attachments: [ChatAttachment], hasUnrestorableInput: Bool) {
         var lines: [String] = []
         var placeholders: [String] = []
         var attachments: [ChatAttachment] = []
         var includesManifest = false
+        var hasUnrestorableInput = false
         for block in blocks {
             if let text = block["text"] as? String {
+                let type = block["type"] as? String
+                if let type, type != "text", type != "input_text" { hasUnrestorableInput = true }
+                if let elements = block["text_elements"] as? [Any], !elements.isEmpty { hasUnrestorableInput = true }
                 if let marker = text.range(of: attachmentHeader, options: .backwards),
-                   marker.lowerBound == text.startIndex || text[..<marker.lowerBound].hasSuffix("\n\n"),
-                   let close = text[marker.upperBound...].firstIndex(of: "]"),
-                   text.distance(from: marker.upperBound, to: close) <= 50_000,
-                   let bytes = Data(base64Encoded: String(text[marker.upperBound..<close])),
-                   let records = try? JSONDecoder().decode([StoredAttachment].self, from: bytes),
-                   !records.isEmpty, records.count <= 20 {
+                   marker.lowerBound == text.startIndex || text[..<marker.lowerBound].hasSuffix("\n\n") {
+                    guard !includesManifest, let close = text[marker.upperBound...].firstIndex(of: "]"),
+                          text.distance(from: marker.upperBound, to: close) <= 50_000,
+                          let bytes = Data(base64Encoded: String(text[marker.upperBound..<close])),
+                          let records = try? JSONDecoder().decode([StoredAttachment].self, from: bytes),
+                          !records.isEmpty, records.count <= 20 else {
+                        hasUnrestorableInput = true
+                        lines.append(text)
+                        continue
+                    }
                     includesManifest = true
                     lines.append(String(text[..<marker.lowerBound].dropLast(2)))
                     for record in records {
@@ -88,6 +96,7 @@ struct ChatInput {
                                                            isImage: record.isImage, byteCount: record.byteCount) {
                             attachments.append(attachment)
                         } else {
+                            hasUnrestorableInput = true
                             lines.append("[Attachment unavailable: \(record.name)]")
                         }
                     }
@@ -95,13 +104,16 @@ struct ChatInput {
             } else {
                 switch block["type"] as? String {
                 case "localImage", "local_image", "image", "input_image": placeholders.append("[Image]")
-                case "audio", "input_audio": lines.append("[Audio]")
-                default: break
+                case "audio", "input_audio":
+                    lines.append("[Audio]")
+                    hasUnrestorableInput = true
+                default: hasUnrestorableInput = true
                 }
             }
         }
         if !includesManifest { lines += placeholders }
-        return (lines.filter { !$0.isEmpty }.joined(separator: "\n"), attachments)
+        hasUnrestorableInput = hasUnrestorableInput || placeholders.count > attachments.filter(\.isImage).count
+        return (lines.filter { !$0.isEmpty }.joined(separator: "\n"), attachments, hasUnrestorableInput)
     }
 }
 
@@ -110,10 +122,11 @@ enum ChatFailure: LocalizedError {
     case wire(String)
     case rpc(code: Int, message: String)
     case uncertain
+    case managedDeliveryUnconfirmed(String)
 
     var errorDescription: String? {
         switch self {
-        case .unavailable(let message), .wire(let message), .rpc(_, let message): message
+        case .unavailable(let message), .wire(let message), .rpc(_, let message), .managedDeliveryUnconfirmed(let message): message
         case .uncertain: "Codex did not confirm the message. Check the conversation before sending it again."
         }
     }
@@ -121,6 +134,13 @@ enum ChatFailure: LocalizedError {
     var isMethodMissing: Bool {
         if case .rpc(let code, _) = self { return code == -32601 }
         return false
+    }
+
+    var isDeliveryUnconfirmed: Bool {
+        switch self {
+        case .uncertain, .managedDeliveryUnconfirmed: true
+        default: false
+        }
     }
 }
 

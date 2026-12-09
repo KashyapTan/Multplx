@@ -102,6 +102,7 @@ import Testing
     let fromNative = ChatInput.history(native, store: store)
     #expect(fromNative.text == "Check these")
     #expect(fromNative.attachments == [image, document])
+    #expect(!fromNative.hasUnrestorableInput)
     let fromTerminal = ChatInput.history([["type": "input_text", "text": plain]], store: store)
     #expect(fromTerminal.text == "Check these")
     #expect(fromTerminal.attachments == fromNative.attachments)
@@ -110,6 +111,7 @@ import Testing
     store.discard(image)
     #expect(throws: ChatFailure.self) { try ChatInput("Stale", attachments: [image], store: store) }
     #expect(ChatInput.history(native, store: store).attachments == [document])
+    #expect(ChatInput.history(native, store: store).hasUnrestorableInput)
 }
 
 @Test func consoleApprovalRequiresVisibleProviderControls() {
