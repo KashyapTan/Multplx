@@ -142,11 +142,15 @@ struct ChatReplayDeliveryTests {
                                        "attempt": ["id": route.attempt, "generation": generation, "brief_revision": route.revision]]
             try JSONSerialization.data(withJSONObject: ["provider_session": binding, "transcript_available": true,
                                                         "binding": "current-task-attempt"]).write(to: receiptURL)
+            try writeTranscript(session: session)
+        }
+        func writeTranscript(session: String) throws {
+            let header = #"{"type":"session_meta","payload":{"id":"\#(session)"}}"#
+            let user = #"{"type":"response_item","payload":{"id":"worker-user","type":"message","role":"user","content":[{"type":"input_text","text":"Worker request"}]}}"#
+            try (header + "\n" + user + "\n").write(to: fixture.rollout, atomically: true, encoding: .utf8)
         }
         try FileManager.default.createDirectory(at: fixture.rollout.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)
-        let user = #"{"type":"response_item","payload":{"id":"worker-user","type":"message","role":"user","content":[{"type":"input_text","text":"Worker request"}]}}"#
-        try (user + "\n").write(to: fixture.rollout, atomically: true, encoding: .utf8)
         try writeReceipt(session: ChatProviderFixture.thread, generation: route.generation)
 
         let environment = fixture.environment.merging(["MX_TEST_COMPOSER_VIZ": "1"]) { _, value in value }
@@ -183,5 +187,55 @@ struct ChatReplayDeliveryTests {
             #expect(failure.isDeliveryUnconfirmed)
         }
         #expect(fixture.calls("workspace-send").count == 2)
+    }
+
+    @Test @MainActor func workerHistoryRetainsOlderMessagesAndReadsAppendsAndReplacement() async throws {
+        let fixture = try ChatProviderFixture()
+        let worker = ChatWorker(id: "worker", title: "Worker", status: "completed", provider: "codex",
+                                statePath: fixture.state.path)
+        let receipt: ChatObject = ["provider_session": ["session_id": ChatProviderFixture.thread,
+                                                         "transcript_path": fixture.rollout.path],
+                                   "transcript_available": true, "binding": "retained-after-retirement"]
+        try JSONSerialization.data(withJSONObject: receipt)
+            .write(to: fixture.root.appendingPathComponent("worker-receipt.json"))
+        try FileManager.default.createDirectory(at: fixture.rollout.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        let header = #"{"type":"session_meta","payload":{"id":"\#(ChatProviderFixture.thread)"}}"# + "\n"
+        func row(_ index: Int) -> String {
+            #"{"type":"response_item","payload":{"id":"\#(index)","type":"message","role":"user","content":[{"type":"input_text","text":"Worker request \#(index)"}]}}"# + "\n"
+        }
+        let toolEvent = #"{"type":"response_item","payload":{"type":"function_call_output","output":"\#(String(repeating: "x", count: 7_000))"}}"# + "\n"
+        var history = header
+        for index in 0..<525 {
+            history += row(index)
+            history += toolEvent
+        }
+        #expect(history.utf8.count > 3 * 1024 * 1024)
+        try history.write(to: fixture.rollout, atomically: true, encoding: .utf8)
+
+        let controller = ChatController(environment: fixture.environment)
+        defer { controller.configure(home: nil) }
+        controller.configure(home: fixture.home)
+        let original = try await controller.workerConversation(worker, route: nil)
+        #expect(original.messages.count == 525)
+        #expect(original.messages.first?.text == "Worker request 0")
+        #expect(original.messages.last?.text == "Worker request 524")
+        #expect(original.replayDestination == nil)
+
+        let handle = try FileHandle(forWritingTo: fixture.rollout)
+        defer { try? handle.close() }
+        try handle.seekToEnd()
+        let latest = row(525)
+        try handle.write(contentsOf: Data(latest.dropLast().utf8))
+        let partial = try await controller.workerConversation(worker, route: nil)
+        #expect(partial.messages == original.messages)
+        try handle.write(contentsOf: Data(latest.suffix(1).utf8))
+        let appended = try await controller.workerConversation(worker, route: nil)
+        #expect(appended.messages.count == 526)
+        #expect(appended.messages.last?.text == "Worker request 525")
+
+        try (header + row(1000)).write(to: fixture.rollout, atomically: true, encoding: .utf8)
+        let replacement = try await controller.workerConversation(worker, route: nil)
+        #expect(replacement.messages.map(\.text) == ["Worker request 1000"])
     }
 }

@@ -4,6 +4,57 @@ import Foundation
 @testable import Multplx
 
 struct SlashCommandTests {
+    @Test func recognizesTheBorderlessCodexComposerLayout() {
+        let prompt = "› Ask Codex to do anything\n\n  gpt-6.2-sol medium · ~/fixture\n  ← for agents · ? for shortcuts"
+        #expect(SlashTerminalScreen(prompt, y: 0).isEmptyPrompt(provider: .codex, x: 2))
+        #expect(!SlashTerminalScreen(prompt, y: 0).isEmptyPrompt(provider: .codex, x: 12))
+        #expect(!SlashTerminalScreen("› Ask Codex to do anything\n\n  Select Approvals", y: 0).isEmptyPrompt(provider: .codex, x: 2))
+    }
+
+    @Test func recognizesOnlyActiveCodexModelPickerSteps() {
+        let choices = "› 1. GPT-6.2-Sol\n  2. GPT-6.2-Astra"
+        let submit = "enter select · esc back"
+        let thinking = "enter default · s session · esc back"
+        #expect(SlashTerminalScreen("Select Model and Effort\n\(choices)\n\(submit)\n", y: 0).codexPicker == .model)
+        #expect(SlashTerminalScreen("Select Reasoning Level for GPT-6.2-Sol\n\(choices)\n\(thinking)\n", y: 0).codexPicker == .effort)
+        #expect(SlashTerminalScreen("Advanced Reasoning\n\(choices)\n\(thinking)\n", y: 0).codexPicker == .advanced)
+        #expect(SlashTerminalScreen("Select Model and Effort\n\(choices)\n\(submit)\n› Untouched draft", y: 3).codexPicker == nil)
+        #expect(SlashTerminalScreen("Select Approvals\n\(choices)\n\(submit)\n", y: 0).codexPicker == nil)
+        #expect(SlashTerminalScreen("Select Model and Effort\n\(submit)\n", y: 0).codexPicker == nil)
+    }
+
+    @Test @MainActor func borderlessWorkerCodexLeavesARealDraftAtTheBeginningUntouched() async throws {
+        let fixture = try ChatProviderFixture()
+        var environment = fixture.environment
+        environment["MX_TEST_COMPOSER_VIZ"] = "1"
+        environment["MX_TEST_WORKER_HERDR_TERMINAL"] = "term_fixture"
+        environment["MX_HERDR_BIN"] = "/usr/bin/true"
+        let route = ManagedChatRoute(task: "coordinator", ownerHome: fixture.home.path,
+                                     ownerState: fixture.state.path, attempt: "attempt-coordinator",
+                                     generation: 1, revision: 3, backend: "herdr", endpoint: "fixture:w1:p1")
+        let pane = try await ManagedSlashPane.connect(route: route, provider: .codex, home: fixture.home,
+                                                      environment: environment)
+        let session = try await pane.session()
+        let activate = try #require(session.activateInTerminal)
+        var hasDraft = true
+        var typed = ""
+        var sent: [String] = []
+        let input = SlashTerminalInput(snapshot: {
+            let footer = "\n\n  gpt-6.2-sol medium · ~/fixture\n  ← for agents · ? for shortcuts"
+            let suggestion = typed.isEmpty ? "" : "› /model  choose what model and reasoning effort to use\n\n"
+            let content = hasDraft ? "Original draft" : (typed.isEmpty ? "Ask Codex to do anything" : typed)
+            let screen = SlashTerminalScreen(suggestion + "› " + content + footer, y: typed.isEmpty ? 0 : 2)
+            return (screen, 2 + typed.count, hasDraft)
+        }, send: {
+            sent.append($0)
+            typed += $0
+        })
+        await #expect(throws: ChatFailure.self) { try await activate(SlashInvocation("/model"), input) }
+        #expect(sent.isEmpty)
+        hasDraft = false
+        try await activate(SlashInvocation("/model"), input)
+        #expect(sent == ["/model", "\r"])
+    }
     @Test func commandsKeepArgumentsAndRejectTerminalControlCharacters() throws {
         let command = try SlashInvocation("  /skill:check.alpha  project A ")
         #expect(command.name == "skill:check.alpha")
@@ -252,6 +303,7 @@ struct SlashCommandTests {
         let route = try await ChatRuntime.primarySlashConsole(provider: .codex, home: home, environment: environment)
         let command = try #require(route.command)
         let activate = try #require(route.activate)
+        let closePicker = try #require(route.closeOwnedPicker)
         let pane = try #require(command.arguments.last)
         let socket = Array(command.arguments.prefix(2))
         func tmux(_ arguments: [String]) async throws -> String {
@@ -272,6 +324,7 @@ struct SlashCommandTests {
         _ = try await tmux(["send-keys", "-t", pane, "-l", "--", "Untouched fixture draft"])
         try await press("C-a")
         await #expect(throws: ChatFailure.self) { try await activate(SlashInvocation("/model")) }
+        await closePicker()
         let draft = try await snapshot()
         #expect(draft.contains("› Untouched fixture draft"))
         #expect(!draft.contains("Select Model and Effort"))
@@ -281,10 +334,15 @@ struct SlashCommandTests {
             try await activate(SlashInvocation(name))
             try await Task.sleep(for: .milliseconds(250))
             #expect(try await snapshot().contains("Select Model and Effort"))
-            try await press("Enter")
-            #expect(try await snapshot().contains("Select Reasoning Level"))
-            try await press("Escape")
-            try await press("Escape")
+            if name == "/model" {
+                try await press("Enter")
+                #expect(try await snapshot().contains("Select Reasoning Level"))
+            }
+            await closePicker()
+            try await Task.sleep(for: .milliseconds(180))
+            let closed = try await snapshot()
+            #expect(!closed.contains("Select Model and Effort"))
+            #expect(!closed.contains("Select Reasoning Level"))
         }
         try await activate(SlashInvocation("/"))
         try await Task.sleep(for: .milliseconds(200))

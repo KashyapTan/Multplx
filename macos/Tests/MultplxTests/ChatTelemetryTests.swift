@@ -55,6 +55,66 @@ private let historicalTime = Date(timeIntervalSince1970: 1_783_521_005.789)
 }
 
 extension ChatProviderTests {
+    @Test @MainActor func detachedHistoryPagesPastTheOldByteAndRowLimitsAndPreservesLoadedRows() async throws {
+        let fixture = try ChatProviderFixture()
+        try FileManager.default.createDirectory(at: fixture.rollout.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let header = #"{"type":"session_meta","payload":{"id":"\#(ChatProviderFixture.thread)"}}"#
+        let context = #"{"type":"turn_context","payload":{"model":"historical-model","effort":"medium"}}"#
+        let earlyRequest = #"{"type":"response_item","timestamp":"2026-07-08T14:30:06Z","payload":{"type":"message","role":"user","id":"earliest-request","content":[{"type":"input_text","text":"An earlier editable request"}]}}"#
+        let text = String(repeating: "tool-output padding ", count: 32_000)
+        let padding = #"{"type":"response_item","payload":{"type":"function_call_output","output":"\#(text)"}}"#
+        let history = (0..<650).map { index in
+            #"{"type":"response_item","timestamp":"2026-07-08T14:30:08Z","payload":{"type":"message","role":"assistant","id":"reply-\#(index)","content":[{"type":"output_text","text":"Historical answer \#(index)"}]}}"#
+        }
+        let initial = [header, context, earlyRequest] + Array(repeating: padding, count: 7) + history
+        let data = Data((initial.joined(separator: "\n") + "\n").utf8)
+        #expect(data.count > 3 * 1024 * 1024)
+        try data.write(to: fixture.rollout)
+        try await fixture.bind(webSocket: false)
+        let controller = ChatController(environment: fixture.environment)
+        defer { controller.configure(home: nil) }
+        controller.configure(home: fixture.home)
+        try #require(await chatEventually { controller.messages.count == 200 && controller.hasEarlierMessages })
+        #expect(controller.messages.first?.id == "reply-450")
+        for _ in 0..<3 { await controller.loadEarlierMessages() }
+        #expect(!controller.hasEarlierMessages)
+        #expect(controller.messages.count == 651)
+        let editable = try #require(controller.messages.first)
+        #expect(editable.id == "earliest-request")
+        #expect(ChatReplay.unavailableReason(for: editable) == nil)
+        #expect(editable.timestamp == Date(timeIntervalSince1970: 1_783_521_006))
+        #expect(controller.messages[1].model == "historical-model")
+
+        let append = try FileHandle(forWritingTo: fixture.rollout)
+        defer { try? append.close() }
+        try append.seekToEnd()
+        let new = #"{"type":"response_item","timestamp":"2026-07-08T14:31:00Z","payload":{"type":"message","role":"user","id":"new-user","content":[{"type":"input_text","text":"New message"}]}}"#
+        try append.write(contentsOf: Data(new.utf8))
+        try append.write(contentsOf: Data("\n".utf8))
+        try #require(await chatEventually { controller.messages.last?.id == "new-user" })
+        #expect(controller.messages.first == editable)
+        #expect(controller.messages.map(\.id) == ["earliest-request"] + history.indices.map { "reply-\($0)" } + ["new-user"])
+    }
+
+    @Test(arguments: ["native-older-page", "native-items-history"])
+    @MainActor func nativeHistoryLoadsBothCursorKindsWithoutDuplicatingVisibleRows(flag: String) async throws {
+        let fixture = try ChatProviderFixture()
+        try fixture.mark(flag)
+        try await fixture.bind(webSocket: true)
+        let controller = ChatController(environment: fixture.environment)
+        defer { controller.configure(home: nil) }
+        controller.configure(home: fixture.home)
+        try #require(await chatEventually { controller.messages.count == 2 && controller.hasEarlierMessages })
+        await controller.loadEarlierMessages()
+        #expect(!controller.hasEarlierMessages)
+        #expect(controller.messages.map(\.id) == ["earlier-user", "earlier-answer", "previous", "previous-answer"])
+        #expect(controller.messages.first?.timestamp == Date(timeIntervalSince1970: 1_783_520_999))
+        #expect(controller.messages.first.flatMap(ChatReplay.unavailableReason) == nil)
+        try await controller.send("Send from the Mac app")
+        #expect(controller.messages.first?.id == "earlier-user")
+        #expect(controller.messages.last?.model == "fixture-primary")
+    }
+
     @Test @MainActor func detachedChatFollowsAQueuedHumanTurnAfterCompaction() async throws {
         let fixture = try ChatProviderFixture()
         try FileManager.default.createDirectory(at: fixture.rollout.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -97,6 +157,12 @@ extension ChatProviderTests {
         #expect(controller.messages.first?.timestamp == Date(timeIntervalSince1970: 1_783_521_006))
         #expect(controller.sessionTelemetry == ChatSessionTelemetry(model: "fixture-alternate", effort: "xhigh",
                                                                     contextUsed: 6_500, contextLimit: 26_000))
+        let changedWhileIdle = #"{"type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"model":"fixture-other","reasoning_effort":"medium"}}}"#
+        try append.write(contentsOf: Data((changedWhileIdle + "\n").utf8))
+        try #require(await chatEventually { controller.sessionTelemetry.model == "fixture-other" })
+        #expect(controller.sessionTelemetry == ChatSessionTelemetry(model: "fixture-other", effort: "medium"))
+        #expect(controller.messages.last?.model == "fixture-alternate")
+        #expect(!controller.isWorking)
     }
 
     @Test @MainActor func nativeChatKeepsHistoricalAttributionAfterModelChangeAndReconnect() async throws {

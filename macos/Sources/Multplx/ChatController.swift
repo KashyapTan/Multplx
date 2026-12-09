@@ -118,6 +118,16 @@ struct ChatPrompt: Identifiable {
 
 @MainActor
 final class ChatController: ObservableObject {
+    private enum NativeHistoryKind {
+        case items, turns
+    }
+
+    private struct NativeHistoryPage {
+        let messages: [ChatMessage]
+        let nextCursor: String?
+    }
+
+    private static let messagePageSize = 200
     private struct StartupFailure {
         let launch: ChatRuntime.Launch?
         let reason: String
@@ -130,6 +140,8 @@ final class ChatController: ObservableObject {
 
     @Published private(set) var status = ChatConnectionStatus.locating
     @Published private(set) var messages: [ChatMessage] = []
+    @Published private(set) var hasEarlierMessages = false
+    @Published private(set) var isLoadingEarlierMessages = false
     @Published private(set) var sessionTelemetry = ChatSessionTelemetry()
     @Published private(set) var pendingPrompts: [ChatPrompt] = []
     @Published private(set) var isWorking = false
@@ -144,11 +156,17 @@ final class ChatController: ObservableObject {
     private var target: ChatTarget?
     private var rpc: ChatRPC?
     private var rollout: ChatRolloutObserver?
+    private var workerHistory: (identity: WorkerTranscriptIdentity, reader: ChatRolloutObserver)?
     private var observer: Task<Void, Never>?
     private var startingUntil: Date?
     @Published private var detachedStartup: ChatRuntime.Launch?
     private var startupFailure: StartupFailure?
     private var transcript = ChatTranscript()
+    private var rolloutMessages: [ChatMessage] = []
+    private var firstVisibleMessageID: String?
+    private var nativeHistoryKind: NativeHistoryKind = .items
+    private var nativeHistoryCursor: String?
+    private var nativeHistoryCursors = Set<String>()
     private var activeTurn: String?
     private var activeTurnModel: String?
     private var activeItemTimes: [String: Date] = [:]
@@ -183,14 +201,70 @@ final class ChatController: ObservableObject {
     func configure(home: URL?) {
         let exactHome = home?.resolvingSymlinksInPath().standardizedFileURL
         guard self.home != exactHome else { return }
+        closeWorkerHistory()
         self.home = exactHome
         lastThread = nil
-        transcript = ChatTranscript()
-        messages = []
+        resetMessageHistory()
         startingUntil = nil
         detachedStartup = nil
         startupFailure = nil
         reconnect()
+    }
+
+    func loadEarlierMessages() async {
+        guard hasEarlierMessages, !isLoadingEarlierMessages else { return }
+        let allMessages = rpc == nil ? rolloutMessages : transcript.messages
+        if revealEarlierMessages(in: allMessages) { return }
+        guard let rpc, let target else { return }
+        isLoadingEarlierMessages = true
+        defer { if self.rpc === rpc { isLoadingEarlierMessages = false } }
+        do {
+            while let cursor = nativeHistoryCursor {
+                let page = try await nativeHistoryPage(rpc: rpc, target: target, kind: nativeHistoryKind, cursor: cursor)
+                guard self.rpc === rpc, !Task.isCancelled else { return }
+                installHistoryCursor(page.nextCursor)
+                transcript.mergeHistory(page.messages)
+                transcript.enrich(nativeRecordedMetadata)
+                if revealEarlierMessages(in: transcript.messages) { return }
+            }
+            publishMessages(transcript.messages)
+        } catch {
+            guard self.rpc === rpc, !Task.isCancelled else { return }
+            self.error = error.localizedDescription
+            publishMessages(transcript.messages)
+        }
+    }
+
+    private func resetMessageHistory() {
+        transcript = ChatTranscript()
+        rolloutMessages = []
+        firstVisibleMessageID = nil
+        hasEarlierMessages = false
+        messages = []
+    }
+
+    private func visibleStart(in allMessages: [ChatMessage]) -> Int {
+        if let firstVisibleMessageID, let index = allMessages.firstIndex(where: { $0.id == firstVisibleMessageID }) {
+            return index
+        }
+        return max(0, allMessages.count - Self.messagePageSize)
+    }
+
+    private func revealEarlierMessages(in allMessages: [ChatMessage]) -> Bool {
+        let start = visibleStart(in: allMessages)
+        guard start > 0 else { return false }
+        firstVisibleMessageID = allMessages[max(0, start - Self.messagePageSize)].id
+        publishMessages(allMessages)
+        return true
+    }
+
+    private func publishMessages(_ allMessages: [ChatMessage]) {
+        let start = visibleStart(in: allMessages)
+        firstVisibleMessageID = allMessages.dropFirst(start).first?.id
+        let earlier = start > 0 || nativeHistoryCursor != nil
+        if hasEarlierMessages != earlier { hasEarlierMessages = earlier }
+        let visible = Array(allMessages.dropFirst(start))
+        if messages != visible { messages = visible }
     }
 
     func reconnect() {
@@ -540,6 +614,38 @@ final class ChatController: ObservableObject {
         fileprivate let transcript: String
     }
 
+    private struct WorkerTranscriptIdentity: Equatable {
+        let home: URL
+        let file: URL
+        let session: String
+    }
+
+    func closeWorkerHistory() {
+        workerHistory?.reader.close()
+        workerHistory = nil
+    }
+
+    private func readWorkerHistory(_ identity: WorkerTranscriptIdentity) async throws -> [ChatMessage] {
+        guard home == identity.home else {
+            throw ChatFailure.unavailable("The selected agent belongs to a different workspace.")
+        }
+        try Task.checkCancellation()
+
+        if let cached = workerHistory, cached.identity == identity {
+            do {
+                return try await cached.reader.readLatest().messages
+            } catch {
+                try Task.checkCancellation()
+                // Reopen a verified path if the provider replaced its transcript.
+                guard workerHistory?.reader === cached.reader else { throw error }
+            }
+        }
+        closeWorkerHistory()
+        let reader = try ChatRolloutObserver(url: identity.file, threadID: identity.session)
+        workerHistory = (identity, reader)
+        return try await reader.readLatest().messages
+    }
+
     func workerConversation(_ worker: ChatWorker, route: ManagedChatRoute?) async throws
         -> (messages: [ChatMessage], replayDestination: WorkerReplayDestination?) {
         guard let home else { throw ChatFailure.unavailable("The Multplx home is still being located.") }
@@ -547,12 +653,10 @@ final class ChatController: ObservableObject {
         guard receipt.transcriptAvailable, let path = receipt.binding.transcriptPath, path.hasPrefix("/") else {
             throw ChatFailure.unavailable("This worker has no verified Codex transcript.")
         }
-        let messages = try await Task.detached(priority: .utility) {
-            guard let data = ChatRuntime.readRegular(URL(fileURLWithPath: path), limit: 3 * 1024 * 1024, tail: true) else {
-                throw ChatFailure.unavailable("The worker transcript is unavailable.")
-            }
-            return ChatTranscript.rollout(data).messages
-        }.value
+        let identity = WorkerTranscriptIdentity(home: home, file: URL(fileURLWithPath: path),
+                                                session: receipt.binding.sessionID)
+        let messages = try await readWorkerHistory(identity)
+        try Task.checkCancellation()
         guard self.home == home else { throw ChatFailure.unavailable("The selected agent belongs to a different workspace.") }
         let destination = route.flatMap { route in
             receipt.matches(route) ? WorkerReplayDestination(home: home, route: route, session: receipt.binding.sessionID,
@@ -733,9 +837,8 @@ final class ChatController: ObservableObject {
         let observer = try ChatRolloutObserver(url: url, target: target)
         rollout = observer
         self.target = target
-        if lastThread != target.thread { messages = [] }
+        if lastThread != target.thread { resetMessageHistory() }
         lastThread = target.thread
-        transcript = ChatTranscript()
         startingUntil = nil
         status = ChatConnectionStatus(label: "Connected",
             detail: "Codex approvals and provider prompts appear in Console.", canSend: true, needsTerminal: true)
@@ -745,7 +848,8 @@ final class ChatController: ObservableObject {
                 self.reconnect()
                 return
             }
-            self.messages = snapshot.messages
+            self.rolloutMessages = snapshot.messages
+            self.publishMessages(snapshot.messages)
             var telemetry = snapshot.telemetry
             if telemetry.model == nil {
                 telemetry.model = initialSettings.model
@@ -765,9 +869,9 @@ final class ChatController: ObservableObject {
         self.target = target
         status = .connecting
 
-        if lastThread != target.thread {
-            transcript = ChatTranscript()
-            messages = []
+        let newThread = lastThread != target.thread
+        if newThread {
+            resetMessageHistory()
             lastThread = target.thread
         }
 
@@ -826,7 +930,7 @@ final class ChatController: ObservableObject {
         guard self.rpc === rpc else { return }
         startingUntil = nil
         status = .ready
-        await loadHistory(rpc: rpc, target: target)
+        await loadHistory(rpc: rpc, target: target, resetWindow: newThread)
         await updateQueueCount(rpc: rpc, target: target)
     }
 
@@ -834,7 +938,7 @@ final class ChatController: ObservableObject {
         guard let path = thread["path"] as? String, path.hasPrefix("/") else { return }
         let url = URL(fileURLWithPath: path)
         guard ChatRuntime.reliableTranscript(url, target: target),
-              let observer = try? ChatRolloutObserver(url: url, target: target) else { return }
+              let observer = try? ChatRolloutObserver(url: url, target: target, includeMessages: false) else { return }
         rollout = observer
         observer.start { [weak self, weak observer] snapshot in
             guard let self, let observer, self.rollout === observer, self.rpc != nil else { return }
@@ -846,7 +950,7 @@ final class ChatController: ObservableObject {
             }
             self.nativeRecordedMetadata = snapshot.metadata
             self.transcript.enrich(snapshot.metadata)
-            if self.messages != self.transcript.messages { self.messages = self.transcript.messages }
+            self.publishMessages(self.transcript.messages)
             if !self.nativeUsesRPCContext, snapshot.telemetry.model == self.sessionTelemetry.model {
                 self.sessionTelemetry.applyUsage(used: snapshot.telemetry.contextUsed, limit: snapshot.telemetry.contextLimit)
             }
@@ -865,31 +969,66 @@ final class ChatController: ObservableObject {
         if let firstUsage { sessionTelemetry.applyUsage(used: firstUsage.contextUsed, limit: firstUsage.contextLimit) }
     }
 
-    private func loadHistory(rpc: ChatRPC, target: ChatTarget) async {
-        do {
-            let page = try await rpc.request("thread/items/list", ["threadId": target.thread, "limit": 300, "sortDirection": "desc"])
-            guard self.rpc === rpc else { return }
-            let items = (page["data"] as? [ChatObject] ?? []).reversed().compactMap { row -> ChatMessage? in
+    private func nativeHistoryPage(rpc: ChatRPC, target: ChatTarget, kind: NativeHistoryKind,
+                                   cursor: String? = nil) async throws -> NativeHistoryPage {
+        var params: ChatObject = ["threadId": target.thread, "sortDirection": "desc"]
+        if let cursor { params["cursor"] = cursor }
+        let method: String
+        switch kind {
+        case .items:
+            method = "thread/items/list"
+            params["limit"] = Self.messagePageSize
+        case .turns:
+            method = "thread/turns/list"
+            params["limit"] = 30
+            params["itemsView"] = "full"
+        }
+        let response = try await rpc.request(method, params)
+        let rows = (response["data"] as? [ChatObject] ?? []).reversed()
+        let items: [ChatMessage]
+        switch kind {
+        case .items:
+            items = rows.compactMap { row in
                 guard let item = row["item"] as? ChatObject else { return nil }
                 return ChatTranscript.visibleItem(item, timestamp: ChatTranscript.itemTimestamp(row))
             }
-            transcript.mergeHistory(items)
+        case .turns:
+            items = rows.flatMap(ChatTranscript.visibleTurn)
+        }
+        return NativeHistoryPage(messages: items, nextCursor: response["nextCursor"] as? String)
+    }
+
+    private func installHistoryCursor(_ cursor: String?) {
+        nativeHistoryCursor = cursor.flatMap { nativeHistoryCursors.insert($0).inserted ? $0 : nil }
+    }
+
+    private func loadHistory(rpc: ChatRPC, target: ChatTarget, resetWindow: Bool) async {
+        do {
+            var kind: NativeHistoryKind = .items
+            var page: NativeHistoryPage
+            do {
+                page = try await nativeHistoryPage(rpc: rpc, target: target, kind: kind)
+            } catch {
+                guard self.rpc === rpc else { return }
+                kind = .turns
+                page = try await nativeHistoryPage(rpc: rpc, target: target, kind: kind)
+            }
+            guard self.rpc === rpc, !Task.isCancelled else { return }
+            nativeHistoryKind = kind
+            installHistoryCursor(page.nextCursor)
+            while page.messages.isEmpty, transcript.messages.isEmpty, let cursor = nativeHistoryCursor {
+                page = try await nativeHistoryPage(rpc: rpc, target: target, kind: kind, cursor: cursor)
+                guard self.rpc === rpc, !Task.isCancelled else { return }
+                installHistoryCursor(page.nextCursor)
+            }
+            transcript.mergeHistory(page.messages)
             transcript.enrich(nativeRecordedMetadata)
-            messages = transcript.messages
+            if resetWindow { firstVisibleMessageID = nil }
+            publishMessages(transcript.messages)
         } catch {
             guard self.rpc === rpc else { return }
-            do {
-                let page = try await rpc.request("thread/turns/list", [
-                    "threadId": target.thread, "limit": 30, "sortDirection": "desc", "itemsView": "full"
-                ])
-                guard self.rpc === rpc else { return }
-                let turns = (page["data"] as? [ChatObject] ?? []).reversed()
-                transcript.mergeHistory(turns.flatMap(ChatTranscript.visibleTurn))
-                transcript.enrich(nativeRecordedMetadata)
-                messages = transcript.messages
-            } catch {
-                // A new thread may have no persisted items until its first turn.
-            }
+            // A new thread may have no persisted items until its first turn.
+            publishMessages(transcript.messages)
         }
     }
 
@@ -906,6 +1045,10 @@ final class ChatController: ObservableObject {
         sessionTelemetry = ChatSessionTelemetry()
         nativeUsesRPCContext = false
         nativeRecordedMetadata = [:]
+        nativeHistoryCursor = nil
+        nativeHistoryCursors = []
+        isLoadingEarlierMessages = false
+        hasEarlierMessages = false
         previous?.onClose = nil
         previous?.close()
         rollout?.close()
@@ -975,7 +1118,7 @@ final class ChatController: ObservableObject {
             let metadata = nativeRecordedMetadata[id]
             transcript.add(ChatMessage(id: id, role: .assistant, text: delta, model: metadata?.model ?? model,
                                        timestamp: activeItemTimes[id] ?? metadata?.timestamp), asDelta: true)
-            messages = transcript.messages
+            publishMessages(transcript.messages)
         case "item/started", "item/completed":
             guard let row = params["item"] as? ChatObject else { return }
             if method == "item/completed", row["type"] as? String == "contextCompaction" {
@@ -991,7 +1134,7 @@ final class ChatController: ObservableObject {
                                                         model: metadata?.model ?? activeModel(for: params)) else { return }
             transcript.add(item)
             if method == "item/completed" { activeItemTimes.removeValue(forKey: id) }
-            messages = transcript.messages
+            publishMessages(transcript.messages)
         case "turn/started":
             let turn = params["turn"] as? ChatObject
             activeTurn = turn?["id"] as? String

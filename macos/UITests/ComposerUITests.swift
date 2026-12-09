@@ -241,8 +241,8 @@ extension MultplxUITests {
         pressReturn(app)
         let originalInput = try await rootMessageInput(containing: original)
         let originalText = try XCTUnwrap(originalInput.first?["text"] as? String)
-        let originalReferences = originalText.components(separatedBy: "\n\n").dropFirst().joined(separator: "\n\n")
-        XCTAssertFalse(originalReferences.isEmpty)
+        let originalManifest = try attachmentManifest(in: originalText)
+        let originalBytes = try await attachedFile(named: file.lastPathComponent, in: originalText)
 
         let pendingDraft = "Keep this separate draft"
         editor.click()
@@ -274,7 +274,10 @@ extension MultplxUITests {
         send.click()
         let editedInput = try await rootMessageInput(containing: edited)
         let editedText = try XCTUnwrap(editedInput.first?["text"] as? String)
-        XCTAssertEqual(editedText, edited + "\n\n" + originalReferences)
+        XCTAssertTrue(editedText.hasPrefix(edited + "\n\n"))
+        XCTAssertEqual(try attachmentManifest(in: editedText), originalManifest)
+        let editedBytes = try await attachedFile(named: file.lastPathComponent, in: editedText)
+        XCTAssertEqual(editedBytes, originalBytes)
         try require(userMessage(edited, in: app), timeout: 5, message: "The edited message did not appear as a new turn")
         XCTAssertTrue(row.exists)
         XCTAssertEqual(editor.value as? String, pendingDraft)
@@ -289,7 +292,11 @@ extension MultplxUITests {
         let twice = XCTNSPredicateExpectation(predicate: NSPredicate(format: "count == 2"), object: duplicates)
         XCTAssertEqual(XCTWaiter.wait(for: [twice], timeout: 8), .completed)
         let replayed = try await rootMessageInput(containing: edited)
-        XCTAssertEqual(replayed.first?["text"] as? String, editedText)
+        let replayedText = try XCTUnwrap(replayed.first?["text"] as? String)
+        XCTAssertTrue(replayedText.hasPrefix(edited + "\n\n"))
+        XCTAssertEqual(try attachmentManifest(in: replayedText), originalManifest)
+        let replayedBytes = try await attachedFile(named: file.lastPathComponent, in: replayedText)
+        XCTAssertEqual(replayedBytes, originalBytes)
         XCTAssertEqual(editor.value as? String, pendingDraft)
     }
 
@@ -616,5 +623,13 @@ extension MultplxUITests {
         let path = try JSONDecoder().decode(String.self, from: Data(reference[start...].utf8))
         XCTAssertEqual(URL(fileURLWithPath: path).lastPathComponent, name)
         return try await fixtureResponse("attachment", query: [.init(name: "path", value: path)])
+    }
+
+    private func attachmentManifest(in input: String) throws -> Data {
+        let marker = try XCTUnwrap(input.range(of: "Attached in Multplx [mx-attachments-v1:"))
+        let end = try XCTUnwrap(input[marker.upperBound...].firstIndex(of: "]"))
+        let manifest = try XCTUnwrap(Data(base64Encoded: String(input[marker.upperBound..<end])))
+        let object = try JSONSerialization.jsonObject(with: manifest)
+        return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
     }
 }

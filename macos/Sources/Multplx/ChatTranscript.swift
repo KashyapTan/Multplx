@@ -35,7 +35,7 @@ struct ChatMessageMetadata {
 
 struct ChatTranscript {
     struct Rollout {
-        var messages: [ChatMessage] = []
+        private(set) var messages: [ChatMessage] = []
         var telemetry = ChatSessionTelemetry()
         var isWorking = false
         var error: String?
@@ -43,25 +43,33 @@ struct ChatTranscript {
 
         // A full saved transcript can be scanned for just the IDs in the RPC history.
         let historyIDs: Set<String>?
+        let includeMessages: Bool
         fileprivate var scannedLines = 0
         fileprivate var turnModel: String?
         fileprivate var turnContextLimit: Int?
-        private var metadataOrder: [String] = []
+        private var messageIndices: [String: Int] = [:]
 
-        init(historyIDs: Set<String>? = nil) { self.historyIDs = historyIDs }
+        init(historyIDs: Set<String>? = nil, includeMessages: Bool = true) {
+            self.historyIDs = historyIDs
+            self.includeMessages = includeMessages && historyIDs == nil
+        }
 
         fileprivate mutating func record(_ id: String, model: String?, timestamp: Date?) {
             guard historyIDs?.contains(id) != false else { return }
-            if metadata[id] == nil { metadataOrder.append(id) }
             let previous = metadata[id]
-            metadata[id] = ChatMessageMetadata(model: model ?? previous?.model, timestamp: previous?.timestamp ?? timestamp)
+            metadata[id] = ChatMessageMetadata(model: previous?.model ?? model, timestamp: previous?.timestamp ?? timestamp)
         }
 
-        fileprivate mutating func boundMetadata() {
-            guard historyIDs == nil, metadataOrder.count > 1_200 else { return }
-            let excess = metadataOrder.count - 1_200
-            for id in metadataOrder.prefix(excess) { metadata.removeValue(forKey: id) }
-            metadataOrder.removeFirst(excess)
+        fileprivate mutating func append(_ message: ChatMessage) {
+            if let index = messageIndices[message.id] {
+                var updated = message
+                updated.model = messages[index].model ?? message.model
+                updated.timestamp = messages[index].timestamp ?? message.timestamp
+                messages[index] = updated
+            } else {
+                messageIndices[message.id] = messages.count
+                messages.append(message)
+            }
         }
     }
 
@@ -123,20 +131,21 @@ struct ChatTranscript {
         } else {
             messages.append(message)
         }
-        if messages.count > 500 { messages.removeFirst(messages.count - 500) }
     }
 
     mutating func mergeHistory(_ items: [ChatMessage]) {
         var identity = Set<String>()
         let existing = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { _, newest in newest })
         let historyIDs = Set(items.map(\.id))
-        let canonical = items.map { item in
+        let hydrated = items.map { item in
             var updated = item
             updated.model = item.model ?? existing[item.id]?.model
             updated.timestamp = item.timestamp ?? existing[item.id]?.timestamp
             return updated
-        } + messages.filter { !historyIDs.contains($0.id) }
-        messages = Array(canonical.filter { identity.insert($0.id).inserted }.suffix(500))
+        }
+        let insertion = messages.firstIndex { historyIDs.contains($0.id) } ?? 0
+        let canonical = messages.prefix(insertion) + hydrated + messages.dropFirst(insertion).filter { !historyIDs.contains($0.id) }
+        messages = canonical.filter { identity.insert($0.id).inserted }
     }
 
     mutating func enrich(_ metadata: [String: ChatMessageMetadata]) {
@@ -189,8 +198,6 @@ struct ChatTranscript {
                 break
             }
         }
-        if rollout.messages.count > 500 { rollout.messages.removeFirst(rollout.messages.count - 500) }
-        rollout.boundMetadata()
     }
 
     private static func appendEvent(_ item: ChatObject, timestamp: () -> Date?, to rollout: inout Rollout) {
@@ -241,12 +248,12 @@ struct ChatTranscript {
         guard rollout.historyIDs?.contains(id) != false else { return }
         let date = timestamp()
         rollout.record(id, model: role == "assistant" ? rollout.turnModel : nil, timestamp: date)
-        guard rollout.historyIDs == nil, let content = item["content"] as? [ChatObject] else { return }
+        guard rollout.includeMessages, let content = item["content"] as? [ChatObject] else { return }
 
         if role == "assistant" {
             let text = content.compactMap { $0["text"] as? String }.joined(separator: "\n")
             if !text.isEmpty {
-                rollout.messages.append(ChatMessage(id: id, role: .assistant, text: text, model: rollout.turnModel, timestamp: date))
+                rollout.append(ChatMessage(id: id, role: .assistant, text: text, model: rollout.turnModel, timestamp: date))
             }
             return
         }
@@ -260,7 +267,7 @@ struct ChatTranscript {
             if provenance.count != content.count, provenance.contains(where: { !$0.hasPrefix("user.") }) {
                 message.hasUnrestorableInput = true
             }
-            rollout.messages.append(message)
+            rollout.append(message)
         }
     }
 }

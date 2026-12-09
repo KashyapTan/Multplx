@@ -20,7 +20,30 @@ extension ChatRuntime {
     static func primarySlashConsole(provider: ChatHarness, home: URL,
                                     environment: [String: String]) async throws -> SlashConsoleSession {
         let route = try await PrimarySlashPane.connect(provider: provider, home: home, environment: environment)
+        if provider == .codex {
+            let picker = await PrimaryCodexPicker(pane: route)
+            return SlashConsoleSession(command: route.command, activate: picker.activate, closeOwnedPicker: picker.close)
+        }
         return SlashConsoleSession(command: route.command, activate: route.activate)
+    }
+}
+
+@MainActor
+private final class PrimaryCodexPicker {
+    private let pane: PrimarySlashPane
+    private var opened = false
+
+    init(pane: PrimarySlashPane) { self.pane = pane }
+
+    func activate(_ invocation: SlashInvocation) async throws {
+        try await pane.activate(invocation)
+        opened = invocation.arguments.isEmpty && ["model", "effort"].contains(invocation.name)
+    }
+
+    func close() async {
+        guard opened else { return }
+        opened = false
+        try? await pane.closeCodexModelPicker()
     }
 }
 
@@ -162,6 +185,26 @@ struct PrimarySlashPane {
         _ = try await tmuxCommand(["send-keys", "-t", pane, "Enter"])
     }
 
+    fileprivate func closeCodexModelPicker() async throws {
+        guard record.harness == .codex else { return }
+        // Back out only through visible picker steps. Escape on a normal
+        // Codex prompt can interrupt work, and a draft must be left alone.
+        try await Task.sleep(for: .milliseconds(100))
+        var previous: SlashTerminalScreen.CodexPicker?
+        for _ in 0..<3 {
+            let cursor = try await verify()
+            let first = try await screen(y: cursor.y)
+            guard let step = first.codexPicker,
+                  previous.map({ step.rawValue < $0.rawValue }) ?? true else { return }
+            let fresh = try await verify()
+            guard fresh == cursor, try await screen(y: fresh.y).rows == first.rows else { return }
+            _ = try await tmuxCommand(["send-keys", "-t", pane, "Escape"])
+            previous = step
+            if step == .model { return }
+            try await Task.sleep(for: .milliseconds(110))
+        }
+    }
+
     private func waitForCompletion(_ command: String, name: String) async throws -> Bool {
         for _ in 0..<6 {
             try await Task.sleep(for: .milliseconds(100))
@@ -198,6 +241,10 @@ struct PrimarySlashPane {
 }
 
 struct SlashTerminalScreen {
+    enum CodexPicker: Int {
+        case model, effort, advanced
+    }
+
     let rows: [String]
     let cursorRow: Int
 
@@ -210,7 +257,7 @@ struct SlashTerminalScreen {
         guard rows.indices.contains(cursorRow) else { return false }
         let row = rows[cursorRow]
         switch provider {
-        case .codex: return x == 2 && row.hasPrefix("›") && dividedComposer
+        case .codex: return x == 2 && row.hasPrefix("›") && (dividedComposer || borderlessCodexComposer)
         case .claude: return x == 2 && row.hasPrefix("❯") && dividedComposer
         case .pi: return x == 0 && row.isEmpty && dividedComposer
         case .cursor: return (x == 0 || x == 2) && (row.hasPrefix("→") || row.isEmpty) && dividedComposer
@@ -254,11 +301,34 @@ struct SlashTerminalScreen {
         }
     }
 
+    var codexPicker: CodexPicker? {
+        guard let footer = rows.lastIndex(where: { !$0.isEmpty }),
+              let selected = rows[..<footer].lastIndex(where: {
+                  guard $0.hasPrefix("› "), let index = $0.dropFirst(2).split(separator: ".").first else { return false }
+                  return Int(index) != nil
+              }) else { return nil }
+        switch rows[footer] {
+        case "enter select · esc back":
+            return rows[..<selected].contains("Select Model and Effort") ? .model : nil
+        case "enter default · s session · esc back":
+            if rows[..<selected].contains("Advanced Reasoning") { return .advanced }
+            if rows[..<selected].contains(where: { $0.hasPrefix("Select Reasoning Level for ") }) { return .effort }
+            return nil
+        default:
+            return nil
+        }
+    }
+
     private var dividedComposer: Bool {
         // Single-line CLI composers are bracketed by terminal rules at rest.
         guard cursorRow > 0, rows.indices.contains(cursorRow + 1) else { return false }
         return [rows[cursorRow - 1], rows[cursorRow + 1]].allSatisfy {
             $0.count >= 8 && $0.allSatisfy { "─━═╌".contains($0) }
         }
+    }
+
+    private var borderlessCodexComposer: Bool {
+        guard rows.indices.contains(cursorRow + 1), rows[cursorRow + 1].isEmpty else { return false }
+        return rows.dropFirst(cursorRow + 2).prefix(3).contains { $0.contains("? for shortcuts") }
     }
 }

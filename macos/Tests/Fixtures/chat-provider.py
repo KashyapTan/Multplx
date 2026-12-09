@@ -170,10 +170,29 @@ def proxy():
                 effort = params.get("effort", effort)
                 replies = [respond(request), event("thread/settings/updated", threadSettings={"model": model, "effort": effort})]
         elif method == "thread/items/list":
-            replies = [reject(request, -32601, "Use turns instead")]
+            if flag("native-items-history"):
+                if params.get("cursor") == "native-older":
+                    replies = [respond(request, data=[
+                        {"item": agent("earlier-answer", "Earlier response")},
+                        {"item": user("earlier-user", "Earlier request"), "startedAtMs": 1783520999000},
+                    ])]
+                else:
+                    replies = [respond(request, data=[
+                        {"item": agent("previous-answer", "Previous response")},
+                        {"item": user("previous", "Previous request"), "startedAtMs": 1783521000000},
+                    ], nextCursor="native-older")]
+            else:
+                replies = [reject(request, -32601, "Use turns instead")]
         elif method == "thread/turns/list":
-            replies = [respond(request, data=[{"items": [user("previous", "Previous request", startedAtMs=1783521000000),
-                                                         agent("previous-answer", "Previous response")]}])]
+            if flag("native-older-page") and params.get("cursor") == "native-older":
+                replies = [respond(request, data=[{"items": [
+                    user("earlier-user", "Earlier request", startedAtMs=1783520999000),
+                    agent("earlier-answer", "Earlier response"),
+                ]}])]
+            else:
+                data = [{"items": [user("previous", "Previous request", startedAtMs=1783521000000),
+                                   agent("previous-answer", "Previous response")]}]
+                replies = [respond(request, data=data, **({"nextCursor": "native-older"} if flag("native-older-page") else {}))]
         elif method == "thread/queue/list":
             replies = [respond(request, data=[{}] * queue_count)]
         elif method == "turn/start":

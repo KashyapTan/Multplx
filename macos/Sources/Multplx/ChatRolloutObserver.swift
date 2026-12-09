@@ -3,25 +3,44 @@ import Foundation
 
 /// Follow messages and telemetry written by a managed Codex session.
 final class ChatRolloutObserver: @unchecked Sendable {
-    private static let initialWindow = 3 * 1024 * 1024
+    private static let maximumRecordSize = 64 * 1024 * 1024
     private let queue = DispatchQueue(label: "Multplx.Codex.Transcript", qos: .utility)
     private let source: DispatchSourceFileSystemObject
     private let handle: FileHandle
+    private let url: URL
+    private let threadID: String
+    private let includeMessages: Bool
 
     // Mutable reader state is confined to the transcript queue.
+    private var receive: (@MainActor (ChatTranscript.Rollout?) -> Void)?
     private var refreshScheduled = false
     private var offset: UInt64 = 0
     private var framing = LineBuffer()
-    private var snapshot = ChatTranscript.Rollout()
+    private var snapshot: ChatTranscript.Rollout
     private var atStart = true
 
-    init(url: URL, target: ChatTarget) throws {
-        let file = try Self.open(url, threadID: target.thread)
+    convenience init(url: URL, target: ChatTarget, includeMessages: Bool = true) throws {
+        try self.init(url: url, threadID: target.thread, includeMessages: includeMessages)
+    }
+
+    init(url: URL, threadID: String, includeMessages: Bool = true) throws {
+        let file = try Self.open(url, threadID: threadID)
         handle = file
+        self.url = url
+        self.threadID = threadID
+        self.includeMessages = includeMessages
+        snapshot = ChatTranscript.Rollout(includeMessages: includeMessages)
         source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: file.fileDescriptor,
             eventMask: [.write, .extend, .rename, .delete, .revoke], queue: queue)
         source.setCancelHandler { try? file.close() }
+        source.setEventHandler { [weak self] in
+            guard let self, let receive = self.receive else { return }
+            self.scheduleRefresh(receive)
+        }
+        source.activate()
     }
+
+    deinit { source.cancel() }
 
     private static func open(_ url: URL, threadID: String) throws -> FileHandle {
         let descriptor = Darwin.open(url.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
@@ -61,12 +80,26 @@ final class ChatRolloutObserver: @unchecked Sendable {
 
     @MainActor
     func start(_ receive: @escaping @MainActor (ChatTranscript.Rollout?) -> Void) {
-        source.setEventHandler { [weak self] in self?.scheduleRefresh(receive) }
-        source.activate()
-        queue.async { [weak self] in self?.refresh(receive) }
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.receive = receive
+            self.refresh(receive)
+        }
     }
 
     func close() { source.cancel() }
+
+    /// Reads appended bytes before returning the cached, parsed conversation.
+    func readLatest() async throws -> ChatTranscript.Rollout {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async { [self] in
+                continuation.resume(with: Result {
+                    _ = try readNewRecords()
+                    return snapshot
+                })
+            }
+        }
+    }
 
     private func scheduleRefresh(_ receive: @escaping @MainActor (ChatTranscript.Rollout?) -> Void) {
         guard !refreshScheduled else { return }
@@ -80,29 +113,8 @@ final class ChatRolloutObserver: @unchecked Sendable {
 
     private func refresh(_ receive: @escaping @MainActor (ChatTranscript.Rollout?) -> Void) {
         guard !source.isCancelled else { return }
-        var file = stat()
-        guard source.data.intersection([.rename, .delete, .revoke]).isEmpty,
-              fstat(handle.fileDescriptor, &file) == 0, file.st_size >= 0 else {
-            DispatchQueue.main.async { receive(nil) }
-            return
-        }
-        let length = UInt64(file.st_size)
         do {
-            if atStart || length < offset {
-                offset = length > Self.initialWindow ? length - UInt64(Self.initialWindow) : 0
-                try handle.seek(toOffset: offset)
-                framing = LineBuffer(discardFirstLine: offset > 0)
-                snapshot = ChatTranscript.Rollout()
-                atStart = false
-            } else if length == offset {
-                return
-            }
-            while length > offset {
-                let count = Int(min(length - offset, 262_144))
-                guard let bytes = try handle.read(upToCount: count), !bytes.isEmpty else { break }
-                offset += UInt64(bytes.count)
-                if let lines = framing.ingest(bytes) { ChatTranscript.appendRollout(lines, to: &snapshot) }
-            }
+            guard try readNewRecords() else { return }
             let current = snapshot
             DispatchQueue.main.async { receive(current) }
         } catch {
@@ -110,11 +122,44 @@ final class ChatRolloutObserver: @unchecked Sendable {
         }
     }
 
-    private struct LineBuffer {
-        var discardFirstLine = false
-        private var partialLine = Data()
+    private func readNewRecords() throws -> Bool {
+        var file = stat()
+        var path = stat()
+        guard !source.isCancelled, source.data.intersection([.rename, .delete, .revoke]).isEmpty,
+              fstat(handle.fileDescriptor, &file) == 0, file.st_size >= 0,
+              lstat(url.path, &path) == 0, file.st_dev == path.st_dev, file.st_ino == path.st_ino else {
+            throw ChatFailure.unavailable("The Codex transcript file changed.")
+        }
+        let length = UInt64(file.st_size)
+        if atStart || length < offset {
+            try handle.seek(toOffset: 0)
+            if !atStart {
+                guard let prefix = try handle.read(upToCount: 32_768),
+                      ChatRuntime.matchesTranscriptHeader(prefix, threadID: threadID) else {
+                    throw ChatFailure.unavailable("The Codex transcript no longer matches the managed conversation.")
+                }
+                try handle.seek(toOffset: 0)
+            }
+            offset = 0
+            framing = LineBuffer()
+            snapshot = ChatTranscript.Rollout(includeMessages: includeMessages)
+            atStart = false
+        } else if length == offset {
+            return false
+        }
+        while length > offset, !source.isCancelled {
+            let count = Int(min(length - offset, 262_144))
+            guard let bytes = try handle.read(upToCount: count), !bytes.isEmpty else { break }
+            offset += UInt64(bytes.count)
+            if let lines = framing.ingest(bytes) { ChatTranscript.appendRollout(lines, to: &snapshot) }
+        }
+        guard !source.isCancelled else { throw CancellationError() }
+        return true
+    }
 
-        init(discardFirstLine: Bool = false) { self.discardFirstLine = discardFirstLine }
+    private struct LineBuffer {
+        private var discardFirstLine = false
+        private var partialLine = Data()
 
         mutating func ingest(_ bytes: Data) -> Data? {
             partialLine.append(bytes)
@@ -127,7 +172,7 @@ final class ChatRolloutObserver: @unchecked Sendable {
                 complete = Data(partialLine[...newline])
                 partialLine.removeSubrange(...newline)
             }
-            if partialLine.count > ChatRolloutObserver.initialWindow {
+            if partialLine.count > ChatRolloutObserver.maximumRecordSize {
                 // Skip oversized tool records through their next newline.
                 partialLine.removeAll()
                 discardFirstLine = true

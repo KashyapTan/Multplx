@@ -3,6 +3,30 @@ import XCTest
 
 extension MultplxUITests {
     @MainActor @objc
+    func testChatLoadsEarlierMessagesInOrder() throws {
+        let fixture = try XCTUnwrap(Bundle(for: MultplxUITests.self)
+            .object(forInfoDictionaryKey: "MultplxFixturePath") as? String)
+        let flag = URL(fileURLWithPath: fixture).appendingPathComponent("chat/native-older-page")
+        try Data().write(to: flag)
+        defer { try? FileManager.default.removeItem(at: flag) }
+
+        let app = try launch(demo: false, connectedChat: true)
+        let window = app.windows["Multplx"]
+        let previous = window.staticTexts["Previous request"]
+        let earlier = window.staticTexts["Earlier request"]
+        let load = window.buttons["chat-load-earlier"]
+        XCTAssertTrue(previous.waitForExistence(timeout: 20))
+        XCTAssertTrue(load.waitForExistence(timeout: 4))
+        XCTAssertFalse(earlier.exists)
+        load.click()
+        XCTAssertTrue(earlier.waitForExistence(timeout: 5))
+        XCTAssertTrue(window.staticTexts["Earlier response"].exists)
+        XCTAssertTrue(previous.isHittable)
+        XCTAssertLessThan(earlier.frame.maxY, previous.frame.minY)
+        XCTAssertTrue(load.waitForNonExistence(timeout: 4))
+    }
+
+    @MainActor @objc
     func testComposerContextAndNativeSettingsPopovers() throws {
         let app = try launch(demo: false, connectedChat: true)
         let window = app.windows["Multplx"]
@@ -15,14 +39,15 @@ extension MultplxUITests {
         XCTAssertEqual(effort.value as? String, "Medium")
 
         context.hover()
-        let percent = app.staticTexts["chat-context-percent"]
-        let tokens = app.staticTexts["chat-context-tokens"]
-        XCTAssertTrue(percent.waitForExistence(timeout: 4))
-        XCTAssertEqual(percent.label, "13% used")
-        XCTAssertEqual(tokens.label, "34,000 / 258,400 tokens")
+        let details = app.descendants(matching: .any).matching(identifier: "chat-context-details").firstMatch
+        XCTAssertTrue(details.waitForExistence(timeout: 4))
+        let contextSummary = [details.label, details.value as? String ?? ""].joined(separator: " ")
+        XCTAssertTrue(contextSummary.contains("Context window"))
+        XCTAssertTrue(contextSummary.contains("13% used"))
+        XCTAssertTrue(contextSummary.contains("34,000 / 258,400 tokens"))
 
         window.staticTexts["Previous response"].hover()
-        XCTAssertTrue(percent.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(details.waitForNonExistence(timeout: 4))
         model.click()
         let alternate = app.buttons["chat-session-option-model-fixture-alternate"]
         XCTAssertTrue(alternate.waitForExistence(timeout: 4))

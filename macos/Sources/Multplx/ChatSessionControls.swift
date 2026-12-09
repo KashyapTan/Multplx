@@ -4,6 +4,7 @@ struct ChatSessionControls: View {
     let telemetry: ChatSessionTelemetry
     let slash: ComposerSlashContext?
     @State private var openSetting: ChatSessionSetting?
+    @State private var pickerClosing = false
     @State private var contextHovered = false
     @State private var detailsHovered = false
     @State private var contextPinned = false
@@ -76,11 +77,9 @@ struct ChatSessionControls: View {
             Text("Context window").font(.system(size: 13, weight: .semibold))
             if let contextPercent {
                 Text("\(contextPercent) used")
-                    .accessibilityIdentifier("chat-context-percent")
             }
             if let used = telemetry.contextUsed, let limit = telemetry.contextLimit {
                 Text("\(used.formatted()) / \(limit.formatted()) tokens")
-                    .accessibilityIdentifier("chat-context-tokens")
             } else if let used = telemetry.contextUsed {
                 Text("\(used.formatted()) tokens used")
             } else if let limit = telemetry.contextLimit {
@@ -94,6 +93,7 @@ struct ChatSessionControls: View {
         .monospacedDigit()
         .padding(14)
         .fixedSize()
+        .accessibilityElement(children: .combine)
         .accessibilityIdentifier("chat-context-details")
     }
 
@@ -113,13 +113,15 @@ struct ChatSessionControls: View {
                 .contentShape(Rectangle())
                 .foregroundStyle(setting == .effort ? Color.accentColor : Color.primary)
         }
-        .disabled(slash == nil)
+        .disabled(slash == nil || pickerClosing)
         .accessibilityLabel(setting.title)
         .accessibilityValue(label)
         .accessibilityIdentifier("chat-session-" + setting.rawValue)
         .help(setting.title)
         .popover(isPresented: presented, arrowEdge: .bottom) {
-            if let slash { ChatSessionPicker(setting: setting, slash: slash) }
+            if let slash {
+                ChatSessionPicker(setting: setting, slash: slash, onProviderPickerClosing: { pickerClosing = $0 })
+            }
         }
     }
 }
@@ -138,6 +140,7 @@ private enum ChatSessionSetting: String {
 private struct ChatSessionPicker: View {
     let setting: ChatSessionSetting
     let slash: ComposerSlashContext
+    let onProviderPickerClosing: (Bool) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var result: SlashResult?
     @State private var failure: String?
@@ -149,7 +152,7 @@ private struct ChatSessionPicker: View {
             case .model(let request):
                 options(request)
             case .console(let request):
-                SlashConsoleView(request: request, compact: true)
+                SlashConsoleView(request: request, compact: true, onPickerClosing: onProviderPickerClosing)
             case nil:
                 VStack(alignment: .leading, spacing: 8) {
                     Text(setting.title).font(.headline)

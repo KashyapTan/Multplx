@@ -95,6 +95,9 @@ Click the point size to reset it to 16 points.
 Multplx remembers these preferences and uses them in the main conversation, worker chats, and saved conversation previews.
 Message rows show timestamps when available and label assistant responses with the model reported for that turn.
 Use the copy button below a message to copy its text.
+In a live native Codex chat, scroll to the top and choose **Load earlier messages** when more history is available.
+The app keeps your current place as it adds the older page above it.
+In worker chats and saved conversation previews, scroll up to see earlier messages from the verified transcript.
 
 In a connected native chat, use **Edit message** to revise the text of an earlier user message, or **Retry message** to send the same message again.
 Both actions ask you to confirm before sending a new turn and keep the original conversation, saved attachments, and unsent composer draft intact.

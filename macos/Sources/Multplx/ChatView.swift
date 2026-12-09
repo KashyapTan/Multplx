@@ -25,6 +25,8 @@ struct ChatView: View {
     @State private var worker: WorkerChatTarget?
     @State private var chosenHarness: ChatHarness?
     @State private var showingSwitch = false
+    @State private var earlierAnchor: ChatMessage.ID?
+    @State private var isReadingEarlier = false
 
     private var selectedHarness: ChatHarness? {
         if let chosenHarness, controller.detectedHarnesses.contains(chosenHarness) { return chosenHarness }
@@ -154,11 +156,14 @@ struct ChatView: View {
         GeometryReader { geometry in
             ScrollViewReader { proxy in
                 ScrollView {
-                    if controller.messages.isEmpty || controller.status.canStart {
+                    if controller.status.canStart || (controller.messages.isEmpty && !controller.hasEarlierMessages) {
                         emptyConversation
                             .frame(minHeight: geometry.size.height)
                     } else {
                         LazyVStack(alignment: .leading, spacing: 19) {
+                            if controller.hasEarlierMessages {
+                                earlierMessagesButton
+                            }
                             if !controller.status.canSend, let detail = controller.status.detail {
                                 Label(detail, systemImage: "info.circle")
                                     .font(.callout)
@@ -171,7 +176,16 @@ struct ChatView: View {
                                     try await controller.replay($0, to: destination)
                                 }
                             }
-                            Color.clear.frame(height: 1).id("conversation-end")
+                            Color.clear.frame(height: 1)
+                                .id("conversation-end")
+                                .onGeometryChange(for: Bool.self) { geometry in
+                                    guard let viewport = geometry.bounds(of: .scrollView) else { return false }
+                                    return geometry.frame(in: .scrollView).maxY <= viewport.maxY + 28
+                                } action: { nearEnd in
+                                    if nearEnd, earlierAnchor == nil, !controller.isLoadingEarlierMessages {
+                                        isReadingEarlier = false
+                                    }
+                                }
                         }
                         .chatConversationColumn()
                         .padding(.top, 22)
@@ -179,14 +193,56 @@ struct ChatView: View {
                     }
                 }
                 .defaultScrollAnchor(.bottom)
+                .onChange(of: controller.messages.first?.id) { _, first in
+                    guard let anchor = earlierAnchor, first != anchor else { return }
+                    earlierAnchor = nil
+                    if controller.messages.contains(where: { $0.id == anchor }) {
+                        proxy.scrollTo(anchor, anchor: .top)
+                    } else {
+                        isReadingEarlier = false
+                    }
+                }
                 .onChange(of: controller.messages.last?.id) { _, _ in
-                    proxy.scrollTo("conversation-end", anchor: .bottom)
+                    if !isReadingEarlier { proxy.scrollTo("conversation-end", anchor: .bottom) }
                 }
                 .onChange(of: controller.messages.last?.text.count) { _, _ in
-                    if controller.isWorking { proxy.scrollTo("conversation-end", anchor: .bottom) }
+                    if controller.isWorking, !isReadingEarlier { proxy.scrollTo("conversation-end", anchor: .bottom) }
+                }
+                .onChange(of: controller.primaryReplayDestination) { _, _ in
+                    earlierAnchor = nil
+                    isReadingEarlier = false
                 }
             }
         }
+    }
+
+    private var earlierMessagesButton: some View {
+        Button {
+            let anchor = controller.messages.first?.id
+            earlierAnchor = anchor
+            isReadingEarlier = anchor != nil
+            Task {
+                await controller.loadEarlierMessages()
+                if controller.messages.first?.id == anchor {
+                    earlierAnchor = nil
+                    isReadingEarlier = false
+                }
+            }
+        } label: {
+            if controller.isLoadingEarlierMessages {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Loading earlier messages")
+                }
+            } else {
+                Label("Load earlier messages", systemImage: "arrow.up")
+            }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .disabled(controller.isLoadingEarlierMessages)
+        .accessibilityIdentifier("chat-load-earlier")
+        .frame(maxWidth: .infinity)
     }
 
     private var emptyConversation: some View {
@@ -468,6 +524,7 @@ private struct WorkerConversation: View {
         }
         .padding(22)
         .frame(minWidth: 560, minHeight: 370)
+        .onDisappear { controller.closeWorkerHistory() }
         .task(id: worker.id) {
             guard readsTranscript else { return }
             while !Task.isCancelled {

@@ -116,6 +116,7 @@ struct SlashConsoleSession {
     var activate: ((SlashInvocation) async throws -> Void)? = nil
     var activateInTerminal: ((SlashInvocation, SlashTerminalInput) async throws -> Void)? = nil
     var openExternal: (() async throws -> Void)? = nil
+    var closeOwnedPicker: (() async -> Void)? = nil
 }
 
 struct SlashTerminalInput {

@@ -4,6 +4,7 @@ import SwiftTerm
 struct SlashConsoleView: View {
     let request: SlashConsoleRequest
     var compact = false
+    var onPickerClosing: (Bool) -> Void = { _ in }
     @Environment(\.dismiss) private var dismiss
     @State private var session: SlashConsoleSession?
     @State private var error: String?
@@ -57,7 +58,18 @@ struct SlashConsoleView: View {
         .onChange(of: terminalReady) { _, ready in
             if ready { activate() }
         }
-        .onDisappear { activationTask?.cancel() }
+        .onDisappear {
+            guard compact, let close = session?.closeOwnedPicker, let activationTask else {
+                activationTask?.cancel()
+                return
+            }
+            onPickerClosing(true)
+            Task {
+                await activationTask.value
+                await close()
+                onPickerClosing(false)
+            }
+        }
     }
 
     private func activate() {
