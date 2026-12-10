@@ -101,6 +101,7 @@ fn canonical_question_and_done_close_watcher_without_republishing_wakes() {
             .env("MX_RUST_SOURCE_ROOT", source)
             .env("MX_RUST_BIN", env!("CARGO_BIN_EXE_mx"))
             .env("MX_SIGNAL_GRACE", "0")
+            .env("MX_WATCH_RELAYED_QUEUE_CONSUMER", "1")
             .env("MX_POLL", "0.05")
             .env("MX_HEARTBEAT", "999999")
             .env("MX_CHECK_INTERVAL", "999999")
