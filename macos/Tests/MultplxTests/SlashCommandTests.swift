@@ -3,6 +3,7 @@ import SwiftTerm
 import Foundation
 @testable import Multplx
 
+@Suite(.serialized)
 struct SlashCommandTests {
     @Test @MainActor func disposableCodexInventoryRequiresTheCursorAndHighlightedMenu() {
         func snapshot(_ banner: String, cursor: String, highlighted: Bool) -> TerminalContentSnapshot {
