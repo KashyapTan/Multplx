@@ -234,6 +234,7 @@ private struct WorkspaceView: View {
                              workers: (snapshot?.active ?? []).map { WorkerChatTarget(task: $0, statePath: snapshot?.statePath) },
                              onWorker: workspace.showTask, onHistory: workspace.resumeConversation,
                              onWorkerMessage: workspace.send,
+                             isSelected: workspace.tab == .chat,
                              readingWidth: $chatReadingWidth, textSize: $chatTextSize)
                     .visibleTab(workspace.tab == .chat)
                 }

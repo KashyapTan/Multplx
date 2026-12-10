@@ -128,6 +128,7 @@ struct ChatProviderTests {
         try #require(await chatEventually { controller.status == .ready && controller.pendingPrompts.count == 1 })
         #expect(controller.isWorking)
         #expect(controller.needsNativeInput)
+        #expect(!controller.showsTurnActivity)
         let initRequest = fixture.request(fixture.calls("initialize").first)?["params"] as? ChatObject
         #expect((initRequest?["capabilities"] as? ChatObject)?["requiredHumanApproval"] as? Bool == true)
         let params = fixture.request(fixture.calls("thread/resume").first)?["params"] as? ChatObject
@@ -269,6 +270,59 @@ struct ChatProviderTests {
         #expect(!controller.status.canSend)
     }
 
+    @Test(arguments: ["completed", "interrupted", "failed", "disconnect"])
+    @MainActor func chatActivityFollowsTheLiveTurn(ending: String) async throws {
+        let fixture = try ChatProviderFixture()
+        try await fixture.bind(webSocket: false, managed: true)
+        let controller = ChatController(environment: fixture.environment)
+        defer { controller.configure(home: nil) }
+        controller.configure(home: fixture.home)
+        try #require(await chatEventually { controller.status == .ready })
+        #expect(!controller.showsTurnActivity)
+
+        try await controller.send("Verify turn activity")
+        #expect(controller.showsTurnActivity)
+        try fixture.mark("activity-tool")
+        try fixture.mark("activity-reply")
+        try #require(await chatEventually { controller.messages.last?.text == "Here’s what I found so far." })
+        #expect(controller.showsTurnActivity)
+        #expect(controller.error == nil)
+
+        try fixture.mark("activity-approval")
+        try #require(await chatEventually { controller.pendingPrompts.count == 1 })
+        #expect(controller.isWorking)
+        #expect(!controller.showsTurnActivity)
+        controller.resolve(try #require(controller.pendingPrompts.first), approve: true)
+        try #require(await chatEventually { controller.messages.last?.text.hasSuffix("The check is finishing.") == true })
+        #expect(controller.showsTurnActivity)
+
+        try fixture.mark("activity-\(ending)")
+        try fixture.mark("activity-complete")
+        try #require(await chatEventually { !controller.showsTurnActivity })
+        #expect(!controller.isWorking)
+        #expect(!controller.needsNativeInput)
+        #expect(controller.pendingPrompts.isEmpty)
+        #expect(controller.error == (ending == "failed" ? "Fixture turn failed" : nil))
+        #expect(controller.status.canSend == (ending != "disconnect"))
+    }
+
+    @Test @MainActor func chatActivityUsesTheNewestObservationOnReconnect() async throws {
+        let fixture = try ChatProviderFixture()
+        try fixture.mark("activity-resume-active")
+        try await fixture.bind(webSocket: false, managed: true)
+        let controller = ChatController(environment: fixture.environment)
+        defer { controller.configure(home: nil) }
+        controller.configure(home: fixture.home)
+        try #require(await chatEventually { controller.status == .ready })
+        #expect(controller.showsTurnActivity)
+
+        try fixture.mark("activity-resume-ended")
+        controller.reconnect()
+        #expect(!controller.showsTurnActivity)
+        try #require(await chatEventually { controller.status == .ready })
+        #expect(!controller.showsTurnActivity)
+    }
+
     @Test @MainActor func chatUsesCurrentCodexClientAfterRecordedExecutableIsRemoved() async throws {
         let fixture = try ChatProviderFixture()
         try await fixture.bind(webSocket: true)
@@ -317,10 +371,15 @@ struct ChatProviderTests {
         let append = try FileHandle(forWritingTo: fixture.rollout)
         defer { try? append.close() }
         try append.seekToEnd()
+        try append.write(contentsOf: Data((#"{"type":"event_msg","payload":{"type":"task_started"}}"# + "\n").utf8))
+        try #require(await chatEventually { controller.showsTurnActivity })
         try append.write(contentsOf: Data(response.prefix(response.count / 2).utf8))
         try append.write(contentsOf: Data((response.dropFirst(response.count / 2) + "\n").utf8))
         try #require(await chatEventually { controller.messages.count == 2 })
         #expect(controller.messages.map(\.text) == ["Stored question", "Stored answer"])
+        #expect(controller.showsTurnActivity)
+        try append.write(contentsOf: Data((#"{"type":"event_msg","payload":{"type":"turn_aborted"}}"# + "\n").utf8))
+        try #require(await chatEventually { !controller.showsTurnActivity })
     }
 
     @Test @MainActor func chatRPCUncertainRequestCanBeFollowedByAFreshRequest() async throws {

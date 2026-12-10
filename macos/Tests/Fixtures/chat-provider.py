@@ -86,6 +86,19 @@ def json_frame(message):
     return remote_frame(json.dumps(message).encode())
 
 
+def send_messages(messages):
+    sys.stdout.buffer.write(b"".join(map(json_frame, messages)))
+    sys.stdout.buffer.flush()
+
+
+def activity_gate(stage):
+    deadline = time.monotonic() + 25
+    while not flag("activity-" + stage):
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Turn activity fixture is waiting for " + stage)
+        time.sleep(0.02)
+
+
 def read_exact(stream, count):
     data = stream.read(count)
     if len(data) != count:
@@ -129,6 +142,7 @@ def websocket_messages():
 
 def proxy():
     queue_count = 0
+    activity_turn = None
     model = "fixture-primary"
     effort = "medium"
     profile = ":read-only"
@@ -157,7 +171,11 @@ def proxy():
                        else respond(request, data=[other], nextCursor="more")]
         elif method == "thread/resume":
             path = metadata_rollout("native-history.jsonl", thread, "previous-answer")
-            status = {"type": "active", "activeFlags": ["waitingOnApproval"]} if pending_start else {"type": "idle"}
+            status = {"type": "idle"}
+            if pending_start:
+                status = {"type": "active", "activeFlags": ["waitingOnApproval"]}
+            elif flag("activity-resume-active"):
+                status = {"type": "active", "activeFlags": []}
             replies = [respond(request, thread={"id": thread, "status": status, "path": path,
                                                 "cwd": cwd, "cliVersion": "0.174.0", "name": name},
                                model=model, modelProvider="fixture-provider", reasoningEffort=effort, cwd=cwd,
@@ -166,6 +184,8 @@ def proxy():
             if pending_start:
                 replies.append(dict(event("item/commandExecution/requestApproval", kind="humanCommand",
                                           command="bin/mx-session-start.sh", availableDecisions=["accept", "decline"]), id=31))
+            elif flag("activity-resume-ended"):
+                replies.insert(0, event("turn/completed", turn={"id": "resumed-turn", "status": "interrupted"}))
         elif method == "thread/read":
             replies = [respond(request, thread={"id": thread, "model": model, "reasoningEffort": effort, "cwd": cwd, "name": name,
                                                 "status": {"type": "active" if flag("codex-command-busy") else "idle"}})]
@@ -260,6 +280,20 @@ def proxy():
                 replies = [event("turn/started", turn={"id": turn_id}),
                            event("turn/completed", turn={"id": turn_id, "error": {"message": "Turn failed"}}),
                            respond(request, turn={"id": turn_id, "status": "inProgress"})]
+            elif message == "Verify turn activity":
+                activity_turn = turn_id
+                send_messages([respond(request, turn={"id": turn_id, "status": "inProgress"}),
+                               event("turn/started", turn={"id": turn_id, "status": "inProgress"}),
+                               event("item/completed", turnId=turn_id, item=user("activity-user", message))])
+                activity_gate("tool")
+                send_messages([event("item/started", turnId=turn_id, item={"type": "commandExecution", "id": "activity-tool"}),
+                               event("error", turnId=turn_id, willRetry=True, error={"message": "Retrying quietly"})])
+                activity_gate("reply")
+                send_messages([event("item/agentMessage/delta", itemId="activity-answer", turnId=turn_id,
+                                     delta="Here’s what I found so far.")])
+                activity_gate("approval")
+                replies = [event("thread/status/changed", status={"type": "active", "activeFlags": ["waitingOnApproval"]}),
+                           dict(event("item/commandExecution/requestApproval", turnId=turn_id, command="fixture command"), id=32)]
             elif message == "Send from the Mac app":
                 replies = [event("turn/started", turn={"id": turn_id}),
                            event("item/completed", item=user("ui-user", message, startedAtMs=1783521008000)),
@@ -304,10 +338,24 @@ def proxy():
         elif method == "reply" and request["id"] == 31:
             pending_start = False
             replies = [event("serverRequest/resolved", requestId=31), event("thread/status/changed", status={"type": "idle"})]
+        elif method == "reply" and request["id"] == 32:
+            send_messages([event("serverRequest/resolved", requestId=32),
+                           event("thread/status/changed", status={"type": "active", "activeFlags": []}),
+                           event("item/agentMessage/delta", itemId="activity-answer", turnId=activity_turn,
+                                 delta=" The check is finishing.")])
+            activity_gate("complete")
+            if flag("activity-disconnect"):
+                sys.stdout.buffer.write(remote_frame(b"", 8))
+                sys.stdout.buffer.flush()
+                return
+            if flag("activity-failed"):
+                replies = [event("error", turnId=activity_turn, willRetry=False, error={"message": "Fixture turn failed"})]
+            else:
+                status = "interrupted" if flag("activity-interrupted") else "completed"
+                replies = [event("turn/completed", turn={"id": activity_turn, "status": status})]
         elif method not in ("reply", "initialized"):
             raise ValueError(method)
-        sys.stdout.buffer.write(b"".join(map(json_frame, replies)))
-        sys.stdout.buffer.flush()
+        send_messages(replies)
 
 
 def saved(id, cwd, title, timestamp, **metadata):

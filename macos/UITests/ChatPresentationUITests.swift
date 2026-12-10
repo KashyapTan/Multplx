@@ -3,6 +3,48 @@ import XCTest
 
 extension MultplxUITests {
     @MainActor @objc
+    func testChatActivityIsCenteredAndFollowsTheTurn() throws {
+        let app = try launch(demo: false, connectedChat: true, extraEnvironment: chatAppearance(dark: true))
+        let root = try XCTUnwrap(app.launchEnvironment["MX_TEST_CHAT_ROOT"])
+        func advance(_ stage: String) throws {
+            let marker = URL(fileURLWithPath: root).appendingPathComponent("activity-" + stage)
+            try Data().write(to: marker)
+        }
+
+        let window = app.windows["Multplx"]
+        let activity = chatElement("chat-activity", in: window)
+        let composer = chatElement("chat-composer-container", in: window)
+        XCTAssertTrue(window.staticTexts["Previous response"].waitForExistence(timeout: 20))
+        XCTAssertFalse(activity.exists)
+        let editor = chatElement("chat-composer", in: composer)
+        editor.click()
+        editor.typeText("Verify turn activity")
+        window.buttons["Send"].click()
+
+        XCTAssertTrue(activity.waitForExistence(timeout: 5))
+        XCTAssertEqual(activity.label, "Orchestrator is working")
+        XCTAssertEqual(activity.frame.midX, composer.frame.midX, accuracy: 2)
+        XCTAssertEqual(activity.frame.maxY, composer.frame.minY, accuracy: 3)
+        XCTAssertLessThan(activity.frame.width, 80)
+        captureChat(window.screenshot(), name: "Chat · orchestrator working above the composer")
+
+        try advance("tool")
+        try advance("reply")
+        XCTAssertTrue(window.staticTexts["Here’s what I found so far."].waitForExistence(timeout: 5))
+        XCTAssertTrue(activity.exists)
+        try advance("approval")
+        let approve = window.buttons["Approve Once"]
+        XCTAssertTrue(approve.waitForExistence(timeout: 5))
+        XCTAssertTrue(activity.waitForNonExistence(timeout: 5))
+
+        approve.click()
+        XCTAssertTrue(activity.waitForExistence(timeout: 5))
+        try advance("complete")
+        XCTAssertTrue(activity.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(window.staticTexts["Here’s what I found so far. The check is finishing."].exists)
+    }
+
+    @MainActor @objc
     func testChatLoadsEarlierMessagesInOrder() throws {
         let app = try launch(demo: false, connectedChat: true, extraEnvironment: ["MX_TEST_NATIVE_OLDER_PAGE": "1"])
         let window = app.windows["Multplx"]
