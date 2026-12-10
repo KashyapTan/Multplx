@@ -391,6 +391,7 @@ test_exclude_family() {
 }
 
 test_ci_and_docs_call_the_owner() {
+  local budget
   assert_present "$CI" "ci.yml missing"
   assert_present "$CONTRIB" "CONTRIBUTING.md missing"
   grep -Fq 'tests-portable-parallel-1:' "$CI" \
@@ -423,26 +424,14 @@ test_ci_and_docs_call_the_owner() {
     || fail "Herdr CI job must use Rust-owned bounded lab cleanup"
   grep -Fq 'tests-timing-aggregate:' "$CI" \
     || fail "CI must aggregate per-lane timing artifacts"
-  awk '
-    $0 == "  rust-coverage:" { inside = 1; next }
-    inside && $0 ~ /^  [[:alnum:]_-]+:$/ { exit }
-    inside && $0 == "    timeout-minutes: 30" { found = 1 }
-    END { exit found ? 0 : 1 }
-  ' "$CI" || fail "Rust line coverage must keep a thirty-minute hang tripwire"
-  grep -Fq 'timeout-minutes: 20' "$CI" \
-    || fail "portable serial hang tripwire must be timeout-minutes: 20"
-  for job in tests-portable-parallel-1 tests-portable-parallel-2; do
-    awk -v job="$job" '
+  for budget in rust-coverage:30 tests-portable-parallel-1:15 tests-portable-parallel-2:15 tests-portable-serial:20; do
+    awk -v job="${budget%:*}" -v timeout="${budget#*:}" '
       $0 == "  " job ":" { inside = 1; next }
       inside && $0 ~ /^  [[:alnum:]_-]+:$/ { exit }
-      inside && $0 == "    timeout-minutes: 15" { found = 1 }
+      inside && $0 == "    timeout-minutes: " timeout { found = 1 }
       END { exit found ? 0 : 1 }
-    ' "$CI" || fail "$job must keep a fifteen-minute hang tripwire"
+    ' "$CI" || fail "${budget%:*} must keep a ${budget#*:}-minute hang tripwire"
   done
-  # Interim full-suite 25m portable timeout must not remain after sharding.
-  if grep -Eq 'timeout-minutes: 25' "$CI"; then
-    fail "CI still has interim timeout-minutes: 25 after portable sharding"
-  fi
   # Stale "~2-3 minutes" claim must not remain.
   if grep -Eq '2-3 minutes' "$CI"; then
     fail "CI workflow still claims the suite finishes in ~2-3 minutes"
