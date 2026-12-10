@@ -88,7 +88,22 @@ For a coordinator's private channel, use the canonical home returned by spawn, f
 These commands act on that home's state and do not accept `--authority-state`.
 
 An answer also takes `--workflow-revision` when the question belongs to a workflow revision.
-The stable answer ID makes retries identifiable; superseded answers remain historical evidence.
+Each task has its own answer ID namespace, and an exact retry reuses its retained decision and delivery.
+New answers to the same question, including the same text under a different ID, remain historical after the first answer is accepted.
+The acceptance transition stores the current worker attempt and the pending handoff.
+The watcher or a channel relay repairs missing owner notifications and submits the decision to the recorded worker endpoint.
+An answer previously recorded without delivery intent stays in history without automatic replay.
+A worker can supply a current keyed question to establish a verified route.
+
+`mx task-model inspect TASK --compact` shows `human_answer_deliveries` separately from the task schedule.
+A pending delivery is waiting for owner notification, a ready endpoint, or a runnable task.
+A submitted delivery has a transport receipt, and an acknowledged delivery has an exact correlated worker response.
+The worker can report `resolved` for the question or use a correlated `working` report with `--reply-disposition answered`.
+An uncertain submission stays visible while awaiting this response or explicit recovery.
+If you verify that no input was submitted and no answer text remains staged, run `mx parent-channel recover-answer TASK ANSWER_ID --retry-unsent SUBMISSION_TOKEN` in the owning state.
+Use `--abandon SUBMISSION_TOKEN` to end automatic delivery and retain the accepted answer when you cannot establish what was submitted.
+Copy the token from the exact uncertain delivery.
+A replaced attempt or brief retires its handoff as historical evidence.
 Channel health exposes pending inbox/outbox counts, oldest pending time, last progress and errors separately from endpoint liveness.
 The watcher runs bounded relay work for its own home; a model turn is not required for each hop.
 Delivered records move to durable receipts, and active queues have a finite capacity.

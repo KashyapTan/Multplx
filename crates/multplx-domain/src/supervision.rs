@@ -91,7 +91,7 @@ impl CommandResult {
     }
 }
 
-const REPORT_USAGE: &str = "Append one validated, task-bound status event.\n\nUsage:\n  mx-report [--id <task-id>] --state <state> --message <one-line-message> [--key <slug>] [--workflow-revision <id>]\n  mx-report --list-states [--id <task-id>]\n\nThe closed sub-agent-writable state vocabulary lives in the Rust report command. Canonical needs-decision reports require --key and record the message as a revision-bound human question.\nA write is accepted only when the caller is bound to the same task. Canonical tasks require --attempt-id, --generation and --brief-revision (or MX_ATTEMPT_ID, MX_ATTEMPT_GENERATION and MX_BRIEF_REVISION). --id defaults to MX_TASK_ID. Success prints a JSON acceptance receipt; completion_proven is separate from status acceptance. Receipts expose pending_human_decisions and decision_owner_state. A worker resolved report or request reply does not record a canonical human answer; the parent records the exact current task/question/brief with mx parent-channel answer in the owning home before conveying the choice. Reply to each marked parent request with its explicit --correlation-id TOKEN (MCP correlation_id); corr= in --message is not a binding. Multiple outstanding requests require separate reports. Explicit --reply-disposition acknowledged|answered with --state working and --correlation-id records a request acknowledgement or answer without changing task completion or waits; acknowledgement does not settle the request. Omission retains ordinary lifecycle behavior. Keep the one-line summary within 300 characters for MCP and attach longer result evidence. Optional --message-id preserves retry identity; --correlation-id binds a request/reply chain; --artifact binds result evidence. Stale evidence is retained and rejected. A done status is implementation completion only when current typed delivery evidence matches the bound checkout HEAD, or a report/coordination assignment supplies an existing regular-file --artifact. An ordinary current non-done report or unproven done withdraws prior completion and closes dependency gates. Status prose alone does not release dependencies; checks, review, PR readiness and human merge remain separate. First current starts, requested replies, lifecycle changes and artifacts notify the parent; repeated unrequested working progress stays durable without an automatic wake.\nState directory precedence is MX_REPORT_STATE_OVERRIDE, MX_STATE_OVERRIDE, MX_HOME/state, then repo/state.\n";
+const REPORT_USAGE: &str = "Append one validated, task-bound status event.\n\nUsage:\n  mx-report [--id <task-id>] --state <state> --message <one-line-message> [--key <slug>] [--workflow-revision <id>]\n  mx-report --list-states [--id <task-id>]\n\nThe closed sub-agent-writable state vocabulary lives in the Rust report command. Canonical needs-decision reports require --key and record the message as a revision-bound human question.\nA write is accepted only when the caller is bound to the same task. Canonical tasks require --attempt-id, --generation and --brief-revision (or MX_ATTEMPT_ID, MX_ATTEMPT_GENERATION and MX_BRIEF_REVISION). --id defaults to MX_TASK_ID. Success prints a JSON acceptance receipt; completion_proven is separate from status acceptance. Receipts expose pending_human_decisions and decision_owner_state. A worker resolved report or request reply does not record a canonical human answer; the parent records the exact current task/question/brief with mx parent-channel answer in the owning home for tracked worker delivery. Reply to each marked parent request with its explicit --correlation-id TOKEN (MCP correlation_id); corr= in --message is not a binding. Multiple outstanding requests require separate reports. Explicit --reply-disposition acknowledged|answered with --state working and --correlation-id records a request acknowledgement or answer without changing task completion or waits; acknowledgement does not settle the request. Omission retains ordinary lifecycle behavior. Keep the one-line summary within 300 characters for MCP and attach longer result evidence. Optional --message-id preserves retry identity; --correlation-id binds a request/reply chain; --artifact binds result evidence. Stale evidence is retained and rejected. A done status is implementation completion only when current typed delivery evidence matches the bound checkout HEAD, or a report/coordination assignment supplies an existing regular-file --artifact. An ordinary current non-done report or unproven done withdraws prior completion and closes dependency gates. Status prose alone does not release dependencies; checks, review, PR readiness and human merge remain separate. First current starts, requested replies, lifecycle changes and artifacts notify the parent; repeated unrequested working progress stays durable without an automatic wake.\nState directory precedence is MX_REPORT_STATE_OVERRIDE, MX_STATE_OVERRIDE, MX_HOME/state, then repo/state.\n";
 
 #[derive(Default)]
 struct ReportOptions {
@@ -1127,6 +1127,7 @@ pub fn report(args: &[String], root: &Path) -> CommandResult {
             .iter()
             .filter(|decision| {
                 Some(decision.brief_revision) == record.accepted_brief_revision
+                    && (decision.attempt.is_none() || decision.attempt == record.attempt)
                     && decision.answer.is_none()
             })
             .cloned()
@@ -1177,6 +1178,14 @@ pub fn report(args: &[String], root: &Path) -> CommandResult {
                     .as_object_mut()
                     .expect("evidence object")
                     .remove("parent_outcome");
+            }
+            // Existing accepted question evidence predates its explicit attempt
+            // field. Its unchanged envelope still proves the exact retry.
+            if old["decision"].is_object()
+                && old["decision"].get("attempt").is_none()
+                && let Some(decision) = comparable["decision"].as_object_mut()
+            {
+                decision.remove("attempt");
             }
             if comparable["envelope"] != old["envelope"]
                 || comparable["decision"] != old["decision"]
@@ -1375,7 +1384,7 @@ pub fn report(args: &[String], root: &Path) -> CommandResult {
         ));
     }
     if state_name == "resolved" && !pending_human_decisions.is_empty() {
-        stderr.push_str("resolved status recorded; canonical human questions remain unanswered. The owning parent must record each exact revision with mx parent-channel answer before sending implementation direction; a correlated request reply or worker resolved report does not record a human decision.\n");
+        stderr.push_str("resolved status recorded; canonical human questions remain unanswered. The owning parent must record each exact revision with mx parent-channel answer for tracked worker delivery; a correlated request reply or worker resolved report does not record a human decision.\n");
     }
     if state_name == "done" && !implementation_completed {
         stderr.push_str("done status recorded; implementation completion was not proven, so dependency gates remain closed. Record current revision-bound task-model evidence whose commit matches the bound checkout HEAD, or attach a result artifact for a report assignment.\n");

@@ -4118,6 +4118,9 @@ pub(crate) fn watch(_root: &Path, home: &Path, source_root: &Path) -> i32 {
     let parent_channel_limit = usize::try_from(environment_u64("MX_PARENT_CHANNEL_BATCH", 64))
         .unwrap_or(64)
         .clamp(1, 1024);
+    if let Err(error) = crate::reconcile_answer_deliveries(&state, parent_channel_limit.min(8)) {
+        eprintln!("watcher: cannot reconcile this home's answer deliveries: {error}");
+    }
     if let Err(error) =
         multplx_domain::lifecycle::parent_channel::relay(&state, parent_channel_limit)
     {
@@ -4237,6 +4240,10 @@ pub(crate) fn watch(_root: &Path, home: &Path, source_root: &Path) -> i32 {
                     return 1;
                 }
             }
+        }
+        if let Err(error) = crate::reconcile_answer_deliveries(&state, parent_channel_limit.min(8))
+        {
+            eprintln!("watcher: cannot reconcile this home's answer deliveries: {error}");
         }
         multplx_domain::lifecycle::pending_reply::tick(&state, source_root, |task| {
             pending_reply_observation(&state, task)

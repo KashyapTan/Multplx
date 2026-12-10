@@ -1,5 +1,6 @@
 //! Task and daemon lifecycle state, transactions, and filesystem helpers.
 
+pub mod answer_delivery;
 pub mod brief;
 pub mod delivery_evidence;
 pub mod domain;

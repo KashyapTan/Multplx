@@ -1174,7 +1174,22 @@ impl WakeQueue {
         now: SystemTime,
         processes: &impl ProcessProbe,
     ) -> Result<(WakeRecord, bool)> {
+        self.append_once_matching_legacy(kind, key, payload, None, now, processes)
+    }
+
+    /// Reuse a legacy key only when its complete payload matches; another
+    /// event using that old key cannot conflict with a distinct new identity.
+    pub fn append_once_matching_legacy(
+        &self,
+        kind: WakeKind,
+        key: &str,
+        payload: &str,
+        legacy_key: Option<&str>,
+        now: SystemTime,
+        processes: &impl ProcessProbe,
+    ) -> Result<(WakeRecord, bool)> {
         let key = clean_field(key);
+        let payload = clean_field(payload);
         let _lock = DirectoryLock::acquire_wait(&self.lock, processes, Duration::from_secs(5))?;
         let queued = match read_bounded_regular(&self.queue, MAX_QUEUE_BYTES) {
             Ok(bytes) => parse_queue_bytes(&bytes)?,
@@ -1183,31 +1198,27 @@ impl WakeQueue {
             }
             Err(error) => return Err(error),
         };
-        if let Some(record) = queued
-            .into_iter()
-            .find(|record| record.kind == kind && record.key == key)
-        {
-            if record.payload != clean_field(payload) {
+        let matches_identity = |record: &WakeRecord| {
+            record.kind == kind
+                && (record.key == key
+                    || (legacy_key == Some(record.key.as_str()) && record.payload == payload))
+        };
+        let existing = if let Some(record) = queued.into_iter().find(matches_identity) {
+            Some(record)
+        } else {
+            self.scan_items_locked()?
+                .into_iter()
+                .map(|(_, item)| item.record)
+                .find(matches_identity)
+        };
+        if let Some(record) = existing {
+            if record.payload != payload {
                 return Err(CoreError::MalformedRecord {
                     kind: "wake idempotency",
                     reason: "stable kind/key conflicts with a different payload",
                 });
             }
             return Ok((record, false));
-        }
-        if let Some(item) = self
-            .scan_items_locked()?
-            .into_iter()
-            .map(|(_, item)| item)
-            .find(|item| item.record.kind == kind && item.record.key == key)
-        {
-            if item.record.payload != clean_field(payload) {
-                return Err(CoreError::MalformedRecord {
-                    kind: "wake idempotency",
-                    reason: "stable kind/key conflicts with a different payload",
-                });
-            }
-            return Ok((item.record, false));
         }
         let sequence = self.next_sequence_locked()?;
         atomic_replace(&self.sequence, format!("{sequence}\n").as_bytes(), 0o600)?;
@@ -1216,7 +1227,7 @@ impl WakeQueue {
             sequence,
             kind,
             &key,
-            payload,
+            &payload,
         );
         append_single_write(&self.queue, record.render().as_bytes(), 0o600)?;
         Ok((record, true))
