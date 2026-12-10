@@ -7,6 +7,11 @@ struct SlashInvocation: Equatable {
 
     var isBrowser: Bool { name.isEmpty }
 
+    func opensSettingsPicker(for provider: ChatHarness) -> Bool {
+        guard arguments.isEmpty else { return false }
+        return name == "model" || name == "effort" || (provider == .pi && name == "thinking")
+    }
+
     static func isCommand(_ input: String) -> Bool {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.hasPrefix("/") else { return false }
@@ -39,17 +44,23 @@ struct SlashInvocation: Equatable {
 struct SlashSuggestion: Identifiable, Hashable {
     let name: String
     var detail: String? = nil
+    var inputHint: String? = nil
+    var consoleOnly = false
     var id: String { name }
     var text: String { "/" + name }
-}
 
-enum HarnessSlashCatalog {
-    static func suggestions(for provider: ChatHarness, input: String) -> [SlashSuggestion] {
+    static func matching(_ suggestions: [Self], input: String) -> [Self] {
         let input = input.drop(while: \.isWhitespace)
         guard input.first == "/", !input.contains(where: \.isWhitespace),
               SlashInvocation.isCommand(String(input)) else { return [] }
         let prefix = input.dropFirst().lowercased()
-        return builtins(provider).filter { $0.name.lowercased().hasPrefix(prefix) }
+        return suggestions.filter { $0.name.lowercased().hasPrefix(prefix) }
+    }
+}
+
+enum HarnessSlashCatalog {
+    static func suggestions(for provider: ChatHarness, input: String) -> [SlashSuggestion] {
+        SlashSuggestion.matching(builtins(provider), input: input)
     }
 
     private static func builtins(_ provider: ChatHarness) -> [SlashSuggestion] {
@@ -117,6 +128,7 @@ struct SlashConsoleSession {
     var activateInTerminal: ((SlashInvocation, SlashTerminalInput) async throws -> Void)? = nil
     var openExternal: (() async throws -> Void)? = nil
     var closeOwnedPicker: (() async -> Void)? = nil
+    var onClose: (() -> Void)? = nil
 }
 
 struct SlashTerminalInput {
@@ -130,22 +142,37 @@ struct SlashConsoleRequest: Identifiable {
     let id = UUID()
     let invocation: SlashInvocation
     let title: String
+    var manualReason: String? = nil
     let resolve: () async throws -> SlashConsoleSession
 }
 
 struct ComposerSlashContext {
     let provider: ChatHarness
+    var capabilities: (() async throws -> NativeSlashCapabilities)? = nil
+    var consoleCommands: (() async throws -> [SlashSuggestion])? = nil
+    var terminalSuggestions = true
+    var sourceID: UUID? = nil
+    var revision = 0
+    var supportsPermissions = false
     let execute: (SlashInvocation) async throws -> SlashResult
 }
 
 enum SlashResult: Identifiable {
     case console(SlashConsoleRequest)
     case model(CodexModelRequest)
+    case setting(NativeSettingRequest)
+    case readout(NativeCommandReadout)
+    case text(NativeTextRequest)
+    case completed(UUID = UUID())
 
     var id: UUID {
         switch self {
         case .console(let request): request.id
         case .model(let request): request.id
+        case .setting(let request): request.id
+        case .readout(let request): request.id
+        case .text(let request): request.id
+        case .completed(let id): id
         }
     }
 }
@@ -163,6 +190,7 @@ struct CodexSlashModel: Identifiable, Hashable {
     struct Effort: Identifiable, Hashable {
         let id: String
         let detail: String
+        var title: String { id == "xhigh" ? "Extra High" : id.capitalized }
     }
 
     let id: String

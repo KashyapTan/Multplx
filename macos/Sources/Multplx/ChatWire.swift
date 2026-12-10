@@ -284,13 +284,16 @@ final class ChatRPC {
     var onClose: ((String) -> Void)?
 
     init(executable: URL, codexHome: URL, environment: [String: String], stdio: Bool = false,
+         socket: String? = nil, managedProxy: ConsoleCommand? = nil,
          requestTimeout: Duration = .seconds(12)) {
         self.stdio = stdio
         self.requestTimeout = requestTimeout
         process = Process()
-        process.executableURL = executable
-        process.arguments = stdio ? ["app-server", "--listen", "stdio://"] : ["app-server", "proxy"]
-        process.environment = environment.merging(["CODEX_HOME": codexHome.path]) { _, value in value }
+        process.executableURL = managedProxy?.executable ?? executable
+        let transport = stdio ? ["app-server", "--listen", "stdio://"]
+            : ["app-server", "proxy"] + (socket.map { ["--sock", $0] } ?? [])
+        process.arguments = managedProxy?.arguments ?? transport
+        process.environment = (managedProxy?.environment ?? environment).merging(["CODEX_HOME": codexHome.path]) { _, value in value }
         process.standardInput = input
         process.standardOutput = output
         process.standardError = diagnostic

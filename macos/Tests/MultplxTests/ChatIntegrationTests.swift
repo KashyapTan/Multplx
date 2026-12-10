@@ -70,7 +70,7 @@ final class ChatProviderFixture {
         try FileManager.default.removeItem(at: root.appendingPathComponent(name))
     }
 
-    func bind(webSocket: Bool) async throws {
+    func bind(webSocket: Bool, managed: Bool = false) async throws {
         owner.executableURL = URL(fileURLWithPath: "/bin/sleep")
         owner.arguments = ["60"]
         owner.environment = environment
@@ -79,8 +79,12 @@ final class ChatProviderFixture {
         let result = try await ChatRuntime.command(URL(fileURLWithPath: "/bin/ps"),
             ["-p", String(pid), "-o", "lstart=", "-o", "command="], environment: environment)
         let marker = String(decoding: result, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        let target: ChatObject = ["thread": Self.thread, "codex_home": codexHome.path, "executable": executable.path,
+        var target: ChatObject = ["thread": Self.thread, "codex_home": codexHome.path, "executable": executable.path,
                                   "owner": ["pid": pid, "marker": marker]]
+        if managed {
+            target["cwd"] = home.path
+            target["socket"] = root.appendingPathComponent("managed-codex.sock").path
+        }
         try JSONSerialization.data(withJSONObject: target).write(to: state.appendingPathComponent(".codex-idle-hook-ready.json"))
         try writeOwnerLock(valid: true)
         if webSocket {
@@ -114,6 +118,69 @@ func chatEventually(_ test: () -> Bool) async throws -> Bool {
 
 @Suite(.serialized)
 struct ChatProviderTests {
+    @Test @MainActor func managedCodexAttachesToStartupWithPendingHumanApproval() async throws {
+        let fixture = try ChatProviderFixture()
+        try fixture.mark("pending-managed-startup-approval")
+        try await fixture.bind(webSocket: false, managed: true)
+        let controller = ChatController(environment: fixture.environment)
+        defer { controller.configure(home: nil) }
+        controller.configure(home: fixture.home)
+        try #require(await chatEventually { controller.status == .ready && controller.pendingPrompts.count == 1 })
+        #expect(controller.isWorking)
+        #expect(controller.needsNativeInput)
+        let initRequest = fixture.request(fixture.calls("initialize").first)?["params"] as? ChatObject
+        #expect((initRequest?["capabilities"] as? ChatObject)?["requiredHumanApproval"] as? Bool == true)
+        let params = fixture.request(fixture.calls("thread/resume").first)?["params"] as? ChatObject
+        #expect(params?["threadId"] as? String == ChatProviderFixture.thread)
+        #expect(fixture.calls("turn/start").isEmpty)
+        #expect(fixture.calls("reply").isEmpty)
+        let approval = try #require(controller.pendingPrompts.first)
+        #expect(approval.title == "Required command approval")
+        controller.resolve(approval, approve: true)
+        try #require(await chatEventually { !controller.isWorking && controller.pendingPrompts.isEmpty })
+        let reply = fixture.request(fixture.calls("reply").last)?["result"] as? ChatObject
+        #expect(reply?["decision"] as? String == "accept")
+    }
+
+    @Test @MainActor func managedCodexRejectsAnAttachedThreadFromADifferentWorkspace() async throws {
+        let fixture = try ChatProviderFixture()
+        try fixture.mark("managed-wrong-cwd")
+        try await fixture.bind(webSocket: false, managed: true)
+        let controller = ChatController(environment: fixture.environment)
+        defer { controller.configure(home: nil) }
+        controller.configure(home: fixture.home)
+        try #require(await chatEventually { controller.status.needsTerminal && !controller.status.canSend })
+        #expect(controller.status.detail?.contains("expected conversation and workspace") == true)
+        #expect(fixture.calls("queue").isEmpty)
+        #expect(fixture.calls("turn/start").isEmpty)
+    }
+
+    @Test @MainActor func unsupportedManagedCodexCommandOffersOnlyTheExactConsole() async throws {
+        let fixture = try ChatProviderFixture()
+        try await fixture.bind(webSocket: false, managed: true)
+        let controller = ChatController(environment: fixture.environment)
+        defer { controller.configure(home: nil) }
+        controller.configure(home: fixture.home)
+        try #require(await chatEventually { controller.status == .ready })
+        let context = try #require(controller.primarySlashContext)
+        guard case .console(let fallback) = try await context.execute(SlashInvocation("/keymap")) else {
+            Issue.record("Expected a manual console handoff"); return
+        }
+        #expect(fallback.manualReason != nil)
+        #expect(fallback.invocation.text == "/keymap")
+        #expect(controller.status == .ready)
+        let session = try await fallback.resolve()
+        #expect(session.command?.arguments == ["chat", "codex", "--mx-codex-console",
+                                                ChatProviderFixture.thread, fixture.root.appendingPathComponent("managed-codex.sock").path])
+        #expect(session.activate == nil)
+        #expect(session.activateInTerminal == nil)
+        #expect(controller.status.label == "Console active")
+        session.onClose?()
+        try #require(await chatEventually { controller.status == .ready })
+        #expect(fixture.calls("turn/start").isEmpty)
+        #expect(fixture.calls("thread/queue/add").isEmpty)
+    }
+
     @Test @MainActor func chatControllerStreamsQueuesAndReconnectsThroughWebSocketProxy() async throws {
         let fixture = try ChatProviderFixture()
         try await fixture.bind(webSocket: true)

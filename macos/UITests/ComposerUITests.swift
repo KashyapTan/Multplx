@@ -56,6 +56,45 @@ extension MultplxUITests {
     }
 
     @MainActor @objc
+    func testCodexPermissionsRequireConfirmationAndKeepTheComposerDraft() async throws {
+        let app = try launch(demo: false, connectedChat: true)
+        try require(app.staticTexts["Previous response"], timeout: 20, message: "The fixture chat did not connect")
+        let editor = composer("chat-composer", in: app)
+        editor.click()
+        let draft = "Draft to keep through permissions"
+        editor.typeText(draft)
+
+        let permissions = app.buttons["chat-session-permissions"]
+        try require(permissions, timeout: 5, message: "The permissions control did not appear")
+        permissions.click()
+        let workspace = app.buttons["native-setting-option-permissions-:workspace"]
+        try require(workspace, timeout: 5, message: "The workspace profile did not appear")
+        let denied = app.buttons["native-setting-option-permissions-:danger-full-access"]
+        XCTAssertTrue(denied.exists)
+        XCTAssertFalse(denied.isEnabled)
+        workspace.click()
+        let confirm = app.buttons["native-setting-confirm"]
+        try require(confirm, timeout: 5, message: "The profile change did not require confirmation")
+        let before = try await codexPermissionUpdates()
+        app.buttons["Back"].click()
+        XCTAssertFalse(confirm.exists)
+        let cancelled = try await codexPermissionUpdates()
+        XCTAssertEqual(cancelled.count, before.count)
+        workspace.click()
+        confirm.click()
+        try requireDismissal(of: workspace)
+
+        let updates = try await codexPermissionUpdates()
+        XCTAssertEqual(updates.count, before.count + 1)
+        let update = try XCTUnwrap(updates.last)
+        XCTAssertEqual(update["permissions"] as? String, ":workspace")
+        XCTAssertEqual(update["threadId"] as? String, "7591f52a-4782-436e-b841-2c353913a0c3")
+        XCTAssertEqual(editor.value as? String, draft)
+        app.typeText(" after")
+        XCTAssertEqual(editor.value as? String, draft + " after")
+    }
+
+    @MainActor @objc
     func testWorkerSlashCommandsUseTheSelectedHarnessAndExactNestedPane() async throws {
         let fixture = try composerFixture()
         let owner = fixture.appendingPathComponent("Workspace/Coordinator Home")
@@ -562,6 +601,15 @@ extension MultplxUITests {
             guard call["method"] as? String == "thread/settings/update",
                   let request = call["request"] as? [String: Any],
                   let params = request["params"] as? [String: Any], params["effort"] != nil else { return nil }
+            return params
+        }
+    }
+
+    private func codexPermissionUpdates() async throws -> [[String: Any]] {
+        try await composerCalls().compactMap { call in
+            guard call["method"] as? String == "thread/settings/update",
+                  let request = call["request"] as? [String: Any],
+                  let params = request["params"] as? [String: Any], params["permissions"] != nil else { return nil }
             return params
         }
     }

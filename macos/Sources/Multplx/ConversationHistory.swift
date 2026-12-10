@@ -211,13 +211,23 @@ struct ConversationHistory: View {
                 if controller.status.canStart {
                     Button("Start fresh in Codex") { controller.start(provider: "codex"); revealChat(); dismiss() }
                     Spacer()
-                    Button("Resume conversation") {
+                    Button("Resume in Console") {
                         if let selected {
                             controller.resume(threadID: selected, codexHome: library.providerHome)
                             revealChat()
                             dismiss()
                         }
-                    }.disabled(selected == nil || library.loading || library.error != nil).keyboardShortcut(.defaultAction)
+                    }.disabled(selected == nil || library.loading || library.error != nil)
+                    Button("Resume in Chat") {
+                        if let selected {
+                            controller.resume(threadID: selected, codexHome: library.providerHome, managedCodex: true)
+                            revealChat()
+                            dismiss()
+                        }
+                    }
+                    .help("Open this saved Codex conversation with native settings after the previous session has exited.")
+                    .disabled(selected == nil || library.loading || library.error != nil)
+                    .keyboardShortcut(.defaultAction)
                 } else {
                     Text("To switch conversations, finish or exit the current session in the CLI first.")
                     Spacer()

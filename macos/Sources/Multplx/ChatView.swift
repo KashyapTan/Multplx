@@ -25,6 +25,7 @@ struct ChatView: View {
     @State private var worker: WorkerChatTarget?
     @State private var chosenHarness: ChatHarness?
     @State private var showingSwitch = false
+    @State private var managedSwitch: ChatController.ManagedStopDestination?
     @State private var earlierAnchor: ChatMessage.ID?
     @State private var isReadingEarlier = false
 
@@ -66,8 +67,15 @@ struct ChatView: View {
         }
         .confirmationDialog("Switch conversation?", isPresented: $showingSwitch) {
             Button("Open provider console") { console = ConsolePresentation(text: nil, existingOnly: true) }
+            if let managedSwitch {
+                Button("End managed session", role: .destructive) { controller.stopManaged(managedSwitch) }
+            }
         } message: {
-            Text("Finish any work in the live \(controller.primaryProvider?.displayName ?? "provider") session and exit it from its console or the terminal where it started. You can then start or resume a conversation.")
+            if managedSwitch != nil {
+                Text("Finish the active turn and resolve pending requests before ending the managed Codex session. You can resume this saved conversation later.")
+            } else {
+                Text("Finish any work in the live \(controller.primaryProvider?.displayName ?? "provider") session and exit it from its console or the terminal where it started. You can then start or resume a conversation.")
+            }
         }
     }
 
@@ -111,7 +119,7 @@ struct ChatView: View {
                 .font(.system(size: 16, weight: .medium))
                 .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 3) {
-                Text("Orchestrator").font(.headline)
+                Text(controller.conversationName ?? "Orchestrator").font(.headline).lineLimit(1)
                 HStack(spacing: 5) {
                     Circle()
                         .fill(controller.status.canSend ? Color.primary.opacity(0.68) : Color.secondary.opacity(0.38))
@@ -142,7 +150,10 @@ struct ChatView: View {
             .help("Reconnect")
             .accessibilityLabel("Reconnect")
             if controller.primaryProvider != nil {
-                Button("Switch conversation") { showingSwitch = true }
+                Button("Switch conversation") {
+                    managedSwitch = controller.managedStopDestination
+                    showingSwitch = true
+                }
             }
             Button { openConsole() } label: {
                 Label("Console", systemImage: "terminal")
@@ -309,7 +320,7 @@ struct ChatView: View {
             placeholder: "Message the orchestrator", editorID: "chat-composer",
             slash: controller.primarySlashContext,
             layout: .primary(controller.primaryProvider == .codex && controller.status.canSend ? controller.sessionTelemetry : nil),
-            canSend: { _, _ in controller.status.canSend }
+            canSend: { _, _ in controller.canSendPrimary }
         ) { text, attachments in
             try await controller.send(text, attachments: attachments)
         }

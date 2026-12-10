@@ -648,6 +648,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "time",
+ "tungstenite",
 ]
 
 [[package]]

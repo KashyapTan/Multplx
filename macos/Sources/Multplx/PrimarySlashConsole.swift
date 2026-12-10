@@ -24,6 +24,9 @@ extension ChatRuntime {
             let picker = await PrimaryCodexPicker(pane: route)
             return SlashConsoleSession(command: route.command, activate: picker.activate, closeOwnedPicker: picker.close)
         }
+        if let cursor = await CursorTerminalCommands(pane: route) {
+            return SlashConsoleSession(command: route.command, activate: cursor.activate)
+        }
         return SlashConsoleSession(command: route.command, activate: route.activate)
     }
 }
@@ -106,7 +109,7 @@ struct PrimarySlashPane {
         return record
     }
 
-    private func verify(forInput: Bool = true) async throws -> (x: Int, y: Int) {
+    func verify(forInput: Bool = true) async throws -> (x: Int, y: Int) {
         guard try Self.readRecord(home: home) == record else { throw changed }
         let primary = try await ChatRuntime.primary(home: home, environment: environment)
         guard primary.identityVerified, primary.provider == record.harness.rawValue else { throw changed }
@@ -216,7 +219,7 @@ struct PrimarySlashPane {
         return false
     }
 
-    private func hasNoTypedContent(y: Int) async throws -> Bool {
+    func hasNoTypedContent(y: Int) async throws -> Bool {
         let line = String(y)
         let styled = try await tmuxCommand(["capture-pane", "-e", "-p", "-t", pane, "-S", line, "-E", line])
         let visible = try await ChatRuntime.command(
@@ -227,11 +230,11 @@ struct PrimarySlashPane {
         return content.isEmpty || content == SlashTerminalScreen.promptMarker(for: record.harness)
     }
 
-    private func screen(y: Int) async throws -> SlashTerminalScreen {
+    func screen(y: Int) async throws -> SlashTerminalScreen {
         SlashTerminalScreen(try await tmuxCommand(["capture-pane", "-p", "-t", pane]), y: y)
     }
 
-    private func tmuxCommand(_ arguments: [String]) async throws -> String {
+    func tmuxCommand(_ arguments: [String]) async throws -> String {
         String(decoding: try await ChatRuntime.command(tmux, ["-S", socket] + arguments, environment: environment), as: UTF8.self)
     }
 

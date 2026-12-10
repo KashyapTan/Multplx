@@ -76,7 +76,7 @@ struct ChatPrompt: Identifiable {
         let reason = params["reason"] as? String
         switch method {
         case "item/commandExecution/requestApproval":
-            title = "Command approval"
+            title = params["kind"] as? String == "humanCommand" ? "Required command approval" : "Command approval"
             detail = [params["command"] as? String, reason].compactMap { $0 }.joined(separator: "\n\n")
             let decisions = params["availableDecisions"] as? [Any]
             kind = .approval(allowsAccept: decisions?.contains { ($0 as? String) == "accept" } ?? true)
@@ -119,6 +119,12 @@ struct ChatPrompt: Identifiable {
 
 @MainActor
 final class ChatController: ObservableObject {
+    private struct NativeCodexScope {
+        let rpc: ChatRPC
+        let target: ChatTarget
+        let home: URL
+    }
+
     private enum NativeHistoryKind {
         case items, turns
     }
@@ -144,6 +150,7 @@ final class ChatController: ObservableObject {
     @Published private(set) var hasEarlierMessages = false
     @Published private(set) var isLoadingEarlierMessages = false
     @Published private(set) var sessionTelemetry = ChatSessionTelemetry()
+    @Published private(set) var conversationName: String?
     @Published private(set) var pendingPrompts: [ChatPrompt] = []
     @Published private(set) var isWorking = false
     @Published private(set) var needsNativeInput = false
@@ -161,6 +168,7 @@ final class ChatController: ObservableObject {
     private var observer: Task<Void, Never>?
     private var startingUntil: Date?
     @Published private var detachedStartup: ChatRuntime.Launch?
+    private var managedStartup: ChatRuntime.Launch?
     private var startupFailure: StartupFailure?
     private var transcript = ChatTranscript()
     private var rolloutMessages: [ChatMessage] = []
@@ -180,6 +188,13 @@ final class ChatController: ObservableObject {
     private var slashEffort: String?
     private var slashSettingsAvailable: Bool?
     private var settingsRevision = 0
+    private var nameRevision = 0
+    @Published private var slashInventoryRevision = 0
+    @Published private var slashPermissionState: CodexPermissionState?
+    @Published private var changingNativeSettings = false
+    private var slashCwd: String?
+    private var slashVersion: String?
+    private var slashDisabledPlugins = Set<String>()
     private var nativeUsesRPCContext = false
     private var nativeRecordedMetadata: [String: ChatMessageMetadata] = [:]
 
@@ -208,6 +223,7 @@ final class ChatController: ObservableObject {
         resetMessageHistory()
         startingUntil = nil
         detachedStartup = nil
+        managedStartup = nil
         startupFailure = nil
         reconnect()
     }
@@ -289,9 +305,9 @@ final class ChatController: ObservableObject {
         }
     }
 
-    func start() { launch(threadID: nil) }
+    func start() { launch(threadID: nil, managedCodex: true) }
 
-    func start(provider: String) { launch(threadID: nil, provider: provider) }
+    func start(provider: String) { launch(threadID: nil, provider: provider, managedCodex: true) }
 
     func start(provider: ChatHarness) { start(provider: provider.rawValue) }
 
@@ -299,16 +315,20 @@ final class ChatController: ObservableObject {
         launch(threadID: nil, provider: provider.rawValue, resumePicker: true)
     }
 
-    func resume(threadID: String, codexHome: URL? = nil) {
+    func resume(threadID: String, codexHome: URL? = nil, managedCodex: Bool = false) {
         guard UUID(uuidString: threadID) != nil else {
             error = "This saved Codex conversation does not have a valid thread ID."
             return
         }
-        launch(threadID: threadID, codexHome: codexHome)
+        launch(threadID: threadID, codexHome: codexHome, managedCodex: managedCodex)
     }
 
     func terminalCommand(existingOnly: Bool = false) async throws -> (executable: URL, arguments: [String], environment: [String: String]) {
         guard let home else { throw ChatFailure.unavailable("The Multplx home is still being located.") }
+        if let target = ChatRuntime.target(home: home), target.socket != nil,
+           try await target.verified(in: home.appendingPathComponent("state"), environment: environment) {
+            return try await managedTerminalCommand(home: home, expected: target)
+        }
         if existingOnly {
             guard let primaryProvider else {
                 throw ChatFailure.unavailable("The primary session has exited. Return to Chat to choose a conversation.")
@@ -319,7 +339,7 @@ final class ChatController: ObservableObject {
             // Keep console-only or setup paths under the same detached owner as native chat.
             let primary = try await ChatRuntime.primary(home: home, environment: environment)
             if !primary.identityVerified, let retry = startupFailure?.launch, retry.home == home {
-                return retry.command
+                return retry.consoleCommand
             }
             if !primary.identityVerified,
                ChatRuntime.findExecutable("tmux", environment: environment) != nil {
@@ -348,6 +368,22 @@ final class ChatController: ObservableObject {
         return try await ChatRuntime.terminalCommand(home: home, provider: primaryProvider, environment: environment)
     }
 
+    private func managedTerminalCommand(home: URL, expected: ChatTarget) async throws -> ConsoleCommand {
+        guard expected.socket != nil, ChatRuntime.target(home: home) == expected,
+              let command = try await ChatRuntime.managedConsoleCommand(home: home, environment: environment),
+              self.home == home, ChatRuntime.target(home: home) == expected else {
+            throw ChatFailure.unavailable("The managed Codex conversation changed. Reconnect before opening Console.")
+        }
+        guard !sendingMessage, !changingNativeSettings else {
+            throw ChatFailure.unavailable("Wait for the current Codex operation to finish before opening Console.")
+        }
+        observer?.cancel()
+        observer = nil
+        disconnect()
+        status = ChatConnectionStatus(label: "Console active", detail: "Close Console to reconnect Chat.", needsTerminal: true)
+        return command
+    }
+
     func inlineConsoleCommand(for provider: ChatHarness) async throws -> ConsoleCommand {
         guard let home else { throw ChatFailure.unavailable("The Multplx home is still being located.") }
         if primaryProvider == provider {
@@ -361,12 +397,43 @@ final class ChatController: ObservableObject {
         throw ChatFailure.unavailable("The Multplx console for \(provider.displayName) closed. Reconnect to check the session.")
     }
 
-    func showInlineCommands(for provider: ChatHarness) async throws {
+    func inlineCommandCapabilities(for provider: ChatHarness) async throws -> NativeSlashCapabilities? {
         guard let home, primaryProvider == provider else {
             throw ChatFailure.unavailable("Open the provider’s commands after it connects.")
         }
+        let generation = replayConnection
+        let capability: NativeSlashCapabilities?
+        switch provider {
+        case .claude:
+            capability = try await ChatRuntime.claudeTerminalCommands(home: home, environment: environment)
+        case .pi:
+            let session = try await ProviderNativeSession.connect(provider: provider, home: home, environment: environment)
+            capability = try await session?.capabilities()
+        case .cursor:
+            capability = try await ChatRuntime.cursorTerminalCommands(home: home, environment: environment)
+        case .codex:
+            return nil
+        }
+        guard self.home == home, primaryProvider == provider, replayConnection == generation else {
+            throw ChatFailure.unavailable("The orchestrator session changed. Reopen its command menu.")
+        }
+        return capability
+    }
+
+    func showInlineCommands(for provider: ChatHarness, invocation: SlashInvocation? = nil) async throws {
+        guard let home, primaryProvider == provider else {
+            throw ChatFailure.unavailable("Open the provider’s commands after it connects.")
+        }
+        let generation = replayConnection
         let session = try await ChatRuntime.primarySlashConsole(provider: provider, home: home, environment: environment)
-        try await session.activate?(SlashInvocation("/"))
+        guard self.home == home, primaryProvider == provider, replayConnection == generation else {
+            throw ChatFailure.unavailable("The orchestrator session changed. Reopen its command menu.")
+        }
+        let command = try invocation ?? SlashInvocation("/")
+        guard command.isBrowser || command.opensSettingsPicker(for: provider) else {
+            throw ChatFailure.unavailable("Enter \(command.text) in the provider console to continue.")
+        }
+        try await session.activate?(command)
     }
 
     func openTerminal() {
@@ -386,6 +453,47 @@ final class ChatController: ObservableObject {
         fileprivate let connection: UUID
         fileprivate let target: ChatTarget
         fileprivate let home: URL
+    }
+
+    struct ManagedStopDestination: Equatable {
+        fileprivate let connection: UUID
+        fileprivate let target: ChatTarget
+        fileprivate let home: URL
+    }
+
+    var managedStopDestination: ManagedStopDestination? {
+        guard let target, let home, target.socket != nil, rpc != nil, status.canSend else { return nil }
+        return ManagedStopDestination(connection: replayConnection, target: target, home: home)
+    }
+
+    var canSendPrimary: Bool { status.canSend && !sendingMessage && !changingNativeSettings }
+
+    func stopManaged(_ destination: ManagedStopDestination) {
+        Task {
+            do {
+                guard let rpc, managedStopDestination == destination, canSendPrimary else {
+                    throw ChatFailure.unavailable("The managed Codex connection changed or is busy. Reopen Switch conversation.")
+                }
+                changingNativeSettings = true
+                defer { changingNativeSettings = false }
+                let scope = NativeCodexScope(rpc: rpc, target: destination.target, home: destination.home)
+                _ = try await verifiedCodexThread(scope, idle: true)
+                guard managedStopDestination == destination else { throw staleCodexOptions }
+                observer?.cancel()
+                observer = nil
+                disconnect()
+                status = ChatConnectionStatus(label: "Ending Codex session", detail: nil, isStarting: true)
+                do {
+                    try await ChatRuntime.stopManaged(home: destination.home, target: destination.target, environment: environment)
+                    if home == destination.home { reconnect() }
+                } catch {
+                    if home == destination.home { reconnect() }
+                    throw error
+                }
+            } catch {
+                if home == destination.home { self.error = error.localizedDescription }
+            }
+        }
     }
 
     var primaryReplayDestination: PrimaryReplayDestination? {
@@ -428,7 +536,9 @@ final class ChatController: ObservableObject {
             throw ChatFailure.unavailable(status.detail ?? "Connect to the Multplx orchestrator first.")
         }
         let rpc = self.rpc
-        guard !sendingMessage else { throw ChatFailure.unavailable("A message is still being sent.") }
+        guard !sendingMessage, !changingNativeSettings else {
+            throw ChatFailure.unavailable("Wait for the current Codex operation to finish before sending.")
+        }
         sendingMessage = true
         defer { sendingMessage = false }
         func verifyConnection() async throws {
@@ -458,11 +568,25 @@ final class ChatController: ObservableObject {
             try await ChatRuntime.queue(input.renderedText(nativeImages: false), target: target, environment: environment)
             return
         }
+        var blocks = try input.nativeInput()
+        let text = blocks.first?["text"] as? String ?? ""
+        if let cwd = slashCwd, let home,
+           let token = text.split(whereSeparator: \.isWhitespace).first, token.hasPrefix("$"),
+           SlashInvocation.isCommand("/" + token.dropFirst()), token.count > 1,
+           let skills = try? await CodexChatCommands(rpc: rpc).skills(cwd: cwd, disabledPlugins: slashDisabledPlugins),
+           let skill = skills.first(where: { $0.name == token.dropFirst() }) {
+            try await verifySlashThread(NativeCodexScope(rpc: rpc, target: target, home: home))
+            blocks.append(skill.input)
+        }
+        guard self.rpc === rpc, self.target == target else {
+            throw ChatFailure.unavailable("The Codex session changed. Reconnect before sending.")
+        }
+        try Task.checkCancellation()
         let method = isWorking ? "thread/queue/add" : "turn/start"
         let params: ChatObject = [
             "threadId": target.thread,
             "clientUserMessageId": UUID().uuidString,
-            "input": try input.nativeInput()
+            "input": blocks
         ]
         let result: ChatObject
         do {
@@ -495,26 +619,126 @@ final class ChatController: ObservableObject {
 
     var primarySlashContext: ComposerSlashContext? {
         guard let provider = primaryProvider, let home else { return nil }
-        return ComposerSlashContext(provider: provider) { [weak self] invocation in
-            guard let self, self.home == home, self.primaryProvider == provider else {
+        let generation = replayConnection
+        let terminalTarget = target
+        let scope = provider == .codex ? rpc.flatMap { rpc in
+            target.map { NativeCodexScope(rpc: rpc, target: $0, home: home) }
+        } : nil
+        let discover: (() async throws -> NativeSlashCapabilities)?
+        if let scope, status.canSend {
+            discover = { [weak self] in
+                guard let self else { throw ChatFailure.unavailable("The Codex connection closed.") }
+                return try await self.codexCapabilities(scope)
+            }
+        } else if provider == .pi {
+            discover = { [weak self] in
+                guard let self, self.replayConnection == generation,
+                      let session = try await ProviderNativeSession.connect(provider: provider, home: home,
+                                                                            environment: self.environment) else {
+                    throw ChatFailure.unavailable("Pi is using its terminal command menu.")
+                }
+                return try await session.capabilities()
+            }
+        } else {
+            discover = nil
+        }
+        let consoleCommands: (() async throws -> [SlashSuggestion])?
+        if provider == .codex, let target {
+            consoleCommands = { [weak self] in
+                guard let self, self.replayConnection == generation, self.target == target,
+                      ChatRuntime.target(home: home) == target,
+                      try await target.verified(in: home.appendingPathComponent("state"), environment: self.environment) else {
+                    return []
+                }
+                let executable = try target.providerExecutable(environment: self.environment)
+                let commands = await CodexTUIInventory.commands(executable: executable)
+                guard self.replayConnection == generation, self.target == target else { return [] }
+                return commands.map { command in
+                    var command = command
+                    command.consoleOnly = true
+                    return command
+                }
+            }
+        } else {
+            consoleCommands = nil
+        }
+        return ComposerSlashContext(provider: provider, capabilities: discover, consoleCommands: consoleCommands,
+                                    terminalSuggestions: provider != .codex,
+                                    sourceID: generation, revision: slashInventoryRevision,
+                                    supportsPermissions: scope != nil && slashPermissionState != nil) { [weak self] invocation in
+            guard let self, self.home == home, self.primaryProvider == provider, self.replayConnection == generation else {
                 throw ChatFailure.unavailable("The orchestrator session changed. Reopen its command menu.")
             }
-            if provider == .codex, ["model", "effort"].contains(invocation.name), invocation.arguments.isEmpty,
-               let rpc, let target {
+            var manualReason: String?
+            if let scope {
                 do {
-                    return .model(try await codexModelRequest(rpc: rpc, target: target, home: home,
-                                                              effortOnly: invocation.name == "effort"))
-                } catch ChatFailure.rpc(code: -32601, message: _) {
-                    // Older app-server releases leave the picker in the CLI.
+                    if let result = try await self.executeNativeCodex(invocation, scope: scope) { return result }
+                    manualReason = "Continue in the provider console to use this command."
+                } catch let failure as ChatFailure where failure.isMethodMissing {
+                    manualReason = (failure.errorDescription ?? "This action is unavailable in Codex Chat.")
+                        + " You can use the provider console."
                 }
+            } else if provider == .claude,
+                      let result = try await ChatRuntime.claudeTerminalSetting(invocation, home: home,
+                                                                             environment: self.environment) {
+                return self.scopeProviderSetting(result, provider: provider, home: home, generation: generation)
+            } else if provider == .cursor,
+                      let result = try await ChatRuntime.cursorTerminalSetting(invocation, home: home,
+                                                                              environment: self.environment) {
+                return self.scopeProviderSetting(result, provider: provider, home: home, generation: generation)
+            } else if provider == .pi,
+                      let session = try await ProviderNativeSession.connect(provider: provider, home: home,
+                                                                           environment: self.environment) {
+                if let result = try await session.execute(invocation) {
+                    return self.scopeProviderSetting(result, provider: provider, home: home, generation: generation)
+                }
+                manualReason = "Continue in the provider console to use this Pi command."
+            } else if invocation.name == "permissions" {
+                manualReason = "Review permission changes in the live provider console."
+            } else if !invocation.isBrowser, !invocation.opensSettingsPicker(for: provider) {
+                manualReason = "Continue in the live \(provider.displayName) console to use this command."
             }
-            return .console(SlashConsoleRequest(invocation: invocation, title: "\(provider.displayName) CLI") {
-                guard self.home == home, self.primaryProvider == provider else {
+            let fallback: SlashInvocation
+            if invocation.name == "effort", invocation.arguments.isEmpty, provider == .cursor || provider == .pi {
+                fallback = try SlashInvocation(provider == .cursor ? "/model" : "/thinking")
+            } else {
+                fallback = invocation
+            }
+            let manual = manualReason != nil
+            return .console(SlashConsoleRequest(invocation: fallback, title: "\(provider.displayName) CLI",
+                                               manualReason: manualReason) {
+                guard self.home == home, self.primaryProvider == provider, self.replayConnection == generation else {
                     throw ChatFailure.unavailable("The orchestrator session changed. Reopen its command menu.")
                 }
-                return try await ChatRuntime.primarySlashConsole(provider: provider, home: home, environment: self.environment)
+                if let terminalTarget, terminalTarget.socket != nil {
+                    let command = try await self.managedTerminalCommand(home: home, expected: terminalTarget)
+                    return SlashConsoleSession(command: command, onClose: { [weak self] in self?.reconnect() })
+                }
+                if provider == .codex, let terminalTarget {
+                    guard ChatRuntime.target(home: home) == terminalTarget,
+                          try await terminalTarget.verified(in: home.appendingPathComponent("state"),
+                                                           environment: self.environment) else {
+                        throw ChatFailure.unavailable("The Codex session changed. Reopen the command menu.")
+                    }
+                }
+                let session = try await ChatRuntime.primarySlashConsole(provider: provider, home: home,
+                                                                      environment: self.environment)
+                if manual {
+                    return SlashConsoleSession(command: session.command, openExternal: session.openExternal)
+                }
+                return session
             })
         }
+    }
+
+    private func scopeProviderSetting(_ result: SlashResult, provider: ChatHarness, home: URL, generation: UUID) -> SlashResult {
+        guard case .setting(let request) = result else { return result }
+        return .setting(NativeSettingRequest(title: request.title, detail: request.detail, sections: request.sections) { [weak self] id in
+            guard let self, self.home == home, self.primaryProvider == provider, self.replayConnection == generation else {
+                throw ChatFailure.unavailable("The orchestrator session changed. Reopen its settings.")
+            }
+            try await request.apply(id)
+        })
     }
 
     func slashContext(for recipient: ChatRecipient, workspaceHome: String? = nil) -> ComposerSlashContext? {
@@ -534,80 +758,312 @@ final class ChatController: ObservableObject {
                 }
                 let pane = try await ManagedSlashPane.connect(route: route, provider: provider, home: home,
                                                                environment: self.environment)
-                return .console(SlashConsoleRequest(invocation: invocation, title: "\(task.title) · \(provider.displayName) CLI") {
+                let manual = !invocation.isBrowser && !invocation.opensSettingsPicker(for: provider)
+                return .console(SlashConsoleRequest(invocation: invocation, title: "\(task.title) · \(provider.displayName) CLI",
+                    manualReason: manual ? "Continue in the live \(provider.displayName) console to use this command." : nil) {
                     guard self.home == home else {
                         throw ChatFailure.unavailable("The selected agent belongs to a different workspace.")
                     }
-                    return try await pane.session()
+                    let session = try await pane.session()
+                    return manual ? SlashConsoleSession(command: session.command, openExternal: session.openExternal) : session
                 })
             }
         }
     }
 
-    private func codexModelRequest(rpc: ChatRPC, target: ChatTarget, home: URL,
-                                   effortOnly: Bool) async throws -> CodexModelRequest {
-        try await verifySlashThread(rpc: rpc, target: target, home: home)
+    private func supportsCodexSettings(_ scope: NativeCodexScope) async throws -> Bool {
         // The protocol treats omitted settings as unchanged. Older app servers can list
         // models without implementing thread settings, so test the method before showing Apply.
         if slashSettingsAvailable == nil {
             do {
-                _ = try await rpc.request("thread/settings/update", ["threadId": target.thread])
-                try await verifySlashThread(rpc: rpc, target: target, home: home)
+                _ = try await scope.rpc.request("thread/settings/update", ["threadId": scope.target.thread])
+                try await verifySlashThread(scope)
                 slashSettingsAvailable = true
             } catch let error as ChatFailure where error.isMethodMissing {
-                if self.rpc === rpc { slashSettingsAvailable = false }
+                if self.rpc === scope.rpc {
+                    slashSettingsAvailable = false
+                    slashInventoryRevision += 1
+                }
             }
         }
-        guard slashSettingsAvailable == true else {
+        return slashSettingsAvailable == true
+    }
+
+    private func codexCapabilities(_ scope: NativeCodexScope) async throws -> NativeSlashCapabilities {
+        try await verifySlashThread(scope)
+        let commands = CodexChatCommands(rpc: scope.rpc)
+        var suggestions: [SlashSuggestion] = []
+        if slashSettingsAvailable != false {
+            if let models = try? await commands.models(provider: slashModelProvider), !models.isEmpty {
+                suggestions.append(SlashSuggestion(name: "model", detail: "Choose a Codex model and reasoning effort"))
+                if models.contains(where: { $0.id == slashModel && !$0.efforts.isEmpty }) {
+                    suggestions.append(SlashSuggestion(name: "effort", detail: "Set reasoning effort"))
+                }
+            }
+            if let cwd = slashCwd, slashPermissionState != nil,
+               let profiles = try? await commands.profiles(cwd: cwd), !profiles.isEmpty {
+                suggestions.append(SlashSuggestion(name: "permissions", detail: "Review access and approval behavior"))
+            }
+        }
+        suggestions.append(SlashSuggestion(name: "compact", detail: "Summarize the conversation"))
+        suggestions.append(SlashSuggestion(name: "status", detail: "View the current Codex session"))
+        suggestions.append(SlashSuggestion(name: "rename", detail: "Change the conversation name"))
+        if (try? await commands.goal(thread: scope.target.thread)) != nil {
+            suggestions.append(SlashSuggestion(name: "goal", detail: "View the current conversation goal"))
+        }
+        if let cwd = slashCwd, let skills = try? await commands.skills(cwd: cwd, disabledPlugins: slashDisabledPlugins),
+           !skills.isEmpty {
+            suggestions.append(SlashSuggestion(name: "skills", detail: "Choose a skill for the next message"))
+        }
+        try await verifySlashThread(scope)
+        return NativeSlashCapabilities(sessionID: scope.target.thread, version: slashVersion, commands: suggestions)
+    }
+
+    private func executeNativeCodex(_ invocation: SlashInvocation, scope: NativeCodexScope) async throws -> SlashResult? {
+        if invocation.name == "rename" {
+            return try await renameCodexConversation(scope, name: invocation.arguments)
+        }
+        guard invocation.arguments.isEmpty else { return nil }
+        switch invocation.name {
+        case "model", "effort":
+            return .model(try await codexModelRequest(scope, effortOnly: invocation.name == "effort"))
+        case "permissions":
+            return .setting(try await codexPermissionRequest(scope))
+        case "skills":
+            return .setting(try await codexSkillsRequest(scope))
+        case "status":
+            return .readout(try await codexStatus(scope))
+        case "goal":
+            _ = try await verifiedCodexThread(scope)
+            let result = try await CodexChatCommands(rpc: scope.rpc).goal(thread: scope.target.thread)
+            try await verifySlashThread(scope)
+            return .readout(result)
+        case "compact":
+            try await withNativeMutation(scope, idle: true) {
+                let params = ["threadId": scope.target.thread]
+                let queue = try await scope.rpc.request("thread/queue/list", params)
+                _ = try await verifiedCodexThread(scope, idle: true)
+                guard let pending = queue["data"] as? [ChatObject], pending.isEmpty else {
+                    throw ChatFailure.unavailable("Wait for the Codex message queue before compacting this conversation.")
+                }
+                do { _ = try await scope.rpc.request("thread/compact/start", params) }
+                catch ChatFailure.uncertain {
+                    throw ChatFailure.unavailable("Codex did not confirm compaction. Check the conversation before trying again.")
+                }
+            }
+            return .completed()
+        default:
+            return nil
+        }
+    }
+
+    private func codexStatus(_ scope: NativeCodexScope) async throws -> NativeCommandReadout {
+        let thread = try await verifiedCodexThread(scope)
+        var fields: [NativeCommandReadout.Field] = []
+        if let name = thread["name"] as? String { fields.append(.init(label: "Name", value: name)) }
+        if let cwd = thread["cwd"] as? String { fields.append(.init(label: "Working directory", value: cwd)) }
+        if let model = thread["model"] as? String ?? slashModel { fields.append(.init(label: "Model", value: model)) }
+        if let effort = thread["reasoningEffort"] as? String ?? slashEffort {
+            fields.append(.init(label: "Reasoning effort", value: effort == "xhigh" ? "Extra High" : effort.capitalized))
+        }
+        if let type = (thread["status"] as? ChatObject)?["type"] as? String {
+            fields.append(.init(label: "Status", value: type == "systemError" ? "System error" : type.capitalized))
+        }
+        if let permissions = slashPermissionState { fields.append(.init(label: "Permissions", value: permissions.detail)) }
+        if let used = sessionTelemetry.contextUsed, let limit = sessionTelemetry.contextLimit {
+            fields.append(.init(label: "Context tokens", value: "\(used.formatted()) / \(limit.formatted())"))
+        }
+        fields.append(.init(label: "Thread ID", value: scope.target.thread))
+        return NativeCommandReadout(title: "Codex session", fields: fields)
+    }
+
+    private func renameCodexConversation(_ scope: NativeCodexScope, name: String) async throws -> SlashResult {
+        let thread = try await verifiedCodexThread(scope)
+        let current = thread["name"] as? String
+        if !name.isEmpty {
+            try await applyCodexName(name, previous: current, scope: scope)
+            return .completed()
+        }
+        return .text(NativeTextRequest(title: "Rename conversation", placeholder: "Conversation name",
+                                       initialValue: current ?? "") { [weak self] value in
+            guard let self else { throw ChatFailure.unavailable("The Codex connection closed.") }
+            try await self.applyCodexName(value, previous: current, scope: scope)
+        })
+    }
+
+    private func applyCodexName(_ input: String, previous: String?, scope: NativeCodexScope) async throws {
+        let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.utf8.count <= 4_088,
+              !name.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+            throw ChatFailure.unavailable("Enter a single-line conversation name under 4 KB.")
+        }
+        try await withNativeMutation(scope) {
+            let thread = try await verifiedCodexThread(scope)
+            guard thread["name"] as? String == previous else { throw staleCodexOptions }
+            if previous == name { return }
+            do {
+                _ = try await scope.rpc.request("thread/name/set", ["threadId": scope.target.thread, "name": name])
+            } catch ChatFailure.uncertain {
+                throw ChatFailure.unavailable("Codex did not confirm the name change. Check the conversation before trying again.")
+            }
+            let renamed = try await verifiedCodexThread(scope)
+            guard renamed["name"] as? String == name else {
+                throw ChatFailure.unavailable("Codex did not report the requested conversation name.")
+            }
+            conversationName = name
+        }
+    }
+
+    private func codexModelRequest(_ scope: NativeCodexScope, effortOnly: Bool) async throws -> CodexModelRequest {
+        try await verifySlashThread(scope)
+        guard try await supportsCodexSettings(scope) else {
             throw ChatFailure.rpc(code: -32601, message: "This Codex app server has no thread settings method.")
         }
-        var cursor: String?
-        var seen = Set<String>()
-        var models: [CodexSlashModel] = []
-        for _ in 0..<8 {
-            var params: ChatObject = ["limit": 100, "includeHidden": false]
-            if let cursor { params["cursor"] = cursor }
-            if let slashModelProvider { params["modelProvider"] = slashModelProvider }
-            let page = try await rpc.request("model/list", params)
-            models += (page["data"] as? [ChatObject] ?? []).compactMap(CodexSlashModel.init).filter {
-                seen.insert($0.id).inserted
-            }
-            cursor = page["nextCursor"] as? String
-            if cursor == nil { break }
-        }
-        try await verifySlashThread(rpc: rpc, target: target, home: home)
+        let revision = slashInventoryRevision
+        let commands = CodexChatCommands(rpc: scope.rpc)
+        let models = try await commands.models(provider: slashModelProvider)
+        try await verifySlashThread(scope)
+        guard slashInventoryRevision == revision else { throw staleCodexOptions }
         let available = effortOnly ? models.filter { $0.id == slashModel && !$0.efforts.isEmpty } : models
         guard !available.isEmpty else {
             throw ChatFailure.unavailable("Codex returned no choices for this session. Use the Codex console to review its model settings.")
         }
-        let expectedModel = slashModel
         return CodexModelRequest(models: available, currentModel: slashModel, currentEffort: slashEffort,
-                                 effortOnly: effortOnly) { [weak self, weak rpc] model, effort in
-            guard let self, let rpc else { throw ChatFailure.unavailable("The Codex connection closed.") }
-            try await self.verifySlashThread(rpc: rpc, target: target, home: home)
-            if effortOnly, self.slashModel != expectedModel {
-                throw ChatFailure.unavailable("The Codex model changed. Reopen the reasoning effort picker.")
-            }
-            var params: ChatObject = ["threadId": target.thread]
-            if !effortOnly { params["model"] = model.id }
-            if let effort { params["effort"] = effort }
-            let revision = self.settingsRevision
-            _ = try await rpc.request("thread/settings/update", params)
-            if self.rpc === rpc, self.settingsRevision == revision,
-               let result = try? await rpc.request("thread/read", ["threadId": target.thread, "includeTurns": false]),
-               self.rpc === rpc, self.settingsRevision == revision,
-               let thread = result["thread"] as? ChatObject, thread["id"] as? String == target.thread,
-               let model = thread["model"] as? String {
-                self.applyNativeSettings(model: model, effort: thread["reasoningEffort"] as? String)
+                                 effortOnly: effortOnly) { [weak self] model, effort in
+            guard let self else { throw ChatFailure.unavailable("The Codex connection closed.") }
+            try await self.withNativeMutation(scope) {
+                let refreshed = try await commands.models(provider: self.slashModelProvider)
+                try await self.verifySlashThread(scope)
+                guard self.slashInventoryRevision == revision, available.contains(model),
+                      refreshed.contains(model), effort.map({ value in model.efforts.contains { $0.id == value } }) ?? true else {
+                    throw self.staleCodexOptions
+                }
+                var params: ChatObject = ["threadId": scope.target.thread]
+                if !effortOnly { params["model"] = model.id }
+                if let effort { params["effort"] = effort }
+                let previousSettings = self.settingsRevision
+                _ = try await scope.rpc.request("thread/settings/update", params)
+                let thread = try await self.verifiedCodexThread(scope)
+                if self.settingsRevision != previousSettings, self.slashModel == model.id,
+                   effort.map({ $0 == self.slashEffort }) ?? true { return }
+                guard thread["model"] as? String == model.id,
+                      effort.map({ $0 == thread["reasoningEffort"] as? String }) ?? true else {
+                    throw ChatFailure.unavailable("Codex did not confirm that model and reasoning effort. Reopen the picker to check the current settings.")
+                }
+                self.applyNativeSettings(model: model.id, effort: thread["reasoningEffort"] as? String)
             }
         }
     }
 
-    private func verifySlashThread(rpc: ChatRPC, target: ChatTarget, home: URL) async throws {
+    private func codexPermissionRequest(_ scope: NativeCodexScope) async throws -> NativeSettingRequest {
+        _ = try await verifiedCodexThread(scope)
+        guard try await supportsCodexSettings(scope), let cwd = slashCwd, let current = slashPermissionState else {
+            throw ChatFailure.rpc(code: -32601, message: "Codex did not report the effective permissions for this conversation.")
+        }
+        let revision = slashInventoryRevision
+        let commands = CodexChatCommands(rpc: scope.rpc)
+        let choices = try await commands.permissionChoices(cwd: cwd, current: current)
+        try await verifySlashThread(scope)
+        guard slashInventoryRevision == revision, slashPermissionState == current else { throw staleCodexOptions }
+        return NativeSettingRequest(title: "Codex permissions", detail: current.detail, sections: choices.sections) { [weak self] id in
+            guard let self else { throw ChatFailure.unavailable("The Codex connection closed.") }
+            try await self.withNativeMutation(scope, idle: true) {
+                guard let choice = choices.choice(id), choice.allowed, !choice.matches(current) else {
+                    throw self.staleCodexOptions
+                }
+                let latest = try await commands.permissionChoices(cwd: cwd, current: current)
+                _ = try await self.verifiedCodexThread(scope, idle: true)
+                guard self.slashInventoryRevision == revision, self.slashPermissionState == current,
+                      latest.choice(id) == choice else { throw self.staleCodexOptions }
+                do {
+                    _ = try await scope.rpc.request("thread/settings/update",
+                                                    ["threadId": scope.target.thread, choice.key: choice.value])
+                } catch ChatFailure.uncertain {
+                    self.invalidatePermissions(after: scope)
+                    throw ChatFailure.unavailable("Codex did not confirm the permission change. Check the effective settings before trying again.")
+                }
+                for _ in 0..<10 {
+                    try await self.verifySlashThread(scope)
+                    if choice.matches(self.slashPermissionState) {
+                        return
+                    }
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+                self.invalidatePermissions(after: scope)
+                throw ChatFailure.unavailable("Codex did not report the requested permission as effective. Reopen the picker before trying again.")
+            }
+        }
+    }
+
+    private func codexSkillsRequest(_ scope: NativeCodexScope) async throws -> NativeSettingRequest {
+        _ = try await verifiedCodexThread(scope)
+        guard let cwd = slashCwd else {
+            throw ChatFailure.unavailable("Codex did not report this conversation’s working directory.")
+        }
+        let commands = CodexChatCommands(rpc: scope.rpc)
+        let skills = try await commands.skills(cwd: cwd, disabledPlugins: slashDisabledPlugins, reload: true)
+        try await verifySlashThread(scope)
+        guard !skills.isEmpty else { throw ChatFailure.unavailable("Codex returned no enabled skills for this workspace.") }
+        let options = skills.map {
+            NativeSettingOption(id: $0.name, title: $0.title, detail: $0.detail, draftInsertion: "$" + $0.name + " ")
+        }
+        return NativeSettingRequest(title: "Codex skills", detail: "Select a skill to add to your next message.",
+                                    sections: [NativeSettingSection(id: "skills", options: options)]) { [weak self] name in
+            guard let self else { throw ChatFailure.unavailable("The Codex connection closed.") }
+            _ = try await self.verifiedCodexThread(scope)
+            let current = try await commands.skills(cwd: cwd, disabledPlugins: self.slashDisabledPlugins, reload: true)
+            try await self.verifySlashThread(scope)
+            guard let selected = skills.first(where: { $0.name == name }), current.contains(selected) else {
+                throw self.staleCodexOptions
+            }
+        }
+    }
+
+    private var staleCodexOptions: ChatFailure {
+        .unavailable("The Codex settings or available choices changed. Reopen the picker.")
+    }
+
+    private func invalidatePermissions(after scope: NativeCodexScope) {
+        guard rpc === scope.rpc, target == scope.target else { return }
+        slashPermissionState = nil
+        slashInventoryRevision += 1
+    }
+
+    private func withNativeMutation(_ scope: NativeCodexScope, idle: Bool = false,
+                                    _ action: () async throws -> Void) async throws {
+        guard !changingNativeSettings, !sendingMessage else {
+            throw ChatFailure.unavailable("Wait for the current Codex operation to finish.")
+        }
+        changingNativeSettings = true
+        defer { changingNativeSettings = false }
+        _ = try await verifiedCodexThread(scope, idle: idle)
+        try await action()
+    }
+
+    private func verifiedCodexThread(_ scope: NativeCodexScope, idle: Bool = false) async throws -> ChatObject {
+        try await verifySlashThread(scope)
+        let result = try await scope.rpc.request("thread/read", ["threadId": scope.target.thread, "includeTurns": false])
+        try await verifySlashThread(scope)
+        guard let thread = result["thread"] as? ChatObject, thread["id"] as? String == scope.target.thread,
+              (scope.target.cwd ?? slashCwd).map({ sameChatDirectory(thread["cwd"] as? String, $0) }) ?? true else {
+            throw ChatFailure.unavailable("Codex did not confirm the active conversation and workspace.")
+        }
+        if idle {
+            let status = (thread["status"] as? ChatObject)?["type"] as? String
+            guard status == "idle", !isWorking, !needsNativeInput, pendingPrompts.isEmpty else {
+                throw ChatFailure.unavailable("Wait for the Codex turn and any pending approvals to finish.")
+            }
+        }
+        return thread
+    }
+
+    private func verifySlashThread(_ scope: NativeCodexScope) async throws {
+        let (rpc, target, home) = (scope.rpc, scope.target, scope.home)
         guard try await target.verified(in: home.appendingPathComponent("state"), environment: environment),
               self.home == home, self.rpc === rpc, self.target == target, ChatRuntime.target(home: home) == target else {
             throw ChatFailure.unavailable("The Codex session changed. Reopen the command menu.")
         }
+        try Task.checkCancellation()
     }
 
     func resolve(_ prompt: ChatPrompt, approve: Bool) {
@@ -701,11 +1157,13 @@ final class ChatController: ObservableObject {
         }
     }
 
-    private func launch(threadID: String?, provider: String? = nil, codexHome: URL? = nil, resumePicker: Bool = false) {
+    private func launch(threadID: String?, provider: String? = nil, codexHome: URL? = nil,
+                        resumePicker: Bool = false, managedCodex: Bool = false) {
         guard let home, status.canStart else { return }
         startingUntil = Date().addingTimeInterval(25)
         startupFailure = nil
         detachedStartup = nil
+        managedStartup = nil
         status = .starting
         error = nil
         Task {
@@ -716,7 +1174,7 @@ final class ChatController: ObservableObject {
                     throw ChatFailure.unavailable("The orchestrator is already running. Connect to the live session first.")
                 }
                 let command = try ChatRuntime.launchCommand(home: home, threadID: threadID, provider: provider,
-                                                            codexHome: codexHome, resumePicker: resumePicker,
+                                                            codexHome: codexHome, resumePicker: resumePicker, managedCodex: managedCodex,
                                                             environment: environment)
                 launch = command
                 try await start(command)
@@ -732,6 +1190,7 @@ final class ChatController: ObservableObject {
     private func start(_ launch: ChatRuntime.Launch) async throws {
         let transport = try await ChatRuntime.start(launch)
         guard home == launch.home else { return }
+        if launch.isManagedCodex { managedStartup = launch }
         if case .detached = transport { detachedStartup = launch }
     }
 
@@ -742,6 +1201,7 @@ final class ChatController: ObservableObject {
     private func failStartup(launch: ChatRuntime.Launch?, reason: String) {
         startingUntil = nil
         detachedStartup = nil
+        managedStartup = nil
         startupFailure = StartupFailure(launch: launch, reason: reason)
         if let startupFailure { status = startupFailure.status }
     }
@@ -765,6 +1225,10 @@ final class ChatController: ObservableObject {
             }
             let primary = try await ChatRuntime.primary(home: home, environment: environment)
             guard !Task.isCancelled, self.home == home else { return }
+            if let launch = managedStartup, let reason = ChatRuntime.managedStartFailure(home: home) {
+                failStartup(launch: launch, reason: reason)
+                return
+            }
             guard primary.identityVerified, primary.status == "live" else {
                 if primaryProvider != nil { primaryProvider = nil }
                 if let launch = detachedStartup, !(await ChatRuntime.hasOwnedConsole(home: home, environment: environment)) {
@@ -790,7 +1254,7 @@ final class ChatController: ObservableObject {
             }
             let provider = primary.provider.flatMap(ChatHarness.init(rawValue:))
             if primaryProvider != provider { primaryProvider = provider }
-            detachedStartup = nil
+            if managedStartup == nil { detachedStartup = nil }
             startupFailure = nil
             guard primary.provider == "codex" else {
                 startingUntil = nil
@@ -808,6 +1272,12 @@ final class ChatController: ObservableObject {
                 throw ChatFailure.unavailable("Codex is running, but the recorded native chat route could not be verified. Use the console to check the live conversation.")
             }
             guard !Task.isCancelled, self.home == home else { return }
+            if target.socket != nil {
+                try await attach(target: target, home: home)
+                managedStartup = nil
+                detachedStartup = nil
+                return
+            }
             let socket = URL(fileURLWithPath: target.codexHome).appendingPathComponent("app-server-control/app-server-control.sock")
             if FileManager.default.fileExists(atPath: socket.path) {
                 do {
@@ -886,7 +1356,8 @@ final class ChatController: ObservableObject {
     private func attach(target: ChatTarget, home: URL) async throws {
         let codexHome = URL(fileURLWithPath: target.codexHome, isDirectory: true)
         let rpc = ChatRPC(executable: try target.providerExecutable(environment: environment),
-                          codexHome: codexHome, environment: environment)
+                          codexHome: codexHome, environment: environment, socket: target.socket,
+                          managedProxy: try target.managedProxy(home: home, environment: environment))
         self.rpc = rpc
         self.target = target
         status = .connecting
@@ -909,9 +1380,11 @@ final class ChatController: ObservableObject {
         }
 
         try await rpc.connect()
+        var capabilities: ChatObject = ["experimentalApi": true]
+        if target.socket != nil { capabilities["requiredHumanApproval"] = true }
         let info = try await rpc.request("initialize", [
             "clientInfo": ["name": "multplx-macos", "title": "Multplx", "version": "1.0"],
-            "capabilities": ["experimentalApi": true]
+            "capabilities": capabilities
         ])
         guard let actualHome = info["codexHome"] as? String,
               URL(fileURLWithPath: actualHome).resolvingSymlinksInPath().path == codexHome.resolvingSymlinksInPath().path
@@ -938,15 +1411,27 @@ final class ChatController: ObservableObject {
         else { throw ChatFailure.unavailable("The Codex session owner changed while connecting.") }
 
         let earlierSettings = settingsRevision
+        let earlierName = nameRevision
         let resumed = try await rpc.request("thread/resume", ["threadId": target.thread, "excludeTurns": true])
         guard let thread = resumed["thread"] as? ChatObject, thread["id"] as? String == target.thread,
+              target.cwd.map({ sameChatDirectory(thread["cwd"] as? String, $0) && sameChatDirectory(resumed["cwd"] as? String, $0) }) ?? true,
               self.rpc === rpc, !Task.isCancelled else {
-            throw ChatFailure.unavailable("The Codex daemon did not subscribe to the expected conversation.")
+            throw ChatFailure.unavailable("The Codex daemon did not subscribe to the expected conversation and workspace.")
         }
         if settingsRevision == earlierSettings {
             applyNativeSettings(model: resumed["model"] as? String ?? thread["model"] as? String,
                                 effort: resumed["reasoningEffort"] as? String ?? thread["reasoningEffort"] as? String)
             slashModelProvider = resumed["modelProvider"] as? String
+            slashPermissionState = CodexPermissionState(resumed)
+            slashDisabledPlugins = Set(resumed["disabledPluginIds"] as? [String] ?? [])
+        }
+        if nameRevision == earlierName { conversationName = thread["name"] as? String }
+        slashCwd = slashCwd ?? (resumed["cwd"] as? String ?? thread["cwd"] as? String)
+        let userAgent = (info["userAgent"] as? String)?.split(separator: " ").first
+        if let userAgent, userAgent.hasPrefix("multplx-macos/") {
+            slashVersion = String(userAgent.dropFirst("multplx-macos/".count))
+        } else {
+            slashVersion = thread["cliVersion"] as? String
         }
         followNativeRollout(thread: thread, target: target)
         applyThreadStatus(thread["status"] as? ChatObject)
@@ -985,6 +1470,7 @@ final class ChatController: ObservableObject {
         // RPC read. The notification is handled before the response's await resumes.
         let firstUsage = slashModel == nil && status == .connecting && nativeUsesRPCContext ? sessionTelemetry : nil
         if slashModel != model, firstUsage == nil { nativeUsesRPCContext = false }
+        if slashModel != model || slashEffort != effort { slashInventoryRevision += 1 }
         slashModel = model
         slashEffort = effort
         settingsRevision += 1
@@ -1064,7 +1550,14 @@ final class ChatController: ObservableObject {
         slashModelProvider = nil
         slashEffort = nil
         slashSettingsAvailable = nil
+        conversationName = nil
+        slashPermissionState = nil
+        slashCwd = nil
+        slashVersion = nil
+        slashDisabledPlugins = []
+        slashInventoryRevision += 1
         settingsRevision = 0
+        nameRevision = 0
         sessionTelemetry = ChatSessionTelemetry()
         nativeUsesRPCContext = false
         nativeRecordedMetadata = [:]
@@ -1127,8 +1620,12 @@ final class ChatController: ObservableObject {
     }
 
     private func receive(_ message: ChatObject, target: ChatTarget) {
-        guard let method = message["method"] as? String, let params = message["params"] as? ChatObject,
-              params["threadId"] as? String == target.thread else { return }
+        guard let method = message["method"] as? String else { return }
+        if ["skills/changed", "account/login/completed", "account/updated"].contains(method) {
+            slashInventoryRevision += 1
+            return
+        }
+        guard let params = message["params"] as? ChatObject, params["threadId"] as? String == target.thread else { return }
         if let id = message["id"], let prompt = ChatPrompt(method: method, id: id, params: params) {
             pendingPrompts.removeAll { $0.id == prompt.id }
             pendingPrompts.append(prompt)
@@ -1183,12 +1680,26 @@ final class ChatController: ObservableObject {
             if let failure = turn?["error"] as? ChatObject { error = failure["message"] as? String }
         case "thread/status/changed":
             applyThreadStatus(params["status"] as? ChatObject)
+        case "thread/name/updated":
+            conversationName = params["threadName"] as? String
+            nameRevision += 1
         case "thread/compacted":
             invalidateNativeContext(for: params)
         case "thread/settings/updated":
             if let settings = params["threadSettings"] as? ChatObject, let model = settings["model"] as? String {
                 applyNativeSettings(model: model, effort: settings["effort"] as? String)
-                slashModelProvider = settings["modelProvider"] as? String ?? slashModelProvider
+                let modelProvider = settings["modelProvider"] as? String ?? slashModelProvider
+                let cwd = settings["cwd"] as? String ?? slashCwd
+                let permissions = CodexPermissionState(settings)
+                let plugins = Set(settings["disabledPluginIds"] as? [String] ?? Array(slashDisabledPlugins))
+                if modelProvider != slashModelProvider || cwd != slashCwd || permissions != slashPermissionState
+                    || plugins != slashDisabledPlugins {
+                    slashInventoryRevision += 1
+                }
+                slashModelProvider = modelProvider
+                slashCwd = cwd
+                slashPermissionState = permissions
+                slashDisabledPlugins = plugins
             }
         case "thread/tokenUsage/updated":
             guard let usage = params["tokenUsage"] as? ChatObject,

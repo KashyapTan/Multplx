@@ -13,6 +13,7 @@ struct SlashConsoleView: View {
     @State private var activating = false
     @State private var activated = false
     @State private var activationTask: Task<Void, Never>?
+    @State private var openConsole = false
 
     var body: some View {
         let available = NSScreen.main?.visibleFrame.size
@@ -20,45 +21,35 @@ struct SlashConsoleView: View {
             ? CGSize(width: min(688, (available?.width ?? 720) - 40), height: min(384, (available?.height ?? 420) - 40))
             : ConsoleSheetLayout.size(on: available)
         VStack(alignment: .leading, spacing: 9) {
-            if let error, session != nil {
-                HStack {
-                    Label(error, systemImage: "info.circle").font(.callout).textSelection(.enabled)
-                    Spacer()
-                    if !activated, session?.command != nil {
-                        Button("Try Command Again") { activate() }.disabled(activating)
-                    }
+            if let reason = request.manualReason, !openConsole {
+                Text(reason).font(.callout)
+                if !request.invocation.isBrowser {
+                    Text(request.invocation.text).monospaced().textSelection(.enabled)
                 }
-            }
-            if let open = session?.openExternal {
-                Text("Continue in the selected cmux terminal. Enter the command when the provider is ready.")
-                Text(request.invocation.text).monospaced().textSelection(.enabled)
                 HStack {
-                    Button("Back to chat") { dismiss() }
-                    Button("Open cmux") {
-                        activationTask = Task {
-                            activating = true
-                            defer { activating = false }
-                            do { try await open(); dismiss() }
-                            catch { self.error = error.localizedDescription }
-                        }
-                    }.disabled(activating)
+                    Button("Back to chat") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button("Open provider console") { openConsole = true }
                 }
             } else {
-                ConsolePane(command: session?.command, error: error, close: { dismiss() },
-                            title: request.title, onReady: { terminal = $0; terminalReady = true })
+                if request.manualReason != nil, !request.invocation.isBrowser {
+                    Text(request.invocation.text).font(.callout.monospaced()).textSelection(.enabled)
+                }
+                console
             }
         }
         .padding(16)
-        .frame(width: size.width, height: size.height)
+        .frame(width: size.width, height: request.manualReason != nil && !openConsole ? 155 : size.height)
         .accessibilityIdentifier("slash-console")
-        .task {
+        .task(id: openConsole) {
+            guard request.manualReason == nil || openConsole else { return }
             do { session = try await request.resolve() }
-            catch { self.error = error.localizedDescription }
+            catch { if !Task.isCancelled { self.error = error.localizedDescription } }
         }
         .onChange(of: terminalReady) { _, ready in
             if ready { activate() }
         }
         .onDisappear {
+            session?.onClose?()
             guard compact, let close = session?.closeOwnedPicker, let activationTask else {
                 activationTask?.cancel()
                 return
@@ -69,6 +60,38 @@ struct SlashConsoleView: View {
                 await close()
                 onPickerClosing(false)
             }
+        }
+    }
+
+    @ViewBuilder private var console: some View {
+        if let error, session != nil {
+            HStack {
+                Label(error, systemImage: "info.circle").font(.callout).textSelection(.enabled)
+                Spacer()
+                if !activated, session?.command != nil {
+                    Button("Try Command Again") { activate() }.disabled(activating)
+                }
+            }
+        }
+        if let open = session?.openExternal {
+            Text("Continue in the selected cmux terminal. Enter the command when the provider is ready.")
+            if request.manualReason == nil {
+                Text(request.invocation.text).monospaced().textSelection(.enabled)
+            }
+            HStack {
+                Button("Back to chat") { dismiss() }
+                Button("Open cmux") {
+                    activationTask = Task {
+                        activating = true
+                        defer { activating = false }
+                        do { try await open(); dismiss() }
+                        catch { self.error = error.localizedDescription }
+                    }
+                }.disabled(activating)
+            }
+        } else {
+            ConsolePane(command: session?.command, error: error, close: { dismiss() },
+                        title: request.title, onReady: { terminal = $0; terminalReady = true })
         }
     }
 
@@ -123,6 +146,7 @@ private extension TerminalCellSnapshot {
 
 struct CodexSlashModelView: View {
     let request: CodexModelRequest
+    var onApplied: () -> Void = {}
     @Environment(\.dismiss) private var dismiss
     @State private var selection: CodexSlashModel?
     @State private var effort: String?
@@ -148,7 +172,7 @@ struct CodexSlashModelView: View {
                 if !selection.efforts.isEmpty {
                     Picker("Reasoning effort", selection: $effort) {
                         ForEach(selection.efforts) { option in
-                            Text(option.id.capitalized).tag(Optional(option.id))
+                            Text(option.title).tag(Optional(option.id))
                         }
                     }
                     .accessibilityIdentifier("slash-effort-picker")
@@ -160,7 +184,7 @@ struct CodexSlashModelView: View {
             if let error { Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.orange) }
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(applying)
                 Button("Apply") { apply() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(applying || selection == nil)
@@ -169,6 +193,7 @@ struct CodexSlashModelView: View {
         }
         .padding(23)
         .frame(width: 430)
+        .interactiveDismissDisabled(applying)
         .onAppear {
             selection = request.models.first { $0.id == request.currentModel } ?? request.models.first
             effort = initialEffort(selection)
@@ -191,6 +216,194 @@ struct CodexSlashModelView: View {
             defer { applying = false }
             do {
                 try await request.apply(selection, effort)
+                onApplied()
+                dismiss()
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+}
+
+struct NativeSettingView: View {
+    let request: NativeSettingRequest
+    var onApplied: (String?) -> Void = { _ in }
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirming: NativeSettingOption?
+    @State private var applying = false
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(request.title).font(.headline)
+            if let detail = request.detail {
+                Text(detail).font(.callout).foregroundStyle(.secondary)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(request.sections) { section in
+                        VStack(alignment: .leading, spacing: 3) {
+                            if let title = section.title { Text(title).font(.subheadline.weight(.medium)) }
+                            ForEach(section.options) { option in
+                                Button {
+                                    if option.confirmation != nil { confirming = option }
+                                    else { apply(option) }
+                                } label: {
+                                    HStack(alignment: .top, spacing: 8) {
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(verbatim: option.title).font(.callout.weight(.medium))
+                                            if !option.detail.isEmpty {
+                                                Text(verbatim: option.detail).font(.caption).foregroundStyle(.secondary)
+                                            }
+                                        }
+                                        Spacer(minLength: 4)
+                                        if option.isSelected {
+                                            Image(systemName: "checkmark").foregroundStyle(.tint)
+                                                .accessibilityLabel("Current")
+                                        }
+                                    }
+                                    .padding(5)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(applying || confirming != nil || !option.isEnabled || option.isSelected)
+                                .accessibilityIdentifier("native-setting-option-" + option.id)
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(idealHeight: min(CGFloat(request.sections.reduce(0) { $0 + $1.options.count }) * 50, 330),
+                   maxHeight: 330)
+            if let confirming {
+                Divider()
+                Text(confirming.confirmation ?? "").font(.callout)
+                HStack {
+                    Spacer()
+                    Button("Back") { self.confirming = nil }.keyboardShortcut(.cancelAction).disabled(applying)
+                    Button("Confirm change") { apply(confirming) }
+                        .disabled(applying)
+                        .accessibilityIdentifier("native-setting-confirm")
+                }
+                .accessibilityIdentifier("native-setting-confirmation")
+            } else {
+                HStack {
+                    Spacer()
+                    Button("Close") { dismiss() }.keyboardShortcut(.cancelAction).disabled(applying)
+                }
+            }
+            if let error {
+                Label(error, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.orange)
+                    .accessibilityIdentifier("native-setting-error")
+            }
+        }
+        .padding(16)
+        .frame(width: 380)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityIdentifier("native-setting-picker")
+        .interactiveDismissDisabled(applying)
+    }
+
+    private func apply(_ option: NativeSettingOption) {
+        guard !applying, option.isEnabled else { return }
+        applying = true
+        error = nil
+        Task {
+            defer { applying = false }
+            do {
+                try await request.apply(option.id)
+                onApplied(option.draftInsertion)
+                dismiss()
+            } catch {
+                confirming = nil
+                self.error = error.localizedDescription
+            }
+        }
+    }
+}
+
+struct NativeCommandReadoutView: View {
+    let readout: NativeCommandReadout
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(readout.title).font(.headline)
+            if let detail = readout.detail {
+                Text(verbatim: detail).font(.callout).textSelection(.enabled)
+            }
+            if !readout.fields.isEmpty {
+                ScrollView {
+                    Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 6) {
+                        ForEach(readout.fields) { field in
+                            GridRow(alignment: .top) {
+                                Text(field.label).foregroundStyle(.secondary)
+                                Text(verbatim: field.value).textSelection(.enabled)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(idealHeight: min(CGFloat(readout.fields.count) * 32, 280), maxHeight: 280)
+            }
+            HStack {
+                Spacer()
+                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(16)
+        .frame(width: 440)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityIdentifier("native-command-readout")
+    }
+}
+
+struct NativeTextRequestView: View {
+    let request: NativeTextRequest
+    var onApplied: () -> Void = {}
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focused: Bool
+    @State private var text = ""
+    @State private var applying = false
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(request.title).font(.headline)
+            TextField(request.placeholder, text: $text)
+                .textFieldStyle(.roundedBorder)
+                .focused($focused)
+                .disabled(applying)
+                .accessibilityIdentifier("native-command-input")
+            if let error {
+                Label(error, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.orange)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(applying)
+                Button("Save") { apply() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(applying || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(16)
+        .frame(width: 390)
+        .interactiveDismissDisabled(applying)
+        .onAppear {
+            text = request.initialValue
+            focused = true
+        }
+    }
+
+    private func apply() {
+        guard !applying else { return }
+        applying = true
+        error = nil
+        Task {
+            defer { applying = false }
+            do {
+                try await request.apply(text)
+                onApplied()
                 dismiss()
             } catch {
                 self.error = error.localizedDescription

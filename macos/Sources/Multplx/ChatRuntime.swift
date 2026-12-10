@@ -39,10 +39,12 @@ struct ChatTarget: Decodable, Equatable {
     let codexHome: String
     let executable: String
     let owner: Owner
+    let cwd: String?
+    let socket: String?
 
     enum CodingKeys: String, CodingKey {
         case codexHome = "codex_home"
-        case thread, executable, owner
+        case thread, executable, owner, cwd, socket
     }
 
     func ownsLock(in state: URL) -> Bool {
@@ -70,6 +72,9 @@ struct ChatTarget: Decodable, Equatable {
     func providerExecutable(environment: [String: String]) throws -> URL {
         let recorded = URL(fileURLWithPath: executable)
         if FileManager.default.isExecutableFile(atPath: recorded.path) { return recorded }
+        if socket != nil {
+            throw ChatFailure.unavailable("The managed Codex server's recorded CLI is unavailable.")
+        }
 
         let filesystem = FileManager.default
         let shimDirectory = environment["MX_SHIM_DIR"].map {
@@ -84,6 +89,16 @@ struct ChatTarget: Decodable, Equatable {
             return resolved
         }
         throw ChatFailure.unavailable("The verified Codex session is running, but its recorded CLI is unavailable. Install Codex or restore it to the app’s PATH, then reconnect.")
+    }
+
+    func managedProxy(home: URL, environment: [String: String]) throws -> ConsoleCommand? {
+        guard let socket else { return nil }
+        guard socket.hasPrefix("/"), cwd?.hasPrefix("/") == true else {
+            throw ChatFailure.unavailable("The managed Codex route has an invalid workspace or socket.")
+        }
+        return (try ChatRuntime.launcherURL(environment: environment),
+                ["chat", "codex", "--mx-codex-proxy", thread, socket],
+                environment.merging(["MX_HOME": home.path]) { _, value in value })
     }
 }
 
@@ -103,6 +118,14 @@ enum ChatRuntime {
 
         var command: (executable: URL, arguments: [String], environment: [String: String]) {
             (executable, arguments, environment)
+        }
+
+        var isManagedCodex: Bool { arguments.dropFirst(2).first == "--mx-app-server" }
+
+        var consoleCommand: ConsoleCommand {
+            guard isManagedCodex else { return command }
+            let resume = arguments.dropFirst(3).first.map { ["resume", $0] } ?? []
+            return (executable, ["chat", "codex"] + resume + [ChatRuntime.startupPrompt], environment)
         }
 
         var detachedArguments: [String] {
@@ -212,6 +235,12 @@ enum ChatRuntime {
         return try? JSONDecoder().decode(ChatTarget.self, from: data)
     }
 
+    static func managedStartFailure(home: URL) -> String? {
+        guard let data = readRegular(home.appendingPathComponent("state/.codex-managed-start-error"), limit: 4_096),
+              let message = String(data: data, encoding: .utf8), !message.isEmpty else { return nil }
+        return message
+    }
+
     static func rememberedHarness(in home: URL) -> String {
         preferredHarness(in: home)?.rawValue ?? ChatHarness.codex.rawValue
     }
@@ -250,7 +279,7 @@ enum ChatRuntime {
     }
 
     static func launchCommand(home: URL, threadID: String? = nil, provider choice: String? = nil,
-                              codexHome: URL? = nil, resumePicker: Bool = false,
+                              codexHome: URL? = nil, resumePicker: Bool = false, managedCodex: Bool = false,
                               environment: [String: String]) throws -> Launch {
         let launcher = try launcherURL(environment: environment)
         let providerName = threadID == nil ? choice ?? rememberedHarness(in: home) : "codex"
@@ -260,7 +289,12 @@ enum ChatRuntime {
         guard !resumePicker || (provider != .codex && threadID == nil) else {
             throw ChatFailure.unavailable("Choose a saved Codex conversation from its history.")
         }
-        let providerArguments = resumePicker ? ["--resume"] : (threadID.map { ["resume", $0] } ?? []) + [startupPrompt]
+        let providerArguments: [String]
+        if provider == .codex && managedCodex {
+            providerArguments = ["--mx-app-server"] + (threadID.map { [$0] } ?? [])
+        } else {
+            providerArguments = resumePicker ? ["--resume"] : (threadID.map { ["resume", $0] } ?? []) + [startupPrompt]
+        }
         var environment = environment
         environment.removeValue(forKey: "TMUX")
         environment.removeValue(forKey: "TMUX_PANE")
@@ -274,6 +308,12 @@ enum ChatRuntime {
     }
 
     static func start(_ launch: Launch) async throws -> StartupTransport {
+        if launch.isManagedCodex {
+            let help = try? await command(launch.executable, ["--help"], environment: launch.environment)
+            guard let help, String(decoding: help, as: UTF8.self).contains("multplx chat codex --mx-app-server") else {
+                throw ChatFailure.unavailable("Update the installed Multplx runtime to start Codex in Chat. The Console can still open this conversation.")
+            }
+        }
         guard let tmux = findExecutable("tmux", environment: launch.environment) else {
             try await openTerminal(home: launch.home, attach: false, launch: launch)
             return .terminal
@@ -290,10 +330,30 @@ enum ChatRuntime {
         environment["MX_HOME"] = home.path
         environment.removeValue(forKey: "TMUX")
         environment.removeValue(forKey: "TMUX_PANE")
+        if let command = try await managedConsoleCommand(home: home, environment: environment) {
+            return command
+        }
         if let command = await ownedConsoleCommand(home: home, environment: environment) {
             return command
         }
         return (try launcherURL(environment: environment), ["chat", provider?.rawValue ?? rememberedHarness(in: home)], environment)
+    }
+
+    static func managedConsoleCommand(home: URL, environment: [String: String]) async throws -> ConsoleCommand? {
+        guard let target = target(home: home), let socket = target.socket,
+              try await target.verified(in: home.appendingPathComponent("state"), environment: environment) else { return nil }
+        return (try launcherURL(environment: environment), ["chat", "codex", "--mx-codex-console", target.thread, socket],
+                environment.merging(["MX_HOME": home.path]) { _, value in value })
+    }
+
+    static func stopManaged(home: URL, target: ChatTarget, environment: [String: String]) async throws {
+        guard let socket = target.socket, Self.target(home: home) == target,
+              try await target.verified(in: home.appendingPathComponent("state"), environment: environment) else {
+            throw ChatFailure.unavailable("The managed Codex conversation changed before it could be stopped.")
+        }
+        _ = try await command(try launcherURL(environment: environment),
+                              ["chat", "codex", "--mx-codex-stop", target.thread, socket],
+                              environment: environment.merging(["MX_HOME": home.path]) { _, value in value })
     }
 
     static func ownedConsoleCommand(home: URL, environment: [String: String]) async -> ConsoleCommand? {

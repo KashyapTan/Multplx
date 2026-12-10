@@ -80,7 +80,9 @@ For Codex, the toolbar history lets you search and read saved conversations asso
 Claude, Cursor, and Pi open their own saved-conversation picker in the interactive provider terminal.
 Tasks and worktrees belong to the workspace and persist across conversations.
 
-With a compatible Codex app-server connection, **Chat** streams messages from the running conversation.
+**Start Fresh** in Codex opens a launcher-managed app server that supplies the conversation to **Chat**.
+For a saved Codex conversation, choose **Resume in Chat** after its previous owner exits, or choose **Resume in Console** to use the interactive CLI.
+With a verified Codex app-server connection, **Chat** streams messages from the running conversation.
 For a managed Codex console session without that connection, Chat follows completed messages in the verified transcript and sends through the Codex queue when supported.
 If a Codex upgrade replaces the executable, reconnect to use the current Codex CLI with the verified running session.
 Use **Console** to handle prompts and approvals in that mode.
@@ -115,7 +117,10 @@ Text-only delivery includes the saved local paths and asks the selected agent to
 Use **−** and **+** to change the console text size, or click the point size to reset it to 13 points.
 Multplx remembers the text size and updates the provider's terminal rows and columns when the console or its text changes size.
 
-In native Codex Chat, the controls below the draft open the model and reasoning effort pickers.
+In native Codex Chat, the controls below the draft open the model, reasoning effort, and permission pickers when the session supports them.
+Opening **Permissions** shows the effective access profile and approval behavior and reads the available choices from Codex.
+Codex requirements can disable profiles, approval policies, and reviewers.
+Changes that can expand access or reduce human review require confirmation and apply to subsequent turns.
 For a managed console connection, Multplx opens Codex's picker in the verified console.
 Hover over the context ring to see the context window percentage and token counts when Codex reports them.
 The ring shows an unavailable state while those measurements are missing.
@@ -128,9 +133,27 @@ Choose **Browse all** to open the live provider menu, including commands from co
 Command availability depends on the provider version, account, and session.
 You can also type `/` in the provider terminal to open that menu.
 For a native Codex connection, `/model` shows the models and reasoning levels reported by its app server, and `/effort` shows the levels for the current model.
+Codex suggestions with a terminal icon come from the installed CLI's completion menu in a temporary session with no network access.
+The live console shows the commands available for the current session and its configuration.
+`/permissions` opens the session's permission picker.
+`/compact` asks Codex to summarize the conversation once the active turn and pending approvals have finished.
+`/skills` lists enabled skills reported for the active workspace and inserts the selected skill in the composer for the next message.
+`/status` shows the active conversation, model, working directory, and permissions.
+`/rename` opens a name field for the active conversation, and `/rename New name` applies the supplied name.
+`/goal` shows the active conversation goal and progress when Codex reports one.
+Open the provider console to set or change a goal.
+When native execution is unavailable, **Open provider console** opens the verified provider route and keeps your draft in Chat.
+In a launcher-managed Codex session, Chat and its Console share the same conversation and exchange responsibility for pending provider approvals when you switch between them.
 In a managed Codex terminal, `/model` and `/effort` open Codex's own model and reasoning picker.
-Claude provides `/model` and `/effort`, Cursor exposes available options through `/model`, and Pi offers `/model` and `/thinking`.
-Multplx sends console commands to the verified recipient's terminal when its composer is empty and the provider recognizes the selected completion.
+Claude Code 2.1.332 can show commands visible in the live completion menu and provides session-only model and reasoning changes through its verified tmux pane.
+Other Claude versions use their own terminal menus.
+Pi offers native model and thinking controls when its trusted Multplx extension is active in the primary session.
+The extension queries the current Pi model registry and command inventory, and choices apply to that same process and saved session.
+Use `/model` and `/thinking` directly in a Pi terminal when the extension is unavailable.
+Cursor Agent 2026.10.01-e373342 can show commands visible in its live completion menu.
+Cursor exposes its model and reasoning variants through the provider’s `/model` menu and handles workspace consent and approvals in the console.
+When a live menu cannot be identified, use the provider’s terminal directly.
+For supported model and reasoning pickers, Multplx opens the menu in the verified terminal after checking that its composer is empty and recognizes the selected completion.
 Worker chat and Graph use the selected worker's harness and exact task attempt, including workers owned by nested coordinators.
 The app embeds tmux panes and Herdr terminals when the running Herdr server exposes direct terminal attachment.
 For cmux workers, **Open cmux** focuses the verified surface so you can enter the displayed command there.
@@ -138,9 +161,9 @@ If the provider is busy or requires input, finish the interaction in its termina
 If a terminal route cannot be verified or attached, open the provider's original terminal.
 Slash commands require their own draft without attachments.
 
-Choose **Switch conversation** in Chat to open the current provider's console.
-Let the current turn finish, then exit the provider.
-In Codex, enter `/exit` and return to Chat to choose a conversation.
+Choose **Switch conversation** in Chat to see how to release the current provider before starting another conversation.
+For a managed Codex session, choose **End managed session** after the active turn and queued requests have finished.
+For an interactive provider, let the current turn finish, then exit the provider in its console.
 Closing the window leaves the menu bar app running, and **Quit Multplx** stops desktop updates.
 A detached `tmux` session can keep running in both cases.
 Click the monochrome Multplx mark at the right of the macOS menu bar and choose **Open workspace** to bring the window back.

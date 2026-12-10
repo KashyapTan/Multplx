@@ -131,6 +131,19 @@ def proxy():
     queue_count = 0
     model = "fixture-primary"
     effort = "medium"
+    profile = ":read-only"
+    policy = "on-request"
+    reviewer = "user"
+    name = None
+    cwd = str(root / "Other Workspace") if flag("managed-wrong-cwd") else str(home)
+    pending_start = flag("pending-managed-startup-approval")
+
+    def permission_settings():
+        sandbox_type = {":read-only": "readOnly", ":workspace": "workspaceWrite",
+                        ":danger-full-access": "dangerFullAccess"}[profile]
+        return dict(activePermissionProfile={"id": profile}, approvalPolicy=policy, approvalsReviewer=reviewer,
+                    sandboxPolicy={"type": sandbox_type, "networkAccess": profile == ":danger-full-access"})
+
     for request in websocket_messages():
         method = request.get("method", "reply")
         params = request.get("params", {})
@@ -144,11 +157,25 @@ def proxy():
                        else respond(request, data=[other], nextCursor="more")]
         elif method == "thread/resume":
             path = metadata_rollout("native-history.jsonl", thread, "previous-answer")
-            replies = [respond(request, thread={"id": thread, "status": {"type": "idle"}, "path": path},
-                               model=model, modelProvider="fixture-provider", reasoningEffort=effort),
+            status = {"type": "active", "activeFlags": ["waitingOnApproval"]} if pending_start else {"type": "idle"}
+            replies = [respond(request, thread={"id": thread, "status": status, "path": path,
+                                                "cwd": cwd, "cliVersion": "0.174.0", "name": name},
+                               model=model, modelProvider="fixture-provider", reasoningEffort=effort, cwd=cwd,
+                               **({} if flag("permission-state-unavailable") else permission_settings())),
                        token_usage("previous-turn"), token_usage("wrong-turn", used=900_000, threadId=other)]
+            if pending_start:
+                replies.append(dict(event("item/commandExecution/requestApproval", kind="humanCommand",
+                                          command="bin/mx-session-start.sh", availableDecisions=["accept", "decline"]), id=31))
         elif method == "thread/read":
-            replies = [respond(request, thread={"id": thread, "model": model, "reasoningEffort": effort})]
+            replies = [respond(request, thread={"id": thread, "model": model, "reasoningEffort": effort, "cwd": cwd, "name": name,
+                                                "status": {"type": "active" if flag("codex-command-busy") else "idle"}})]
+        elif method == "thread/goal/get":
+            goal = {"threadId": other if flag("wrong-goal-thread") else thread, "status": "active",
+                    "objective": "Finish the fixture objective", "tokensUsed": 20, "tokenBudget": 100}
+            replies = [respond(request, goal=goal if flag("codex-thread-goal") else None)]
+        elif method == "thread/name/set":
+            name = params["name"]
+            replies = [respond(request), event("thread/name/updated", threadName=name)]
         elif method == "model/list":
             primary = {"model": "fixture-primary", "displayName": "Fixture Primary", "description": "Primary fixture model",
                        "defaultReasoningEffort": "medium", "supportedReasoningEfforts": [
@@ -158,17 +185,41 @@ def proxy():
                          "defaultReasoningEffort": "low", "supportedReasoningEfforts": [
                              {"reasoningEffort": "low", "description": "Quick"},
                              {"reasoningEffort": "xhigh", "description": "Most reasoning"}]}
-            replies = [respond(request, data=[alternate]) if params.get("cursor") == "models-more"
+            replies = [respond(request, data=[] if flag("alternate-model-removed") else [alternate])
+                       if params.get("cursor") == "models-more"
                        else respond(request, data=[primary, {"model": "hidden", "hidden": True}], nextCursor="models-more")]
+        elif method == "permissionProfile/list":
+            profiles = [{"id": ":read-only", "allowed": True},
+                        {"id": ":workspace", "allowed": not flag("workspace-profile-denied")}]
+            replies = [respond(request, data=[{"id": ":danger-full-access", "allowed": False}])
+                       if params.get("cursor") == "profiles-more"
+                       else respond(request, data=profiles, nextCursor="profiles-more")]
+        elif method == "configRequirements/read":
+            replies = [respond(request, requirements={"allowedApprovalPolicies": ["on-request", "never"],
+                                                      "allowedApprovalsReviewers": ["user", "auto_review"]})]
+        elif method == "skills/list":
+            skills = [{"name": "fixture-workflow", "path": cwd + "/.agents/fixture/SKILL.md", "enabled": True,
+                       "description": "Confirmed fixture skill",
+                       "interface": {"displayName": "Fixture workflow"}},
+                      {"name": "disabled-skill", "path": cwd + "/.agents/disabled/SKILL.md", "enabled": False}]
+            replies = [respond(request, data=[{"cwd": cwd, "skills": [] if flag("fixture-skill-removed") else skills}])]
+        elif method == "thread/compact/start":
+            replies = [respond(request), event("thread/compacted")]
         elif method == "thread/settings/update":
             if flag("thread-settings-unavailable"):
                 replies = [reject(request, -32601, "Thread settings unavailable")]
-            elif "model" not in params and "effort" not in params:
+            elif set(params) == {"threadId"}:
                 replies = [respond(request)]
             else:
+                profile = params.get("permissions", profile)
+                policy = params.get("approvalPolicy", policy)
+                reviewer = params.get("approvalsReviewer", reviewer)
                 model = params.get("model", model)
                 effort = params.get("effort", effort)
-                replies = [respond(request), event("thread/settings/updated", threadSettings={"model": model, "effort": effort})]
+                replies = [respond(request)]
+                if not flag("settings-event-lost"):
+                    replies.append(event("thread/settings/updated",
+                                         threadSettings=dict(model=model, effort=effort, cwd=cwd, **permission_settings())))
         elif method == "thread/items/list":
             if flag("native-items-history"):
                 if params.get("cursor") == "native-older":
@@ -250,6 +301,9 @@ def proxy():
                        event("turn/completed", turn={"id": current_turn})]
         elif method == "reply" and request["id"] == 19:
             replies = [event("serverRequest/resolved", requestId="19")]
+        elif method == "reply" and request["id"] == 31:
+            pending_start = False
+            replies = [event("serverRequest/resolved", requestId=31), event("thread/status/changed", status={"type": "idle"})]
         elif method not in ("reply", "initialized"):
             raise ValueError(method)
         sys.stdout.buffer.write(b"".join(map(json_frame, replies)))
@@ -458,6 +512,8 @@ elif invoked == "mx" and arguments[0] == "primary-observation":
                           provider=provider, identity_verified=live)))
 elif invoked == "multplx" and arguments == ["paths"]:
     print(f"home={home}\nroot={runtime}")
+elif invoked == "multplx" and arguments == ["--help"]:
+    print("multplx chat codex --mx-app-server [thread-id]")
 elif invoked == "multplx" and arguments[0] == "doctor" and "--json" in arguments:
     check = arguments[arguments.index("--check") + 1] if "--check" in arguments else None
     log("doctor", home=os.environ["MX_HOME"], check=check, repair="--fix" in arguments)
@@ -468,6 +524,9 @@ elif invoked == "multplx" and arguments[0] == "doctor" and "--json" in arguments
                                        "message": f"Fixture {severity}"}
                                       for severity in (("PASS",) if check else ("PASS", "WARN", "FAIL"))]}))
     sys.exit(41)
+elif invoked == "multplx" and arguments[:3] == ["chat", "codex", "--mx-codex-proxy"]:
+    assert arguments[3:] == [thread, str(root / "managed-codex.sock")]
+    proxy()
 elif invoked == "multplx" and arguments[0] == "chat":
     log("launch", args=arguments, codexHome=codex_home, home=os.environ["MX_HOME"])
     sys.exit("Fixture provider rejected startup")

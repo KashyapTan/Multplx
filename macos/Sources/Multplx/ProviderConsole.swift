@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftTerm
 
 struct ProviderConsole: View {
     @ObservedObject var controller: ChatController
@@ -7,19 +8,40 @@ struct ProviderConsole: View {
     @State private var error: String?
     @State private var commandError: String?
     @State private var requestingCommands = false
+    @State private var availableCommands: NativeSlashCapabilities?
+    @State private var commandSource: UUID?
+    @State private var showingCommands = false
+    @State private var setting: NativeSettingRequest?
+    @State private var terminal: LocalProcessTerminalView?
 
     var body: some View {
         VStack(spacing: 10) {
+            if controller.primaryProvider == provider, let slash = controller.primarySlashContext {
+                HStack {
+                    ChatSessionControls(telemetry: controller.sessionTelemetry, slash: slash)
+                    Spacer()
+                    Button(action: showCommands) { Label("Commands", systemImage: "command") }
+                        .disabled(requestingCommands)
+                        .help("Show the provider’s slash commands")
+                        .accessibilityIdentifier("provider-commands")
+                        .popover(isPresented: $showingCommands) { commandMenu }
+                }
+            }
             if let commandError {
                 Label(commandError, systemImage: "info.circle")
                     .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
             }
-            ConsolePane(command: command, error: error,
-                        onCommands: controller.primaryProvider == provider && !requestingCommands ? showCommands : nil,
-                        onExit: { _ in controller.reconnect() })
+            ConsolePane(command: command, error: error, onReady: { terminal = $0 }, onExit: { _ in controller.reconnect() })
         }
         .padding(14)
         .accessibilityIdentifier("inline-provider-console")
+        .sheet(item: $setting) { NativeSettingView(request: $0) }
+        .onChange(of: controller.primarySlashContext?.sourceID) { _, _ in
+            showingCommands = false
+            availableCommands = nil
+            commandSource = nil
+            setting = nil
+        }
         .task {
             do { command = try await controller.inlineConsoleCommand(for: provider) }
             catch {
@@ -29,13 +51,86 @@ struct ProviderConsole: View {
         }
     }
 
+    private var commandMenu: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("\(provider.displayName) commands").font(.headline)
+            if let availableCommands, !availableCommands.commands.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(availableCommands.commands) { suggestion in
+                            if ["model", "effort", "thinking"].contains(suggestion.name) {
+                                Button { useCommand(suggestion.text) } label: { commandLabel(suggestion) }
+                                    .buttonStyle(.plain)
+                            } else {
+                                commandLabel(suggestion)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                    }
+                    .padding(2)
+                }
+                .frame(maxHeight: 255)
+            }
+            Button("Browse all commands in CLI") { useCommand("/") }
+        }
+        .padding(12)
+        .frame(width: 282, alignment: .leading)
+    }
+
+    private func commandLabel(_ suggestion: SlashSuggestion) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(suggestion.text).font(.body.monospaced())
+            if let detail = suggestion.detail {
+                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+    }
+
     private func showCommands() {
+        guard let source = controller.primarySlashContext?.sourceID else { return }
+        requestingCommands = true
+        commandError = nil
+        terminal?.window?.makeFirstResponder(nil)
+        Task {
+            defer { requestingCommands = false }
+            do {
+                if let capabilities = try await controller.inlineCommandCapabilities(for: provider) {
+                    guard controller.primarySlashContext?.sourceID == source else { return }
+                    availableCommands = capabilities
+                    commandSource = source
+                    showingCommands = true
+                } else {
+                    guard controller.primarySlashContext?.sourceID == source else { return }
+                    try await controller.showInlineCommands(for: provider)
+                    terminal?.window?.makeFirstResponder(terminal)
+                }
+            } catch { commandError = error.localizedDescription }
+        }
+    }
+
+    private func useCommand(_ command: String) {
+        showingCommands = false
+        guard let source = commandSource, controller.primarySlashContext?.sourceID == source else { return }
         requestingCommands = true
         commandError = nil
         Task {
             defer { requestingCommands = false }
-            do { try await controller.showInlineCommands(for: provider) }
-            catch { commandError = error.localizedDescription }
+            do {
+                guard let slash = controller.primarySlashContext, slash.sourceID == source else { return }
+                let invocation = try SlashInvocation(command)
+                if ["model", "effort", "thinking"].contains(invocation.name),
+                   case .setting(let request) = try await slash.execute(invocation) {
+                    guard controller.primarySlashContext?.sourceID == source else { return }
+                    setting = request
+                } else {
+                    guard controller.primarySlashContext?.sourceID == source else { return }
+                    try await controller.showInlineCommands(for: provider, invocation: invocation)
+                    terminal?.window?.makeFirstResponder(terminal)
+                }
+            } catch { commandError = error.localizedDescription }
         }
     }
 }

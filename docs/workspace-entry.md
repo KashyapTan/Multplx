@@ -107,6 +107,28 @@ It never replaces a live owner merely because attachment is unavailable.
 Dead-owner reconciliation preserves queued requests and independent children.
 State recovery does not promise restoration of a provider transcript that the provider cannot resume.
 
+### Managed Codex conversations
+
+New Codex conversations started from the Mac app use a launcher-owned Codex app server.
+The launcher verifies the provider executable and process lifetime, private Unix socket, Codex home, workspace and exact thread ID.
+It loads the thread, starts the normal Multplx startup turn and waits for the native SessionStart hook before exposing the route.
+Use the foreground Codex console for initial sign-in and native hook review in the same workspace and `CODEX_HOME`, then exit it before starting a managed conversation.
+If the startup turn requests approval, Chat or the attached Console presents it for a human decision.
+
+To move a saved Codex conversation, finish its current turn and any approval or queued input, then exit its original terminal.
+Choose **Resume in Chat** in the Mac app, or run `multplx chat codex --mx-app-server THREAD_ID` in the foreground.
+This command refuses to move an active writer, a thread still loaded by the default Codex daemon, a different workspace, or an unresolved native wake receipt.
+The provider-owned process stays alive when the app window or its console closes.
+Use `multplx chat codex --mx-codex-console` for a terminal client on the same private socket.
+Close Chat's connection or exit the other console before switching frontends so one Multplx client handles approvals.
+Use `multplx chat codex --mx-codex-stop` to stop the verified idle owner without discarding its saved history or durable work.
+
+The watcher sends pending wakes to the same thread and socket.
+A native submission receipt records delivery to Codex.
+Only the normal durable wake disposition and acknowledgement settle the Multplx event.
+Retained or uncertain native submissions require reconciliation before handoff.
+See the [launcher verification record](verification/launcher.md#managed-codex-owner) for the tested CLI and fixtures.
+
 ## Terminal workspace
 
 `mx viz` or `multplx viz` opens the dashboard for that same configured home from any directory; the workspace's `v` key opens its returned URL as well.

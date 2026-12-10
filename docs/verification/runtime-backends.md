@@ -675,3 +675,23 @@ A second case allowed the input to start first, then confirmed receipt reconcili
 The evidence retains exact native item IDs, canonical event IDs, command results, protocol responses and owner identity at `/private/tmp/mx-qproof-ARwkQ0/proof.json`; the original driver is `/tmp/multplx-parent-delivery-evidence/codex.js`.
 No private operational state, historical lab queue, provider credentials, or global runtime was changed.
 Native notification text now labels its sequence/revision keys as internal and directs callers to `mx wake list --unfinished` for stable `event_id` arguments, preserving the legacy drain row format.
+
+## macOS native provider controls - 2026-12-09
+
+The installed Claude Code 2.1.332, Cursor Agent 2026.10.01-e373342, and Pi 1.9.0 executed version checks with a Finder-equivalent PATH.
+Pi ran from the local user executable directory through Homebrew Node.
+Claude Code's real isolated terminal exposed its completion menu and verified a session-only model and effort change by reopening its model picker.
+A separate Claude Agent SDK probe returned the installed provider's command and model inventory and acknowledged `setModel` under a disposable configuration with a loopback-only endpoint.
+The Mac app uses the verified live terminal for Claude settings on the tested version.
+
+The real Cursor CLI reached the normal composer with synthetic file-based credentials, a loopback-only fixture service, and native consent in a disposable workspace.
+Its completion menu listed live commands and correctly returned to an empty composer when the owned slash was erased.
+The styled tmux capture distinguished the ghost cursor text from an identical user-entered draft.
+The real ACP route created a fixture session and advertised Agent, Plan and Ask modes plus an available command update.
+The fixture returned no selectable ACP models or reasoning levels, and full authenticated ACP settings and saved-session adoption remain unverified.
+The Mac app reads the qualified live Cursor menu and routes model and reasoning choices to Cursor's own picker.
+
+The [Pi fixture](../../macos/Tests/Fixtures/pi-native-controls.py) verified native command discovery, stale selection refusal, effective model and thinking changes, one loopback model turn, and exact CLI resume with retained history and settings and a fresh control identity.
+Verified package installation and upgrade included the same extension bytes, and Pi loaded those bytes by project discovery only when trusted in the fixture.
+The Pi fixture supplies the primary process lock and leaves existing Multplx wake and approval behavior to their established tests.
+Provider probes used disposable homes and synthetic credentials and did not request paid inference.

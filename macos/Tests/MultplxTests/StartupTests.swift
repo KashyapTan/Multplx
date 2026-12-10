@@ -41,6 +41,49 @@ import Testing
     }
 }
 
+@Test func managedCodexLaunchKeepsExactSavedIDAndForegroundSetupFallback() throws {
+    let fixture = try ChatProviderFixture()
+    let thread = ChatProviderFixture.thread
+    let managed = try ChatRuntime.launchCommand(home: fixture.home, threadID: thread, codexHome: fixture.codexHome,
+                                               managedCodex: true, environment: fixture.environment)
+    #expect(managed.isManagedCodex)
+    #expect(managed.arguments == ["chat", "codex", "--mx-app-server", thread])
+    #expect(managed.consoleCommand.arguments == ["chat", "codex", "resume", thread, ChatRuntime.startupPrompt])
+    #expect(managed.consoleCommand.environment["CODEX_HOME"] == fixture.codexHome.path)
+
+    let terminal = try ChatRuntime.launchCommand(home: fixture.home, threadID: thread, environment: fixture.environment)
+    #expect(!terminal.isManagedCodex)
+    #expect(terminal.arguments == managed.consoleCommand.arguments)
+
+    let claude = try ChatRuntime.launchCommand(home: fixture.home, provider: "claude", managedCodex: true,
+                                              environment: fixture.environment)
+    #expect(!claude.isManagedCodex)
+    #expect(claude.arguments == ["chat", "claude", ChatRuntime.startupPrompt])
+}
+
+@Test func managedCodexProxyUsesTheLauncherAndExactSocket() throws {
+    let fixture = try ChatProviderFixture()
+    let thread = ChatProviderFixture.thread
+    let socket = fixture.root.appendingPathComponent("control.sock").path
+    let fields: [String: Any] = [
+        "thread": thread, "owner": ["pid": 123, "marker": "fixture"],
+        "executable": fixture.executable.path, "codex_home": fixture.codexHome.path,
+        "cwd": fixture.home.path, "socket": socket
+    ]
+    let target = try JSONDecoder().decode(ChatTarget.self, from: JSONSerialization.data(withJSONObject: fields))
+    let managedProxy = try target.managedProxy(home: fixture.home, environment: fixture.environment)
+    let proxy = try #require(managedProxy)
+    #expect(proxy.executable == fixture.launcher)
+    #expect(proxy.arguments == ["chat", "codex", "--mx-codex-proxy", thread, socket])
+
+    var legacy = fields
+    legacy.removeValue(forKey: "cwd")
+    legacy.removeValue(forKey: "socket")
+    let oldTarget = try JSONDecoder().decode(ChatTarget.self, from: JSONSerialization.data(withJSONObject: legacy))
+    let oldProxy = try oldTarget.managedProxy(home: fixture.home, environment: fixture.environment)
+    #expect(oldProxy == nil)
+}
+
 @Test @MainActor func startupDiagnosticsCleanUpTheDoctorOnTimeoutAndCancellation() async throws {
     let fixture = try ChatProviderFixture()
     let doctor = fixture.root.appendingPathComponent("blocked-doctor")

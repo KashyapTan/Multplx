@@ -3,6 +3,7 @@ import SwiftUI
 struct ChatSessionControls: View {
     let telemetry: ChatSessionTelemetry
     let slash: ComposerSlashContext?
+    var onSettingClosed: () -> Void = {}
     @State private var openSetting: ChatSessionSetting?
     @State private var pickerClosing = false
     @State private var contextHovered = false
@@ -24,13 +25,15 @@ struct ChatSessionControls: View {
             contextButton
             settingButton(.model, label: telemetry.model ?? "Model")
             settingButton(.effort, label: telemetry.effort.map(ChatSessionSetting.effortLabel) ?? "Effort")
+            if slash?.supportsPermissions == true { settingButton(.permissions, label: "Permissions") }
         }
         .font(.system(size: 12, weight: .medium))
         .buttonStyle(.plain)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-session-controls")
-        .onChange(of: telemetry.model) { _, _ in openSetting = nil }
-        .onChange(of: telemetry.effort) { _, _ in openSetting = nil }
+        .onChange(of: openSetting) { previous, current in
+            if previous != nil && current == nil { onSettingClosed() }
+        }
     }
 
     private var contextButton: some View {
@@ -127,9 +130,15 @@ struct ChatSessionControls: View {
 }
 
 private enum ChatSessionSetting: String {
-    case model, effort
+    case model, effort, permissions
 
-    var title: String { self == .model ? "Model" : "Reasoning effort" }
+    var title: String {
+        switch self {
+        case .model: "Model"
+        case .effort: "Reasoning effort"
+        case .permissions: "Permissions"
+        }
+    }
     var invocation: String { "/" + rawValue }
 
     static func effortLabel(_ value: String) -> String {
@@ -153,7 +162,13 @@ private struct ChatSessionPicker: View {
                 options(request)
             case .console(let request):
                 SlashConsoleView(request: request, compact: true, onPickerClosing: onProviderPickerClosing)
-            case nil:
+            case .setting(let request):
+                NativeSettingView(request: request)
+            case .readout(let request):
+                NativeCommandReadoutView(readout: request)
+            case .text(let request):
+                NativeTextRequestView(request: request)
+            case .completed, nil:
                 VStack(alignment: .leading, spacing: 8) {
                     Text(setting.title).font(.headline)
                     if let failure {
@@ -179,7 +194,7 @@ private struct ChatSessionPicker: View {
                 LazyVStack(spacing: 2) {
                     if request.effortOnly, let model = request.models.first {
                         ForEach(model.efforts) { effort in
-                            option(title: ChatSessionSetting.effortLabel(effort.id), detail: effort.detail,
+                            option(title: effort.title, detail: effort.detail,
                                    selected: request.currentEffort == effort.id, id: "effort-" + effort.id) {
                                 apply(request, model: model, effort: effort.id)
                             }

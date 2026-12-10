@@ -101,9 +101,14 @@ fn exchange(io: impl Read + Write, target: &Target, id: &str) -> Result<(), Stri
 }
 
 pub(super) fn cancel(target: &Target, id: &str) -> Result<(), String> {
-    let child = Command::new(&target.executable)
+    let mut command = Command::new(&target.executable);
+    command
         .env("CODEX_HOME", &target.codex_home)
-        .args(["app-server", "proxy"])
+        .args(["app-server", "proxy"]);
+    if let Some(socket) = &target.socket {
+        command.arg("--sock").arg(socket);
+    }
+    let child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

@@ -36,6 +36,32 @@ struct Target {
     codex_home: PathBuf,
     executable: PathBuf,
     owner: ProcessIdentity,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    socket: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cwd: Option<PathBuf>,
+}
+
+impl Target {
+    fn matches_route(&self, route: &multplx_backend::codex_managed::Route) -> bool {
+        self.socket.as_ref() == Some(&route.socket)
+            && self.thread == route.thread
+            && self.codex_home == route.codex_home
+            && self.executable == route.executable
+            && self.owner == route.owner
+            && self.cwd.as_ref() == Some(&route.cwd)
+    }
+
+    fn verify_managed(&self, state: &Path) -> Result<(), String> {
+        if self.socket.is_some() {
+            let route = multplx_backend::codex_managed::read_route(state)?;
+            if !self.matches_route(&route) {
+                return Err("the managed Codex wake route no longer matches".into());
+            }
+            route.verify(state)?;
+        }
+        Ok(())
+    }
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
@@ -58,6 +84,9 @@ fn owner_matches(state: &Path, target: &Target, probe: &impl ProcessProbe) -> bo
         && probe
             .identity(target.owner.pid)
             .is_ok_and(|owner| owner == target.owner)
+        && (target.socket.is_none()
+            || multplx_backend::codex_managed::read_route(state)
+                .is_ok_and(|route| target.matches_route(&route)))
 }
 
 fn hook_owner(probe: &impl ProcessProbe) -> Result<u32, String> {
@@ -201,10 +230,10 @@ fn receipt_outstanding(receipt: &str, thread: &str, outstanding: &BTreeSet<Strin
     })
 }
 
-fn queue_supported(executable: &Path) -> bool {
-    let mut command = Command::new(executable);
+fn queue_supported(target: &Target) -> bool {
+    let mut command = Command::new(&target.executable);
     command.args(["queue", "--help"]);
-    matches!(run_bounded_command_result(&mut command, Duration::from_secs(3), None, None, true), BoundedCommandResult::Completed { success: true, output } if output.contains("--thread") && output.contains("--message"))
+    matches!(run_bounded_command_result(&mut command, Duration::from_secs(3), None, None, true), BoundedCommandResult::Completed { success: true, output } if output.contains("--thread") && output.contains("--message") && (target.socket.is_none() || output.contains("--remote")))
 }
 
 fn fail(state: &Path, error: &str) -> Result<(), String> {
@@ -213,6 +242,19 @@ fn fail(state: &Path, error: &str) -> Result<(), String> {
 }
 
 fn notify(state: &Path, target: &Target) -> Result<(), String> {
+    let _managed_arm = if target.socket.is_some() {
+        Some(
+            DirectoryLock::acquire_wait(
+                state.join(multplx_backend::codex_managed::ARM_LOCK),
+                &SystemProcessProbe::default(),
+                Duration::from_secs(3),
+            )
+            .map_err(|error| error.to_string())?,
+        )
+    } else {
+        None
+    };
+    target.verify_managed(state)?;
     notify_with_transport(
         state,
         target,
@@ -225,6 +267,14 @@ fn notify(state: &Path, target: &Target) -> Result<(), String> {
                 "--message",
                 message,
             ]);
+            if let Some(socket) = &target.socket {
+                let Ok(url) = multplx_backend::codex_managed::unix_url(socket) else {
+                    return BoundedCommandResult::SpawnFailed(
+                        "invalid managed Codex queue socket".into(),
+                    );
+                };
+                command.arg("--remote").arg(url);
+            }
             run_bounded_command_result(&mut command, Duration::from_secs(15), None, None, true)
         },
         queue::cancel,
@@ -452,8 +502,10 @@ fn run_bridge(root: &Path, home: &Path, source_root: &Path, state: &Path) -> Res
     for handler in handlers {
         signal_hook::low_level::unregister(handler);
     }
-    if let Err(error) = &result {
-        if !state.join(UNCERTAIN).exists() && owner_matches(state, &target, &probe) {
+    if let Err(error) = &result
+        && owner_matches(state, &target, &probe)
+    {
+        if !state.join(UNCERTAIN).exists() {
             // A watcher failure is actionable even after the model ended its
             // turn. Publish once and use the working queue transport to wake it.
             let key = format!("codex-idle-failure-{}-{}", target.thread, identity.pid);
@@ -518,10 +570,7 @@ pub(crate) fn entry(
             Some(
                 "retained delivery or watcher failure; inspect state/.codex-idle-failure before recovery",
             )
-        } else if !target
-            .as_ref()
-            .is_some_and(|target| queue_supported(&target.executable))
-        {
+        } else if !target.as_ref().is_some_and(queue_supported) {
             Some(
                 "installed queue command lacks --thread and --message support; bounded checkpoint recovery required",
             )
@@ -612,12 +661,14 @@ pub(crate) fn entry(
         return 0;
     }
     let registering = args.first().is_some_and(|arg| arg == "--register");
+    let managed_socket = std::env::var_os(multplx_backend::codex_managed::SOCKET_ENV);
     let stale_lock = fs::read_to_string(state.join(".lock"))
         .ok()
         .and_then(|text| text.trim().parse::<u32>().ok())
         .is_some_and(|pid| pid > 1 && !SystemProcessProbe::default().is_alive(pid));
     if !multplx_core::primary_scope::matches(root, &state)
         || (!registering || state.join(".lock").exists() && !stale_lock)
+            && !(registering && managed_socket.is_some())
             && !autoarm_session_owned(&state)
     {
         return 0;
@@ -647,7 +698,7 @@ pub(crate) fn entry(
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".codex")))
             .ok_or("CODEX_HOME is unavailable")?;
-        let target = Target {
+        let mut target = Target {
             thread,
             codex_home: fs::canonicalize(codex_home).map_err(|error| error.to_string())?,
             executable: if let Some(path) = std::env::var_os("MX_REAL_CODEX").map(PathBuf::from) {
@@ -666,9 +717,17 @@ pub(crate) fn entry(
                     .ok_or("Codex executable is unavailable")?
             },
             owner: probe.identity(pid).map_err(|error| error.to_string())?,
+            socket: None,
+            cwd: None,
         };
+        if let Some(socket) = &managed_socket {
+            let route = multplx_backend::codex_managed::read_route(&state)?;
+            target.socket = Some(PathBuf::from(socket));
+            target.cwd = Some(route.cwd);
+            target.verify_managed(&state)?;
+        }
         let _arm = DirectoryLock::acquire_wait(
-            state.join(".codex-idle-arm.lock"),
+            state.join(multplx_backend::codex_managed::ARM_LOCK),
             &probe,
             Duration::from_secs(2),
         )
@@ -743,7 +802,7 @@ pub(crate) fn entry(
         if !autoarm_needed(&state) || state.join(".afk").exists() {
             return Ok(());
         }
-        if !queue_supported(&target.executable) {
+        if !queue_supported(&target) {
             return Err(format!(
                 "installed Codex CLI does not support queue --thread --message. {REPAIR}"
             ));
@@ -795,7 +854,7 @@ pub(crate) fn entry(
             0
         }
         Err(error) => {
-            if bound {
+            if bound || registering && managed_socket.is_some() {
                 let _ = fail(&state, &error);
             }
             println!("{}", serde_json::json!({"systemMessage":error}));
@@ -819,6 +878,8 @@ mod tests {
             owner: SystemProcessProbe::default()
                 .identity(std::process::id())
                 .unwrap(),
+            socket: None,
+            cwd: None,
         }
     }
 

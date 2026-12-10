@@ -18,6 +18,11 @@ enum MessageComposerLayout {
 }
 
 struct MessageComposer: View {
+    private struct Discovery: Equatable {
+        let sourceID: UUID?
+        let revision: Int
+    }
+
     let placeholder: String
     let editorID: String
     var sendLabel = "Send"
@@ -42,26 +47,47 @@ struct MessageComposer: View {
     @State private var error: String?
     @State private var consoleDraft: ConsoleDraft?
     @State private var slashResult: SlashResult?
+    @State private var submittedSlashDraft: String?
+    @State private var nativeCommands: (discovery: Discovery, capabilities: NativeSlashCapabilities)?
+    @State private var consoleCommands: (discovery: Discovery, commands: [SlashSuggestion])?
     @State private var selectedSuggestion: String?
     @State private var hiddenSuggestionsFor: String?
+    @State private var focusRequest = 0
 
     private let store = ChatAttachmentStore()
     private var trimmedText: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var busy: Bool { sending || importing }
     private var isSlash: Bool { SlashInvocation.isCommand(draft) }
+    private var showsSlashMenu: Bool {
+        slash != nil && isSlash && attachments.isEmpty && hiddenSuggestionsFor != draft
+            && !draft.drop(while: \.isWhitespace).contains(where: \.isWhitespace)
+    }
+    private var discovery: Discovery? {
+        guard showsSlashMenu, let slash, slash.capabilities != nil else { return nil }
+        return Discovery(sourceID: slash.sourceID, revision: slash.revision)
+    }
+    private var consoleDiscovery: Discovery? {
+        guard showsSlashMenu, let slash, slash.consoleCommands != nil else { return nil }
+        return Discovery(sourceID: slash.sourceID, revision: 0)
+    }
     private var ready: Bool {
         !busy && (isSlash || ((!trimmedText.isEmpty || !attachments.isEmpty) && canSend(trimmedText, attachments)))
     }
     private var suggestions: [SlashSuggestion] {
         guard let slash, hiddenSuggestionsFor != draft, attachments.isEmpty else { return [] }
-        return HarnessSlashCatalog.suggestions(for: slash.provider, input: draft)
+        let native = nativeCommands.flatMap { $0.discovery == discovery ? $0.capabilities.commands : nil }
+        let console = consoleCommands.flatMap { $0.discovery == consoleDiscovery ? $0.commands : nil }
+        if native != nil || console != nil {
+            let names = Set((native ?? []).map(\.name))
+            return SlashSuggestion.matching((native ?? []) + (console ?? []).filter { !names.contains($0.name) }, input: draft)
+        }
+        return slash.terminalSuggestions ? HarnessSlashCatalog.suggestions(for: slash.provider, input: draft) : []
     }
     private var cornerRadius: CGFloat { layout.isPrimary ? 16 : 13 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let slash, isSlash, attachments.isEmpty, hiddenSuggestionsFor != draft,
-               !draft.drop(while: \.isWhitespace).contains(where: \.isWhitespace) {
+            if let slash, showsSlashMenu {
                 slashMenu(slash.provider)
             }
             VStack(alignment: .leading, spacing: 6) {
@@ -108,10 +134,40 @@ struct MessageComposer: View {
             }
         }
         .consoleDraft($consoleDraft)
-        .sheet(item: $slashResult) { result in
+        .sheet(item: $slashResult, onDismiss: { focusRequest += 1 }) { result in
             switch result {
             case .console(let request): SlashConsoleView(request: request)
-            case .model(let request): CodexSlashModelView(request: request)
+            case .model(let request): CodexSlashModelView(request: request, onApplied: { finishSlash() })
+            case .setting(let request): NativeSettingView(request: request, onApplied: { finishSlash(inserting: $0) })
+            case .readout(let request): NativeCommandReadoutView(readout: request)
+            case .text(let request): NativeTextRequestView(request: request, onApplied: { finishSlash() })
+            case .completed: EmptyView()
+            }
+        }
+        .task(id: discovery) {
+            guard let discovery, let capabilities = slash?.capabilities else {
+                nativeCommands = nil
+                return
+            }
+            do {
+                let result = try await capabilities()
+                guard !Task.isCancelled else { return }
+                nativeCommands = (discovery, result)
+            } catch {
+                if !Task.isCancelled { nativeCommands = nil }
+            }
+        }
+        .task(id: consoleDiscovery) {
+            guard let consoleDiscovery, let discover = slash?.consoleCommands else {
+                consoleCommands = nil
+                return
+            }
+            do {
+                let commands = try await discover()
+                guard !Task.isCancelled else { return }
+                consoleCommands = (consoleDiscovery, commands)
+            } catch {
+                if !Task.isCancelled { consoleCommands = nil }
             }
         }
         .onChange(of: draft) { _, _ in selectedSuggestion = nil }
@@ -138,7 +194,7 @@ struct MessageComposer: View {
                     attachButton
                     Spacer(minLength: 8)
                     if let telemetry {
-                        ChatSessionControls(telemetry: telemetry, slash: slash)
+                        ChatSessionControls(telemetry: telemetry, slash: slash, onSettingClosed: { focusRequest += 1 })
                             .disabled(busy)
                     }
                     sendButton
@@ -149,7 +205,7 @@ struct MessageComposer: View {
 
     private var editor: some View {
         ComposerTextInput(text: $draft, placeholder: placeholder, identifier: editorID,
-                          focusOnAppear: focusOnAppear, height: editorHeight, textSize: textSize,
+                          focusOnAppear: focusOnAppear, focusRequest: focusRequest, height: editorHeight, textSize: textSize,
                           onSubmit: submit, onAttachments: importAttachments, onCommand: handleCommand)
             .overlay(alignment: .topLeading) {
                 if draft.isEmpty {
@@ -209,11 +265,15 @@ struct MessageComposer: View {
                     ScrollView {
                         VStack(spacing: 1) {
                             ForEach(suggestions) { suggestion in
-                                Button { submit(command: suggestion.text) } label: {
+                                Button { select(suggestion) } label: {
                                     HStack(spacing: 10) {
                                         Text(suggestion.text).font(.system(.callout, design: .monospaced))
                                         Spacer(minLength: 2)
-                                        if let detail = suggestion.detail {
+                                        if suggestion.consoleOnly {
+                                            Image(systemName: "terminal").font(.caption).foregroundStyle(.secondary)
+                                                .accessibilityLabel("Provider console")
+                                        }
+                                        if let detail = suggestion.detail ?? suggestion.inputHint {
                                             Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                         }
                                     }
@@ -272,7 +332,25 @@ struct MessageComposer: View {
     }
 
     private func submit() {
-        submit(command: selectedSuggestion.flatMap { id in suggestions.first { $0.id == id }?.text })
+        if let selectedSuggestion, let suggestion = suggestions.first(where: { $0.id == selectedSuggestion }) {
+            select(suggestion)
+        } else {
+            submit(command: nil)
+        }
+    }
+
+    private func select(_ suggestion: SlashSuggestion) {
+        if suggestion.inputHint != nil {
+            draft = suggestion.text + " "
+        } else {
+            submit(command: suggestion.text)
+        }
+    }
+
+    private func finishSlash(inserting insertion: String? = nil) {
+        guard draft == submittedSlashDraft else { return }
+        draft = insertion ?? ""
+        submittedSlashDraft = nil
     }
 
     private func submit(command: String?) {
@@ -291,8 +369,15 @@ struct MessageComposer: View {
                     guard let slash else {
                         throw ChatFailure.unavailable("Connect to the selected provider before running a slash command.")
                     }
-                    slashResult = try await slash.execute(SlashInvocation(text))
-                    draft = ""
+                    let originalDraft = draft
+                    let result = try await slash.execute(SlashInvocation(text))
+                    submittedSlashDraft = originalDraft
+                    if case .completed = result {
+                        finishSlash()
+                    } else {
+                        slashResult = result
+                        hiddenSuggestionsFor = originalDraft
+                    }
                     return
                 }
                 try await onSend(text, pending)
@@ -505,6 +590,7 @@ private struct ComposerTextInput: NSViewRepresentable {
     let placeholder: String
     let identifier: String
     let focusOnAppear: Bool
+    let focusRequest: Int
     let height: CGFloat?
     let textSize: CGFloat
     let onSubmit: () -> Void
@@ -554,7 +640,17 @@ private struct ComposerTextInput: NSViewRepresentable {
         editor.onAttachments = onAttachments
         editor.isEditable = context.environment.isEnabled
         if editor.font?.pointSize != textSize { editor.font = .systemFont(ofSize: textSize) }
-        if editor.string != text { editor.string = text }
+        if editor.string != text {
+            editor.string = text
+            editor.setSelectedRange(NSRange(location: text.utf16.count, length: 0))
+        }
+        if context.coordinator.focusRequest != focusRequest {
+            context.coordinator.focusRequest = focusRequest
+            DispatchQueue.main.async { [weak editor] in
+                guard let editor, let window = editor.window, window.isKeyWindow, window.attachedSheet == nil else { return }
+                window.makeFirstResponder(editor)
+            }
+        }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView scroll: NSScrollView, context: Context) -> CGSize? {
@@ -572,7 +668,11 @@ private struct ComposerTextInput: NSViewRepresentable {
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: ComposerTextInput
-        init(parent: ComposerTextInput) { self.parent = parent }
+        var focusRequest: Int
+        init(parent: ComposerTextInput) {
+            self.parent = parent
+            focusRequest = parent.focusRequest
+        }
 
         func textDidChange(_ notification: Notification) {
             if let editor = notification.object as? NSTextView { parent.text = editor.string }

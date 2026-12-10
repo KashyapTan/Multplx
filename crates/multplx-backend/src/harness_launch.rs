@@ -18,11 +18,14 @@ use multplx_core::session_lock::{
 use rustix::fs::OFlags;
 use serde::{Deserialize, Serialize};
 
+use crate::codex_managed;
+
 fn error(message: impl std::fmt::Display) {
     eprintln!("multplx: {message}");
 }
 
 fn idle_cli_scope(command: &mut Command, harness: &str) {
+    command.env_remove(codex_managed::SOCKET_ENV);
     if harness == "codex" {
         command
             .env("MX_CODEX_IDLE_CLI", "1")
@@ -1007,6 +1010,18 @@ pub fn conversation_state(home: &Path) -> ConversationState {
 }
 
 fn attach_live(home: &Path, pid: u32) -> i32 {
+    let state = home.join("state");
+    if codex_managed::read_route(&state)
+        .is_ok_and(|route| route.owner.pid == pid && route.verify(&state).is_ok())
+    {
+        return match codex_managed::frontend(home, codex_managed::Mode::Console(None)) {
+            Ok(code) => code,
+            Err(message) => {
+                error(message);
+                3
+            }
+        };
+    }
     let processes = SystemProcessProbe::default();
     let owner = processes.identity(pid).ok().map(lifetime);
     let Some(record) = read_connection(home).filter(|record| record.owner == owner) else {
@@ -1087,7 +1102,20 @@ pub fn run(harness: &str, args: &[OsString]) -> i32 {
         error("harness must be claude, codex, cursor, or pi");
         return 2;
     }
-    if let Err(message) = multplx_core::model_selection::validate_cli(harness, args) {
+    let mode = if harness == "codex" {
+        match codex_managed::mode(args) {
+            Ok(mode) => mode,
+            Err(message) => {
+                error(message);
+                return 2;
+            }
+        }
+    } else {
+        None
+    };
+    if mode.is_none()
+        && let Err(message) = multplx_core::model_selection::validate_cli(harness, args)
+    {
         error(message);
         return 2;
     }
@@ -1135,7 +1163,31 @@ pub fn run(harness: &str, args: &[OsString]) -> i32 {
         }
         (root, home)
     };
+    if let Some(
+        mode @ (codex_managed::Mode::Console(_)
+        | codex_managed::Mode::Proxy(_)
+        | codex_managed::Mode::Stop(_)),
+    ) = mode
+    {
+        return match codex_managed::frontend(&home, mode) {
+            Ok(code) => code,
+            Err(message) => {
+                error(message);
+                3
+            }
+        };
+    }
+    let managed = match mode {
+        Some(codex_managed::Mode::Start(resume)) => Some(resume),
+        _ => None,
+    };
     match conversation_state(&home) {
+        ConversationState::Live { .. } if managed.is_some() => {
+            error(
+                "another conversation owns this home. Finish its turn and exit its console before handoff.",
+            );
+            return 3;
+        }
         ConversationState::Live { pid, .. } => return attach_live(&home, pid),
         ConversationState::Unreadable => {
             error("the existing conversation owner is unreadable; run multplx doctor");
@@ -1175,6 +1227,12 @@ pub fn run(harness: &str, args: &[OsString]) -> i32 {
     }
     // The state may have changed between the optimistic inspection and launch reservation.
     match conversation_state(&home) {
+        ConversationState::Live { .. } if managed.is_some() => {
+            error(
+                "another conversation owns this home. Finish its turn and exit its console before handoff.",
+            );
+            return 3;
+        }
         ConversationState::Live { pid, .. } => {
             drop(launch_lock);
             return attach_live(&home, pid);
@@ -1234,6 +1292,20 @@ pub fn run(harness: &str, args: &[OsString]) -> i32 {
         }
     } else {
         Vec::new()
+    };
+    let error_path = home.join("state").join(codex_managed::START_ERROR);
+    let managed = if let Some(resume) = managed {
+        let _ = fs::remove_file(&error_path);
+        match codex_managed::Launch::new(&root, resume) {
+            Ok(launch) => Some(launch),
+            Err(message) => {
+                let _ = atomic_replace(&error_path, message.as_bytes(), 0o600);
+                error(message);
+                return 2;
+            }
+        }
+    } else {
+        None
     };
     match harness {
         "codex" => error(
@@ -1296,7 +1368,14 @@ pub fn run(harness: &str, args: &[OsString]) -> i32 {
         command.args([OsString::from("--sandbox"), OsString::from("enabled")]);
     }
     command.args(&codex_bundle);
-    command.args(args);
+    if let Some(launch) = &managed {
+        if let Err(message) = launch.configure(&mut command) {
+            error(message);
+            return 2;
+        }
+    } else {
+        command.args(args);
+    }
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(failure) => {
@@ -1380,6 +1459,16 @@ pub fn run(harness: &str, args: &[OsString]) -> i32 {
         }
     }
     drop(gate_dir);
+    if let Some(launch) = &managed
+        && let Err(message) = launch.boot(&home, &real, &mut child)
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = fs::remove_file(reservation_path(&home));
+        let _ = atomic_replace(&error_path, message.as_bytes(), 0o600);
+        error(message);
+        return 2;
+    }
     // The process-bound reservation now serializes peers without keeping a mutation lock
     // across harness startup or model lifetime.
     drop(launch_lock);
