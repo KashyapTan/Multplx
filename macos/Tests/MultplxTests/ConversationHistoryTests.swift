@@ -57,6 +57,30 @@ extension ChatProviderTests {
         #expect(fixture.calls("launch").first?["codexHome"] as? String == fixture.codexHome.path)
     }
 
+    @Test @MainActor func managedConversationConsoleRetrySurvivesAStoppedOwner() async throws {
+        let fixture = try ChatProviderFixture()
+        try await fixture.bind(webSocket: false, managed: true)
+        try await fixture.stopOwner()
+
+        let controller = ChatController(environment: fixture.environment)
+        defer { controller.configure(home: nil) }
+        controller.configure(home: fixture.home)
+        try #require(await chatEventually { controller.status.canStart })
+        controller.resume(threadID: ChatProviderFixture.thread, codexHome: fixture.codexHome, managedCodex: true)
+        try #require(await chatEventually { controller.status.hasConsoleRetry })
+
+        let retry = try await controller.terminalCommand()
+        #expect(retry.executable == fixture.launcher)
+        #expect(retry.arguments == ["chat", "codex", "resume", ChatProviderFixture.thread, ChatRuntime.startupPrompt])
+        #expect(retry.environment["CODEX_HOME"] == fixture.codexHome.path)
+        #expect(retry.environment["MX_HOME"] == fixture.home.path)
+
+        try fixture.mark("console-owned")
+        let attached = try await controller.terminalCommand()
+        #expect(attached.executable.lastPathComponent == "tmux")
+        #expect(attached.arguments == ["-L", ChatRuntime.socketName(fixture.home), "attach-session", "-t", "=orchestrator"])
+    }
+
     @Test @MainActor func conversationHistoryCloseInvalidatesPendingOpenAndRejectsRepeatedCursors() async throws {
         let fixture = try ChatProviderFixture()
         let library = HistoryLibrary(environment: fixture.environment)
