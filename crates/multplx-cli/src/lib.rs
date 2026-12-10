@@ -1776,84 +1776,13 @@ fn send_text_to(
     .map_err(|error| error.to_string())
 }
 
-/// Answer transport may submit once. Composer retries in the interactive send
-/// path are inappropriate after the durable submission boundary.
 fn reconcile_answer_deliveries(state: &Path, limit: usize) -> Result<(), String> {
-    use multplx_backend::facade::BackendName;
     multplx_domain::lifecycle::answer_delivery::reconcile(
         state,
         limit,
-        |task| {
-            use multplx_backend::facade::{BackendTarget, backend_of_meta, target_of_meta};
-            let metadata = state.join(format!("{}.meta", task.task_id));
-            let Some(endpoint) = target_of_meta(&metadata).map_err(|error| error.to_string())?
-            else {
-                return Ok(None);
-            };
-            if task
-                .runtime
-                .endpoint
-                .as_deref()
-                .is_some_and(|recorded| recorded != endpoint)
-            {
-                return Err(
-                    "decision destination disagrees with the recorded task endpoint".into(),
-                );
-            }
-            let backend = backend_of_meta(&metadata).map_err(|error| error.to_string())?;
-            let target =
-                BackendTarget::new(backend, endpoint, Some(format!("mx-{}", task.task_id)))
-                    .map_err(|error| error.to_string())?;
-            if backend == BackendName::Tmux {
-                return Ok(multplx_backend::tmux::TmuxBackend::system()
-                    .exact_active_pane(&target)
-                    .ok());
-            }
-            Ok(send_target_ready(&target).then_some(target))
-        },
-        |target, message| match target.backend() {
-            BackendName::Tmux => submit_answer_once(
-                &mut multplx_backend::tmux::TmuxBackend::system(),
-                &target,
-                message,
-            ),
-            BackendName::Herdr => submit_answer_once(
-                &mut multplx_backend::herdr::HerdrBackend::system(),
-                &target,
-                message,
-            ),
-            BackendName::Cmux => submit_answer_once(
-                &mut multplx_backend::cmux::CmuxBackend::system(),
-                &target,
-                message,
-            ),
-        },
+        |task| Ok(workspace_message::answer_target(state, task)),
+        workspace_message::submit_answer,
     )
-}
-
-fn submit_answer_once(
-    backend: &mut impl multplx_backend::facade::RuntimeBackend,
-    target: &multplx_backend::facade::BackendTarget,
-    message: &str,
-) -> Result<(), String> {
-    use multplx_core::composer::ComposerState;
-    backend
-        .send_literal(target, message)
-        .map_err(|error| error.to_string())?;
-    // Let the harness consume its paste before the one Enter. A swallowed
-    // Enter leaves staged input and needs positive evidence before any retry.
-    std::thread::sleep(Duration::from_millis(300));
-    backend
-        .send_key(target, "Enter")
-        .map_err(|error| error.to_string())?;
-    std::thread::sleep(Duration::from_millis(100));
-    if backend
-        .composer_state(target)
-        .is_ok_and(|state| state == ComposerState::Pending)
-    {
-        return Err("decision input remains staged in the worker composer after Enter".into());
-    }
-    Ok(())
 }
 
 struct SendResolution {

@@ -2275,11 +2275,28 @@ pub fn task_temp_path(_context: &Context, request: &Request) -> Result<PathBuf, 
 pub fn task_temp_path_for_record(
     record: &super::subagent_model::TaskRecord,
 ) -> Result<PathBuf, String> {
+    let revision = record
+        .accepted_brief_revision
+        .ok_or("launch attempt identity is missing")?;
+    task_temp_path_for_launch_revision(record, revision)
+}
+
+/// Derive the receipt directory for the same execution's earlier accepted
+/// brief when an in-place revision did not relaunch its process.
+pub fn task_temp_path_for_launch_revision(
+    record: &super::subagent_model::TaskRecord,
+    revision: u64,
+) -> Result<PathBuf, String> {
     record.validate()?;
     let attempt = record
         .attempt
         .as_ref()
         .ok_or("launch attempt identity is missing")?;
+    if revision > attempt.brief_revision
+        || !record.briefs.iter().any(|brief| brief.revision == revision)
+    {
+        return Err("launch receipt revision is outside the accepted brief history".into());
+    }
     let root = record.root_id.as_deref().ok_or("root identity missing")?;
     let owner_state = record
         .owner_state
@@ -2292,7 +2309,7 @@ pub fn task_temp_path_for_record(
         record.task_id,
         attempt.id,
         attempt.generation,
-        attempt.brief_revision
+        revision
     ));
     Ok(std::env::temp_dir().join(format!("mx-{}-{}", record.task_id, &key[..16])))
 }

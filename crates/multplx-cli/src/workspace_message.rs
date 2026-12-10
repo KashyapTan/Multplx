@@ -17,9 +17,9 @@ use multplx_core::filesystem::{atomic_replace, read_bounded_regular};
 use multplx_core::identifiers::TaskId;
 use multplx_core::locks::DirectoryLock;
 use multplx_core::process::{ProcessIdentity, ProcessProbe, SystemProcessProbe};
-use multplx_domain::lifecycle::spawn::{admission_context, task_temp_path_for_record};
+use multplx_domain::lifecycle::spawn::{admission_context, task_temp_path_for_launch_revision};
 use multplx_domain::lifecycle::subagent_model::{
-    MAX_TASK_METADATA_BYTES, TaskRecord, WorkState, read_meta,
+    Attempt, MAX_TASK_METADATA_BYTES, TaskRecord, WorkState, read_meta,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -191,16 +191,21 @@ fn workspace_ancestry(root: &Path, task: &TaskRecord) -> Result<BTreeSet<PathBuf
     }
 }
 
+#[derive(Clone, Copy)]
+enum InputAuthority {
+    Workspace,
+    Decision,
+}
+
 fn launch_owner(
     state: &Path,
     task: &TaskRecord,
     harness: &str,
     directory: &Path,
+    authority: InputAuthority,
     probe: &impl ProcessProbe,
 ) -> Result<ProcessIdentity, String> {
-    let expected = task_temp_path_for_record(task)?;
     if !directory.is_absolute()
-        || directory.file_name() != expected.file_name()
         || !fs::symlink_metadata(directory).is_ok_and(|metadata| {
             metadata.is_dir() && metadata.uid() == rustix::process::geteuid().as_raw()
         })
@@ -209,14 +214,23 @@ fn launch_owner(
     }
     let (launch, pid) = read_launch(directory)?;
     let details: Value = serde_json::from_str(&launch).map_err(|e| e.to_string())?;
+    const WRONG_LAUNCH: &str =
+        "launcher receipt belongs to a different task attempt, brief or endpoint";
+    let launched: Attempt =
+        serde_json::from_value(details["attempt"].clone()).map_err(|_| WRONG_LAUNCH)?;
+    let current = task.attempt.as_ref().ok_or(WRONG_LAUNCH)?;
     if details["task"].as_str() != Some(&task.task_id)
-        || details["attempt"] != json!(task.attempt)
-        || details["brief_revision"].as_u64() != task.accepted_brief_revision
+        || launched.id != current.id
+        || launched.generation != current.generation
+        || details["brief_revision"].as_u64() != Some(launched.brief_revision)
+        || (matches!(authority, InputAuthority::Workspace) && launched != *current)
         || details["endpoint"].as_str() != task.runtime.endpoint.as_deref()
     {
-        return Err(
-            "launcher receipt belongs to a different task attempt, brief or endpoint".into(),
-        );
+        return Err(WRONG_LAUNCH.into());
+    }
+    let expected = task_temp_path_for_launch_revision(task, launched.brief_revision)?;
+    if directory.file_name() != expected.file_name() {
+        return Err("the selected agent has no matching launch directory".into());
     }
     let path = directory.join("launch-process.json");
     let recorded = match fs::symlink_metadata(&path) {
@@ -263,7 +277,7 @@ fn tmux_pane(
     target: &BackendTarget,
     owner: &ProcessIdentity,
     probe: &impl ProcessProbe,
-) -> Result<(PathBuf, BackendTarget), String> {
+) -> Result<(PathBuf, BackendTarget, u32), String> {
     let mut matches = BTreeSet::new();
     let sockets = homes
         .iter()
@@ -276,17 +290,18 @@ fn tmux_pane(
         }
         if let Ok(panes) = backend.named_panes(target) {
             matches.extend(panes.into_iter().filter_map(|(socket, pane, pane_pid)| {
-                ancestry_contains(owner.pid, pane_pid, probe).then_some((socket, pane))
+                ancestry_contains(owner.pid, pane_pid, probe).then_some((socket, pane, pane_pid))
             }));
         }
     }
     if matches.len() != 1 {
         return Err("the selected task's live tmux pane could not be verified uniquely".into());
     }
-    let (socket, pane) = matches.into_iter().next().expect("one verified pane");
+    let (socket, pane, pane_pid) = matches.into_iter().next().expect("one verified pane");
     Ok((
         socket,
         BackendTarget::new(BackendName::Tmux, pane, None).map_err(|e| e.to_string())?,
+        pane_pid,
     ))
 }
 
@@ -339,6 +354,31 @@ fn resolve_task(
                 .into(),
         );
     }
+    let homes = workspace_ancestry(root, &task)?;
+    let (harness, owner, target) =
+        recorded_input_owner(owner_state, &task, &raw, InputAuthority::Workspace, probe)?;
+    Ok(WorkspaceTask {
+        _lock: lock,
+        harness,
+        owner,
+        target,
+        homes,
+    })
+}
+
+fn recorded_input_owner(
+    state: &Path,
+    task: &TaskRecord,
+    raw: &str,
+    authority: InputAuthority,
+    probe: &impl ProcessProbe,
+) -> Result<(String, ProcessIdentity, BackendTarget), String> {
+    let endpoint = task
+        .runtime
+        .endpoint
+        .as_deref()
+        .ok_or("task has no recorded terminal endpoint")?;
+    let backend = &task.runtime.provider;
     let field = |key: &str| -> Result<Option<&str>, String> {
         let mut values = raw
             .lines()
@@ -359,23 +399,126 @@ fn resolve_task(
     let harness = field("harness")?
         .filter(|name| matches!(*name, "codex" | "claude" | "cursor" | "pi"))
         .ok_or("task has no unambiguous supported provider")?;
-    let homes = workspace_ancestry(root, &task)?;
     let launch_dir = field("tasktmp")?
         .map(Path::new)
         .ok_or("task has no recorded launch directory")?;
-    let owner = launch_owner(owner_state, &task, harness, launch_dir, probe)?;
+    let owner = launch_owner(state, task, harness, launch_dir, authority, probe)?;
     let backend = BackendName::parse(backend).map_err(|e| e.to_string())?;
     let target = BackendTarget::new(backend, endpoint, None).map_err(|e| e.to_string())?;
     if !owns_foreground(&owner, probe) {
         return Err("the selected agent no longer owns its terminal's foreground input".into());
     }
-    Ok(WorkspaceTask {
-        _lock: lock,
-        harness: harness.into(),
+    Ok((harness.into(), owner, target))
+}
+
+enum AnswerEndpoint {
+    Tmux {
+        socket: PathBuf,
+        window: BackendTarget,
+        pane: BackendTarget,
+    },
+    Herdr(BackendTarget),
+}
+
+pub(super) struct AnswerTarget {
+    endpoint: AnswerEndpoint,
+    owner: ProcessIdentity,
+    pane_process: ProcessIdentity,
+}
+
+/// Answer reconciliation already owns the exact task identity lock. Verify
+/// the recorded launcher and terminal without reacquiring that lock.
+pub(super) fn answer_target(state: &Path, task: &TaskRecord) -> Option<AnswerTarget> {
+    let route = admission_context(task).ok()?;
+    let raw = read_owned(
+        &state.join(format!("{}.meta", task.task_id)),
+        MAX_TASK_METADATA_BYTES,
+    )
+    .ok()?;
+    let probe = SystemProcessProbe::default();
+    let (_, owner, target) =
+        recorded_input_owner(state, task, &raw, InputAuthority::Decision, &probe).ok()?;
+    let (endpoint, pane_pid) = match target.backend() {
+        BackendName::Tmux => {
+            let homes = BTreeSet::from([route.root_home, route.parent_home, route.owner_home]);
+            let (socket, pane, pid) = tmux_pane(&homes, &target, &owner, &probe).ok()?;
+            (
+                AnswerEndpoint::Tmux {
+                    socket,
+                    window: target,
+                    pane,
+                },
+                pid,
+            )
+        }
+        BackendName::Herdr => {
+            let pid = HerdrBackend::system().pane_shell_pid(&target).ok()?;
+            (AnswerEndpoint::Herdr(target), pid)
+        }
+        // A surface identifier alone cannot prove the launched foreground process.
+        BackendName::Cmux => return None,
+    };
+    if !ancestry_contains(owner.pid, pane_pid, &probe) {
+        return None;
+    }
+    let pane_process = probe.identity(pane_pid).ok()?;
+    Some(AnswerTarget {
+        endpoint,
         owner,
-        target,
-        homes,
+        pane_process,
     })
+}
+
+pub(super) fn submit_answer(target: AnswerTarget, message: &str) -> Result<(), String> {
+    use multplx_core::composer::ComposerState;
+
+    let probe = SystemProcessProbe::default();
+    let verify_foreground = || {
+        probe.identity(target.pane_process.pid).ok().as_ref() == Some(&target.pane_process)
+            && ancestry_contains(target.owner.pid, target.pane_process.pid, &probe)
+            && owns_foreground(&target.owner, &probe)
+    };
+    let request = SubmitRequest {
+        text: message,
+        retries: 1,
+        settle: Duration::from_millis(300),
+        enter_delay: Duration::from_millis(100),
+    };
+    let verdict = match &target.endpoint {
+        AnswerEndpoint::Tmux {
+            socket,
+            window,
+            pane,
+        } => {
+            let verify_pane = || {
+                TmuxBackend::system()
+                    .on_socket(socket)
+                    .named_panes(window)
+                    .is_ok_and(|panes| {
+                        panes.iter().any(|(observed_socket, observed_pane, pid)| {
+                            observed_socket == socket
+                                && observed_pane == pane.endpoint()
+                                && *pid == target.pane_process.pid
+                        })
+                    })
+                    && verify_foreground()
+            };
+            TmuxBackend::system()
+                .on_socket(socket)
+                .submit_exact_paste(pane, request, &verify_pane)
+        }
+        AnswerEndpoint::Herdr(pane) => HerdrBackend::system().submit_exact(
+            pane,
+            request,
+            target.pane_process.pid,
+            &verify_foreground,
+        ),
+    }
+    .map_err(|error| error.to_string())?;
+    if verdict == ComposerState::Pending {
+        return Err("decision input remains staged in the worker composer after Enter".into());
+    }
+    Ok(())
 }
 
 fn send(root: &Path, request: &Request) -> Result<Value, String> {
@@ -408,7 +551,7 @@ fn send(root: &Path, request: &Request) -> Result<Value, String> {
     };
     let verdict = match target.backend() {
         BackendName::Tmux => {
-            let (socket, pane) = tmux_pane(homes, target, owner, &probe)?;
+            let (socket, pane, _) = tmux_pane(homes, target, owner, &probe)?;
             TmuxBackend::system().on_socket(&socket)
                 .submit_exact_paste(&pane, submission, &verify_foreground).map_err(|e| e.to_string())
         }
@@ -460,7 +603,7 @@ fn console(root: &Path, request: &ConsoleRequest) -> Result<Value, String> {
     let focus = request.focus_owner.is_some();
     let binding = match target.backend() {
         BackendName::Tmux if !focus => {
-            let (socket, pane) = tmux_pane(&task.homes, target, &task.owner, &probe)?;
+            let (socket, pane, _) = tmux_pane(&task.homes, target, &task.owner, &probe)?;
             json!({"socket":socket,"pane":pane.endpoint()})
         }
         BackendName::Herdr if !focus => {

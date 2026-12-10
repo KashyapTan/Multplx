@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use multplx_core::process::{ProcessProbe, SystemProcessProbe};
 use multplx_domain::lifecycle::spawn::task_temp_path_for_record;
 use multplx_domain::lifecycle::subagent_model::{
-    ArtifactKind, AssignmentRole, TaskRecord, WorkState, write_meta,
+    ArtifactKind, AssignmentRole, TaskRecord, WorkState, read_meta, write_meta,
 };
 use serde_json::{Value, json};
 
@@ -62,7 +62,11 @@ with path.open('wb', buffering=0) as output:
 
     fn tmux(&self) -> Command {
         let mut command = Command::new("tmux");
-        command.arg("-S").arg(&self.socket).env_remove("TMUX");
+        command
+            .arg("-S")
+            .arg(&self.socket)
+            .args(["-f", "/dev/null"])
+            .env_remove("TMUX");
         command
     }
 
@@ -183,6 +187,110 @@ with path.open('wb', buffering=0) as output:
         .unwrap();
         json!({"task":id, "owner_home":home, "owner_state":state, "attempt":task.attempt.as_ref().unwrap().id,
             "generation":1,"revision":1,"backend":backend,"endpoint":endpoint})
+    }
+
+    fn decision_command(&self, route: &Value) -> Command {
+        let wrapper = self.root.join("isolated-tmux");
+        if !wrapper.exists() {
+            fs::write(
+                &wrapper,
+                r#"#!/bin/sh
+if [ "$1" = -S ]; then exec tmux "$@"; fi
+exec tmux -S "$ANSWER_TMUX_SOCKET" "$@"
+"#,
+            )
+            .unwrap();
+            fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let mut command = Command::new(env!("CARGO_BIN_EXE_mx"));
+        command
+            .env("MX_ROOT_OVERRIDE", &self.root)
+            .env("MX_HOME", route["owner_home"].as_str().unwrap())
+            .env("MX_STATE_OVERRIDE", route["owner_state"].as_str().unwrap())
+            .env(
+                "MX_REPORT_STATE_OVERRIDE",
+                route["owner_state"].as_str().unwrap(),
+            )
+            .env("MX_NUDGE", "0")
+            .env("MX_TMUX_BIN", wrapper)
+            .env("ANSWER_TMUX_SOCKET", &self.socket)
+            .env("MX_REAL_CODEX", self.root.join("codex"))
+            .env_remove("MX_SHIM_DIR")
+            .env_remove("TMUX");
+        command
+    }
+
+    fn decision_report(&self, route: &Value, args: &[&str]) -> Output {
+        self.decision_command(route)
+            .env("MX_TASK_ID", route["task"].as_str().unwrap())
+            .env("MX_ATTEMPT_ID", route["attempt"].as_str().unwrap())
+            .env("MX_ATTEMPT_GENERATION", route["generation"].to_string())
+            .env("MX_BRIEF_REVISION", route["revision"].to_string())
+            .args([
+                "supervision",
+                "mx-report",
+                "--id",
+                route["task"].as_str().unwrap(),
+            ])
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn record_decision(&self, route: &Value, key: &str, answer: &str) -> Value {
+        receipt(self.decision_report(
+            route,
+            &[
+                "--state",
+                "needs-decision",
+                "--key",
+                key,
+                "--message",
+                "Which format?",
+                "--message-id",
+                &format!("question-{key}"),
+            ],
+        ));
+        receipt(
+            self.decision_command(route)
+                .args([
+                    "parent-channel",
+                    "answer",
+                    "--task",
+                    route["task"].as_str().unwrap(),
+                    "--question",
+                    key,
+                    "--brief-revision",
+                    &route["revision"].to_string(),
+                    "--answer-id",
+                    key,
+                    "--answer",
+                    answer,
+                ])
+                .output()
+                .unwrap(),
+        )
+    }
+
+    fn decision_view(&self, route: &Value, key: &str) -> Value {
+        let task = receipt(
+            self.decision_command(route)
+                .args([
+                    "task-model",
+                    "inspect",
+                    route["task"].as_str().unwrap(),
+                    "--compact",
+                ])
+                .output()
+                .unwrap(),
+        );
+        task["human_answer_deliveries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|delivery| delivery["question_id"] == key)
+            .unwrap()
+            .clone()
     }
 
     fn send(&self, route: &Value, text: &str) -> Output {
@@ -727,4 +835,364 @@ fn workspace_chat_targets_exact_managed_pane_and_rejects_reused_task_ids() {
         let input = fs::read(log).unwrap();
         assert_eq!(input, format!("\x1b[200~{draft}\x1b[201~\r").as_bytes());
     }
+}
+
+#[test]
+fn accepted_answer_targets_the_bound_tmux_worker_even_when_a_split_is_selected() {
+    if !terminal_tools_available() {
+        eprintln!("isolated terminal fixture needs tmux and python3");
+        return;
+    }
+    let workspace = Fixture::new();
+    let (worker, worker_input) = workspace.start("answer-tmux", "worker", true);
+    let endpoint = "answer-tmux:worker";
+    let old_pane = workspace
+        .tmux()
+        .args(["display-message", "-p", "-t", endpoint, "#{pane_id}"])
+        .output()
+        .unwrap();
+    let old_pane = std::str::from_utf8(&old_pane.stdout).unwrap().trim();
+    let split_input = workspace.root.join("split.log");
+    let split = workspace
+        .tmux()
+        .current_dir(&workspace.root)
+        .args(["split-window", "-t", endpoint, "./codex"])
+        .arg(&split_input)
+        .output()
+        .unwrap();
+    assert!(
+        split.status.success(),
+        "{}",
+        String::from_utf8_lossy(&split.stderr)
+    );
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !split_input.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let selected = workspace
+        .tmux()
+        .args(["display-message", "-p", "-t", endpoint, "#{pane_pid}"])
+        .output()
+        .unwrap();
+    assert_ne!(
+        std::str::from_utf8(&selected.stdout).unwrap().trim(),
+        worker.to_string()
+    );
+    let route = workspace.task(&workspace.root, "worker", ("tmux", endpoint), worker, false);
+
+    let accepted = workspace.record_decision(&route, "format", "JSON");
+    let token = accepted["delivery"]["correlation_id"].as_str().unwrap();
+    receipt(
+        workspace
+            .decision_command(&route)
+            .args(["parent-channel", "relay"])
+            .output()
+            .unwrap(),
+    );
+    let wire = fs::read_to_string(&worker_input).unwrap();
+    assert!(
+        wire.starts_with(&format!("\u{1b}[200~[mx-from-parent]\u{2063}corr={token} ")),
+        "{wire}"
+    );
+    assert_eq!(wire.matches("Accepted human decision").count(), 1);
+    assert!(wire.ends_with("JSON\u{1b}[201~\r"), "{wire:?}");
+    assert!(fs::read(&split_input).unwrap().is_empty());
+    receipt(workspace.decision_report(
+        &route,
+        &[
+            "--state",
+            "working",
+            "--correlation-id",
+            token,
+            "--reply-disposition",
+            "acknowledged",
+            "--message",
+            "Decision received",
+            "--message-id",
+            "answer-receipt",
+        ],
+    ));
+    assert_eq!(
+        workspace.decision_view(&route, "format")["state"],
+        "acknowledged"
+    );
+
+    let meta = workspace.state.join("worker.meta");
+    let raw = fs::read_to_string(&meta).unwrap();
+    let mut worker_task = read_meta("worker", &raw).unwrap();
+    worker_task
+        .revise_assignment(
+            1,
+            AssignmentRole::Researcher,
+            "Revise output".into(),
+            vec![],
+            vec![],
+            "fixture revision".into(),
+        )
+        .unwrap();
+    fs::write(meta, write_meta(&raw, &worker_task).unwrap()).unwrap();
+    let mut revised = route.clone();
+    revised["revision"] = json!(2);
+    let accepted = workspace.record_decision(&revised, "revised-format", "YAML");
+    let revised_token = accepted["delivery"]["correlation_id"].as_str().unwrap();
+    receipt(
+        workspace
+            .decision_command(&revised)
+            .args(["parent-channel", "relay"])
+            .output()
+            .unwrap(),
+    );
+    assert!(
+        fs::read_to_string(&worker_input)
+            .unwrap()
+            .ends_with("YAML\u{1b}[201~\r")
+    );
+    receipt(workspace.decision_report(
+        &revised,
+        &[
+            "--state",
+            "working",
+            "--correlation-id",
+            revised_token,
+            "--reply-disposition",
+            "acknowledged",
+            "--message",
+            "Revised decision received",
+            "--message-id",
+            "revised-answer-receipt",
+        ],
+    ));
+    assert_eq!(
+        workspace.decision_view(&revised, "revised-format")["state"],
+        "acknowledged"
+    );
+
+    workspace.record_decision(&revised, "second-format", "TOML");
+    assert!(
+        workspace
+            .tmux()
+            .args(["kill-pane", "-t", old_pane])
+            .status()
+            .unwrap()
+            .success()
+    );
+    receipt(
+        workspace
+            .decision_command(&route)
+            .args(["parent-channel", "relay"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        workspace.decision_view(&revised, "second-format")["state"],
+        "pending"
+    );
+    assert!(fs::read(split_input).unwrap().is_empty());
+}
+
+#[test]
+fn accepted_answer_rechecks_the_herdr_worker_before_enter_and_preserves_uncertainty() {
+    if !terminal_tools_available() {
+        eprintln!("isolated terminal fixture needs tmux and python3");
+        return;
+    }
+    let workspace = Fixture::new();
+    let (worker, _) = workspace.start("answer-herdr", "worker", true);
+    let (other, other_input) = workspace.start("answer-herdr", "decoy", false);
+    let route = workspace.task(
+        &workspace.root,
+        "worker",
+        ("herdr", "session:w1:p1"),
+        worker,
+        false,
+    );
+    let backend = BackendFixture::new(&workspace.root);
+    let process = |pid| json!({"result":{"process_info":{"pane_id":"w1:p1","shell_pid":pid}}});
+    let native = |status| json!({"result":{"agent":{"agent_status":status}}});
+    let run = |args: &[&str]| {
+        workspace
+            .decision_command(&route)
+            .env("MX_HERDR_BIN", &backend.executable)
+            .arg("parent-channel")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let setup = |responses: &[Value]| {
+        fs::write(&backend.calls, "").unwrap();
+        fs::write(&backend.responses, serde_json::to_vec(responses).unwrap()).unwrap();
+    };
+    let calls = || fs::read_to_string(&backend.calls).unwrap();
+    let accepted = workspace.record_decision(&route, "format", "JSON");
+    let correlation = accepted["delivery"]["correlation_id"].as_str().unwrap();
+
+    // An endpoint for the wrong pane process has no authority even to paste.
+    setup(&[process(other)]);
+    receipt(run(&["relay"]));
+    assert!(!calls().contains("send-text"));
+    assert_eq!(
+        workspace.decision_view(&route, "format")["state"],
+        "pending"
+    );
+
+    // The pane was verified for paste, then replacement invalidated Enter.
+    setup(&[
+        process(worker),
+        process(worker),
+        json!({}),
+        native("idle"),
+        process(other),
+    ]);
+    refusal(run(&["relay"]), "foreground agent changed");
+    assert_eq!(calls().matches("send-text").count(), 1);
+    assert!(!calls().contains("send-keys"));
+    let pending = workspace.decision_view(&route, "format");
+    assert_eq!(pending["state"], "uncertain");
+    let token = pending["submission_token"].as_str().unwrap();
+    setup(&[]);
+    receipt(run(&["relay"]));
+    assert!(calls().is_empty());
+
+    // The fixture observed no Enter and no staged input remains before retry.
+    refusal(
+        run(&[
+            "recover-answer",
+            "worker",
+            "format",
+            "--retry-unsent",
+            "wrong",
+        ]),
+        "no longer uncertain",
+    );
+    receipt(run(&[
+        "recover-answer",
+        "worker",
+        "format",
+        "--retry-unsent",
+        token,
+    ]));
+    setup(&[
+        process(worker),
+        process(worker),
+        json!({}),
+        native("idle"),
+        process(worker),
+        json!({}),
+        native("working"),
+    ]);
+    receipt(run(&["relay"]));
+    assert_eq!(calls().matches("send-keys").count(), 1);
+    assert_eq!(
+        workspace.decision_view(&route, "format")["state"],
+        "submitted"
+    );
+    receipt(workspace.decision_report(
+        &route,
+        &[
+            "--state",
+            "working",
+            "--correlation-id",
+            correlation,
+            "--reply-disposition",
+            "acknowledged",
+            "--message",
+            "Decision received",
+            "--message-id",
+            "herdr-answer-receipt",
+        ],
+    ));
+    assert_eq!(
+        workspace.decision_view(&route, "format")["state"],
+        "acknowledged"
+    );
+    assert!(fs::read(other_input).unwrap().is_empty());
+}
+
+#[test]
+fn accepted_answer_never_sends_enter_to_a_tmux_respawn_after_paste() {
+    if !terminal_tools_available() {
+        eprintln!("isolated terminal fixture needs tmux and python3");
+        return;
+    }
+    let workspace = Fixture::new();
+    let (worker, _) = workspace.start("answer-replaced", "worker", true);
+    let endpoint = "answer-replaced:worker";
+    let route = workspace.task(&workspace.root, "worker", ("tmux", endpoint), worker, false);
+    workspace.record_decision(&route, "format", "JSON");
+    let replacement = workspace.root.join("replacement.log");
+    let wrapper = workspace.root.join("replace-after-paste");
+    fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+if [ "$1" = -S ]; then shift 2; fi
+if [ "$1" = paste-buffer ]; then
+    tmux -S "$ANSWER_TMUX_SOCKET" "$@" || exit $?
+    exec tmux -S "$ANSWER_TMUX_SOCKET" respawn-pane -k -t "$6" "$MX_REAL_CODEX" "$REPLACEMENT_LOG"
+fi
+exec tmux -S "$ANSWER_TMUX_SOCKET" "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    refusal(
+        workspace
+            .decision_command(&route)
+            .env("MX_TMUX_BIN", wrapper)
+            .env("REPLACEMENT_LOG", &replacement)
+            .args(["parent-channel", "relay"])
+            .output()
+            .unwrap(),
+        "selected agent left the foreground before submission",
+    );
+    assert_eq!(
+        workspace.decision_view(&route, "format")["state"],
+        "uncertain"
+    );
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !replacement.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    receipt(
+        workspace
+            .decision_command(&route)
+            .args(["parent-channel", "relay"])
+            .output()
+            .unwrap(),
+    );
+    assert!(fs::read(replacement).unwrap().is_empty());
+}
+
+#[test]
+fn accepted_answer_stays_pending_without_cmux_process_binding() {
+    if !terminal_tools_available() {
+        eprintln!("isolated terminal fixture needs tmux and python3");
+        return;
+    }
+    let workspace = Fixture::new();
+    let (worker, input) = workspace.start("answer-cmux", "worker", true);
+    let route = workspace.task(
+        &workspace.root,
+        "worker",
+        ("cmux", "window-id:surface-id"),
+        worker,
+        false,
+    );
+    let backend = BackendFixture::new(&workspace.root);
+    fs::write(&backend.calls, "").unwrap();
+    fs::write(&backend.responses, "[]").unwrap();
+    workspace.record_decision(&route, "format", "JSON");
+    receipt(
+        workspace
+            .decision_command(&route)
+            .env("MX_BACKEND_CMUX_BIN", &backend.executable)
+            .args(["parent-channel", "relay"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        workspace.decision_view(&route, "format")["state"],
+        "pending"
+    );
+    assert!(fs::read(backend.calls).unwrap().is_empty());
+    assert!(fs::read(input).unwrap().is_empty());
 }

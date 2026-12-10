@@ -251,44 +251,6 @@ impl<R: CommandRunner> TmuxBackend<R> {
         }
     }
 
-    /// Resolve a recorded window selector to its exact active pane before
-    /// submission. Reject tmux's fuzzy session and window matches.
-    pub fn exact_active_pane(
-        &mut self,
-        target: &BackendTarget,
-    ) -> Result<BackendTarget, BackendError> {
-        let endpoint = target.endpoint();
-        let output = self.display(
-            target,
-            "#{session_name}:#{window_name}:#{window_index}:#{pane_id}",
-        )?;
-        let fields: Vec<_> = output.trim_end_matches(['\r', '\n']).split(':').collect();
-        let [session, window, index, pane] = fields.as_slice() else {
-            return Err(BackendError::Malformed("tmux active pane identity".into()));
-        };
-        let matches =
-            if let Some((expected_session, expected_window)) = Self::split_named_target(endpoint) {
-                *session == expected_session
-                    && (*window == expected_window || *index == expected_window)
-            } else {
-                endpoint == *pane
-            };
-        if !matches
-            || !pane
-                .strip_prefix('%')
-                .is_some_and(|id| id.parse::<u32>().is_ok())
-        {
-            return Err(BackendError::Missing(
-                "exact tmux decision pane is unavailable".into(),
-            ));
-        }
-        BackendTarget::new(
-            BackendName::Tmux,
-            *pane,
-            target.expected_label().map(str::to_owned),
-        )
-    }
-
     /// Preserve the legacy adapter's best-effort, single-command kill behavior.
     /// Callers that require a checked postcondition use [`RuntimeBackend::kill_verified`].
     pub fn kill_best_effort(&mut self, target: &BackendTarget) {
@@ -785,36 +747,6 @@ mod tests {
 
     fn target(value: &str) -> BackendTarget {
         BackendTarget::new(BackendName::Tmux, value, None).expect("target")
-    }
-
-    #[test]
-    fn decision_panes_require_exact_window_and_session_identity() {
-        let runner = FakeRunner {
-            outputs: VecDeque::from([
-                output(0, b"session:worker:0:%9\n", b""),
-                output(0, b"session:worker:0:%9\n", b""),
-                output(0, b"session:worker:0:%9\n", b""),
-                output(0, b"session:worker:0:%9\n", b""),
-                output(0, b"malformed", b""),
-            ]),
-            ..FakeRunner::default()
-        };
-        let mut tmux = TmuxBackend::new(runner, "tmux", false);
-        assert_eq!(
-            tmux.exact_active_pane(&target("session:0"))
-                .unwrap()
-                .endpoint(),
-            "%9"
-        );
-        assert_eq!(
-            tmux.exact_active_pane(&target("session:worker"))
-                .unwrap()
-                .endpoint(),
-            "%9"
-        );
-        assert!(tmux.exact_active_pane(&target("sess:worker")).is_err());
-        assert!(tmux.exact_active_pane(&target("session:work")).is_err());
-        assert!(tmux.exact_active_pane(&target("session:worker")).is_err());
     }
 
     #[test]
