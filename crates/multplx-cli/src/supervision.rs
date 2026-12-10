@@ -3883,8 +3883,10 @@ fn pending_canonical_handoff(
     source_root: &Path,
     state: &Path,
     grace: Duration,
+    parent_channel_limit: usize,
+    shutdown: &std::sync::atomic::AtomicBool,
 ) -> Result<Option<String>, ()> {
-    match pending_relayed_handoff(state) {
+    match pending_relayed_handoff(state, grace, parent_channel_limit, shutdown) {
         Ok(Some(reason)) => return Ok(Some(reason)),
         Ok(None) => {}
         Err(error) => {
@@ -3911,10 +3913,11 @@ struct RelayedWakeHandoffs {
     events: std::collections::BTreeMap<u64, usize>,
 }
 
-fn pending_relayed_handoff(state: &Path) -> Result<Option<String>, String> {
-    if !state.join("parent-inbox").is_dir() && !state.join("parent-receipts").is_dir() {
-        return Ok(None);
-    }
+fn relayed_wake_snapshot(
+    state: &Path,
+    owner: &Option<multplx_core::process::ProcessIdentity>,
+    previous: &RelayedWakeHandoffs,
+) -> Result<(RelayedWakeHandoffs, Vec<String>), String> {
     let mut pending = multplx_core::wake::WakeQueue::new(state)
         .observe_pending_items()
         .map_err(|error| error.to_string())?;
@@ -3922,7 +3925,42 @@ fn pending_relayed_handoff(state: &Path) -> Result<Option<String>, String> {
         item.record.kind == multplx_core::wake::WakeKind::Signal
             && item.record.key.starts_with("message-")
     });
-    if pending.is_empty() {
+    let mut handoffs = RelayedWakeHandoffs {
+        owner: owner.clone(),
+        ..RelayedWakeHandoffs::default()
+    };
+    if previous.owner == handoffs.owner {
+        pending.retain(|item| {
+            let sequence = item.record.sequence;
+            let observed = item.disposition_history.len();
+            if previous.events.get(&sequence) == Some(&observed) {
+                handoffs.events.insert(sequence, observed);
+                return false;
+            }
+            true
+        });
+    }
+    let current = multplx_domain::lifecycle::parent_channel::current_relayed_wakes(state, &pending);
+    let mut ids = Vec::with_capacity(current.len());
+    for item in pending {
+        if current.contains(&item.record.sequence) {
+            handoffs
+                .events
+                .insert(item.record.sequence, item.disposition_history.len());
+            ids.push(item.event_id);
+        }
+    }
+    Ok((handoffs, ids))
+}
+
+fn pending_relayed_handoff(
+    state: &Path,
+    grace: Duration,
+    parent_channel_limit: usize,
+    shutdown: &std::sync::atomic::AtomicBool,
+) -> Result<Option<String>, String> {
+    let cancelled = || shutdown.load(std::sync::atomic::Ordering::SeqCst);
+    if !state.join("parent-inbox").is_dir() && !state.join("parent-receipts").is_dir() {
         return Ok(None);
     }
     let owner = multplx_core::filesystem::read_bounded_regular(state.join(".lock"), 64)
@@ -3940,33 +3978,30 @@ fn pending_relayed_handoff(state: &Path) -> Result<Option<String>, String> {
         }
         Err(error) => return Err(error.to_string()),
     };
-    let mut handoffs = RelayedWakeHandoffs {
-        owner,
-        ..RelayedWakeHandoffs::default()
-    };
-    if previous.owner == handoffs.owner {
-        pending.retain(|item| {
-            let sequence = item.record.sequence;
-            let observed = item.disposition_history.len();
-            if previous.events.get(&sequence) == Some(&observed) {
-                handoffs.events.insert(sequence, observed);
-                return false;
-            }
-            true
-        });
-    }
-    let current = multplx_domain::lifecycle::parent_channel::current_relayed_wakes(state, &pending);
-    if current.is_empty() {
-        return Ok(None);
-    }
-    let mut ids = Vec::with_capacity(current.len());
-    for item in pending {
-        if current.contains(&item.record.sequence) {
-            handoffs
-                .events
-                .insert(item.record.sequence, item.disposition_history.len());
-            ids.push(item.event_id);
+    let (mut handoffs, mut ids) = relayed_wake_snapshot(state, &owner, &previous)?;
+    if !ids.is_empty() && !grace.is_zero() {
+        // Two coordinator sends can cross the first relay scan. Use the
+        // existing signal grace, then promote and sample again before closing.
+        let started = std::time::Instant::now();
+        while !cancelled() && started.elapsed() < grace {
+            std::thread::sleep(
+                grace
+                    .saturating_sub(started.elapsed())
+                    .min(Duration::from_millis(50)),
+            );
         }
+        if cancelled() || !watcher_lock_is_self(state) {
+            return Ok(None);
+        }
+        if let Err(error) =
+            multplx_domain::lifecycle::parent_channel::relay(state, parent_channel_limit)
+        {
+            eprintln!("watcher: cannot coalesce relayed parent outcomes: {error}");
+        }
+        (handoffs, ids) = relayed_wake_snapshot(state, &owner, &previous)?;
+    }
+    if ids.is_empty() || cancelled() || !watcher_lock_is_self(state) {
+        return Ok(None);
     }
     // This is a watcher handoff marker. The wake owner still claims, records a
     // disposition and acknowledges each event. A replacement session may replay
@@ -4055,6 +4090,7 @@ pub(crate) fn watch(_root: &Path, home: &Path, source_root: &Path) -> i32 {
             return 1;
         }
     };
+    let _ = fs::write(state.join(".last-watcher-beat"), b"");
     let poll = environment_duration("MX_POLL", 15.0);
     let signal_grace = Duration::from_secs(environment_u64("MX_SIGNAL_GRACE", 30));
     let check_interval = Duration::from_secs(environment_u64("MX_CHECK_INTERVAL", 300));
@@ -4098,7 +4134,13 @@ pub(crate) fn watch(_root: &Path, home: &Path, source_root: &Path) -> i32 {
             return 1;
         }
     }
-    match pending_canonical_handoff(source_root, &state, signal_grace) {
+    match pending_canonical_handoff(
+        source_root,
+        &state,
+        signal_grace,
+        parent_channel_limit,
+        &shutdown,
+    ) {
         Ok(Some(reason)) => {
             println!("{reason}");
             return 0;
@@ -4133,7 +4175,13 @@ pub(crate) fn watch(_root: &Path, home: &Path, source_root: &Path) -> i32 {
             return 0;
         }
         let _ = fs::write(state.join(".last-watcher-beat"), b"");
-        match pending_canonical_handoff(source_root, &state, signal_grace) {
+        match pending_canonical_handoff(
+            source_root,
+            &state,
+            signal_grace,
+            parent_channel_limit,
+            &shutdown,
+        ) {
             Ok(Some(reason)) => {
                 println!("{reason}");
                 return 0;
@@ -4217,7 +4265,13 @@ pub(crate) fn watch(_root: &Path, home: &Path, source_root: &Path) -> i32 {
                 return 1;
             }
         }
-        match pending_canonical_handoff(source_root, &state, signal_grace) {
+        match pending_canonical_handoff(
+            source_root,
+            &state,
+            signal_grace,
+            parent_channel_limit,
+            &shutdown,
+        ) {
             Ok(Some(reason)) => {
                 println!("{reason}");
                 return 0;

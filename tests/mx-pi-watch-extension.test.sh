@@ -1044,13 +1044,17 @@ N=1
 echo "$N" > "$MX_HOME/state/count"
 echo "arm=$N pid=$$ predecessor=${MX_WATCH_PREDECESSOR_ARM_PID:-none}" >> "$MX_HOME/state/arm.log"
 trap 'exit 0' TERM INT
+if [ "$N" = 1 ]; then
+  printf 'signal: relayed parent outcomes wake-00000000000000000001\n'
+  exit 0
+fi
 printf 'watcher: started pid=%s (beacon fresh)\n' "$$"
 while [ ! -e "$MX_HOME/state/event-$N" ]; do sleep 0.02; done
 printf 'signal: fixture-event-%s\n' "$N"
 SH
   chmod +x "$repo/bin/mx-watch-arm.sh"
   out=$(MX_RUST_BIN="${MX_RUST_BIN:-$ROOT/target/release/mx}" PLUGIN="$repo/.pi/extensions/mx-primary-pi-watch.ts" MX_HOME="$home" MX_ROOT_OVERRIDE="$repo" NODE_NO_WARNINGS=1 node --input-type=module <<'JS'
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 let tool;
 const wakes = [];
@@ -1074,27 +1078,37 @@ const pi = {
   },
 };
 writeFileSync(`${process.env.MX_HOME}/state/.lock`, `${process.pid}\n`);
+const inbox = `${process.env.MX_HOME}/state/wake-inbox`;
+const event = "wake-00000000000000000001";
+mkdirSync(inbox);
+writeFileSync(`${inbox}/${event}.json`, JSON.stringify({
+  schema: "mx-wake-inbox.v1", event_id: event, acknowledged_at: 1,
+  record: { epoch: 1, sequence: 1, kind: "signal", key: "message-fixture", payload: "fixture report" },
+  claim: null, disposition: { kind: "handled", recorded_at: 1, detail: "already handled" },
+  disposition_history: [],
+}));
 const mod = await import(pathToFileURL(process.env.PLUGIN).href);
 mod.default(pi);
 writeFileSync(`${process.env.MX_HOME}/state/.pi-watch-failure`, "Pi follow-up delivery failed: retained fixture\n");
 await handlers.get("agent_end")?.({}, {});
-await waitFor(() => rows().length === 1);
+if (rows().length !== 2) throw new Error("retained close reported readiness before its successor");
 if (!existsSync(`${process.env.MX_HOME}/state/.pi-watch-failure`)) throw new Error("readiness erased transport failure");
 await pause(300);
-if (wakes.length || rows().length !== 1) throw new Error("unsolicited idle wake or arm");
+if (wakes.length || rows().length !== 2) throw new Error("acknowledged retained wake replayed or idle successor started");
 for (let cycle = 1; cycle <= 2; cycle += 1) {
-  writeFileSync(`${process.env.MX_HOME}/state/event-${cycle}`, "event\n");
+  const arm = cycle + 1;
+  writeFileSync(`${process.env.MX_HOME}/state/event-${arm}`, "event\n");
   await waitFor(() => wakes.length === cycle);
   if (existsSync(`${process.env.MX_HOME}/state/.pi-watch-failure`)) throw new Error("successful delivery retained old transport failure");
   const wake = wakes[cycle - 1];
-  if (rows().length !== cycle + 1 || wake.arms !== cycle + 1) {
+  if (rows().length !== arm + 1 || wake.arms !== arm + 1) {
     throw new Error("successor was not established before delivery");
   }
-  if (!wake.content.includes(`fixture-event-${cycle}`) || wake.options.deliverAs !== "followUp") {
+  if (!wake.content.includes(`fixture-event-${arm}`) || wake.options.deliverAs !== "followUp") {
     throw new Error("incorrect typed event wake");
   }
   await pause(150);
-  if (wakes.length !== cycle || rows().length !== cycle + 1) throw new Error("idle successor loop");
+  if (wakes.length !== cycle || rows().length !== arm + 1) throw new Error("idle successor loop");
 }
 await handlers.get("session_shutdown")?.({}, {});
 console.log("PASS native initial turn end, two extension-owned successors, shutdown");

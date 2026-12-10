@@ -134,6 +134,21 @@ function actionableLine(output: string): string {
   return lines.find((line) => /^(signal:|stale:|check:|heartbeat($|:))/.test(line)) || "";
 }
 
+function relayedWakeAlreadyHandled(message: string): boolean {
+  const match = /^signal: relayed parent outcomes ((?:wake-\d{20} ?)+)$/.exec(message);
+  if (!match) return false;
+  return match[1]!.trim().split(" ").every((id) => {
+    try {
+      const item = JSON.parse(readFileSync(`${state}/wake-inbox/${id}.json`, "utf8"));
+      return item.schema === "mx-wake-inbox.v1"
+        && item.event_id === id
+        && typeof item.acknowledged_at === "number";
+    } catch {
+      return false;
+    }
+  });
+}
+
 function classifyClose(stdout: string, stderr: string, code: number | null, signal: NodeJS.Signals | null): CloseClassification {
   const combined = `${stdout}\n${stderr}`.trim();
   const reason = actionableLine(combined);
@@ -389,11 +404,11 @@ export default function (pi: ExtensionAPI) {
       settled = true;
       resolveClosed();
       const classification = classifyClose(stdout, stderr, code, signal);
-      // Retained work can close the watcher before the arm observes its beacon.
-      // The actionable handoff already proves that this cycle reached the queue.
-      settleReadiness(classification.kind === "actionable");
       releaseChild();
-      if (stopping) return;
+      if (stopping) {
+        settleReadiness(false);
+        return;
+      }
       const predecessor = String(armChild.pid ?? "");
       if (classification.kind === "actionable") {
         retryFailures = 0;
@@ -401,16 +416,22 @@ export default function (pi: ExtensionAPI) {
         void (async () => {
           const failure = await restoreAfterActionableClose(predecessor);
           restoring = false;
+          // A retained wake can close before the first beacon is observed.
+          // Complete initial readiness only after the successor is verified.
+          settleReadiness(!failure);
           if (stopping) return;
+          if (!failure && relayedWakeAlreadyHandled(classification.message)) return;
           const message = failure ? `${classification.message}\n\n${failure}` : classification.message;
           await sendWake(message);
         })().catch((error) => {
+          settleReadiness(false);
           const failure = `Pi follow-up delivery failed: ${String(error)}; durable wakes remain unfinished`;
           retainFailure(failure);
           notifyFailure(failure);
         });
         return;
       }
+      settleReadiness(false);
       if (restoring) return;
       scheduleRetry(classification.message, predecessor);
     });

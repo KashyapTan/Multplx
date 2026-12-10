@@ -71,9 +71,11 @@ The nudge creates no recoverable state and no listener process; the append-only 
 ## Signal precedence
 
 Relayed parent outcomes can close the root watcher from the canonical wake queue or durable inbox, even when the root has no status file for the reporting task.
-The watcher checks the original reporting attempt and brief through the parent channel's route receipt and hands off current, unacknowledged events already available in the same scan as one reason.
+The watcher checks the original reporting attempt and brief through the parent channel's route receipt and uses the configured signal grace to coalesce current, unacknowledged events before handing them off as one reason.
 The same session's successive watcher cycles suppress repeat handoffs for those event IDs until the wake owner resumes an acknowledged wait.
 A replacement session can receive any remaining current events, and a failed handoff leaves the original wake available for recovery.
+Pi verifies its successor before reporting readiness if an initial retained event closes the watcher immediately.
+Before sending a relayed handoff with explicit event IDs, Pi checks whether a concurrent handling turn has already acknowledged the entire group.
 The wake owner still records a disposition and acknowledges each event separately.
 
 `bin/mx-classify-lib.sh` is the single owner of same-moment signal precedence used by the watcher, native push handler, current-state reader, and away-mode classifier.
