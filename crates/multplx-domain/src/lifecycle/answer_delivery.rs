@@ -388,7 +388,7 @@ pub fn inspect_answer(
     })
 }
 
-pub fn inspect_task(state: &Path, task: &str) -> Result<Vec<AnswerDeliveryView>, String> {
+pub(super) fn inspect_task(state: &Path, task: &str) -> Result<Vec<AnswerDeliveryView>, String> {
     let directory = state.join("human-answers").join(task);
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
@@ -405,8 +405,11 @@ pub fn inspect_task(state: &Path, task: &str) -> Result<Vec<AnswerDeliveryView>,
         .into_iter()
         .take(64)
         .map(|path| {
-            let answer: HumanAnswerRecord = read_json(&path, MAX_ANSWER_BYTES)?;
-            inspect_answer(state, &answer)
+            let name = path
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .ok_or("invalid answer record filename")?;
+            inspect_answer(state, &read_answer(state, task, name)?)
         })
         .collect()
 }
@@ -872,6 +875,138 @@ mod tests {
             AnswerReplyStatus::Superseded
         );
         assert!(!has_pending(&state));
+    }
+
+    #[test]
+    fn inspection_and_delivery_reject_corrupt_answer_identity() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        fs::create_dir(&state).unwrap();
+        setup(&state, "worker");
+        let mut answer = accept(&state, "worker", "answer").unwrap();
+        let path = answer_path(&state, "worker", "answer");
+        answer.delivery.as_mut().unwrap().correlation_id = "../unrelated".into();
+        fs::write(&path, serde_json::to_vec(&answer).unwrap()).unwrap();
+        assert!(
+            inspect_task(&state, "worker")
+                .err()
+                .unwrap()
+                .contains("invalid accepted answer delivery identity")
+        );
+        assert!(
+            reconcile(
+                &state,
+                8,
+                |_| Ok(Some(())),
+                |_, _| panic!("corrupt intent was routed")
+            )
+            .is_err()
+        );
+        assert!(has_pending(&state));
+
+        answer.task_id = "another-task".into();
+        fs::write(path, serde_json::to_vec(&answer).unwrap()).unwrap();
+        assert!(
+            inspect_task(&state, "worker")
+                .err()
+                .unwrap()
+                .contains("path and record identity disagree")
+        );
+    }
+
+    #[test]
+    fn bounded_batches_deliver_other_answers_while_one_worker_is_paused() {
+        use super::super::subagent_model::WorkState;
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        fs::create_dir(&state).unwrap();
+        setup(&state, "paused-worker");
+        setup(&state, "ready-worker");
+        let paused = accept(&state, "paused-worker", "answer").unwrap();
+        let ready = accept(&state, "ready-worker", "answer").unwrap();
+        let mut paused_task = task_record(&state, "paused-worker").unwrap();
+        paused_task.schedule.state = WorkState::WaitingExternal;
+        paused_task.schedule.waiting_condition = Some("paused".into());
+        write_task(&state, &paused_task);
+
+        let mut submitted = Vec::new();
+        for _ in 0..2 {
+            reconcile(
+                &state,
+                1,
+                |task| Ok(Some(task.task_id.clone())),
+                |target, _| {
+                    submitted.push(target);
+                    Ok(())
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(submitted, ["ready-worker"]);
+        assert_eq!(
+            inspect_answer(&state, &paused).unwrap().status,
+            AnswerReplyStatus::Pending
+        );
+        assert_eq!(
+            inspect_answer(&state, &ready).unwrap().status,
+            AnswerReplyStatus::Submitted
+        );
+
+        paused_task.schedule.state = WorkState::Running;
+        paused_task.schedule.waiting_condition = None;
+        write_task(&state, &paused_task);
+        for _ in 0..2 {
+            reconcile(
+                &state,
+                1,
+                |task| Ok(Some(task.task_id.clone())),
+                |target, _| {
+                    submitted.push(target);
+                    Ok(())
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(submitted, ["ready-worker", "paused-worker"]);
+    }
+
+    #[test]
+    fn abandoning_the_current_uncertainty_keeps_the_decision_and_ends_retries() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        fs::create_dir(&state).unwrap();
+        setup(&state, "worker");
+        let answer = accept(&state, "worker", "answer").unwrap();
+        assert!(reconcile(&state, 8, |_| Ok(Some(())), |_, _| Err("uncertain".into())).is_err());
+        let AnswerReplyStatus::Uncertain { submission_token } =
+            inspect_answer(&state, &answer).unwrap().status
+        else {
+            panic!("submission must be uncertain");
+        };
+        assert_eq!(
+            recover(&state, "worker", "answer", &submission_token, false)
+                .unwrap()
+                .status,
+            AnswerReplyStatus::Abandoned
+        );
+        reconcile(
+            &state,
+            8,
+            |_| Ok(Some(())),
+            |_, _| panic!("abandoned answer replayed"),
+        )
+        .unwrap();
+        assert!(!has_pending(&state));
+        assert_eq!(
+            task_record(&state, "worker").unwrap().schedule.decisions[0]
+                .answer
+                .as_deref(),
+            Some("JSON")
+        );
+        assert_eq!(
+            inspect_task(&state, "worker").unwrap()[0].status,
+            AnswerReplyStatus::Abandoned
+        );
     }
 
     #[test]
