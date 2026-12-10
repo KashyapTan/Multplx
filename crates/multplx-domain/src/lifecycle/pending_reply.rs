@@ -635,10 +635,11 @@ pub(super) fn reconcile_answer_reply(
     correlation: &str,
 ) -> Result<AnswerReplyStatus, String> {
     let record = path(state, correlation);
-    if try_resolve(&record, correlation)? {
-        return Ok(AnswerReplyStatus::Acknowledged);
-    }
-    let status = answer_status(state, correlation);
+    let status = if try_resolve(&record, correlation)? {
+        AnswerReplyStatus::Acknowledged
+    } else {
+        answer_status(state, correlation)
+    };
     if status == AnswerReplyStatus::Submitted {
         if record_get(&record, "delivered_epoch").is_empty() {
             confirm_delivery(state, correlation)?;
@@ -648,6 +649,16 @@ pub(super) fn reconcile_answer_reply(
             &record_get(&record, "message_id"),
             super::subagent_model::Acknowledgement::Delivered,
         )?;
+    }
+    if matches!(
+        status,
+        AnswerReplyStatus::Submitted
+            | AnswerReplyStatus::Acknowledged
+            | AnswerReplyStatus::Abandoned
+    ) {
+        // A crash may leave the marker after the exact terminal fact commits.
+        multplx_core::filesystem::cleanup_regular(confirmation(state, correlation))
+            .map_err(|error| error.to_string())?;
     }
     Ok(status)
 }
@@ -784,12 +795,13 @@ fn canonical_response(
     state: &Path,
     record: &Path,
     correlation: &str,
-) -> Option<crate::lifecycle::subagent_model::MessageEnvelope> {
+) -> Option<(super::subagent_model::MessageEnvelope, bool)> {
     let same_home = |actual: Option<&str>, expected: &str| {
         let actual = actual.and_then(|path| fs::canonicalize(path).ok());
         let expected = fs::canonicalize(expected).ok();
         actual.is_some() && actual == expected
     };
+    let answer_delivery = is_answer(record);
     let expected_task = record_get(record, "recipient_task_id");
     let expected_parent = record_get(record, "parent_task_id");
     let expected_task_home = record_get(record, "recipient_home");
@@ -827,6 +839,21 @@ fn canonical_response(
             continue;
         };
         let attempt = envelope.attempt.as_ref();
+        if envelope.schema_version != super::subagent_model::SCHEMA_VERSION
+            || envelope.correlation_id != correlation
+            || envelope.task_id != expected_task
+            || !same_home(envelope.task_home.as_deref(), &expected_task_home)
+            || !same_home(envelope.parent_home.as_deref(), &expected_parent_home)
+            || envelope.parent_id.as_deref() != Some(expected_parent.as_str())
+            || envelope.sender != expected_task
+            || envelope.recipient != expected_parent
+            || attempt.map(|attempt| attempt.id.as_str()) != Some(expected_attempt.as_str())
+            || attempt.map(|attempt| attempt.generation) != Some(expected_generation)
+            || attempt.map(|attempt| attempt.brief_revision) != Some(expected_revision)
+            || envelope.brief_revision != Some(expected_revision)
+        {
+            continue;
+        }
         let response_kind = matches!(
             envelope.kind.as_str(),
             "blocked"
@@ -846,50 +873,53 @@ fn canonical_response(
                 | "human-merge"
                 | "final-disposition"
         );
-        // Request disposition is separate from transport acknowledgement and task status.
-        // Only the exact accepted report evidence may settle a working reply.
-        let answered = (|| {
-            let bytes = multplx_core::filesystem::read_bounded_regular(
-                state
-                    .join("evidence")
-                    .join(format!("{}-{}.json", envelope.task_id, envelope.message_id)),
-                1024 * 1024,
-            )
-            .ok()?;
-            let evidence: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-            let mut original: crate::lifecycle::subagent_model::MessageEnvelope =
-                serde_json::from_value(evidence["envelope"].clone()).ok()?;
-            let mut actual = envelope.clone();
-            original.acknowledgement = crate::lifecycle::subagent_model::Acknowledgement::Pending;
-            actual.acknowledgement = crate::lifecycle::subagent_model::Acknowledgement::Pending;
-            Some(
-                evidence["accepted"] == true
-                    && evidence["reply_disposition"] == "answered"
-                    && original == actual,
-            )
-        })()
-        .unwrap_or(false);
-        if envelope.schema_version == crate::lifecycle::subagent_model::SCHEMA_VERSION
-            && (response_kind || (envelope.kind == "working" && answered))
-            && envelope.correlation_id == correlation
-            && envelope.task_id == expected_task
-            && same_home(envelope.task_home.as_deref(), &expected_task_home)
-            && same_home(envelope.parent_home.as_deref(), &expected_parent_home)
-            && envelope.parent_id.as_deref() == Some(expected_parent.as_str())
-            && envelope.sender == expected_task
-            && envelope.recipient == expected_parent
-            && attempt.map(|attempt| attempt.id.as_str()) == Some(expected_attempt.as_str())
-            && attempt.map(|attempt| attempt.generation) == Some(expected_generation)
-            && attempt.map(|attempt| attempt.brief_revision) == Some(expected_revision)
-            && envelope.brief_revision == Some(expected_revision)
-        {
-            return Some(envelope);
+        if response_kind {
+            return Some((envelope, false));
+        }
+        if envelope.kind != "working" {
+            continue;
+        }
+        // A working reply can settle delivery only through its accepted
+        // disposition. Decision handoffs need receipt evidence, while an
+        // informational request remains open until answered.
+        if let Some(receipt_only) = working_reply_receipt(state, &envelope, answer_delivery) {
+            return Some((envelope, receipt_only));
         }
     }
     if let Some(last_name) = last_name {
         let _ = record_set(record, "response_scan_cursor", &last_name);
     }
     None
+}
+
+fn working_reply_receipt(
+    state: &Path,
+    envelope: &super::subagent_model::MessageEnvelope,
+    answer_delivery: bool,
+) -> Option<bool> {
+    use super::subagent_model::{Acknowledgement, MessageEnvelope};
+
+    let bytes = multplx_core::filesystem::read_bounded_regular(
+        state
+            .join("evidence")
+            .join(format!("{}-{}.json", envelope.task_id, envelope.message_id)),
+        1024 * 1024,
+    )
+    .ok()?;
+    let evidence: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let mut original: MessageEnvelope =
+        serde_json::from_value(evidence["envelope"].clone()).ok()?;
+    let mut actual = envelope.clone();
+    original.acknowledgement = Acknowledgement::Pending;
+    actual.acknowledgement = Acknowledgement::Pending;
+    if evidence["accepted"] != true || original != actual {
+        return None;
+    }
+    match evidence["reply_disposition"].as_str() {
+        Some("answered") => Some(false),
+        Some("acknowledged") if answer_delivery => Some(true),
+        _ => None,
+    }
 }
 
 fn binding_is_current(state: &Path, pending: &Path) -> bool {
@@ -961,7 +991,10 @@ fn try_resolve(record: &Path, correlation: &str) -> Result<bool, String> {
     let response = canonical
         .then(|| canonical_response(state, record, correlation))
         .flatten();
-    let line = if let Some(response) = response.as_ref() {
+    let receipt_only = response
+        .as_ref()
+        .is_some_and(|(_, receipt_only)| *receipt_only);
+    let line = if let Some((response, _)) = response.as_ref() {
         format!("{}: {}", response.kind, response.summary)
     } else if canonical {
         return Ok(false);
@@ -979,7 +1012,7 @@ fn try_resolve(record: &Path, correlation: &str) -> Result<bool, String> {
     if record_get(record, "acknowledged_epoch").is_empty() {
         record_set(record, "acknowledged_epoch", &epoch)?;
     }
-    if record_get(record, "responded_epoch").is_empty() {
+    if !receipt_only && record_get(record, "responded_epoch").is_empty() {
         record_set(record, "responded_epoch", &epoch)?;
     }
     if line_completes(&line) && record_get(record, "completed_epoch").is_empty() {
@@ -999,7 +1032,9 @@ fn try_resolve(record: &Path, correlation: &str) -> Result<bool, String> {
     if !request_message.is_empty()
         && crate::operational_input::read_message_envelope(state, &request_message).is_ok()
     {
-        let acknowledgement = if line_completes(&line) {
+        let acknowledgement = if receipt_only {
+            super::subagent_model::Acknowledgement::Acknowledged
+        } else if line_completes(&line) {
             crate::lifecycle::subagent_model::Acknowledgement::Completed
         } else {
             crate::lifecycle::subagent_model::Acknowledgement::Answered

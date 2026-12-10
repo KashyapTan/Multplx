@@ -98,7 +98,7 @@ A worker can supply a current keyed question to establish a verified route.
 `mx task-model inspect TASK --compact` shows `human_answer_deliveries` separately from the task schedule.
 A pending delivery is waiting for owner notification, a ready endpoint, or a runnable task.
 A submitted delivery has a transport receipt, and an acknowledged delivery has an exact correlated worker response.
-The worker can report `resolved` for the question or use a correlated `working` report with `--reply-disposition answered`.
+The worker can report `resolved` with the delivery correlation or use a correlated `working` report with `--reply-disposition acknowledged`.
 An uncertain submission stays visible while awaiting this response or explicit recovery.
 If you verify that no input was submitted and no answer text remains staged, run `mx parent-channel recover-answer TASK ANSWER_ID --retry-unsent SUBMISSION_TOKEN` in the owning state.
 Use `--abandon SUBMISSION_TOKEN` to end automatic delivery and retain the accepted answer when you cannot establish what was submitted.

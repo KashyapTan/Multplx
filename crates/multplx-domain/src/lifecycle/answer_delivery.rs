@@ -720,6 +720,57 @@ mod tests {
     }
 
     #[test]
+    fn exact_receipt_acknowledges_an_uncertain_answer_without_claiming_completion() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        fs::create_dir(&state).unwrap();
+        setup(&state, "worker");
+        let answer = accept(&state, "worker", "answer").unwrap();
+        assert!(reconcile(&state, 8, |_| Ok(Some(())), |_, _| Err("uncertain".into())).is_err());
+
+        let request = answer.delivery.as_ref().unwrap().envelope.as_ref().unwrap();
+        let mut response = request.clone();
+        response.kind = "working".into();
+        response.sender = request.task_id.clone();
+        response.recipient = request.sender.clone();
+        fs::create_dir(state.join("evidence")).unwrap();
+        for (message, correlation) in [
+            ("wrong-receipt", "0000000000000000"),
+            ("correct-receipt", request.correlation_id.as_str()),
+        ] {
+            response.message_id = message.into();
+            response.correlation_id = correlation.into();
+            crate::operational_input::persist_message_envelope(&state, &response).unwrap();
+            fs::write(
+                state
+                    .join("evidence")
+                    .join(format!("worker-{message}.json")),
+                serde_json::to_vec(&serde_json::json!({
+                    "accepted": true,
+                    "envelope": response,
+                    "reply_disposition": "acknowledged",
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            reconcile(&state, 8, |_| Ok(Some(())), |_, _| panic!("blind replay")).unwrap();
+            let status = inspect_answer(&state, &answer).unwrap().status;
+            if message == "wrong-receipt" {
+                assert!(matches!(status, AnswerReplyStatus::Uncertain { .. }));
+            } else {
+                assert_eq!(status, AnswerReplyStatus::Acknowledged);
+            }
+        }
+        let delivered =
+            crate::operational_input::read_message_envelope(&state, &request.message_id).unwrap();
+        assert_eq!(delivered.acknowledgement, Acknowledgement::Acknowledged);
+        assert_eq!(
+            task_record(&state, "worker").unwrap().schedule.state,
+            super::super::subagent_model::WorkState::Runnable
+        );
+    }
+
+    #[test]
     fn uncertain_submission_requires_the_current_token_and_current_attempt() {
         let temp = tempfile::tempdir().unwrap();
         let state = temp.path().join("state");
