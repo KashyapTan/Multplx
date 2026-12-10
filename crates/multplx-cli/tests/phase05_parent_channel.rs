@@ -431,6 +431,196 @@ fn report_retry_faults_fail_closed_with_retained_evidence() {
 }
 
 #[test]
+fn accepted_decision_transport_retries_only_with_the_exact_owner_token() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let mut worker = canonical_task(&home, "worker");
+    worker.runtime.endpoint = Some("session:0".into());
+    fs::write(
+        home.join("state/worker.meta"),
+        write_meta("kind=delivery\nbackend=tmux\nwindow=session:0\n", &worker).unwrap(),
+    )
+    .unwrap();
+    // The decision resolver must use the exact bound task ID even when a
+    // different task also matches the interactive mx- prefix convention.
+    canonical_task(&home, "mx-worker");
+    let attempt = worker.attempt.unwrap();
+    let report = |args: &[&str]| {
+        run(mx(&home)
+            .env("MX_TASK_ID", "worker")
+            .env("MX_ATTEMPT_ID", &attempt.id)
+            .env("MX_ATTEMPT_GENERATION", attempt.generation.to_string())
+            .env("MX_BRIEF_REVISION", attempt.brief_revision.to_string())
+            .args(["supervision", "mx-report", "--id", "worker"])
+            .args(args))
+    };
+    assert!(
+        report(&[
+            "--state",
+            "needs-decision",
+            "--key",
+            "format",
+            "--message",
+            "Which format?",
+            "--message-id",
+            "question",
+        ])
+        .status
+        .success()
+    );
+
+    let tmux = temp.path().join("tmux");
+    let ready = temp.path().join("ready");
+    let fail = temp.path().join("fail-submit");
+    let staged = temp.path().join("staged");
+    let received = temp.path().join("received");
+    fs::write(
+        &tmux,
+        r#"#!/bin/sh
+case "$1:$4" in
+  display-message:session:0)
+    test -f "$DECISION_READY" || exit 1
+    printf 'session:worker:0:%%17\n'
+    ;;
+  display-message:%17)
+    if [ "$5" = '#{pane_id}' ]; then printf '%%17\n'; else exit 1; fi
+    ;;
+  send-keys:-l)
+    test "$3" = %17 || exit 2
+    printf '%s\n' "$5" > "$DECISION_STAGED"
+    ;;
+  send-keys:Enter)
+    test "$3" = %17 || exit 2
+    test ! -f "$DECISION_FAIL" || exit 1
+    cat "$DECISION_STAGED" >> "$DECISION_RECEIVED"
+    rm "$DECISION_STAGED"
+    ;;
+  *) exit 1 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&tmux, fs::Permissions::from_mode(0o700)).unwrap();
+    let channel = |args: &[&str]| {
+        run(mx(&home)
+            .env("MX_TMUX_BIN", &tmux)
+            .env("DECISION_READY", &ready)
+            .env("DECISION_FAIL", &fail)
+            .env("DECISION_STAGED", &staged)
+            .env("DECISION_RECEIVED", &received)
+            .arg("parent-channel")
+            .args(args))
+    };
+    let inspect = || {
+        let inspected = run(mx(&home).args(["task-model", "inspect", "worker", "--compact"]));
+        assert!(
+            inspected.status.success(),
+            "{}",
+            String::from_utf8_lossy(&inspected.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&inspected.stdout).unwrap()
+    };
+    let answer = channel(&[
+        "answer",
+        "--task",
+        "worker",
+        "--question",
+        "format",
+        "--brief-revision",
+        "1",
+        "--answer-id",
+        "chosen-format",
+        "--answer",
+        "JSON",
+    ]);
+    assert!(
+        answer.status.success(),
+        "{}",
+        String::from_utf8_lossy(&answer.stderr)
+    );
+    assert!(channel(&["relay"]).status.success());
+    assert_eq!(inspect()["human_answer_deliveries"][0]["state"], "pending");
+    assert!(!staged.exists());
+
+    fs::write(&ready, []).unwrap();
+    fs::write(&fail, []).unwrap();
+    assert!(!channel(&["relay"]).status.success());
+    assert!(staged.is_file());
+    assert!(!received.exists());
+    let inspected = inspect();
+    let delivery = &inspected["human_answer_deliveries"][0];
+    assert_eq!(delivery["state"], "uncertain");
+    let token = delivery["submission_token"].as_str().unwrap();
+    let correlation = delivery["correlation_id"].as_str().unwrap();
+    let envelope = home.join(format!("state/message-outbox/reply-{correlation}.json"));
+    let read_envelope =
+        || serde_json::from_slice::<serde_json::Value>(&fs::read(&envelope).unwrap()).unwrap();
+    assert_eq!(read_envelope()["acknowledgement"], "pending");
+    assert!(channel(&["relay"]).status.success());
+    assert!(!received.exists());
+
+    assert!(
+        !channel(&[
+            "recover-answer",
+            "worker",
+            "chosen-format",
+            "--retry-unsent",
+            "wrong"
+        ])
+        .status
+        .success()
+    );
+    fs::remove_file(&staged).unwrap();
+    fs::remove_file(&fail).unwrap();
+    assert!(
+        channel(&[
+            "recover-answer",
+            "worker",
+            "chosen-format",
+            "--retry-unsent",
+            token
+        ])
+        .status
+        .success()
+    );
+    assert!(channel(&["relay"]).status.success());
+    assert_eq!(
+        inspect()["human_answer_deliveries"][0]["state"],
+        "submitted"
+    );
+    assert_eq!(read_envelope()["acknowledgement"], "delivered");
+    let text = fs::read_to_string(&received).unwrap();
+    assert_eq!(text.lines().count(), 1);
+    assert!(text.contains(correlation));
+    assert!(text.ends_with("JSON\n"));
+    assert!(
+        report(&[
+            "--state",
+            "working",
+            "--reply-disposition",
+            "acknowledged",
+            "--correlation-id",
+            correlation,
+            "--message",
+            "Decision received",
+            "--message-id",
+            "worker-receipt",
+        ])
+        .status
+        .success()
+    );
+    assert!(channel(&["relay"]).status.success());
+    assert_eq!(
+        inspect()["human_answer_deliveries"][0]["state"],
+        "acknowledged"
+    );
+    assert_eq!(read_envelope()["acknowledgement"], "acknowledged");
+    assert_eq!(fs::read_to_string(received).unwrap(), text);
+}
+
+#[test]
 fn needs_decision_report_records_revision_bound_question_and_answer() {
     let temp = tempfile::tempdir().expect("tempdir");
     let home = temp.path().join("home");

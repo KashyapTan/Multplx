@@ -720,6 +720,71 @@ mod tests {
     }
 
     #[test]
+    fn confirmed_transport_repairs_its_reply_record_without_resubmission() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        fs::create_dir(&state).unwrap();
+        setup(&state, "worker");
+        let answer = accept(&state, "worker", "answer").unwrap();
+        assert!(
+            reconcile(
+                &state,
+                8,
+                |_| Ok(Some(())),
+                |_, _| Err("interrupted".into())
+            )
+            .is_err()
+        );
+        let request = answer.delivery.as_ref().unwrap().envelope.as_ref().unwrap();
+        let marker = pending_reply::directory(&state)
+            .join(format!(".delivery-confirmed-{}", request.correlation_id));
+        // The transport receipt survived while its pending-reply commit did not.
+        fs::write(&marker, "confirmed=123\n").unwrap();
+        for _ in 0..2 {
+            reconcile(
+                &state,
+                8,
+                |_| Ok(Some(())),
+                |_, _| panic!("confirmed input must not replay"),
+            )
+            .unwrap();
+        }
+        assert!(!marker.exists());
+        let delivered =
+            crate::operational_input::read_message_envelope(&state, &request.message_id).unwrap();
+        assert_eq!(delivered.acknowledgement, Acknowledgement::Delivered);
+        assert_eq!(
+            inspect_answer(&state, &answer).unwrap().status,
+            AnswerReplyStatus::Submitted
+        );
+    }
+
+    #[test]
+    fn a_legacy_question_without_attempt_binding_records_without_replay() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        fs::create_dir(&state).unwrap();
+        let mut task = setup(&state, "worker");
+        task.schedule.decisions[0].attempt = None;
+        write_task(&state, &task);
+        let answer = accept(&state, "worker", "answer").unwrap();
+        assert_eq!(answer.disposition, HumanAnswerDisposition::Accepted);
+        assert!(has_pending(&state));
+        reconcile(
+            &state,
+            8,
+            |_| Ok(Some(())),
+            |_, _| panic!("legacy question has no worker binding"),
+        )
+        .unwrap();
+        assert!(!has_pending(&state));
+        assert_eq!(
+            inspect_answer(&state, &answer).unwrap().status,
+            AnswerReplyStatus::Recorded
+        );
+    }
+
+    #[test]
     fn exact_receipt_acknowledges_an_uncertain_answer_without_claiming_completion() {
         let temp = tempfile::tempdir().unwrap();
         let state = temp.path().join("state");
