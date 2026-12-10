@@ -11,7 +11,11 @@ The renderer also requires the provider's current `CODEX_THREAD_ID` to match tha
 Without that matched receipt, follow `codex-inactive.md` and its bounded foreground waits instead of assuming queue delivery.
 
 `bin/mx-codex-idle.sh --status` reports read-only readiness, exact-session capability and retained failures.
-A matched receipt is ready for turn end; healthy idle additionally requires the bound live bridge and a fresh watcher.
+A matched receipt allows the Stop hook to verify the native delivery route.
+A verified managed route supplies an exact control socket.
+A socketless route must supply a validated same-thread transcript under its captured `CODEX_HOME`.
+The status reports the receipt retirement capability separately from hook readiness and live bridge ownership.
+Use the bounded fallback in `codex-inactive.md` when Stop reports that native delivery is unavailable.
 Use this status for diagnosis, not recurring model polling.
 
 When this session owns supervision and away mode is not active:
@@ -23,9 +27,15 @@ When this session owns supervision and away mode is not active:
 4. Human input remains available while generation is idle.
    A notification accepted while the thread is busy is handled after its current turn.
 5. Away mode, lost session-lock identity, or explicit session end stops the bridge and its tracked watcher.
-   With no remaining supervision need, the watcher stops and the session-owned bridge parks until canonical work arrives.
+   The first qualified Stop parks even when no work exists, without starting a watcher or invoking the model.
+   Later durable work for that home wakes the bound session without a human message.
+   When supervision is no longer needed, the watcher stops and the bridge returns to its park.
    Accepted dispatch-queue entries keep supervision needed even before task metadata exists, so the watcher can admit queued workers.
    A queue transport receipt is separate from disposition or acknowledgement, so pending work stays durable until handled.
+   After acknowledgement, managed routes retire only the exact staged native item, preserving active turns and other queued inputs.
+   Socketless routes require the provider's observation of the exact submitted input in the bound transcript before the next group can be queued.
+   An unverified submission stays recorded and later wakes remain durable.
+   On socketless routes, a wake handled by a separate human turn may still arrive as a native input before the bridge can verify its consumption.
 6. On a failure warning, inspect `state/.codex-idle-failure` and any uncertain submission before recovery.
    `bin/mx-codex-idle.sh --retry` requires the same live lock-owning session and its exact `CODEX_THREAD_ID`; use the recorded thread binding, never a guessed ID.
    An uncertain submission may already have reached Codex, so an explicit retry can duplicate that notification and handling must remain idempotent.
@@ -36,6 +46,6 @@ When this session owns supervision and away mode is not active:
 The bridge checks queue capability through its captured native executable and reports unsupported queue capability through `bin/mx-codex-idle.sh --status` or a visible compatibility warning.
 Use that owner-reported status for capability diagnosis; a bare PATH `codex` command may select the Multplx launcher instead of the native provider executable.
 Do not probe native queue capability yourself when the owner reports healthy supervision.
-Only when the owner reports unsupported queue capability, use the explicit foreground fallback `bin/mx-watch-checkpoint.sh --seconds "${MX_CODEX_WATCH_CHECKPOINT:-180}"`.
+When the owner reports unavailable native delivery, use the explicit foreground fallback `bin/mx-watch-checkpoint.sh --seconds "${MX_CODEX_WATCH_CHECKPOINT:-180}"`.
 The bounded checkpoint returns control for human messages and pending wakes; it does not provide turn-ended event delivery.
 Never use shell `&` or Codex background tool tasks for supervision.

@@ -5,6 +5,7 @@ use multplx_core::wake::{WakeQueue, WakeRecord};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 mod queue;
+mod rollout;
 
 const TARGET: &str = ".codex-idle-target.json";
 const READY: &str = ".codex-idle-hook-ready.json";
@@ -12,6 +13,8 @@ const FAILURE: &str = ".codex-idle-failure";
 const RECEIPTS: &str = ".codex-idle-receipts.json";
 const UNCERTAIN: &str = ".codex-idle-uncertain.json";
 const SUBMITTED: &str = ".codex-idle-submission.json";
+const BRIDGE_PROCESS: &str = ".codex-idle-process.json";
+const BRIDGE_LOCK: &str = ".codex-idle.lock";
 const MAX_GROUP_WAKES: usize = 512;
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -21,6 +24,8 @@ struct Submitted {
     codex_home: PathBuf,
     submission_id: String,
     wakes: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    evidence: Option<rollout::Evidence>,
 }
 struct Watcher(std::process::Child);
 impl Drop for Watcher {
@@ -28,7 +33,7 @@ impl Drop for Watcher {
         terminate_group(&mut self.0);
     }
 }
-const REPAIR: &str = "Codex idle supervision failed; durable wakes remain unfinished. Inspect state/.codex-idle-failure, then run bin/mx-codex-idle.sh --retry from this same Codex session. Unsupported Codex CLI versions require an explicit foreground checkpoint fallback: bin/mx-watch-checkpoint.sh --seconds 180.";
+const REPAIR: &str = "Codex idle supervision failed; durable wakes remain unfinished. Inspect state/.codex-idle-failure, then run bin/mx-codex-idle.sh --retry from this same Codex session. Unavailable native delivery uses one explicit bounded foreground checkpoint: bin/mx-watch-checkpoint.sh --seconds 180.";
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 struct Target {
@@ -132,14 +137,20 @@ fn payload_thread(payload: &serde_json::Value) -> Result<String, String> {
 }
 
 fn bind(state: &Path, target: &Target, probe: &impl ProcessProbe) -> Result<(), String> {
-    bind_with_cancel(state, target, probe, queue::cancel)
+    bind_with_cancel(state, target, probe, |old, submitted| {
+        if retire(state, old, submitted)? {
+            Ok(())
+        } else {
+            Err("prior native submission is still unverified; retain the exact receipt for reconciliation".into())
+        }
+    })
 }
 
 fn bind_with_cancel(
     state: &Path,
     target: &Target,
     probe: &impl ProcessProbe,
-    cancel: impl FnOnce(&Target, &str) -> Result<(), String>,
+    reconcile: impl FnOnce(&Target, &Submitted) -> Result<(), String>,
 ) -> Result<(), String> {
     let path = state.join(TARGET);
     if path.exists() {
@@ -154,33 +165,57 @@ fn bind_with_cancel(
         {
             return Err("this home is already bound to another Codex thread or CODEX_HOME for the live lock owner; stop that session before replacing its binding".into());
         }
-        // The prior exact process lifetime must be known to have ended before
-        // its native item can be cancelled for a replacement receiver.
-        if let Some(submitted) = read_submitted(state, &old)? {
-            if let Err(error) = prior_identity {
-                let absent = i32::try_from(old.owner.pid)
-                    .ok()
-                    .filter(|pid| *pid > 0)
-                    .and_then(rustix::process::Pid::from_raw)
-                    .is_some_and(|pid| {
-                        rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH)
-                    });
-                if !absent {
-                    return Err(format!("prior native owner lifetime is uncertain: {error}"));
-                }
+        // An unreadable process observation cannot authorize replacement.
+        if let Err(error) = prior_identity {
+            let absent = i32::try_from(old.owner.pid)
+                .ok()
+                .filter(|pid| *pid > 0)
+                .and_then(rustix::process::Pid::from_raw)
+                .is_some_and(|pid| {
+                    rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH)
+                });
+            if !absent {
+                return Err(format!("prior native owner lifetime is uncertain: {error}"));
             }
-            // Delete is idempotent across crashes. An already-started item is
-            // never interrupted, and its canonical wake remains unfinished.
-            cancel(&old, &submitted.submission_id)?;
+        }
+        // The prior bridge can outlive a recently exited Codex for one
+        // ownership observation. Let it give up its own lock before rebinding.
+        let _bridge =
+            DirectoryLock::acquire_wait(state.join(BRIDGE_LOCK), probe, Duration::from_secs(2))
+                .map_err(|error| error.to_string())?;
+        if let Some(submitted) = read_submitted(state, &old)? {
+            // Deletion or provider observation never settles canonical wakes.
+            reconcile(&old, &submitted)?;
             fs::remove_file(state.join(SUBMITTED)).map_err(|error| error.to_string())?;
         }
+        if !state.join(UNCERTAIN).exists() {
+            // A failure belonging to the departed owner must not disable a
+            // new, verified route. Its unfinished canonical wakes remain.
+            match fs::remove_file(state.join(FAILURE)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        match fs::remove_file(state.join(BRIDGE_PROCESS)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+        return write_json(&path, target);
     }
     write_json(&path, target)
 }
 
 /// A transport receipt is not a wake disposition. Read without claiming/draining.
 fn pending(state: &Path) -> Result<BTreeSet<String>, String> {
-    let mut keys = BTreeSet::new();
+    // Claim publishes the inbox item before removing its raw record.
+    // Read the raw queue first so a concurrent claim cannot hide both copies.
+    let raw = match fs::read_to_string(state.join(".wake-queue")) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error.to_string()),
+    };
     let items = WakeQueue::new(state)
         .observe_inbox_items()
         .map_err(|error| error.to_string())?;
@@ -188,26 +223,22 @@ fn pending(state: &Path) -> Result<BTreeSet<String>, String> {
         .iter()
         .map(|item| item.record.sequence)
         .collect::<BTreeSet<_>>();
-    for item in items {
-        if item.acknowledged_at.is_none() {
-            keys.insert(format!(
+    let mut keys = items
+        .iter()
+        .filter(|item| item.acknowledged_at.is_none())
+        .map(|item| {
+            format!(
                 "{}:{}",
                 item.record.sequence,
                 item.disposition_history.len()
-            ));
+            )
+        })
+        .collect::<BTreeSet<_>>();
+    for line in raw.lines().filter(|line| !line.is_empty()) {
+        let record = WakeRecord::parse(line).map_err(|error| error.to_string())?;
+        if !known.contains(&record.sequence) {
+            keys.insert(format!("{}:0", record.sequence));
         }
-    }
-    match fs::read_to_string(state.join(".wake-queue")) {
-        Ok(rows) => {
-            for line in rows.lines().filter(|line| !line.is_empty()) {
-                let record = WakeRecord::parse(line).map_err(|error| error.to_string())?;
-                if !known.contains(&record.sequence) {
-                    keys.insert(format!("{}:0", record.sequence));
-                }
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.to_string()),
     }
     Ok(keys)
 }
@@ -241,23 +272,46 @@ fn fail(state: &Path, error: &str) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+fn retire(state: &Path, target: &Target, submitted: &Submitted) -> Result<bool, String> {
+    if target.socket.is_some() {
+        queue::cancel(target, &submitted.submission_id)?;
+        return Ok(true);
+    }
+    let evidence = submitted.evidence.as_ref().ok_or(
+        "native submission predates exact transcript evidence; retain the receipt for reconciliation",
+    )?;
+    rollout::read(state, target)?.consumed(target, evidence)
+}
+
 fn notify(state: &Path, target: &Target) -> Result<(), String> {
-    let _managed_arm = if target.socket.is_some() {
-        Some(
-            DirectoryLock::acquire_wait(
-                state.join(multplx_backend::codex_managed::ARM_LOCK),
-                &SystemProcessProbe::default(),
-                Duration::from_secs(3),
-            )
-            .map_err(|error| error.to_string())?,
-        )
-    } else {
-        None
+    if !state.join(SUBMITTED).exists()
+        && pending(state)?.is_empty()
+        && (!state.join(RECEIPTS).exists()
+            || read_json::<BTreeSet<String>>(&state.join(RECEIPTS))?.is_empty())
+    {
+        return Ok(());
+    }
+    let probe = SystemProcessProbe::default();
+    let _arm = match DirectoryLock::try_acquire(
+        state.join(multplx_backend::codex_managed::ARM_LOCK),
+        &probe,
+    ) {
+        Ok(lock) => lock,
+        Err(multplx_core::error::CoreError::LockHeld { .. }) => return Ok(()),
+        Err(error) => return Err(error.to_string()),
     };
-    target.verify_managed(state)?;
-    notify_with_transport(
+    if !owner_matches(state, target, &probe) {
+        return Ok(());
+    }
+    let transcript = target
+        .socket
+        .is_none()
+        .then(|| rollout::read(state, target))
+        .transpose()?;
+    notify_group(
         state,
         target,
+        transcript.as_ref(),
         |target, message| {
             let mut command = Command::new(&target.executable);
             command.env("CODEX_HOME", &target.codex_home).args([
@@ -275,9 +329,22 @@ fn notify(state: &Path, target: &Target) -> Result<(), String> {
                 };
                 command.arg("--remote").arg(url);
             }
-            run_bounded_command_result(&mut command, Duration::from_secs(15), None, None, true)
+            let result =
+                run_bounded_command_result(&mut command, Duration::from_secs(15), None, None, true);
+            match result {
+                BoundedCommandResult::Completed {
+                    success: true,
+                    ref output,
+                } if queue::submission_id(output, &target.thread).is_none() => {
+                    BoundedCommandResult::Completed {
+                        success: false,
+                        output: "Codex queue returned no exact native submission ID".into(),
+                    }
+                }
+                result => result,
+            }
         },
-        queue::cancel,
+        |target, submitted| retire(state, target, submitted),
     )
 }
 
@@ -331,11 +398,24 @@ fn read_submitted(state: &Path, target: &Target) -> Result<Option<Submitted>, St
     Ok(Some(submitted))
 }
 
+#[cfg(test)]
 fn notify_with_transport(
     state: &Path,
     target: &Target,
     send: impl FnOnce(&Target, &str) -> BoundedCommandResult,
     cancel: impl FnOnce(&Target, &str) -> Result<(), String>,
+) -> Result<(), String> {
+    notify_group(state, target, None, send, |target, submitted| {
+        cancel(target, &submitted.submission_id).map(|()| true)
+    })
+}
+
+fn notify_group(
+    state: &Path,
+    target: &Target,
+    transcript: Option<&rollout::Transcript>,
+    send: impl FnOnce(&Target, &str) -> BoundedCommandResult,
+    retire: impl FnOnce(&Target, &Submitted) -> Result<bool, String>,
 ) -> Result<(), String> {
     let receipts_path = state.join(RECEIPTS);
     let existed = receipts_path.exists();
@@ -359,10 +439,12 @@ fn notify_with_transport(
         {
             return Ok(());
         }
-        // The model may handle these facts while their FIFO input is still
-        // staged. Remove only that exact native item, never a running turn.
-        // Retain the receipt on failure so restart cannot submit another group.
-        cancel(target, &submitted.submission_id)?;
+        target.verify_managed(state)?;
+        // A human turn can handle this group while its native input is staged.
+        // Keep the exact receipt until native deletion or consumption is proven.
+        if !retire(target, &submitted)? {
+            return Ok(());
+        }
         fs::remove_file(&submission_path).map_err(|error| error.to_string())?;
         outstanding = pending(state)?;
     }
@@ -380,6 +462,23 @@ fn notify_with_transport(
     if unseen.is_empty() {
         return Ok(());
     }
+    target.verify_managed(state)?;
+    let mut body = format!(
+        "Durable wake for home {}. Internal sequence:revision keys {} require reconciliation. Run bin/mx-wake-drain.sh and `mx wake list --unfinished` to obtain stable event_id values for `mx wake disposition` and `mx wake ack`; the internal keys are not CLI event IDs. Inspect canonical tasks, then record each durable disposition and acknowledgement. Transport enqueue does not acknowledge handling. When all inputs for unfinished accepted work are available, handling includes its already-authorized follow-up and delivery; continue those steps in this turn, delegating as required by your assignment. End this turn when handling is complete; the Stop hook owns subsequent watcher cycles.",
+        state.display(),
+        unseen.join(", ")
+    );
+    if transcript.is_some() {
+        body.push_str(&format!(" Native submission proof {}.", rollout::nonce()?));
+    }
+    let message = multplx_domain::operational_input::construct(
+        multplx_domain::operational_input::Kind::Watcher,
+        &body,
+    )
+    .ok_or("cannot construct watcher input")?;
+    let evidence = transcript
+        .map(|transcript| transcript.start(&message))
+        .transpose()?;
     // Write before external enqueue: an interrupted external result is unknown.
     // Never blindly enqueue a duplicate; --retry is an explicit recovery.
     for key in &unseen {
@@ -391,16 +490,6 @@ fn notify_with_transport(
         state,
         "queue delivery is pending or uncertain; reconcile before explicit retry",
     )?;
-    let body = format!(
-        "Durable wake for home {}. Internal sequence:revision keys {} require reconciliation. Run bin/mx-wake-drain.sh and `mx wake list --unfinished` to obtain stable event_id values for `mx wake disposition` and `mx wake ack`; the internal keys are not CLI event IDs. Inspect canonical tasks, then record each durable disposition and acknowledgement. Transport enqueue does not acknowledge handling. When all inputs for unfinished accepted work are available, handling includes its already-authorized follow-up and delivery; continue those steps in this turn, delegating as required by your assignment. End this turn when handling is complete; the Stop hook owns subsequent watcher cycles.",
-        state.display(),
-        unseen.join(", ")
-    );
-    let message = multplx_domain::operational_input::construct(
-        multplx_domain::operational_input::Kind::Watcher,
-        &body,
-    )
-    .ok_or("cannot construct watcher input")?;
     match send(target, &message) {
         BoundedCommandResult::Completed {
             success: true,
@@ -414,6 +503,7 @@ fn notify_with_transport(
                         codex_home: target.codex_home.clone(),
                         submission_id,
                         wakes: receipts,
+                        evidence,
                     },
                 )?;
             }
@@ -430,13 +520,13 @@ fn notify_with_transport(
 
 fn run_bridge(root: &Path, home: &Path, source_root: &Path, state: &Path) -> Result<(), String> {
     let probe = SystemProcessProbe::default();
-    let _lock = DirectoryLock::try_acquire(state.join(".codex-idle.lock"), &probe)
+    let _lock = DirectoryLock::try_acquire(state.join(BRIDGE_LOCK), &probe)
         .map_err(|error| error.to_string())?;
     let target: Target = read_json(&state.join(TARGET))?;
     let identity = probe
         .identity(std::process::id())
         .map_err(|error| error.to_string())?;
-    write_json(&state.join(".codex-idle-process.json"), &identity)?;
+    write_json(&state.join(BRIDGE_PROCESS), &identity)?;
     let shutdown = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let handlers = [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT]
         .into_iter()
@@ -570,6 +660,13 @@ pub(crate) fn entry(
             Some(
                 "retained delivery or watcher failure; inspect state/.codex-idle-failure before recovery",
             )
+        } else if let Some(target) = &target
+            && target.socket.is_none()
+            && rollout::read(&state, target).is_err()
+        {
+            Some(
+                "native Stop has not verified a same-thread transcript or control socket; use a bounded foreground checkpoint if recovery is needed",
+            )
         } else if !target.as_ref().is_some_and(queue_supported) {
             Some(
                 "installed queue command lacks --thread and --message support; bounded checkpoint recovery required",
@@ -577,8 +674,8 @@ pub(crate) fn entry(
         } else {
             None
         };
-        let bridge_live = read_json::<ProcessIdentity>(&state.join(".codex-idle-process.json"))
-            .is_ok_and(|identity| {
+        let bridge_live =
+            read_json::<ProcessIdentity>(&state.join(BRIDGE_PROCESS)).is_ok_and(|identity| {
                 probe
                     .identity(identity.pid)
                     .is_ok_and(|current| current == identity)
@@ -612,13 +709,19 @@ pub(crate) fn entry(
             multplx_core::supervision::inspect(&state, grace(), SystemTime::now()).watcher_fresh;
         let needed = autoarm_needed(&state);
         let away = state.join(".afk").exists();
+        let awaiting_consumption = !awaiting_reconciliation
+            && target
+                .as_ref()
+                .is_some_and(|target| target.socket.is_none() && state.join(SUBMITTED).exists());
         let mode = if away {
             "away"
         } else if reason.is_some() {
             "degraded-checkpoint"
         } else if awaiting_reconciliation {
             "awaiting-wake-reconciliation"
-        } else if !needed {
+        } else if awaiting_consumption {
+            "awaiting-native-consumption"
+        } else if !needed && bridge_live {
             "idle-no-work"
         } else if bridge_live && watcher_fresh {
             "healthy-idle"
@@ -627,10 +730,21 @@ pub(crate) fn entry(
         } else {
             "ready-for-turn-end"
         };
-        let reason = reason.or_else(|| awaiting_reconciliation.then_some("one exact-thread native wake was submitted but remains unacknowledged; reconcile its durable wake before another input is submitted; new arrivals remain durable and unmarked"));
+        let reason = reason
+            .or_else(|| awaiting_reconciliation.then_some("one exact-thread native wake was submitted but remains unacknowledged; reconcile its durable wake before another input is submitted; new arrivals remain durable and unmarked"))
+            .or_else(|| awaiting_consumption.then_some("canonical wakes were acknowledged; the prior native input still needs exact consumption evidence before another group can be submitted; use a bounded foreground checkpoint if recovery is needed"));
+        let retirement = target.as_ref().and_then(|target| {
+            if target.socket.is_some() {
+                Some("exact-socket-deletion")
+            } else if rollout::read(&state, target).is_ok() {
+                Some("exact-transcript-consumption")
+            } else {
+                None
+            }
+        });
         println!(
             "{}",
-            serde_json::json!({"mode":mode,"reason":reason,"needed":needed,"bridge_live":bridge_live,"watcher_fresh":watcher_fresh,"native_hook_ready":ready,"primary_scope":primary_scope,"outstanding_delivery":outstanding_delivery.ok(),"activation":active,"away":away})
+            serde_json::json!({"mode":mode,"reason":reason,"needed":needed,"bridge_live":bridge_live,"watcher_fresh":watcher_fresh,"native_hook_ready":ready,"primary_scope":primary_scope,"outstanding_delivery":outstanding_delivery.ok(),"receipt_retirement":retirement,"activation":active,"away":away})
         );
         return 0;
     }
@@ -753,8 +867,7 @@ pub(crate) fn entry(
             return Err("Codex SessionStart hook readiness is missing for this exact thread and owner. Enable hooks and review native trust for the owned Multplx hooks, then restart this CLI session. Until ready, use bin/mx-watch-checkpoint.sh --seconds 180.".into());
         }
         if args.is_empty()
-            && let Ok(identity) =
-                read_json::<ProcessIdentity>(&state.join(".codex-idle-process.json"))
+            && let Ok(identity) = read_json::<ProcessIdentity>(&state.join(BRIDGE_PROCESS))
             && probe
                 .identity(identity.pid)
                 .is_ok_and(|current| current == identity)
@@ -762,9 +875,7 @@ pub(crate) fn entry(
             return Ok(());
         }
         if args.first().is_some_and(|arg| arg == "--end") {
-            if let Ok(identity) =
-                read_json::<ProcessIdentity>(&state.join(".codex-idle-process.json"))
-            {
+            if let Ok(identity) = read_json::<ProcessIdentity>(&state.join(BRIDGE_PROCESS)) {
                 let mut terminator = SystemProcessTerminator::default();
                 if !probe
                     .identity(identity.pid)
@@ -780,6 +891,13 @@ pub(crate) fn entry(
                 }
             }
             return Ok(());
+        }
+        if target.socket.is_none()
+            && let Err(reason) = rollout::establish(&state, &target, &document)
+        {
+            // A later verified native Stop can establish the route.
+            bound = false;
+            return Err(reason);
         }
         if args.first().is_some_and(|arg| arg == "--retry") {
             let _ = fs::remove_file(state.join(FAILURE));
@@ -799,7 +917,7 @@ pub(crate) fn entry(
                 fs::read_to_string(state.join(FAILURE)).unwrap_or_default()
             ));
         }
-        if !autoarm_needed(&state) || state.join(".afk").exists() {
+        if state.join(".afk").exists() {
             return Ok(());
         }
         if !queue_supported(&target) {
@@ -807,7 +925,7 @@ pub(crate) fn entry(
                 "installed Codex CLI does not support queue --thread --message. {REPAIR}"
             ));
         }
-        if let Ok(identity) = read_json::<ProcessIdentity>(&state.join(".codex-idle-process.json"))
+        if let Ok(identity) = read_json::<ProcessIdentity>(&state.join(BRIDGE_PROCESS))
             && probe
                 .identity(identity.pid)
                 .is_ok_and(|current| current == identity)
@@ -827,8 +945,7 @@ pub(crate) fn entry(
             .map_err(|error| error.to_string())?;
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         while std::time::Instant::now() < deadline {
-            if let Ok(identity) =
-                read_json::<ProcessIdentity>(&state.join(".codex-idle-process.json"))
+            if let Ok(identity) = read_json::<ProcessIdentity>(&state.join(BRIDGE_PROCESS))
                 && identity.pid == child.id()
                 && probe
                     .identity(identity.pid)
@@ -1455,6 +1572,7 @@ mod tests {
             codex_home: old.codex_home.clone(),
             submission_id: "123e4567-e89b-12d3-a456-426614174002".into(),
             wakes: BTreeSet::from([format!("{}:1:0", old.thread)]),
+            evidence: None,
         };
         write_json(&state.join(SUBMITTED), &receipt).unwrap();
         write_json(&state.join(RECEIPTS), &receipt.wakes).unwrap();
@@ -1485,7 +1603,7 @@ mod tests {
         let cancelled = std::cell::Cell::new(false);
         bind_with_cancel(state, &current, &probe, |prior, id| {
             assert_eq!(prior, &old);
-            assert_eq!(id, receipt.submission_id);
+            assert_eq!(id.submission_id, receipt.submission_id);
             assert_eq!(
                 read_json::<Target>(&state.join(TARGET)).unwrap(),
                 old,
@@ -1502,7 +1620,7 @@ mod tests {
         // or deletion committed before a crash. The canonical wake stays live.
         bind_with_cancel(state, &current, &probe, |prior, id| {
             assert_eq!(prior, &old);
-            assert_eq!(id, receipt.submission_id);
+            assert_eq!(id.submission_id, receipt.submission_id);
             Ok(())
         })
         .unwrap();
@@ -1573,6 +1691,7 @@ mod tests {
                 codex_home: old.codex_home.clone(),
                 submission_id: "123e4567-e89b-12d3-a456-426614174002".into(),
                 wakes: BTreeSet::from([format!("{}:1:0", old.thread)]),
+                evidence: None,
             };
             write_json(&state.join(SUBMITTED), &receipt).unwrap();
             if uncertain {
@@ -1711,8 +1830,8 @@ mod tests {
         fs::write(state.join(".afk"), "away").unwrap();
         run_bridge(state, state, state, state).unwrap();
         fs::remove_file(state.join(".afk")).unwrap();
-        assert!(state.join(".codex-idle-process.json").exists());
-        assert!(!state.join(".codex-idle.lock").exists());
+        assert!(state.join(BRIDGE_PROCESS).exists());
+        assert!(!state.join(BRIDGE_LOCK).exists());
         fs::write(
             state.join(".wake-queue"),
             WakeRecord::new(1, 1, WakeKind::Check, "test", "check").render(),
@@ -1720,7 +1839,7 @@ mod tests {
         .unwrap();
         fail(state, "retained failure").unwrap();
         assert!(run_bridge(state, state, state, state).is_err());
-        assert!(!state.join(".codex-idle.lock").exists());
+        assert!(!state.join(BRIDGE_LOCK).exists());
         assert_eq!(entry(&["--help".into()], "", state, state, state), 0);
         assert_eq!(entry(&["--bad".into()], "", state, state, state), 2);
         assert_eq!(entry(&[], "", state, state, state), 0);
