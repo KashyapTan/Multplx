@@ -83,10 +83,15 @@ Tasks and worktrees belong to the workspace and persist across conversations.
 **Start Fresh** in Codex opens a launcher-managed app server that supplies the conversation to **Chat**.
 For a saved Codex conversation, choose **Resume in Chat** after its previous owner exits, or choose **Resume in Console** to use the interactive CLI.
 With a verified Codex app-server connection, **Chat** streams messages from the running conversation.
+A black-hole indicator above the composer shows when the orchestrator has an active turn.
+It disappears while Codex waits for an approval or answer and returns if work resumes.
+With macOS Reduce Motion enabled, the indicator stays still.
 For a managed Codex console session without that connection, Chat follows completed messages in the verified transcript and sends through the Codex queue when supported.
+In that mode, the indicator follows the transcript's turn records and pauses for approval prompts recognized in the verified tmux pane.
 If a Codex upgrade replaces the executable, reconnect to use the current Codex CLI with the verified running session.
 Use **Console** to handle prompts and approvals in that mode.
 With tmux, Claude, Cursor, and Pi run in their interactive terminals inside Chat.
+Provider terminals, including the separate Codex Console, display their own activity and prompts.
 Type `/` or use **Commands** to show the provider’s live command menu.
 For a primary started in a terminal without tmux, use the original terminal to continue.
 Use the terminal for sign-in, folder access and hook reviews.
