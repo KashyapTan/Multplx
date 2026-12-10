@@ -169,17 +169,7 @@ pub(super) fn retry_replacement_guidance(message: &str) -> String {
     format!("{message}; {RETIRE_GUIDANCE}")
 }
 
-pub(super) fn retire_offline(
-    state: &Path,
-    token: &str,
-    probe: &impl ProcessProbe,
-) -> Result<(), String> {
-    let arm = state.join(multplx_backend::codex_managed::ARM_LOCK);
-    let _arm = DirectoryLock::acquire_wait(&arm, probe, Duration::from_secs(2))
-        .map_err(|e| e.to_string())?;
-    let _bridge =
-        DirectoryLock::acquire_wait(state.join(BRIDGE_LOCK), probe, Duration::from_secs(2))
-            .map_err(|error| error.to_string())?;
+fn ensure_no_live_system_owner(state: &Path) -> Result<(), String> {
     match fs::read_to_string(state.join(".lock")) {
         Ok(lock) => {
             let pid = lock
@@ -195,8 +185,25 @@ pub(super) fn retire_offline(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.to_string()),
     }
+    Ok(())
+}
+
+pub(super) fn retire_offline(
+    state: &Path,
+    token: &str,
+    probe: &impl ProcessProbe,
+) -> Result<(), String> {
+    ensure_no_live_system_owner(state)?;
+    let arm = state.join(multplx_backend::codex_managed::ARM_LOCK);
+    let _arm = DirectoryLock::acquire_wait(&arm, probe, Duration::from_secs(2))
+        .map_err(|e| e.to_string())?;
     let target: Target = read_json(&state.join(TARGET))?;
     verify_prior_owner_exited(&target.owner, probe)?;
+    // The bridge can briefly hold its lock while waiting for ARM. Do not wait
+    // on it with ARM held; the exact command can be retried after it exits.
+    let _bridge = DirectoryLock::try_acquire(state.join(BRIDGE_LOCK), probe)
+        .map_err(|error| format!("retry after the prior Codex bridge exits: {error}"))?;
+    ensure_no_live_system_owner(state)?;
     let mut archive = archive(state)?;
     let Some(receipt) = pending_receipt(state, &target)? else {
         return if archive.contains_key(token) {

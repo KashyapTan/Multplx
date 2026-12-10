@@ -579,6 +579,7 @@ fn run_bridge(root: &Path, home: &Path, source_root: &Path, state: &Path) -> Res
                 .env("MX_ROOT_OVERRIDE", root)
                 .env("MX_HOME", home)
                 .env("MX_STATE_OVERRIDE", state)
+                .env("MX_WATCH_RELAYED_QUEUE_CONSUMER", "1")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
