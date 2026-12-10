@@ -104,7 +104,7 @@ extension MultplxUITests {
                       let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return false }
                 return fullscreenFrame.contains(frame)
             }
-        })
+        }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [onscreen], timeout: 5), .completed,
                        "WindowServer did not show the activity popup in the fullscreen window's display")
 
