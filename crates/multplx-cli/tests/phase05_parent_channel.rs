@@ -772,7 +772,12 @@ fn canonical_daemon_report_derives_owner_and_rejects_arbitrary_status_path() {
 }
 
 #[test]
-fn idle_watcher_checkpoints_relay_a_nested_outcome_without_model_turns() {
+fn idle_watcher_hands_off_retained_and_live_nested_wakes_by_event() {
+    use multplx_core::process::{ProcessProbe, SystemProcessProbe};
+    use multplx_core::wake::{WakeDisposition, WakeDispositionKind, WakeQueue};
+    use multplx_domain::lifecycle::parent_channel::{record_outcome, relay};
+    use std::time::SystemTime;
+
     let temp = tempfile::tempdir().expect("tempdir");
     let root = temp.path().join("root");
     let coordinator_home = temp.path().join("coordinator");
@@ -820,6 +825,13 @@ fn idle_watcher_checkpoints_relay_a_nested_outcome_without_model_turns() {
             .into_owned(),
     );
     write_task(&worker_home, &worker);
+    let worker_state = worker_home.join("state");
+    let root_state = root.join("state");
+    let queue = WakeQueue::new(&root_state);
+    let processes = SystemProcessProbe::default();
+    let owner = processes.identity(std::process::id()).unwrap();
+    fs::write(root_state.join(".lock"), owner.pid.to_string()).unwrap();
+
     let event = MessageEnvelope {
         schema_version: multplx_domain::lifecycle::subagent_model::SCHEMA_VERSION,
         message_id: "watcher-relay".into(),
@@ -834,16 +846,15 @@ fn idle_watcher_checkpoints_relay_a_nested_outcome_without_model_turns() {
             .attempt
             .as_ref()
             .map(|attempt| attempt.brief_revision),
-        kind: "failed".into(),
+        kind: "needs-decision".into(),
         correlation_id: "watcher-relay-correlation".into(),
         created_at: "2026-09-15T00:00:00Z".into(),
-        summary: "critical nested outcome".into(),
-        artifact: Some("failure.txt".into()),
+        summary: "which format should the report use?".into(),
+        artifact: None,
         acknowledgement: Acknowledgement::Pending,
         automatic_wake: None,
     };
-    multplx_domain::lifecycle::parent_channel::record_outcome(&worker_home.join("state"), &event)
-        .unwrap();
+    record_outcome(&worker_state, &event).unwrap();
 
     let first_hop_file = "watcher-relay-hop-0-repair-0.json";
     let second_hop_file = "watcher-relay-hop-1-repair-0.json";
@@ -869,19 +880,146 @@ fn idle_watcher_checkpoints_relay_a_nested_outcome_without_model_turns() {
             .join(second_hop_file)
             .is_file()
     });
-    watcher_checkpoint_until(&root, "publish the root's exact message receipt", || {
-        root.join("state/message-outbox")
+    // Simulate a prior owner having ingested the exact wake before a watcher
+    // restarted. The local status scan has no file to announce.
+    relay(&root_state, 64).unwrap();
+    assert!(
+        root_state
+            .join("message-outbox")
             .join(message_file)
             .is_file()
-    });
+    );
     assert_eq!(
-        multplx_domain::operational_input::read_message_envelope(
-            &root.join("state"),
-            "watcher-relay"
-        )
-        .unwrap(),
+        multplx_domain::operational_input::read_message_envelope(&root_state, "watcher-relay")
+            .unwrap(),
         event
     );
+    let retained = queue
+        .claim_available(&owner, SystemTime::now(), 8, &processes)
+        .unwrap();
+    assert_eq!(retained.len(), 1);
+    assert!(!root_state.join("worker.status").exists());
+
+    let receipt_path = root_state.join(".relayed-wake-handoffs");
+    fs::create_dir(&receipt_path).unwrap();
+    let failed = watcher_checkpoint(&root);
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("cannot hand off relayed wake"));
+    assert_eq!(queue.observe_pending_items().unwrap(), retained);
+    fs::remove_dir(&receipt_path).unwrap();
+
+    let check_handoff = |items: &[multplx_core::wake::WakeInboxItem]| {
+        let output = watcher_checkpoint(&root);
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8_lossy(&output.stdout);
+        let reason = text
+            .lines()
+            .find(|line| line.starts_with("signal: relayed parent outcomes"))
+            .expect("canonical handoff reason");
+        for item in items {
+            assert!(reason.contains(&item.event_id), "{text}");
+        }
+    };
+    check_handoff(&retained);
+    assert_eq!(queue.observe_pending_items().unwrap(), retained);
+    assert_eq!(watcher_checkpoint(&root).status.code(), Some(124));
+
+    // A fresh receiver may replay unfinished work even after a handoff to
+    // the old session. Later parks for that receiver are still quiet.
+    let mut replacement = Command::new("sleep").arg("15").spawn().unwrap();
+    fs::write(root_state.join(".lock"), replacement.id().to_string()).unwrap();
+    check_handoff(&retained);
+    assert_eq!(watcher_checkpoint(&root).status.code(), Some(124));
+    replacement.kill().unwrap();
+    replacement.wait().unwrap();
+
+    let acknowledge = |items: &[multplx_core::wake::WakeInboxItem]| {
+        for item in items {
+            queue
+                .record_disposition(
+                    &item.event_id,
+                    &owner,
+                    WakeDisposition {
+                        kind: WakeDispositionKind::Handled,
+                        recorded_at: 1,
+                        detail: "fixture handled the current nested report".into(),
+                        condition: None,
+                        resume_trigger: None,
+                        recheck_after_epoch: None,
+                        follow_up_id: None,
+                    },
+                    &processes,
+                )
+                .unwrap();
+            queue
+                .acknowledge(&item.event_id, &owner, SystemTime::now(), &processes)
+                .unwrap();
+        }
+    };
+    acknowledge(&retained);
+
+    let report = worker_home.join("report.md");
+    fs::write(&report, "# Fixture result\n").unwrap();
+    let completion = MessageEnvelope {
+        message_id: "watcher-burst-done".into(),
+        kind: "done".into(),
+        summary: "nested report completed".into(),
+        artifact: Some(report.to_string_lossy().into_owned()),
+        ..event.clone()
+    };
+    let resolution = MessageEnvelope {
+        message_id: "watcher-burst-resolved".into(),
+        kind: "resolved".into(),
+        summary: "Markdown selected".into(),
+        ..event.clone()
+    };
+    let relay_burst = || {
+        for item in [&completion, &resolution] {
+            record_outcome(&worker_state, item).unwrap();
+            record_outcome(&worker_state, item).unwrap();
+        }
+        relay(&worker_state, 64).unwrap();
+        relay(&coordinator_home.join("state"), 64).unwrap();
+        relay(&coordinator_home.join("state"), 64).unwrap();
+    };
+    relay_burst();
+    fs::write(root_state.join(".lock"), owner.pid.to_string()).unwrap();
+    let output = watcher_checkpoint(&root);
+    assert!(output.status.success(), "{output:?}");
+    let claimed = queue
+        .claim_available(&owner, SystemTime::now(), 8, &processes)
+        .unwrap();
+    assert_eq!(claimed.len(), 2);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(text.matches("signal: relayed parent outcomes").count(), 1);
+    assert!(claimed.iter().all(|item| text.contains(&item.event_id)));
+    assert!(!root_state.join("worker.status").exists());
+    let quiet = watcher_checkpoint(&root);
+    assert_eq!(quiet.status.code(), Some(124), "{quiet:?}");
+    acknowledge(&claimed);
+    relay_burst();
+    relay(&root_state, 64).unwrap();
+    assert!(queue.observe_pending_items().unwrap().is_empty());
+    assert_eq!(watcher_checkpoint(&root).status.code(), Some(124));
+
+    // An attempt can be replaced after its root wake was durable. Historical
+    // wakes remain available for explicit disposition without opening a turn.
+    let historical = MessageEnvelope {
+        message_id: "watcher-historical".into(),
+        ..event
+    };
+    record_outcome(&worker_state, &historical).unwrap();
+    relay(&worker_state, 64).unwrap();
+    relay(&coordinator_home.join("state"), 64).unwrap();
+    relay(&coordinator_home.join("state"), 64).unwrap();
+    relay(&root_state, 64).unwrap();
+    assert_eq!(queue.observe_pending_items().unwrap().len(), 1);
+    let old_attempt = worker.attempt.as_ref().unwrap().id.clone();
+    worker.replace_attempt(&old_attempt, true).unwrap();
+    write_task(&worker_home, &worker);
+    let quiet = watcher_checkpoint(&root);
+    assert_eq!(quiet.status.code(), Some(124), "{quiet:?}");
+    assert_eq!(queue.observe_pending_items().unwrap().len(), 1);
 }
 
 #[test]

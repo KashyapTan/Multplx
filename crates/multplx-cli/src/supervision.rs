@@ -3884,6 +3884,14 @@ fn pending_canonical_handoff(
     state: &Path,
     grace: Duration,
 ) -> Result<Option<String>, ()> {
+    match pending_relayed_handoff(state) {
+        Ok(Some(reason)) => return Ok(Some(reason)),
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("watcher: cannot hand off relayed wake: {error}");
+            return Err(());
+        }
+    }
     let canonical = |signal: &SignalObservation| {
         !signal.append_legacy_wake && !signal.routine_progress && signal.maintainer_relevant
     };
@@ -3895,6 +3903,84 @@ fn pending_canonical_handoff(
         .filter(canonical)
         .collect();
     deliver_watcher_signals(source_root, state, signals)
+}
+
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+struct RelayedWakeHandoffs {
+    owner: Option<multplx_core::process::ProcessIdentity>,
+    events: std::collections::BTreeMap<u64, usize>,
+}
+
+fn pending_relayed_handoff(state: &Path) -> Result<Option<String>, String> {
+    if !state.join("parent-inbox").is_dir() && !state.join("parent-receipts").is_dir() {
+        return Ok(None);
+    }
+    let mut pending = multplx_core::wake::WakeQueue::new(state)
+        .observe_pending_items()
+        .map_err(|error| error.to_string())?;
+    pending.retain(|item| {
+        item.record.kind == multplx_core::wake::WakeKind::Signal
+            && item.record.key.starts_with("message-")
+    });
+    if pending.is_empty() {
+        return Ok(None);
+    }
+    let owner = multplx_core::filesystem::read_bounded_regular(state.join(".lock"), 64)
+        .ok()
+        .and_then(|bytes| std::str::from_utf8(&bytes).ok()?.trim().parse().ok())
+        .and_then(|pid| SystemProcessProbe::default().identity(pid).ok());
+    let path = state.join(".relayed-wake-handoffs");
+    let previous = match multplx_core::filesystem::read_bounded_regular(&path, 4 * 1024 * 1024) {
+        Ok(bytes) => serde_json::from_slice::<RelayedWakeHandoffs>(&bytes)
+            .map_err(|error| error.to_string())?,
+        Err(multplx_core::error::CoreError::Io { source, .. })
+            if source.kind() == std::io::ErrorKind::NotFound =>
+        {
+            RelayedWakeHandoffs::default()
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut handoffs = RelayedWakeHandoffs {
+        owner,
+        ..RelayedWakeHandoffs::default()
+    };
+    if previous.owner == handoffs.owner {
+        pending.retain(|item| {
+            let sequence = item.record.sequence;
+            let observed = item.disposition_history.len();
+            if previous.events.get(&sequence) == Some(&observed) {
+                handoffs.events.insert(sequence, observed);
+                return false;
+            }
+            true
+        });
+    }
+    let current = multplx_domain::lifecycle::parent_channel::current_relayed_wakes(state, &pending);
+    if current.is_empty() {
+        return Ok(None);
+    }
+    let mut ids = Vec::with_capacity(current.len());
+    for item in pending {
+        if current.contains(&item.record.sequence) {
+            handoffs
+                .events
+                .insert(item.record.sequence, item.disposition_history.len());
+            ids.push(item.event_id);
+        }
+    }
+    // This is a watcher handoff marker. The wake owner still claims, records a
+    // disposition and acknowledges each event. A replacement session may replay
+    // any unacknowledged wake left by its predecessor.
+    let bytes = serde_json::to_vec(&handoffs).map_err(|error| error.to_string())?;
+    multplx_core::filesystem::atomic_replace(&path, &bytes, 0o600)
+        .map_err(|error| error.to_string())?;
+    let _ = fs::write(state.join(".heartbeat-streak"), b"0\n");
+    let summary = if ids.len() <= 8 {
+        ids.join(" ")
+    } else {
+        format!("{} and {} more", ids[..8].join(" "), ids.len() - 8)
+    };
+    Ok(Some(format!("signal: relayed parent outcomes {summary}")))
 }
 
 pub(crate) fn watch(_root: &Path, home: &Path, source_root: &Path) -> i32 {
@@ -4130,6 +4216,14 @@ pub(crate) fn watch(_root: &Path, home: &Path, source_root: &Path) -> i32 {
                 eprintln!("watcher: report notification health publication failed: {error}");
                 return 1;
             }
+        }
+        match pending_canonical_handoff(source_root, &state, signal_grace) {
+            Ok(Some(reason)) => {
+                println!("{reason}");
+                return 0;
+            }
+            Ok(None) => {}
+            Err(()) => return 1,
         }
         if file_age(&state.join(".last-check")) >= check_interval {
             let checks = authenticated_checks(&state, source_root);

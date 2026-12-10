@@ -221,6 +221,20 @@ pub struct WakeInboxItem {
     pub acknowledged_at: Option<u64>,
 }
 
+impl WakeInboxItem {
+    fn pending(record: WakeRecord) -> Self {
+        Self {
+            schema: INBOX_SCHEMA.to_owned(),
+            event_id: WakeQueue::event_id(record.sequence),
+            record,
+            claim: None,
+            disposition: None,
+            disposition_history: Vec::new(),
+            acknowledged_at: None,
+        }
+    }
+}
+
 impl WakeRecord {
     /// Construct with delimiter-scrubbed text fields.
     #[must_use]
@@ -663,15 +677,7 @@ impl WakeQueue {
                 }
                 continue;
             }
-            self.write_item(&WakeInboxItem {
-                schema: INBOX_SCHEMA.to_owned(),
-                event_id,
-                record: record.clone(),
-                claim: None,
-                disposition: None,
-                disposition_history: Vec::new(),
-                acknowledged_at: None,
-            })?;
+            self.write_item(&WakeInboxItem::pending(record.clone()))?;
         }
         atomic_replace(&self.queue, b"", 0o600)?;
         Ok(records.len())
@@ -1053,6 +1059,30 @@ impl WakeQueue {
             .scan_items_locked()?
             .into_iter()
             .map(|(_, item)| item)
+            .collect())
+    }
+
+    /// Observe work that has not been acknowledged, including rows awaiting ingestion.
+    /// Read the queue first: ingestion writes inbox items before clearing the queue.
+    /// If both copies are visible, the inbox's claim and disposition take precedence.
+    pub fn observe_pending_items(&self) -> Result<Vec<WakeInboxItem>> {
+        let queued = match read_bounded_regular(&self.queue, MAX_QUEUE_BYTES) {
+            Ok(bytes) => coalesce_inbox_records(&parse_queue_bytes(&bytes)?),
+            Err(CoreError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+                Vec::new()
+            }
+            Err(error) => return Err(error),
+        };
+        let mut items = queued
+            .into_iter()
+            .map(|record| (record.sequence, WakeInboxItem::pending(record)))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        for (_, item) in self.scan_items_locked()? {
+            items.insert(item.record.sequence, item);
+        }
+        Ok(items
+            .into_values()
+            .filter(|item| item.acknowledged_at.is_none())
             .collect())
     }
 

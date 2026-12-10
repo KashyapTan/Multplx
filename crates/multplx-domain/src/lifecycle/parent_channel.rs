@@ -15,6 +15,7 @@ use multplx_core::filesystem::{atomic_replace, read_bounded_regular};
 use multplx_core::identifiers::TaskId;
 use multplx_core::locks::DirectoryLock;
 use multplx_core::process::{ProcessProbe, SystemProcessProbe};
+use multplx_core::wake::{WakeInboxItem, WakeKind, WakeRecord};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -26,6 +27,7 @@ const MAX_INSPECT_RECORDS: usize = 4096;
 const MAX_ACTIVE_RECORDS: usize = 4096;
 const MAX_SWEEP_RECORDS: usize = MAX_ACTIVE_RECORDS * 2;
 const LOCK_TIMEOUT: Duration = Duration::from_secs(2);
+const RECEIPT_ID_PREFIX_BYTES: usize = 64 - 1 - 24;
 
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "kebab-case")]
@@ -239,8 +241,11 @@ fn inbox_record_id(outcome: &ParentOutcome) -> Result<String, String> {
         return Ok(derived);
     }
     let digest = format!("{:x}", Sha256::digest(derived.as_bytes()));
-    let prefix_bytes = 64 - 1 - 24;
-    Ok(format!("{}-{}", &derived[..prefix_bytes], &digest[..24]))
+    Ok(format!(
+        "{}-{}",
+        &derived[..RECEIPT_ID_PREFIX_BYTES],
+        &digest[..24]
+    ))
 }
 
 fn inbox_record_path(directory: &Path, outcome: &ParentOutcome) -> Result<PathBuf, String> {
@@ -865,6 +870,118 @@ fn packet_for_next_hop(incoming: &ParentOutcome, state: &Path) -> Result<ParentO
     })
 }
 
+fn root_notification_payload(event: &MessageEnvelope) -> String {
+    if matches!(
+        event.kind.as_str(),
+        "working" | "paused" | "blocked" | "needs-decision" | "done" | "failed" | "resolved"
+    ) {
+        format!(
+            "report: message={} task={} state={} brief={} summary={}",
+            event.message_id,
+            event.task_id,
+            event.kind,
+            event.brief_revision.unwrap_or_default(),
+            event.summary
+        )
+    } else {
+        format!(
+            "parent-outcome: message={} task={} kind={} summary={}",
+            event.message_id, event.task_id, event.kind, event.summary
+        )
+    }
+}
+
+fn original_sender(outcome: &ParentOutcome) -> (&str, &str) {
+    outcome
+        .hops
+        .first()
+        .map(|hop| (hop.sender_id.as_str(), hop.sender_state.as_str()))
+        .unwrap_or((&outcome.route.sender_id, &outcome.route.sender_state))
+}
+
+/// Match pending wakes to root inbox records or retained delivery receipts.
+/// Read the original reporter's revision from the frozen route, including
+/// shared coordinator states. Same-home reports already have a status path.
+pub fn current_relayed_wakes(state: &Path, pending: &[WakeInboxItem]) -> BTreeSet<u64> {
+    let mut candidates = pending
+        .iter()
+        .filter(|item| item.record.kind == WakeKind::Signal)
+        .filter_map(|item| {
+            let id = item.record.key.strip_prefix("message-")?;
+            TaskId::parse(id).ok()?;
+            Some((id, &item.record))
+        })
+        .collect::<BTreeMap<_, _>>();
+    let mut current = BTreeSet::new();
+    if candidates.is_empty() {
+        return current;
+    }
+    for (directory, prefix) in [
+        (inbox(state), ""),
+        (state.join("parent-receipts"), "parent-inbox-"),
+    ] {
+        let Ok(entries) = fs::read_dir(directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(stem) = name
+                .to_str()
+                .and_then(|name| name.strip_prefix(prefix)?.strip_suffix(".json"))
+            else {
+                continue;
+            };
+            // Receipt filenames may have a truncated prefix for long IDs.
+            if !candidates
+                .keys()
+                .any(|id| stem.starts_with(&id[..id.len().min(RECEIPT_ID_PREFIX_BYTES)]))
+            {
+                continue;
+            }
+            let Ok(outcome) = read_outcome(&entry.path()) else {
+                continue;
+            };
+            let Some(wake) = candidates.get(outcome.event.message_id.as_str()) else {
+                continue;
+            };
+            let (sender, sender_state) = original_sender(&outcome);
+            let sender_state = Path::new(sender_state);
+            let expected = WakeRecord::new(
+                wake.epoch,
+                wake.sequence,
+                WakeKind::Signal,
+                &wake.key,
+                &root_notification_payload(&outcome.event),
+            );
+            if **wake != expected
+                || outcome.route.recipient_id != outcome.route.root_id
+                || !same_path(Path::new(&outcome.route.recipient_state), state)
+                || validate_route_target(&outcome.route).is_err()
+                || sender != outcome.event.task_id
+                || same_path(sender_state, state)
+            {
+                continue;
+            }
+            if let Ok(task) = task_record(sender_state, sender)
+                && let Some(parent) = task.parent_id.as_deref()
+                && task.root_id.as_deref() == Some(outcome.route.root_id.as_str())
+                && record_state(&task).is_ok_and(|path| same_path(&path, sender_state))
+                && outcome
+                    .event
+                    .validate_current(&task, sender, parent)
+                    .is_ok()
+            {
+                current.insert(wake.sequence);
+                candidates.remove(outcome.event.message_id.as_str());
+                if candidates.is_empty() {
+                    return current;
+                }
+            }
+        }
+    }
+    current
+}
+
 fn promote_inbox_record(state: &Path, path: &Path) -> Result<bool, String> {
     let mut incoming = read_outcome(path)?;
     if incoming.delivery == DeliveryState::Delivered {
@@ -879,42 +996,17 @@ fn promote_inbox_record(state: &Path, path: &Path) -> Result<bool, String> {
         rewrite(path, &incoming)?;
     }
     if incoming.route.recipient_id == incoming.route.root_id {
-        let payload = if matches!(
-            incoming.event.kind.as_str(),
-            "working" | "paused" | "blocked" | "needs-decision" | "done" | "failed" | "resolved"
-        ) {
-            format!(
-                "report: message={} task={} state={} brief={} summary={}",
-                incoming.event.message_id,
-                incoming.event.task_id,
-                incoming.event.kind,
-                incoming.event.brief_revision.unwrap_or_default(),
-                incoming.event.summary
-            )
-        } else {
-            format!(
-                "parent-outcome: message={} task={} kind={} summary={}",
-                incoming.event.message_id,
-                incoming.event.task_id,
-                incoming.event.kind,
-                incoming.event.summary
-            )
-        };
         // Relaying replaces the route with each coordinator's route. The
         // first receipt retains the original reporting task's authoritative state.
-        let (sender_id, sender_state) = incoming
-            .hops
-            .first()
-            .map(|hop| (&hop.sender_id, &hop.sender_state))
-            .unwrap_or((&incoming.route.sender_id, &incoming.route.sender_state));
-        if sender_id != &incoming.event.task_id {
+        let (sender_id, sender_state) = original_sender(&incoming);
+        if sender_id != incoming.event.task_id {
             return Err("parent outcome original sender conflicts with reporting task".into());
         }
         crate::operational_input::publish_report_notification_from(
             state,
             Path::new(sender_state),
             &incoming.event,
-            &payload,
+            &root_notification_payload(&incoming.event),
             SystemTime::now(),
             &SystemProcessProbe::default(),
         )?;

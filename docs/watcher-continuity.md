@@ -70,6 +70,12 @@ The nudge creates no recoverable state and no listener process; the append-only 
 
 ## Signal precedence
 
+Relayed parent outcomes can close the root watcher from the canonical wake queue or durable inbox, even when the root has no status file for the reporting task.
+The watcher checks the original reporting attempt and brief through the parent channel's route receipt and hands off current, unacknowledged events already available in the same scan as one reason.
+The same session's successive watcher cycles suppress repeat handoffs for those event IDs until the wake owner resumes an acknowledged wait.
+A replacement session can receive any remaining current events, and a failed handoff leaves the original wake available for recovery.
+The wake owner still records a disposition and acknowledges each event separately.
+
 `bin/mx-classify-lib.sh` is the single owner of same-moment signal precedence used by the watcher, native push handler, current-state reader, and away-mode classifier.
 A native runtime blocker closes the watcher cycle immediately even while attributed validation continues, while a schema-valid terminal report cannot be hidden by regex-only busy text.
 The resulting wake lets the orchestrator report both the blocker and any concurrent validation progress without waiting for that validation to finish.

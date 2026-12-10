@@ -388,10 +388,12 @@ export default function (pi: ExtensionAPI) {
       if (settled) return;
       settled = true;
       resolveClosed();
-      settleReadiness(false);
+      const classification = classifyClose(stdout, stderr, code, signal);
+      // Retained work can close the watcher before the arm observes its beacon.
+      // The actionable handoff already proves that this cycle reached the queue.
+      settleReadiness(classification.kind === "actionable");
       releaseChild();
       if (stopping) return;
-      const classification = classifyClose(stdout, stderr, code, signal);
       const predecessor = String(armChild.pid ?? "");
       if (classification.kind === "actionable") {
         retryFailures = 0;
