@@ -231,6 +231,27 @@ fn inbox(state: &Path) -> PathBuf {
     state.join("parent-inbox")
 }
 
+fn lock_ingress(state: &Path) -> Result<DirectoryLock, String> {
+    DirectoryLock::acquire_wait(
+        state.join(".parent-channel-ingress.lock"),
+        &SystemProcessProbe::default(),
+        LOCK_TIMEOUT,
+    )
+    .map_err(|error| error.to_string())
+}
+
+fn lock_inbox_directory(directory: &Path) -> Result<Option<DirectoryLock>, String> {
+    directory
+        .parent()
+        .filter(|_| {
+            directory
+                .file_name()
+                .is_some_and(|name| name == "parent-inbox")
+        })
+        .map(lock_ingress)
+        .transpose()
+}
+
 fn record_path(directory: &Path, message_id: &str) -> Result<PathBuf, String> {
     TaskId::parse(message_id.to_owned()).map_err(|error| error.to_string())?;
     Ok(directory.join(format!("{message_id}.json")))
@@ -378,6 +399,10 @@ fn write_immutable(path: &Path, record: &ParentOutcome) -> Result<(), String> {
 }
 
 fn rewrite(path: &Path, record: &ParentOutcome) -> Result<(), String> {
+    let directory = path
+        .parent()
+        .ok_or("parent-channel record has no directory")?;
+    let _ingress = lock_inbox_directory(directory)?;
     atomic_replace(
         path,
         &serde_json::to_vec_pretty(record).map_err(|error| error.to_string())?,
@@ -393,6 +418,7 @@ fn archive_delivered(path: &Path, record: &ParentOutcome) -> Result<(), String> 
     let state = directory
         .parent()
         .ok_or("parent-channel record has no state")?;
+    let _ingress = lock_inbox_directory(directory)?;
     let direction = directory
         .file_name()
         .and_then(|value| value.to_str())
@@ -1050,13 +1076,10 @@ fn deliver_outbox_record_with_fault(path: &Path, fault_after_inbox: bool) -> Res
             target
         }
     };
-    let _ingress_lock = DirectoryLock::acquire_wait(
-        target.join(".parent-channel-ingress.lock"),
-        &SystemProcessProbe::default(),
-        LOCK_TIMEOUT,
-    )
-    .map_err(|error| error.to_string())?;
-    write_immutable(&inbox_record_path(&inbox(&target), &outgoing)?, &outgoing)?;
+    {
+        let _ingress = lock_ingress(&target)?;
+        write_immutable(&inbox_record_path(&inbox(&target), &outgoing)?, &outgoing)?;
+    }
     if fault_after_inbox {
         return Err("injected parent-channel fault after inbox publication".into());
     }
@@ -1102,6 +1125,18 @@ fn records(directory: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(paths)
 }
 
+fn inbox_records(state: &Path) -> Result<Vec<PathBuf>, String> {
+    let directory = inbox(state);
+    if !directory.try_exists().map_err(|error| error.to_string())? {
+        return Ok(Vec::new());
+    }
+    // An atomic publisher may have a temporary file in this directory.
+    // Snapshot under the publication lock and release it before relay can
+    // send to a different home's inbox.
+    let _ingress = lock_ingress(state)?;
+    records(&directory)
+}
+
 fn inspect_unlocked(state: &Path) -> Result<ParentChannelHealth, String> {
     let mut health = ParentChannelHealth {
         observed_epoch: now_epoch(),
@@ -1113,7 +1148,7 @@ fn inspect_unlocked(state: &Path) -> Result<ParentChannelHealth, String> {
         health.archived_inbox = counters.inbox;
         health.delivered_outbox = usize::try_from(counters.outbox).unwrap_or(usize::MAX);
     }
-    let inbox_records = records(&inbox(state))?;
+    let inbox_records = inbox_records(state)?;
     let outbox_records = records(&outbox(state))?;
     let total = inbox_records.len().saturating_add(outbox_records.len());
     health.scan_truncated = total > MAX_INSPECT_RECORDS;
@@ -1180,7 +1215,7 @@ pub fn relay(state: &Path, limit: usize) -> Result<ParentChannelHealth, String> 
     .map_err(|error| error.to_string())?;
     let mut progressed = 0;
     let mut last_error = None;
-    let candidates = records(&inbox(&state))?
+    let candidates = inbox_records(&state)?
         .into_iter()
         .map(|path| {
             (
@@ -1642,6 +1677,44 @@ mod tests {
             acknowledgement: Acknowledgement::Pending,
             automatic_wake: None,
         }
+    }
+
+    #[test]
+    fn relay_snapshots_the_inbox_after_ingress_publication_and_rejects_foreign_entries() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("root");
+        let child = temp.path().join("child");
+        let state = root.join("state");
+        let child_state = child.join("state");
+        fs::create_dir_all(inbox(&state)).unwrap();
+        let worker = task("worker", &child, &root_id(&root), &root, &state, &root);
+        write_task(&child_state, &worker);
+        let event = envelope(&worker, "concurrent-ingress", "needs-decision");
+        let prepared = prepare_outcome(&child_state, &event).unwrap();
+
+        let publisher = lock_ingress(&state).unwrap();
+        let staging = inbox(&state).join(".mx-atomic.staging");
+        fs::write(&staging, serde_json::to_vec(&prepared).unwrap()).unwrap();
+        let blocked = relay(&state, 1).unwrap_err();
+        assert!(blocked.contains("lock is held"), "{blocked}");
+        assert!(!state.join(".wake-queue").exists());
+        fs::rename(
+            &staging,
+            inbox_record_path(&inbox(&state), &prepared).unwrap(),
+        )
+        .unwrap();
+        drop(publisher);
+
+        assert_eq!(relay(&state, 1).unwrap().relayed_this_tick, 1);
+        assert_eq!(
+            crate::operational_input::read_message_envelope(&state, &event.message_id).unwrap(),
+            event
+        );
+        let foreign = inbox(&state).join("foreign");
+        fs::write(&foreign, b"unknown record").unwrap();
+        let error = relay(&state, 1).unwrap_err();
+        assert!(error.contains("queue contains a foreign entry"), "{error}");
+        assert_eq!(fs::read(&foreign).unwrap(), b"unknown record");
     }
 
     #[test]
