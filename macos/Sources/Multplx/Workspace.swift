@@ -293,7 +293,7 @@ private struct WorkspaceView: View {
                     .accessibilityIdentifier("workspace-activity")
                 if !workspace.demo {
                     Button { workspace.sheet = .setup } label: {
-                        Image(systemName: "gearshape")
+                        Image(systemName: "slider.horizontal.3")
                     }
                     .help("Workspace settings").accessibilityLabel("Workspace settings")
                     .accessibilityIdentifier("workspace-setup")
