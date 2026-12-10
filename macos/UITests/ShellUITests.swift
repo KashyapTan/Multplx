@@ -76,27 +76,39 @@ extension MultplxUITests {
         let helperID = "com.kashyaptan.multplx.fullscreen-fixture"
         XCTAssertEqual(NSWorkspace.shared.frontmostApplication?.bundleIdentifier, helperID)
 
-        fullscreen.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: menuX - fullscreen.frame.minX, dy: 1)).hover()
+        let fullscreenOrigin = fullscreen.coordinate(withNormalizedOffset: .zero)
+        let fullscreenFrame = fullscreen.frame
+        func click(at element: XCUIElement) {
+            // XCTest activates the element's app for a direct click. Keep the event in the fullscreen fixture.
+            let frame = element.frame
+            fullscreenOrigin.withOffset(CGVector(dx: frame.midX - fullscreenFrame.minX,
+                                                 dy: frame.midY - fullscreenFrame.minY)).click()
+        }
+        fullscreenOrigin.withOffset(CGVector(dx: menuX - fullscreenFrame.minX, dy: 1)).hover()
         let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: statusItem)
         XCTAssertEqual(XCTWaiter.wait(for: [hittable], timeout: 5), .completed)
-        statusItem.click()
+        click(at: statusItem)
         let open = app.buttons["Open workspace"]
         XCTAssertTrue(open.waitForExistence(timeout: 5))
         XCTAssertTrue(open.isHittable)
         XCTAssertEqual(NSWorkspace.shared.frontmostApplication?.bundleIdentifier, helperID)
         let bundleID = "com.kashyaptan.multplx"
         let pid = try XCTUnwrap(NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first).processIdentifier
-        let onscreen = try XCTUnwrap(CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]])
-        XCTAssertTrue(onscreen.contains { window in
-            guard window[kCGWindowOwnerPID as String] as? pid_t == pid,
-                  window[kCGWindowLayer as String] as? Int == NSWindow.Level.popUpMenu.rawValue,
-                  let bounds = window[kCGWindowBounds as String] as? [String: Any],
-                  let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return false }
-            return fullscreen.frame.contains(frame)
-        }, "WindowServer did not show the activity popup in the fullscreen window's display")
+        let popupLevel = NSWindow.Level.popUpMenu.rawValue
+        let onscreen = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+            return windows.contains { window in
+                guard window[kCGWindowOwnerPID as String] as? pid_t == pid,
+                      window[kCGWindowLayer as String] as? Int == popupLevel,
+                      let bounds = window[kCGWindowBounds as String] as? [String: Any],
+                      let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return false }
+                return fullscreenFrame.contains(frame)
+            }
+        })
+        XCTAssertEqual(XCTWaiter.wait(for: [onscreen], timeout: 5), .completed,
+                       "WindowServer did not show the activity popup in the fullscreen window's display")
 
-        app.buttons["status-tab-completed"].click()
+        click(at: app.buttons["status-tab-completed"])
         XCTAssertTrue(app.buttons["status-task-/sample/Multplx#task:docs"].waitForExistence(timeout: 5))
         XCTAssertEqual(NSWorkspace.shared.frontmostApplication?.bundleIdentifier, helperID)
 

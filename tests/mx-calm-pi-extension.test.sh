@@ -1959,26 +1959,16 @@ JS
 
   tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" -l "/calm"
   tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" M-s
-  wait_for_text "$restored_snapshot" "CALM_E2E_OUTPUT" "/tmp/active-probe.status" || {
+  # Pi can publish earlier rows while the rest of the transcript is still being redrawn.
+  wait_for_text "$restored_snapshot" \
+    "CALM_E2E_OUTPUT" "mx_watch_arm_pi" "MULTPLX WATCHER WAKE: signal: /tmp/probe.status" \
+    "CURRENT_WATCHER_E2E /tmp/active-probe.status" "CURRENT_TURN_END_E2E" \
+    "CURRENT_AWAY_E2E" "CURRENT_FROM_MULTPLX_E2E" "CURRENT_LAUNCH_BRIEF_E2E" \
+    "Warning: CALM_TRANSIENT_DIAGNOSTIC" " Error:" "Thinking..." "sample.txt:1:CALM_EXPORT_GREP" || {
     cat "$restored_snapshot" >&2
-    fail "second /calm did not restore both tool result output and the synthetic row received while Calm was active"
+    fail "second /calm did not restore tools, diagnostics, and every operational row in the same frame"
   }
-  assert_contains "$(cat "$restored_snapshot")" "mx_watch_arm_pi" "second /calm did not restore the Multplx watcher tool shell"
-  assert_contains "$(cat "$restored_snapshot")" "MULTPLX WATCHER WAKE: signal: /tmp/probe.status" "second /calm did not restore the synthetic Multplx user row"
-  for restored in \
-    CURRENT_WATCHER_E2E \
-    CURRENT_TURN_END_E2E \
-    CURRENT_AWAY_E2E \
-    CURRENT_FROM_MULTPLX_E2E \
-    CURRENT_LAUNCH_BRIEF_E2E
-  do
-    assert_contains "$(cat "$restored_snapshot")" "$restored" "second /calm did not restore current operational kind $restored"
-  done
-  assert_contains "$(cat "$restored_snapshot")" "Warning: CALM_TRANSIENT_DIAGNOSTIC" "second /calm dropped a transient diagnostic"
-  assert_contains "$(cat "$restored_snapshot")" " Error:" "second /calm dropped the synthetic delivery diagnostic"
   assert_not_contains "$(cat "$restored_snapshot")" "Navigated to selected point" "second /calm added a navigation status row"
-  assert_contains "$(cat "$restored_snapshot")" "Thinking..." "second /calm did not restore Pi's collapsed thinking labels"
-  assert_contains "$(cat "$restored_snapshot")" "sample.txt:1:CALM_EXPORT_GREP" "/calm changed the active Ctrl+O expansion state"
 
   hash_after=$(shasum -a 256 "$session_file" | awk '{print $1}')
   [ "$hash_before" = "$hash_after" ] || fail "/calm changed the persisted session or context data"
