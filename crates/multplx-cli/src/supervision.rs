@@ -4607,14 +4607,17 @@ pub(crate) fn supervise_daemon(
         if watcher_override.is_none() {
             watcher.arg("watch");
         }
+        let handoff_owner = relayed_wake::owner(&state);
         let output = watcher
             .env("MX_HOME", home)
             .env("MX_STATE_OVERRIDE", &state)
             .env("MX_RUST_SOURCE_ROOT", source_root)
+            .env(relayed_wake::DEFER_RECEIPT, "1")
             .output();
         match output {
             Ok(output) => {
-                let reason = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+                let watcher_output = String::from_utf8_lossy(&output.stdout);
+                let reason = relayed_wake::public_output(watcher_output.trim());
                 let line = format!(
                     "[{}] watcher rc={:?} {}\n",
                     now_epoch(),
@@ -4631,16 +4634,23 @@ pub(crate) fn supervise_daemon(
                     || reason.starts_with("stale:")
                 {
                     let escalation = state.join(".subsuper-escalations");
-                    let _ = OpenOptions::new()
+                    let appended = OpenOptions::new()
                         .create(true)
                         .append(true)
                         .open(escalation)
-                        .and_then(|mut file| {
+                        .and_then(|mut file| -> std::io::Result<()> {
                             std::io::Write::write_all(
                                 &mut file,
                                 format!("{}\t{}\n", now_epoch(), reason).as_bytes(),
-                            )
+                            )?;
+                            file.sync_data()
                         });
+                    if appended.is_ok()
+                        && let Err(error) =
+                            relayed_wake::record_output(&state, handoff_owner, &watcher_output)
+                    {
+                        eprintln!("supervisor: cannot record durable watcher handoff: {error}");
+                    }
                 }
                 let _ = flush(&state);
             }

@@ -74,6 +74,7 @@ Relayed parent outcomes can close the root watcher from the canonical wake queue
 The relay takes a stable inbox snapshot under the publication lock before checking for foreign entries.
 The watcher checks the original reporting attempt and brief through the parent channel's route receipt and uses the configured signal grace to coalesce current, unacknowledged events before handing them off as one reason.
 Manual arms, checkpoints, and the Claude and Cursor hooks record a handoff after their final output flushes successfully.
+The away-mode supervisor records a handoff after saving its escalation for terminal delivery.
 The same session's successive cycles suppress recorded event IDs until the wake owner resumes an acknowledged wait.
 A failed publication leaves the original wake available to the next arm or Stop hook, and a replacement session can receive any remaining current events.
 Pi verifies its successor before reporting readiness if an initial retained event closes the watcher immediately.

@@ -88,8 +88,15 @@ pub(super) fn snapshot(state: &Path) -> Result<Option<String>, String> {
     };
     let group = serde_json::to_string(&events).map_err(|error| error.to_string())?;
     Ok(Some(format!(
-        "{GROUP_PREFIX}{group}\nsignal: relayed parent outcomes {summary}{suffix}"
+        "signal: relayed parent outcomes {summary}{suffix}\n{GROUP_PREFIX}{group}"
     )))
+}
+
+pub(super) fn public_output(text: &str) -> String {
+    text.lines()
+        .filter(|line| !line.starts_with(GROUP_PREFIX))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn parse_group(text: &str) -> Result<Option<Events>, String> {
@@ -160,6 +167,17 @@ fn record(
     atomic_replace(state.join(RECEIPT), &bytes, 0o600).map_err(|error| error.to_string())
 }
 
+pub(super) fn record_output(
+    state: &Path,
+    expected_owner: Option<ProcessIdentity>,
+    group_source: &str,
+) -> Result<(), String> {
+    if let Some(group) = parse_group(group_source)? {
+        record(state, expected_owner, group)?;
+    }
+    Ok(())
+}
+
 // Pipe publication and a durable receipt have different failure boundaries.
 // A writer that fails before flushing leaves the exact group eligible for a
 // new handoff. An acknowledged event remains settled through the wake inbox.
@@ -210,6 +228,21 @@ pub(super) fn record_native(state: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escalation_display_preserves_the_public_signal_without_group_metadata() {
+        let signal = "signal: relayed parent outcomes wake-00000000000000000001";
+        let output =
+            format!("{signal}\nrelayed-wake-events: {{\"wake-00000000000000000001\":0}}\n");
+        assert_eq!(public_output(&output), signal);
+        assert_eq!(
+            parse_group(&output)
+                .unwrap()
+                .unwrap()
+                .get("wake-00000000000000000001"),
+            Some(&0)
+        );
+    }
 
     #[test]
     fn failed_output_does_not_record_a_relay_group() {
