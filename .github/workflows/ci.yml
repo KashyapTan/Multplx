@@ -56,6 +56,11 @@ jobs:
       - name: Verify bundle and branding, then run Swift unit and integration tests
         id: swift_tests
         run: ./macos/test-bundle.sh --swift-tests macos/dist/Multplx.app --enable-code-coverage
+      - name: Verify the bundled Pi extension
+        run: |
+          set -euo pipefail
+          tar -xOf macos/dist/Multplx.app/Contents/Resources/package.tar.gz \
+            package/runtime/.pi/extensions/mx-native-chat.ts | cmp .pi/extensions/mx-native-chat.ts -
       - name: Report Swift line coverage
         if: ${{ !cancelled() && steps.swift_tests.outcome == 'success' }}
         run: |
@@ -106,6 +111,49 @@ jobs:
             ${{ runner.temp }}/multplx-native-ui-tests.json
             ${{ runner.temp }}/multplx-native-ui-attachments
           if-no-files-found: warn
+
+  mac-pi:
+    name: Pi CLI compatibility on macOS
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.14.1'
+      - name: Install runtime test dependencies
+        run: |
+          set -euo pipefail
+          command -v rg >/dev/null || brew install ripgrep
+          command -v tmux >/dev/null || brew install tmux
+          test -x '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' || brew install --cask google-chrome
+      - name: Build release workspace
+        run: cargo build --release --workspace --locked
+      - name: Verify both Pi CLI versions with isolated fixtures
+        run: |
+          set -euo pipefail
+          fixture=$(mktemp -d "$RUNNER_TEMP/multplx-pi.XXXXXXXX")
+          trap 'rm -rf "$fixture"' EXIT
+          pids=()
+          for version in 0.81.1 1.9.0; do
+            (
+              prefix="$fixture/$version"
+              npm install -g --ignore-scripts --no-audit --no-fund --prefix "$prefix" "@earendil-works/pi-coding-agent@$version"
+              export PATH="$prefix/bin:$PATH"
+              test "$(pi --version)" = "$version"
+              target/release/mx test-run tests/mx-calm-pi-extension.test.sh
+              if [[ $version == 1.9.0 ]]; then
+                python3 macos/Tests/Fixtures/pi-native-controls.py
+              else
+                MX_MAC_PI_LEGACY_FIXTURE=1 python3 macos/Tests/Fixtures/pi-native-controls.py
+              fi
+            ) >"$fixture/$version.log" 2>&1 &
+            pids+=("$!")
+          done
+          status=0
+          for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+          cat "$fixture/0.81.1.log" "$fixture/1.9.0.log"
+          exit "$status"
 
   rust:
     # The existing required macOS check remains the final artifact consumer.

@@ -147,11 +147,15 @@ In a launcher-managed Codex session, Chat and its Console share the same convers
 In a managed Codex terminal, `/model` and `/effort` open Codex's own model and reasoning picker.
 Claude Code 2.1.332 can show commands visible in the live completion menu and provides session-only model and reasoning changes through its verified tmux pane.
 Other Claude versions use their own terminal menus.
-Pi offers native model and thinking controls when its trusted Multplx extension is active in the primary session.
+Pi 1.9.0 offers native model and thinking controls when its trusted Multplx extension is active in the primary session.
 The extension queries the current Pi model registry and command inventory, and choices apply to that same process and saved session.
 Use `/model` and `/thinking` directly in a Pi terminal when the extension is unavailable.
 Cursor Agent 2026.10.01-e373342 can show commands visible in its live completion menu.
-Cursor exposes its model and reasoning variants through the provider’s `/model` menu and handles workspace consent and approvals in the console.
+On that version, Multplx can show the visible model choices and effective selection from Cursor’s live picker when it can verify the idle terminal.
+Changing the model also saves it as Cursor’s default and requires confirmation.
+Use Cursor’s `/model` menu for additional pages and reasoning parameters.
+Cursor’s **Permissions** view can show read-only sandbox, Auto-review, and Run Everything status from the live menu.
+Use the provider consoles to review Claude’s permission rules, respond to approvals, or change Cursor’s permission settings.
 When a live menu cannot be identified, use the provider’s terminal directly.
 For supported model and reasoning pickers, Multplx opens the menu in the verified terminal after checking that its composer is empty and recognizes the selected completion.
 Worker chat and Graph use the selected worker's harness and exact task attempt, including workers owned by nested coordinators.

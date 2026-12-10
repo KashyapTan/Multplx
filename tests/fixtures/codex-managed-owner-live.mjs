@@ -1,5 +1,6 @@
 // Real Codex CLI with a synthetic localhost Responses model and disposable homes.
 // Usage: node tests/fixtures/codex-managed-owner-live.mjs ABS_REPO ABS_CODEX [ABS_MX]
+// Set MX_TEST_SWIFT_CODEX=1 to exercise approvals and settings through ChatController.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -328,6 +329,32 @@ const init = {
   capabilities: { experimentalApi: true, requiredHumanApproval: true },
 };
 const tmux = (...args) => run('tmux', ['-S', lab + '/tmux.sock', ...args]);
+const testSwift = process.env.MX_TEST_SWIFT_CODEX === '1';
+
+async function runSwiftController() {
+  const testEnv = {
+    ...process.env,
+    MX_TEST_INSTALLED_CODEX_HOME: home,
+    MX_TEST_INSTALLED_CODEX_PROVIDER_HOME: provider,
+    MX_TEST_INSTALLED_CODEX_BINARY: binary,
+    MX_TEST_INSTALLED_CODEX_PATH: env.PATH,
+  };
+  const child = start(
+    '/bin/bash',
+    [source + '/macos/test.sh', '--filter', 'installedCodexConnectsChatToThePackagedLauncher'],
+    { cwd: source, env: testEnv },
+  );
+  const [code, signal] = await new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('exit', (...result) => resolve(result));
+  });
+  assert.equal(code, 0, signal ?? fs.readFileSync(lab + '/process.log', 'utf8'));
+  assert.match(
+    fs.readFileSync(lab + '/process.log', 'utf8'),
+    /installedCodexConnectsChatToThePackagedLauncher\(\) passed/,
+  );
+}
+
 function terminate(route) {
   try {
     process.kill(route.owner.pid, 'SIGTERM');
@@ -382,6 +409,14 @@ try {
     'the launcher kept the startup approval pending for a human',
   );
   assert.equal(main('--mx-app-server').status, 3, 'second writer must be refused');
+  if (testSwift) {
+    await runSwiftController();
+    assert.equal(
+      requests.length,
+      2,
+      'only startup and its approved tool completion reached the model',
+    );
+  }
   const wire = rpcWire(firstRoute);
   await Promise.race([
     wire.connected,
@@ -396,15 +431,17 @@ try {
       .id,
     firstRoute.thread,
   );
-  await wait(
-    () => wire.events.some((event) => event.method === 'item/commandExecution/requestApproval'),
-    'pending startup approval replay',
-  );
-  const startupApproval = wire.events.find(
-    (event) => event.method === 'item/commandExecution/requestApproval',
-  );
-  assert.equal(startupApproval.params.threadId, firstRoute.thread);
-  wire.reply(startupApproval.id, { decision: 'accept' });
+  if (!testSwift) {
+    await wait(
+      () => wire.events.some((event) => event.method === 'item/commandExecution/requestApproval'),
+      'pending startup approval replay',
+    );
+    const startupApproval = wire.events.find(
+      (event) => event.method === 'item/commandExecution/requestApproval',
+    );
+    assert.equal(startupApproval.params.threadId, firstRoute.thread);
+    wire.reply(startupApproval.id, { decision: 'accept' });
+  }
   await wait(
     () => completions.includes('startup'),
     'managed startup completed after user approval',
@@ -612,7 +649,7 @@ try {
   fs.writeFileSync(
     lab + '/success.json',
     JSON.stringify(
-      { firstRoute, original, adoptedRoute, phases: completions, wakeRequests },
+      { firstRoute, original, adoptedRoute, phases: completions, wakeRequests, testSwift },
       null,
       2,
     ),

@@ -621,11 +621,11 @@ final class ChatController: ObservableObject {
         guard let provider = primaryProvider, let home else { return nil }
         let generation = replayConnection
         let terminalTarget = target
-        let scope = provider == .codex ? rpc.flatMap { rpc in
+        let scope = provider == .codex && status.canSend ? rpc.flatMap { rpc in
             target.map { NativeCodexScope(rpc: rpc, target: $0, home: home) }
         } : nil
         let discover: (() async throws -> NativeSlashCapabilities)?
-        if let scope, status.canSend {
+        if let scope {
             discover = { [weak self] in
                 guard let self else { throw ChatFailure.unavailable("The Codex connection closed.") }
                 return try await self.codexCapabilities(scope)
@@ -665,7 +665,7 @@ final class ChatController: ObservableObject {
         return ComposerSlashContext(provider: provider, capabilities: discover, consoleCommands: consoleCommands,
                                     terminalSuggestions: provider != .codex,
                                     sourceID: generation, revision: slashInventoryRevision,
-                                    supportsPermissions: scope != nil && slashPermissionState != nil) { [weak self] invocation in
+                                    supportsPermissions: provider == .cursor || (scope != nil && slashPermissionState != nil)) { [weak self] invocation in
             guard let self, self.home == home, self.primaryProvider == provider, self.replayConnection == generation else {
                 throw ChatFailure.unavailable("The orchestrator session changed. Reopen its command menu.")
             }
@@ -1060,7 +1060,7 @@ final class ChatController: ObservableObject {
     private func verifySlashThread(_ scope: NativeCodexScope) async throws {
         let (rpc, target, home) = (scope.rpc, scope.target, scope.home)
         guard try await target.verified(in: home.appendingPathComponent("state"), environment: environment),
-              self.home == home, self.rpc === rpc, self.target == target, ChatRuntime.target(home: home) == target else {
+              status.canSend, self.home == home, self.rpc === rpc, self.target == target, ChatRuntime.target(home: home) == target else {
             throw ChatFailure.unavailable("The Codex session changed. Reopen the command menu.")
         }
         try Task.checkCancellation()

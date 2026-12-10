@@ -647,7 +647,7 @@ private struct ComposerTextInput: NSViewRepresentable {
         if context.coordinator.focusRequest != focusRequest {
             context.coordinator.focusRequest = focusRequest
             DispatchQueue.main.async { [weak editor] in
-                guard let editor, let window = editor.window, window.isKeyWindow, window.attachedSheet == nil else { return }
+                guard let editor, let window = editor.window, window.attachedSheet == nil else { return }
                 window.makeFirstResponder(editor)
             }
         }

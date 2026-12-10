@@ -12,9 +12,10 @@ extension ChatRuntime {
     @MainActor
     static func cursorTerminalSetting(_ invocation: SlashInvocation, home: URL,
                                       environment: [String: String]) async throws -> SlashResult? {
-        guard invocation.name == "model", invocation.arguments.isEmpty,
+        guard ["model", "permissions"].contains(invocation.name), invocation.arguments.isEmpty,
               let pane = try? await PrimarySlashPane.connect(provider: .cursor, home: home, environment: environment),
               let adapter = CursorTerminalCommands(pane: pane) else { return nil }
+        if invocation.name == "permissions" { return try await adapter.permissionStatus().map(SlashResult.setting) }
         return try await adapter.modelSetting().map(SlashResult.setting)
     }
 }
@@ -85,6 +86,28 @@ struct CursorTerminalCommands {
                                     sections: [NativeSettingSection(id: "model", options: options)]) { id in
             guard let choice = original.choices.first(where: { $0.id == id }), choice.id != current.id else { throw unavailable }
             try await transaction { try await applyModel(choice, original: original) }
+        }
+    }
+
+    func permissionStatus() async throws -> NativeSettingRequest? {
+        let controls = [("sandbox", "Sandbox"), ("auto-review", "Auto-review"), ("run-everything", "Run Everything")]
+        let options = try await transaction {
+            var options: [NativeSettingOption] = []
+            for (name, title) in controls {
+                let draft = "/" + name
+                try await typeCommand(draft)
+                let completion = try await observe(draft: draft)
+                guard completion.menu.selected == name,
+                      let detail = completion.menu.commands.first(where: { $0.name == name })?.detail else { throw unavailable }
+                try await send(Array(repeating: "BSpace", count: draft.count), from: completion, draft: draft)
+                try await waitForEmptyComposer()
+                options.append(NativeSettingOption(id: name, title: title, detail: detail, isEnabled: false))
+            }
+            return options
+        }
+        return NativeSettingRequest(title: "Cursor permissions", detail: "Live status from Cursor. Open its console to review or change these controls.",
+                                    sections: [NativeSettingSection(id: "permissions", options: options)]) { _ in
+            throw ChatFailure.unavailable("Review permissions in the Cursor console.")
         }
     }
 

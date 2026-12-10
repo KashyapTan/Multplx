@@ -81,6 +81,29 @@ struct ProviderNativeControlsTests {
         #expect(SlashTerminalScreen(open + "\nWorkspace Trust Required", y: 8).cursorCompletions(draft: "/") == nil)
     }
 
+    @Test func cursorModelMenuRequiresStyledCurrentAndHighlightedRows() throws {
+        let screen = """
+            → Plan, search, build anything
+
+
+            Available models
+
+            Filter:
+
+                GPT-5
+             →  GPT-5.1
+
+            Type to filter • Enter to select • Tab to edit
+            """
+        let styled = screen.replacingOccurrences(of: "    GPT-5\n", with: "    \u{001b}[32mGPT-5\u{001b}[39m\n")
+            .replacingOccurrences(of: " →  GPT-5.1", with: " \u{001b}[36m→ \u{001b}[39m \u{001b}[36mGPT-5.1\u{001b}[39m")
+        let menu = try #require(SlashTerminalScreen(screen, y: 10).cursorModelMenu(styled: styled))
+        #expect(menu.current?.title == "GPT-5")
+        #expect(menu.selected?.title == "GPT-5.1")
+        #expect(SlashTerminalScreen(screen, y: 10).cursorModelMenu(styled: screen) == nil)
+        #expect(SlashTerminalScreen(screen + "\nRun this command?", y: 11).cursorModelMenu(styled: styled) == nil)
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["MX_MAC_TEST_LIVE_CLAUDE"] == "1"))
     @MainActor func claudeControlsKeepTheLiveDraftAndApplyOnlyInTheCurrentSession() async throws {
         let fixture = try ChatProviderFixture()
@@ -274,6 +297,28 @@ struct ProviderNativeControlsTests {
             phase = "command discovery"
             let capabilities = try await ChatRuntime.cursorTerminalCommands(home: home, environment: environment)
             #expect(capabilities?.commands.contains { $0.name == "model" } == true)
+            phase = "read-only permission status"
+            let permissions = try await ChatRuntime.cursorTerminalSetting(SlashInvocation("/permissions"), home: home, environment: environment)
+            guard case .setting(let readOnly) = permissions else { throw ChatFailure.unavailable("Cursor did not expose permission status.") }
+            let permissionOptions = try #require(readOnly.sections.first?.options)
+            #expect(permissionOptions.map(\.id) == ["sandbox", "auto-review", "run-everything"])
+            #expect(permissionOptions.allSatisfy { !$0.isEnabled })
+            #expect(permissionOptions.first?.detail.contains("Sandbox") == true)
+            await #expect(throws: ChatFailure.self) { try await readOnly.apply("sandbox") }
+            phase = "native model discovery"
+            let native = try await ChatRuntime.cursorTerminalSetting(SlashInvocation("/model"), home: home, environment: environment)
+            guard case .setting(let model) = native else { throw ChatFailure.unavailable("Cursor did not expose model options.") }
+            let options = try #require(model.sections.first?.options)
+            #expect(options.map(\.title) == ["GPT-5", "GPT-5.1"])
+            #expect(options.first?.isSelected == true)
+            let choice = try #require(options.last)
+            #expect(choice.confirmation?.contains("default") == true)
+            phase = "native model application"
+            try await model.apply(choice.id)
+            let updated = try await ChatRuntime.cursorTerminalSetting(SlashInvocation("/model"), home: home, environment: environment)
+            guard case .setting(let confirmed) = updated else { throw ChatFailure.unavailable("Cursor did not report its selected model.") }
+            #expect(confirmed.sections.first?.options.last?.isSelected == true)
+            await #expect(throws: ChatFailure.self) { try await model.apply(choice.id) }
             let console = try await ChatRuntime.primarySlashConsole(provider: .cursor, home: home, environment: environment)
             let activate = try #require(console.activate)
             phase = "model picker activation"

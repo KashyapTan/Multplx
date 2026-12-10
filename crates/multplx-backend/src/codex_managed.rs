@@ -642,20 +642,10 @@ impl Control {
     fn follow_startup(mut self, turn: String) {
         // A stopped server closes this socket with its process. Allow normal
         // approval replay while a human frontend is still joining.
-        let deadline = Instant::now() + Duration::from_secs(300);
-        while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-            if remaining.is_zero()
-                || self
-                    .socket
-                    .get_ref()
-                    .set_read_timeout(Some(remaining))
-                    .is_err()
-            {
-                break;
-            }
-            let Ok(message) = self.socket.read() else {
-                break;
-            };
+        if self.socket.get_ref().set_read_timeout(None).is_err() {
+            return;
+        }
+        while let Ok(message) = self.socket.read() {
             let Message::Text(text) = message else {
                 continue;
             };
@@ -727,6 +717,48 @@ mod tests {
     use super::*;
 
     const THREAD: &str = "123e4567-e89b-12d3-a456-426614174000";
+
+    #[test]
+    fn startup_subscription_waits_for_its_turn_without_a_provider_timeout() {
+        let (client, server) = UnixStream::pair().unwrap();
+        let observer = client.try_clone().unwrap();
+        let (ready, wait) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let mut socket = tungstenite::accept(server).unwrap();
+            wait.recv_timeout(Duration::from_secs(2)).unwrap();
+            let complete = |id: &str| {
+                Message::text(
+                    json!({"method":"turn/completed","params":{"turn":{"id":id}}}).to_string(),
+                )
+            };
+            socket.send(complete("different-turn")).unwrap();
+            socket
+                .get_ref()
+                .set_read_timeout(Some(Duration::from_millis(50)))
+                .unwrap();
+            assert!(matches!(
+                socket.read(),
+                Err(tungstenite::Error::Io(error))
+                    if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
+            ));
+            socket.send(complete("startup-turn")).unwrap();
+            socket
+                .get_ref()
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            assert!(matches!(socket.read().unwrap(), Message::Close(_)));
+        });
+        let control = Control::on_stream(client, Duration::from_secs(2)).unwrap();
+        let subscriber = std::thread::spawn(|| control.follow_startup("startup-turn".into()));
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while observer.read_timeout().unwrap().is_some() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(observer.read_timeout().unwrap().is_none());
+        ready.send(()).unwrap();
+        server.join().unwrap();
+        subscriber.join().unwrap();
+    }
 
     #[test]
     fn managed_mode_requires_exact_arguments_and_never_matches_legacy_resume() {

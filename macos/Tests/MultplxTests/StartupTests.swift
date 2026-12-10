@@ -84,6 +84,23 @@ import Testing
     #expect(oldProxy == nil)
 }
 
+@Test func managedCodexStartupRejectsAnOlderLauncherBeforeStartingItsTransport() async throws {
+    let fixture = try ChatProviderFixture()
+    let older = fixture.root.appendingPathComponent("older-multplx")
+    try "#!/bin/sh\nprintf '%s\\n' 'Usage: multplx chat codex [args...]'\n"
+        .write(to: older, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: older.path)
+    let launch = ChatRuntime.Launch(home: fixture.home, executable: older,
+                                   arguments: ["chat", "codex", "--mx-app-server"], environment: fixture.environment)
+    do {
+        _ = try await ChatRuntime.start(launch)
+        Issue.record("An older launcher must use the foreground Console route.")
+    } catch {
+        #expect(error.localizedDescription.contains("Update the installed Multplx runtime"))
+    }
+    #expect(fixture.calls("tmux").isEmpty)
+}
+
 @Test @MainActor func startupDiagnosticsCleanUpTheDoctorOnTimeoutAndCancellation() async throws {
     let fixture = try ChatProviderFixture()
     let doctor = fixture.root.appendingPathComponent("blocked-doctor")

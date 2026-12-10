@@ -285,7 +285,6 @@ struct NativeSettingView: View {
                         .disabled(applying)
                         .accessibilityIdentifier("native-setting-confirm")
                 }
-                .accessibilityIdentifier("native-setting-confirmation")
             } else {
                 HStack {
                     Spacer()
@@ -300,6 +299,7 @@ struct NativeSettingView: View {
         .padding(16)
         .frame(width: 380)
         .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("native-setting-picker")
         .interactiveDismissDisabled(applying)
     }
@@ -354,6 +354,7 @@ struct NativeCommandReadoutView: View {
         .padding(16)
         .frame(width: 440)
         .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("native-command-readout")
     }
 }

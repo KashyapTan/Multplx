@@ -122,6 +122,7 @@ fi
 for required in \
   runtime/.codex/hooks.json runtime/.cursor/hooks.json \
   runtime/.pi/extensions/mx-primary-turnend-guard.ts \
+  runtime/.pi/extensions/mx-native-chat.ts \
   runtime/docs/supervision-protocols/codex.md \
   runtime/workflows/new-feature.workflow.md; do
   [ -f "$package/$required" ] || fail "package omitted $required"

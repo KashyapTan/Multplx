@@ -688,10 +688,16 @@ The real Cursor CLI reached the normal composer with synthetic file-based creden
 Its completion menu listed live commands and correctly returned to an empty composer when the owned slash was erased.
 The styled tmux capture distinguished the ghost cursor text from an identical user-entered draft.
 The real ACP route created a fixture session and advertised Agent, Plan and Ask modes plus an available command update.
-The fixture returned no selectable ACP models or reasoning levels, and full authenticated ACP settings and saved-session adoption remain unverified.
-The Mac app reads the qualified live Cursor menu and routes model and reasoning choices to Cursor's own picker.
+The ACP fixture returned no selectable models or reasoning levels, and full authenticated ACP settings and saved-session adoption remain unverified.
+The real Cursor terminal accepted a selection from a separate two-model loopback catalog, showed the change in its footer, and identified the effective selection in a freshly opened picker.
+The Mac app uses that terminal-side feedback to confirm model changes and leaves reasoning parameters in Cursor’s own picker.
+Sandbox, Auto-review, and Run Everything status came from Cursor's exact command completions without submitting any of the commands.
+Claude’s permissions command exposed rule categories and editable rules, so permission changes stay in Claude’s console.
 
 The [Pi fixture](../../macos/Tests/Fixtures/pi-native-controls.py) verified native command discovery, stale selection refusal, effective model and thinking changes, one loopback model turn, and exact CLI resume with retained history and settings and a fresh control identity.
 Verified package installation and upgrade included the same extension bytes, and Pi loaded those bytes by project discovery only when trusted in the fixture.
+The Pi CI job pins Pi 0.81.1 and 1.9.0 for Calm checks.
+It exercises native controls on Pi 1.9.0 and verifies a trusted Pi 0.81.1 session can load the extension and continue using its terminal.
+The separate Mac app CI job checks that its bundle contains those exact extension bytes.
 The Pi fixture supplies the primary process lock and leaves existing Multplx wake and approval behavior to their established tests.
 Provider probes used disposable homes and synthetic credentials and did not request paid inference.

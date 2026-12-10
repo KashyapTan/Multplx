@@ -63,6 +63,7 @@ extension MultplxUITests {
         editor.click()
         let draft = "Draft to keep through permissions"
         editor.typeText(draft)
+        let before = try await codexPermissionUpdates()
 
         let permissions = app.buttons["chat-session-permissions"]
         try require(permissions, timeout: 5, message: "The permissions control did not appear")
@@ -73,9 +74,10 @@ extension MultplxUITests {
         XCTAssertTrue(denied.exists)
         XCTAssertFalse(denied.isEnabled)
         workspace.click()
-        let confirm = app.buttons["native-setting-confirm"]
+        let confirm = app.buttons["Confirm change"]
         try require(confirm, timeout: 5, message: "The profile change did not require confirmation")
-        let before = try await codexPermissionUpdates()
+        let unconfirmed = try await codexPermissionUpdates()
+        XCTAssertEqual(unconfirmed.count, before.count)
         app.buttons["Back"].click()
         XCTAssertFalse(confirm.exists)
         let cancelled = try await codexPermissionUpdates()

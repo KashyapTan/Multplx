@@ -26,6 +26,7 @@ def wait_for(message, condition):
 def main():
     extension = Path(os.environ.get("MX_MAC_PI_FIXTURE_EXTENSION",
                                     Path(__file__).resolve().parents[3] / ".pi/extensions/mx-native-chat.ts"))
+    legacy = os.environ.get("MX_MAC_PI_LEGACY_FIXTURE") == "1"
     requests = []
 
     class LoopbackModel(BaseHTTPRequestHandler):
@@ -71,8 +72,9 @@ def main():
 
         def start(*args):
             shell = 'printf "%s\\n" "$$" > "$MX_HOME/state/.lock"; exec pi "$@"'
+            mode = [] if legacy else ["--no-mcp"]
             tmux("new-session", "-d", "-s", "fixture", "-x", "100", "-y", "30", "-c", str(home),
-                 "/bin/sh", "-c", shell, "pi-fixture", "--no-mcp", "--offline", "--prompt-template",
+                 "/bin/sh", "-c", shell, "pi-fixture", *mode, "--offline", "--prompt-template",
                  str(prompts / "fixture-command.md"), *args)
             tmux("set-option", "-s", "exit-empty", "off")
 
@@ -97,6 +99,13 @@ def main():
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8).returncode == 1)
 
         try:
+            if legacy:
+                start("--approve", "--model", "fixture/one")
+                wait_for("Pi did not load the trusted project extension", lambda: extension.name in tmux("capture-pane", "-p"))
+                assert not list(state.glob(".pi-native-control.*.json")), "Legacy Pi published unsupported native controls"
+                quit_pi()
+                print("Pi 0.81.1 loaded the native-control extension and kept its terminal controls available.")
+                return
             start("--no-approve", "--model", "fixture/one")
             wait_for("Untrusted Pi fixture failed to start", lambda: "fixture/one" in tmux("capture-pane", "-p")
                      or "one •" in tmux("capture-pane", "-p"))

@@ -98,7 +98,7 @@ export default function (pi: ExtensionAPI) {
   }
 
   function publish(ctx: ExtensionContext) {
-    if (active || ctx.mode !== "tui" || !ctx.isProjectTrusted() || !ownsSession()) return;
+    if (active || ctx.mode !== "tui" || !ctx.isProjectTrusted() || !ownsSession() || !Array.isArray(ctx.scopedModels)) return;
     const sessionID = ctx.sessionManager.getSessionId();
     const token = randomUUID();
     const directory = mkdtempSync("/tmp/mxpi-");
