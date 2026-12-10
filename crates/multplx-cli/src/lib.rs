@@ -5757,7 +5757,9 @@ fn run_spawn(args: &[OsString]) -> i32 {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        if let Err(error) = workspace_message::record_launch_process(&task_tmp, &launch_identity) {
+        if let Err(error) =
+            workspace_message::record_launch_process(&task_tmp, &launch_identity, &request.harness)
+        {
             eprintln!("warning: direct workspace messaging could not bind this launch: {error}");
         }
         {

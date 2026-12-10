@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use multplx_core::process::{ProcessProbe, SystemProcessProbe};
+use multplx_core::process::SystemProcessProbe;
 use multplx_domain::lifecycle::spawn::task_temp_path_for_record;
 use multplx_domain::lifecycle::subagent_model::{
     ArtifactKind, AssignmentRole, TaskRecord, WorkState, read_meta, write_meta,
@@ -165,7 +165,7 @@ with path.open('wb', buffering=0) as output:
         let launch =
             json!({"task":id,"attempt":task.attempt,"brief_revision":1,"endpoint":endpoint})
                 .to_string();
-        let process = SystemProcessProbe::default().identity(pid).unwrap();
+        let process = SystemProcessProbe::default().launch_identity(pid).unwrap();
         fs::write(
             directory.join("launch-started"),
             format!("{launch}\n{pid}\n"),

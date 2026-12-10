@@ -52,14 +52,20 @@ struct LaunchProcess {
     process: ProcessIdentity,
 }
 
-pub(super) fn record_launch_process(directory: &Path, expected: &str) -> Result<(), String> {
+pub(super) fn record_launch_process(
+    directory: &Path,
+    expected: &str,
+    harness: &str,
+) -> Result<(), String> {
     let (launch, pid) = read_launch(directory)?;
     if launch != expected {
         return Err("the launch receipt changed".into());
     }
-    let process = SystemProcessProbe::default()
-        .identity(pid)
-        .map_err(|e| e.to_string())?;
+    let probe = SystemProcessProbe::default();
+    let process = probe.launch_identity(pid).map_err(|e| e.to_string())?;
+    if !is_current_harness(&process, harness, &probe) {
+        return Err("the verified harness process changed before recording its launch".into());
+    }
     let receipt =
         serde_json::to_vec(&LaunchProcess { launch, process }).map_err(|e| e.to_string())?;
     atomic_replace(directory.join("launch-process.json"), &receipt, 0o600)
@@ -121,7 +127,7 @@ fn ancestry_contains(mut pid: u32, ancestor: u32, probe: &impl ProcessProbe) -> 
     false
 }
 
-fn owns_foreground(process: &ProcessIdentity, probe: &impl ProcessProbe) -> bool {
+fn owns_foreground(process: &ProcessIdentity, harness: &str, probe: &SystemProcessProbe) -> bool {
     let request = CommandRequest::new(
         "/bin/ps",
         ["-p", &process.pid.to_string(), "-o", "pgid=,tpgid="],
@@ -140,7 +146,7 @@ fn owns_foreground(process: &ProcessIdentity, probe: &impl ProcessProbe) -> bool
         && own.is_some()
         && own == foreground
         && groups.next().is_none()
-        && probe.identity(process.pid).ok().as_ref() == Some(process)
+        && is_current_harness(process, harness, probe)
 }
 
 fn workspace_ancestry(root: &Path, task: &TaskRecord) -> Result<BTreeSet<PathBuf>, String> {
@@ -203,7 +209,7 @@ fn launch_owner(
     harness: &str,
     directory: &Path,
     authority: InputAuthority,
-    probe: &impl ProcessProbe,
+    probe: &SystemProcessProbe,
 ) -> Result<ProcessIdentity, String> {
     if !directory.is_absolute()
         || !fs::symlink_metadata(directory).is_ok_and(|metadata| {
@@ -249,16 +255,24 @@ fn launch_owner(
     }
     .filter(|owner| owner.pid == pid)
     .ok_or("This agent has no exact process lifetime receipt. Use its console or reopen the conversation after its next managed launch.")?;
-    let row = probe.ancestry_row(pid).map_err(|e| e.to_string())?;
-    if !super::harness_process_row_matches(
-        &row,
-        harness,
-        super::worker_harness_executable(harness).as_deref(),
-    ) || probe.identity(pid).ok().as_ref() != Some(&recorded)
-    {
+    if !is_current_harness(&recorded, harness, probe) {
         return Err("the selected agent process was replaced or has exited".into());
     }
     Ok(recorded)
+}
+
+fn is_current_harness(
+    process: &ProcessIdentity,
+    harness: &str,
+    probe: &SystemProcessProbe,
+) -> bool {
+    probe.ancestry_row(process.pid).is_ok_and(|row| {
+        super::harness_process_row_matches(
+            &row,
+            harness,
+            super::worker_harness_executable(harness).as_deref(),
+        )
+    }) && probe.matches_launch_identity(process)
 }
 
 fn tmux_socket(home: &Path) -> Option<PathBuf> {
@@ -316,7 +330,7 @@ struct WorkspaceTask {
 fn resolve_task(
     root: &Path,
     route: &Route,
-    probe: &impl ProcessProbe,
+    probe: &SystemProcessProbe,
 ) -> Result<WorkspaceTask, String> {
     let Route {
         task: id,
@@ -371,7 +385,7 @@ fn recorded_input_owner(
     task: &TaskRecord,
     raw: &str,
     authority: InputAuthority,
-    probe: &impl ProcessProbe,
+    probe: &SystemProcessProbe,
 ) -> Result<(String, ProcessIdentity, BackendTarget), String> {
     let endpoint = task
         .runtime
@@ -405,7 +419,7 @@ fn recorded_input_owner(
     let owner = launch_owner(state, task, harness, launch_dir, authority, probe)?;
     let backend = BackendName::parse(backend).map_err(|e| e.to_string())?;
     let target = BackendTarget::new(backend, endpoint, None).map_err(|e| e.to_string())?;
-    if !owns_foreground(&owner, probe) {
+    if !owns_foreground(&owner, harness, probe) {
         return Err("the selected agent no longer owns its terminal's foreground input".into());
     }
     Ok((harness.into(), owner, target))
@@ -422,6 +436,7 @@ enum AnswerEndpoint {
 
 pub(super) struct AnswerTarget {
     endpoint: AnswerEndpoint,
+    harness: String,
     owner: ProcessIdentity,
     pane_process: ProcessIdentity,
 }
@@ -436,7 +451,7 @@ pub(super) fn answer_target(state: &Path, task: &TaskRecord) -> Option<AnswerTar
     )
     .ok()?;
     let probe = SystemProcessProbe::default();
-    let (_, owner, target) =
+    let (harness, owner, target) =
         recorded_input_owner(state, task, &raw, InputAuthority::Decision, &probe).ok()?;
     let (endpoint, pane_pid) = match target.backend() {
         BackendName::Tmux => {
@@ -464,6 +479,7 @@ pub(super) fn answer_target(state: &Path, task: &TaskRecord) -> Option<AnswerTar
     let pane_process = probe.identity(pane_pid).ok()?;
     Some(AnswerTarget {
         endpoint,
+        harness,
         owner,
         pane_process,
     })
@@ -476,7 +492,7 @@ pub(super) fn submit_answer(target: AnswerTarget, message: &str) -> Result<(), S
     let verify_foreground = || {
         probe.identity(target.pane_process.pid).ok().as_ref() == Some(&target.pane_process)
             && ancestry_contains(target.owner.pid, target.pane_process.pid, &probe)
-            && owns_foreground(&target.owner, &probe)
+            && owns_foreground(&target.owner, &target.harness, &probe)
     };
     let request = SubmitRequest {
         text: message,
@@ -537,12 +553,13 @@ fn send(root: &Path, request: &Request) -> Result<Value, String> {
     let probe = SystemProcessProbe::default();
     let resolved = resolve_task(root, &request.route, &probe)?;
     let WorkspaceTask {
+        harness,
         owner,
         target,
         homes,
         ..
     } = &resolved;
-    let verify_foreground = || owns_foreground(owner, &probe);
+    let verify_foreground = || owns_foreground(owner, harness, &probe);
     let submission = SubmitRequest {
         text: &request.text,
         retries: 3,
@@ -633,7 +650,7 @@ fn console(root: &Path, request: &ConsoleRequest) -> Result<Value, String> {
         }
         _ => return Err("focus is only available for external terminal surfaces".into()),
     };
-    if !owns_foreground(&task.owner, &probe) {
+    if !owns_foreground(&task.owner, &task.harness, &probe) {
         return Err("the selected agent no longer owns its terminal's foreground input".into());
     }
     Ok(json!({
