@@ -17,7 +17,8 @@ jobs:
   mac-app:
     name: Native Mac app
     runs-on: macos-latest
-    timeout-minutes: 20
+    # This job includes the release builds, instrumented Swift build, and serial UI suite.
+    timeout-minutes: 25
     env:
       NATIVE_BUILD_CACHE_PATHS: |
         ~/.cargo/registry
