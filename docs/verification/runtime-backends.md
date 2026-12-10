@@ -618,6 +618,22 @@ Claude and Pi executables were unavailable for this verification, so their adapt
 Installed Cursor `2026.10.01-e373342` help/source confirmed that its existing worker `--trust` is broader persistent workspace permission; it was not expanded to primary launches, and no new authenticated Cursor trial is claimed.
 Historical worker hook files, fresh Multplx worktree project hooks and unrelated user hooks retain independent native review; shared CLI approval does not transfer those approvals.
 
+### Packaged Codex hook identity on 0.174.0
+
+The six actual session-flag definitions from an installed macOS root were listed by an isolated Codex CLI 0.174.0 app-server.
+Their native hashes matched all six saved approvals after review, with the original user configuration read only.
+The earlier bundle inserted the whole multicall executable's SHA-256 into every hook definition, so even an unrelated executable rebuild changed all six native hashes at once.
+
+The revised runtime generated matching definitions from the public launcher and packaged executable through the real launch owner, with an inert provider-command capture.
+In separate temporary Codex homes, the native terminal opened its six-hook review, accepted the fixture hooks through its ordinary UI and reached the idle composer.
+Two optimized binaries differing in startup digest code had different executable SHA-256 values and identical six-hook definitions.
+The rebuilt version reached the idle composer under the original fixture approvals, and `hooks/list` confirmed trusted entries in two distinct working directories.
+Changing a deployed observer adapter changed all six native hashes and the terminal reopened its startup review.
+The changed bundle was left unapproved.
+The compiled build script kept its identity after an isolated edit to startup digest source and changed it after edits to the Codex idle handler and shared supervision sources.
+Rust fixtures verify that an updated covered Rust source identity changes the bundle and that a different selected executable retains byte-based invalidation.
+The tests used synthetic credentials and made no model request or write to the user's provider configuration.
+
 Hosted macOS CI exposed an acknowledgement/deadline fixture race: its 20 ms total window could expire before the asynchronous test server acknowledgement was scheduled, correctly producing an acknowledgement timeout instead of the intended post-ack clean end.
 The post-ack fixture now advances a private test clock only after the real socket acknowledgement is parsed and emitted, and holds the server socket through a channel until the deadline result is asserted.
 Public transport callers continue to use the real monotonic clock with unchanged acknowledgement and overall deadlines.
@@ -659,3 +675,29 @@ A second case allowed the input to start first, then confirmed receipt reconcili
 The evidence retains exact native item IDs, canonical event IDs, command results, protocol responses and owner identity at `/private/tmp/mx-qproof-ARwkQ0/proof.json`; the original driver is `/tmp/multplx-parent-delivery-evidence/codex.js`.
 No private operational state, historical lab queue, provider credentials, or global runtime was changed.
 Native notification text now labels its sequence/revision keys as internal and directs callers to `mx wake list --unfinished` for stable `event_id` arguments, preserving the legacy drain row format.
+
+## macOS native provider controls - 2026-12-09
+
+The installed Claude Code 2.1.332, Cursor Agent 2026.10.01-e373342, and Pi 1.9.0 executed version checks with a Finder-equivalent PATH.
+Pi ran from the local user executable directory through Homebrew Node.
+Claude Code's real isolated terminal exposed its completion menu and verified a session-only model and effort change by reopening its model picker.
+A separate Claude Agent SDK probe returned the installed provider's command and model inventory and acknowledged `setModel` under a disposable configuration with a loopback-only endpoint.
+The Mac app uses the verified live terminal for Claude settings on the tested version.
+
+The real Cursor CLI reached the normal composer with synthetic file-based credentials, a loopback-only fixture service, and native consent in a disposable workspace.
+Its completion menu listed live commands and correctly returned to an empty composer when the owned slash was erased.
+The styled tmux capture distinguished the ghost cursor text from an identical user-entered draft.
+The real ACP route created a fixture session and advertised Agent, Plan and Ask modes plus an available command update.
+The ACP fixture returned no selectable models or reasoning levels, and full authenticated ACP settings and saved-session adoption remain unverified.
+The real Cursor terminal accepted a selection from a separate two-model loopback catalog, showed the change in its footer, and identified the effective selection in a freshly opened picker.
+The Mac app uses that terminal-side feedback to confirm model changes and leaves reasoning parameters in Cursor’s own picker.
+Sandbox, Auto-review, and Run Everything status came from Cursor's exact command completions without submitting any of the commands.
+Claude’s permissions command exposed rule categories and editable rules, so permission changes stay in Claude’s console.
+
+The [Pi fixture](../../macos/Tests/Fixtures/pi-native-controls.py) verified native command discovery, stale selection refusal, effective model and thinking changes, one loopback model turn, and exact CLI resume with retained history and settings and a fresh control identity.
+Verified package installation and upgrade included the same extension bytes, and Pi loaded those bytes by project discovery only when trusted in the fixture.
+The Pi CI job pins Pi 0.81.1 and 1.9.0 for Calm checks.
+It exercises native controls on Pi 1.9.0 and verifies a trusted Pi 0.81.1 session can load the extension and continue using its terminal.
+The separate Mac app CI job checks that its bundle contains those exact extension bytes.
+The Pi fixture supplies the primary process lock and leaves existing Multplx wake and approval behavior to their established tests.
+Provider probes used disposable homes and synthetic credentials and did not request paid inference.

@@ -88,7 +88,30 @@ For a coordinator's private channel, use the canonical home returned by spawn, f
 These commands act on that home's state and do not accept `--authority-state`.
 
 An answer also takes `--workflow-revision` when the question belongs to a workflow revision.
-The stable answer ID makes retries identifiable; superseded answers remain historical evidence.
+Each task has its own answer ID namespace, and an exact retry reuses its retained decision and delivery.
+New answers to the same question, including the same text under a different ID, remain historical after the first answer is accepted.
+The acceptance transition stores the current worker attempt and the pending handoff.
+The watcher or a channel relay repairs missing owner notifications and submits the decision only to a tmux or Herdr pane that still contains the recorded worker process in the foreground.
+The pane must show an empty worker composer before staging and the complete marked answer before Enter.
+An endpoint without an exact live process binding, an unrecognized screen, an open modal or an existing draft stays pending.
+Restore the same live worker to the foreground and finish or dismiss any pending interaction so the watcher can retry.
+An answer that exceeds the visible input budget stays pending without staging.
+For cmux or a missing process receipt, use a managed launch on tmux or Herdr.
+A replacement attempt uses its own keyed question and current answer binding.
+An answer previously recorded without delivery intent stays in history without automatic replay.
+A worker can supply a current keyed question to establish a verified route.
+
+`mx task-model inspect TASK --compact` shows `human_answer_deliveries` separately from the task schedule.
+A pending delivery is waiting for owner notification, a ready endpoint, or a runnable task.
+A submitted delivery has a transport receipt, and an acknowledged delivery has an exact correlated worker response.
+The worker can report `resolved` with the delivery correlation or use a correlated `working` report with `--reply-disposition acknowledged`.
+An uncertain submission stays visible while awaiting this response or explicit recovery.
+If you verify that no input was submitted and no answer text remains staged, run `mx parent-channel recover-answer TASK ANSWER_ID --retry-unsent SUBMISSION_TOKEN` in the owning state.
+Use `--abandon SUBMISSION_TOKEN` to end automatic delivery and retain the accepted answer when you cannot establish what was submitted.
+Copy the token from the exact uncertain delivery.
+For a pending unstaged delivery, `mx parent-channel recover-answer TASK ANSWER_ID --abandon CORRELATION_ID` ends automatic delivery and retains the accepted decision for the owner's handling.
+Use this for a terminal layout or answer length the watcher cannot verify before conveying the recorded decision in the worker console.
+A replaced attempt or brief retires its handoff as historical evidence.
 Channel health exposes pending inbox/outbox counts, oldest pending time, last progress and errors separately from endpoint liveness.
 The watcher runs bounded relay work for its own home; a model turn is not required for each hop.
 Delivered records move to durable receipts, and active queues have a finite capacity.

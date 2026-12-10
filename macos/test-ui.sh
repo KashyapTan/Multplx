@@ -1,0 +1,113 @@
+#!/bin/bash
+# Exercise the signed Multplx application with native macOS XCUITest.
+set -euo pipefail
+directory=$(cd "$(dirname "$0")" && pwd)
+if [[ ${1:-} == --help || $# -gt 2 ]]; then
+  echo "Usage: $0 [Multplx.app] [result.xcresult]"
+  [[ $# -le 2 ]]
+  exit
+fi
+if pgrep -x Multplx >/dev/null; then
+  echo "Quit the running Multplx app before running its UI tests." >&2
+  exit 1
+fi
+xcodebuild -version
+app=$(realpath "${1:-"$directory/dist/Multplx.app"}")
+codesign --verify --strict "$app"
+
+result=${2:-}
+if [[ -z "$result" ]]; then
+  mkdir -p "$directory/dist"
+  result="$(mktemp -d "$directory/dist/ui-results.XXXXXXXX")/Multplx.xcresult"
+fi
+mkdir -p "$(dirname "$result")"
+result="$(cd "$(dirname "$result")" && pwd)/$(basename "$result")"
+
+scratch=$(realpath "$(mktemp -d "${TMPDIR:-/tmp}/multplx-ui.XXXXXXXX")")
+fixture="$scratch/workspace"
+connected="$fixture/chat"
+first_run="$fixture/first-run"
+first_run_tools="$first_run/provider tools"
+mkdir -p "$fixture/user" "$fixture/codex" "$connected" "$first_run/user" "$first_run_tools"
+composer_viz_pid=
+fixture_env=(
+  /usr/bin/env -i "HOME=$fixture/user" "PATH=/usr/bin:/bin:/usr/sbin:/sbin"
+  "XDG_BIN_HOME=$fixture/bin" "XDG_CONFIG_HOME=$fixture/config" "XDG_DATA_HOME=$fixture/data"
+)
+cleanup() {
+  local status=$? workspace retained=0
+  trap - EXIT
+  if [[ -n "$composer_viz_pid" ]]; then
+    kill "$composer_viz_pid" 2>/dev/null || true
+    wait "$composer_viz_pid" 2>/dev/null || true
+  fi
+  for workspace in "$fixture/data/multplx/home" "$connected/Workspace" "$first_run/data/multplx/home"; do
+    if [[ -e "$workspace/state/.viz/server.run" ]]; then
+      "${fixture_env[@]}" "MX_HOME=$workspace" "$fixture/bin/mx" viz stop || retained=1
+    fi
+  done
+  if (( retained )); then
+    echo "Could not stop a fixture Viz process. Kept $scratch for diagnosis." >&2
+    exit 1
+  fi
+  rm -rf "$scratch"
+  exit "$status"
+}
+trap cleanup EXIT
+
+fullscreen_fixture="$fixture/Fullscreen Fixture.app"
+mkdir -p "$fullscreen_fixture/Contents/MacOS"
+cat >"$fullscreen_fixture/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>com.kashyaptan.multplx.fullscreen-fixture</string>
+  <key>CFBundleName</key><string>Fullscreen Fixture</string>
+  <key>CFBundleExecutable</key><string>FullscreenFixture</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+</dict></plist>
+PLIST
+xcrun swiftc -parse-as-library "$directory/Tests/Fixtures/fullscreen-window.swift" \
+  -o "$fullscreen_fixture/Contents/MacOS/FullscreenFixture"
+codesign --force --sign - "$fullscreen_fixture"
+
+"${fixture_env[@]}" /bin/bash "$app/Contents/Resources/RuntimeSetup.sh" install
+provider="$directory/Tests/Fixtures/chat-provider.py"
+install -m 755 "$provider" "$fixture/bin/codex"
+for command in codex claude cursor-agent pi; do install -m 755 "$provider" "$first_run_tools/$command"; done
+touch "$fixture/strict-history-path"
+for command in mx multplx codex; do install -m 755 "$provider" "$connected/$command"; done
+install -m 755 "$directory/Tests/Fixtures/console-provider.py" "$connected/tmux"
+"${fixture_env[@]}" "MX_TEST_CHAT_ROOT=$connected" "CODEX_HOME=$connected/Codex Home" \
+  "$connected/codex" prepare-native-ui "$$"
+"${fixture_env[@]}" "MX_TEST_CHAT_ROOT=$connected" "MX_TEST_CHAT_HOME=$connected/Workspace" \
+  "$connected/codex" serve-composer-viz &
+composer_viz_pid=$!
+for attempt in {1..100}; do
+  [[ -s "$connected/composer-viz-url" ]] && break
+  kill -0 "$composer_viz_pid"
+  sleep 0.05
+done
+[[ -s "$connected/composer-viz-url" ]]
+composer_viz_url=$(<"$connected/composer-viz-url")
+fixture_port=${composer_viz_url#http://127.0.0.1:}
+fixture_port=${fixture_port%/}
+for key in "${!MX_@}"; do unset "$key"; done
+echo "Native UI results: $result"
+status=0
+xcodebuild test \
+  -project "$directory/MultplxUITests.xcodeproj" -scheme MultplxUITests \
+  -destination "platform=macOS,arch=$(uname -m)" -parallel-testing-enabled NO \
+  -derivedDataPath "$scratch/DerivedData" -resultBundlePath "$result" \
+  "MULTPLX_APP_PATH=$app" "MULTPLX_FIXTURE_PATH=$fixture" "MULTPLX_FIXTURE_PORT=$fixture_port" || status=$?
+if (( status )); then
+  /usr/bin/log show --last 3m --style compact \
+    --predicate 'subsystem == "com.kashyaptan.multplx" AND category == "Sample graph"' || true
+  for log in "$fixture/calls.jsonl" "$connected/calls.jsonl" "$connected/console-size.txt"; do
+    if [[ -f "$log" ]]; then
+      echo "Fixture evidence in $log"
+      tail -50 "$log"
+    fi
+  done
+fi
+exit "$status"

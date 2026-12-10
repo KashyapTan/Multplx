@@ -2,6 +2,7 @@
 
 pub mod actor_state;
 pub mod cmux;
+pub mod codex_managed;
 pub mod command;
 pub mod facade;
 pub mod harness;

@@ -1,0 +1,148 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+		A00000000000000000000001 /* MultplxUITests.swift in Sources */ = {
+			isa = PBXBuildFile;
+			fileRef = A00000000000000000000002 /* MultplxUITests.swift */;
+		};
+		A00000000000000000000002 /* MultplxUITests.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = MultplxUITests.swift;
+			sourceTree = "<group>";
+		};
+		A00000000000000000000010 /* ComposerUITests.swift in Sources */ = {
+			isa = PBXBuildFile;
+			fileRef = A00000000000000000000011 /* ComposerUITests.swift */;
+		};
+		A00000000000000000000011 /* ComposerUITests.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = ComposerUITests.swift;
+			sourceTree = "<group>";
+		};
+		A00000000000000000000012 /* ShellUITests.swift in Sources */ = {
+			isa = PBXBuildFile;
+			fileRef = A00000000000000000000013 /* ShellUITests.swift */;
+		};
+		A00000000000000000000013 /* ShellUITests.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = ShellUITests.swift;
+			sourceTree = "<group>";
+		};
+		A00000000000000000000014 /* ChatPresentationUITests.swift in Sources */ = {
+			isa = PBXBuildFile;
+			fileRef = A00000000000000000000015 /* ChatPresentationUITests.swift */;
+		};
+		A00000000000000000000015 /* ChatPresentationUITests.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = ChatPresentationUITests.swift;
+			sourceTree = "<group>";
+		};
+		A00000000000000000000003 /* Info.plist */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.xml;
+			path = Info.plist;
+			sourceTree = "<group>";
+		};
+		A00000000000000000000004 /* MultplxUITests.xctest */ = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.cfbundle;
+			path = MultplxUITests.xctest;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		A00000000000000000000005 = {
+			isa = PBXGroup;
+			children = (A00000000000000000000006, A00000000000000000000007);
+			sourceTree = "<group>";
+		};
+		A00000000000000000000006 /* UITests */ = {
+			isa = PBXGroup;
+			children = (A00000000000000000000002, A00000000000000000000011,
+				A00000000000000000000013, A00000000000000000000015, A00000000000000000003);
+			path = UITests;
+			sourceTree = "<group>";
+		};
+		A00000000000000000000007 /* Products */ = {
+			isa = PBXGroup;
+			children = (A00000000000000000000004);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		A00000000000000000000008 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (A00000000000000000000001, A00000000000000000000010, A00000000000000000000012, A00000000000000000000014);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A00000000000000000000009 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A0000000000000000000000A /* MultplxUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A0000000000000000000000C;
+			buildPhases = (A00000000000000000000008, A00000000000000000000009);
+			buildRules = ();
+			dependencies = ();
+			name = MultplxUITests;
+			productName = MultplxUITests;
+			productReference = A00000000000000000000004;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		A0000000000000000000000B /* Project object */ = {
+			isa = PBXProject;
+			buildConfigurationList = A0000000000000000000000D;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, Base);
+			mainGroup = A00000000000000000000005;
+			productRefGroup = A00000000000000000000007;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (A0000000000000000000000A);
+		};
+		A0000000000000000000000C /* Target configuration list */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (A0000000000000000000000E);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		A0000000000000000000000D /* Project configuration list */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (A0000000000000000000000F);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		A0000000000000000000000E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				INFOPLIST_FILE = UITests/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks", "@loader_path/../Frameworks");
+				PRODUCT_BUNDLE_IDENTIFIER = com.kashyaptan.multplx.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		A0000000000000000000000F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				SDKROOT = macosx;
+			};
+			name = Debug;
+		};
+	};
+	rootObject = A0000000000000000000000B;
+}

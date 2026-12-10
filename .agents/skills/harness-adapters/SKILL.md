@@ -36,7 +36,7 @@ A native send receipt does not prove managed parent delivery, and a reporter fai
 Explicit human authorization for native delegation remains valid within its scope; it does not change an existing managed task's recorded parent route.
 Never append raw status-file lines.
 [Supervision protocols](../../../docs/supervision-protocols/) and [turn-end guards](../../../docs/turnend-guard.md) own the harness-specific wait and repair paths.
-Claude uses Stop-owned auto-arm, Cursor uses its tracked stop-hook park, Codex uses its Stop-owned exact-thread queue bridge when `MX_CODEX_IDLE_CLI=1` and a matched native SessionStart readiness receipt are present and `codex queue` is available, and Pi uses its tracked watcher extension with automatic first-cycle startup at native turn end.
+Claude uses Stop-owned auto-arm, Cursor uses its tracked stop-hook park, Codex uses its Stop-owned exact-thread queue bridge when `MX_CODEX_IDLE_CLI=1` and a matched native SessionStart readiness receipt are present, `codex queue` is available, and Stop verifies an exact control socket or same-thread transcript, and Pi uses its tracked watcher extension with automatic first-cycle startup at native turn end.
 Managed Multplx Codex CLI launches set the activation flag automatically; direct terminal CLI launches require explicit `MX_CODEX_IDLE_CLI=1 codex` opt-in.
 Inactive sessions are visibly degraded; use one bounded foreground checkpoint only for explicit recovery.
 If native delivery remains unavailable, retain unfinished wakes, name the concrete blocker and use the next human message or repaired native startup as the resumption trigger.
@@ -44,8 +44,11 @@ Codex Desktop event delivery is unverified.
 If native hook review was skipped or hooks are disabled, retain the readiness blocker until the provider's native hook trust review and SessionStart registration establish readiness.
 Do not repeat quiet checkpoints, sleeps or manual re-arm commands while waiting for that repair.
 The integration does not override disabled hooks or change private trust state.
-Primary and worker Codex launches share the same canonical primary/worker CLI hook bundle, including a fingerprint of the actual owned scripts and runtime executable.
-Complete its first native review at primary startup; unchanged standing/nested workers reuse that definition across homes, while owned bundle changes require review again.
+Primary and worker Codex launches share the same CLI hook bundle and native identity in one `CODEX_HOME`.
+An installed bundle fingerprints the deployed scripts and covered Rust runtime source and build configuration; a different executable override is fingerprinted by bytes.
+Complete the native review at primary startup when the identity is new or changed.
+Unchanged standing and nested workers reuse the approval across working directories.
+After migrating from the older executable fingerprint, independent app and UI updates and equivalent rebuilds retain approval.
 Tracked project hooks, historical home hook files and unrelated user hooks keep separate native review; CLI hook-array overrides that collide with the bundle receive a setup error.
 Claude/Pi native project or extension trust and Cursor primary workspace consent remain provider-owned; do not infer trust from ordinary permission flags.
 A created endpoint proves neither assignment acceptance nor model execution; inspect native readiness or the first actual worker response.
@@ -55,7 +58,8 @@ Unknown custom single-token IDs are preserved without claiming account access.
 Use `bin/mx-codex-idle.sh --status` for a read-only exact-session readiness and capability diagnosis; readiness is separate from an identity-matched live bridge and fresh watcher.
 Use `bin/mx-supervision-instructions.sh --harness pi --status` to inspect supervision need and any retained Pi delivery failure.
 Healthy native supervision ends the handling turn without model polling or manual re-arm.
-Unsupported Codex queue versions emit a visible warning and permit one bounded foreground checkpoint for explicit recovery.
+Unavailable Codex queue capability emits a visible warning and permits one bounded foreground checkpoint for explicit recovery.
+For an exited owner with a blocking receipt, use its exact status token and the offline retirement procedure in the Codex supervision protocol.
 Persistent incompatibility remains a named blocker with unfinished wakes retained until the next human message or a repaired native startup.
 Use one home-scoped monitoring owner; retain queue entries and reconcile current state after notifications.
 

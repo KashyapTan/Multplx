@@ -101,9 +101,16 @@ fn exchange(io: impl Read + Write, target: &Target, id: &str) -> Result<(), Stri
 }
 
 pub(super) fn cancel(target: &Target, id: &str) -> Result<(), String> {
-    let child = Command::new(&target.executable)
+    let socket = target
+        .socket
+        .as_ref()
+        .ok_or("no verified Codex control socket")?;
+    let mut command = Command::new(&target.executable);
+    command
         .env("CODEX_HOME", &target.codex_home)
-        .args(["app-server", "proxy"])
+        .args(["app-server", "proxy", "--sock"])
+        .arg(socket);
+    let child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -161,6 +168,12 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let mut target = super::super::tests::target(temp.path());
         target.executable = temp.path().join("missing-codex");
+        assert!(
+            cancel(&target, "123e4567-e89b-12d3-a456-426614174001")
+                .unwrap_err()
+                .contains("no verified Codex control socket")
+        );
+        target.socket = Some(temp.path().join("native.sock"));
         assert!(cancel(&target, "123e4567-e89b-12d3-a456-426614174001").is_err());
         let proxy = temp.path().join("proxy");
         fs::write(&proxy, "#!/bin/sh\nexec sleep 60\n").unwrap();
@@ -181,15 +194,17 @@ mod tests {
         use std::os::unix::{fs::PermissionsExt, net::UnixListener};
         let temp = tempfile::tempdir().unwrap();
         let mut target = super::super::tests::target(temp.path());
-        let listener = UnixListener::bind(temp.path().join("native.sock")).unwrap();
+        let path = temp.path().join("native.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        target.socket = Some(path);
         let executable = temp.path().join("codex");
         fs::write(
             &executable,
             r#"#!/usr/bin/env python3
 import os,select,socket,sys
-assert sys.argv[1:]==['app-server','proxy']
+assert sys.argv[1:]==['app-server','proxy','--sock',os.path.join(os.environ['CODEX_HOME'],'native.sock')]
 connection=socket.socket(socket.AF_UNIX)
-connection.connect(os.path.join(os.environ['CODEX_HOME'],'native.sock'))
+connection.connect(sys.argv[4])
 while True:
  ready,_,_=select.select([connection,0],[],[])
  for source in ready:

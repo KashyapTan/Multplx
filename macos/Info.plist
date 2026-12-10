@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleExecutable</key><string>Multplx</string>
+  <key>CFBundleName</key><string>Multplx</string>
+  <key>CFBundleIdentifier</key><string>com.kashyaptan.multplx</string>
+  <key>CFBundleIconFile</key><string>Multplx.icns</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>Multplx accesses registered projects and their worktrees in your Documents folder to show workspace status and coordinate work.</string>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+</dict></plist>

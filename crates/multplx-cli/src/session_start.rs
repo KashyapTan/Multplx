@@ -5,6 +5,8 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use multplx_core::filesystem::{MAX_TASK_METADATA_BYTES, read_bounded_regular};
+use multplx_domain::lifecycle::subagent_model::read_meta;
 use sha2::{Digest, Sha256};
 
 pub(crate) struct Paths {
@@ -20,6 +22,15 @@ const RULE: &str =
     "================================================================================";
 const SUBRULE: &str =
     "--------------------------------------------------------------------------------";
+const CONTEXT_EXCERPT_BYTES: usize = 2 * 1024;
+const BACKLOG_EXCERPT_BYTES: usize = 4 * 1024;
+const TASK_ROWS: usize = 24;
+const ORPHAN_STATUS_ROWS: usize = 8;
+const STATUS_EXCERPT_BYTES: usize = 256;
+
+fn clip(text: &str, bytes: usize) -> &str {
+    &text[..text.floor_char_boundary(bytes.min(text.len()))]
+}
 
 fn subsection(output: &mut String, title: &str) {
     output.push_str(&format!("\n{title}\n{SUBRULE}\n"));
@@ -69,10 +80,28 @@ fn command_output(paths: &Paths, path: &Path, environment: &[(&str, &str)]) -> (
 
 fn print_file(output: &mut String, path: &Path, label: &str) {
     subsection(output, label);
-    match fs::read(path) {
-        Ok(bytes) if bytes.is_empty() => output.push_str("(present, empty)\n"),
-        Ok(bytes) => output.push_str(&String::from_utf8_lossy(&bytes)),
-        Err(_) => output.push_str("ABSENT\n"),
+    print_context_excerpt(output, path, "ABSENT\n");
+}
+
+fn print_context_excerpt(output: &mut String, path: &Path, missing: &str) {
+    let mut bytes = Vec::new();
+    let result = fs::File::open(path).and_then(|file| {
+        file.take(CONTEXT_EXCERPT_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+    });
+    match result {
+        Ok(0) => output.push_str("(present, empty)\n"),
+        Ok(_) => {
+            let text = String::from_utf8_lossy(&bytes);
+            output.push_str(clip(&text, CONTEXT_EXCERPT_BYTES));
+            if text.len() > CONTEXT_EXCERPT_BYTES {
+                output.push_str(&format!(
+                    "\n(Open {} for the full context.)\n",
+                    path.display()
+                ));
+            }
+        }
+        Err(_) => output.push_str(missing),
     }
 }
 
@@ -94,10 +123,11 @@ fn workspace_context(output: &mut String, state: &Path) {
                 && !metadata.file_type().is_symlink()
                 && metadata.len() <= 64 * 1024 =>
         {
-            match fs::read(&path) {
-                Ok(bytes) => output.push_str(&String::from_utf8_lossy(&bytes)),
-                Err(_) => output.push_str("UNAVAILABLE: selected context could not be read\n"),
-            }
+            print_context_excerpt(
+                output,
+                &path,
+                "UNAVAILABLE: selected context could not be read\n",
+            );
         }
         _ => output.push_str("UNAVAILABLE: selected context pointer was invalid\n"),
     }
@@ -151,6 +181,7 @@ fn backlog(output: &mut String, paths: &Paths, limit: usize) {
         output.push_str("(present, empty)\n");
         return;
     }
+    let start = output.len();
     let mode =
         fs::read_to_string(paths.config.join("backlog-backend")).unwrap_or_else(|_| "owned".into());
     if mode.trim() == "owned" || mode.trim().is_empty() {
@@ -174,6 +205,12 @@ fn backlog(output: &mut String, paths: &Paths, limit: usize) {
             "unknown backend"
         };
         output.push_str(&manual_backlog(&path, reason, limit));
+    }
+    if output.len() - start > BACKLOG_EXCERPT_BYTES {
+        let excerpt = clip(&output[start..], BACKLOG_EXCERPT_BYTES);
+        let end = excerpt.rfind('\n').unwrap_or(excerpt.len());
+        output.truncate(start + end);
+        output.push_str("\n(Run `bin/mx-backlog.sh list` for remaining rows, or inspect the backlog in manual mode.)\n");
     }
     output.push_str("Full task bodies remain available on demand: bin/mx-backlog.sh show <id>, or data/backlog.md in manual mode.\n");
 }
@@ -217,11 +254,43 @@ fn endpoint_alive(backend: &str, target: &str, id: &str) -> bool {
 
 fn status_tail(output: &mut String, path: &Path, limit: usize) {
     output.push_str(&format!("status tail (last {limit} line(s), wake-EVENT history, not current state; full log: {}):\n", path.display()));
-    let raw = fs::read_to_string(path).unwrap_or_default();
-    let lines = raw.lines().collect::<Vec<_>>();
-    for line in lines.iter().skip(lines.len().saturating_sub(limit)) {
-        output.push_str(line);
-        output.push('\n');
+    if limit == 0 {
+        return;
+    }
+    let read = || -> std::io::Result<(Vec<u8>, bool)> {
+        let mut file = fs::File::open(path)?;
+        let start = file.metadata()?.len().saturating_sub(4096);
+        file.seek(SeekFrom::Start(start))?;
+        let mut bytes = Vec::new();
+        file.take(4096).read_to_end(&mut bytes)?;
+        Ok((bytes, start != 0))
+    };
+    if let Ok((bytes, cut)) = read() {
+        let raw = String::from_utf8_lossy(&bytes);
+        let mut lines = raw.lines().rev().take(limit).collect::<Vec<_>>();
+        let mut remaining = STATUS_EXCERPT_BYTES;
+        let mut included = 0;
+        let mut truncated = cut;
+        for line in &mut lines {
+            if remaining == 0 {
+                break;
+            }
+            let excerpt = clip(line, remaining - 1);
+            if excerpt.is_empty() && !line.is_empty() {
+                break;
+            }
+            truncated |= excerpt.len() < line.len();
+            remaining -= excerpt.len() + 1;
+            *line = excerpt;
+            included += 1;
+        }
+        if truncated || included < lines.len() {
+            output.push_str("(Open the full status log for omitted text.)\n");
+        }
+        for line in lines[..included].iter().rev() {
+            output.push_str(line);
+            output.push('\n');
+        }
     }
 }
 
@@ -234,15 +303,74 @@ fn state_digest(output: &mut String, paths: &Paths, status_limit: usize) {
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "meta"))
         .collect::<Vec<_>>();
-    metas.sort();
+    metas.sort_by_cached_key(|path| {
+        (
+            std::cmp::Reverse(
+                fs::metadata(path)
+                    .and_then(|metadata| metadata.modified())
+                    .ok(),
+            ),
+            path.clone(),
+        )
+    });
     if metas.is_empty() {
         output.push_str("(none)\n");
+    } else {
+        output.push_str(&format!("Retrieve a task's full record with `mx task-model inspect <task-id> --full --authority-state {}`.\n", crate::launch_shell_word(&paths.state.to_string_lossy())));
     }
-    for meta in &metas {
+    for meta in metas.iter().take(TASK_ROWS) {
         let id = meta.file_stem().unwrap_or_default().to_string_lossy();
         output.push_str(&format!("\n--- {id} ---\n"));
-        let raw = fs::read_to_string(meta).unwrap_or_default();
-        output.push_str(&raw);
+        let raw = match read_bounded_regular(meta, MAX_TASK_METADATA_BYTES) {
+            Ok(raw) => String::from_utf8_lossy(&raw).into_owned(),
+            Err(_) => {
+                output.push_str(&format!("Metadata unreadable: {}\n", meta.display()));
+                String::new()
+            }
+        };
+        if raw.lines().any(|line| line.starts_with("canonical_model=")) {
+            match read_meta(&id, &raw) {
+                Ok(task) => {
+                    let decisions = task
+                        .schedule
+                        .decisions
+                        .iter()
+                        .filter(|decision| decision.answer.is_none())
+                        .count();
+                    let revision = task
+                        .accepted_brief_revision
+                        .map_or_else(|| "unaccepted".into(), |revision| revision.to_string());
+                    output.push_str(&format!(
+                        "{:?} · {:?} · brief {revision} · {decisions} unanswered decision(s)\n",
+                        task.role, task.schedule.state
+                    ));
+                    if let Some(condition) = task.schedule.waiting_condition {
+                        output.push_str(&format!(
+                            "Waiting for {}\n",
+                            clip(condition.lines().next().unwrap_or(""), 120)
+                        ));
+                    }
+                }
+                Err(_) => output.push_str(
+                    "Canonical metadata could not be parsed. Inspect this task directly.\n",
+                ),
+            }
+        }
+        for (key, budget) in [
+            ("kind", 24),
+            ("harness", 24),
+            ("project", 80),
+            ("pr", 160),
+            ("worktree", 384),
+        ] {
+            let value = meta_value(&raw, key);
+            if !value.is_empty() {
+                output.push_str(&format!("{key}={} ", clip(&value, budget)));
+            }
+        }
+        if !raw.is_empty() {
+            output.push('\n');
+        }
         let window = meta_value(&raw, "window");
         if window.is_empty() {
             output.push_str("endpoint: unknown (no window recorded)\n");
@@ -262,7 +390,9 @@ fn state_digest(output: &mut String, paths: &Paths, status_limit: usize) {
                 "dead"
             };
             output.push_str(&format!(
-                "endpoint: {state} (backend={backend} window={window})\n"
+                "endpoint: {state} (backend={} window={})\n",
+                clip(&backend, 20),
+                clip(&window, 80)
             ));
         }
         let status = paths.state.join(format!("{id}.status"));
@@ -274,6 +404,13 @@ fn state_digest(output: &mut String, paths: &Paths, status_limit: usize) {
                 status.display()
             ));
         }
+    }
+    if metas.len() > TASK_ROWS {
+        output.push_str(&format!(
+            "({} older task records omitted. Their .meta files are in {}.)\n",
+            metas.len() - TASK_ROWS,
+            paths.state.display()
+        ));
     }
     subsection(
         output,
@@ -287,18 +424,27 @@ fn state_digest(output: &mut String, paths: &Paths, status_limit: usize) {
         .filter(|path| path.extension().is_some_and(|ext| ext == "status"))
         .collect::<Vec<_>>();
     statuses.sort();
-    let mut found = false;
+    let mut found = 0;
     for status in statuses {
         let id = status.file_stem().unwrap_or_default().to_string_lossy();
         if paths.state.join(format!("{id}.meta")).is_file() {
             continue;
         }
-        found = true;
+        found += 1;
+        if found > ORPHAN_STATUS_ROWS {
+            continue;
+        }
         output.push_str(&format!("\n--- {id} ---\n"));
         status_tail(output, &status, status_limit);
     }
-    if !found {
+    if found == 0 {
         output.push_str("(none)\n");
+    } else if found > ORPHAN_STATUS_ROWS {
+        output.push_str(&format!(
+            "({} additional orphan logs omitted. Full logs are in {}.)\n",
+            found - ORPHAN_STATUS_ROWS,
+            paths.state.display()
+        ));
     }
 }
 
@@ -449,7 +595,14 @@ pub(crate) fn run(paths: &Paths, harness: &str) -> String {
         "data/projects.md",
     );
     match multplx_core::agent_home::registry_path(&paths.data) {
-        Ok(path) => print_file(&mut output, &path, "Standing agent routes"),
+        Ok(path) => {
+            let selected = path.strip_prefix(&paths.data).unwrap_or(&path);
+            print_file(
+                &mut output,
+                &path,
+                &format!("Standing agent routes (data/{})", selected.display()),
+            );
+        }
         Err(error) => output.push_str(&format!("Standing agent routes unavailable: {error}\n")),
     }
     print_file(
@@ -484,6 +637,146 @@ pub(crate) fn run(paths: &Paths, harness: &str) -> String {
     } else {
         output.push_str(&format!("Follow the supervision operating instructions block above for harness '{harness}'.\nThis script never starts supervision itself.\n\n"));
     }
-    output.push_str("The digest above is complete for this session start. Do NOT re-read\ndata/projects.md, data/agents.md (or its historical selected registry), data/maintainer.md,\ndata/maintainer-shared.md, data/learnings.md,\nor state/*.meta now - they were just printed in full.\nDo NOT bulk-read data/backlog.md now either: the compact identity/metadata\nlisting was just printed with a pointer for targeted full-body follow-up.\nDo NOT bulk-read state/*.status now either: their bounded tails were just\nprinted with full log paths for targeted follow-up when older wake-event\nhistory is actually needed. Re-reading everything defeats the entire point\nof this command. Re-read a file only if this digest flagged it ABSENT (then\nrebuild or create it per AGENTS.md), its contents looked unparseable/corrupt,\nor an individual full status log is needed for older wake-event history.\n");
+    output.push_str("The digest above is complete for this session start. Use the listed paths and\ncommands to retrieve omitted details from data/maintainer-shared.md, data/learnings.md,\nother context files, task records or backlog bodies when needed.\nDo NOT bulk-read state/*.status now either: their bounded tails were just\nprinted with full log paths for targeted follow-up when older wake-event\nhistory is actually needed. Rebuild missing context only where AGENTS.md requires it.\n");
     output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use multplx_domain::lifecycle::subagent_model::{
+        ArtifactKind, AssignmentRole, TaskRecord, WorkState, write_meta,
+    };
+
+    fn fixture_paths(home: &Path) -> Paths {
+        let paths = Paths {
+            root: home.to_owned(),
+            home: home.to_owned(),
+            data: home.join("data"),
+            state: home.join("state"),
+            config: home.join("config"),
+            source_root: home.to_owned(),
+        };
+        for directory in [&paths.data, &paths.state, &paths.config] {
+            fs::create_dir(directory).unwrap();
+        }
+        paths
+    }
+
+    #[test]
+    fn large_task_records_and_status_history_leave_a_complete_compact_digest() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = fixture_paths(temp.path());
+        for index in 0..19 {
+            let id = format!("task-{index:02}");
+            let mut task = TaskRecord::new(
+                id.clone(),
+                AssignmentRole::Implementer,
+                ArtifactKind::Implementation,
+                false,
+                "root".into(),
+                "root".into(),
+                paths.home.to_string_lossy().into_owned(),
+            );
+            task.schedule.state = WorkState::WaitingHuman;
+            task.schedule.waiting_condition = Some("the fixture decision".into());
+            task.briefs[0].scope = "large-brief-payload ".repeat(15_000);
+            let metadata = write_meta("kind=delivery\nharness=codex\n", &task).unwrap();
+            fs::write(paths.state.join(format!("{id}.meta")), metadata).unwrap();
+            fs::write(
+                paths.state.join(format!("{id}.status")),
+                format!(
+                    "working: {}\nneeds-decision: fixture choice\n",
+                    "é".repeat(20_000)
+                ),
+            )
+            .unwrap();
+        }
+        let mut output = String::new();
+        state_digest(&mut output, &paths, 5);
+        assert!(output.len() < 15_000, "digest length {}", output.len());
+        assert!(!output.contains("large-brief-payload"));
+        assert_eq!(output.matches("needs-decision: fixture choice").count(), 19);
+        assert_eq!(
+            output.matches("Waiting for the fixture decision").count(),
+            19
+        );
+        assert!(output.contains("mx task-model inspect <task-id> --full --authority-state"));
+        assert!(output.contains(&paths.state.join("task-18.status").display().to_string()));
+    }
+
+    #[test]
+    fn long_context_and_backlog_have_bounded_excerpts_and_exact_lookup_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = fixture_paths(temp.path());
+        let context = paths.data.join("maintainer-shared.md");
+        fs::write(
+            &context,
+            format!("Visible prefix\n{}\nOmitted detail", "é🧰".repeat(500)),
+        )
+        .unwrap();
+        let mut output = String::new();
+        print_file(&mut output, &context, "Shared preferences");
+        assert!(output.contains("Visible prefix"));
+        assert!(output.contains(&format!("Open {} for the full context", context.display())));
+        assert!(!output.contains("Omitted detail"));
+        assert!(!output.contains('\u{fffd}'));
+        assert!(output.len() < CONTEXT_EXCERPT_BYTES + 512);
+
+        fs::write(paths.config.join("backlog-backend"), "manual\n").unwrap();
+        let mut items = String::from("# Backlog\n\n## Queued\n");
+        for index in 0..80 {
+            items.push_str(&format!(
+                "- [ ] queued-{index:02} - {}\n",
+                "task details ".repeat(9)
+            ));
+        }
+        fs::write(paths.data.join("backlog.md"), items).unwrap();
+        output.clear();
+        backlog(&mut output, &paths, 80);
+        assert!(output.contains("queued-00"));
+        assert!(!output.contains("queued-79"));
+        assert!(output.contains("bin/mx-backlog.sh list"));
+        assert!(output.contains("bin/mx-backlog.sh show <id>"));
+        assert!(output.len() < BACKLOG_EXCERPT_BYTES + 512);
+    }
+
+    #[test]
+    fn digest_keeps_recent_tasks_and_reports_omitted_orphan_logs() {
+        use std::fs::FileTimes;
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let temp = tempfile::tempdir().unwrap();
+        let paths = fixture_paths(temp.path());
+        for index in 0..=TASK_ROWS {
+            let path = paths.state.join(format!("task-{index:02}.meta"));
+            let mut file = fs::File::create(path).unwrap();
+            use std::io::Write;
+            writeln!(file, "kind=delivery\nharness=codex\nproject=fixture\nbackend=fixture\nwindow=test-pane\nworktree=/fixture/worktree").unwrap();
+            if index == TASK_ROWS {
+                writeln!(file, "canonical_model={{broken").unwrap();
+            }
+            file.set_times(
+                FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(index as u64 + 1)),
+            )
+            .unwrap();
+        }
+        for index in 0..=ORPHAN_STATUS_ROWS {
+            fs::write(
+                paths.state.join(format!("orphan-{index:02}.status")),
+                "omitted status text\n",
+            )
+            .unwrap();
+        }
+        let mut output = String::new();
+        state_digest(&mut output, &paths, 0);
+        assert_eq!(output.matches("\n--- task-").count(), TASK_ROWS);
+        assert_eq!(output.matches("\n--- orphan-").count(), ORPHAN_STATUS_ROWS);
+        assert!(!output.contains("--- task-00 ---"));
+        assert!(output.contains("worktree=/fixture/worktree"));
+        assert!(output.contains("Canonical metadata could not be parsed"));
+        assert!(output.contains("1 older task records omitted"));
+        assert!(output.contains("1 additional orphan logs omitted"));
+        assert!(!output.contains("omitted status text"));
+    }
 }

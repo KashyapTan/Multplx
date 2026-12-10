@@ -1,0 +1,547 @@
+#!/usr/bin/python3
+"""Isolated stand-in for the commands used by the native conversation client."""
+
+import base64
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import time
+from urllib.parse import parse_qs, urlsplit
+
+
+root = Path(os.environ["MX_TEST_CHAT_ROOT"])
+home = Path(os.environ.get("MX_TEST_CHAT_HOME", root / "Workspace"))
+runtime = root / "Runtime source"
+codex_home = os.environ.get("CODEX_HOME")
+thread = "7591f52a-4782-436e-b841-2c353913a0c3"
+older = "ff6ce0de-a33d-460b-93a5-05d3247ba321"
+other = "24b8b80f-d2a0-4b46-87f9-38d88843bb70"
+invoked = os.environ.get("MX_TEST_CHAT_COMMAND", Path(sys.argv[0]).name)
+arguments = sys.argv[1:]
+
+
+def flag(name):
+    return (root / name).exists()
+
+
+def log(method, **fields):
+    line = json.dumps(dict(method=method, **fields), separators=(",", ":")) + "\n"
+    with (root / "calls.jsonl").open("a", encoding="utf-8") as stream:
+        stream.write(line)
+
+
+def respond(request, **data):
+    return {"id": request["id"], "result": data}
+
+
+def reject(request, code, message):
+    return {"id": request["id"], "error": {"code": code, "message": message}}
+
+
+def event(method, **params):
+    return {"method": method, "params": dict({"threadId": thread}, **params)}
+
+
+def user(item_id, text, **fields):
+    return {"type": "userMessage", "id": item_id, "content": [{"type": "text", "text": text}], **fields}
+
+
+def agent(item_id, text, **fields):
+    return {"type": "agentMessage", "id": item_id, "text": text, **fields}
+
+
+def metadata_rollout(name, thread_id, assistant_id):
+    path = Path(codex_home) / "sessions" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    records = [
+        {"type": "session_meta", "payload": {"id": thread_id}},
+        {"type": "turn_context", "payload": {"model": "fixture-historical", "effort": "low"}},
+        {"type": "response_item", "timestamp": "2026-07-08T14:30:05.789Z", "payload": {
+            "id": assistant_id, "type": "message", "role": "assistant",
+            "content": [{"type": "output_text", "text": "A historical answer"}],
+        }},
+    ]
+    path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+    return str(path)
+
+
+def token_usage(turn_id, used=34_000, limit=258_400, **params):
+    return event("thread/tokenUsage/updated", turnId=turn_id, tokenUsage={
+        "last": {"totalTokens": used}, "total": {"totalTokens": 980_000}, "modelContextWindow": limit,
+    }, **params)
+
+
+def remote_frame(payload, opcode=1):
+    if len(payload) < 126:
+        return bytes([0x80 | opcode, len(payload)]) + payload
+    return bytes([0x80 | opcode, 126]) + struct.pack("!H", len(payload)) + payload
+
+
+def json_frame(message):
+    return remote_frame(json.dumps(message).encode())
+
+
+def read_exact(stream, count):
+    data = stream.read(count)
+    if len(data) != count:
+        raise EOFError()
+    return data
+
+
+def websocket_messages():
+    stream = sys.stdin.buffer
+    headers = {}
+    assert stream.readline().startswith(b"GET / HTTP/1.1")
+    for header in iter(stream.readline, b"\r\n"):
+        if not header:
+            return
+        key, value = header.split(b":", 1)
+        headers[key.lower()] = value.strip()
+    token = headers[b"sec-websocket-key"] + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+    accept = base64.b64encode(hashlib.sha1(token).digest())
+    sys.stdout.buffer.write(b"HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Accept: " + accept + b"\r\n\r\n"
+                            + remote_frame(b"fixture-ping", 9))
+    sys.stdout.buffer.flush()
+    while True:
+        try:
+            opcode, length = read_exact(stream, 2)
+            assert length & 0x80
+            length &= 0x7f
+            if length == 126:
+                length, = struct.unpack("!H", read_exact(stream, 2))
+            elif length == 127:
+                length, = struct.unpack("!Q", read_exact(stream, 8))
+            mask = read_exact(stream, 4)
+            payload = bytes(byte ^ mask[i % 4] for i, byte in enumerate(read_exact(stream, length)))
+            if opcode == 0x8a:
+                log("pong", payload=payload.decode())
+            else:
+                assert opcode == 0x81
+                yield json.loads(payload)
+        except EOFError:
+            return
+
+
+def proxy():
+    queue_count = 0
+    model = "fixture-primary"
+    effort = "medium"
+    profile = ":read-only"
+    policy = "on-request"
+    reviewer = "user"
+    name = None
+    cwd = str(root / "Other Workspace") if flag("managed-wrong-cwd") else str(home)
+    pending_start = flag("pending-managed-startup-approval")
+
+    def permission_settings():
+        sandbox_type = {":read-only": "readOnly", ":workspace": "workspaceWrite",
+                        ":danger-full-access": "dangerFullAccess"}[profile]
+        return dict(activePermissionProfile={"id": profile}, approvalPolicy=policy, approvalsReviewer=reviewer,
+                    sandboxPolicy={"type": sandbox_type, "networkAccess": profile == ":danger-full-access"})
+
+    for request in websocket_messages():
+        method = request.get("method", "reply")
+        params = request.get("params", {})
+        log(method, request=request, transport="proxy")
+        replies = []
+        if method == "initialize":
+            replies = [respond(request, codexHome=codex_home)]
+        elif method == "thread/loaded/list":
+            replies = [respond(request, data=[other]) if flag("thread-not-loaded") else
+                       respond(request, data=[thread]) if params.get("cursor") == "more"
+                       else respond(request, data=[other], nextCursor="more")]
+        elif method == "thread/resume":
+            path = metadata_rollout("native-history.jsonl", thread, "previous-answer")
+            status = {"type": "active", "activeFlags": ["waitingOnApproval"]} if pending_start else {"type": "idle"}
+            replies = [respond(request, thread={"id": thread, "status": status, "path": path,
+                                                "cwd": cwd, "cliVersion": "0.174.0", "name": name},
+                               model=model, modelProvider="fixture-provider", reasoningEffort=effort, cwd=cwd,
+                               **({} if flag("permission-state-unavailable") else permission_settings())),
+                       token_usage("previous-turn"), token_usage("wrong-turn", used=900_000, threadId=other)]
+            if pending_start:
+                replies.append(dict(event("item/commandExecution/requestApproval", kind="humanCommand",
+                                          command="bin/mx-session-start.sh", availableDecisions=["accept", "decline"]), id=31))
+        elif method == "thread/read":
+            replies = [respond(request, thread={"id": thread, "model": model, "reasoningEffort": effort, "cwd": cwd, "name": name,
+                                                "status": {"type": "active" if flag("codex-command-busy") else "idle"}})]
+        elif method == "thread/goal/get":
+            goal = {"threadId": other if flag("wrong-goal-thread") else thread, "status": "active",
+                    "objective": "Finish the fixture objective", "tokensUsed": 20, "tokenBudget": 100}
+            replies = [respond(request, goal=goal if flag("codex-thread-goal") else None)]
+        elif method == "thread/name/set":
+            name = params["name"]
+            replies = [respond(request), event("thread/name/updated", threadName=name)]
+        elif method == "model/list":
+            primary = {"model": "fixture-primary", "displayName": "Fixture Primary", "description": "Primary fixture model",
+                       "defaultReasoningEffort": "medium", "supportedReasoningEfforts": [
+                           {"reasoningEffort": "medium", "description": "Balanced"},
+                           {"reasoningEffort": "high", "description": "More reasoning"}]}
+            alternate = {"model": "fixture-alternate", "displayName": "Fixture Alternate", "description": "Alternate fixture model",
+                         "defaultReasoningEffort": "low", "supportedReasoningEfforts": [
+                             {"reasoningEffort": "low", "description": "Quick"},
+                             {"reasoningEffort": "xhigh", "description": "Most reasoning"}]}
+            replies = [respond(request, data=[] if flag("alternate-model-removed") else [alternate])
+                       if params.get("cursor") == "models-more"
+                       else respond(request, data=[primary, {"model": "hidden", "hidden": True}], nextCursor="models-more")]
+        elif method == "permissionProfile/list":
+            profiles = [{"id": ":read-only", "allowed": True},
+                        {"id": ":workspace", "allowed": not flag("workspace-profile-denied")}]
+            replies = [respond(request, data=[{"id": ":danger-full-access", "allowed": False}])
+                       if params.get("cursor") == "profiles-more"
+                       else respond(request, data=profiles, nextCursor="profiles-more")]
+        elif method == "configRequirements/read":
+            replies = [respond(request, requirements={"allowedApprovalPolicies": ["on-request", "never"],
+                                                      "allowedApprovalsReviewers": ["user", "auto_review"]})]
+        elif method == "skills/list":
+            skills = [{"name": "fixture-workflow", "path": cwd + "/.agents/fixture/SKILL.md", "enabled": True,
+                       "description": "Confirmed fixture skill",
+                       "interface": {"displayName": "Fixture workflow"}},
+                      {"name": "disabled-skill", "path": cwd + "/.agents/disabled/SKILL.md", "enabled": False}]
+            replies = [respond(request, data=[{"cwd": cwd, "skills": [] if flag("fixture-skill-removed") else skills}])]
+        elif method == "thread/compact/start":
+            replies = [respond(request), event("thread/compacted")]
+        elif method == "thread/settings/update":
+            if flag("thread-settings-unavailable"):
+                replies = [reject(request, -32601, "Thread settings unavailable")]
+            elif set(params) == {"threadId"}:
+                replies = [respond(request)]
+            else:
+                profile = params.get("permissions", profile)
+                policy = params.get("approvalPolicy", policy)
+                reviewer = params.get("approvalsReviewer", reviewer)
+                model = params.get("model", model)
+                effort = params.get("effort", effort)
+                replies = [respond(request)]
+                if not flag("settings-event-lost"):
+                    replies.append(event("thread/settings/updated",
+                                         threadSettings=dict(model=model, effort=effort, cwd=cwd, **permission_settings())))
+        elif method == "thread/items/list":
+            if flag("native-items-history"):
+                if params.get("cursor") == "native-older":
+                    replies = [respond(request, data=[
+                        {"item": agent("earlier-answer", "Earlier response")},
+                        {"item": user("earlier-user", "Earlier request"), "startedAtMs": 1783520999000},
+                    ])]
+                else:
+                    replies = [respond(request, data=[
+                        {"item": agent("previous-answer", "Previous response")},
+                        {"item": user("previous", "Previous request"), "startedAtMs": 1783521000000},
+                    ], nextCursor="native-older")]
+            else:
+                replies = [reject(request, -32601, "Use turns instead")]
+        elif method == "thread/turns/list":
+            has_older_page = os.environ.get("MX_TEST_NATIVE_OLDER_PAGE") == "1" or flag("native-older-page")
+            if has_older_page and params.get("cursor") == "native-older":
+                replies = [respond(request, data=[{"items": [
+                    user("earlier-user", "Earlier request", startedAtMs=1783520999000),
+                    agent("earlier-answer", "Earlier response"),
+                ]}])]
+            else:
+                data = [{"items": [user("previous", "Previous request", startedAtMs=1783521000000),
+                                   agent("previous-answer", "Previous response")]}]
+                replies = [respond(request, data=data, **({"nextCursor": "native-older"} if has_older_page else {}))]
+        elif method == "thread/queue/list":
+            replies = [respond(request, data=[{}] * queue_count)]
+        elif method == "turn/start":
+            message = params["input"][0]["text"]
+            turn_id = request.get("params", {})["clientUserMessageId"]
+            if message == "rejected":
+                replies = [reject(request, -32000, "Fixture rejected the turn")]
+            elif message == "disconnect":
+                sys.stdout.buffer.write(remote_frame(b"", 8))
+                sys.stdout.buffer.flush()
+                return
+            elif message == "finish early":
+                replies = [event("turn/started", turn={"id": turn_id}),
+                           event("turn/completed", turn={"id": turn_id, "error": {"message": "Turn failed"}}),
+                           respond(request, turn={"id": turn_id, "status": "inProgress"})]
+            elif message == "Send from the Mac app":
+                replies = [event("turn/started", turn={"id": turn_id}),
+                           event("item/completed", item=user("ui-user", message, startedAtMs=1783521008000)),
+                           event("item/completed", item=user("ui-internal", "\u2063MULTPLX_OP: Fixture internal operational message")),
+                           event("item/completed", item={"type": "commandExecution", "id": "ui-tool",
+                                                         "command": "Fixture internal tool command"}),
+                           event("item/started", item=agent("ui-response", "", startedAtMs=1783521009000)),
+                           event("item/agentMessage/delta", itemId="ui-response", delta="Streamed reply "),
+                           event("item/agentMessage/delta", itemId="ui-response", delta="from the fixture."),
+                           token_usage(turn_id, used=41_000),
+                           event("turn/completed", turn={"id": turn_id}),
+                           respond(request, turn={"id": turn_id, "status": "completed"})]
+            elif message.startswith("Composer root"):
+                deadline = time.monotonic() + 5
+                while flag("hold-replay-response") and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                item = {"type": "userMessage", "id": turn_id, "content": params["input"]}
+                replies = [event("turn/started", turn={"id": turn_id}),
+                           event("item/completed", item=item),
+                           event("turn/completed", turn={"id": turn_id}),
+                           respond(request, turn={"id": turn_id, "status": "completed"})]
+            else:
+                current_turn = turn_id
+                replies = [event("turn/started", turn={"id": turn_id}),
+                           event("turn/completed", turn={"id": "stale", "error": {"message": "Stale failure"}}),
+                           event("item/completed", threadId=other, item=agent("ghost", "Unrelated")),
+                           event("item/completed", item=user("current", message)),
+                           event("item/agentMessage/delta", itemId="current-answer", delta="Streamed "),
+                           event("item/agentMessage/delta", itemId="current-answer", delta="reply"),
+                           event("error", willRetry=True, error={"message": "Retrying quietly"}),
+                           dict(event("item/commandExecution/requestApproval", command="fixture command"), id=19),
+                           dict(event("item/permissions/requestApproval", permissions={"network": {"enabled": True}}), id="19"),
+                           dict(event("item/tool/requestUserInput", questions=[{"id": "answer", "question": "Proceed?"}]), id=20),
+                           respond(request, turn={"id": turn_id, "status": "inProgress"})]
+        elif method == "thread/queue/add":
+            queue_count += 1
+            replies = [respond(request), event("thread/queue/changed"),
+                       event("item/completed", item=agent("current-answer", "Streamed reply.")),
+                       event("turn/completed", turn={"id": current_turn})]
+        elif method == "reply" and request["id"] == 19:
+            replies = [event("serverRequest/resolved", requestId="19")]
+        elif method == "reply" and request["id"] == 31:
+            pending_start = False
+            replies = [event("serverRequest/resolved", requestId=31), event("thread/status/changed", status={"type": "idle"})]
+        elif method not in ("reply", "initialized"):
+            raise ValueError(method)
+        sys.stdout.buffer.write(b"".join(map(json_frame, replies)))
+        sys.stdout.buffer.flush()
+
+
+def saved(id, cwd, title, timestamp, **metadata):
+    return dict(id=id, cwd=str(cwd), name=title, updatedAt=timestamp, **metadata)
+
+
+def stdio():
+    held = None
+    for line in sys.stdin:
+        request = json.loads(line)
+        method = request["method"]
+        params = request.get("params", {})
+        log(method, request=request, transport="stdio")
+        replies = []
+        if method == "initialize":
+            replies = [respond(request, codexHome=codex_home)]
+        elif method == "thread/read":
+            if flag("saved-history-metadata"):
+                selected = params["threadId"]
+                path = metadata_rollout("saved-history.jsonl", selected, "last")
+                replies = [respond(request, thread={"id": selected, "path": path})]
+            else:
+                rollout = Path(codex_home) / "sessions" / "rollout.jsonl"
+                replies = [respond(request, thread={"id": thread, "path": str(rollout)})]
+        elif method == "thread/list":
+            if flag("hold-list"):
+                continue
+            cwd = params["cwd"]
+            workspace = cwd == str(home) or (not flag("strict-history-path") and Path(cwd).resolve() == home.resolve())
+            current = saved(thread, cwd if workspace else home, "  Latest conversation  ", 100)
+            past = saved(older, runtime, "\u2063MULTPLX_OP: Hidden", 50)
+            if flag("repeat-cursor"):
+                replies = [respond(request, data=[current], nextCursor="again")]
+            elif workspace and params.get("cursor") is None:
+                replies = [respond(request, data=[current, saved(other, cwd, "Worker", 120, agentRole="worker"),
+                           saved(other, cwd, "Child", 130, parentThreadId=thread)], nextCursor="next")]
+            elif workspace:
+                replies = [respond(request, data=[current, saved(other, root / "Foreign", "Unrelated", 140)])]
+            else:
+                replies = [respond(request, data=[past, saved("corrupted-id", runtime, "Invalid", 150)])]
+        elif method == "thread/turns/list":
+            if flag("hold-read") and held is None and params.get("cursor") is None:
+                held = request
+                continue
+            if held:
+                replies.append(respond(held, data=[{"items": [agent("stale-read", "Stale read")]}]))
+                held = None
+            first = user("first", "Saved request", startedAtMs=1783521000000)
+            items = [first, agent("last", "Saved answer")] if params.get("cursor") else [
+                first, user("private", "\u2063MULTPLX_OP: Private"), {"type": "commandExecution", "id": "tool"}]
+            result = {"data": [{"items": items}]}
+            if not params.get("cursor"):
+                result["nextCursor"] = "next"
+            replies.append(respond(request, **result))
+        elif method not in ("initialized", "timeout"):
+            raise ValueError(method)
+        for reply in replies:
+            text = json.dumps(reply)
+            print(text[:12], end="", flush=True)
+            print(text[12:], flush=True)
+
+
+def prepare_native_ui(pid):
+    state = home / "state"
+    state.mkdir(parents=True)
+    control = Path(codex_home) / "app-server-control"
+    control.mkdir(parents=True)
+    (control / "app-server-control.sock").touch()
+    # The shell wrapper owns the fixture and remains live until XCUITest exits.
+    marker = subprocess.check_output(["/bin/ps", "-p", str(pid), "-o", "lstart=", "-o", "command="],
+                                     env={"LC_ALL": "C"}, text=True).lstrip().rstrip("\n")
+    assert marker
+    binding = dict(thread=thread, codex_home=codex_home, executable=str(root / "codex"),
+                   owner=dict(pid=pid, marker=marker))
+    (state / ".codex-idle-hook-ready.json").write_text(json.dumps(binding), encoding="utf-8")
+    (state / ".lock").write_text(f"{pid}\n", encoding="utf-8")
+    (root / "live").touch()
+
+
+def composer_task(owner, identifier, title, role, **binding):
+    attempt = "attempt-" + identifier
+    return {
+        "id": identifier, "key": f"{owner}#task:{identifier}", "title": title, "role": role, "state": "running",
+        "harness": "claude" if identifier == "nested" else "codex",
+        "owner": {"home": str(owner), "state": str(owner / "state"), **binding},
+        "attempt": {"id": attempt, "generation": 1}, "brief": {"revision": 3},
+        "sessions": [{"current": True, "provider": "tmux", "attempt_id": attempt,
+                      "endpoint": "session:mx-" + identifier}],
+        "freshness": {"status": "fresh"}, "observation": {"quality": "current", "state": "running"},
+    }
+
+
+def serve_composer_viz():
+    picker = root / "Picker Files"
+    picker.mkdir()
+    (picker / "Picked Report.txt").write_bytes(b"Picked attachment bytes.\n")
+    (root / "Clipboard report bin.dat").write_bytes(bytes([0x11, 0x23, 0x00, 0xAE, 0x0A]))
+    (root / "Remove me.txt").write_bytes(b"Removed bytes")
+    (root / "For Nested Worker.txt").write_bytes(b"Exact bytes for the nested worker\n")
+    attachment_home = (root.parent / "user/Library/Application Support/Multplx/Attachments").resolve()
+
+    class Viz(BaseHTTPRequestHandler):
+        def do_GET(self):
+            request = urlsplit(self.path)
+            if request.path == "/test-fixture/calls":
+                calls = root / "calls.jsonl"
+                return self.send_bytes(calls.read_bytes() if calls.is_file() else b"")
+            if request.path == "/test-fixture/console-size":
+                trace = root / "console-size.txt"
+                return self.send_bytes(trace.read_bytes() if trace.is_file() else b"")
+            if request.path == "/test-fixture/attachment":
+                data = parse_qs(request.query).get("path")
+                attachment = Path(data[0]).resolve() if data else None
+                if attachment is None or attachment_home not in attachment.parents or not attachment.is_file():
+                    return self.send_error(404)
+                return self.send_bytes(attachment.read_bytes())
+            if request.path != "/api/state":
+                self.send_error(404)
+                return
+            coordinator = composer_task(home, "coordinator", "Fixture Coordinator", "coordinator")
+            scope = home / "Coordinator Home"
+            worker = composer_task(scope, "nested", "Nested Fixture Worker", "implementer",
+                                   parent_id="coordinator", parent_home=str(home))
+            worker["attempt"]["generation"] = self.server.fixture_generation
+            observed = {"key": "provider-native", "child_id": "native-fixture", "parent_task_key": worker["key"],
+                        "provider": "codex", "state": "started", "current_attempt": True}
+            payload = {"snapshot": {
+                "mx_home": str(home), "roots": {"state": str(home / "state")},
+                "primary": {"schema": "mx-primary-observation.v1", "home": str(home), "state": str(home / "state"),
+                            "status": "live", "provider": "codex", "identity_verified": True},
+                "portfolio": {"schema": "mx-portfolio.v1", "freshness": {"status": "fresh"},
+                              "tasks": [coordinator, worker], "native_children": {"records": [observed]}},
+            }}
+            self.send_bytes(json.dumps(payload).encode("utf-8"), "application/json")
+
+        def do_POST(self):
+            if self.path not in ("/test-fixture/attempt/1", "/test-fixture/attempt/2"):
+                return self.send_error(404)
+            self.server.fixture_generation = int(self.path[-1])
+            self.send_bytes(b"")
+
+        def send_bytes(self, body, content_type="application/octet-stream"):
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Viz) as server:
+        server.fixture_generation = 1
+        (root / "composer-viz-url").write_text(f"http://127.0.0.1:{server.server_port}/", encoding="utf-8")
+        server.serve_forever()
+
+
+if invoked == "codex" and arguments[0] == "prepare-native-ui":
+    prepare_native_ui(int(arguments[1]))
+elif invoked == "codex" and arguments[0] == "serve-composer-viz":
+    serve_composer_viz()
+elif invoked == "mx" and arguments[0] == "viz" and os.environ.get("MX_TEST_COMPOSER_VIZ"):
+    print((root / "composer-viz-url").read_text(encoding="utf-8"))
+elif invoked == "mx" and arguments[:2] == ["task-session", "inspect"] and (root / "worker-receipt.json").is_file():
+    print((root / "worker-receipt.json").read_text(encoding="utf-8"))
+elif (invoked == "mx" and arguments[:2] == ["send", "--workspace-task"] and len(arguments) == 3
+      and Path(arguments[2]).resolve() == home.resolve() and os.environ.get("MX_TEST_COMPOSER_VIZ")):
+    payload = json.load(sys.stdin)
+    route = payload["route"]
+    log("workspace-send", payload=payload)
+    if flag("worker-send-uncertain"):
+        sys.exit("error: message may still be in the selected agent's terminal composer; check it before retrying")
+    print(json.dumps({"schema": "mx-workspace-send.v1", "task": route["task"], "attempt": route["attempt"]}))
+elif (invoked == "mx" and arguments[:2] == ["send", "--workspace-console"] and len(arguments) == 3
+      and Path(arguments[2]) == home.resolve() and os.environ.get("MX_TEST_COMPOSER_VIZ")):
+    payload = json.load(sys.stdin)
+    route = payload["route"]
+    log("workspace-console", payload=payload)
+    if flag("worker-terminal-stale"):
+        sys.exit("Fixture terminal changed")
+    expected = "claude" if route["task"] == "nested" else "codex"
+    if payload["harness"] != expected:
+        sys.exit("Fixture provider mismatch")
+    pane = "%101" if expected == "claude" else "%100"
+    binding = {"socket": str(root / "worker-slash.sock"), "pane": pane}
+    if route["backend"] == "herdr":
+        session, pane = route["endpoint"].split(":", 1)
+        binding = {"session": session, "pane": pane, "terminal": os.environ["MX_TEST_WORKER_HERDR_TERMINAL"]}
+    print(json.dumps({"schema": "mx-workspace-console.v1", "task": route["task"], "attempt": route["attempt"],
+                      "backend": route["backend"], "harness": expected, "owner": {"pid": 33, "marker": expected},
+                      "binding": binding}))
+elif invoked == "mx" and arguments[0] == "viz" and os.environ.get("MX_TEST_CHAT_VIZ_EXECUTABLE"):
+    runtime_executable = os.environ["MX_TEST_CHAT_VIZ_EXECUTABLE"]
+    os.execv(runtime_executable, [runtime_executable] + arguments)
+elif invoked == "mx" and arguments == ["primitive", "composer-strip-ghost"]:
+    print(sys.stdin.read().split("\033[2m", 1)[0])
+elif invoked == "mx" and arguments[0] == "primary-observation":
+    log("primary-observation", args=arguments)
+    live = flag("live")
+    provider = "claude" if flag("console-provider") else "codex"
+    print(json.dumps(dict(status="live" if live else "unregistered", reason="Fixture owner",
+                          provider=provider, identity_verified=live)))
+elif invoked == "multplx" and arguments == ["paths"]:
+    print(f"home={home}\nroot={runtime}")
+elif invoked == "multplx" and arguments == ["--help"]:
+    print("multplx chat codex --mx-app-server [thread-id]")
+elif invoked == "multplx" and arguments[0] == "doctor" and "--json" in arguments:
+    check = arguments[arguments.index("--check") + 1] if "--check" in arguments else None
+    log("doctor", home=os.environ["MX_HOME"], check=check, repair="--fix" in arguments)
+    if flag("doctor-invalid"):
+        print("Invalid diagnostic output")
+    else:
+        print(json.dumps({"findings": [{"severity": severity, "name": check or severity.lower(),
+                                       "message": f"Fixture {severity}"}
+                                      for severity in (("PASS",) if check else ("PASS", "WARN", "FAIL"))]}))
+    sys.exit(41)
+elif invoked == "multplx" and arguments[:3] == ["chat", "codex", "--mx-codex-proxy"]:
+    assert arguments[3:] == [thread, str(root / "managed-codex.sock")]
+    proxy()
+elif invoked == "multplx" and arguments[0] == "chat":
+    log("launch", args=arguments, codexHome=codex_home, home=os.environ["MX_HOME"])
+    sys.exit("Fixture provider rejected startup")
+elif invoked == "tmux":
+    log(arguments[2], args=arguments, codexHome=codex_home)
+    if arguments[2] == "show-options" and flag("console-owned"):
+        print("fg=white,bg=blue" if flag("custom-console-style") else "bg=green,fg=black")
+    sys.exit(0 if arguments[2] == "new-session" or flag("console-owned") else 1)
+elif invoked == "codex" and arguments == ["app-server", "proxy"]:
+    proxy()
+elif invoked == "codex" and arguments == ["app-server", "--listen", "stdio://"]:
+    stdio()
+elif invoked == "codex" and arguments[:2] == ["queue", "--thread"]:
+    log("queue", args=arguments, codexHome=codex_home)
+    if not flag("queue-uncertain"):
+        print(f"Queued message {other} for thread {arguments[2]}.")
+else:
+    sys.exit(f"Unsupported fixture command: {invoked} {arguments}")

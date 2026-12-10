@@ -1504,6 +1504,7 @@ mod tests {
                 task_id: "current".into(),
                 brief_revision: 1,
                 workflow_revision: None,
+                attempt: None,
                 question: "Which recovery source?".into(),
                 answer: None,
             });
@@ -1515,6 +1516,7 @@ mod tests {
                 task_id: "current".into(),
                 brief_revision: 1,
                 workflow_revision: None,
+                attempt: None,
                 question: "Keep the backup?".into(),
                 answer: Some("yes".into()),
             });

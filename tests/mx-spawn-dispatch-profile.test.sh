@@ -463,7 +463,7 @@ test_spawn_refuses_endpoint_loss_after_submission() {
 }
 
 test_pi_threads_model_and_max_effort() {
-  local rec id out status launch
+  local rec id out status launch state_real extension
   id=profile-pi-z8
   rec=$(make_spawn_case profile-pi pi "$id")
   read_case_record "$rec"
@@ -477,11 +477,19 @@ test_pi_threads_model_and_max_effort() {
   assert_report_binding "$launch" "$HOME_DIR" "$HOME_DIR/state" "$id"
   assert_contains "$launch" "pi --model 'openai-codex/gpt-5.6-sol' --thinking 'max' -e" \
     "pi launch did not thread the requested model and max thinking level"
+  state_real=$(cd "$HOME_DIR/state" && pwd -P)
+  extension="$state_real/$id.pi-ext.ts"
+  assert_contains "$launch" "-e '$extension'" "pi launch lost its per-task turn-end extension"
+  assert_present "$extension" "pi spawn did not write the required turn-end extension before launch"
+  assert_contains "$(cat "$extension")" "pi.on(\"turn_end\"" "pi extension did not observe completed turns"
+  assert_contains "$(cat "$extension")" "$state_real/$id.turn-ended" \
+    "pi extension did not bind the task's turn-end signal"
+  [ "$(mx_test_stat_mode "$extension")" = 600 ] || fail "pi extension is not owner-only"
   assert_not_contains "$launch" "MX_MULTPLX_PI_LAUNCH_BRIEF=" \
     "pi launch still exports the removed Calm input-reroute binding"
   assert_contains "$launch" "MX_MULTICALL_EXPLICIT=1 '$MX_RUST_BIN' operational-input encode launch-brief" \
     "pi launch lost the direct canonical typed launch-brief encoder"
-  pass "pi receives --model and --thinking max profile flags"
+  pass "pi receives profile flags and a private extension bound to the task's turn-end signal"
 }
 
 test_cursor_private_plugin_and_effort_model() {

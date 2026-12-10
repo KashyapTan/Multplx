@@ -1,7 +1,8 @@
 //! Reference tmux runtime backend.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use multplx_core::composer::ComposerState;
@@ -11,16 +12,30 @@ use regex::RegexBuilder;
 use crate::command::{CommandOutput, CommandRequest, CommandRunner, SystemCommandRunner};
 use crate::facade::{
     AgentState, BackendError, BackendName, BackendTarget, Capability, CaptureRequest, ContainerId,
-    KillOutcome, LiveInventory, LiveTarget, NativeState, RuntimeBackend, SubmitRequest, TaskSpec,
+    KillOutcome, LiveInventory, LiveTarget, NativeState, RuntimeBackend, SubmitGuard,
+    SubmitRequest, TaskSpec,
 };
 
 const TMUX_OUTPUT_LIMIT: usize = 256 * 1024;
+
+/// Visible terminal cells and input location for the exact pane.
+pub struct TmuxInputScreen {
+    /// Styled viewport with one line per terminal row.
+    pub capture: Vec<u8>,
+    /// Zero-based cursor column.
+    pub x: usize,
+    /// Zero-based cursor row.
+    pub y: usize,
+    /// Viewport width in columns.
+    pub columns: usize,
+}
 
 /// tmux backend with an injectable bounded command runner.
 #[derive(Debug)]
 pub struct TmuxBackend<R = SystemCommandRunner> {
     runner: R,
     executable: OsString,
+    socket: Option<PathBuf>,
     inside_tmux: bool,
     busy_pattern: String,
     idle_pattern: Option<String>,
@@ -43,6 +58,13 @@ impl TmuxBackend<SystemCommandRunner> {
             std::env::var_os("TMUX").is_some_and(|value| !value.is_empty()),
         )
     }
+
+    /// Use only the supplied tmux server socket.
+    #[must_use]
+    pub fn on_socket(mut self, socket: &Path) -> Self {
+        self.socket = Some(socket.to_owned());
+        self
+    }
 }
 
 impl<R: CommandRunner> TmuxBackend<R> {
@@ -52,6 +74,7 @@ impl<R: CommandRunner> TmuxBackend<R> {
         Self {
             runner,
             executable: executable.into(),
+            socket: None,
             inside_tmux,
             busy_pattern: std::env::var("MX_BUSY_REGEX")
                 .unwrap_or_else(|_| BUSY_REGEX_DEFAULT.to_owned()),
@@ -64,7 +87,14 @@ impl<R: CommandRunner> TmuxBackend<R> {
     }
 
     fn request(&self, args: impl IntoIterator<Item = impl Into<OsString>>) -> CommandRequest {
-        let mut request = CommandRequest::new(self.executable.clone(), args);
+        let mut prefix = Vec::new();
+        if let Some(socket) = &self.socket {
+            prefix.extend([OsString::from("-S"), socket.as_os_str().to_owned()]);
+        }
+        let mut request = CommandRequest::new(
+            self.executable.clone(),
+            prefix.into_iter().chain(args.into_iter().map(Into::into)),
+        );
         request.output_limit = TMUX_OUTPUT_LIMIT;
         request
     }
@@ -119,6 +149,181 @@ impl<R: CommandRunner> TmuxBackend<R> {
     pub fn current_command(&mut self, target: &BackendTarget) -> Result<String, BackendError> {
         self.display(target, "#{pane_current_command}")
             .map(|command| command.trim().to_owned())
+    }
+
+    /// Resolve a named window to its pane IDs on this exact server. The caller
+    /// must bind a pane PID to the verified running task before sending input.
+    pub fn named_panes(
+        &mut self,
+        target: &BackendTarget,
+    ) -> Result<Vec<(PathBuf, String, u32)>, BackendError> {
+        self.ensure_tmux_target(target)?;
+        let output = self.text([
+            "list-panes",
+            "-t",
+            target.endpoint(),
+            "-F",
+            "#{session_name}:#{window_name}|#{socket_path}|#{pane_id}|#{pane_pid}",
+        ])?;
+        let prefix = format!("{}|", target.endpoint());
+        Ok(output
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.strip_prefix(&prefix)?.rsplitn(3, '|');
+                let pid = fields.next()?.parse::<u32>().ok()?;
+                let pane = fields.next()?;
+                let socket = PathBuf::from(fields.next()?);
+                if !socket.is_absolute()
+                    || !pane.starts_with('%')
+                    || pane[1..].parse::<u64>().is_err()
+                    || pid <= 1
+                {
+                    return None;
+                }
+                Some((socket, pane.to_owned(), pid))
+            })
+            .collect())
+    }
+
+    /// Paste one human draft into an exact pane without expanding newlines as keypresses.
+    pub fn submit_exact_paste(
+        &mut self,
+        target: &BackendTarget,
+        request: SubmitRequest<'_>,
+        verify_foreground: &dyn Fn() -> bool,
+    ) -> Result<ComposerState, BackendError> {
+        self.submit_guarded_paste(
+            target,
+            request,
+            SubmitGuard {
+                before_paste: verify_foreground,
+                before_enter: verify_foreground,
+            },
+        )
+    }
+
+    /// Stage and submit input with separate checks for the two operations.
+    pub fn submit_guarded_paste(
+        &mut self,
+        target: &BackendTarget,
+        request: SubmitRequest<'_>,
+        guard: SubmitGuard<'_>,
+    ) -> Result<ComposerState, BackendError> {
+        self.ensure_tmux_target(target)?;
+        if !target
+            .endpoint()
+            .strip_prefix('%')
+            .is_some_and(|id| id.parse::<u64>().is_ok())
+        {
+            return Err(BackendError::InvalidTarget(target.endpoint().to_owned()));
+        }
+        let mut file = tempfile::NamedTempFile::new()
+            .map_err(|error| BackendError::Command(error.to_string()))?;
+        file.write_all(request.text.as_bytes())
+            .map_err(|error| BackendError::Command(error.to_string()))?;
+        let name = file.path().file_name().expect("named temp file");
+        self.success([
+            OsString::from("load-buffer"),
+            "-b".into(),
+            name.to_owned(),
+            file.path().as_os_str().to_owned(),
+        ])?;
+        let pasted = if (guard.before_paste)() {
+            self.success([
+                "paste-buffer".into(),
+                "-dpr".into(),
+                "-b".into(),
+                name.to_owned(),
+                "-t".into(),
+                target.endpoint().into(),
+            ])
+        } else {
+            Err(BackendError::Command(
+                "the selected pane is no longer ready for input".into(),
+            ))
+        };
+        if pasted.is_err() {
+            let _ = self.run(["delete-buffer".into(), "-b".into(), name.to_owned()]);
+        }
+        pasted?;
+        self.submit_pasted(target, request, Some(guard.before_enter))
+    }
+
+    fn submit_pasted(
+        &mut self,
+        target: &BackendTarget,
+        request: SubmitRequest<'_>,
+        verify_foreground: Option<&dyn Fn() -> bool>,
+    ) -> Result<ComposerState, BackendError> {
+        crate::facade::compatibility_sleep(request.settle);
+        for _ in 0..request.retries.max(1) {
+            if verify_foreground.is_some_and(|verify| !verify()) {
+                return Err(BackendError::Command(
+                    "the selected pane could not be verified before Enter".into(),
+                ));
+            }
+            let entered = self.success(["send-keys", "-t", target.endpoint(), "Enter"]);
+            if verify_foreground.is_some() {
+                entered?;
+            }
+            crate::facade::compatibility_sleep(request.enter_delay);
+            let state = self
+                .composer_state(target)
+                .unwrap_or(ComposerState::Unknown);
+            if state != ComposerState::Pending {
+                return Ok(state);
+            }
+        }
+        if self.pane_is_busy(target) {
+            Ok(ComposerState::Empty)
+        } else {
+            Ok(ComposerState::Pending)
+        }
+    }
+
+    /// Read styled visible cells only while the recorded pane remains in input mode.
+    pub fn input_screen(
+        &mut self,
+        target: &BackendTarget,
+    ) -> Result<TmuxInputScreen, BackendError> {
+        self.ensure_tmux_target(target)?;
+        let format =
+            "#{pane_id} #{pane_dead} #{pane_in_mode} #{cursor_x} #{cursor_y} #{pane_width}";
+        let before = self.display(target, format)?;
+        let mut fields = before.split_whitespace();
+        let columns = || BackendError::Malformed("unverified tmux input coordinates".into());
+        if fields.next() != Some(target.endpoint())
+            || fields.next() != Some("0")
+            || fields.next() != Some("0")
+        {
+            return Err(columns());
+        }
+        let x = fields
+            .next()
+            .and_then(|n| n.parse().ok())
+            .ok_or_else(columns)?;
+        let y = fields
+            .next()
+            .and_then(|n| n.parse().ok())
+            .ok_or_else(columns)?;
+        let columns = fields
+            .next()
+            .and_then(|n| n.parse().ok())
+            .ok_or_else(columns)?;
+        let capture = self
+            .success(["capture-pane", "-e", "-p", "-t", target.endpoint()])?
+            .stdout;
+        if fields.next().is_some() || self.display(target, format)? != before {
+            return Err(BackendError::Malformed(
+                "tmux input changed during capture".into(),
+            ));
+        }
+        Ok(TmuxInputScreen {
+            capture,
+            x,
+            y,
+            columns,
+        })
     }
 
     /// Preserve the legacy adapter's best-effort, single-command kill behavior.
@@ -437,22 +642,7 @@ impl<R: CommandRunner> RuntimeBackend for TmuxBackend<R> {
         request: SubmitRequest<'_>,
     ) -> Result<ComposerState, BackendError> {
         self.send_literal(target, request.text)?;
-        crate::facade::compatibility_sleep(request.settle);
-        for _ in 0..request.retries.max(1) {
-            let _ = self.success(["send-keys", "-t", target.endpoint(), "Enter"]);
-            crate::facade::compatibility_sleep(request.enter_delay);
-            let state = self
-                .composer_state(target)
-                .unwrap_or(ComposerState::Unknown);
-            if state != ComposerState::Pending {
-                return Ok(state);
-            }
-        }
-        if self.pane_is_busy(target) {
-            Ok(ComposerState::Empty)
-        } else {
-            Ok(ComposerState::Pending)
-        }
+        self.submit_pasted(target, request, None)
     }
 
     fn send_text_line(&mut self, target: &BackendTarget, text: &str) -> Result<(), BackendError> {

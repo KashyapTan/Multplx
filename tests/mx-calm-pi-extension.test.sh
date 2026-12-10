@@ -14,6 +14,20 @@ WATCH_EXT="$ROOT/.pi/extensions/mx-primary-pi-watch.ts"
 OPERATIONAL_INPUT="$ROOT/bin/mx-operational-input.sh"
 PI_OPERATIONAL_INPUT="$ROOT/.pi/extensions/lib/mx-operational-input.ts"
 PI_PACKAGE_DIR=${MX_PI_PACKAGE_DIR:-"$(npm root -g 2>/dev/null)/@earendil-works/pi-coding-agent"}
+if [ -z "${MX_PI_PACKAGE_DIR:-}" ] && command -v node >/dev/null 2>&1 && command -v pi >/dev/null 2>&1; then
+  resolved_package=$(node - "$(command -v pi)" <<'JS'
+const { existsSync, realpathSync } = require("node:fs");
+const { basename, dirname, join } = require("node:path");
+for (let path = dirname(realpathSync(process.argv[2])); path !== dirname(path); path = dirname(path)) {
+  if (basename(path) === "pi-coding-agent" && existsSync(join(path, "package.json"))) {
+    console.log(path);
+    break;
+  }
+}
+JS
+  )
+  if [ -n "$resolved_package" ]; then PI_PACKAGE_DIR=$resolved_package; fi
+fi
 TMUX_SOCKET="mx-calm-$$"
 TMUX_SESSION="mx-calm-e2e"
 
@@ -25,11 +39,47 @@ cleanup() {
 }
 trap cleanup EXIT
 
+require_pi_compatibility() {
+  case "$1" in
+    0.81.1|1.9.0) ;;
+    *) fail "Pi Calm fixtures cover Pi 0.81.1 and 1.9.0, found $1" ;;
+  esac
+}
+
+link_pi_fixture_packages() {
+  local modules=$1 package directory
+  ln -s "$PI_PACKAGE_DIR" "$modules/@earendil-works/pi-coding-agent"
+  for package in @earendil-works/pi-tui typebox; do
+    directory=$(node - "$PI_PACKAGE_DIR" "$package" <<'JS'
+const { existsSync } = require("node:fs");
+const { createRequire } = require("node:module");
+const { join, resolve } = require("node:path");
+const [root, name] = process.argv.slice(2);
+const fromPi = createRequire(resolve(root, "package.json"));
+const directory = fromPi.resolve.paths(name)
+  .map((search) => join(search, name))
+  .find((candidate) => existsSync(join(candidate, "package.json")));
+if (!directory) process.exit(1);
+console.log(directory);
+JS
+    ) || fail "installed Pi package dependency $package could not be resolved"
+    ln -s "$directory" "$modules/$package"
+  done
+}
+
 wait_for_text() {
-  local file=$1 text=$2 i=0
+  local file=$1 i=0 text all_present
+  shift
   while [ "$i" -lt 120 ]; do
-    tmux -L "$TMUX_SOCKET" capture-pane -p -t "$TMUX_SESSION" -S - >"$file" 2>/dev/null || true
-    grep -Fq "$text" "$file" 2>/dev/null && return 0
+    tmux -L "$TMUX_SOCKET" capture-pane -p -t "$TMUX_SESSION" >"$file" 2>/dev/null || true
+    all_present=true
+    for text in "$@"; do
+      if ! grep -Fq -- "$text" "$file"; then
+        all_present=false
+        break
+      fi
+    done
+    [ "$all_present" = true ] && return 0
     sleep 0.05
     i=$((i + 1))
   done
@@ -38,8 +88,9 @@ wait_for_text() {
 
 find_chrome() {
   local candidate
-  if [ -n "${MX_CHROME_BIN:-}" ] && [ -x "$MX_CHROME_BIN" ]; then
-    printf '%s\n' "$MX_CHROME_BIN"
+  local override=${MX_TEST_CHROME_BIN:-${MX_CHROME_BIN:-}}
+  if [ -n "$override" ] && [ -x "$override" ]; then
+    printf '%s\n' "$override"
     return 0
   fi
   for candidate in \
@@ -126,7 +177,7 @@ test_home_resolution() {
     return 0
   fi
   version=$(node -p "require('$PI_PACKAGE_DIR/package.json').version")
-  [ "$version" = "0.81.1" ] || fail "Pi calm compatibility assumptions require Pi 0.81.1, found $version"
+  require_pi_compatibility "$version"
 
   fixture="$TMP_ROOT/home-resolution"
   mkdir -p \
@@ -139,9 +190,7 @@ test_home_resolution() {
   cp "$OPERATIONAL_USER_LAYOUT" "$fixture/project/.pi/extensions/lib/mx-calm-operational-user-layout.ts"
   cp "$VISIBILITY" "$fixture/project/.pi/extensions/lib/mx-calm-visibility.ts"
   cp "$PI_OPERATIONAL_INPUT" "$fixture/project/.pi/extensions/lib/mx-operational-input.ts"
-  ln -s "$PI_PACKAGE_DIR" "$fixture/project/node_modules/@earendil-works/pi-coding-agent"
-  ln -s "$PI_PACKAGE_DIR/node_modules/@earendil-works/pi-tui" "$fixture/project/node_modules/@earendil-works/pi-tui"
-  ln -s "$PI_PACKAGE_DIR/node_modules/typebox" "$fixture/project/node_modules/typebox"
+  link_pi_fixture_packages "$fixture/project/node_modules"
   printf '%s\n' '{"type":"module"}' >"$fixture/project/package.json"
 
   out=$(cd "$fixture/launch-cwd" && \
@@ -235,7 +284,7 @@ test_rendering_and_session_lifecycle() {
     return 0
   fi
   version=$(node -p "require('$PI_PACKAGE_DIR/package.json').version")
-  [ "$version" = "0.81.1" ] || fail "Pi calm compatibility assumptions require Pi 0.81.1, found $version"
+  require_pi_compatibility "$version"
 
   fixture="$TMP_ROOT/renderer"
   mkdir -p "$fixture/home" "$fixture/lib" "$fixture/node_modules/@earendil-works"
@@ -245,9 +294,7 @@ test_rendering_and_session_lifecycle() {
   cp "$VISIBILITY" "$fixture/lib/mx-calm-visibility.ts"
   cp "$ROOT/.pi/extensions/lib/mx-operational-input.ts" "$fixture/lib/mx-operational-input.ts"
   cp "$WATCH_EXT" "$fixture/mx-primary-pi-watch.ts"
-  ln -s "$PI_PACKAGE_DIR" "$fixture/node_modules/@earendil-works/pi-coding-agent"
-  ln -s "$PI_PACKAGE_DIR/node_modules/@earendil-works/pi-tui" "$fixture/node_modules/@earendil-works/pi-tui"
-  ln -s "$PI_PACKAGE_DIR/node_modules/typebox" "$fixture/node_modules/typebox"
+  link_pi_fixture_packages "$fixture/node_modules"
   printf '%s\n' '{"type":"module"}' >"$fixture/package.json"
   cat >"$fixture/operational-input-probe.sh" <<'SH'
 #!/usr/bin/env bash
@@ -268,7 +315,7 @@ const [{ AssistantMessageComponent }, { CustomEntryComponent }, { ToolExecutionC
   import(pathToFileURL(`${packageRoot}/dist/modes/interactive/components/user-message.js`).href),
   import(pathToFileURL(`${packageRoot}/dist/modes/interactive/interactive-mode.js`).href),
   import(pathToFileURL(`${packageRoot}/dist/modes/interactive/theme/theme.js`).href),
-  import(pathToFileURL(`${packageRoot}/node_modules/@earendil-works/pi-tui/dist/index.js`).href),
+  import("@earendil-works/pi-tui"),
   import(pathToFileURL(`${packageRoot}/dist/core/export-html/tool-renderer.js`).href),
 ]);
 initTheme("dark");
@@ -354,6 +401,7 @@ const operationalMode = {
   chatContainer: operationalChat,
   editor: { addToHistory: (value) => operationalHistory.push(value) },
   getMarkdownThemeWithSettings: () => undefined,
+  getMarkdownTransformers: () => [],
   getUserMessageText: (message) => typeof message.content === "string"
     ? message.content
     : message.content.filter((item) => item.type === "text").map((item) => item.text).join(""),
@@ -384,8 +432,9 @@ InteractiveMode.prototype.addMessageToChat.call(
   operationalMode,
   { role: "user", content: legacyAwayMessage },
 );
-const operationalComponent = operationalChat.children[1];
-const legacyOperationalComponent = operationalChat.children[2];
+const renderGroup = (parts) => ({ render: (width) => parts.flatMap((part) => part.render(width)) });
+const operationalComponent = renderGroup(operationalChat.children.slice(1, 3));
+const legacyOperationalComponent = renderGroup(operationalChat.children.slice(3));
 const stockOperationalComponent = new UserMessageComponent(watcherMessage, undefined, 1);
 const expectedCalmOffOperationalRows = ["", ...stockOperationalComponent.render(100)];
 if (JSON.stringify(operationalComponent.render(100)) !== JSON.stringify(expectedCalmOffOperationalRows)) {
@@ -406,10 +455,12 @@ const cases = [
   ["ls", { path: "." }, { content: [{ type: "text", text: "sample.txt" }], details: {}, isError: false }],
 ];
 const renderUi = { requestRender() {} };
+const stockDefinitions = await import(pathToFileURL(`${packageRoot}/dist/index.js`).href);
 const rows = [];
 for (const [name, args, result] of cases) {
   const wrapped = tools.find((tool) => tool.name === name);
-  const baseline = new ToolExecutionComponent(name, `baseline-${name}`, args, { showImages: false }, undefined, renderUi, process.cwd());
+  const factory = stockDefinitions[`create${name[0].toUpperCase()}${name.slice(1)}ToolDefinition`];
+  const baseline = new ToolExecutionComponent(name, `baseline-${name}`, args, { showImages: false }, factory(process.cwd()), renderUi, process.cwd());
   const actual = new ToolExecutionComponent(name, `wrapped-${name}`, args, { showImages: false }, wrapped, renderUi, process.cwd());
   for (const row of [baseline, actual]) {
     row.markExecutionStarted();
@@ -727,6 +778,7 @@ async function assertStockHtmlRendering(command, submitData) {
   terminalInputHandler(submitData);
   const htmlRenderer = createToolHtmlRenderer({
     getToolDefinition: (name) => tools.find((tool) => tool.name === name),
+    getToolRenderers: (name) => tools.find((tool) => tool.name === name),
     theme,
     cwd: process.cwd(),
   });
@@ -758,6 +810,7 @@ editorText = "/export remapped.html";
 terminalInputHandler("\r");
 const unmatchedRenderer = createToolHtmlRenderer({
   getToolDefinition: (name) => tools.find((tool) => tool.name === name),
+  getToolRenderers: (name) => tools.find((tool) => tool.name === name),
   theme,
   cwd: process.cwd(),
 });
@@ -862,8 +915,7 @@ for (const reason of ["startup", "new", "resume", "fork", "reload"]) {
 await calmCommand.handler("", commandContext);
 
 const readWrapper = tools.find((tool) => tool.name === "read");
-const { createReadToolDefinition } = await import(pathToFileURL(`${packageRoot}/dist/index.js`).href);
-const originalRead = createReadToolDefinition(process.cwd());
+const originalRead = stockDefinitions.createReadToolDefinition(process.cwd());
 const executeContext = { cwd: process.cwd() };
 const [originalResult, wrappedResult] = await Promise.all([
   originalRead.execute("original-read", { path: "sample.txt" }, undefined, undefined, executeContext),
@@ -887,7 +939,7 @@ test_operational_followup_turn_e2e() {
     return 0
   fi
   version=$(pi --version 2>/dev/null || true)
-  [ "$version" = "0.81.1" ] || fail "Pi operational follow-up E2E requires Pi 0.81.1, found $version"
+  require_pi_compatibility "$version"
 
   project="$TMP_ROOT/followup-project"
   home="$TMP_ROOT/followup-home"
@@ -1052,7 +1104,7 @@ TS
       session_arg="--session '$session_arg'"
     fi
 
-    tmux -L "$TMUX_SOCKET" new-session -d -s "$TMUX_SESSION" -x 160 -y 36 \
+    tmux -L "$TMUX_SOCKET" new-session -d -s "$TMUX_SESSION" -x 160 -y 62 \
       "cd '$project' && env MX_HOME='$home' PI_CODING_AGENT_DIR='$config' MX_OPERATIONAL_INPUT_SCRIPT='$OPERATIONAL_INPUT' PI_OFFLINE=1 pi --approve --no-context-files --no-skills --no-prompt-templates --no-extensions $extensions $session_arg; rc=\$?; printf '\nPI_EXIT=%s\n' \"\$rc\"; sleep 20"
     i=0
     while [ "$i" -lt 120 ]; do
@@ -1079,9 +1131,12 @@ TS
       fail "Pi follow-up $label case did not process the monitoring notification"
     fi
 
-    pane=$(tmux -L "$TMUX_SOCKET" capture-pane -p -t "$TMUX_SESSION" -S - 2>/dev/null || true)
+    local viewport="$TMP_ROOT/followup-$label.txt"
+    wait_for_text "$viewport" "MONITOR_HANDLED_${label}_ONE" \
+      || fail "Pi follow-up $label case did not render its recorded answer"
+    pane=$(cat "$viewport")
     [ "$(printf '%s\n' "$pane" | grep -Fc "MAINTAINER_ANSWER_$label" || true)" -eq 1 ] \
-      || fail "Pi follow-up $label case rendered a duplicate maintainer answer"
+      || fail "Pi follow-up $label case must show one maintainer answer: $pane"
     assert_contains "$pane" "MAINTAINER_PROMPT_$label" "Pi follow-up $label case hid the genuine maintainer prompt"
     assert_contains "$pane" "MONITOR_HANDLED_${label}_ONE" "Pi follow-up $label case did not render the intended processing result"
     if [ "$calm_state" = on ]; then
@@ -1180,7 +1235,7 @@ JS
   replay_exact_case() {
     tmux -L "$TMUX_SOCKET" kill-session -t "$TMUX_SESSION" 2>/dev/null || true
     printf '%s\n' on >"$home/config/calm"
-    tmux -L "$TMUX_SOCKET" new-session -d -s "$TMUX_SESSION" -x 160 -y 36 \
+    tmux -L "$TMUX_SOCKET" new-session -d -s "$TMUX_SESSION" -x 160 -y 62 \
       "cd '$project' && env MX_HOME='$home' PI_CODING_AGENT_DIR='$config' MX_OPERATIONAL_INPUT_SCRIPT='$OPERATIONAL_INPUT' PI_OFFLINE=1 pi --approve --no-context-files --no-skills --no-prompt-templates --no-extensions -e ./.pi/extensions/mx-calm.ts -e ./followup-e2e.ts --session '$exact_session'; rc=\$?; printf '\nPI_EXIT=%s\n' \"\$rc\"; sleep 20"
     i=0
     while [ "$i" -lt 120 ]; do
@@ -1240,7 +1295,7 @@ test_hidden_block_geometry_e2e() {
     return 0
   fi
   version=$(pi --version 2>/dev/null || true)
-  [ "$version" = "0.81.1" ] || fail "Pi Calm hidden-block geometry E2E requires Pi 0.81.1, found $version"
+  require_pi_compatibility "$version"
 
   project="$TMP_ROOT/geometry-project"
   home="$TMP_ROOT/geometry-home"
@@ -1474,13 +1529,19 @@ TS
 }
 
 test_interactive_terminal_e2e() {
-  local project config home session_file export_file export_dom default_snapshot expanded_snapshot hidden_snapshot active_before_snapshot active_hidden_snapshot export_snapshot restored_snapshot working_snapshot working_response_snapshot restarted_snapshot resumed_restored_snapshot hash_before hash_after now version chrome chrome_pid chrome_wait active_wait active_screen_wait
+  local project config home session_file export_file export_dom default_snapshot expanded_snapshot hidden_snapshot active_before_snapshot active_hidden_snapshot restored_snapshot working_snapshot working_response_snapshot restarted_snapshot resumed_restored_snapshot hash_before hash_after now version chrome chrome_pid chrome_wait active_wait active_screen_wait
+  local expansion_hint working_hint
   if ! command -v pi >/dev/null 2>&1 || ! command -v tmux >/dev/null 2>&1; then
     echo "skip: pi or tmux not found for Pi calm interactive E2E"
     return 0
   fi
   version=$(pi --version 2>/dev/null || true)
-  [ "$version" = "0.81.1" ] || fail "Pi calm interactive E2E requires Pi 0.81.1, found $version"
+  require_pi_compatibility "$version"
+  expansion_hint='ctrl+g for external editor'
+  case "$version" in
+    0.81.1) working_hint='Working...' ;;
+    1.9.0) working_hint='Working' ;;
+  esac
 
   project="$TMP_ROOT/e2e-project"
   config="$TMP_ROOT/e2e-config"
@@ -1493,7 +1554,6 @@ test_interactive_terminal_e2e() {
   hidden_snapshot="$TMP_ROOT/hidden.txt"
   active_before_snapshot="$TMP_ROOT/active-before.txt"
   active_hidden_snapshot="$TMP_ROOT/active-hidden.txt"
-  export_snapshot="$TMP_ROOT/export.txt"
   restored_snapshot="$TMP_ROOT/restored.txt"
   working_snapshot="$TMP_ROOT/working.txt"
   working_response_snapshot="$TMP_ROOT/working-response.txt"
@@ -1661,7 +1721,9 @@ TS
 {"type":"message","id":"a0000016","parentId":"a0000015","timestamp":"$now","message":{"role":"assistant","content":[{"type":"text","text":"The deterministic tool example is complete."}],"api":"anthropic-messages","provider":"anthropic","model":"claude-sonnet-4-5","usage":{"input":2,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":3,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":16}}
 JSON
 
-  tmux -L "$TMUX_SOCKET" new-session -d -s "$TMUX_SESSION" -x 180 -y 44 \
+  # Keep the complete fixture transcript in the viewport, including Pi 1.9's
+  # fullscreen diagnostics after the synthetic operational turns.
+  tmux -L "$TMUX_SOCKET" new-session -d -s "$TMUX_SESSION" -x 180 -y 160 \
     "cd '$project' && env MX_HOME='$home' PI_CODING_AGENT_DIR='$config' MX_OPERATIONAL_INPUT_SCRIPT='$OPERATIONAL_INPUT' PI_OFFLINE=1 pi --approve --no-skills --no-prompt-templates --no-context-files --session '$session_file'; rc=\$?; printf '\nPI_EXIT=%s\n' \"\$rc\"; sleep 30"
   wait_for_text "$default_snapshot" "The deterministic tool example is complete." \
     || fail "Pi calm E2E did not reach the restored session transcript"
@@ -1674,17 +1736,19 @@ JSON
   assert_not_contains "$(cat "$default_snapshot")" 'Run `bin/mx-session-start.sh` now' \
     "native session-start context unexpectedly rendered while Calm was off"
   tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" C-o
-  wait_for_text "$expanded_snapshot" "escape to interrupt" \
-    || fail "Ctrl+O did not retain Pi's ordinary startup and tool expansion behavior"
-  assert_contains "$(cat "$expanded_snapshot")" "CALM_E2E_OUTPUT" "ordinary Ctrl+O expansion hid tool activity while calm mode was off"
+  wait_for_text "$expanded_snapshot" "$expansion_hint" "sample.txt:1:CALM_EXPORT_GREP" "CALM_E2E_OUTPUT" || {
+    cat "$expanded_snapshot" >&2
+    fail "Ctrl+O did not show the startup hint, expanded grep result, and existing Bash output in the same frame"
+  }
 
   tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" -l "/calm"
   tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" M-s
   active_screen_wait=0
   while [ "$active_screen_wait" -lt 120 ]; do
     tmux -L "$TMUX_SOCKET" capture-pane -p -t "$TMUX_SESSION" >"$hidden_snapshot"
-    if ! grep -Fq "CALM_E2E_OUTPUT" "$hidden_snapshot" &&
-      ! grep -Fq "/calm" "$hidden_snapshot"; then
+    if [ "$(cat "$home/config/calm" 2>/dev/null)" = on ] &&
+      ! grep -Eq 'CALM_E2E_OUTPUT|Thinking\.\.\.|mx_watch_arm_pi|/calm' "$hidden_snapshot" &&
+      grep -Fq "Show a deterministic tool example." "$hidden_snapshot"; then
       break
     fi
     sleep 0.05
@@ -1821,8 +1885,12 @@ JS
 
   tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" -l "/export $export_file"
   tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" M-s
-  wait_for_text "$export_snapshot" "Session exported to: $export_file" \
-    || fail "/export did not complete while calm mode was on"
+  active_wait=0
+  while [ ! -s "$export_file" ] && [ "$active_wait" -lt 120 ]; do
+    sleep 0.05
+    active_wait=$((active_wait + 1))
+  done
+  [ -s "$export_file" ] || fail "/export did not complete while calm mode was on"
   node - "$export_file" <<'JS' || fail "calm-mode HTML export lost tool data or persisted synthetic provenance"
 const html = require("node:fs").readFileSync(process.argv[2], "utf8");
 const match = html.match(/<script id="session-data" type="application\/json">([^<]+)<\/script>/);
@@ -1855,46 +1923,52 @@ JS
     chrome_wait=$((chrome_wait + 1))
   done
   kill "$chrome_pid" 2>/dev/null || true
+  chrome_wait=0
+  while kill -0 "$chrome_pid" 2>/dev/null && [ "$chrome_wait" -lt 10 ]; do
+    sleep 0.1
+    chrome_wait=$((chrome_wait + 1))
+  done
+  kill -KILL "$chrome_pid" 2>/dev/null || true
   wait "$chrome_pid" 2>/dev/null || true
   grep -Fq '</html>' "$export_dom" 2>/dev/null \
     || fail "could not render calm-mode HTML export DOM"
-  node - "$export_dom" <<'JS' || fail "rendered export DOM violated the Calm conversation boundary"
+  node - "$export_dom" "$version" <<'JS' || fail "rendered export DOM violated the Calm conversation boundary"
 const dom = require("node:fs").readFileSync(process.argv[2], "utf8");
+const version = process.argv[3];
 const messages = dom.match(/<div id="messages">([\s\S]*?)<\/main>/)?.[1];
 const tree = dom.match(/<div[^>]*id="tree-container"[^>]*>([\s\S]*?)<div[^>]*id="tree-status"/)?.[1];
-if (!messages || !tree) process.exit(1);
-if (!/<div class="user-message"[^>]*>[\s\S]*Show a deterministic tool example\./.test(messages)) process.exit(1);
-if (!/<div class="assistant-message"[^>]*>[\s\S]*The deterministic tool example is complete\./.test(messages)) process.exit(1);
-if (messages.includes('<div class="hook-message"')) process.exit(1);
-if (messages.includes("[broker-synthetic-input]")) process.exit(1);
-for (const current of ["CURRENT_WATCHER_E2E", "CURRENT_TURN_END_E2E", "CURRENT_AWAY_E2E", "CURRENT_FROM_MULTPLX_E2E", "CURRENT_LAUNCH_BRIEF_E2E"]) {
-  if (!messages.includes(current)) process.exit(1);
+if (!messages || !tree) throw new Error("rendered messages or session tree is missing");
+if (!/<div class="user-message"[^>]*>[\s\S]*Show a deterministic tool example\./.test(messages)) throw new Error("genuine user prompt missing");
+if (!/<div class="assistant-message"[^>]*>[\s\S]*The deterministic tool example is complete\./.test(messages)) throw new Error("genuine assistant response missing");
+if (messages.includes('<div class="hook-message"')) throw new Error("legacy hook message showed in chat");
+if (version === "1.9.0") {
+  // Pi 1.9 keeps display:false entries in the stock export with an opt-in toggle.
+  const hiddenEntry = /<div class="hook-message hook-message-hidden"[^>]*>[\s\S]*?<div class="hook-type">\[broker-synthetic-input\] · Hidden in terminal<\/div>/;
+  const hiddenByDefault = /body:not\(\.show-hidden-messages\) \.hook-message-hidden\s*\{\s*display:\s*none/;
+  if (!hiddenEntry.test(messages) || !hiddenByDefault.test(dom) || /<body[^>]*class="[^\"]*show-hidden-messages/.test(dom)) {
+    throw new Error("legacy synthetic input is not hidden by default");
+  }
+} else if (messages.includes("[broker-synthetic-input]")) {
+  throw new Error("legacy synthetic input showed in chat");
 }
-if (!tree.includes("broker-synthetic-input") || !tree.includes("/tmp/probe.status")) process.exit(1);
+for (const current of ["CURRENT_WATCHER_E2E", "CURRENT_TURN_END_E2E", "CURRENT_AWAY_E2E", "CURRENT_FROM_MULTPLX_E2E", "CURRENT_LAUNCH_BRIEF_E2E"]) {
+  if (!messages.includes(current)) throw new Error(`stock export omitted ${current}`);
+}
+if (!tree.includes("broker-synthetic-input") || !tree.includes("/tmp/probe.status")) throw new Error("session tree omitted legacy diagnostic input");
 JS
 
   tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" -l "/calm"
   tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" M-s
-  wait_for_text "$restored_snapshot" "CALM_E2E_OUTPUT" \
-    || fail "second /calm did not restore tool result output"
-  wait_for_text "$restored_snapshot" "/tmp/active-probe.status" \
-    || fail "second /calm did not restore a synthetic row received while Calm was active"
-  assert_contains "$(cat "$restored_snapshot")" "mx_watch_arm_pi" "second /calm did not restore the Multplx watcher tool shell"
-  assert_contains "$(cat "$restored_snapshot")" "MULTPLX WATCHER WAKE: signal: /tmp/probe.status" "second /calm did not restore the synthetic Multplx user row"
-  for restored in \
-    CURRENT_WATCHER_E2E \
-    CURRENT_TURN_END_E2E \
-    CURRENT_AWAY_E2E \
-    CURRENT_FROM_MULTPLX_E2E \
-    CURRENT_LAUNCH_BRIEF_E2E
-  do
-    assert_contains "$(cat "$restored_snapshot")" "$restored" "second /calm did not restore current operational kind $restored"
-  done
-  assert_contains "$(cat "$restored_snapshot")" "Warning: CALM_TRANSIENT_DIAGNOSTIC" "second /calm dropped a transient diagnostic"
-  assert_contains "$(cat "$restored_snapshot")" " Error:" "second /calm dropped the synthetic delivery diagnostic"
+  # Pi can publish earlier rows while the rest of the transcript is still being redrawn.
+  wait_for_text "$restored_snapshot" \
+    "CALM_E2E_OUTPUT" "mx_watch_arm_pi" "MULTPLX WATCHER WAKE: signal: /tmp/probe.status" \
+    "CURRENT_WATCHER_E2E /tmp/active-probe.status" "CURRENT_TURN_END_E2E" \
+    "CURRENT_AWAY_E2E" "CURRENT_FROM_MULTPLX_E2E" "CURRENT_LAUNCH_BRIEF_E2E" \
+    "Warning: CALM_TRANSIENT_DIAGNOSTIC" " Error:" "Thinking..." "sample.txt:1:CALM_EXPORT_GREP" || {
+    cat "$restored_snapshot" >&2
+    fail "second /calm did not restore tools, diagnostics, and every operational row in the same frame"
+  }
   assert_not_contains "$(cat "$restored_snapshot")" "Navigated to selected point" "second /calm added a navigation status row"
-  assert_contains "$(cat "$restored_snapshot")" "Thinking..." "second /calm did not restore Pi's collapsed thinking labels"
-  assert_contains "$(cat "$restored_snapshot")" "escape to interrupt" "/calm changed the active Ctrl+O expansion state"
 
   hash_after=$(shasum -a 256 "$session_file" | awk '{print $1}')
   [ "$hash_before" = "$hash_after" ] || fail "/calm changed the persisted session or context data"
@@ -1918,13 +1992,17 @@ JS
   active_screen_wait=0
   while [ "$active_screen_wait" -lt 120 ]; do
     tmux -L "$TMUX_SOCKET" capture-pane -p -t "$TMUX_SESSION" >"$working_snapshot"
-    if grep -Fq "Working..." "$working_snapshot"; then
+    if grep -Fq "$working_hint" "$working_snapshot" &&
+      grep -Fq "CALM_WORKING_E2E_PROMPT" "$working_snapshot" &&
+      ! grep -Fq "CALM_WORKING_E2E_RESPONSE" "$working_snapshot"; then
       break
     fi
     sleep 0.025
     active_screen_wait=$((active_screen_wait + 1))
   done
-  assert_contains "$(cat "$working_snapshot")" "Working..." "Calm hid Pi's built-in Working row during a real provider wait"
+  assert_contains "$(cat "$working_snapshot")" "$working_hint" "Calm hid Pi's built-in Working row during a real provider wait"
+  assert_contains "$(cat "$working_snapshot")" "CALM_WORKING_E2E_PROMPT" "Working was sampled before the real provider began"
+  assert_not_contains "$(cat "$working_snapshot")" "CALM_WORKING_E2E_RESPONSE" "Working was sampled after the provider settled"
   assert_not_contains "$(cat "$working_snapshot")" "calm transcript" "the real provider wait showed a persistent Calm status row"
   assert_not_contains "$(cat "$working_snapshot")" "MULTPLX WATCHER WAKE: signal: /tmp/probe.status" "the real provider wait restored a hidden operational row"
   wait_for_text "$working_response_snapshot" "CALM_WORKING_E2E_RESPONSE" \
@@ -1936,7 +2014,7 @@ JS
     || fail "Pi did not exit cleanly before the Calm persistence restart"
   tmux -L "$TMUX_SOCKET" kill-session -t "$TMUX_SESSION" 2>/dev/null || true
 
-  tmux -L "$TMUX_SOCKET" new-session -d -s "$TMUX_SESSION" -x 180 -y 44 \
+  tmux -L "$TMUX_SOCKET" new-session -d -s "$TMUX_SESSION" -x 180 -y 160 \
     "cd '$project' && env MX_HOME='$home' PI_CODING_AGENT_DIR='$config' MX_OPERATIONAL_INPUT_SCRIPT='$OPERATIONAL_INPUT' PI_OFFLINE=1 pi --approve --no-skills --no-prompt-templates --no-context-files --session '$session_file'; rc=\$?; printf '\nPI_EXIT=%s\n' \"\$rc\"; sleep 30"
   wait_for_text "$restarted_snapshot" "CALM_WORKING_E2E_RESPONSE" \
     || fail "Pi did not restore the persisted session after restart"

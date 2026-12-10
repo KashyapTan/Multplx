@@ -1,0 +1,314 @@
+import AppKit
+import SwiftUI
+
+enum ChatReadingWidth: String, CaseIterable, Identifiable {
+    case fitWindow, comfortable, compact
+
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .fitWindow: "Fit Window"
+        case .comfortable: "Comfortable"
+        case .compact: "Compact"
+        }
+    }
+
+    var maximum: CGFloat {
+        switch self {
+        case .fitWindow: .infinity
+        case .comfortable: 780
+        case .compact: 600
+        }
+    }
+}
+
+enum ChatLayout {
+    static let sidebarWidth: CGFloat = 217
+    static let columnInset: CGFloat = 24
+    static let defaultTextSize = 16
+    static let textSizes = 12...24
+    static let sidebarRuleOpacity = 0.12
+}
+
+struct ChatTitlebarBackground: NSViewRepresentable {
+    let showsSidebar: Bool
+
+    func makeNSView(context: Context) -> WindowAttachment { WindowAttachment() }
+
+    func updateNSView(_ view: WindowAttachment, context: Context) {
+        view.showsSidebar = showsSidebar
+    }
+
+    static func dismantleNSView(_ view: WindowAttachment, coordinator: ()) {
+        view.showsSidebar = false
+    }
+
+    final class WindowAttachment: NSView {
+        var showsSidebar = false { didSet { updateWindow() } }
+        private weak var configuredWindow: NSWindow?
+        private var wasTransparent = false
+        private var hadFullSizeContent = false
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            updateWindow()
+        }
+
+        private func updateWindow() {
+            if !showsSidebar || configuredWindow !== window { restoreWindow() }
+            guard showsSidebar, let window else { return }
+            if configuredWindow == nil {
+                configuredWindow = window
+                wasTransparent = window.titlebarAppearsTransparent
+                hadFullSizeContent = window.styleMask.contains(.fullSizeContentView)
+            }
+            // Let the sidebar and divider draw under the unified title bar.
+            if !window.styleMask.contains(.fullSizeContentView) { window.styleMask.insert(.fullSizeContentView) }
+            if !window.titlebarAppearsTransparent { window.titlebarAppearsTransparent = true }
+        }
+
+        private func restoreWindow() {
+            guard let configuredWindow else { return }
+            self.configuredWindow = nil
+            configuredWindow.titlebarAppearsTransparent = wasTransparent
+            if !hadFullSizeContent { configuredWindow.styleMask.remove(.fullSizeContentView) }
+        }
+    }
+}
+
+private enum ChatReadingWidthKey: EnvironmentKey {
+    static let defaultValue = ChatReadingWidth.fitWindow
+}
+
+private enum ChatTextSizeKey: EnvironmentKey {
+    static let defaultValue = CGFloat(ChatLayout.defaultTextSize)
+}
+
+extension EnvironmentValues {
+    var chatReadingWidth: ChatReadingWidth {
+        get { self[ChatReadingWidthKey.self] }
+        set { self[ChatReadingWidthKey.self] = newValue }
+    }
+
+    var chatTextSize: CGFloat {
+        get { self[ChatTextSizeKey.self] }
+        set { self[ChatTextSizeKey.self] = newValue }
+    }
+}
+
+extension View {
+    func chatConversationColumn(inset: CGFloat = ChatLayout.columnInset) -> some View {
+        modifier(ChatConversationColumn(inset: inset))
+    }
+}
+
+private struct ChatConversationColumn: ViewModifier {
+    @Environment(\.chatReadingWidth) private var readingWidth
+    let inset: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .frame(maxWidth: readingWidth.maximum)
+            .padding(.horizontal, inset)
+            .frame(maxWidth: .infinity)
+    }
+}
+
+struct ChatAppearanceButton: View {
+    @Binding var width: ChatReadingWidth
+    @Binding var textSize: Int
+    @State private var showing = false
+
+    var body: some View {
+        Button { showing.toggle() } label: {
+            Image(systemName: "textformat.size")
+                .frame(width: 24, height: 24)
+        }
+        .help("Chat appearance")
+        .accessibilityLabel("Chat appearance")
+        .accessibilityIdentifier("chat-appearance")
+        .popover(isPresented: $showing, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Conversation width").font(.subheadline.weight(.medium))
+                    Picker("Conversation width", selection: $width) {
+                        ForEach(ChatReadingWidth.allCases) { option in
+                            Text(option.title).tag(option)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .accessibilityIdentifier("chat-reading-width")
+                }
+                HStack {
+                    Text("Text size").font(.subheadline.weight(.medium))
+                    Spacer(minLength: 12)
+                    Button { textSize -= 1 } label: { Image(systemName: "minus") }
+                        .help("Decrease chat text size")
+                        .accessibilityLabel("Decrease chat text size")
+                        .disabled(textSize <= ChatLayout.textSizes.lowerBound)
+                    Button("\(textSize) pt") { textSize = ChatLayout.defaultTextSize }
+                        .monospacedDigit()
+                        .frame(minWidth: 44)
+                        .help("Reset chat text size")
+                        .accessibilityLabel("Reset chat text size")
+                        .accessibilityValue("\(textSize) points")
+                        .accessibilityIdentifier("chat-font-size")
+                    Button { textSize += 1 } label: { Image(systemName: "plus") }
+                        .help("Increase chat text size")
+                        .accessibilityLabel("Increase chat text size")
+                        .disabled(textSize >= ChatLayout.textSizes.upperBound)
+                }
+                .buttonStyle(.bordered)
+            }
+            .padding(16)
+            .frame(width: 280)
+        }
+    }
+}
+
+struct ChatMessageRows<Actions: View>: View {
+    let messages: [ChatMessage]
+    var assistant: String = "Multplx"
+    @ViewBuilder var actions: (ChatMessage) -> Actions
+
+    var body: some View {
+        ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
+            let previous = index > 0 ? messages[index - 1] : nil
+            ChatMessageView(message: message, assistant: assistant,
+                            showsAttribution: previous?.role != .assistant || previous?.model != message.model) {
+                actions(message)
+            }
+        }
+    }
+}
+
+extension ChatMessageRows where Actions == EmptyView {
+    init(messages: [ChatMessage], assistant: String = "Multplx") {
+        self.init(messages: messages, assistant: assistant) { _ in EmptyView() }
+    }
+}
+
+struct ChatImageCount: View {
+    let count: Int
+
+    var body: some View {
+        if count > 0 {
+            Label(count == 1 ? "Image" : "\(count) images", systemImage: "photo")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(.primary.opacity(0.06), in: Capsule())
+        }
+    }
+}
+
+private struct ChatMessageView<Actions: View>: View {
+    let message: ChatMessage
+    let assistant: String
+    let showsAttribution: Bool
+    @ViewBuilder var actions: () -> Actions
+
+    @Environment(\.chatTextSize) private var textSize
+    @State private var copied = false
+
+    private var isUser: Bool { message.role == .user }
+    private var attribution: String {
+        message.model.map { "\(assistant) — \($0)" } ?? assistant
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 9) {
+                if !isUser && showsAttribution {
+                    Text(verbatim: attribution)
+                        .font(.system(size: max(13, textSize - 2), weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("chat-message-attribution")
+                }
+                if !message.text.isEmpty {
+                    Text(attributed)
+                        .font(.system(size: textSize))
+                        .foregroundStyle(.primary)
+                        .lineSpacing(textSize * 0.24)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !message.attachments.isEmpty {
+                    AttachmentRow(attachments: message.attachments)
+                }
+                ChatImageCount(count: message.historicalImages.count)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, isUser ? 13 : 3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                if isUser {
+                    RoundedRectangle(cornerRadius: 10).fill(.primary.opacity(0.065))
+                }
+            }
+            footer
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(isUser ? "You" : attribution)
+        .accessibilityIdentifier(isUser ? "chat-message-user" : "chat-message-assistant")
+        .task(id: copied) {
+            guard copied else { return }
+            do {
+                try await Task.sleep(for: .seconds(1.5))
+                copied = false
+            } catch { }
+        }
+    }
+
+    private var footer: some View {
+        HStack(spacing: 8) {
+            if isUser {
+                timestamp
+                actions()
+                copyButton
+            } else {
+                copyButton
+                timestamp
+            }
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 14)
+        .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
+    }
+
+    @ViewBuilder private var timestamp: some View {
+        if let date = message.timestamp {
+            let today = Calendar.current.isDateInToday(date)
+            Text(date.formatted(date: today ? .omitted : .abbreviated, time: .shortened))
+                .font(.system(size: 12).monospacedDigit())
+                .help(date.formatted(date: .complete, time: .shortened))
+                .accessibilityLabel(date.formatted(date: .complete, time: .shortened))
+                .accessibilityIdentifier("chat-message-timestamp")
+        }
+    }
+
+    @ViewBuilder private var copyButton: some View {
+        if !message.text.isEmpty {
+            Button {
+                NSPasteboard.general.clearContents()
+                copied = NSPasteboard.general.setString(message.text, forType: .string)
+            } label: {
+                Image(systemName: copied ? "checkmark" : "document.on.document")
+                    .frame(width: 22, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .help(copied ? "Message copied" : "Copy message")
+            .accessibilityLabel(copied ? "Message copied" : "Copy message")
+            .accessibilityIdentifier("chat-message-copy")
+        }
+    }
+
+    private var attributed: AttributedString {
+        guard !isUser else { return AttributedString(message.text) }
+        return (try? AttributedString(markdown: message.text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+            ?? AttributedString(message.text)
+    }
+}

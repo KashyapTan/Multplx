@@ -1,0 +1,711 @@
+import AppKit
+import Foundation
+import ImageIO
+import XCTest
+
+extension MultplxUITests {
+    @MainActor @objc
+    func testSlashAutocompleteOpensTheCodexModelAndEffortPickers() async throws {
+        let app = try launch(demo: false, connectedChat: true, composerGraph: true)
+        XCTAssertTrue(app.staticTexts["Previous response"].waitForExistence(timeout: 20))
+        let priorUpdates = try await codexSettingsUpdates().count
+        let editor = composer("chat-composer", in: app)
+        editor.click()
+        editor.typeText("/mo")
+        XCTAssertTrue(app.buttons["chat-composer-slash-model"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["chat-composer-slash-thinking"].exists)
+        app.typeKey(XCUIKeyboardKey.downArrow.rawValue, modifierFlags: [])
+        pressReturn(app)
+        let modelPicker = app.popUpButtons["slash-model-picker"]
+        try require(modelPicker, timeout: 5, message: "The Codex model picker did not open")
+        XCTAssertTrue(app.popUpButtons["slash-effort-picker"].exists)
+        app.buttons["slash-model-apply"].click()
+        try requireDismissal(of: modelPicker)
+        let modelUpdates = try await codexSettingsUpdates()
+        XCTAssertEqual(modelUpdates.count, priorUpdates + 1)
+        let modelSettings = try XCTUnwrap(modelUpdates.last)
+        XCTAssertEqual(modelSettings["threadId"] as? String, "7591f52a-4782-436e-b841-2c353913a0c3")
+        XCTAssertEqual(modelSettings["model"] as? String, "fixture-primary")
+        XCTAssertEqual(modelSettings["effort"] as? String, "medium")
+        let rootPrompt = try await composerCall(method: "turn/start", containing: "/model")
+        XCTAssertNil(rootPrompt)
+
+        app.typeKey("2", modifierFlags: .command)
+        XCTAssertTrue(app.staticTexts["Agent hierarchy"].waitForExistence(timeout: 8))
+        app.buttons["graph-message"].click()
+        let graphEditor = composer("graph-composer", in: app)
+        XCTAssertTrue(graphEditor.waitForExistence(timeout: 5))
+        graphEditor.click()
+        graphEditor.typeText("/eff")
+        let effort = app.buttons["graph-composer-slash-effort"]
+        XCTAssertTrue(effort.waitForExistence(timeout: 5))
+        effort.click()
+        let effortPicker = app.popUpButtons["slash-effort-picker"]
+        try require(effortPicker, timeout: 5, message: "The Codex effort picker did not open")
+        XCTAssertFalse(modelPicker.exists)
+        app.buttons["slash-model-apply"].click()
+        try requireDismissal(of: effortPicker)
+        let effortUpdates = try await codexSettingsUpdates()
+        XCTAssertEqual(effortUpdates.count, priorUpdates + 2)
+        let effortSettings = try XCTUnwrap(effortUpdates.last)
+        XCTAssertEqual(effortSettings["threadId"] as? String, modelSettings["threadId"] as? String)
+        XCTAssertNil(effortSettings["model"])
+        XCTAssertEqual(effortSettings["effort"] as? String, "medium")
+        let graphPrompt = try await composerCall(method: "turn/start", containing: "/effort")
+        XCTAssertNil(graphPrompt)
+    }
+
+    @MainActor @objc
+    func testCodexPermissionsRequireConfirmationAndKeepTheComposerDraft() async throws {
+        let app = try launch(demo: false, connectedChat: true)
+        try require(app.staticTexts["Previous response"], timeout: 20, message: "The fixture chat did not connect")
+        let editor = composer("chat-composer", in: app)
+        editor.click()
+        let draft = "Draft to keep through permissions"
+        editor.typeText(draft)
+        let before = try await codexPermissionUpdates()
+
+        let permissions = app.buttons["chat-session-permissions"]
+        try require(permissions, timeout: 5, message: "The permissions control did not appear")
+        permissions.click()
+        let workspace = app.buttons["native-setting-option-permissions-:workspace"]
+        try require(workspace, timeout: 5, message: "The workspace profile did not appear")
+        let selected = app.buttons["native-setting-option-permissions-:read-only"]
+        XCTAssertTrue(selected.label.hasPrefix("Read only"))
+        XCTAssertEqual(selected.value as? String, "Current")
+        XCTAssertFalse(selected.isEnabled)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", ":read-only")).firstMatch.exists)
+        let denied = app.buttons["native-setting-option-permissions-:danger-full-access"]
+        XCTAssertTrue(denied.exists)
+        XCTAssertTrue(denied.label.hasPrefix("Full access"))
+        XCTAssertFalse(denied.isEnabled)
+        captureComposer(app, named: "Codex permissions · current profile")
+
+        let options = app.scrollViews["native-setting-options"]
+        let close = app.buttons["Close"]
+        let footerFrame = close.frame
+        let reviewer = app.buttons["native-setting-option-approvalsReviewer-auto_review"]
+        for _ in 0..<5 where !options.frame.contains(reviewer.frame) {
+            options.scroll(byDeltaX: 0, deltaY: -500)
+        }
+        XCTAssertTrue(reviewer.isHittable)
+        XCTAssertLessThanOrEqual(reviewer.frame.maxY, options.frame.maxY)
+        XCTAssertTrue(close.isHittable)
+        XCTAssertEqual(close.frame, footerFrame)
+        captureComposer(app, named: "Codex permissions · approval reviewer")
+        for _ in 0..<5 where !options.frame.contains(workspace.frame) {
+            options.scroll(byDeltaX: 0, deltaY: 500)
+        }
+        XCTAssertTrue(workspace.isHittable)
+
+        workspace.click()
+        let confirm = app.buttons["Confirm change"]
+        try require(confirm, timeout: 5, message: "The profile change did not require confirmation")
+        let unconfirmed = try await codexPermissionUpdates()
+        XCTAssertEqual(unconfirmed.count, before.count)
+        app.buttons["Back"].click()
+        XCTAssertFalse(confirm.exists)
+        let cancelled = try await codexPermissionUpdates()
+        XCTAssertEqual(cancelled.count, before.count)
+        workspace.click()
+        confirm.click()
+        try requireDismissal(of: workspace)
+
+        let updates = try await codexPermissionUpdates()
+        XCTAssertEqual(updates.count, before.count + 1)
+        let update = try XCTUnwrap(updates.last)
+        XCTAssertEqual(update["permissions"] as? String, ":workspace")
+        XCTAssertEqual(update["threadId"] as? String, "7591f52a-4782-436e-b841-2c353913a0c3")
+        XCTAssertEqual(editor.value as? String, draft)
+        app.typeText(" after")
+        XCTAssertEqual(editor.value as? String, draft + " after")
+    }
+
+    @MainActor @objc
+    func testWorkerSlashCommandsUseTheSelectedHarnessAndExactNestedPane() async throws {
+        let fixture = try composerFixture()
+        let owner = fixture.appendingPathComponent("Workspace/Coordinator Home")
+        let app = try launch(demo: false, connectedChat: true, composerGraph: true)
+        app.typeKey("2", modifierFlags: .command)
+        XCTAssertTrue(app.staticTexts["Agent hierarchy"].waitForExistence(timeout: 20))
+        chooseGraphNode("Nested Fixture Worker", in: app)
+        app.buttons["graph-agent-message"].click()
+        let graph = composer("graph-composer", in: app)
+        try require(graph, timeout: 5, message: "The nested worker Graph composer did not open")
+        graph.click()
+        graph.typeText("/")
+        try require(app.buttons["graph-composer-slash-access"], timeout: 5, message: "The Claude command list did not open")
+        XCTAssertFalse(app.buttons["graph-composer-slash-daybreak"].exists)
+        graph.typeText("eff")
+        let effort = app.buttons["graph-composer-slash-effort"]
+        try require(effort, timeout: 5, message: "The Graph composer did not offer /effort")
+        effort.click()
+        let graphCommand = try await waitForComposerCall(method: "worker-slash", containing: "/effort")
+        XCTAssertEqual(graphCommand["pane"] as? String, "%101")
+        let route = try await waitForComposerCall(method: "workspace-console", containing: "attempt-nested")
+        try assertManagedRoute(route, task: "nested", home: owner)
+        XCTAssertEqual((route["payload"] as? [String: Any])?["harness"] as? String, "claude")
+        let graphPrompt = try await composerCall(method: "workspace-send", containing: "/effort")
+        XCTAssertNil(graphPrompt)
+        let closeConsole = app.buttons["Back to chat"]
+        try require(closeConsole, timeout: 5, message: "The provider console did not open")
+        closeConsole.click()
+        try requireDismissal(of: closeConsole, message: "The provider console did not close")
+        let cancelGraph = app.buttons["Cancel"]
+        try require(cancelGraph, timeout: 5, message: "The Graph composer did not return after closing the console")
+        cancelGraph.click()
+        try requireDismissal(of: graph, message: "The Graph composer did not close")
+        app.typeKey("1", modifierFlags: .command)
+
+        let chat = workerChatButton(taskKey: owner.path + "#task:nested", in: app)
+        try require(chat, timeout: 8, message: "Chat did not show the selected nested worker conversation button")
+        chat.click()
+        let worker = composer("worker-composer", in: app)
+        try require(worker, timeout: 5, message: "The nested worker Chat composer did not open")
+        worker.click()
+        worker.typeText("/mo")
+        let model = app.buttons["worker-composer-slash-model"]
+        try require(model, timeout: 5, message: "The worker Chat composer did not offer /model")
+        model.click()
+        let chatCommand = try await waitForComposerCall(method: "worker-slash", containing: "/model")
+        XCTAssertEqual(chatCommand["pane"] as? String, "%101")
+        let prompt = try await composerCall(method: "workspace-send", containing: "/model")
+        XCTAssertNil(prompt)
+    }
+
+    @MainActor @objc
+    func testChatPicksFileAndSendsItsContents() async throws {
+        let fixture = try composerFixture()
+        let app = try launch(demo: false, connectedChat: true)
+        XCTAssertTrue(app.staticTexts["Previous response"].waitForExistence(timeout: 20))
+
+        let directory = fixture.appendingPathComponent("Picker Files", isDirectory: true)
+        let picked = directory.appendingPathComponent("Picked Report.txt")
+        app.buttons["chat-composer-attach"].click()
+        let panel = app.windows["Multplx"].sheets["open-panel"]
+        let attach = panel.buttons["OKButton"]
+        XCTAssertTrue(attach.waitForExistence(timeout: 8))
+
+        // Column view can leave the current folder several columns off screen after Go to Folder.
+        let viewOptions = app.descendants(matching: .any).matching(identifier: "View Options").firstMatch
+        if viewOptions.exists, viewOptions.label.localizedCaseInsensitiveContains("column") {
+            viewOptions.click()
+            let list = viewOptions.descendants(matching: .menuItem).matching(
+                NSPredicate(format: "identifier == %@ OR title == %@", "cmdViewAsList:", "List")
+            ).firstMatch
+            try require(list, timeout: 5, message: "The picker view menu did not offer list view")
+            list.click()
+        }
+
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        app.typeText(directory.path)
+        pressReturn(app)
+        let fileName = picked.lastPathComponent
+        let pickedRow = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label == %@ OR value == %@", fileName, fileName)
+        ).firstMatch
+        try require(pickedRow, timeout: 8, message: "The picker did not show the fixture file")
+        pickedRow.click()
+        attach.click()
+        try require(app.buttons["Remove Picked Report.txt"], timeout: 8, message: "The picker did not add the file")
+
+        let editor = composer("chat-composer", in: app)
+        let request = "Composer root picker test"
+        editor.click()
+        editor.typeText(request)
+        pressReturn(app)
+
+        let inputs = try await rootMessageInput(containing: request)
+        let text = try XCTUnwrap(inputs.first?["text"] as? String)
+        let copiedFile = try await attachedFile(named: fileName, in: text)
+        XCTAssertEqual(copiedFile, Data("Picked attachment bytes.\n".utf8))
+        XCTAssertTrue(app.staticTexts[fileName].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Remove Picked Report.txt"].exists)
+    }
+
+    @MainActor @objc
+    func testChatPastesImageFileAndTextAndSendsOnReturn() async throws {
+        let fixture = try composerFixture()
+        let app = try launch(demo: false, connectedChat: true)
+        XCTAssertTrue(app.staticTexts["Previous response"].waitForExistence(timeout: 20))
+        prepareClipboard()
+
+        let clipboardFile = fixture.appendingPathComponent("Clipboard report bin.dat")
+        let clipboardBytes = Data([0x11, 0x23, 0x00, 0xAE, 0x0A])
+        let editor = composer("chat-composer", in: app)
+        assertComposerAlignment("chat-composer", in: app)
+        let singleLine = editor.frame
+        let composerBounds = composer("chat-composer-container", in: app).frame
+        XCTAssertEqual(composerBounds.minX + 16, app.staticTexts["Previous response"].frame.minX, accuracy: 2)
+        XCTAssertEqual(composerBounds.minX + 16, app.staticTexts["Previous request"].frame.minX, accuracy: 2)
+        editor.click()
+        paste(fileItem(clipboardFile), in: app)
+        XCTAssertTrue(app.buttons["Remove Clipboard report bin.dat"].waitForExistence(timeout: 8))
+
+        let removed = fixture.appendingPathComponent("Remove me.txt")
+        paste(fileItem(removed), in: app)
+        let removeButton = app.buttons["Remove Remove me.txt"]
+        XCTAssertTrue(removeButton.waitForExistence(timeout: 8))
+        removeButton.click()
+        XCTAssertFalse(removeButton.exists)
+
+        let imageBytes = try composerImagePNG()
+        let image = NSPasteboardItem()
+        XCTAssertTrue(image.setData(imageBytes, forType: .png))
+        editor.click()
+        paste(image, in: app)
+        let preview = app.buttons["Preview Pasted Image.png"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 8))
+        preview.click()
+        let previewImage = composer("attachment-image-preview", in: app)
+        XCTAssertTrue(previewImage.waitForExistence(timeout: 5))
+        captureComposer(app, named: "Chat attachment chips and image preview")
+        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        XCTAssertFalse(previewImage.exists)
+
+        editor.click()
+        paste("Composer root attachment test" as NSString, in: app)
+        pressReturn(app, shift: true)
+        editor.typeText("Second line")
+        let request = "Composer root attachment test\nSecond line"
+        XCTAssertEqual(editor.value as? String, request)
+        XCTAssertGreaterThan(editor.frame.height, singleLine.height + 10)
+        assertComposerAlignment("chat-composer", in: app, hasAttachments: true)
+        captureComposer(app, named: "Chat composer with two lines and attachments")
+        pressReturn(app)
+
+        let inputs = try await rootMessageInput(containing: request)
+        let text = try XCTUnwrap(inputs.first?["text"] as? String)
+        XCTAssertFalse(text.contains("Remove me.txt"))
+        let actualPasted = try await attachedFile(named: clipboardFile.lastPathComponent, in: text)
+        XCTAssertEqual(actualPasted, clipboardBytes)
+        let localImage = try XCTUnwrap(inputs.first { $0["type"] as? String == "localImage" }?["path"] as? String)
+        let actualImage = try await fixtureResponse("attachment", query: [.init(name: "path", value: localImage)])
+        XCTAssertEqual(actualImage, imageBytes)
+
+        XCTAssertTrue(app.staticTexts[request].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts[clipboardFile.lastPathComponent].exists)
+        XCTAssertTrue(app.buttons["Preview Pasted Image.png"].exists)
+        XCTAssertFalse(app.buttons["Remove Pasted Image.png"].exists)
+    }
+
+    @MainActor @objc
+    func testChatEditsAndRetriesTheSelectedMessageWithoutReplacingDraftOrAttachments() async throws {
+        let fixture = try composerFixture()
+        let app = try launch(demo: false, connectedChat: true)
+        XCTAssertTrue(app.staticTexts["Previous response"].waitForExistence(timeout: 20))
+        prepareClipboard()
+
+        let file = fixture.appendingPathComponent("Clipboard report bin.dat")
+        let editor = composer("chat-composer", in: app)
+        let original = "Composer root replay with attachment"
+        let edited = "Composer root revised with attachment"
+        editor.click()
+        paste(fileItem(file), in: app)
+        XCTAssertTrue(app.buttons["Remove " + file.lastPathComponent].waitForExistence(timeout: 8))
+        editor.typeText(original)
+        pressReturn(app)
+        let originalInput = try await rootMessageInput(containing: original)
+        let originalText = try XCTUnwrap(originalInput.first?["text"] as? String)
+        let originalManifest = try attachmentManifest(in: originalText)
+        let originalBytes = try await attachedFile(named: file.lastPathComponent, in: originalText)
+
+        let pendingDraft = "Keep this separate draft"
+        editor.click()
+        editor.typeText(pendingDraft)
+        let row = userMessage(original, in: app)
+        let editButton = row.buttons["chat-message-edit"]
+        try require(editButton, timeout: 8, message: "The original message did not offer Edit")
+        editButton.click()
+        let edit = composer("chat-message-edit-draft", in: app)
+        try require(edit, timeout: 5, message: "The edit popover did not open")
+        XCTAssertEqual(edit.value as? String, original)
+        let send = app.buttons["chat-message-action-send"]
+        XCTAssertFalse(send.isEnabled)
+        edit.click()
+        app.typeKey("a", modifierFlags: .command)
+        edit.typeText(edited)
+        captureComposer(app, named: "Edit message with original attachment")
+        app.buttons["chat-message-action-cancel"].click()
+        try requireDismissal(of: edit, message: "Cancel did not close the message editor")
+        XCTAssertEqual(editor.value as? String, pendingDraft)
+        let cancelled = try await composerCall(method: "turn/start", containing: edited)
+        XCTAssertNil(cancelled)
+
+        editButton.click()
+        try require(edit, timeout: 5, message: "The message editor did not reopen")
+        edit.click()
+        app.typeKey("a", modifierFlags: .command)
+        edit.typeText(edited)
+        send.click()
+        let editedInput = try await rootMessageInput(containing: edited)
+        let editedText = try XCTUnwrap(editedInput.first?["text"] as? String)
+        XCTAssertTrue(editedText.hasPrefix(edited + "\n\n"))
+        XCTAssertEqual(try attachmentManifest(in: editedText), originalManifest)
+        let editedBytes = try await attachedFile(named: file.lastPathComponent, in: editedText)
+        XCTAssertEqual(editedBytes, originalBytes)
+        try require(userMessage(edited, in: app), timeout: 5, message: "The edited message did not appear as a new turn")
+        XCTAssertTrue(row.exists)
+        XCTAssertEqual(editor.value as? String, pendingDraft)
+
+        userMessage(edited, in: app).buttons["chat-message-retry"].click()
+        try require(send, timeout: 5, message: "Retry did not offer confirmation")
+        XCTAssertEqual(send.label, "Send again")
+        captureComposer(app, named: "Retry message confirmation")
+        send.click()
+        try requireDismissal(of: send, message: "Retry did not close after confirmed delivery")
+        let duplicates = app.staticTexts.matching(identifier: edited)
+        let twice = XCTNSPredicateExpectation(predicate: NSPredicate(format: "count == 2"), object: duplicates)
+        XCTAssertEqual(XCTWaiter.wait(for: [twice], timeout: 8), .completed)
+        let replayed = try await rootMessageInput(containing: edited)
+        let replayedText = try XCTUnwrap(replayed.first?["text"] as? String)
+        XCTAssertTrue(replayedText.hasPrefix(edited + "\n\n"))
+        XCTAssertEqual(try attachmentManifest(in: replayedText), originalManifest)
+        let replayedBytes = try await attachedFile(named: file.lastPathComponent, in: replayedText)
+        XCTAssertEqual(replayedBytes, originalBytes)
+        XCTAssertEqual(editor.value as? String, pendingDraft)
+    }
+
+    @MainActor @objc
+    func testGraphEnterSendsToRootCoordinatorAndNestedWorker() async throws {
+        let fixture = try composerFixture()
+        let app = try launch(demo: false, connectedChat: true, composerGraph: true)
+        XCTAssertTrue(app.staticTexts["Previous response"].waitForExistence(timeout: 20))
+        app.typeKey("2", modifierFlags: .command)
+        XCTAssertTrue(app.staticTexts["Agent hierarchy"].waitForExistence(timeout: 8))
+        prepareClipboard()
+
+        app.buttons["graph-message"].click()
+        sendGraphDraft("Composer root from graph", to: "Orchestrator", in: app)
+        _ = try await rootMessageInput(containing: "Composer root from graph")
+
+        chooseGraphNode("Fixture Coordinator", in: app)
+        app.buttons["graph-agent-message"].click()
+        sendGraphDraft("Composer to coordinator", to: "Fixture Coordinator", in: app)
+        let coordinator = try await waitForComposerCall(method: "workspace-send", containing: "Composer to coordinator")
+        try assertManagedRoute(coordinator, task: "coordinator", home: fixture.appendingPathComponent("Workspace"))
+
+        chooseGraphNode("Nested Fixture Worker", in: app)
+        app.buttons["graph-message"].click()
+        let attachment = fixture.appendingPathComponent("For Nested Worker.txt")
+        let bytes = Data("Exact bytes for the nested worker\n".utf8)
+        let editor = composer("graph-composer", in: app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        editor.click()
+        paste(fileItem(attachment), in: app)
+        XCTAssertTrue(app.buttons["Remove For Nested Worker.txt"].waitForExistence(timeout: 5))
+        assertComposerAlignment("graph-composer", in: app, hasAttachments: true)
+        captureComposer(app, named: "Graph draft addressed to the nested worker")
+        sendGraphDraft("Composer to nested worker", to: "Nested Fixture Worker", in: app)
+        let nested = try await waitForComposerCall(method: "workspace-send", containing: "Composer to nested worker")
+        try assertManagedRoute(nested, task: "nested", home: fixture.appendingPathComponent("Workspace/Coordinator Home"))
+        let payload = try XCTUnwrap(nested["payload"] as? [String: Any])
+        let text = try XCTUnwrap(payload["text"] as? String)
+        let received = try await attachedFile(named: attachment.lastPathComponent, in: text)
+        XCTAssertEqual(received, bytes)
+
+        chooseGraphNode("Codex subagent", in: app)
+        XCTAssertTrue(app.staticTexts["No direct message connection"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["graph-message"].isEnabled)
+        XCTAssertFalse(app.buttons["graph-agent-message"].exists)
+    }
+
+    @MainActor @objc
+    func testWorkerChatCanSendDirectlyAndShowsAcceptedMessage() async throws {
+        let fixture = try composerFixture()
+        let app = try launch(demo: false, connectedChat: true, composerGraph: true)
+        let owner = fixture.appendingPathComponent("Workspace/Coordinator Home")
+        let chat = workerChatButton(taskKey: owner.path + "#task:nested", in: app)
+        XCTAssertTrue(chat.waitForExistence(timeout: 20))
+        chat.click()
+
+        let editor = composer("worker-composer", in: app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        assertComposerAlignment("worker-composer", in: app)
+        let firstLine = "Composer from worker chat"
+        let secondLine = "Second line in the worker chat"
+        let request = firstLine + "\n" + secondLine
+        editor.click()
+        editor.typeText(firstLine)
+        pressReturn(app, shift: true)
+        editor.typeText(secondLine)
+        XCTAssertEqual(editor.value as? String, request)
+        assertComposerAlignment("worker-composer", in: app)
+        pressReturn(app)
+
+        let call = try await waitForComposerCall(method: "workspace-send", containing: request)
+        try assertManagedRoute(call, task: "nested", home: owner)
+        XCTAssertTrue(app.staticTexts[request].waitForExistence(timeout: 5))
+
+        let edit = userMessage(request, in: app).buttons["chat-message-edit"]
+        try require(edit, timeout: 5, message: "The delivered worker message did not offer Edit")
+        edit.click()
+        let workerEdit = composer("chat-message-edit-draft", in: app)
+        try require(workerEdit, timeout: 5, message: "The worker message editor did not open")
+        workerEdit.click()
+        app.typeKey("a", modifierFlags: .command)
+        let edited = "Composer revised in worker chat"
+        workerEdit.typeText(edited)
+        app.buttons["chat-message-action-send"].click()
+        let editCall = try await waitForComposerCall(method: "workspace-send", containing: edited)
+        try assertManagedRoute(editCall, task: "nested", home: owner)
+        try requireDismissal(of: workerEdit, message: "The worker editor did not close after delivery")
+        try require(userMessage(edited, in: app), timeout: 5, message: "The edited worker message did not appear")
+        try require(userMessage(request, in: app), timeout: 5, message: "The original worker message disappeared")
+    }
+
+    @MainActor @objc
+    func testGraphKeepsDraftWhenSelectedAgentRouteChanges() async throws {
+        let app = try launch(demo: false, connectedChat: true, composerGraph: true)
+        addTeardownBlock { @MainActor in _ = try await self.fixtureResponse("attempt/1", method: "POST") }
+        app.typeKey("2", modifierFlags: .command)
+        XCTAssertTrue(app.staticTexts["Agent hierarchy"].waitForExistence(timeout: 20))
+        chooseGraphNode("Nested Fixture Worker", in: app)
+        app.buttons["graph-agent-message"].click()
+        let editor = composer("graph-composer", in: app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        editor.click()
+        let draft = "Composer must keep stale draft"
+        editor.typeText(draft)
+
+        _ = try await fixtureResponse("attempt/2", method: "POST")
+        pressReturn(app)
+        XCTAssertTrue(composer("graph-composer-error", in: app).waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["The selected agent’s assignment or session changed. Reopen its conversation before sending."].exists)
+        XCTAssertEqual(editor.value as? String, draft)
+        let recipient = composer("graph-message-recipient", in: app)
+        XCTAssertEqual(recipient.value as? String ?? recipient.label, "To Nested Fixture Worker")
+        let delivered = try await composerCall(method: "workspace-send", containing: draft)
+        XCTAssertNil(delivered)
+        app.buttons["Cancel"].click()
+    }
+
+    @MainActor
+    private func sendGraphDraft(_ text: String, to recipient: String, in app: XCUIApplication) {
+        let label = composer("graph-message-recipient", in: app)
+        XCTAssertTrue(label.waitForExistence(timeout: 5))
+        XCTAssertEqual(label.value as? String ?? label.label, "To " + recipient)
+        let editor = composer("graph-composer", in: app)
+        XCTAssertTrue(editor.exists)
+        app.typeText(text)
+        XCTAssertEqual(editor.value as? String, text)
+        pressReturn(app)
+        let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: label)
+        XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 8), .completed)
+    }
+
+    @MainActor
+    private func chooseGraphNode(_ name: String, in app: XCUIApplication) {
+        let button = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name + ",")).firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 5))
+        button.click()
+    }
+
+    @MainActor
+    private func composer(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
+
+    @MainActor
+    private func workerChatButton(taskKey: String, in app: XCUIApplication) -> XCUIElement {
+        // Pass the path-qualified task key as a literal identifier to XCTest.
+        app.buttons.matching(NSPredicate(format: "identifier == %@", "worker-chat-" + taskKey)).firstMatch
+    }
+
+    @MainActor
+    private func userMessage(_ text: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: "chat-message-user")
+            .containing(.staticText, identifier: text).firstMatch
+    }
+
+    @MainActor
+    private func assertComposerAlignment(_ identifier: String, in app: XCUIApplication, hasAttachments: Bool = false) {
+        let attach = app.buttons[identifier + "-attach"]
+        let send = app.buttons[identifier + "-send"]
+        let editor = composer(identifier, in: app)
+        XCTAssertTrue(attach.exists && send.exists && editor.exists)
+        XCTAssertEqual(attach.frame.midY, send.frame.midY, accuracy: 1)
+        if identifier == "chat-composer" {
+            let context = composer("chat-session-context", in: app)
+            let model = app.buttons["chat-session-model"]
+            let effort = app.buttons["chat-session-effort"]
+            XCTAssertTrue(context.exists && model.exists && effort.exists)
+            XCTAssertLessThanOrEqual(editor.frame.maxY, attach.frame.minY)
+            XCTAssertLessThan(attach.frame.minX, editor.frame.minX)
+            XCTAssertLessThan(attach.frame.maxX, context.frame.minX)
+            XCTAssertLessThanOrEqual(context.frame.maxX, model.frame.minX)
+            XCTAssertLessThanOrEqual(model.frame.maxX, effort.frame.minX)
+            XCTAssertLessThanOrEqual(effort.frame.maxX, send.frame.minX)
+            XCTAssertEqual(model.frame.midY, send.frame.midY, accuracy: 2)
+            XCTAssertEqual(effort.frame.midY, send.frame.midY, accuracy: 2)
+        } else {
+            XCTAssertEqual(attach.frame.minY, editor.frame.minY, accuracy: 1)
+            XCTAssertLessThan(attach.frame.maxX, editor.frame.minX)
+            XCTAssertLessThan(editor.frame.maxX, send.frame.minX)
+        }
+        if hasAttachments {
+            let chips = composer("draft-attachments", in: app)
+            XCTAssertTrue(chips.exists)
+            XCTAssertEqual(chips.frame.minX, editor.frame.minX, accuracy: 1)
+            XCTAssertLessThan(chips.frame.maxY, editor.frame.minY)
+        }
+    }
+
+    @MainActor
+    private func require(_ element: XCUIElement, timeout: TimeInterval, message: String) throws {
+        _ = try XCTUnwrap(element.waitForExistence(timeout: timeout) ? element : nil, message)
+    }
+
+    @MainActor
+    private func pressReturn(_ app: XCUIApplication, shift: Bool = false) {
+        app.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: shift ? .shift : [])
+    }
+
+    @MainActor
+    private func captureComposer(_ app: XCUIApplication, named name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    @MainActor
+    private func prepareClipboard() {
+        let board = NSPasteboard.general
+        let original = (board.pasteboardItems ?? []).map { item in
+            item.types.compactMap { type in item.data(forType: type).map { (type.rawValue, $0) } }
+        }
+        addTeardownBlock { @MainActor in
+            board.clearContents()
+            board.writeObjects(original.map { representations in
+                let item = NSPasteboardItem()
+                for (type, data) in representations { item.setData(data, forType: .init(type)) }
+                return item
+            })
+        }
+    }
+
+    @MainActor
+    private func paste(_ object: NSPasteboardWriting, in app: XCUIApplication) {
+        NSPasteboard.general.clearContents()
+        XCTAssertTrue(NSPasteboard.general.writeObjects([object]))
+        app.typeKey("v", modifierFlags: .command)
+    }
+
+    private func fileItem(_ url: URL) -> NSPasteboardItem {
+        let item = NSPasteboardItem()
+        item.setString(url.absoluteString, forType: .fileURL)
+        return item
+    }
+
+    private func composerImagePNG() throws -> Data {
+        let context = try XCTUnwrap(CGContext(data: nil, width: 16, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
+                                               space: CGColorSpaceCreateDeviceRGB(),
+                                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(red: 0.24, green: 0.63, blue: 0.37, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 16, height: 8))
+        let data = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return data as Data
+    }
+
+    private func composerFixture() throws -> URL {
+        let path = try XCTUnwrap(Bundle(for: MultplxUITests.self).object(forInfoDictionaryKey: "MultplxFixturePath") as? String)
+        return URL(fileURLWithPath: path).appendingPathComponent("chat", isDirectory: true)
+    }
+
+    private func composerCalls() async throws -> [[String: Any]] {
+        let log = String(decoding: try await fixtureResponse("calls"), as: UTF8.self)
+        return log.split(separator: "\n").compactMap { line in
+            (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any]
+        }
+    }
+
+    private func codexSettingsUpdates() async throws -> [[String: Any]] {
+        try await composerCalls().compactMap { call in
+            guard call["method"] as? String == "thread/settings/update",
+                  let request = call["request"] as? [String: Any],
+                  let params = request["params"] as? [String: Any], params["effort"] != nil else { return nil }
+            return params
+        }
+    }
+
+    private func codexPermissionUpdates() async throws -> [[String: Any]] {
+        try await composerCalls().compactMap { call in
+            guard call["method"] as? String == "thread/settings/update",
+                  let request = call["request"] as? [String: Any],
+                  let params = request["params"] as? [String: Any], params["permissions"] != nil else { return nil }
+            return params
+        }
+    }
+
+    @MainActor
+    private func requireDismissal(of element: XCUIElement, message: String = "The settings picker did not dismiss after Apply",
+                                  file: StaticString = #filePath, line: UInt = #line) throws {
+        _ = try XCTUnwrap(element.waitForNonExistence(timeout: 5) ? true : nil, message, file: file, line: line)
+    }
+
+    private func composerCall(method: String, containing text: String) async throws -> [String: Any]? {
+        try await composerCalls().last { call in
+            guard call["method"] as? String == method else { return false }
+            if let command = call["command"] as? String { return command == text }
+            if let payload = call["payload"] as? [String: Any] {
+                if method == "workspace-console", let route = payload["route"] as? [String: Any] {
+                    return route["attempt"] as? String == text
+                }
+                return (payload["text"] as? String)?.hasPrefix(text) == true
+            }
+            let request = call["request"] as? [String: Any]
+            let params = request?["params"] as? [String: Any]
+            let inputs = params?["input"] as? [[String: Any]]
+            return (inputs?.first?["text"] as? String)?.hasPrefix(text) == true
+        }
+    }
+
+    private func rootMessageInput(containing text: String) async throws -> [[String: Any]] {
+        let call = try await waitForComposerCall(method: "turn/start", containing: text)
+        let envelope = try XCTUnwrap(call["request"] as? [String: Any])
+        let params = try XCTUnwrap(envelope["params"] as? [String: Any])
+        XCTAssertEqual(params["threadId"] as? String, "7591f52a-4782-436e-b841-2c353913a0c3")
+        return try XCTUnwrap(params["input"] as? [[String: Any]])
+    }
+
+    private func waitForComposerCall(method: String, containing text: String) async throws -> [String: Any] {
+        let deadline = Date().addingTimeInterval(10)
+        repeat {
+            if let call = try await composerCall(method: method, containing: text) { return call }
+            try await Task.sleep(for: .milliseconds(100))
+        } while Date() < deadline
+        return try XCTUnwrap(nil as [String: Any]?, "The fixture did not record \(method) for \(text)")
+    }
+
+    private func assertManagedRoute(_ call: [String: Any], task: String, home: URL) throws {
+        let payload = try XCTUnwrap(call["payload"] as? [String: Any])
+        let route = try XCTUnwrap(payload["route"] as? [String: Any])
+        XCTAssertEqual(route["task"] as? String, task)
+        XCTAssertEqual(route["owner_home"] as? String, home.path)
+        XCTAssertEqual(route["owner_state"] as? String, home.appendingPathComponent("state").path)
+        XCTAssertEqual(route["attempt"] as? String, "attempt-" + task)
+        XCTAssertEqual(route["generation"] as? Int, 1)
+        XCTAssertEqual(route["revision"] as? Int, 3)
+        XCTAssertEqual(route["endpoint"] as? String, "session:mx-" + task)
+    }
+
+    private func attachedFile(named name: String, in input: String) async throws -> Data {
+        let reference = try XCTUnwrap(input.split(separator: "\n").first { $0.contains(name) })
+        let start = try XCTUnwrap(reference.firstIndex(of: "\""))
+        let path = try JSONDecoder().decode(String.self, from: Data(reference[start...].utf8))
+        XCTAssertEqual(URL(fileURLWithPath: path).lastPathComponent, name)
+        return try await fixtureResponse("attachment", query: [.init(name: "path", value: path)])
+    }
+
+    private func attachmentManifest(in input: String) throws -> Data {
+        let marker = try XCTUnwrap(input.range(of: "Attached in Multplx [mx-attachments-v1:"))
+        let end = try XCTUnwrap(input[marker.upperBound...].firstIndex(of: "]"))
+        let manifest = try XCTUnwrap(Data(base64Encoded: String(input[marker.upperBound..<end])))
+        let object = try JSONSerialization.jsonObject(with: manifest)
+        return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+    }
+}

@@ -249,6 +249,10 @@
       "audience": "operator-current"
     },
     {
+      "path": "docs/mac-app.md",
+      "audience": "operator-current"
+    },
+    {
       "path": "docs/user-guide.md",
       "audience": "operator-current"
     },

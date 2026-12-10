@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{CoreError, Result};
 
 const MAX_PS_OUTPUT: usize = 64 * 1024;
+const LAUNCH_EXECUTABLE: &str = "launch-executable-v1=";
 
 /// Stable evidence that distinguishes one process lifetime from PID reuse.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -268,13 +269,11 @@ impl SystemProcessProbe {
         })
     }
 
-    fn linux_identity(&self, pid: u32) -> Result<Option<ProcessIdentity>> {
+    fn linux_starttime(&self, pid: u32) -> Result<Option<String>> {
         if !cfg!(target_os = "linux") {
             return Ok(None);
         }
-        let directory = self.proc_root.join(pid.to_string());
-        let stat_path = directory.join("stat");
-        let cmdline_path = directory.join("cmdline");
+        let stat_path = self.proc_root.join(pid.to_string()).join("stat");
         let stat = match fs::read_to_string(&stat_path) {
             Ok(stat) => stat,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -295,6 +294,14 @@ impl SystemProcessProbe {
                 reason: "starttime is not numeric",
             });
         }
+        Ok(Some((*starttime).to_owned()))
+    }
+
+    fn linux_identity(&self, pid: u32) -> Result<Option<ProcessIdentity>> {
+        let Some(starttime) = self.linux_starttime(pid)? else {
+            return Ok(None);
+        };
+        let cmdline_path = self.proc_root.join(pid.to_string()).join("cmdline");
         let cmdline = fs::read(&cmdline_path)
             .map_err(|error| CoreError::io("read process command line", cmdline_path, error))?;
         if cmdline.is_empty() || cmdline.len() > MAX_PS_OUTPUT {
@@ -312,6 +319,89 @@ impl SystemProcessProbe {
             marker: format!("linux-starttime={starttime} cmdline-hex={hex}"),
         }))
     }
+
+    /// Bind a launched executable to its kernel start time. Mutable argv and
+    /// process titles are still part of the legacy lock identity.
+    pub fn launch_identity(&self, pid: u32) -> Result<ProcessIdentity> {
+        #[cfg(target_os = "linux")]
+        let marker = self.linux_launch_marker(pid)?;
+        #[cfg(target_os = "macos")]
+        let marker = macos_launch_marker(pid)?;
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        return self.identity(pid);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Ok(ProcessIdentity { pid, marker })
+    }
+
+    /// Check a launch receipt using its original identity scheme.
+    pub fn matches_launch_identity(&self, recorded: &ProcessIdentity) -> bool {
+        let current = if recorded.marker.starts_with(LAUNCH_EXECUTABLE) {
+            self.launch_identity(recorded.pid)
+        } else {
+            self.identity(recorded.pid)
+        };
+        current.ok().as_ref() == Some(recorded)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn linux_launch_marker(&self, pid: u32) -> Result<String> {
+        use std::os::unix::fs::MetadataExt;
+
+        let starttime = self
+            .linux_starttime(pid)?
+            .ok_or(CoreError::MalformedRecord {
+                kind: "launch process identity",
+                reason: "missing process start time",
+            })?;
+        let executable = self.proc_root.join(pid.to_string()).join("exe");
+        let metadata = fs::metadata(&executable)
+            .map_err(|error| CoreError::io("observe launch executable", executable, error))?;
+        if self.linux_starttime(pid)?.as_ref() != Some(&starttime) {
+            return Err(CoreError::MalformedRecord {
+                kind: "launch process identity",
+                reason: "process changed during observation",
+            });
+        }
+        Ok(format!(
+            "{LAUNCH_EXECUTABLE}linux:{starttime}:{}:{}",
+            metadata.dev(),
+            metadata.ino()
+        ))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_launch_marker(pid: u32) -> Result<String> {
+    use libproc::bsd_info::BSDInfo;
+    use libproc::proc_pid::{pidinfo, pidpath};
+
+    let raw = i32::try_from(pid).map_err(|_| CoreError::InvalidIdentifier {
+        kind: "PID",
+        value: pid.to_string(),
+    })?;
+    let error = |reason| CoreError::Command {
+        command: "observe macOS launch executable".to_owned(),
+        reason,
+    };
+    let start = || -> Result<(u64, u64)> {
+        let info = pidinfo::<BSDInfo>(raw, 0).map_err(error)?;
+        if info.pbi_pid != pid || info.pbi_start_tvsec == 0 || info.pbi_start_tvusec >= 1_000_000 {
+            return Err(error(
+                "invalid process start time returned by the kernel".into(),
+            ));
+        }
+        Ok((info.pbi_start_tvsec, info.pbi_start_tvusec))
+    };
+    let (seconds, micros) = start()?;
+    let path = pidpath(raw).map_err(error)?;
+    if !path.starts_with('/') || start()? != (seconds, micros) {
+        return Err(error(
+            "process executable or start time changed during observation".into(),
+        ));
+    }
+    Ok(format!(
+        "{LAUNCH_EXECUTABLE}macos:{seconds}.{micros:06}:{path}"
+    ))
 }
 
 impl ProcessProbe for SystemProcessProbe {
@@ -402,6 +492,62 @@ pub fn path_age(path: impl AsRef<Path>, now_epoch: u64) -> Result<u64> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn launch_binding_survives_process_title_changes_and_rejects_an_exited_process() {
+        use std::fs;
+        use std::process::Command;
+        use std::time::{Duration, Instant};
+
+        use super::{OwnedChild, ProcessProbe, SystemProcessProbe};
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let child = OwnedChild::spawn(
+            Command::new("node")
+                .arg("-e")
+                .arg(
+                    r#"const fs = require('node:fs');
+               fs.writeFileSync('ready', '');
+               const poll = setInterval(() => {
+                 if (!fs.existsSync('rename')) return;
+                 process.title = 'mx-pi-worker';
+                 fs.writeFileSync('renamed', '');
+                 clearInterval(poll);
+                 setInterval(() => {}, 1000);
+               }, 10);"#,
+                )
+                .current_dir(temp.path()),
+        );
+        let Ok(child) = child else {
+            eprintln!("process-title fixture needs Node.js");
+            return;
+        };
+        let wait_for = |name| {
+            let path = temp.path().join(name);
+            let started = Instant::now();
+            while !path.is_file() && started.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(path.is_file(), "fixture did not write {name}");
+        };
+        wait_for("ready");
+        let probe = SystemProcessProbe::default();
+        let legacy = probe.identity(child.id()).expect("legacy process identity");
+        let launch = probe.launch_identity(child.id()).expect("launch identity");
+        assert!(probe.matches_launch_identity(&legacy));
+        assert!(probe.matches_launch_identity(&launch));
+
+        fs::write(temp.path().join("rename"), b"").expect("trigger title change");
+        wait_for("renamed");
+        assert!(!probe.matches_launch_identity(&legacy));
+        assert!(probe.matches_launch_identity(&launch));
+
+        child
+            .terminate_and_reap(Duration::from_secs(1))
+            .expect("stop fixture");
+        assert!(!probe.matches_launch_identity(&launch));
+    }
+
     #[test]
     fn system_probe_and_terminator_validate_live_identity_without_signaling_mismatch() {
         use std::fs;

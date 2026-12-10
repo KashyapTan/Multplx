@@ -5,6 +5,29 @@ This maintained record holds current empirical evidence for the global bootstrap
 The public `bin/mx-launcher.sh` and `bin/mx-launcher-install.sh` filenames are transport-only adapters.
 The Rust launcher owns verified binary publication, root and home records, update, rollback recovery, and uninstall.
 
+## Managed Codex owner
+
+The isolated macOS probe used installed Codex CLI 0.174.0, a disposable launcher package and Codex home, and a local synthetic Responses model.
+It exercised fresh native startup, native hook trust refusal, live-owner refusal, exclusive Chat and Console routing, startup approval replay, a subsequent declined approval, and exact thread and workspace validation.
+The startup shell approval remained pending before the Chat-equivalent client connected and the startup digest ran after explicit acceptance.
+Declining the later tool request left the proposed file absent.
+Closing the terminal frontend preserved the managed owner and conversation.
+A separate embedded terminal exited, the launcher adopted its exact saved thread with a new owner and socket, and the existing wake bridge delivered one pending Multplx wake.
+The synthetic model issued the normal durable disposition and acknowledgement and the test found no duplicate turn or unsettled receipt after idle stop.
+
+```sh
+cargo build --release --workspace --locked
+node tests/fixtures/codex-managed-owner-live.mjs "$PWD" "$(command -v codex)"
+cargo test --locked -p multplx-cli --test codex_managed_runtime
+```
+
+The instrumented Rust test uses an isolated Unix app-server fixture to cover startup failures, paginated loaded-thread verification, the frontend lease, exact socket queue delivery and cancellation, and denial of idle stop while a wake receipt remains outstanding.
+The real CLI probe uses a simulated model, a disposable Codex home, and a local provider with no login requirement.
+Set `MX_TEST_SWIFT_CODEX=1` on that probe to exercise the real Swift ChatController through the same packaged launcher and Codex.
+This variant reconnects while a startup approval is pending, rejects a response from the old client, then confirms that only the current request can be accepted once.
+It also verifies native changes to the model, reasoning effort and named permission profile, retention on reconnect, and rejection of a selection from the disconnected client.
+Only the startup prompt and its approved tool result reach the model while the Swift test runs.
+
 ## Coverage measurement toolchain
 
 The measurement job uses Rust 1.99.1 with its matching LLVM tools and `cargo-llvm-cov` 0.8.7; product build, test, lint and release jobs continue to test latest stable Rust.

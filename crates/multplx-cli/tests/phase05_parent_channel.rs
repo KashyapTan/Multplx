@@ -49,15 +49,27 @@ fn write_task(home: &Path, record: &TaskRecord) {
     .expect("metadata");
 }
 
-fn watcher_checkpoint(home: &Path) -> Output {
+fn checkpoint_command(home: &Path, seconds: &str) -> Command {
     let source_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    run(mx(home)
+    let mut command = mx(home);
+    command
         .env("MX_RUST_SOURCE_ROOT", source_root)
         .env("MX_RUST_BIN", env!("CARGO_BIN_EXE_mx"))
         .env("MX_POLL", "0.05")
+        .env("MX_SIGNAL_GRACE", "0")
         .env("MX_CHECK_INTERVAL", "999999")
         .env("MX_HEARTBEAT", "999999")
-        .args(["supervision", "mx-watch-checkpoint.sh", "--seconds", "1"]))
+        .args([
+            "supervision",
+            "mx-watch-checkpoint.sh",
+            "--seconds",
+            seconds,
+        ]);
+    command
+}
+
+fn watcher_checkpoint(home: &Path) -> Output {
+    run(&mut checkpoint_command(home, "1"))
 }
 
 fn watcher_checkpoint_until(home: &Path, description: &str, progressed: impl Fn() -> bool) {
@@ -533,15 +545,32 @@ fn needs_decision_report_records_revision_bound_question_and_answer() {
     assert!(
         fs::read_to_string(home.join("state/.wake-queue"))
             .expect("answer wake")
-            .contains("human-answer-answer-one")
+            .contains("human-answers/decision-worker/answer-one.json")
     );
 
     let accepted_path = home.join("state/human-answers/decision-worker/answer-one.json");
     let accepted_bytes = fs::read(&accepted_path).expect("accepted answer record");
     let wake_before_retry = fs::read(home.join("state/.wake-queue")).expect("wake queue");
-    let receipt = home.join("state/.transitions/human-answer-decision-worker-answer-one.json");
+    let receipt = fs::read_dir(home.join("state/.transitions"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("human-answer-v2-")
+        })
+        .expect("answer transition");
     let mut unfinished: serde_json::Value =
         serde_json::from_slice(&fs::read(&receipt).expect("answer transition")).unwrap();
+    // Recreate the pre-commit bytes. The watcher only updates the active
+    // intent's notification marker after the accepted transition commits.
+    let operation = receipt.file_stem().unwrap().to_str().unwrap();
+    let writes = multplx_core::filesystem::read_transition_writes(&home.join("state"), operation)
+        .expect("answer writes");
+    let intent = &writes[0];
+    assert!(intent.path.starts_with("human-answer-pending"));
+    fs::write(home.join("state").join(&intent.path), &intent.after).unwrap();
     unfinished["committed"] = false.into();
     fs::write(&receipt, serde_json::to_vec(&unfinished).unwrap()).unwrap();
 
@@ -772,7 +801,12 @@ fn canonical_daemon_report_derives_owner_and_rejects_arbitrary_status_path() {
 }
 
 #[test]
-fn idle_watcher_checkpoints_relay_a_nested_outcome_without_model_turns() {
+fn idle_watcher_hands_off_retained_and_live_nested_wakes_by_event() {
+    use multplx_core::process::{ProcessProbe, SystemProcessProbe};
+    use multplx_core::wake::{WakeDisposition, WakeDispositionKind, WakeQueue};
+    use multplx_domain::lifecycle::parent_channel::{record_outcome, relay};
+    use std::time::SystemTime;
+
     let temp = tempfile::tempdir().expect("tempdir");
     let root = temp.path().join("root");
     let coordinator_home = temp.path().join("coordinator");
@@ -820,6 +854,13 @@ fn idle_watcher_checkpoints_relay_a_nested_outcome_without_model_turns() {
             .into_owned(),
     );
     write_task(&worker_home, &worker);
+    let worker_state = worker_home.join("state");
+    let root_state = root.join("state");
+    let queue = WakeQueue::new(&root_state);
+    let processes = SystemProcessProbe::default();
+    let owner = processes.identity(std::process::id()).unwrap();
+    fs::write(root_state.join(".lock"), owner.pid.to_string()).unwrap();
+
     let event = MessageEnvelope {
         schema_version: multplx_domain::lifecycle::subagent_model::SCHEMA_VERSION,
         message_id: "watcher-relay".into(),
@@ -834,16 +875,15 @@ fn idle_watcher_checkpoints_relay_a_nested_outcome_without_model_turns() {
             .attempt
             .as_ref()
             .map(|attempt| attempt.brief_revision),
-        kind: "failed".into(),
+        kind: "needs-decision".into(),
         correlation_id: "watcher-relay-correlation".into(),
         created_at: "2026-09-15T00:00:00Z".into(),
-        summary: "critical nested outcome".into(),
-        artifact: Some("failure.txt".into()),
+        summary: "which format should the report use?".into(),
+        artifact: None,
         acknowledgement: Acknowledgement::Pending,
         automatic_wake: None,
     };
-    multplx_domain::lifecycle::parent_channel::record_outcome(&worker_home.join("state"), &event)
-        .unwrap();
+    record_outcome(&worker_state, &event).unwrap();
 
     let first_hop_file = "watcher-relay-hop-0-repair-0.json";
     let second_hop_file = "watcher-relay-hop-1-repair-0.json";
@@ -869,19 +909,180 @@ fn idle_watcher_checkpoints_relay_a_nested_outcome_without_model_turns() {
             .join(second_hop_file)
             .is_file()
     });
-    watcher_checkpoint_until(&root, "publish the root's exact message receipt", || {
-        root.join("state/message-outbox")
+    // A queue-consuming bridge leaves its watcher alive after promotion.
+    // Simulate that bridge ingesting the exact wake before a later restart.
+    let bridge_watch =
+        run(checkpoint_command(&root, "3").env("MX_WATCH_RELAYED_QUEUE_CONSUMER", "1"));
+    assert_eq!(bridge_watch.status.code(), Some(124), "{bridge_watch:?}");
+    assert!(!String::from_utf8_lossy(&bridge_watch.stdout).contains("relayed parent outcomes"));
+    assert!(
+        root_state
+            .join("message-outbox")
             .join(message_file)
             .is_file()
-    });
+    );
     assert_eq!(
-        multplx_domain::operational_input::read_message_envelope(
-            &root.join("state"),
-            "watcher-relay"
-        )
-        .unwrap(),
+        multplx_domain::operational_input::read_message_envelope(&root_state, "watcher-relay")
+            .unwrap(),
         event
     );
+    let retained = queue
+        .claim_available(&owner, SystemTime::now(), 8, &processes)
+        .unwrap();
+    assert_eq!(retained.len(), 1);
+    assert!(!root_state.join("worker.status").exists());
+
+    let receipt_path = root_state.join(".relayed-wake-handoffs");
+    fs::create_dir(&receipt_path).unwrap();
+    let failed = watcher_checkpoint(&root);
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("cannot hand off relayed wake"));
+    assert_eq!(queue.observe_pending_items().unwrap(), retained);
+    fs::remove_dir(&receipt_path).unwrap();
+
+    // A watch-arm child can complete while its adapter is interrupted before
+    // native output. The same session must still be able to offer the wake.
+    let undelivered =
+        run(checkpoint_command(&root, "5").env("MX_WATCH_DEFER_RELAYED_RECEIPT", "1"));
+    assert!(undelivered.status.success(), "{undelivered:?}");
+    assert!(String::from_utf8_lossy(&undelivered.stdout).contains(&retained[0].event_id));
+    assert!(!receipt_path.exists());
+
+    let check_handoff = |items: &[multplx_core::wake::WakeInboxItem]| {
+        let output = run(&mut checkpoint_command(&root, "5"));
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8_lossy(&output.stdout);
+        let reason = text
+            .lines()
+            .find(|line| line.starts_with("signal: relayed parent outcomes"))
+            .expect("canonical handoff reason");
+        for item in items {
+            assert!(reason.contains(&item.event_id), "{text}");
+        }
+    };
+    check_handoff(&retained);
+    assert_eq!(queue.observe_pending_items().unwrap(), retained);
+    assert_eq!(watcher_checkpoint(&root).status.code(), Some(124));
+
+    // A fresh receiver may replay unfinished work even after a handoff to
+    // the old session. Later parks for that receiver are still quiet.
+    let mut replacement = Command::new("sleep").arg("15").spawn().unwrap();
+    fs::write(root_state.join(".lock"), replacement.id().to_string()).unwrap();
+    check_handoff(&retained);
+    assert_eq!(watcher_checkpoint(&root).status.code(), Some(124));
+    replacement.kill().unwrap();
+    replacement.wait().unwrap();
+
+    let acknowledge = |items: &[multplx_core::wake::WakeInboxItem]| {
+        for item in items {
+            queue
+                .record_disposition(
+                    &item.event_id,
+                    &owner,
+                    WakeDisposition {
+                        kind: WakeDispositionKind::Handled,
+                        recorded_at: 1,
+                        detail: "fixture handled the current nested report".into(),
+                        condition: None,
+                        resume_trigger: None,
+                        recheck_after_epoch: None,
+                        follow_up_id: None,
+                    },
+                    &processes,
+                )
+                .unwrap();
+            queue
+                .acknowledge(&item.event_id, &owner, SystemTime::now(), &processes)
+                .unwrap();
+        }
+    };
+    acknowledge(&retained);
+
+    let report = worker_home.join("report.md");
+    fs::write(&report, "# Fixture result\n").unwrap();
+    let completion = MessageEnvelope {
+        message_id: "watcher-burst-done".into(),
+        kind: "done".into(),
+        summary: "nested report completed".into(),
+        artifact: Some(report.to_string_lossy().into_owned()),
+        ..event.clone()
+    };
+    let resolution = MessageEnvelope {
+        message_id: "watcher-burst-resolved".into(),
+        kind: "resolved".into(),
+        summary: "Markdown selected".into(),
+        ..event.clone()
+    };
+    let mut burst = vec![completion, resolution];
+    burst.extend((0..8).map(|index| MessageEnvelope {
+        message_id: format!("watcher-burst-extra-{index}"),
+        ..event.clone()
+    }));
+    let relay_burst = || {
+        for item in &burst {
+            record_outcome(&worker_state, item).unwrap();
+            record_outcome(&worker_state, item).unwrap();
+        }
+        relay(&worker_state, 64).unwrap();
+        relay(&coordinator_home.join("state"), 64).unwrap();
+        relay(&coordinator_home.join("state"), 64).unwrap();
+    };
+    relay_burst();
+    fs::write(root_state.join(".lock"), owner.pid.to_string()).unwrap();
+    let output = run(checkpoint_command(&root, "5").env("MX_WATCH_DEFER_RELAYED_RECEIPT", "1"));
+    assert!(output.status.success(), "{output:?}");
+    let claimed = queue
+        .claim_available(&owner, SystemTime::now(), 16, &processes)
+        .unwrap();
+    assert_eq!(claimed.len(), burst.len());
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(text.matches("signal: relayed parent outcomes").count(), 1);
+    let group = text
+        .lines()
+        .find(|line| line.starts_with("relayed-wake-events: "))
+        .unwrap();
+    assert!(claimed.iter().all(|item| group.contains(&item.event_id)));
+
+    // The production Pi adapter records its observation by returning the full
+    // group from its verified session process, including IDs after the first 8.
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut receipt = mx(&root)
+        .args(["supervision", "mx-watch-arm.sh", "--record-relayed-wakes"])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(receipt.stdin.take().unwrap(), "{group}").unwrap();
+    let receipt = receipt.wait_with_output().unwrap();
+    assert!(receipt.status.success(), "{receipt:?}");
+    assert!(!root_state.join("worker.status").exists());
+    let quiet = watcher_checkpoint(&root);
+    assert_eq!(quiet.status.code(), Some(124), "{quiet:?}");
+    acknowledge(&claimed);
+    relay_burst();
+    relay(&root_state, 64).unwrap();
+    assert!(queue.observe_pending_items().unwrap().is_empty());
+    assert_eq!(watcher_checkpoint(&root).status.code(), Some(124));
+
+    // An attempt can be replaced after its root wake was durable. Historical
+    // wakes remain available for explicit disposition without opening a turn.
+    let historical = MessageEnvelope {
+        message_id: "watcher-historical".into(),
+        ..event
+    };
+    record_outcome(&worker_state, &historical).unwrap();
+    relay(&worker_state, 64).unwrap();
+    relay(&coordinator_home.join("state"), 64).unwrap();
+    relay(&coordinator_home.join("state"), 64).unwrap();
+    relay(&root_state, 64).unwrap();
+    assert_eq!(queue.observe_pending_items().unwrap().len(), 1);
+    let old_attempt = worker.attempt.as_ref().unwrap().id.clone();
+    worker.replace_attempt(&old_attempt, true).unwrap();
+    write_task(&worker_home, &worker);
+    let quiet = watcher_checkpoint(&root);
+    assert_eq!(quiet.status.code(), Some(124), "{quiet:?}");
+    assert_eq!(queue.observe_pending_items().unwrap().len(), 1);
 }
 
 #[test]
@@ -1411,6 +1612,7 @@ fn parent_recovery_outcomes_preserve_provenance_and_never_complete_or_answer() {
             task_id: "worker".into(),
             brief_revision: 1,
             workflow_revision: None,
+            attempt: None,
             question: "choose".into(),
             answer: None,
         });

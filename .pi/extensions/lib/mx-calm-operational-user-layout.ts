@@ -1,13 +1,13 @@
-// Pi 0.81.1's transcript owner adds the ordinary-user spacer and row together.
-// This exact-version adapter changes only that presentation and never message delivery.
+// Pi's transcript owner adds the ordinary-user spacer and row together.
+// Hide the stock components so their message metadata and history stay intact.
 import {
   InteractiveMode,
   UserMessageComponent,
 } from "@earendil-works/pi-coding-agent";
+import { Spacer, type Component } from "@earendil-works/pi-tui";
 import { calmPresentationHides } from "./mx-calm-visibility.ts";
 import { classifyMultplxCurrentOperationalText } from "./mx-operational-input.ts";
 
-type UserMessageConstructorArgs = ConstructorParameters<typeof UserMessageComponent>;
 type UserMessageLike = {
   role: string;
   content: unknown;
@@ -17,15 +17,9 @@ type AddMessageOptions = {
 };
 type InteractiveModePresentation = {
   chatContainer: {
-    children: unknown[];
-    addChild(component: UserMessageComponent): void;
+    children: Component[];
   };
-  editor: {
-    addToHistory?(text: string): void;
-  };
-  getMarkdownThemeWithSettings(): UserMessageConstructorArgs[1];
   getUserMessageText(message: UserMessageLike): string;
-  outputPad: number;
 };
 type InteractiveModePrototype = {
   addMessageToChat(
@@ -88,26 +82,6 @@ export function installCalmOperationalUserLayout(): void {
     throw new Error("Multplx Calm requires Pi InteractiveMode.addMessageToChat");
   }
 
-  class CalmOperationalUserMessageComponent extends UserMessageComponent {
-    private readonly hasLeadingSpacer: boolean;
-
-    constructor(
-      text: UserMessageConstructorArgs[0],
-      markdownTheme: UserMessageConstructorArgs[1],
-      outputPad: number,
-      hasLeadingSpacer: boolean,
-    ) {
-      super(text, markdownTheme, outputPad);
-      this.hasLeadingSpacer = hasLeadingSpacer;
-    }
-
-    override render(width: number): string[] {
-      if (patch.hidesOperationalInput()) return [];
-      const lines = super.render(width);
-      return this.hasLeadingSpacer ? ["", ...lines] : lines;
-    }
-  }
-
   prototype.addMessageToChat = function (
     message: UserMessageLike,
     options?: AddMessageOptions,
@@ -123,14 +97,16 @@ export function installCalmOperationalUserLayout(): void {
       return;
     }
 
-    const component = new CalmOperationalUserMessageComponent(
-      text,
-      this.getMarkdownThemeWithSettings(),
-      this.outputPad,
-      this.chatContainer.children.length > 0,
-    );
-    this.chatContainer.addChild(component);
-    if (options?.populateHistory) this.editor.addToHistory?.(text);
+    const previous = this.chatContainer.children.length;
+    originalAddMessageToChat.call(this, message, options);
+    const added = this.chatContainer.children.slice(previous);
+    const user = added.at(-1);
+    const spacer = added[0];
+    if (!(user instanceof UserMessageComponent) || !(added.length === 1 || added.length === 2 && spacer instanceof Spacer)) return;
+    for (const component of added) {
+      const render = component.render.bind(component);
+      component.render = (width) => patch.hidesOperationalInput() ? [] : render(width);
+    }
   };
 
   registry[CALM_OPERATIONAL_USER_LAYOUT_PATCH] = patch;

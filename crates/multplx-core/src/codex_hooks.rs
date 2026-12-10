@@ -12,6 +12,16 @@ const SCRIPTS: [&str; 4] = [
     "bin/mx-codex-idle.sh",
     "bin/mx-turnend-guard.sh",
 ];
+// The Stop hook owns the watcher, which can dispatch these adapters.
+const WATCHER_SCRIPTS: [&str; 6] = [
+    "bin/mx-watch.sh",
+    "bin/mx-rust-runtime.sh",
+    "bin/mx-actor-state.sh",
+    "bin/mx-pr-check-migrate.sh",
+    "bin/mx-pr-poll.sh",
+    "bin/mx-headroom.sh",
+];
+const RUNTIME_SOURCE_ID: &str = env!("MX_CODEX_HOOK_RUNTIME_SOURCE");
 
 /// Resolve the executable that the compatibility scripts actually execute.
 pub fn runtime_binary() -> Result<PathBuf, String> {
@@ -41,6 +51,9 @@ fn path_word(path: &Path) -> Result<String, String> {
 // Prefer the stable package executable only when its actual bytes match the
 // selected runtime; genuine explicit overrides retain their own identity.
 fn same_contents(left: &Path, right: &Path) -> Result<bool, String> {
+    if left == right {
+        return Ok(true);
+    }
     let mut left = fs::File::open(left).map_err(|error| error.to_string())?;
     let mut right = fs::File::open(right).map_err(|error| error.to_string())?;
     if left.metadata().map_err(|error| error.to_string())?.len()
@@ -66,47 +79,83 @@ fn same_contents(left: &Path, right: &Path) -> Result<bool, String> {
     }
 }
 
-/// Hash the actual script and executable bytes, with framed names and lengths.
+fn hash_file(hash: &mut Sha256, name: &str, path: &Path, required: bool) -> Result<(), String> {
+    hash.update((name.len() as u64).to_le_bytes());
+    hash.update(name.as_bytes());
+    let mut file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if !required && error.kind() == std::io::ErrorKind::NotFound => {
+            hash.update([0]);
+            return Ok(());
+        }
+        Err(error) => {
+            return Err(format!(
+                "cannot fingerprint owned Codex hook {}: {error}",
+                path.display()
+            ));
+        }
+    };
+    hash.update([1]);
+    hash.update(
+        file.metadata()
+            .map_err(|error| error.to_string())?
+            .len()
+            .to_le_bytes(),
+    );
+    let mut buffer = [0_u8; 65536];
+    loop {
+        let count = file.read(&mut buffer).map_err(|error| error.to_string())?;
+        if count == 0 {
+            return Ok(());
+        }
+        hash.update(&buffer[..count]);
+    }
+}
+
+/// Fingerprint the owned scripts and selected runtime implementation.
 /// Dynamic task routing never enters the definition or its native trust hash.
 pub fn arguments(root: &Path, binary: &Path) -> Result<Vec<OsString>, String> {
+    let running = std::env::current_exe().and_then(fs::canonicalize).ok();
+    arguments_for(root, binary, running.as_deref(), RUNTIME_SOURCE_ID)
+}
+
+fn arguments_for(
+    root: &Path,
+    binary: &Path,
+    running: Option<&Path>,
+    runtime_source_id: &str,
+) -> Result<Vec<OsString>, String> {
     let root =
         fs::canonicalize(root).map_err(|error| format!("cannot resolve hook runtime: {error}"))?;
     let binary = fs::canonicalize(binary)
         .map_err(|error| format!("cannot resolve hook executable: {error}"))?;
     let packaged = root.join("target/release/mx");
-    let binary = if packaged.is_file() && same_contents(&binary, &packaged)? {
-        fs::canonicalize(packaged).map_err(|error| error.to_string())?
-    } else {
-        binary
+    let packaged = fs::canonicalize(packaged)
+        .ok()
+        .filter(|path| path.is_file());
+    let binary = match packaged.as_deref() {
+        Some(packaged) if same_contents(&binary, packaged)? => packaged.to_owned(),
+        _ => binary,
     };
     let mut hash = Sha256::new();
-    for (name, path) in SCRIPTS
-        .iter()
-        .map(|name| (*name, root.join(name)))
-        .chain(std::iter::once(("runtime-executable", binary.clone())))
+    for name in SCRIPTS {
+        hash_file(&mut hash, name, &root.join(name), true)?;
+    }
+    for name in WATCHER_SCRIPTS {
+        hash_file(&mut hash, name, &root.join(name), false)?;
+    }
+    // Only use a build's source identity for the package executable that
+    // matches the running launcher. A different binary has no such provenance.
+    if packaged.as_ref() == Some(&binary)
+        && crate::filesystem::read_bounded_regular(root.join(".multplx-release"), 4096)
+            .is_ok_and(|marker| marker.trim_ascii() == env!("CARGO_PKG_VERSION").as_bytes())
+        && let Some(running) = running
+        && same_contents(running, &binary)?
     {
-        let mut file = fs::File::open(&path).map_err(|error| {
-            format!(
-                "cannot fingerprint owned Codex hook {}: {error}",
-                path.display()
-            )
-        })?;
-        hash.update((name.len() as u64).to_le_bytes());
-        hash.update(name.as_bytes());
-        hash.update(
-            file.metadata()
-                .map_err(|error| error.to_string())?
-                .len()
-                .to_le_bytes(),
-        );
-        let mut buffer = [0_u8; 65536];
-        loop {
-            let count = file.read(&mut buffer).map_err(|error| error.to_string())?;
-            if count == 0 {
-                break;
-            }
-            hash.update(&buffer[..count]);
-        }
+        hash.update(b"packaged-runtime-source-v1\0");
+        hash.update(runtime_source_id.as_bytes());
+    } else {
+        hash_file(&mut hash, "runtime-executable", &binary, true)?;
     }
     let fingerprint = format!("{:x}", hash.finalize());
     let prefix = format!(
@@ -258,6 +307,48 @@ mod tests {
             arguments(&root, &public).unwrap(),
             arguments(&root, &packaged).unwrap()
         );
+    }
+    #[test]
+    fn packaged_review_tracks_hook_sources_not_executable_rebuilds() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("runtime");
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::create_dir_all(root.join("target/release")).unwrap();
+        for script in SCRIPTS {
+            fs::write(root.join(script), "#!/bin/sh\nexit 0\n").unwrap();
+        }
+        fs::write(root.join(".multplx-release"), env!("CARGO_PKG_VERSION")).unwrap();
+        let launcher = temp.path().join("multplx");
+        let packaged = root.join("target/release/mx");
+        fs::write(&launcher, "release-one").unwrap();
+        fs::copy(&launcher, &packaged).unwrap();
+        let primary = |source| arguments_for(&root, &launcher, Some(&launcher), source).unwrap();
+        let worker = |source| arguments_for(&root, &packaged, Some(&packaged), source).unwrap();
+        let first = primary("same-hook-source");
+        assert_eq!(first, worker("same-hook-source"));
+
+        fs::write(&launcher, "other bytes from unrelated release change").unwrap();
+        fs::copy(&launcher, &packaged).unwrap();
+        assert_eq!(first, primary("same-hook-source"));
+        assert_eq!(first, worker("same-hook-source"));
+        assert_ne!(first, primary("changed-rust-hook-source"));
+
+        let watcher = root.join(WATCHER_SCRIPTS[0]);
+        fs::write(&watcher, "changed executable watcher adapter").unwrap();
+        assert_ne!(first, primary("same-hook-source"));
+        fs::remove_file(watcher).unwrap();
+
+        fs::write(
+            &packaged,
+            "different executable selected from the same package path",
+        )
+        .unwrap();
+        let custom = |source| arguments_for(&root, &packaged, Some(&launcher), source).unwrap();
+        assert_ne!(first, custom("same-hook-source"));
+        assert_eq!(custom("same-hook-source"), custom("unused-source-id"));
+        let prior = custom("same-hook-source");
+        fs::write(&packaged, "changed custom executable").unwrap();
+        assert_ne!(prior, custom("same-hook-source"));
     }
     #[test]
     fn shared_primary_and_worker_handlers_are_anchored_and_execute_once() {

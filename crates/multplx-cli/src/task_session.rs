@@ -84,6 +84,22 @@ fn receipt_path(state: &Path, id: &str, attempt: &Attempt) -> PathBuf {
         multplx_domain::maintainer_override::sha256_text(&identity)
     ))
 }
+
+pub(super) fn current_provider_owner(
+    state: &Path,
+    task: &TaskRecord,
+) -> Option<multplx_core::process::ProcessIdentity> {
+    let attempt = task.attempt.as_ref()?;
+    let path = receipt_path(state, &task.task_id, attempt);
+    let bytes = multplx_core::filesystem::read_bounded_regular(path, MAX_RECEIPT_BYTES).ok()?;
+    let receipt: Receipt = serde_json::from_slice(&bytes).ok()?;
+    (receipt.task_id == task.task_id
+        && receipt.attempt == *attempt
+        && receipt.owner_state == state
+        && receipt.backend == task.runtime.provider
+        && receipt.provider == "codex")
+        .then_some(receipt.provider_owner)
+}
 fn uuid(value: &str) -> bool {
     value.len() == 36
         && value.bytes().enumerate().all(|(i, b)| {

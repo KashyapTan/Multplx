@@ -9,6 +9,20 @@ use std::time::{Duration, Instant};
 // a child can inherit the writable descriptor before close-on-exec runs.
 static EXECUTABLE_FIXTURE: Mutex<()> = Mutex::new(());
 
+const RECORD_INPUT: &str = r#"
+import json, os, pathlib, sys, uuid
+_, _, thread, _, message = sys.argv[1:]
+state = pathlib.Path(os.environ['MX_STATE_OVERRIDE'])
+home = pathlib.Path(os.environ['CODEX_HOME'])
+with (state/'sends').open('a') as f:
+    print(str(home)+'|'+' '.join(sys.argv[1:]), file=f)
+with (home/'sessions'/f'{thread}.jsonl').open('a') as f:
+    print(json.dumps({'type':'event_msg','payload':{'type':'item_completed',
+        'thread_id':thread,'item':{'type':'UserMessage',
+        'content':[{'type':'text','text':message}]}}}), file=f)
+print(f'Queued message {uuid.uuid4()} for thread {thread}.')
+"#;
+
 #[test]
 fn installed_idle_wrapper_uses_canonical_binary_without_release_tree() {
     let _fixture = EXECUTABLE_FIXTURE.lock().unwrap();
@@ -37,6 +51,7 @@ fn codex_idle_runtime_two_cycles_identity_retry_and_cleanup() {
     let _fixture = EXECUTABLE_FIXTURE.lock().unwrap();
     let fixture = tempfile::tempdir().unwrap();
     let script = fixture.path().join("codex.py");
+    fs::write(fixture.path().join("record-input.py"), RECORD_INPUT).unwrap();
     fs::write(&script, r#"
 import atexit, json, os, pathlib, subprocess, sys, time
 root = pathlib.Path(sys.argv[2]); mx = sys.argv[1]
@@ -53,15 +68,18 @@ def transport(mode='good'):
     else:
         text += 'if [ "$2" = --help ]; then printf "%s\\n" "--thread --message"; exit 0; fi\n'
         if mode == 'failed': text += 'echo rejected >&2; exit 1\n'
-        else: text += 'printf "%s\\n" "$CODEX_HOME|$*" >> "$MX_STATE_OVERRIDE/sends"\n'
+        else: text += 'exec python3 "$(dirname "$0")/../record-input.py" "$@"\n'
     codex.write_text(text); codex.chmod(0o755)
 transport()
 env = dict(os.environ, MX_ROOT_OVERRIDE=str(root), MX_HOME=str(root), MX_STATE_OVERRIDE=str(state), MX_RUST_SOURCE_ROOT=str(root), MX_CODEX_IDLE_CLI='1', CODEX_HOME=str(root/'home'), MX_REAL_CODEX=str(codex))
 for name in ['MX_TASK_ID','MX_CURRENT_ADMISSION_ID','DEEP_REVIEW_GATE']: env.pop(name,None)
 thread = '123e4567-e89b-12d3-a456-426614174000'
+transcript = root/'home'/'sessions'/f'{thread}.jsonl'
+transcript.parent.mkdir()
+transcript.write_text(json.dumps({'type':'session_meta','payload':{'id':thread}})+'\n')
 def call(args=[], payload=None, extra=None):
     config = dict(env); config.update(extra or {})
-    result = subprocess.run([mx,'supervision','mx-codex-idle.sh']+args, input=json.dumps({'session_id':thread} if payload is None else payload) if not args or args == ['--register'] else '', text=True, capture_output=True, env=config, timeout=8)
+    result = subprocess.run([mx,'supervision','mx-codex-idle.sh']+args, input=json.dumps({'session_id':thread,'transcript_path':str(transcript)} if payload is None else payload) if not args or args == ['--register'] else '', text=True, capture_output=True, env=config, timeout=8)
     assert result.returncode == 0, result.stderr
     return result.stdout
 def wait(test):
@@ -99,13 +117,29 @@ assert (state/'.lock').read_text()=='malformed'
 (state/'.lock').write_text(str(os.getpid()))
 status=json.loads(call(['--status'],extra={'CODEX_THREAD_ID':thread}))
 assert status['native_hook_ready'] and status['mode']=='degraded-checkpoint' and not status['bridge_live']
-# Registration restores the missing-readiness diagnostic, not queue failures.
-call(['--retry'],extra={'CODEX_THREAD_ID':thread})
-first_output = call(); assert first_output.strip() == '{}', first_output
+# A hook can register before the exact transcript is available. Until Stop
+# qualifies it, the fallback is already visible, and no bridge may enqueue.
+assert 'foreground checkpoint' in call(payload={'session_id':thread})
+assert not (state/'.codex-idle-process.json').exists()
+# Qualification can restore the missing-readiness diagnostic without
+# clearing the prior failure.
+assert 'readiness is missing' in call()
+# An initially empty home parks its bridge before the first report arrives.
+(state/'.wake-queue').write_text('')
+task_state('completed')
+first_output = call(['--retry'],extra={'CODEX_THREAD_ID':thread})
+assert first_output.strip() == '{}', first_output
+first = json.loads((state/'.codex-idle-process.json').read_text())
+status=json.loads(call(['--status'],extra={'CODEX_THREAD_ID':thread}))
+assert status['mode']=='idle-no-work', status
+assert status['receipt_retirement']=='exact-transcript-consumption'
+assert not (state/'watch-live').exists() and not sends()
+task_state('running')
+append(1)
 wait(lambda:len(sends())==1 and not (state/'.codex-idle-failure').exists())
 status=json.loads(call(['--status'],extra={'CODEX_THREAD_ID':thread}))
 assert status['mode']=='awaiting-wake-reconciliation' and status['outstanding_delivery']
-first=json.loads((state/'.codex-idle-process.json').read_text())
+assert json.loads((state/'.codex-idle-process.json').read_text()) == first
 assert call().strip() == '{}'
 assert json.loads((state/'.codex-idle-process.json').read_text())==first
 assert len(sends())==1
@@ -248,6 +282,7 @@ fn codex_idle_starts_for_owned_queued_work_before_any_task_metadata() {
     assert!(queue_add(&paths, &record).unwrap().contains("queued"));
     assert!(!root.join("state/queued-worker.meta").exists());
     let script = root.join("codex.py");
+    fs::write(root.join("record-input.py"), RECORD_INPUT).unwrap();
     fs::write(&script, r#"
 import atexit,json,os,pathlib,subprocess,sys,time
 root=pathlib.Path(sys.argv[2]);mx=sys.argv[1];state=root/'state'
@@ -256,7 +291,7 @@ for name in ['bin','home']: (root/name).mkdir()
 (root/'.mx-daemon-home').write_text('codex-queue-fixture\n')
 (state/'.lock').write_text(str(os.getpid()))
 codex=root/'bin/codex'
-codex.write_text('#!/bin/sh\nif [ "$2" = --help ]; then echo "--thread --message"; exit 0; fi\nprintf "%s\\n" "$*" >> "$MX_STATE_OVERRIDE/sends"\n');codex.chmod(0o700)
+codex.write_text('#!/bin/sh\nif [ "$2" = --help ]; then echo "--thread --message"; exit 0; fi\nexec python3 "$(dirname "$0")/../record-input.py" "$@"\n');codex.chmod(0o700)
 spawn=root/'bin/fake-spawn'
 spawn.write_text('#!/bin/sh\nprintf "launched\\n" >> "$MX_STATE_OVERRIDE/launches"\nprintf "1\\t1\\tsignal\\tqueued-worker\\tstarted\\n" > "$MX_STATE_OVERRIDE/.wake-queue"\n');spawn.chmod(0o700)
 watch=root/'bin/mx-watch.sh'
@@ -264,8 +299,11 @@ watch.write_text('#!/bin/sh\ntouch "$MX_STATE_OVERRIDE/watcher-started"\nwhile [
 env=dict(os.environ,MX_ROOT_OVERRIDE=str(root),MX_HOME=str(root),MX_ROOT_HOME=str(root),MX_STATE_OVERRIDE=str(state),MX_CONFIG_OVERRIDE=str(root/'config'),MX_RUST_SOURCE_ROOT=str(root),MX_RUST_BIN=mx,MX_CODEX_IDLE_CLI='1',CODEX_HOME=str(root/'home'),MX_REAL_CODEX=str(codex),MX_HEADROOM_SPAWN_BIN=str(spawn),MX_HEADROOM_IGNORE_DISPATCH_CONFIG='1',MX_HEADROOM_IN_USE='0',MX_HEADROOM_API_CAPACITY='8')
 for name in ['MX_TASK_ID','MX_CURRENT_ADMISSION_ID','MX_REPORT_STATE_OVERRIDE','MX_ADMISSION_REQUEST_ID']:env.pop(name,None)
 thread='123e4567-e89b-12d3-a456-426614174000'
+transcript=root/'home'/'sessions'/f'{thread}.jsonl'
+transcript.parent.mkdir()
+transcript.write_text(json.dumps({'type':'session_meta','payload':{'id':thread}})+'\n')
 def call(args=[]):
- return subprocess.run([mx,'supervision','mx-codex-idle.sh']+args,input=json.dumps({'session_id':thread}) if args!=['--end'] else '',capture_output=True,text=True,env=dict(env,CODEX_THREAD_ID=thread),timeout=8)
+ return subprocess.run([mx,'supervision','mx-codex-idle.sh']+args,input=json.dumps({'session_id':thread,'transcript_path':str(transcript)}) if args!=['--end'] else '',capture_output=True,text=True,env=dict(env,CODEX_THREAD_ID=thread),timeout=8)
 def wait(test):
  until=time.monotonic()+6
  while time.monotonic()<until:
@@ -302,4 +340,85 @@ print('queued owner startup before metadata, background admission, one wake pass
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn offline_retirement_cli_reports_and_accepts_only_the_exact_uncertain_journal() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let state = root.join("state");
+    for directory in [&state, &root.join("bin")] {
+        fs::create_dir(directory).unwrap();
+    }
+    fs::write(root.join("AGENTS.md"), "# isolated Codex fixture\n").unwrap();
+    fs::write(root.join(".mx-daemon-home"), "codex-retirement\n").unwrap();
+    let pid = std::process::id();
+    fs::write(state.join(".lock"), pid.to_string()).unwrap();
+    fs::write(
+        state.join(".codex-idle-target.json"),
+        serde_json::json!({
+            "thread": "123e4567-e89b-12d3-a456-426614174000",
+            "codex_home": root,
+            "executable": "/bin/false",
+            "owner": {"pid":pid, "marker":"prior process lifetime"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(state.join(".codex-idle-uncertain.json"), r#"["1:0"]"#).unwrap();
+    let wake = b"1\t1\tsignal\told\tstill needs reconciliation\n";
+    fs::write(state.join(".wake-queue"), wake).unwrap();
+
+    let call = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_mx"))
+            .args(["supervision", "mx-codex-idle.sh"])
+            .args(args)
+            .env("MX_ROOT_OVERRIDE", root)
+            .env("MX_HOME", root)
+            .env("MX_STATE_OVERRIDE", &state)
+            .env("MX_RUST_SOURCE_ROOT", root)
+            .env_remove("MX_TASK_ID")
+            .env_remove("MX_CURRENT_ADMISSION_ID")
+            .env_remove("DEEP_REVIEW_GATE")
+            .env_remove("MX_CODEX_IDLE_CLI")
+            .output()
+            .unwrap()
+    };
+
+    let status: serde_json::Value = serde_json::from_slice(&call(&["--status"]).stdout).unwrap();
+    let token = status["operator_retirement"]["token"].as_str().unwrap();
+    assert!(token.starts_with("uncertain-"));
+    assert!(status["operator_retirement"]["native_submission_id"].is_null());
+    assert_eq!(
+        status["operator_retirement"]["wake_keys"],
+        serde_json::json!(["1:0"])
+    );
+
+    let blocked = call(&["--retire-submission", token]);
+    assert_eq!(blocked.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&blocked.stderr).contains("live system lock"));
+    assert_eq!(
+        fs::read_to_string(state.join(".lock")).unwrap(),
+        pid.to_string()
+    );
+    fs::remove_file(state.join(".lock")).unwrap();
+    assert_eq!(
+        call(&["--retire-submission", "incorrect-token"])
+            .status
+            .code(),
+        Some(1)
+    );
+
+    let retired = call(&["--retire-submission", token]);
+    assert!(
+        retired.status.success(),
+        "{}",
+        String::from_utf8_lossy(&retired.stderr)
+    );
+    assert!(!state.join(".codex-idle-uncertain.json").exists());
+    assert_eq!(fs::read(state.join(".wake-queue")).unwrap(), wake);
+    assert!(call(&["--retire-submission", token]).status.success());
+    let after: serde_json::Value = serde_json::from_slice(&call(&["--status"]).stdout).unwrap();
+    assert_eq!(after["retired_unfinished"], serde_json::json!(["1:0"]));
+    assert!(after["operator_retirement"].is_null());
 }

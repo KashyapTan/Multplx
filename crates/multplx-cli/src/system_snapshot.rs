@@ -1575,7 +1575,7 @@ fn portfolio(
             || observation_source.is_none()
             || matches!(observation_source, Some("error" | "timeout" | "none"));
         projected.push(json!({
-            "key":task_key,"id":id,"title":title,
+            "key":task_key,"id":id,"title":title,"harness":task["harness"].as_str().filter(|name| matches!(*name,"codex"|"claude"|"cursor"|"pi")),
             "description":accepted_brief.and_then(|brief|brief["scope"].as_str()).map(|scope|bounded_label(scope_title(scope).as_deref().unwrap_or(scope), 500)),
             "observation":{
                 "state":task.pointer("/current_state/state"),"source":observation_source,
@@ -1588,7 +1588,7 @@ fn portfolio(
             "state":coordination.and_then(|row|row.pointer("/schedule/state")).unwrap_or(&task["current_state"]["state"]),
             "priority":coordination.and_then(|row|row.pointer("/schedule/priority")).and_then(Value::as_i64).or_else(||backlog.and_then(|row|row["priority"].as_str()).and_then(|value|value.parse().ok())).unwrap_or(0),
             "role":coordination.and_then(|row|row["role"].as_str()),
-            "owner":{"home":owner_home,"coordinator":coordination.and_then(|row|row["owning_coordinator"].as_str()),"parent_id":parent_id,"parent_home":coordination.and_then(|row|row["parent_home"].as_str())},
+            "owner":{"home":owner_home,"state":coordination.and_then(|row|row["owner_state"].as_str()),"coordinator":coordination.and_then(|row|row["owning_coordinator"].as_str()),"parent_id":parent_id,"parent_home":coordination.and_then(|row|row["parent_home"].as_str())},
             "attempt":coordination.map(|row|row["attempt"].clone()).unwrap_or(Value::Null),"prior_attempts":attempts,
             "brief":{"revision":accepted_revision,"digest":coordination.and_then(|row|row["accepted_brief_digest"].as_str()),"path":coordination.and_then(|row|row["accepted_brief_path"].as_str()),"scope":accepted_brief.and_then(|brief|brief["scope"].as_str()),"research":accepted_brief.and_then(|brief|brief["source_artifacts"].as_array()).cloned().unwrap_or_default()},
             "workflow":workflow,"dependencies":dependencies,"decisions":decisions,"waiting_condition":coordination.and_then(|row|row.pointer("/schedule/waiting_condition")),
