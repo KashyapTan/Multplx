@@ -68,10 +68,18 @@ JS
 }
 
 wait_for_text() {
-  local file=$1 text=$2 i=0
+  local file=$1 i=0 text all_present
+  shift
   while [ "$i" -lt 120 ]; do
     tmux -L "$TMUX_SOCKET" capture-pane -p -t "$TMUX_SESSION" >"$file" 2>/dev/null || true
-    grep -Fq "$text" "$file" 2>/dev/null && return 0
+    all_present=true
+    for text in "$@"; do
+      if ! grep -Fq -- "$text" "$file"; then
+        all_present=false
+        break
+      fi
+    done
+    [ "$all_present" = true ] && return 0
     sleep 0.05
     i=$((i + 1))
   done
@@ -1728,9 +1736,10 @@ JSON
   assert_not_contains "$(cat "$default_snapshot")" 'Run `bin/mx-session-start.sh` now' \
     "native session-start context unexpectedly rendered while Calm was off"
   tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" C-o
-  wait_for_text "$expanded_snapshot" "$expansion_hint" \
-    || fail "Ctrl+O did not retain Pi's ordinary startup and tool expansion behavior"
-  assert_contains "$(cat "$expanded_snapshot")" "CALM_E2E_OUTPUT" "ordinary Ctrl+O expansion hid tool activity while calm mode was off"
+  wait_for_text "$expanded_snapshot" "$expansion_hint" "sample.txt:1:CALM_EXPORT_GREP" "CALM_E2E_OUTPUT" || {
+    cat "$expanded_snapshot" >&2
+    fail "Ctrl+O did not show the startup hint, expanded grep result, and existing Bash output in the same frame"
+  }
 
   tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" -l "/calm"
   tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" M-s
@@ -1950,10 +1959,10 @@ JS
 
   tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" -l "/calm"
   tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" M-s
-  wait_for_text "$restored_snapshot" "CALM_E2E_OUTPUT" \
-    || fail "second /calm did not restore tool result output"
-  wait_for_text "$restored_snapshot" "/tmp/active-probe.status" \
-    || fail "second /calm did not restore a synthetic row received while Calm was active"
+  wait_for_text "$restored_snapshot" "CALM_E2E_OUTPUT" "/tmp/active-probe.status" || {
+    cat "$restored_snapshot" >&2
+    fail "second /calm did not restore both tool result output and the synthetic row received while Calm was active"
+  }
   assert_contains "$(cat "$restored_snapshot")" "mx_watch_arm_pi" "second /calm did not restore the Multplx watcher tool shell"
   assert_contains "$(cat "$restored_snapshot")" "MULTPLX WATCHER WAKE: signal: /tmp/probe.status" "second /calm did not restore the synthetic Multplx user row"
   for restored in \
