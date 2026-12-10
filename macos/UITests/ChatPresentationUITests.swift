@@ -4,13 +4,7 @@ import XCTest
 extension MultplxUITests {
     @MainActor @objc
     func testChatLoadsEarlierMessagesInOrder() throws {
-        let fixture = try XCTUnwrap(Bundle(for: MultplxUITests.self)
-            .object(forInfoDictionaryKey: "MultplxFixturePath") as? String)
-        let flag = URL(fileURLWithPath: fixture).appendingPathComponent("chat/native-older-page")
-        try Data().write(to: flag)
-        defer { try? FileManager.default.removeItem(at: flag) }
-
-        let app = try launch(demo: false, connectedChat: true)
+        let app = try launch(demo: false, connectedChat: true, extraEnvironment: ["MX_TEST_NATIVE_OLDER_PAGE": "1"])
         let window = app.windows["Multplx"]
         let previous = window.staticTexts["Previous request"]
         let earlier = window.staticTexts["Earlier request"]

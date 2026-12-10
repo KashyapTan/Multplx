@@ -184,7 +184,8 @@ def proxy():
             else:
                 replies = [reject(request, -32601, "Use turns instead")]
         elif method == "thread/turns/list":
-            if flag("native-older-page") and params.get("cursor") == "native-older":
+            has_older_page = os.environ.get("MX_TEST_NATIVE_OLDER_PAGE") == "1" or flag("native-older-page")
+            if has_older_page and params.get("cursor") == "native-older":
                 replies = [respond(request, data=[{"items": [
                     user("earlier-user", "Earlier request", startedAtMs=1783520999000),
                     agent("earlier-answer", "Earlier response"),
@@ -192,7 +193,7 @@ def proxy():
             else:
                 data = [{"items": [user("previous", "Previous request", startedAtMs=1783521000000),
                                    agent("previous-answer", "Previous response")]}]
-                replies = [respond(request, data=data, **({"nextCursor": "native-older"} if flag("native-older-page") else {}))]
+                replies = [respond(request, data=data, **({"nextCursor": "native-older"} if has_older_page else {}))]
         elif method == "thread/queue/list":
             replies = [respond(request, data=[{}] * queue_count)]
         elif method == "turn/start":
