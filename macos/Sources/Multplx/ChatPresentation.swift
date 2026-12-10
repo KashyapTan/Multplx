@@ -189,6 +189,21 @@ extension ChatMessageRows where Actions == EmptyView {
     }
 }
 
+struct ChatImageCount: View {
+    let count: Int
+
+    var body: some View {
+        if count > 0 {
+            Label(count == 1 ? "Image" : "\(count) images", systemImage: "photo")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(.primary.opacity(0.06), in: Capsule())
+        }
+    }
+}
+
 private struct ChatMessageView<Actions: View>: View {
     let message: ChatMessage
     let assistant: String
@@ -223,6 +238,7 @@ private struct ChatMessageView<Actions: View>: View {
                 if !message.attachments.isEmpty {
                     AttachmentRow(attachments: message.attachments)
                 }
+                ChatImageCount(count: message.historicalImages.count)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, isUser ? 13 : 3)

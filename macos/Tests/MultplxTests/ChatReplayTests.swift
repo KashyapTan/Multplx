@@ -51,6 +51,70 @@ func replayRejectsCommandsAndOperationalMessages(text: String) {
     #expect(ChatReplay.unavailableReason(for: ChatMessage(id: "agent", role: .assistant, text: "Answer")) != nil)
 }
 
+@Test @MainActor func replayStagesAnInlineImageOnlyWhenSendingAndKeepsItWhenDeliveryIsPossible() async throws {
+    let fixture = try ChatProviderFixture()
+    try FileManager.default.createDirectory(at: fixture.rollout.deletingLastPathComponent(),
+                                            withIntermediateDirectories: true)
+    let bytes = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMBAAZId1sAAAAASUVORK5CYII="))
+    let header: ChatObject = ["type": "session_meta", "payload": ["id": ChatProviderFixture.thread]]
+    let image: ChatObject = ["type": "input_image", "image_url": "data:image/png;base64," + bytes.base64EncodedString()]
+    let row: ChatObject = ["type": "response_item", "payload": [
+        "id": "image-only", "type": "message", "role": "user",
+        "content": [
+            ["type": "input_text", "text": #"<image name=[Image #1] path="/fixture/original.png">"#],
+            image,
+            ["type": "input_text", "text": "</image>"]
+        ],
+        "internal_chat_message_metadata_passthrough": ["content_item_kinds": ["user.text", "user.image", "user.text"]]
+    ]]
+    let transcript = try [header, row].reduce(into: Data()) { data, line in
+        try data.append(JSONSerialization.data(withJSONObject: line))
+        data.append(0x0A)
+    }
+    try transcript.write(to: fixture.rollout)
+    let observer = try ChatRolloutObserver(url: fixture.rollout, threadID: ChatProviderFixture.thread)
+    defer { observer.close() }
+    let snapshot = try await observer.readLatest()
+    let original = try #require(snapshot.messages.first)
+    #expect(original.historicalImages.count == 1)
+    #expect(original.text.isEmpty)
+    #expect(ChatReplay.unavailableReason(for: original) == nil)
+
+    let store = ChatAttachmentStore(directory: fixture.root.appending(path: "Attachments", directoryHint: .isDirectory))
+    #expect(!FileManager.default.fileExists(atPath: store.directory.path))
+    var rejected: URL?
+    do {
+        try await ChatReplay(original: original, editedText: "Edited caption").deliver(stagingStore: store) { text, attachments in
+            #expect(text == "Edited caption")
+            let image = try #require(attachments.first)
+            rejected = image.url
+            #expect(try Data(contentsOf: image.url) == bytes)
+            let providerInput = try ChatInput(text, attachments: attachments, store: store).nativeInput()
+            #expect(providerInput.last?["path"] as? String == image.url.path)
+            throw ChatFailure.unavailable("Fixture rejected delivery.")
+        }
+        Issue.record("A rejected delivery should throw.")
+    } catch let error as ChatFailure {
+        #expect(!error.isDeliveryUnconfirmed)
+    }
+    let removed = try #require(rejected)
+    #expect(!FileManager.default.fileExists(atPath: removed.path))
+
+    var unconfirmed: URL?
+    do {
+        try await ChatReplay(original: original).deliver(stagingStore: store) { text, attachments in
+            #expect(text.isEmpty)
+            unconfirmed = try #require(attachments.first).url
+            throw ChatFailure.uncertain
+        }
+        Issue.record("Unconfirmed delivery should throw.")
+    } catch let error as ChatFailure {
+        #expect(error.isDeliveryUnconfirmed)
+    }
+    let retained = try #require(unconfirmed)
+    #expect(try Data(contentsOf: retained) == bytes)
+}
+
 @Suite(.serialized)
 struct ChatReplayDeliveryTests {
     @Test @MainActor func primaryEditAndRetrySubmitSeparateTurnsAndRejectAnOldConnection() async throws {

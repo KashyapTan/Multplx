@@ -9,6 +9,7 @@ final class ChatRolloutObserver: @unchecked Sendable {
     private let handle: FileHandle
     private let url: URL
     private let threadID: String
+    private let historicalSource: ChatHistoricalImage.Source
     private let includeMessages: Bool
 
     // Mutable reader state is confined to the transcript queue.
@@ -25,9 +26,14 @@ final class ChatRolloutObserver: @unchecked Sendable {
 
     init(url: URL, threadID: String, includeMessages: Bool = true) throws {
         let file = try Self.open(url, threadID: threadID)
+        var identity = stat()
+        guard fstat(file.fileDescriptor, &identity) == 0 else {
+            throw ChatFailure.unavailable("Could not verify the Codex transcript.")
+        }
         handle = file
         self.url = url
         self.threadID = threadID
+        historicalSource = ChatHistoricalImage.Source(url: url, threadID: threadID, device: identity.st_dev, inode: identity.st_ino)
         self.includeMessages = includeMessages
         snapshot = ChatTranscript.Rollout(includeMessages: includeMessages)
         source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: file.fileDescriptor,
@@ -62,6 +68,7 @@ final class ChatRolloutObserver: @unchecked Sendable {
         defer { try? file.close() }
         var info = stat()
         guard fstat(file.fileDescriptor, &info) == 0, info.st_size >= 0 else { return [:] }
+        let source = ChatHistoricalImage.Source(url: url, threadID: threadID, device: info.st_dev, inode: info.st_ino)
         var remaining = UInt64(info.st_size)
         var framing = LineBuffer()
         var snapshot = ChatTranscript.Rollout(historyIDs: ids)
@@ -70,7 +77,9 @@ final class ChatRolloutObserver: @unchecked Sendable {
             while remaining > 0, !Task.isCancelled {
                 guard let bytes = try file.read(upToCount: Int(min(remaining, 262_144))), !bytes.isEmpty else { break }
                 remaining -= UInt64(bytes.count)
-                if let lines = framing.ingest(bytes) { ChatTranscript.appendRollout(lines, to: &snapshot) }
+                if let lines = framing.ingest(bytes) {
+                    ChatTranscript.appendRollout(lines.data, to: &snapshot, source: source, offset: lines.offset)
+                }
             }
         } catch {
             return [:]
@@ -151,7 +160,9 @@ final class ChatRolloutObserver: @unchecked Sendable {
             let count = Int(min(length - offset, 262_144))
             guard let bytes = try handle.read(upToCount: count), !bytes.isEmpty else { break }
             offset += UInt64(bytes.count)
-            if let lines = framing.ingest(bytes) { ChatTranscript.appendRollout(lines, to: &snapshot) }
+            if let lines = framing.ingest(bytes) {
+                ChatTranscript.appendRollout(lines.data, to: &snapshot, source: historicalSource, offset: lines.offset)
+            }
         }
         guard !source.isCancelled else { throw CancellationError() }
         return true
@@ -160,20 +171,25 @@ final class ChatRolloutObserver: @unchecked Sendable {
     private struct LineBuffer {
         private var discardFirstLine = false
         private var partialLine = Data()
+        private var offset: UInt64 = 0
 
-        mutating func ingest(_ bytes: Data) -> Data? {
+        mutating func ingest(_ bytes: Data) -> (data: Data, offset: UInt64)? {
             partialLine.append(bytes)
             if discardFirstLine, let newline = partialLine.firstIndex(of: 10) {
+                offset += UInt64(partialLine.distance(from: partialLine.startIndex, to: newline) + 1)
                 partialLine.removeSubrange(...newline)
                 discardFirstLine = false
             }
-            var complete: Data?
+            var complete: (Data, UInt64)?
             if let newline = partialLine.lastIndex(of: 10) {
-                complete = Data(partialLine[...newline])
+                let data = Data(partialLine[...newline])
+                complete = (data, offset)
+                offset += UInt64(data.count)
                 partialLine.removeSubrange(...newline)
             }
             if partialLine.count > ChatRolloutObserver.maximumRecordSize {
                 // Skip oversized tool records through their next newline.
+                offset += UInt64(partialLine.count)
                 partialLine.removeAll()
                 discardFirstLine = true
             }

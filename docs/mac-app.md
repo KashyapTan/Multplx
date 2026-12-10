@@ -102,6 +102,7 @@ In worker chats and saved conversation previews, scroll up to see earlier messag
 In a connected native chat, use **Edit message** to revise the text of an earlier user message, or **Retry message** to send the same message again.
 Both actions ask you to confirm before sending a new turn and keep the original conversation, saved attachments, and unsent composer draft intact.
 The provider receives the new message in its current session, so an earlier request can run again.
+When a verified Codex transcript contains an embedded image, Multplx prepares a local copy of that image when you confirm the send.
 The same actions are available for sent messages in worker chats with a verified direct route.
 Saved conversation previews are read-only, and the actions are unavailable for provider commands, internal messages, and messages with missing input.
 

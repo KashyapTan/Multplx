@@ -34,6 +34,7 @@ struct ChatMessage: Identifiable, Equatable {
     var model: String? = nil
     var timestamp: Date? = nil
     var hasUnrestorableInput = false
+    var historicalImages: [ChatHistoricalImage] = []
 }
 
 struct ChatPrompt: Identifiable {
@@ -421,7 +422,8 @@ final class ChatController: ObservableObject {
             throw ChatFailure.unavailable("Run slash commands through the selected provider’s command menu.")
         }
         let input = try ChatInput(text, attachments: attachments)
-        guard !input.isEmpty else { return }
+        let restoresImages = replay?.0.original.historicalImages.isEmpty == false
+        guard !input.isEmpty || restoresImages else { return }
         guard let target, let home, status.canSend else {
             throw ChatFailure.unavailable(status.detail ?? "Connect to the Multplx orchestrator first.")
         }
@@ -429,14 +431,29 @@ final class ChatController: ObservableObject {
         guard !sendingMessage else { throw ChatFailure.unavailable("A message is still being sent.") }
         sendingMessage = true
         defer { sendingMessage = false }
-        guard try await target.verified(in: home.appendingPathComponent("state"), environment: environment),
-              self.rpc === rpc, self.target == target, ChatRuntime.target(home: home) == target else {
-            if self.home == home, self.rpc === rpc, self.target == target { reconnect() }
-            throw ChatFailure.unavailable("The orchestrator connection changed. Reconnect before sending.")
+        func verifyConnection() async throws {
+            guard try await target.verified(in: home.appendingPathComponent("state"), environment: environment),
+                  self.rpc === rpc, self.target == target, self.home == home, ChatRuntime.target(home: home) == target else {
+                if self.home == home, self.rpc === rpc, self.target == target { reconnect() }
+                throw ChatFailure.unavailable("The orchestrator connection changed. Reconnect before sending.")
+            }
+            try verifyReplay(replay)
+            try Task.checkCancellation()
         }
-        try verifyReplay(replay)
-        try Task.checkCancellation()
+        try await verifyConnection()
 
+        if let (action, _) = replay, restoresImages {
+            try await action.deliver { text, attachments in
+                try await verifyConnection()
+                let input = try ChatInput(text, attachments: attachments)
+                try await transmit(input, to: target, rpc: rpc, isReplay: true)
+            }
+        } else {
+            try await transmit(input, to: target, rpc: rpc, isReplay: replay != nil)
+        }
+    }
+
+    private func transmit(_ input: ChatInput, to target: ChatTarget, rpc: ChatRPC?, isReplay: Bool) async throws {
         guard let rpc else {
             try await ChatRuntime.queue(input.renderedText(nativeImages: false), target: target, environment: environment)
             return
@@ -450,7 +467,7 @@ final class ChatController: ObservableObject {
         let result: ChatObject
         do {
             result = try await rpc.request(method, params)
-        } catch ChatFailure.wire where replay != nil {
+        } catch ChatFailure.wire where isReplay {
             throw ChatFailure.uncertain
         }
         if method == "turn/start", self.rpc === rpc,
@@ -667,16 +684,21 @@ final class ChatController: ObservableObject {
 
     func replay(_ action: ChatReplay, worker: ChatWorker, to destination: WorkerReplayDestination?,
                 onSend: (String, [ChatAttachment]) async throws -> Void) async throws {
-        let text = try action.validatedContent()
+        _ = try action.validatedContent()
         guard let destination, home == destination.home else {
             throw ChatFailure.unavailable("This message has no verified live agent connection.")
         }
-        let snapshot = try await workerConversation(worker, route: destination.route)
-        guard snapshot.replayDestination == destination, snapshot.messages.contains(where: action.matches) else {
-            throw ChatFailure.unavailable("The agent’s conversation changed. Reopen it before sending.")
+        func verifyConversation() async throws {
+            let snapshot = try await workerConversation(worker, route: destination.route)
+            guard snapshot.replayDestination == destination, snapshot.messages.contains(where: action.matches) else {
+                throw ChatFailure.unavailable("The agent’s conversation changed. Reopen it before sending.")
+            }
         }
-        try Task.checkCancellation()
-        try await onSend(text, action.original.attachments)
+        try await verifyConversation()
+        try await action.deliver { text, attachments in
+            if !action.original.historicalImages.isEmpty { try await verifyConversation() }
+            try await onSend(text, attachments)
+        }
     }
 
     private func launch(threadID: String?, provider: String? = nil, codexHome: URL? = nil, resumePicker: Bool = false) {
@@ -874,6 +896,7 @@ final class ChatController: ObservableObject {
             resetMessageHistory()
             lastThread = target.thread
         }
+        let previouslyLoaded = transcript.messages.count
 
         rpc.onEvent = { [weak self, weak rpc] message in
             guard let self, let rpc, self.rpc === rpc else { return }
@@ -930,7 +953,7 @@ final class ChatController: ObservableObject {
         guard self.rpc === rpc else { return }
         startingUntil = nil
         status = .ready
-        await loadHistory(rpc: rpc, target: target, resetWindow: newThread)
+        await loadHistory(rpc: rpc, target: target, previouslyLoaded: previouslyLoaded)
         await updateQueueCount(rpc: rpc, target: target)
     }
 
@@ -1002,7 +1025,7 @@ final class ChatController: ObservableObject {
         nativeHistoryCursor = cursor.flatMap { nativeHistoryCursors.insert($0).inserted ? $0 : nil }
     }
 
-    private func loadHistory(rpc: ChatRPC, target: ChatTarget, resetWindow: Bool) async {
+    private func loadHistory(rpc: ChatRPC, target: ChatTarget, previouslyLoaded: Int) async {
         do {
             var kind: NativeHistoryKind = .items
             var page: NativeHistoryPage
@@ -1021,9 +1044,9 @@ final class ChatController: ObservableObject {
                 guard self.rpc === rpc, !Task.isCancelled else { return }
                 installHistoryCursor(page.nextCursor)
             }
-            transcript.mergeHistory(page.messages)
+            transcript.mergeHistory(page.messages, discardUnmatchedPrefix: previouslyLoaded)
             transcript.enrich(nativeRecordedMetadata)
-            if resetWindow { firstVisibleMessageID = nil }
+            if previouslyLoaded == 0 { firstVisibleMessageID = nil }
             publishMessages(transcript.messages)
         } catch {
             guard self.rpc === rpc else { return }
@@ -1131,7 +1154,8 @@ final class ChatController: ObservableObject {
             }
             let metadata = nativeRecordedMetadata[id]
             guard let item = ChatTranscript.visibleItem(row, timestamp: activeItemTimes[id] ?? metadata?.timestamp,
-                                                        model: metadata?.model ?? activeModel(for: params)) else { return }
+                                                        model: metadata?.model ?? activeModel(for: params),
+                                                        historicalInput: metadata?.historicalInput) else { return }
             transcript.add(item)
             if method == "item/completed" { activeItemTimes.removeValue(forKey: id) }
             publishMessages(transcript.messages)

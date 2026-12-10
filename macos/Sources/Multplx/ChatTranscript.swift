@@ -31,6 +31,14 @@ struct ChatSessionTelemetry: Equatable {
 struct ChatMessageMetadata {
     var model: String? = nil
     var timestamp: Date? = nil
+    var historicalInput: ChatHistoricalUserInput? = nil
+}
+
+struct ChatHistoricalUserInput {
+    let text: String
+    let textWithPlaceholders: String
+    let images: [ChatHistoricalImage]
+    let hasUnrestorableInput: Bool
 }
 
 struct ChatTranscript {
@@ -54,10 +62,12 @@ struct ChatTranscript {
             self.includeMessages = includeMessages && historyIDs == nil
         }
 
-        fileprivate mutating func record(_ id: String, model: String?, timestamp: Date?) {
+        fileprivate mutating func record(_ id: String, model: String?, timestamp: Date?,
+                                         historicalInput: ChatHistoricalUserInput? = nil) {
             guard historyIDs?.contains(id) != false else { return }
             let previous = metadata[id]
-            metadata[id] = ChatMessageMetadata(model: previous?.model ?? model, timestamp: previous?.timestamp ?? timestamp)
+            metadata[id] = ChatMessageMetadata(model: previous?.model ?? model, timestamp: previous?.timestamp ?? timestamp,
+                                               historicalInput: historicalInput ?? previous?.historicalInput)
         }
 
         fileprivate mutating func append(_ message: ChatMessage) {
@@ -84,14 +94,19 @@ struct ChatTranscript {
             || text.hasPrefix("TURN WOULD END BLIND - supervision is off. The watcher cycle is missing, failed, or unhealthy.")
     }
 
-    private static func userMessage(id: String, blocks: [ChatObject], timestamp: Date?, legacy: Bool = false) -> ChatMessage? {
+    private static func userMessage(id: String, blocks: [ChatObject], timestamp: Date?, legacy: Bool = false,
+                                    historicalInput: ChatHistoricalUserInput? = nil) -> ChatMessage? {
         let decoded = ChatInput.history(blocks)
-        guard !decoded.text.isEmpty || !decoded.attachments.isEmpty,
-              !isOperational(decoded.text),
-              !legacy || (!decoded.text.hasPrefix("<environment_context>") && !decoded.text.hasPrefix("# AGENTS.md instructions"))
+        let recorded = historicalInput.flatMap { $0.textWithPlaceholders == decoded.text ? $0 : nil }
+        let text = recorded?.text ?? decoded.text
+        let images = recorded?.images ?? []
+        guard !text.isEmpty || !decoded.attachments.isEmpty || !images.isEmpty,
+              !isOperational(text),
+              !legacy || (!text.hasPrefix("<environment_context>") && !text.hasPrefix("# AGENTS.md instructions"))
         else { return nil }
-        return ChatMessage(id: id, role: .user, text: decoded.text, attachments: decoded.attachments, timestamp: timestamp,
-                           hasUnrestorableInput: decoded.hasUnrestorableInput)
+        return ChatMessage(id: id, role: .user, text: text, attachments: decoded.attachments, timestamp: timestamp,
+                           hasUnrestorableInput: recorded?.hasUnrestorableInput ?? decoded.hasUnrestorableInput,
+                           historicalImages: images)
     }
 
     static func itemTimestamp(_ item: ChatObject) -> Date? {
@@ -103,14 +118,17 @@ struct ChatTranscript {
         return nil
     }
 
-    static func visibleItem(_ row: ChatObject, timestamp: Date? = nil, model: String? = nil) -> ChatMessage? {
+    static func visibleItem(_ row: ChatObject, timestamp: Date? = nil, model: String? = nil,
+                            historicalInput: ChatHistoricalUserInput? = nil) -> ChatMessage? {
         guard let id = row["id"] as? String, let type = row["type"] as? String else { return nil }
         let timestamp = itemTimestamp(row) ?? timestamp
         if type == "agentMessage", let text = row["text"] as? String, !text.isEmpty {
             return ChatMessage(id: id, role: .assistant, text: text, model: model, timestamp: timestamp)
         }
         if type == "userMessage", let blocks = row["content"] as? [ChatObject] {
-            return userMessage(id: id, blocks: blocks, timestamp: timestamp)
+            let wrappers = imageWrappers(in: blocks)
+            return userMessage(id: id, blocks: blocks.indices.filter { !wrappers.contains($0) }.map { blocks[$0] },
+                               timestamp: timestamp, historicalInput: historicalInput)
         }
         return nil
     }
@@ -133,17 +151,23 @@ struct ChatTranscript {
         }
     }
 
-    mutating func mergeHistory(_ items: [ChatMessage]) {
+    mutating func mergeHistory(_ items: [ChatMessage], discardUnmatchedPrefix: Int = 0) {
+        let historyIDs = Set(items.map(\.id))
+        let overlap = messages.firstIndex { historyIDs.contains($0.id) }
+        if overlap == nil, !items.isEmpty {
+            // After a long disconnect the newest page may be separated from the
+            // retained window. Its cursor can safely fill that gap.
+            messages.removeFirst(min(discardUnmatchedPrefix, messages.count))
+        }
         var identity = Set<String>()
         let existing = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { _, newest in newest })
-        let historyIDs = Set(items.map(\.id))
         let hydrated = items.map { item in
             var updated = item
             updated.model = item.model ?? existing[item.id]?.model
             updated.timestamp = item.timestamp ?? existing[item.id]?.timestamp
             return updated
         }
-        let insertion = messages.firstIndex { historyIDs.contains($0.id) } ?? 0
+        let insertion = overlap ?? 0
         let canonical = messages.prefix(insertion) + hydrated + messages.dropFirst(insertion).filter { !historyIDs.contains($0.id) }
         messages = canonical.filter { identity.insert($0.id).inserted }
     }
@@ -157,6 +181,12 @@ struct ChatTranscript {
             guard let recorded = metadata[message.id] else { return message }
             var updated = message
             if message.role == .assistant { updated.model = recorded.model ?? message.model }
+            if message.role == .user, let input = recorded.historicalInput,
+               message.text == input.textWithPlaceholders || message.historicalImages == input.images {
+                updated.text = input.text
+                updated.historicalImages = input.images
+                updated.hasUnrestorableInput = input.hasUnrestorableInput
+            }
             updated.timestamp = message.timestamp ?? recorded.timestamp
             return updated
         }
@@ -168,13 +198,19 @@ struct ChatTranscript {
         return rollout
     }
 
-    static func appendRollout(_ data: Data, to rollout: inout Rollout) {
+    static func appendRollout(_ data: Data, to rollout: inout Rollout,
+                              source: ChatHistoricalImage.Source? = nil, offset: UInt64 = 0) {
         let precise = ISO8601DateFormatter()
         precise.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let wholeSeconds = ISO8601DateFormatter()
-        for bytes in data.split(separator: 0x0a) {
+        var lineOffset = offset
+        for bytes in data.split(separator: 0x0a, omittingEmptySubsequences: false) {
+            let recordOffset = lineOffset
+            lineOffset += UInt64(bytes.count) + 1
+            guard !bytes.isEmpty else { continue }
             rollout.scannedLines += 1
-            guard let record = try? JSONSerialization.jsonObject(with: Data(bytes)) as? ChatObject,
+            let raw = Data(bytes)
+            guard let record = try? JSONSerialization.jsonObject(with: raw) as? ChatObject,
                   let item = record["payload"] as? ChatObject else { continue }
 
             let timestamp: () -> Date? = {
@@ -187,20 +223,22 @@ struct ChatTranscript {
                 rollout.telemetry.applySettings(model: model, effort: item["effort"] as? String)
                 if let limit = rollout.turnContextLimit { rollout.telemetry.contextLimit = limit }
             case "event_msg":
-                appendEvent(item, timestamp: timestamp, to: &rollout)
+                appendEvent(item, timestamp: timestamp, source: source, offset: recordOffset, raw: raw, to: &rollout)
             case "compacted":
                 // Compaction's usage record describes the request that produced it.
                 // Wait for the next active-window sample before showing a used count.
                 rollout.telemetry.contextUsed = nil
             case "response_item":
-                appendMessage(item, record: record, timestamp: timestamp, to: &rollout)
+                appendMessage(item, record: record, timestamp: timestamp, source: source, offset: recordOffset, raw: raw,
+                              to: &rollout)
             default:
                 break
             }
         }
     }
 
-    private static func appendEvent(_ item: ChatObject, timestamp: () -> Date?, to rollout: inout Rollout) {
+    private static func appendEvent(_ item: ChatObject, timestamp: () -> Date?, source: ChatHistoricalImage.Source?,
+                                    offset: UInt64, raw: Data, to rollout: inout Rollout) {
         switch item["type"] as? String {
         case "task_started":
             rollout.isWorking = true
@@ -228,10 +266,18 @@ struct ChatTranscript {
             rollout.turnModel = model
             rollout.telemetry.applySettings(model: model, effort: nil)
         case "item_started", "item_completed":
+            let completed = item["type"] as? String == "item_completed"
             guard let row = item["item"] as? ChatObject, let id = row["id"] as? String,
                   let type = row["type"] as? String, type == "AgentMessage" || type == "UserMessage",
                   rollout.historyIDs?.contains(id) != false else { return }
-            rollout.record(id, model: type == "AgentMessage" ? rollout.turnModel : nil, timestamp: timestamp())
+            var historicalInput: ChatHistoricalUserInput?
+            if completed, type == "UserMessage", let blocks = row["content"] as? [ChatObject] {
+                let wrappers = imageWrappers(in: blocks)
+                historicalInput = inlineInput(blocks, positions: blocks.indices.filter { !wrappers.contains($0) },
+                                              source: source, offset: offset, raw: raw)
+            }
+            rollout.record(id, model: type == "AgentMessage" ? rollout.turnModel : nil, timestamp: timestamp(),
+                           historicalInput: historicalInput)
         case "thread_rolled_back":
             rollout.telemetry.contextUsed = nil
         case "error":
@@ -241,33 +287,81 @@ struct ChatTranscript {
         }
     }
 
-    private static func appendMessage(_ item: ChatObject, record: ChatObject, timestamp: () -> Date?, to rollout: inout Rollout) {
+    private static func appendMessage(_ item: ChatObject, record: ChatObject, timestamp: () -> Date?,
+                                      source: ChatHistoricalImage.Source?, offset: UInt64, raw: Data, to rollout: inout Rollout) {
         guard item["type"] as? String == "message", let role = item["role"] as? String,
               role == "user" || role == "assistant" else { return }
         let id = item["id"] as? String ?? "\(record["timestamp"] as? String ?? "rollout")-\(rollout.scannedLines)"
         guard rollout.historyIDs?.contains(id) != false else { return }
         let date = timestamp()
-        rollout.record(id, model: role == "assistant" ? rollout.turnModel : nil, timestamp: date)
-        guard rollout.includeMessages, let content = item["content"] as? [ChatObject] else { return }
-
         if role == "assistant" {
+            rollout.record(id, model: rollout.turnModel, timestamp: date)
+            guard rollout.includeMessages, let content = item["content"] as? [ChatObject] else { return }
             let text = content.compactMap { $0["text"] as? String }.joined(separator: "\n")
             if !text.isEmpty {
                 rollout.append(ChatMessage(id: id, role: .assistant, text: text, model: rollout.turnModel, timestamp: date))
             }
             return
         }
+        guard let content = item["content"] as? [ChatObject] else { return }
         let metadata = item["internal_chat_message_metadata_passthrough"] as? ChatObject
         let provenance = metadata?["content_item_kinds"] as? [String] ?? []
         guard provenance.isEmpty || provenance.contains(where: { $0.hasPrefix("user.") }) else { return }
-        let userContent = provenance.count == content.count
-            ? zip(content, provenance).compactMap { block, kind in kind.hasPrefix("user.") ? block : nil }
-            : content
-        if var message = userMessage(id: id, blocks: userContent, timestamp: date, legacy: provenance.isEmpty) {
-            if provenance.count != content.count, provenance.contains(where: { !$0.hasPrefix("user.") }) {
-                message.hasUnrestorableInput = true
-            }
-            rollout.append(message)
+        let failedImages = Set(provenance.indices.filter { provenance[$0] == "images.preparation_error" })
+        let wrappers = imageWrappers(in: content, failedImages: failedImages)
+        let positions = content.indices.filter { index in
+            !wrappers.contains(index) && (provenance.count != content.count || provenance[index].hasPrefix("user."))
         }
+        let ambiguous = provenance.count != content.count && provenance.contains { !$0.hasPrefix("user.") }
+        let unrestorable = ambiguous || !failedImages.isEmpty
+        let historicalInput = unrestorable ? nil : inlineInput(content, positions: positions, source: source, offset: offset, raw: raw)
+        rollout.record(id, model: nil, timestamp: date, historicalInput: historicalInput)
+        var visible = positions.map { content[$0] }
+        if !failedImages.isEmpty { visible.append(["type": "input_text", "text": "[Image unavailable]"]) }
+        guard rollout.includeMessages, var message = userMessage(id: id, blocks: visible, timestamp: date,
+                                                                 legacy: provenance.isEmpty, historicalInput: historicalInput)
+        else { return }
+        if unrestorable { message.hasUnrestorableInput = true }
+        rollout.append(message)
+    }
+
+    private static func imageWrappers(in blocks: [ChatObject], failedImages: Set<Int> = []) -> Set<Int> {
+        var wrappers = Set<Int>()
+        for index in blocks.indices {
+            let type = blocks[index]["type"] as? String
+            guard type == "input_image" || type == "image" || failedImages.contains(index),
+                  blocks.indices.contains(index - 1), blocks.indices.contains(index + 1),
+                  let opening = blocks[index - 1]["text"] as? String, isImageOpeningTag(opening),
+                  blocks[index + 1]["text"] as? String == "</image>" else { continue }
+            wrappers.insert(index - 1)
+            wrappers.insert(index + 1)
+        }
+        return wrappers
+    }
+
+    private static func isImageOpeningTag(_ text: String) -> Bool {
+        let prefix = "<image name=[Image #"
+        guard text.hasPrefix(prefix), text.hasSuffix(">"), let end = text.firstIndex(of: "]"),
+              let number = Int(text.dropFirst(prefix.count).prefix(while: { $0 != "]" })), number > 0 else { return false }
+        let attributes = text[text.index(after: end)..<text.index(before: text.endIndex)]
+        if attributes.isEmpty { return true }
+        let path = " path="
+        guard attributes.hasPrefix(path),
+              let value = try? JSONSerialization.jsonObject(with: Data(attributes.dropFirst(path.count).utf8),
+                                                            options: .fragmentsAllowed) as? String else { return false }
+        return value.hasPrefix("/")
+    }
+
+    private static func inlineInput(_ blocks: [ChatObject], positions: [Int], source: ChatHistoricalImage.Source?,
+                                    offset: UInt64, raw: Data) -> ChatHistoricalUserInput? {
+        guard source != nil, !ChatInput.hasAttachmentManifest(in: positions.map { blocks[$0] }) else { return nil }
+        let images = ChatHistoricalImage.references(in: blocks, positions: positions, source: source, offset: offset, bytes: raw)
+        guard !images.isEmpty else { return nil }
+        let covered = Set(images.map(\.position))
+        let remaining = positions.filter { !covered.contains($0) }.map { blocks[$0] }
+        let input = ChatInput.history(remaining)
+        let withPlaceholders = ChatInput.history(positions.map { blocks[$0] }).text
+        return ChatHistoricalUserInput(text: input.text, textWithPlaceholders: withPlaceholders,
+                                       images: images, hasUnrestorableInput: input.hasUnrestorableInput)
     }
 }

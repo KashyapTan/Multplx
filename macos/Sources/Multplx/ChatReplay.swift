@@ -8,7 +8,11 @@ struct ChatReplay {
         guard message.role == .user else { return "Choose a user message to send again." }
         if message.hasUnrestorableInput { return "Some of this message’s input is no longer available." }
         if isProtected(message.text) { return "Provider commands and internal messages can’t be sent again." }
-        if message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && message.attachments.isEmpty {
+        if message.attachments.count + message.historicalImages.count > 20 {
+            return "This message has more than 20 attachments."
+        }
+        if message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           message.attachments.isEmpty, message.historicalImages.isEmpty {
             return "This message has no content to send again."
         }
         return nil
@@ -26,6 +30,7 @@ struct ChatReplay {
     func matches(_ message: ChatMessage) -> Bool {
         message.id == original.id && message.role == original.role && message.text == original.text
             && message.attachments == original.attachments && message.hasUnrestorableInput == original.hasUnrestorableInput
+            && message.historicalImages == original.historicalImages
     }
 
     private var editedContent: String? {
@@ -41,7 +46,7 @@ struct ChatReplay {
         if let reason = Self.unavailableReason(for: original) { throw ChatFailure.unavailable(reason) }
         guard let text = editedContent else { return original.text }
         guard hasEdits else { throw ChatFailure.unavailable("Change the message before sending it.") }
-        guard !text.isEmpty || !original.attachments.isEmpty else {
+        guard !text.isEmpty || !original.attachments.isEmpty || !original.historicalImages.isEmpty else {
             throw ChatFailure.unavailable("Enter a message to send.")
         }
         guard !Self.isProtected(text) else {
@@ -51,7 +56,21 @@ struct ChatReplay {
     }
 
     @MainActor
-    func deliver(using send: (String, [ChatAttachment]) async throws -> Void) async throws {
-        try await send(validatedContent(), original.attachments)
+    func deliver(stagingStore: ChatAttachmentStore = ChatAttachmentStore(),
+                 using send: (String, [ChatAttachment]) async throws -> Void) async throws {
+        let text = try validatedContent()
+        try Task.checkCancellation()
+        let staged = try await ChatHistoricalImage.materialize(original.historicalImages, store: stagingStore)
+        do {
+            try Task.checkCancellation()
+            try await send(text, original.attachments + staged)
+        } catch {
+            if !staged.isEmpty, (error as? ChatFailure)?.isDeliveryUnconfirmed != true {
+                await Task.detached(priority: .utility) {
+                    for attachment in staged { stagingStore.discard(attachment) }
+                }.value
+            }
+            throw error
+        }
     }
 }

@@ -66,6 +66,10 @@ struct ChatInput {
             + attachments.filter(\.isImage).map { ["type": "localImage", "path": $0.url.path] }
     }
 
+    static func hasAttachmentManifest(in blocks: [ChatObject]) -> Bool {
+        blocks.contains { ($0["text"] as? String)?.contains(attachmentHeader) == true }
+    }
+
     static func history(_ blocks: [ChatObject], store: ChatAttachmentStore = ChatAttachmentStore())
       -> (text: String, attachments: [ChatAttachment], hasUnrestorableInput: Bool) {
         var lines: [String] = []

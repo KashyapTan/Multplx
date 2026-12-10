@@ -22,6 +22,7 @@ struct ChatAttachment: Identifiable, Equatable, Sendable {
 enum ChatAttachmentSource: Sendable {
     case file(URL)
     case image(Data)
+    case recordedImage(Data, name: String)
 }
 
 struct ChatAttachmentStore: Sendable {
@@ -41,6 +42,7 @@ struct ChatAttachmentStore: Sendable {
         switch source {
         case .file(let url): name = url.lastPathComponent
         case .image: name = "Pasted Image.png"
+        case .recordedImage(_, let originalName): name = originalName
         }
         guard Self.isValidName(name) else { throw ChatAttachmentError.invalidFile }
 
@@ -57,6 +59,8 @@ struct ChatAttachmentStore: Sendable {
                 try manager.copyItem(at: url, to: destination)
             case .image(let data):
                 try Self.writeImage(data, to: destination)
+            case .recordedImage(let data, _):
+                try data.write(to: destination)
             }
 
             try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)

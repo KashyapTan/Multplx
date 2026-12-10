@@ -100,6 +100,7 @@ struct ChatMessageActions: View {
                 if !request.message.attachments.isEmpty {
                     AttachmentRow(attachments: request.message.attachments)
                 }
+                ChatImageCount(count: request.message.historicalImages.count)
                 if let error {
                     Label(error, systemImage: "exclamationmark.circle")
                         .font(.callout)
@@ -114,17 +115,21 @@ struct ChatMessageActions: View {
                         .keyboardShortcut(.cancelAction)
                         .disabled(sending)
                         .accessibilityIdentifier("chat-message-action-cancel")
-                    Button(request.action.button, action: submit)
-                        .buttonStyle(.borderedProminent)
-                        .keyboardShortcut(.return, modifiers: .command)
-                        .disabled(!ready)
-                        .accessibilityIdentifier("chat-message-action-send")
+                    Button(action: submit) {
+                        Text(request.action.button).foregroundStyle(.white)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.accentColor)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(!ready)
+                    .accessibilityIdentifier("chat-message-action-send")
                 }
                 .controlSize(.regular)
                 .buttonStyle(.bordered)
             }
             .padding(16)
             .frame(width: 410)
+            .foregroundStyle(.primary)
             .interactiveDismissDisabled(sending)
             .onAppear { editing = request.action == .edit }
         }
