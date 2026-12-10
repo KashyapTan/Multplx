@@ -231,7 +231,8 @@ struct CodexPermissionChoices {
         self.profiles = profiles.map { profile in
             let detail = profile.detail.isEmpty
                 ? "Uses the access rules configured for \(profile.id)." : profile.detail
-            return CodexPermissionChoice(key: "permissions", value: profile.id, title: profile.title, detail: detail,
+            return CodexPermissionChoice(key: "permissions", value: profile.id, title: profile.title,
+                detail: profile.id == current.profile ? current.scope : detail,
                 currentValue: current.profile, allowed: profile.allowed && profileRules[profile.id] != false,
                 confirmation: "Use \(profile.title)? \(detail) Current approval behavior is \(Self.approvalDescription(current)). \(nextTurn)")
         }
@@ -266,6 +267,15 @@ struct CodexPermissionChoices {
         let policy = CodexPermissionChoice.policyTitles[state.policy] ?? "Custom approval policy"
         let reviewer = CodexPermissionChoice.reviewerTitles[state.reviewer] ?? state.reviewer
         return policy + " / " + reviewer
+    }
+
+    var effectiveDetail: String? {
+        // The option rows already show any current setting that matches a listed choice.
+        let unlisted = [
+            profiles.contains { $0.matches(current) } ? nil : current.scope,
+            policies.contains { $0.matches(current) } ? nil : "A custom approval policy is active."
+        ].compactMap { $0 }
+        return unlisted.isEmpty ? nil : unlisted.joined(separator: "\n")
     }
 
     var sections: [NativeSettingSection] {

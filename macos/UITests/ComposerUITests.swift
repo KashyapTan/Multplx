@@ -70,9 +70,34 @@ extension MultplxUITests {
         permissions.click()
         let workspace = app.buttons["native-setting-option-permissions-:workspace"]
         try require(workspace, timeout: 5, message: "The workspace profile did not appear")
+        let selected = app.buttons["native-setting-option-permissions-:read-only"]
+        XCTAssertTrue(selected.label.hasPrefix("Read only"))
+        XCTAssertEqual(selected.value as? String, "Current")
+        XCTAssertFalse(selected.isEnabled)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", ":read-only")).firstMatch.exists)
         let denied = app.buttons["native-setting-option-permissions-:danger-full-access"]
         XCTAssertTrue(denied.exists)
+        XCTAssertTrue(denied.label.hasPrefix("Full access"))
         XCTAssertFalse(denied.isEnabled)
+        captureComposer(app, named: "Codex permissions · current profile")
+
+        let options = app.scrollViews["native-setting-options"]
+        let close = app.buttons["Close"]
+        let footerFrame = close.frame
+        let reviewer = app.buttons["native-setting-option-approvalsReviewer-auto_review"]
+        for _ in 0..<5 where !options.frame.contains(reviewer.frame) {
+            options.scroll(byDeltaX: 0, deltaY: -500)
+        }
+        XCTAssertTrue(reviewer.isHittable)
+        XCTAssertLessThanOrEqual(reviewer.frame.maxY, options.frame.maxY)
+        XCTAssertTrue(close.isHittable)
+        XCTAssertEqual(close.frame, footerFrame)
+        captureComposer(app, named: "Codex permissions · approval reviewer")
+        for _ in 0..<5 where !options.frame.contains(workspace.frame) {
+            options.scroll(byDeltaX: 0, deltaY: 500)
+        }
+        XCTAssertTrue(workspace.isHittable)
+
         workspace.click()
         let confirm = app.buttons["Confirm change"]
         try require(confirm, timeout: 5, message: "The profile change did not require confirmation")

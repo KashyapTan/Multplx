@@ -327,7 +327,11 @@ struct SlashCommandTests {
         }
         let options = settings.sections.flatMap(\.options)
         let workspace = try #require(options.first { $0.id == "permissions-:workspace" })
-        #expect(options.first { $0.id == "permissions-:read-only" }?.isSelected == true)
+        let selected = try #require(options.first { $0.id == "permissions-:read-only" })
+        #expect(selected.isSelected)
+        #expect(selected.title == "Read only")
+        #expect(selected.detail == "Read-only filesystem. Network access restricted.")
+        #expect(settings.detail == nil)
         #expect(options.first { $0.id == "permissions-:danger-full-access" }?.isEnabled == false)
         #expect(options.first { $0.id == "approvalPolicy-untrusted" }?.isEnabled == false)
         #expect(options.first { $0.id == "approvalsReviewer-auto_review" }?.confirmation != nil)
@@ -353,6 +357,26 @@ struct SlashCommandTests {
         #expect(fixture.calls("thread/settings/update").count == 2)
         #expect(fixture.calls("thread/queue/add").isEmpty)
         #expect(fixture.calls("turn/start").isEmpty)
+    }
+
+    @Test func permissionPresentationKeepsUnlistedEffectiveSettingsVisible() throws {
+        let settings: ChatObject = [
+            "activePermissionProfile": ["id": ":danger-full-access"],
+            "approvalPolicy": ["granular": ["sandbox_approval": true]],
+            "approvalsReviewer": "user",
+            "sandboxPolicy": ["type": "dangerFullAccess"]
+        ]
+        let current = try #require(CodexPermissionState(settings))
+        let profile = try #require(CodexPermissionProfile(["id": ":danger-full-access", "allowed": false]))
+        let listed = CodexPermissionChoices(current: current, profiles: [profile], requirements: [:])
+        let selected = try #require(listed.sections.first?.options.first)
+        #expect(selected.title == "Full access")
+        #expect(selected.isSelected && !selected.isEnabled)
+        #expect(selected.detail.contains("Full filesystem and network access."))
+        #expect(listed.effectiveDetail == "A custom approval policy is active.")
+
+        let unlisted = CodexPermissionChoices(current: current, profiles: [], requirements: [:])
+        #expect(unlisted.effectiveDetail == "Full filesystem and network access.\nA custom approval policy is active.")
     }
 
     @Test @MainActor func lostPermissionEventLeavesEffectiveStateUnconfirmed() async throws {

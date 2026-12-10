@@ -26,6 +26,36 @@ import Testing
     #expect(!StatusMenu.statusItemFits(CGRect(x: 660, y: 954.5, width: 22, height: 22), in: areas))
 }
 
+@Test @MainActor func statusPopupFitsBelowTheItemOnTheInvokingDisplay() {
+    let workArea = CGRect(x: -1_024, y: 130, width: 1_024, height: 600)
+    let menuArea = CGRect(x: -1_024, y: 730, width: 1_024, height: 28)
+    let primaryItem = CGRect(x: 900, y: 960, width: 24, height: 24)
+    let click = CGPoint(x: -16, y: 748)
+    let item = StatusMenu.statusItemAnchor(primaryItem, at: click, in: menuArea)
+    #expect(item.midX == click.x && item.midY == menuArea.midY)
+    #expect(StatusMenu.statusItemAnchor(item, at: click, in: menuArea) == item)
+    let popup = StatusPopupWindow.placement(below: item, in: workArea)
+    #expect(workArea.contains(popup))
+    #expect(popup.size == StatusPanel.preferredSize)
+    #expect(popup.maxX < workArea.maxX)
+    #expect(popup.maxY < item.minY)
+
+    let compact = CGRect(x: 800, y: -200, width: 340, height: 300)
+    let compactItem = CGRect(x: 820, y: 102, width: 24, height: 24)
+    let compactPopup = StatusPopupWindow.placement(below: compactItem, in: compact)
+    #expect(compact.contains(compactPopup))
+    #expect(compactPopup.width < popup.width && compactPopup.height < popup.height)
+}
+
+@Test @MainActor func statusPopupCanReceiveKeysAcrossFullscreenSpacesWithoutActivating() {
+    _ = NSApplication.shared
+    let popup = StatusPopupWindow()
+    #expect(popup.styleMask.contains(.nonactivatingPanel))
+    #expect(popup.collectionBehavior.contains([.canJoinAllSpaces, .canJoinAllApplications, .fullScreenAuxiliary]))
+    #expect(!popup.hidesOnDeactivate)
+    #expect(popup.canBecomeKey && !popup.canBecomeMain)
+}
+
 @Test @MainActor
 func statusMarksUseTemplateRenderingAtMenuBarSize() {
     let mark = AppBrand.statusMark

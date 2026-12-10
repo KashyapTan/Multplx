@@ -226,58 +226,114 @@ struct CodexSlashModelView: View {
 }
 
 struct NativeSettingView: View {
+    private static let maximumOptionsHeight: CGFloat = 480
+
     let request: NativeSettingRequest
     var onApplied: (String?) -> Void = { _ in }
     @Environment(\.dismiss) private var dismiss
     @State private var confirming: NativeSettingOption?
     @State private var applying = false
     @State private var error: String?
+    @State private var optionsHeight = Self.maximumOptionsHeight
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(request.title).font(.headline)
-            if let detail = request.detail {
-                Text(detail).font(.callout).foregroundStyle(.secondary)
-            }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach(request.sections) { section in
-                        VStack(alignment: .leading, spacing: 3) {
-                            if let title = section.title { Text(title).font(.subheadline.weight(.medium)) }
-                            ForEach(section.options) { option in
-                                Button {
-                                    if option.confirmation != nil { confirming = option }
-                                    else { apply(option) }
-                                } label: {
-                                    HStack(alignment: .top, spacing: 8) {
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            Text(verbatim: option.title).font(.callout.weight(.medium))
-                                            if !option.detail.isEmpty {
-                                                Text(verbatim: option.detail).font(.caption).foregroundStyle(.secondary)
-                                            }
-                                        }
-                                        Spacer(minLength: 4)
-                                        if option.isSelected {
-                                            Image(systemName: "checkmark").foregroundStyle(.tint)
-                                                .accessibilityLabel("Current")
-                                        }
-                                    }
-                                    .padding(5)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(applying || confirming != nil || !option.isEnabled || option.isSelected)
-                                .accessibilityIdentifier("native-setting-option-" + option.id)
-                            }
-                        }
+        VStack(alignment: .leading, spacing: 0) {
+            Text(request.title)
+                .font(.system(size: 15, weight: .semibold))
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
+                .accessibilityAddTraits(.isHeader)
+            Divider()
+            options
+            Divider()
+            footer
+        }
+        .frame(width: 400)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("native-setting-picker")
+        .interactiveDismissDisabled(applying)
+    }
+
+    private var options: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if let detail = request.detail {
+                    Text(verbatim: detail)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 20)
+                        .padding(.top, 14)
+                }
+                ForEach(request.sections) { section in
+                    if section.id != request.sections.first?.id {
+                        Divider().padding(.horizontal, 20)
                     }
+                    VStack(alignment: .leading, spacing: 3) {
+                        if let title = section.title {
+                            Text(verbatim: title)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 10)
+                                .padding(.bottom, 4)
+                                .accessibilityAddTraits(.isHeader)
+                        }
+                        ForEach(section.options, content: optionRow)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 11)
                 }
             }
-            .frame(idealHeight: min(CGFloat(request.sections.reduce(0) { $0 + $1.options.count }) * 50, 330),
-                   maxHeight: 330)
+            .onGeometryChange(for: CGFloat.self) { geometry in
+                min(geometry.size.height, Self.maximumOptionsHeight)
+            } action: { optionsHeight = $0 }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(height: optionsHeight)
+        .accessibilityIdentifier("native-setting-options")
+    }
+
+    private func optionRow(_ option: NativeSettingOption) -> some View {
+        Button {
+            if option.confirmation != nil { confirming = option }
+            else { apply(option) }
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: option.title)
+                        .font(.callout.weight(option.isSelected ? .semibold : .medium))
+                        .foregroundStyle(option.isEnabled || option.isSelected ? Color.primary : Color.secondary)
+                    if !option.detail.isEmpty {
+                        Text(verbatim: option.detail)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: 0)
+                if option.isSelected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.tint)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+        }
+        .buttonStyle(NativeSettingRowStyle(selected: option.isSelected))
+        .disabled(applying || confirming != nil || !option.isEnabled || option.isSelected)
+        .accessibilityValue(option.isSelected ? "Current" : "")
+        .accessibilityAddTraits(option.isSelected ? .isSelected : [])
+        .accessibilityIdentifier("native-setting-option-" + option.id)
+    }
+
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: 10) {
             if let confirming {
-                Divider()
-                Text(confirming.confirmation ?? "").font(.callout)
+                Text(confirming.confirmation ?? "")
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Spacer()
                     Button("Back") { self.confirming = nil }.keyboardShortcut(.cancelAction).disabled(applying)
@@ -296,12 +352,8 @@ struct NativeSettingView: View {
                     .accessibilityIdentifier("native-setting-error")
             }
         }
-        .padding(16)
-        .frame(width: 380)
-        .fixedSize(horizontal: false, vertical: true)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("native-setting-picker")
-        .interactiveDismissDisabled(applying)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
     }
 
     private func apply(_ option: NativeSettingOption) {
@@ -319,6 +371,26 @@ struct NativeSettingView: View {
                 self.error = error.localizedDescription
             }
         }
+    }
+}
+
+private struct NativeSettingRowStyle: ButtonStyle {
+    let selected: Bool
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let highlight = enabled && (hovered || configuration.isPressed)
+        configuration.label
+            .background {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(selected ? Color.accentColor.opacity(0.11)
+                          : Color.primary.opacity(highlight ? (configuration.isPressed ? 0.13 : 0.075) : 0))
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: highlight)
+            }
+            .contentShape(Rectangle())
+            .onHover { hovered = $0 }
     }
 }
 

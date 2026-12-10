@@ -55,6 +55,22 @@ cleanup() {
 }
 trap cleanup EXIT
 
+fullscreen_fixture="$fixture/Fullscreen Fixture.app"
+mkdir -p "$fullscreen_fixture/Contents/MacOS"
+cat >"$fullscreen_fixture/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>com.kashyaptan.multplx.fullscreen-fixture</string>
+  <key>CFBundleName</key><string>Fullscreen Fixture</string>
+  <key>CFBundleExecutable</key><string>FullscreenFixture</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+</dict></plist>
+PLIST
+xcrun swiftc -parse-as-library "$directory/Tests/Fixtures/fullscreen-window.swift" \
+  -o "$fullscreen_fixture/Contents/MacOS/FullscreenFixture"
+codesign --force --sign - "$fullscreen_fixture"
+
 "${fixture_env[@]}" /bin/bash "$app/Contents/Resources/RuntimeSetup.sh" install
 provider="$directory/Tests/Fixtures/chat-provider.py"
 install -m 755 "$provider" "$fixture/bin/codex"

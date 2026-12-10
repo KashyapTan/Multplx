@@ -40,7 +40,7 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
     let workspace = Workspace()
     private var openWorkspace: OpenWindowAction?
     private var statusItem: NSStatusItem?
-    private let popover = NSPopover()
+    private lazy var popup = StatusPopupWindow()
     private let logger = Logger(subsystem: "com.kashyaptan.multplx", category: "Menu bar")
 
     func register(window: OpenWindowAction) { openWorkspace = window }
@@ -71,9 +71,8 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
         item.button?.setAccessibilityLabel("Multplx")
         item.button?.setAccessibilityIdentifier("multplx-status-item")
         item.button?.target = self
-        item.button?.action = #selector(togglePopover)
+        item.button?.action = #selector(toggleStatusPopup)
         statusItem = item
-        popover.behavior = .transient
         updateAttention()
     }
 
@@ -111,8 +110,8 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
     }
 
     func showWorkspaceActivity() {
-        if statusButton().button != nil {
-            togglePopover()
+        if let button = statusButton().button {
+            toggleStatusPopup(button)
         } else {
             openActivityInWorkspace()
         }
@@ -126,9 +125,7 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
     private func statusButton(logGeometry: Bool = false) -> (button: NSStatusBarButton?, visibility: ItemVisibility) {
         let button = statusItem?.button
         let window = button?.window
-        let frame: NSRect? = if let button, let window {
-            window.convertToScreen(button.convert(button.bounds, to: nil))
-        } else { nil }
+        let frame = button.flatMap(statusAnchor)
         let screen = frame.flatMap { frame in
             NSScreen.screens.first { $0.frame.contains(NSPoint(x: frame.midX, y: frame.midY)) }
         } ?? window?.screen ?? NSScreen.main
@@ -177,6 +174,17 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
         areas.contains { $0.insetBy(dx: -1, dy: -1).contains(frame) }
     }
 
+    static func statusItemAnchor(_ reported: NSRect, at click: NSPoint, in menuArea: NSRect) -> NSRect {
+        if menuArea.intersects(reported) { return reported }
+        // A mirrored status item can report its window on a different display from the click.
+        return NSRect(x: click.x - reported.width / 2, y: menuArea.midY - reported.height / 2,
+                      width: reported.width, height: reported.height)
+    }
+
+    private func statusAnchor(_ button: NSStatusBarButton) -> NSRect? {
+        button.window?.convertToScreen(button.convert(button.bounds, to: nil))
+    }
+
     private func updateAttention() {
         let count = withObservationTracking { workspace.attentionCount } onChange: { [weak self] in
             Task { @MainActor in self?.updateAttention() }
@@ -187,19 +195,36 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
         statusItem?.button?.setAccessibilityValue(detail)
     }
 
-    @objc private func togglePopover() {
-        guard let button = statusItem?.button else { return }
-        if popover.isShown {
-            popover.performClose(nil)
+    @objc private func toggleStatusPopup(_ button: NSStatusBarButton) {
+        if popup.isVisible {
+            popup.dismiss()
             return
         }
-        popover.contentViewController = NSHostingController(rootView:
-            StatusPanel(workspace: workspace, notices: workspace.notices) { [weak self] in self?.showWorkspace() })
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        guard var anchor = statusAnchor(button), !anchor.isEmpty,
+              var screen = NSScreen.screens.first(where: { $0.frame.contains(NSPoint(x: anchor.midX, y: anchor.midY)) })
+                ?? button.window?.screen else { return }
+        if NSApp.currentEvent?.type == .leftMouseUp {
+            let click = NSEvent.mouseLocation
+            if let clickedScreen = NSScreen.screens.first(where: { $0.frame.contains(click) }), clickedScreen != screen {
+                let menuAreas = Self.usableMenuAreas(display: clickedScreen.frame, workArea: clickedScreen.visibleFrame,
+                                                     thickness: NSStatusBar.system.thickness,
+                                                     left: clickedScreen.auxiliaryTopLeftArea, right: clickedScreen.auxiliaryTopRightArea)
+                if let area = menuAreas.first(where: { $0.contains(click) }) {
+                    anchor = Self.statusItemAnchor(anchor, at: click, in: area)
+                    screen = clickedScreen
+                }
+            }
+        }
+        let frame = StatusPopupWindow.placement(below: anchor, in: screen.visibleFrame)
+        popup.present(at: frame, anchor: anchor, statusWindow: button.window) {
+            StatusPanel(workspace: workspace, notices: workspace.notices, size: frame.size) { [weak self] in
+                self?.showWorkspace()
+            }
+        }
     }
 
     func showWorkspace() {
-        popover.performClose(nil)
+        popup.dismiss()
         NSApp.activate(ignoringOtherApps: true)
         openWorkspace?(id: "workspace", value: WorkspaceWindow.main)
     }

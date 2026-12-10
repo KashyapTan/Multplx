@@ -965,7 +965,7 @@ final class ChatController: ObservableObject {
         let choices = try await commands.permissionChoices(cwd: cwd, current: current)
         try await verifySlashThread(scope)
         guard slashInventoryRevision == revision, slashPermissionState == current else { throw staleCodexOptions }
-        return NativeSettingRequest(title: "Codex permissions", detail: current.detail, sections: choices.sections) { [weak self] id in
+        return NativeSettingRequest(title: "Codex permissions", detail: choices.effectiveDetail, sections: choices.sections) { [weak self] id in
             guard let self else { throw ChatFailure.unavailable("The Codex connection closed.") }
             try await self.withNativeMutation(scope, idle: true) {
                 guard let choice = choices.choice(id), choice.allowed, !choice.matches(current) else {

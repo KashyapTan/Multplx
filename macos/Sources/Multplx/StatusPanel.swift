@@ -30,9 +30,12 @@ private extension PortfolioTask {
 }
 
 struct StatusPanel: View {
+    static let preferredSize = CGSize(width: 370, height: 354)
+
     let workspace: Workspace
     @ObservedObject var notices: Notices
     var inWorkspace = false
+    var size = Self.preferredSize
     let openWorkspace: () -> Void
     @State private var scope: StatusScope?
 
@@ -140,7 +143,7 @@ struct StatusPanel: View {
             }
         }
         .padding(14)
-        .frame(width: 370, height: 354)
+        .frame(width: size.width, height: size.height)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("multplx-status-panel")
     }
