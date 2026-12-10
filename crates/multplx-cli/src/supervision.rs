@@ -3958,6 +3958,11 @@ fn pending_relayed_handoff(
     parent_channel_limit: usize,
     shutdown: &std::sync::atomic::AtomicBool,
 ) -> Result<Option<String>, String> {
+    if bool_environment("MX_WATCH_RELAYED_QUEUE_CONSUMER") {
+        // This watcher still relays into the durable queue. Its owning
+        // bridge observes that queue directly and owns its delivery receipts.
+        return Ok(None);
+    }
     let cancelled = || shutdown.load(std::sync::atomic::Ordering::SeqCst);
     if !state.join("parent-inbox").is_dir() && !state.join("parent-receipts").is_dir() {
         return Ok(None);

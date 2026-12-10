@@ -892,9 +892,12 @@ fn idle_watcher_hands_off_retained_and_live_nested_wakes_by_event() {
             .join(second_hop_file)
             .is_file()
     });
-    // Simulate a prior owner having ingested the exact wake before a watcher
-    // restarted. The local status scan has no file to announce.
-    relay(&root_state, 64).unwrap();
+    // A queue-consuming bridge leaves its watcher alive after promotion.
+    // Simulate that bridge ingesting the exact wake before a later restart.
+    let bridge_watch =
+        run(checkpoint_command(&root, "3").env("MX_WATCH_RELAYED_QUEUE_CONSUMER", "1"));
+    assert_eq!(bridge_watch.status.code(), Some(124), "{bridge_watch:?}");
+    assert!(!String::from_utf8_lossy(&bridge_watch.stdout).contains("relayed parent outcomes"));
     assert!(
         root_state
             .join("message-outbox")
