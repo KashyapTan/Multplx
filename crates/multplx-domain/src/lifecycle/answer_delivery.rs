@@ -790,7 +790,7 @@ mod tests {
     #[test]
     fn legacy_wake_is_reused_only_for_its_original_answer() {
         let temp = tempfile::tempdir().unwrap();
-        let state = temp.path().join("state");
+        let state = temp.path().canonicalize().unwrap().join("state");
         fs::create_dir(&state).unwrap();
         let first = setup(&state, "first");
         let second = setup(&state, "second");

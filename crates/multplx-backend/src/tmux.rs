@@ -260,9 +260,9 @@ impl<R: CommandRunner> TmuxBackend<R> {
         let endpoint = target.endpoint();
         let output = self.display(
             target,
-            "#{session_name}\t#{window_name}\t#{window_index}\t#{pane_id}",
+            "#{session_name}:#{window_name}:#{window_index}:#{pane_id}",
         )?;
-        let fields: Vec<_> = output.trim_end_matches(['\r', '\n']).split('\t').collect();
+        let fields: Vec<_> = output.trim_end_matches(['\r', '\n']).split(':').collect();
         let [session, window, index, pane] = fields.as_slice() else {
             return Err(BackendError::Malformed("tmux active pane identity".into()));
         };
@@ -791,10 +791,10 @@ mod tests {
     fn decision_panes_require_exact_window_and_session_identity() {
         let runner = FakeRunner {
             outputs: VecDeque::from([
-                output(0, b"session\tworker\t0\t%9\n", b""),
-                output(0, b"session\tworker\t0\t%9\n", b""),
-                output(0, b"session\tworker\t0\t%9\n", b""),
-                output(0, b"session\tworker\t0\t%9\n", b""),
+                output(0, b"session:worker:0:%9\n", b""),
+                output(0, b"session:worker:0:%9\n", b""),
+                output(0, b"session:worker:0:%9\n", b""),
+                output(0, b"session:worker:0:%9\n", b""),
                 output(0, b"malformed", b""),
             ]),
             ..FakeRunner::default()
