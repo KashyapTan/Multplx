@@ -77,9 +77,10 @@ struct ChatMessageActions: View {
             VStack(alignment: .leading, spacing: 12) {
                 Label(request.action.title, systemImage: request.action.symbol)
                     .font(.headline)
-                Text("Send a new turn in this conversation. The original message stays in the transcript.")
+                Text("Send a new turn and keep the original message. The provider may run the request again.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 if request.action == .edit {
                     TextEditor(text: $draft)
                         .font(.system(size: textSize))
@@ -105,6 +106,7 @@ struct ChatMessageActions: View {
                     Label(error, systemImage: "exclamationmark.circle")
                         .font(.callout)
                         .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                         .accessibilityIdentifier("chat-message-action-error")
                 }
