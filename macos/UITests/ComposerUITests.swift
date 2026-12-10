@@ -383,8 +383,9 @@ extension MultplxUITests {
         app.buttons["chat-message-action-send"].click()
         let editCall = try await waitForComposerCall(method: "workspace-send", containing: edited)
         try assertManagedRoute(editCall, task: "nested", home: owner)
-        XCTAssertTrue(app.staticTexts[request].exists)
-        XCTAssertTrue(app.staticTexts[edited].waitForExistence(timeout: 5))
+        try requireDismissal(of: workerEdit, message: "The worker editor did not close after delivery")
+        try require(userMessage(edited, in: app), timeout: 5, message: "The edited worker message did not appear")
+        try require(userMessage(request, in: app), timeout: 5, message: "The original worker message disappeared")
     }
 
     @MainActor @objc
