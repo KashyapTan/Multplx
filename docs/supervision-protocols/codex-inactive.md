@@ -18,7 +18,8 @@ When this session owns supervision and away mode is not active:
    If native delivery remains unavailable, explain the concrete supervision blocker and retain unfinished wakes; the next human message or repaired native startup is the resumption trigger.
    Do not repeat quiet checkpoints, task peeks, clock sleeps or re-arm commands indefinitely.
 4. Do not call `bin/mx-codex-idle.sh --retry` as repair for an inactive bridge or assume that ending generation provides event delivery here.
-5. Never use shell `&` or Codex background tool tasks for supervision.
+5. When an exited owner left a blocking submission, follow the exact offline operator retirement procedure in `codex.md`.
+6. Never use shell `&` or Codex background tool tasks for supervision.
 
 The checkpoint returns control regularly for human input and durable wakes.
 This compatibility path does not provide turn-ended event delivery.

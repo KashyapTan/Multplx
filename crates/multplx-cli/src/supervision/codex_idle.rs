@@ -5,6 +5,7 @@ use multplx_core::wake::{WakeQueue, WakeRecord};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 mod queue;
+mod retirement;
 mod rollout;
 
 const TARGET: &str = ".codex-idle-target.json";
@@ -17,7 +18,7 @@ const BRIDGE_PROCESS: &str = ".codex-idle-process.json";
 const BRIDGE_LOCK: &str = ".codex-idle.lock";
 const MAX_GROUP_WAKES: usize = 512;
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Submitted {
     thread: String,
@@ -138,10 +139,14 @@ fn payload_thread(payload: &serde_json::Value) -> Result<String, String> {
 
 fn bind(state: &Path, target: &Target, probe: &impl ProcessProbe) -> Result<(), String> {
     bind_with_cancel(state, target, probe, |old, submitted| {
-        if retire(state, old, submitted)? {
+        if retire(state, old, submitted)
+            .map_err(|error| retirement::retry_replacement_guidance(&error))?
+        {
             Ok(())
         } else {
-            Err("prior native submission is still unverified; retain the exact receipt for reconciliation".into())
+            Err(retirement::retry_replacement_guidance(
+                "prior native submission still lacks exact consumption evidence",
+            ))
         }
     })
 }
@@ -158,25 +163,11 @@ fn bind_with_cancel(
         if old == *target {
             return Ok(());
         }
-        let prior_identity = probe.identity(old.owner.pid);
-        if prior_identity
-            .as_ref()
-            .is_ok_and(|owner| owner == &old.owner)
-        {
-            return Err("this home is already bound to another Codex thread or CODEX_HOME for the live lock owner; stop that session before replacing its binding".into());
-        }
-        // An unreadable process observation cannot authorize replacement.
-        if let Err(error) = prior_identity {
-            let absent = i32::try_from(old.owner.pid)
-                .ok()
-                .filter(|pid| *pid > 0)
-                .and_then(rustix::process::Pid::from_raw)
-                .is_some_and(|pid| {
-                    rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH)
-                });
-            if !absent {
-                return Err(format!("prior native owner lifetime is uncertain: {error}"));
-            }
+        verify_prior_owner_exited(&old.owner, probe)?;
+        if retirement::marker_exists(state, UNCERTAIN)? {
+            return Err(retirement::retry_replacement_guidance(
+                "prior queue acceptance remains uncertain",
+            ));
         }
         // The prior bridge can outlive a recently exited Codex for one
         // ownership observation. Let it give up its own lock before rebinding.
@@ -188,14 +179,12 @@ fn bind_with_cancel(
             reconcile(&old, &submitted)?;
             fs::remove_file(state.join(SUBMITTED)).map_err(|error| error.to_string())?;
         }
-        if !state.join(UNCERTAIN).exists() {
-            // A failure belonging to the departed owner must not disable a
-            // new, verified route. Its unfinished canonical wakes remain.
-            match fs::remove_file(state.join(FAILURE)) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.to_string()),
-            }
+        // A failure belonging to the departed owner must not disable a
+        // new, verified route. Its unfinished canonical wakes remain.
+        match fs::remove_file(state.join(FAILURE)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
         }
         match fs::remove_file(state.join(BRIDGE_PROCESS)) {
             Ok(()) => {}
@@ -204,7 +193,43 @@ fn bind_with_cancel(
         }
         return write_json(&path, target);
     }
+    if retirement::marker_exists(state, SUBMITTED)? || retirement::marker_exists(state, UNCERTAIN)?
+    {
+        return Err("retained native submission has no exact owner binding".into());
+    }
     write_json(&path, target)
+}
+
+fn pid_is_absent(pid: u32) -> bool {
+    i32::try_from(pid)
+        .ok()
+        .filter(|pid| *pid > 1)
+        .and_then(rustix::process::Pid::from_raw)
+        .is_some_and(|pid| rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH))
+}
+
+fn verify_prior_owner_exited(
+    owner: &ProcessIdentity,
+    probe: &impl ProcessProbe,
+) -> Result<(), String> {
+    match probe.identity(owner.pid) {
+        Ok(current) if &current == owner => {
+            Err("this home is already bound to a live Codex owner; close that session first".into())
+        }
+        Ok(_) => Ok(()),
+        Err(_) if pid_is_absent(owner.pid) => Ok(()),
+        Err(error) => Err(format!("prior native owner lifetime is uncertain: {error}")),
+    }
+}
+
+fn valid_wake_key(key: &str) -> bool {
+    key.split_once(':').is_some_and(|(sequence, revision)| {
+        sequence.parse::<u64>().is_ok() && revision.parse::<usize>().is_ok()
+    })
+}
+
+fn eligible_for_delivery(state: &Path) -> Result<BTreeSet<String>, String> {
+    retirement::partition(state, pending(state)?).map(|(eligible, _)| eligible)
 }
 
 /// A transport receipt is not a wake disposition. Read without claiming/draining.
@@ -285,7 +310,7 @@ fn retire(state: &Path, target: &Target, submitted: &Submitted) -> Result<bool, 
 
 fn notify(state: &Path, target: &Target) -> Result<(), String> {
     if !state.join(SUBMITTED).exists()
-        && pending(state)?.is_empty()
+        && eligible_for_delivery(state)?.is_empty()
         && (!state.join(RECEIPTS).exists()
             || read_json::<BTreeSet<String>>(&state.join(RECEIPTS))?.is_empty())
     {
@@ -374,28 +399,28 @@ fn read_submitted(state: &Path, target: &Target) -> Result<Option<Submitted>, St
             .map_err(|error| error.to_string())?,
     )
     .map_err(|error| error.to_string())?;
-    if submitted.thread != target.thread
-        || submitted.codex_home != target.codex_home
-        || submitted.wakes.is_empty()
-        || queue::submission_id(
+    if !submitted_matches(target, &submitted) {
+        return Err("native submission receipt conflicts with exact-session binding".into());
+    }
+    Ok(Some(submitted))
+}
+
+fn submitted_matches(target: &Target, submitted: &Submitted) -> bool {
+    submitted.thread == target.thread
+        && submitted.codex_home == target.codex_home
+        && !submitted.wakes.is_empty()
+        && queue::submission_id(
             &format!(
                 "Queued message {} for thread {}.",
                 submitted.submission_id, submitted.thread
             ),
             &target.thread,
         )
-        .is_none()
-        || submitted.wakes.iter().any(|key| {
-            !key.strip_prefix(&format!("{}:", target.thread))
-                .and_then(|key| key.split_once(':'))
-                .is_some_and(|(sequence, revision)| {
-                    sequence.parse::<u64>().is_ok() && revision.parse::<usize>().is_ok()
-                })
+        .is_some()
+        && submitted.wakes.iter().all(|key| {
+            key.strip_prefix(&format!("{}:", target.thread))
+                .is_some_and(valid_wake_key)
         })
-    {
-        return Err("native submission receipt conflicts with exact-session binding".into());
-    }
-    Ok(Some(submitted))
 }
 
 #[cfg(test)]
@@ -424,7 +449,7 @@ fn notify_group(
     } else {
         BTreeSet::new()
     };
-    let mut outstanding = pending(state)?;
+    let mut outstanding = eligible_for_delivery(state)?;
     let before = receipts.clone();
     receipts.retain(|receipt| receipt_outstanding(receipt, &target.thread, &outstanding));
     if !existed || before != receipts {
@@ -446,7 +471,7 @@ fn notify_group(
             return Ok(());
         }
         fs::remove_file(&submission_path).map_err(|error| error.to_string())?;
-        outstanding = pending(state)?;
+        outstanding = eligible_for_delivery(state)?;
     }
     // One accepted native input can cover everything the receiver drains.
     // New arrivals remain durable and unmarked until this receipt group is
@@ -630,13 +655,39 @@ pub(crate) fn entry(
 ) -> i32 {
     if args.iter().any(|value| value == "--help" || value == "-h") {
         println!(
-            "Usage: mx-codex-idle.sh [--status|--register|--retry|--end|--run]\n--status is read-only and reports exact-session readiness, queue capability and degraded reasons. Stop hook owns detached exact-thread Codex queue supervision. Manual --retry and --end require CODEX_THREAD_ID matching this live owned session. --retry explicitly permits possible duplicate input after uncertain queue acceptance; durable wakes remain unacknowledged. --end stops only this thread's owned bridge. --register captures native SessionStart readiness; --register and --run are internal lifecycle handlers, not model supervision commands. Unsupported queue support requires an explicit foreground checkpoint fallback."
+            "Usage: mx-codex-idle.sh [--status|--register|--retry|--retire-submission TOKEN|--end|--run]\n--status is read-only and reports exact-session readiness, queue capability and degraded reasons. Stop hook owns detached exact-thread Codex queue supervision. Manual --retry and --end require CODEX_THREAD_ID matching this live owned session. --retry explicitly permits possible duplicate input after uncertain queue acceptance; durable wakes remain unacknowledged. --retire-submission archives the exact prior receipt after the owner exits and preserves unfinished wakes for explicit reconciliation. The token is reported by --status. --end stops only this thread's owned bridge. --register captures native SessionStart readiness; --register and --run are internal lifecycle handlers, not model supervision commands. Unsupported queue support requires an explicit foreground checkpoint fallback."
         );
         return 0;
     }
     let state = std::env::var_os("MX_STATE_OVERRIDE")
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join("state"));
+    if args.first().is_some_and(|arg| arg == "--retire-submission") {
+        let [_, token] = args else {
+            eprintln!("usage: mx-codex-idle.sh --retire-submission TOKEN");
+            return 2;
+        };
+        let Some(token) = token.to_str() else {
+            eprintln!("retirement token is not valid text");
+            return 2;
+        };
+        if !multplx_core::primary_scope::matches_offline_codex_recovery(root, &state) {
+            eprintln!("Codex retirement requires this home's primary runtime scope");
+            return 1;
+        }
+        return match retirement::retire_offline(&state, token, &SystemProcessProbe::default()) {
+            Ok(()) => {
+                println!(
+                    "Retired the local Codex receipt. Its unfinished wakes remain available for explicit reconciliation."
+                );
+                0
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                1
+            }
+        };
+    }
     if args == [std::ffi::OsString::from("--status")] {
         let active = std::env::var("MX_CODEX_IDLE_CLI").as_deref() == Ok("1");
         let readiness = multplx_domain::session::codex_hook_readiness(&state);
@@ -682,6 +733,10 @@ pub(crate) fn entry(
             });
         let bound_target = read_json::<Target>(&state.join(TARGET)).ok();
         let bridge_live = bridge_live && target.is_some() && bound_target == target;
+        let retirement_candidate = retirement::candidate_status(&state, bound_target.as_ref());
+        let delivery_partition =
+            pending(&state).and_then(|keys| retirement::partition(&state, keys));
+        let retired_unfinished = delivery_partition.as_ref().ok().map(|(_, retired)| retired);
         let outstanding_delivery = target.as_ref().map_or_else(
             || Ok(BTreeSet::new()),
             |target| {
@@ -690,13 +745,11 @@ pub(crate) fn entry(
                 } else {
                     BTreeSet::new()
                 };
-                let outstanding = pending(&state)?;
+                let (outstanding, _) = delivery_partition.as_ref().map_err(Clone::clone)?;
                 Ok::<_, String>(
                     receipts
                         .into_iter()
-                        .filter(|receipt| {
-                            receipt_outstanding(receipt, &target.thread, &outstanding)
-                        })
+                        .filter(|receipt| receipt_outstanding(receipt, &target.thread, outstanding))
                         .collect::<BTreeSet<_>>(),
                 )
             },
@@ -704,7 +757,10 @@ pub(crate) fn entry(
         let awaiting_reconciliation = outstanding_delivery
             .as_ref()
             .is_ok_and(|keys| !keys.is_empty());
-        let reason = reason.or_else(|| outstanding_delivery.as_ref().err().map(|_| "delivery receipts or durable wakes cannot be read; inspect retained state before recovery"));
+        let reason = reason.or_else(|| {
+            (retirement_candidate.is_err() || outstanding_delivery.is_err())
+                .then_some("delivery receipts or durable wakes cannot be read; inspect retained state before recovery")
+        });
         let watcher_fresh =
             multplx_core::supervision::inspect(&state, grace(), SystemTime::now()).watcher_fresh;
         let needed = autoarm_needed(&state);
@@ -744,7 +800,7 @@ pub(crate) fn entry(
         });
         println!(
             "{}",
-            serde_json::json!({"mode":mode,"reason":reason,"needed":needed,"bridge_live":bridge_live,"watcher_fresh":watcher_fresh,"native_hook_ready":ready,"primary_scope":primary_scope,"outstanding_delivery":outstanding_delivery.ok(),"receipt_retirement":retirement,"activation":active,"away":away})
+            serde_json::json!({"mode":mode,"reason":reason,"needed":needed,"bridge_live":bridge_live,"watcher_fresh":watcher_fresh,"native_hook_ready":ready,"primary_scope":primary_scope,"outstanding_delivery":outstanding_delivery.ok(),"receipt_retirement":retirement,"operator_retirement":retirement_candidate.ok().flatten(),"retired_unfinished":retired_unfinished,"activation":active,"away":away})
         );
         return 0;
     }

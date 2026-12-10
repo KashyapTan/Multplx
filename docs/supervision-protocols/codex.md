@@ -40,7 +40,18 @@ When this session owns supervision and away mode is not active:
    `bin/mx-codex-idle.sh --retry` requires the same live lock-owning session and its exact `CODEX_THREAD_ID`; use the recorded thread binding, never a guessed ID.
    An uncertain submission may already have reached Codex, so an explicit retry can duplicate that notification and handling must remain idempotent.
    The Stop hook retains the failure instead of silently resending or blocking repeatedly.
-7. `bin/mx-codex-idle.sh --end` stops only this thread's bridge and has the same manual identity requirement.
+7. A prior owner's unresolved native receipt can require an explicit operator decision after that owner exits.
+   Close any active replacement session for this home.
+   Run `bin/mx-codex-idle.sh --status` from a terminal and read the prior receipt token under `operator_retirement`.
+   A known native receipt uses its exact submission ID, and an ambiguous submission without a native ID uses a fingerprint of the exact local journal and old binding.
+   After reconciling the old transport and deciding to end its automatic delivery, run `bin/mx-codex-idle.sh --retire-submission TOKEN` with that exact token.
+   The command requires proof that the prior owner exited and refuses a live system lock.
+   It archives the transport receipt in `state/.codex-idle-retired.json` and prevents automatic submission of that group's unfinished wakes.
+   The native queue and canonical wake ledger remain intact. A native message already staged can still run if its provider thread resumes.
+   Restart the receiver for unrelated wakes and use regular claim, disposition, and acknowledgement commands to handle the retired group's still-unfinished canonical wakes.
+   The read-only `retired_unfinished` status shows their current internal sequence keys.
+   Repeat the same token if the explicit retirement command was interrupted.
+8. `bin/mx-codex-idle.sh --end` stops only this thread's bridge and has the same manual identity requirement.
    `--run` belongs to the runtime owner and is not a model supervision command.
 
 The bridge checks queue capability through its captured native executable and reports unsupported queue capability through `bin/mx-codex-idle.sh --status` or a visible compatibility warning.

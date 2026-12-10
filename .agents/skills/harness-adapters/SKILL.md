@@ -59,6 +59,7 @@ Use `bin/mx-codex-idle.sh --status` for a read-only exact-session readiness and 
 Use `bin/mx-supervision-instructions.sh --harness pi --status` to inspect supervision need and any retained Pi delivery failure.
 Healthy native supervision ends the handling turn without model polling or manual re-arm.
 Unavailable Codex queue capability emits a visible warning and permits one bounded foreground checkpoint for explicit recovery.
+For an exited owner with a blocking receipt, use its exact status token and the offline retirement procedure in the Codex supervision protocol.
 Persistent incompatibility remains a named blocker with unfinished wakes retained until the next human message or a repaired native startup.
 Use one home-scoped monitoring owner; retain queue entries and reconcile current state after notifications.
 

@@ -24,7 +24,7 @@ struct Binding {
     transcript: Transcript,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Evidence {
     start: u64,

@@ -341,3 +341,84 @@ print('queued owner startup before metadata, background admission, one wake pass
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn offline_retirement_cli_reports_and_accepts_only_the_exact_uncertain_journal() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let state = root.join("state");
+    for directory in [&state, &root.join("bin")] {
+        fs::create_dir(directory).unwrap();
+    }
+    fs::write(root.join("AGENTS.md"), "# isolated Codex fixture\n").unwrap();
+    fs::write(root.join(".mx-daemon-home"), "codex-retirement\n").unwrap();
+    let pid = std::process::id();
+    fs::write(state.join(".lock"), pid.to_string()).unwrap();
+    fs::write(
+        state.join(".codex-idle-target.json"),
+        serde_json::json!({
+            "thread": "123e4567-e89b-12d3-a456-426614174000",
+            "codex_home": root,
+            "executable": "/bin/false",
+            "owner": {"pid":pid, "marker":"prior process lifetime"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(state.join(".codex-idle-uncertain.json"), r#"["1:0"]"#).unwrap();
+    let wake = b"1\t1\tsignal\told\tstill needs reconciliation\n";
+    fs::write(state.join(".wake-queue"), wake).unwrap();
+
+    let call = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_mx"))
+            .args(["supervision", "mx-codex-idle.sh"])
+            .args(args)
+            .env("MX_ROOT_OVERRIDE", root)
+            .env("MX_HOME", root)
+            .env("MX_STATE_OVERRIDE", &state)
+            .env("MX_RUST_SOURCE_ROOT", root)
+            .env_remove("MX_TASK_ID")
+            .env_remove("MX_CURRENT_ADMISSION_ID")
+            .env_remove("DEEP_REVIEW_GATE")
+            .env_remove("MX_CODEX_IDLE_CLI")
+            .output()
+            .unwrap()
+    };
+
+    let status: serde_json::Value = serde_json::from_slice(&call(&["--status"]).stdout).unwrap();
+    let token = status["operator_retirement"]["token"].as_str().unwrap();
+    assert!(token.starts_with("uncertain-"));
+    assert!(status["operator_retirement"]["native_submission_id"].is_null());
+    assert_eq!(
+        status["operator_retirement"]["wake_keys"],
+        serde_json::json!(["1:0"])
+    );
+
+    let blocked = call(&["--retire-submission", token]);
+    assert_eq!(blocked.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&blocked.stderr).contains("live system lock"));
+    assert_eq!(
+        fs::read_to_string(state.join(".lock")).unwrap(),
+        pid.to_string()
+    );
+    fs::remove_file(state.join(".lock")).unwrap();
+    assert_eq!(
+        call(&["--retire-submission", "incorrect-token"])
+            .status
+            .code(),
+        Some(1)
+    );
+
+    let retired = call(&["--retire-submission", token]);
+    assert!(
+        retired.status.success(),
+        "{}",
+        String::from_utf8_lossy(&retired.stderr)
+    );
+    assert!(!state.join(".codex-idle-uncertain.json").exists());
+    assert_eq!(fs::read(state.join(".wake-queue")).unwrap(), wake);
+    assert!(call(&["--retire-submission", token]).status.success());
+    let after: serde_json::Value = serde_json::from_slice(&call(&["--status"]).stdout).unwrap();
+    assert_eq!(after["retired_unfinished"], serde_json::json!(["1:0"]));
+    assert!(after["operator_retirement"].is_null());
+}
