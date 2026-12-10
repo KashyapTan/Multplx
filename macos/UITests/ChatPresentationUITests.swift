@@ -65,7 +65,7 @@ extension MultplxUITests {
         XCTAssertTrue(response.waitForExistence(timeout: 20))
         let window = app.windows["Multplx"]
         let composer = chatElement("chat-composer-container", in: window)
-        let appearance = window.buttons["chat-appearance"]
+        let appearance = window.toolbars.buttons["workspace-setup"]
         let reset = app.buttons["chat-font-size"]
         let fitWindow = chatAppearanceChoice("Fit Window", in: app)
         let compact = chatAppearanceChoice("Compact", in: app)
@@ -119,7 +119,7 @@ extension MultplxUITests {
         let response = window.staticTexts["Previous response"]
         XCTAssertTrue(response.waitForExistence(timeout: 20))
         XCTAssertTrue(request.isHittable)
-        XCTAssertTrue(window.buttons["chat-appearance"].isHittable)
+        XCTAssertTrue(window.toolbars.buttons["workspace-setup"].isHittable)
         let composer = chatElement("chat-composer-container", in: window)
         XCTAssertEqual(request.frame.minX, response.frame.minX, accuracy: 2)
         XCTAssertEqual(request.frame.minX, composer.frame.minX + 16, accuracy: 2)
@@ -164,7 +164,7 @@ extension MultplxUITests {
 
     @MainActor
     private func dismissChatAppearance(in app: XCUIApplication) {
-        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        app.sheets.firstMatch.buttons["Done"].click()
         XCTAssertTrue(app.buttons["chat-font-size"].waitForNonExistence(timeout: 4))
     }
 

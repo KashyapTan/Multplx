@@ -181,6 +181,7 @@ final class ChatController: ObservableObject {
     private var activeItemTimes: [String: Date] = [:]
     private var completedTurn: String?
     @Published private(set) var sendingMessage = false
+    @Published private(set) var changingConversation = false
     private var replayConnection = UUID()
     private var lastThread: String?
     private var slashModel: String?
@@ -305,25 +306,36 @@ final class ChatController: ObservableObject {
         }
     }
 
+    func reconnectFromWorkspace() {
+        guard !changingConversation else { return }
+        reconnect()
+    }
+
     func start() { launch(threadID: nil, managedCodex: true) }
 
     func start(provider: String) { launch(threadID: nil, provider: provider, managedCodex: true) }
 
-    func start(provider: ChatHarness) { start(provider: provider.rawValue) }
+    func start(provider: ChatHarness, replacing current: ManagedConversation? = nil) {
+        launch(threadID: nil, provider: provider.rawValue, managedCodex: true, replacing: current)
+    }
 
     func resume(provider: ChatHarness) {
         launch(threadID: nil, provider: provider.rawValue, resumePicker: true)
     }
 
-    func resume(threadID: String, codexHome: URL? = nil, managedCodex: Bool = false) {
+    func resume(threadID: String, codexHome: URL? = nil, managedCodex: Bool = false,
+                replacing current: ManagedConversation? = nil) {
         guard UUID(uuidString: threadID) != nil else {
             error = "This saved Codex conversation does not have a valid thread ID."
             return
         }
-        launch(threadID: threadID, codexHome: codexHome, managedCodex: managedCodex)
+        launch(threadID: threadID, codexHome: codexHome, managedCodex: managedCodex, replacing: current)
     }
 
     func terminalCommand(existingOnly: Bool = false) async throws -> (executable: URL, arguments: [String], environment: [String: String]) {
+        guard !changingConversation else {
+            throw ChatFailure.unavailable("Wait for Chat to connect before opening Console.")
+        }
         guard let home else { throw ChatFailure.unavailable("The Multplx home is still being located.") }
         if let target = ChatRuntime.target(home: home), target.socket != nil,
            try await target.verified(in: home.appendingPathComponent("state"), environment: environment) {
@@ -374,7 +386,7 @@ final class ChatController: ObservableObject {
               self.home == home, ChatRuntime.target(home: home) == expected else {
             throw ChatFailure.unavailable("The managed Codex conversation changed. Reconnect before opening Console.")
         }
-        guard !sendingMessage, !changingNativeSettings else {
+        guard !sendingMessage, !changingNativeSettings, !changingConversation else {
             throw ChatFailure.unavailable("Wait for the current Codex operation to finish before opening Console.")
         }
         observer?.cancel()
@@ -455,45 +467,34 @@ final class ChatController: ObservableObject {
         fileprivate let home: URL
     }
 
-    struct ManagedStopDestination: Equatable {
+    struct ManagedConversation: Equatable {
         fileprivate let connection: UUID
         fileprivate let target: ChatTarget
         fileprivate let home: URL
     }
 
-    var managedStopDestination: ManagedStopDestination? {
+    var managedConversation: ManagedConversation? {
         guard let target, let home, target.socket != nil, rpc != nil, status.canSend else { return nil }
-        return ManagedStopDestination(connection: replayConnection, target: target, home: home)
+        return ManagedConversation(connection: replayConnection, target: target, home: home)
     }
 
-    var canSendPrimary: Bool { status.canSend && !sendingMessage && !changingNativeSettings }
+    var canSendPrimary: Bool { status.canSend && !sendingMessage && !changingNativeSettings && !changingConversation }
 
-    func stopManaged(_ destination: ManagedStopDestination) {
-        Task {
-            do {
-                guard let rpc, managedStopDestination == destination, canSendPrimary else {
-                    throw ChatFailure.unavailable("The managed Codex connection changed or is busy. Reopen Switch conversation.")
-                }
-                changingNativeSettings = true
-                defer { changingNativeSettings = false }
-                let scope = NativeCodexScope(rpc: rpc, target: destination.target, home: destination.home)
-                _ = try await verifiedCodexThread(scope, idle: true)
-                guard managedStopDestination == destination else { throw staleCodexOptions }
-                observer?.cancel()
-                observer = nil
-                disconnect()
-                status = ChatConnectionStatus(label: "Ending Codex session", detail: nil, isStarting: true)
-                do {
-                    try await ChatRuntime.stopManaged(home: destination.home, target: destination.target, environment: environment)
-                    if home == destination.home { reconnect() }
-                } catch {
-                    if home == destination.home { reconnect() }
-                    throw error
-                }
-            } catch {
-                if home == destination.home { self.error = error.localizedDescription }
-            }
+    var conversationChangeUnavailable: String? {
+        if changingConversation || status.isStarting { return "Wait for Chat to connect." }
+        if status.canStart { return nil }
+        guard managedConversation != nil else {
+            return "Finish and exit the current session in its provider console before changing conversations."
         }
+        if !canSendPrimary || isWorking || needsNativeInput || !pendingPrompts.isEmpty || queuedCount > 0 {
+            return "Finish the active turn, queued messages and pending requests before changing conversations."
+        }
+        return nil
+    }
+
+    func isCurrentConversation(threadID: String, codexHome: URL) -> Bool {
+        guard status.canSend, let target else { return false }
+        return target.thread == threadID && sameChatDirectory(target.codexHome, codexHome.path)
     }
 
     var primaryReplayDestination: PrimaryReplayDestination? {
@@ -536,7 +537,7 @@ final class ChatController: ObservableObject {
             throw ChatFailure.unavailable(status.detail ?? "Connect to the Multplx orchestrator first.")
         }
         let rpc = self.rpc
-        guard !sendingMessage, !changingNativeSettings else {
+        guard canSendPrimary else {
             throw ChatFailure.unavailable("Wait for the current Codex operation to finish before sending.")
         }
         sendingMessage = true
@@ -610,7 +611,9 @@ final class ChatController: ObservableObject {
         let input = try ChatInput(text, attachments: attachments)
         guard !input.isEmpty else { return }
         guard self.home == home else { throw ChatFailure.unavailable("The selected agent belongs to a different workspace.") }
-        guard !sendingMessage else { throw ChatFailure.unavailable("A message is still being sent.") }
+        guard !sendingMessage, !changingConversation else {
+            throw ChatFailure.unavailable("Wait for the current chat operation to finish before sending.")
+        }
         sendingMessage = true
         defer { sendingMessage = false }
         try Task.checkCancellation()
@@ -1031,7 +1034,7 @@ final class ChatController: ObservableObject {
 
     private func withNativeMutation(_ scope: NativeCodexScope, idle: Bool = false,
                                     _ action: () async throws -> Void) async throws {
-        guard !changingNativeSettings, !sendingMessage else {
+        guard !changingNativeSettings, !sendingMessage, !changingConversation else {
             throw ChatFailure.unavailable("Wait for the current Codex operation to finish.")
         }
         changingNativeSettings = true
@@ -1158,33 +1161,85 @@ final class ChatController: ObservableObject {
     }
 
     private func launch(threadID: String?, provider: String? = nil, codexHome: URL? = nil,
-                        resumePicker: Bool = false, managedCodex: Bool = false) {
-        guard let home, status.canStart else { return }
+                        resumePicker: Bool = false, managedCodex: Bool = false, replacing current: ManagedConversation? = nil) {
+        guard let home, !changingConversation else { return }
+        if let current {
+            guard managedConversation == current else {
+                error = "The active conversation changed. Choose the conversation again."
+                return
+            }
+        } else if !status.canStart { return }
+        if let reason = conversationChangeUnavailable { error = reason; return }
+
+        changingConversation = true
+        error = nil
+        if current == nil { prepareForLaunch() }
+        Task {
+            defer { changingConversation = false }
+            var command: ChatRuntime.Launch?
+            var readyToLaunch = current == nil
+            do {
+                let launch = try ChatRuntime.launchCommand(home: home, threadID: threadID, provider: provider,
+                    codexHome: codexHome ?? current.map { URL(fileURLWithPath: $0.target.codexHome) },
+                    resumePicker: resumePicker, managedCodex: managedCodex, environment: environment)
+                command = launch
+                if let current {
+                    try await endManagedConversation(current)
+                    guard self.home == home else { return }
+                    readyToLaunch = true
+                    prepareForLaunch()
+                }
+                let primary = try await ChatRuntime.primary(home: home, environment: environment)
+                guard self.home == home else { return }
+                guard !primary.identityVerified else {
+                    throw ChatFailure.unavailable("The orchestrator is already running. Connect to the live session first.")
+                }
+                try await start(launch)
+                guard self.home == home else { return }
+                reconnect()
+            } catch {
+                guard self.home == home else { return }
+                if readyToLaunch {
+                    failStartup(launch: command, reason: error.localizedDescription)
+                    if observer == nil { reconnect() }
+                } else {
+                    if observer == nil { reconnect() }
+                    self.error = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func endManagedConversation(_ current: ManagedConversation) async throws {
+        guard let rpc, managedConversation == current else {
+            throw ChatFailure.unavailable("The active conversation changed. Choose the conversation again.")
+        }
+        let scope = NativeCodexScope(rpc: rpc, target: current.target, home: current.home)
+        _ = try await verifiedCodexThread(scope, idle: true)
+        guard managedConversation == current, queuedCount == 0 else {
+            throw ChatFailure.unavailable("The conversation changed or has queued messages. Try again once it is idle.")
+        }
+        observer?.cancel()
+        observer = nil
+        disconnect()
+        status = ChatConnectionStatus(label: "Ending Codex session", detail: nil, isStarting: true)
+        try await ChatRuntime.stopManaged(home: current.home, target: current.target, environment: environment)
+        // The owner exits before the detached launcher pane necessarily closes.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while home == current.home, await ChatRuntime.hasOwnedConsole(home: current.home, environment: environment) {
+            guard ContinuousClock.now < deadline else {
+                throw ChatFailure.unavailable("Wait for the previous Console to close, then choose the conversation again.")
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    private func prepareForLaunch() {
         startingUntil = Date().addingTimeInterval(25)
         startupFailure = nil
         detachedStartup = nil
         managedStartup = nil
         status = .starting
-        error = nil
-        Task {
-            var launch: ChatRuntime.Launch?
-            do {
-                let primary = try await ChatRuntime.primary(home: home, environment: environment)
-                guard !primary.identityVerified else {
-                    throw ChatFailure.unavailable("The orchestrator is already running. Connect to the live session first.")
-                }
-                let command = try ChatRuntime.launchCommand(home: home, threadID: threadID, provider: provider,
-                                                            codexHome: codexHome, resumePicker: resumePicker, managedCodex: managedCodex,
-                                                            environment: environment)
-                launch = command
-                try await start(command)
-                guard self.home == home else { return }
-                reconnect()
-            } catch {
-                guard self.home == home else { return }
-                failStartup(launch: launch, reason: error.localizedDescription)
-            }
-        }
     }
 
     private func start(_ launch: ChatRuntime.Launch) async throws {

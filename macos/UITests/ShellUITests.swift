@@ -140,19 +140,77 @@ extension MultplxUITests {
     }
 
     @MainActor @objc
-    func testSwitchConversationKeepsLiveProviderUntilItExits() throws {
+    func testNewChatKeepsExternallyOwnedProviderRunning() throws {
         let app = try launch(demo: false, connectedChat: true)
-        let switchConversation = app.buttons["Switch conversation"]
         let connected = app.staticTexts["Codex · Connected"]
-        XCTAssertTrue(switchConversation.waitForExistence(timeout: 20))
-        XCTAssertTrue(connected.waitForExistence(timeout: 10))
-        switchConversation.click()
-        let openConsole = app.buttons["Open provider console"]
+        XCTAssertTrue(connected.waitForExistence(timeout: 20))
+        let newChat = app.buttons["chat-new"]
+        XCTAssertTrue(newChat.isHittable)
+        newChat.click()
+        let openConsole = app.buttons["Open Console"]
         XCTAssertTrue(openConsole.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Start Fresh"].exists)
-        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        app.buttons["OK"].click()
         XCTAssertTrue(openConsole.waitForNonExistence(timeout: 5))
         XCTAssertTrue(connected.exists)
+    }
+
+    @MainActor @objc
+    func testConnectedHistoryResumesAnOlderChatAndStartsNewWithDraftGuard() throws {
+        let app = try launch(demo: false, managedChat: true)
+        let window = app.windows["Multplx"]
+        let previous = window.staticTexts["Previous response"]
+        XCTAssertTrue(previous.waitForExistence(timeout: 20))
+        let history = window.toolbars.buttons["workspace-history"]
+        let activity = window.toolbars.buttons["workspace-activity"]
+        let settings = window.toolbars.buttons["workspace-setup"]
+        let console = window.buttons["chat-console"]
+        let newChat = window.buttons["chat-new"]
+        XCTAssertLessThan(history.frame.midX, activity.frame.midX)
+        XCTAssertLessThan(activity.frame.midX, settings.frame.midX)
+        XCTAssertLessThan(console.frame.midX, newChat.frame.midX)
+        XCTAssertFalse(window.buttons["Reconnect"].exists)
+        XCTAssertFalse(window.buttons["chat-appearance"].exists)
+        capture(window.screenshot(), named: "Connected Chat · toolbar and header controls")
+
+        let composer = window.descendants(matching: .any).matching(identifier: "chat-composer").firstMatch
+        composer.click()
+        composer.typeText("Keep this draft")
+        newChat.click()
+        XCTAssertTrue(app.staticTexts["Send or clear your draft, including attachments, before changing conversations."].waitForExistence(timeout: 5))
+        app.buttons["OK"].click()
+        XCTAssertEqual(composer.value as? String, "Keep this draft")
+
+        history.click()
+        let older = app.staticTexts["Orchestrator conversation"]
+        XCTAssertTrue(older.waitForExistence(timeout: 10))
+        older.click()
+        XCTAssertTrue(app.staticTexts["Saved answer"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Resume in Chat"].isEnabled)
+        app.buttons["Done"].click()
+        composer.click()
+        composer.typeKey("a", modifierFlags: .command)
+        composer.typeKey(XCUIKeyboardKey.delete.rawValue, modifierFlags: [])
+
+        history.click()
+        XCTAssertTrue(older.waitForExistence(timeout: 10))
+        older.click()
+        let resume = app.buttons["Resume in Chat"]
+        XCTAssertTrue(resume.isEnabled)
+        resume.click()
+        let confirmResume = app.buttons["Resume Conversation"]
+        XCTAssertTrue(confirmResume.waitForExistence(timeout: 5))
+        confirmResume.click()
+        XCTAssertTrue(window.staticTexts["Resumed conversation response"].waitForExistence(timeout: 12))
+        XCTAssertFalse(previous.exists)
+
+        newChat.click()
+        let confirmNew = app.buttons["Start New Chat"]
+        XCTAssertTrue(confirmNew.waitForExistence(timeout: 5))
+        confirmNew.click()
+        XCTAssertTrue(window.staticTexts["Start a conversation"].waitForExistence(timeout: 12))
+        XCTAssertFalse(window.staticTexts["Resumed conversation response"].exists)
+        XCTAssertFalse(app.staticTexts["Conversations"].exists)
     }
 
     @MainActor @objc

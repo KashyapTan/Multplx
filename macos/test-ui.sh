@@ -26,9 +26,10 @@ result="$(cd "$(dirname "$result")" && pwd)/$(basename "$result")"
 scratch=$(realpath "$(mktemp -d "${TMPDIR:-/tmp}/multplx-ui.XXXXXXXX")")
 fixture="$scratch/workspace"
 connected="$fixture/chat"
+transition="$fixture/transition-chat"
 first_run="$fixture/first-run"
 first_run_tools="$first_run/provider tools"
-mkdir -p "$fixture/user" "$fixture/codex" "$connected" "$first_run/user" "$first_run_tools"
+mkdir -p "$fixture/user" "$fixture/codex" "$connected" "$transition" "$first_run/user" "$first_run_tools"
 composer_viz_pid=
 fixture_env=(
   /usr/bin/env -i "HOME=$fixture/user" "PATH=/usr/bin:/bin:/usr/sbin:/sbin"
@@ -41,7 +42,7 @@ cleanup() {
     kill "$composer_viz_pid" 2>/dev/null || true
     wait "$composer_viz_pid" 2>/dev/null || true
   fi
-  for workspace in "$fixture/data/multplx/home" "$connected/Workspace" "$first_run/data/multplx/home"; do
+  for workspace in "$fixture/data/multplx/home" "$connected/Workspace" "$transition/Workspace" "$first_run/data/multplx/home"; do
     if [[ -e "$workspace/state/.viz/server.run" ]]; then
       "${fixture_env[@]}" "MX_HOME=$workspace" "$fixture/bin/mx" viz stop || retained=1
     fi
@@ -80,6 +81,10 @@ for command in mx multplx codex; do install -m 755 "$provider" "$connected/$comm
 install -m 755 "$directory/Tests/Fixtures/console-provider.py" "$connected/tmux"
 "${fixture_env[@]}" "MX_TEST_CHAT_ROOT=$connected" "CODEX_HOME=$connected/Codex Home" \
   "$connected/codex" prepare-native-ui "$$"
+for command in mx multplx codex tmux; do install -m 755 "$provider" "$transition/$command"; done
+touch "$transition/conversation-transition"
+"${fixture_env[@]}" "MX_TEST_CHAT_ROOT=$transition" "CODEX_HOME=$transition/Codex Home" \
+  "$transition/codex" prepare-native-ui "$$"
 "${fixture_env[@]}" "MX_TEST_CHAT_ROOT=$connected" "MX_TEST_CHAT_HOME=$connected/Workspace" \
   "$connected/codex" serve-composer-viz &
 composer_viz_pid=$!
@@ -103,7 +108,7 @@ xcodebuild test \
 if (( status )); then
   /usr/bin/log show --last 3m --style compact \
     --predicate 'subsystem == "com.kashyaptan.multplx" AND category == "Sample graph"' || true
-  for log in "$fixture/calls.jsonl" "$connected/calls.jsonl" "$connected/console-size.txt"; do
+  for log in "$fixture/calls.jsonl" "$connected/calls.jsonl" "$transition/calls.jsonl" "$connected/console-size.txt"; do
     if [[ -f "$log" ]]; then
       echo "Fixture evidence in $log"
       tail -50 "$log"

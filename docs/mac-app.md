@@ -52,11 +52,11 @@ It publishes Swift unit and integration line coverage, XCTest case outcomes, and
 
 The app shares the operational home used by your installed `multplx` command.
 If the runtime is missing, the app installs its bundled runtime and initializes the workspace in your user account.
-If installation needs attention, **Workspace setup** shows the installer's message and lets you retry.
+If installation needs attention, **Workspace settings** shows the installer's message and lets you retry.
 The runtime uses Git, GitHub CLI, and `jq`.
 Install `tmux` to let the app manage a detached session that can run while its windows are closed.
 Without `tmux`, **Start Fresh** can open the provider in Terminal.
-Workspace setup can install missing tools with Homebrew and install or sign in to Codex.
+Workspace settings can install missing tools with Homebrew and install or sign in to Codex.
 Install and sign in to your chosen provider’s CLI before starting a conversation.
 
 Multplx locates your home through the installed launcher and reconnects to a verified primary session when one is running.
@@ -64,7 +64,7 @@ Otherwise Chat shows the provider picker as soon as the workspace is ready.
 Agents and Tasks read from the local Viz service over loopback.
 Startup checks session and watcher locks and the wake queue, including repairs for proven stale watcher locks and proven orphan wake rows. [System doctor](doctor.md)
 A stale primary lock remains available for the next managed conversation to claim during verified startup.
-Expand **Startup checks** in Workspace setup to inspect findings, or choose **Run diagnostics** for a full report that includes registered projects and worktrees.
+Expand **Startup checks** in Workspace settings to inspect findings, or choose **Run diagnostics** for a full report that includes registered projects and worktrees.
 If macOS asks for access to Documents, respond to the prompt before retrying diagnostics.
 Ad hoc signed builds can prompt again after a rebuild.
 When you want to replace the installed runtime with the bundled version, choose **Review upgrade and cleanup** and follow the installer’s ownership checks and prompts.
@@ -76,15 +76,20 @@ Replacing the desktop app itself leaves the installed runtime and live provider 
 When there is no live primary, Chat shows which of the Codex, Claude, Cursor, and Pi CLIs are available.
 Select a provider and click **Start Fresh** to open a new conversation.
 Use **Resume Conversation** to pick up saved work.
-For Codex, the toolbar history lets you search and read saved conversations associated with the Multplx runtime or home.
+The workspace toolbar places **Conversation history**, **Workspace activity**, and **Workspace settings** from left to right.
+For Codex, **Conversation history** lets you search, read, and select saved conversations associated with the Multplx runtime or home, including while Chat is connected.
 Claude, Cursor, and Pi open their own saved-conversation picker in the interactive provider terminal.
 Tasks and worktrees belong to the workspace and persist across conversations.
 
 **Start Fresh** in Codex opens a launcher-managed app server that supplies the conversation to **Chat**.
-For a saved Codex conversation, choose **Resume in Chat** after its previous owner exits, or choose **Resume in Console** to use the interactive CLI.
+Choose **Resume in Chat** to open the selected Codex conversation in Chat or **Resume in Console** to use its interactive CLI.
+The **New Chat** pencil button beside **Console** starts a new conversation.
+When an idle Codex session is managed by the app, confirm the change to save the current conversation in history and start or resume the chosen one.
+Finish active turns, queued messages, and pending requests, and send or clear a composer draft before changing conversations.
+For a provider session started in its own terminal, finish and exit there before changing conversations in the app.
 With a verified Codex app-server connection, **Chat** streams messages from the running conversation.
 For a managed Codex console session without that connection, Chat follows completed messages in the verified transcript and sends through the Codex queue when supported.
-If a Codex upgrade replaces the executable, reconnect to use the current Codex CLI with the verified running session.
+Use **Navigate → Reconnect Chat** or the **Reconnect Chat** button in Workspace settings if the connection needs to be refreshed.
 Use **Console** to handle prompts and approvals in that mode.
 With tmux, Claude, Cursor, and Pi run in their interactive terminals inside Chat.
 Type `/` or use **Commands** to show the provider’s live command menu.
@@ -92,7 +97,7 @@ For a primary started in a terminal without tmux, use the original terminal to c
 Use the terminal for sign-in, folder access and hook reviews.
 The console sheet adapts to the available space on the display and follows the app's light or dark appearance.
 
-Open **Chat appearance** to pick **Fit Window**, **Comfortable**, or **Compact** and set the chat text size between 12 and 24 points.
+Under **Chat appearance** in **Workspace settings**, pick **Fit Window**, **Comfortable**, or **Compact** and set the chat text size between 12 and 24 points.
 Click the point size to reset it to 16 points.
 Multplx remembers these preferences and uses them in the main conversation, worker chats, and saved conversation previews.
 Message rows show timestamps when available and label assistant responses with the model reported for that turn.

@@ -534,7 +534,7 @@ enum ChatRuntime {
         } catch let failure as ChatFailure {
             let message = failure.localizedDescription
             if message.contains("target '--workspace-task'") {
-                throw ChatFailure.unavailable("The installed Multplx runtime does not support direct messages. Use Workspace setup to review the runtime upgrade.")
+                throw ChatFailure.unavailable("The installed Multplx runtime does not support direct messages. Use Workspace settings to review the runtime upgrade.")
             }
             if failure.isDeliveryUnconfirmed { throw ChatFailure.managedDeliveryUnconfirmed(unconfirmed) }
             if message.hasPrefix("error: delivery to the selected endpoint could not be confirmed")

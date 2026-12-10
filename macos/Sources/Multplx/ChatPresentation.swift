@@ -114,55 +114,57 @@ private struct ChatConversationColumn: ViewModifier {
     }
 }
 
-struct ChatAppearanceButton: View {
-    @Binding var width: ChatReadingWidth
-    @Binding var textSize: Int
-    @State private var showing = false
+extension Binding where Value == Bool {
+    init<Selection>(presenting selection: Binding<Selection?>) {
+        self.init(get: { selection.wrappedValue != nil }, set: { presented in
+            if !presented { selection.wrappedValue = nil }
+        })
+    }
+}
+
+struct ChatAppearanceSettings: View {
+    @AppStorage("chatReadingWidth") private var width = ChatReadingWidth.fitWindow
+    @AppStorage("chatTextSize") private var textSize = ChatLayout.defaultTextSize
 
     var body: some View {
-        Button { showing.toggle() } label: {
-            Image(systemName: "textformat.size")
-                .frame(width: 24, height: 24)
-        }
-        .help("Chat appearance")
-        .accessibilityLabel("Chat appearance")
-        .accessibilityIdentifier("chat-appearance")
-        .popover(isPresented: $showing, arrowEdge: .bottom) {
-            VStack(alignment: .leading, spacing: 14) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Conversation width").font(.subheadline.weight(.medium))
-                    Picker("Conversation width", selection: $width) {
-                        ForEach(ChatReadingWidth.allCases) { option in
-                            Text(option.title).tag(option)
-                        }
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Chat appearance").font(.headline)
+            HStack {
+                Text("Conversation width")
+                Spacer(minLength: 12)
+                Picker("Conversation width", selection: $width) {
+                    ForEach(ChatReadingWidth.allCases) { option in
+                        Text(option.title).tag(option)
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .accessibilityIdentifier("chat-reading-width")
                 }
-                HStack {
-                    Text("Text size").font(.subheadline.weight(.medium))
-                    Spacer(minLength: 12)
-                    Button { textSize -= 1 } label: { Image(systemName: "minus") }
-                        .help("Decrease chat text size")
-                        .accessibilityLabel("Decrease chat text size")
-                        .disabled(textSize <= ChatLayout.textSizes.lowerBound)
-                    Button("\(textSize) pt") { textSize = ChatLayout.defaultTextSize }
-                        .monospacedDigit()
-                        .frame(minWidth: 44)
-                        .help("Reset chat text size")
-                        .accessibilityLabel("Reset chat text size")
-                        .accessibilityValue("\(textSize) points")
-                        .accessibilityIdentifier("chat-font-size")
-                    Button { textSize += 1 } label: { Image(systemName: "plus") }
-                        .help("Increase chat text size")
-                        .accessibilityLabel("Increase chat text size")
-                        .disabled(textSize >= ChatLayout.textSizes.upperBound)
-                }
-                .buttonStyle(.bordered)
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .accessibilityIdentifier("chat-reading-width")
             }
-            .padding(16)
-            .frame(width: 280)
+            HStack {
+                Text("Text size")
+                Spacer(minLength: 12)
+                Button { textSize -= 1 } label: {
+                    Image(systemName: "minus").frame(width: 16, height: 16)
+                }
+                    .help("Decrease chat text size")
+                    .accessibilityLabel("Decrease chat text size")
+                    .disabled(textSize <= ChatLayout.textSizes.lowerBound)
+                Button("\(textSize) pt") { textSize = ChatLayout.defaultTextSize }
+                    .monospacedDigit()
+                    .frame(minWidth: 44)
+                    .help("Reset chat text size")
+                    .accessibilityLabel("Reset chat text size")
+                    .accessibilityValue("\(textSize) points")
+                    .accessibilityIdentifier("chat-font-size")
+                Button { textSize += 1 } label: {
+                    Image(systemName: "plus").frame(width: 16, height: 16)
+                }
+                    .help("Increase chat text size")
+                    .accessibilityLabel("Increase chat text size")
+                    .disabled(textSize >= ChatLayout.textSizes.upperBound)
+            }
+            .buttonStyle(.bordered)
         }
     }
 }
