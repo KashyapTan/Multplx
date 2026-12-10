@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync, unlinkSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { Box, Container, Text, type Component } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import {
@@ -21,10 +21,24 @@ type ArmResult = {
 
 type LockOwnership = "owned" | "missing" | "other";
 
+type RelayedEvents = Record<string, number>;
+
 type CloseClassification = {
   kind: "actionable" | "failure";
   message: string;
+  events?: RelayedEvents;
 };
+
+type PendingRelay = {
+  content: string;
+  events: RelayedEvents;
+  attempt: number;
+  observing: boolean;
+  recoveryNeeded: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+};
+
+const relayedEventsPrefix = "relayed-wake-events: ";
 
 type WatchToolShellState = {
   shell?: Box;
@@ -134,25 +148,55 @@ function actionableLine(output: string): string {
   return lines.find((line) => /^(signal:|stale:|check:|heartbeat($|:))/.test(line)) || "";
 }
 
-function relayedWakeAlreadyHandled(message: string): boolean {
-  const match = /^signal: relayed parent outcomes ((?:wake-\d{20} ?)+)$/.exec(message);
-  if (!match) return false;
-  return match[1]!.trim().split(" ").every((id) => {
+function parseRelayedEvents(output: string): RelayedEvents | undefined {
+  const row = output.split(/\r?\n/).find((line) => line.startsWith(relayedEventsPrefix));
+  if (!row) return undefined;
+  const events: unknown = JSON.parse(row.slice(relayedEventsPrefix.length));
+  if (!events || typeof events !== "object" || Array.isArray(events)) {
+    throw new Error("invalid relayed wake group");
+  }
+  const entries = Object.entries(events);
+  if (!entries.length || entries.length > 256 || entries.some(([id, generation]) =>
+    !/^wake-\d{20}$/.test(id) || !Number.isSafeInteger(generation) || generation < 0
+  )) {
+    throw new Error("invalid relayed wake group");
+  }
+  return events as RelayedEvents;
+}
+
+function relayedWakeAlreadyHandled(message: string, events?: RelayedEvents): boolean {
+  const legacy = /^signal: relayed parent outcomes ((?:wake-\d{20} ?)+)$/.exec(message);
+  const entries = events ? Object.entries(events) : legacy?.[1]?.trim().split(" ").map((id) => [id, undefined] as const);
+  return entries?.every(([id, generation]) => {
     try {
       const item = JSON.parse(readFileSync(`${state}/wake-inbox/${id}.json`, "utf8"));
       return item.schema === "mx-wake-inbox.v1"
         && item.event_id === id
+        && (generation === undefined || item.disposition_history?.length === generation)
         && typeof item.acknowledged_at === "number";
     } catch {
       return false;
     }
-  });
+  }) ?? false;
+}
+
+function userMessageText(message: { role: string; content?: unknown }): string | undefined {
+  if (message.role !== "user") return undefined;
+  if (typeof message.content === "string") return message.content;
+  if (!Array.isArray(message.content)) return undefined;
+  return message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n");
 }
 
 function classifyClose(stdout: string, stderr: string, code: number | null, signal: NodeJS.Signals | null): CloseClassification {
   const combined = `${stdout}\n${stderr}`.trim();
   const reason = actionableLine(combined);
-  if (reason) return { kind: "actionable", message: reason };
+  if (reason) {
+    try {
+      return { kind: "actionable", message: reason, events: parseRelayedEvents(combined) };
+    } catch {
+      return { kind: "failure", message: "watcher: FAILED - invalid relayed wake group" };
+    }
+  }
   const healthy = combined.split(/\r?\n/).find((line) => /^watcher: healthy\b/.test(line));
   if (healthy) {
     return {
@@ -198,11 +242,20 @@ export default function (pi: ExtensionAPI) {
     !calmTranscriptClassIsVisible(itemClass);
 
   let notifyFailure: (message: string) => void = () => {};
+  let latestContext: ExtensionContext | undefined;
+  const relayed = new Map<string, PendingRelay>();
+
+  function adoptContext(ctx: ExtensionContext | undefined): void {
+    latestContext = ctx;
+    notifyFailure = (message) => ctx?.ui?.notify?.(message, "warning");
+  }
 
   function stopArm(): void {
     stopping = true;
     if (retryTimer) clearTimeout(retryTimer);
     retryTimer = null;
+    for (const item of relayed.values()) clearTimeout(item.timer);
+    relayed.clear();
     if (child) child.kill("SIGTERM");
     child = null;
   }
@@ -212,21 +265,138 @@ export default function (pi: ExtensionAPI) {
   };
   process.once("exit", cleanupOnProcessExit);
 
-  async function sendWake(message: string): Promise<void> {
-    const content = encodeMultplxOperationalInput(
+  function wakeContent(message: string, events?: RelayedEvents): string {
+    const group = events
+      ? `\nWake group ${createHash("sha256").update(JSON.stringify(events)).digest("hex").slice(0, 32)}.`
+      : "";
+    return encodeMultplxOperationalInput(
       "watcher",
-      `MULTPLX WATCHER WAKE: ${message}\n\nRun bin/mx-wake-drain.sh first and handle the queued wake. Watcher continuity is extension-owned.`,
+      `MULTPLX WATCHER WAKE: ${message}\n\nRun bin/mx-wake-drain.sh first and handle the queued wake. Watcher continuity is extension-owned.${group}`,
     );
-    await pi.sendUserMessage(content, { deliverAs: "followUp" });
+  }
+
+  function clearDeliveryFailure(): void {
+    if ([...relayed.values()].some((item) => item.recoveryNeeded)) return;
+    if (lockOwnership() !== "owned") return;
     try {
       if (readFileSync(failureMarker, "utf8").includes("delivery failed")) unlinkSync(failureMarker);
     } catch {}
+  }
+
+  async function sendWake(message: string): Promise<void> {
+    await pi.sendUserMessage(wakeContent(message), { deliverAs: "followUp" });
+    clearDeliveryFailure();
   }
 
   function retainFailure(message: string): void {
     mkdirSync(state, { recursive: true });
     writeFileSync(failureMarker, `${message}\n`);
   }
+
+  function forgetRelay(item: PendingRelay): void {
+    clearTimeout(item.timer);
+    relayed.delete(item.content);
+    clearDeliveryFailure();
+  }
+
+  function relayRecoveryNeeded(item: PendingRelay, detail: string): void {
+    if (stopping || relayed.get(item.content) !== item) return;
+    clearTimeout(item.timer);
+    item.recoveryNeeded = true;
+    const failure = `Pi follow-up delivery failed or remains unobserved: ${detail}. Durable wakes remain unfinished. Use /mx-watch-arm-pi to reconcile delivery.`;
+    if (lockOwnership() === "owned") retainFailure(failure);
+    notifyFailure(failure);
+  }
+
+  function recordRelayObservation(item: PendingRelay): void {
+    clearTimeout(item.timer);
+    item.observing = true;
+    if (lockOwnership() !== "owned") {
+      relayRecoveryNeeded(item, "Pi could not verify the current session lock");
+      return;
+    }
+    if (relayedWakeAlreadyHandled("", item.events)) {
+      forgetRelay(item);
+      return;
+    }
+    const result = spawnSync(armScript, ["--record-relayed-wakes"], {
+      cwd: fmRoot,
+      encoding: "utf8",
+      input: `${relayedEventsPrefix}${JSON.stringify(item.events)}\n`,
+      timeout: 3000,
+      env: { ...process.env, MX_HOME: fmHome, MX_ROOT_OVERRIDE: fmRoot },
+    });
+    if (result.status === 0) {
+      forgetRelay(item);
+    } else {
+      relayRecoveryNeeded(item, (result.stderr ?? "").trim() || String(result.error || "delivery receipt unavailable"));
+    }
+  }
+
+  function submitRelay(item: PendingRelay): void {
+    if (stopping) return;
+    if (lockOwnership() !== "owned") {
+      relayRecoveryNeeded(item, "Pi could not verify the current session lock");
+      return;
+    }
+    const attempt = ++item.attempt;
+    item.recoveryNeeded = false;
+    item.timer = setTimeout(() => {
+      if (relayedWakeAlreadyHandled("", item.events)) {
+        forgetRelay(item);
+        return;
+      }
+      // A queued Pi input can legitimately wait for a long active turn.
+      let queued = false;
+      try { queued = latestContext?.hasPendingMessages?.() === true; } catch {}
+      if (queued) {
+        // If the queue is later cleared, explicit repair can verify that it
+        // is empty and no native message ever recorded this offer.
+        item.recoveryNeeded = true;
+      } else {
+        relayRecoveryNeeded(item, "Pi did not observe the exact input");
+      }
+    }, armReadyTimeoutMs);
+    item.timer.unref();
+    try {
+      // Pi 1.9 dispatches this API without returning a native receipt.
+      // Only message_start or a canonical acknowledgement establishes observation.
+      void Promise.resolve(pi.sendUserMessage(item.content, { deliverAs: "followUp" }))
+        .catch((error) => {
+          if (item.attempt === attempt) relayRecoveryNeeded(item, String(error));
+        });
+    } catch (error) {
+      relayRecoveryNeeded(item, String(error));
+    }
+  }
+
+  function repairRelay(ctx: ExtensionContext | undefined): ArmResult {
+    const item = [...relayed.values()].find((candidate) => candidate.recoveryNeeded);
+    if (!item) return startArm();
+    if (lockOwnership() !== "owned") return { ok: false, message: "watcher: this Pi session no longer owns the lock" };
+    if (relayedWakeAlreadyHandled("", item.events)) {
+      forgetRelay(item);
+      return startArm();
+    }
+    const history = ctx?.sessionManager?.getBranch?.();
+    const seen = history?.some((entry) => entry.type === "message" && userMessageText(entry.message) === item.content);
+    if (item.observing || seen) {
+      recordRelayObservation(item);
+      if (relayed.has(item.content)) return { ok: false, message: "watcher: Pi observed this wake, but its handoff receipt could not be recorded" };
+      return startArm();
+    }
+    if (!ctx?.isIdle?.() || ctx.hasPendingMessages?.() !== false || !history) {
+      return { ok: false, message: "watcher: Pi follow-up remains unobserved. Claim queued wakes or use /mx-watch-arm-pi when Pi is idle and its native input queue is empty." };
+    }
+    submitRelay(item);
+    return { ok: true, message: "watcher: retried the unobserved relayed wake after checking Pi's queue and session history" };
+  }
+
+  pi.on?.("message_start", (event) => {
+    const text = userMessageText(event.message);
+    const item = text && relayed.get(text);
+    if (item) recordRelayObservation(item);
+  });
 
   function surfaceFailure(message: string): void {
     retainFailure(message);
@@ -354,6 +524,10 @@ export default function (pi: ExtensionAPI) {
       MX_CONFIG_OVERRIDE: config,
       MX_WATCH_ARM_SCRIPT: armScript,
       MX_WATCH_PREDECESSOR_ARM_PID: predecessorArmPid,
+      MX_WATCH_DEFER_RELAYED_RECEIPT: "1",
+      MX_WATCH_IN_FLIGHT_RELAYED_EVENTS: JSON.stringify(
+        Object.assign({}, ...[...relayed.values()].map((item) => item.events)),
+      ),
     };
     const armChild = spawn("bash", ["-lc", "exec \"$MX_WATCH_ARM_SCRIPT\" --restart"], {
       cwd: fmRoot,
@@ -412,6 +586,10 @@ export default function (pi: ExtensionAPI) {
       const predecessor = String(armChild.pid ?? "");
       if (classification.kind === "actionable") {
         retryFailures = 0;
+        const item: PendingRelay | undefined = classification.events
+          ? { content: wakeContent(classification.message, classification.events), events: classification.events, attempt: 0, observing: false, recoveryNeeded: false }
+          : undefined;
+        if (item) relayed.set(item.content, item);
         restoring = true;
         void (async () => {
           const failure = await restoreAfterActionableClose(predecessor);
@@ -420,14 +598,30 @@ export default function (pi: ExtensionAPI) {
           // Complete initial readiness only after the successor is verified.
           settleReadiness(!failure);
           if (stopping) return;
-          if (!failure && relayedWakeAlreadyHandled(classification.message)) return;
-          const message = failure ? `${classification.message}\n\n${failure}` : classification.message;
-          await sendWake(message);
+          if (item) {
+            if (relayedWakeAlreadyHandled(classification.message, item.events)) {
+              forgetRelay(item);
+              if (failure) surfaceFailure(failure);
+              return;
+            }
+            if (failure) {
+              relayed.delete(item.content);
+              item.content = wakeContent(`${classification.message}\n\n${failure}`, item.events);
+              relayed.set(item.content, item);
+            }
+            submitRelay(item);
+          } else if (failure || !relayedWakeAlreadyHandled(classification.message)) {
+            await sendWake(failure ? `${classification.message}\n\n${failure}` : classification.message);
+          }
         })().catch((error) => {
           settleReadiness(false);
-          const failure = `Pi follow-up delivery failed: ${String(error)}; durable wakes remain unfinished`;
-          retainFailure(failure);
-          notifyFailure(failure);
+          if (item) {
+            relayRecoveryNeeded(item, String(error));
+          } else {
+            const failure = `Pi follow-up delivery failed: ${String(error)}; durable wakes remain unfinished`;
+            retainFailure(failure);
+            notifyFailure(failure);
+          }
         });
         return;
       }
@@ -454,7 +648,10 @@ export default function (pi: ExtensionAPI) {
   // Pi awaits agent_end handlers before agent_settled and its turn-end guard.
   // The native lifecycle, rather than a model tool call, starts the first cycle.
   pi.on?.("agent_end", async (_event, ctx) => {
-    notifyFailure = (message) => ctx?.ui?.notify?.(message, "warning");
+    adoptContext(ctx);
+    for (const item of relayed.values()) {
+      if (relayedWakeAlreadyHandled("", item.events)) forgetRelay(item);
+    }
     if (automaticStarted || stopping || child || retryTimer || lockOwnership() !== "owned") return;
     const status = spawnSync(statusScript, ["--harness", "pi", "--status"], {
       encoding: "utf8", timeout: 3000, env: process.env,
@@ -481,7 +678,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on?.("session_start", (_event, ctx) => {
-    notifyFailure = (message) => ctx?.ui?.notify?.(message, "warning");
+    adoptContext(ctx);
     markLoaded();
   });
   pi.on?.("session_shutdown", () => {
@@ -492,7 +689,8 @@ export default function (pi: ExtensionAPI) {
   pi.registerCommand?.("mx-watch-arm-pi", {
     description: "Arm orchestrator watcher supervision through the Pi extension instead of foreground bash.",
     handler: async (_args, ctx) => {
-      const result = startArm();
+      adoptContext(ctx);
+      const result = repairRelay(ctx);
       ctx.ui.notify(result.message, result.ok ? "info" : "warning");
     },
   });
@@ -532,8 +730,8 @@ export default function (pi: ExtensionAPI) {
       refreshWatchToolShell(state, theme, context);
       return new Container();
     },
-    execute: async () => {
-      const result = startArm();
+    execute: async (_callId, _args, _signal, _update, ctx) => {
+      const result = repairRelay(ctx);
       return {
         content: [{ type: "text", text: result.message }],
         details: result,
