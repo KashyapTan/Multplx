@@ -12,10 +12,23 @@ use regex::RegexBuilder;
 use crate::command::{CommandOutput, CommandRequest, CommandRunner, SystemCommandRunner};
 use crate::facade::{
     AgentState, BackendError, BackendName, BackendTarget, Capability, CaptureRequest, ContainerId,
-    KillOutcome, LiveInventory, LiveTarget, NativeState, RuntimeBackend, SubmitRequest, TaskSpec,
+    KillOutcome, LiveInventory, LiveTarget, NativeState, RuntimeBackend, SubmitGuard,
+    SubmitRequest, TaskSpec,
 };
 
 const TMUX_OUTPUT_LIMIT: usize = 256 * 1024;
+
+/// Visible terminal cells and input location for the exact pane.
+pub struct TmuxInputScreen {
+    /// Styled viewport with one line per terminal row.
+    pub capture: Vec<u8>,
+    /// Zero-based cursor column.
+    pub x: usize,
+    /// Zero-based cursor row.
+    pub y: usize,
+    /// Viewport width in columns.
+    pub columns: usize,
+}
 
 /// tmux backend with an injectable bounded command runner.
 #[derive(Debug)]
@@ -179,6 +192,23 @@ impl<R: CommandRunner> TmuxBackend<R> {
         request: SubmitRequest<'_>,
         verify_foreground: &dyn Fn() -> bool,
     ) -> Result<ComposerState, BackendError> {
+        self.submit_guarded_paste(
+            target,
+            request,
+            SubmitGuard {
+                before_paste: verify_foreground,
+                before_enter: verify_foreground,
+            },
+        )
+    }
+
+    /// Stage and submit input with separate checks for the two operations.
+    pub fn submit_guarded_paste(
+        &mut self,
+        target: &BackendTarget,
+        request: SubmitRequest<'_>,
+        guard: SubmitGuard<'_>,
+    ) -> Result<ComposerState, BackendError> {
         self.ensure_tmux_target(target)?;
         if !target
             .endpoint()
@@ -198,7 +228,7 @@ impl<R: CommandRunner> TmuxBackend<R> {
             name.to_owned(),
             file.path().as_os_str().to_owned(),
         ])?;
-        let pasted = if verify_foreground() {
+        let pasted = if (guard.before_paste)() {
             self.success([
                 "paste-buffer".into(),
                 "-dpr".into(),
@@ -209,14 +239,14 @@ impl<R: CommandRunner> TmuxBackend<R> {
             ])
         } else {
             Err(BackendError::Command(
-                "the selected agent is no longer in the foreground".into(),
+                "the selected pane is no longer ready for input".into(),
             ))
         };
         if pasted.is_err() {
             let _ = self.run(["delete-buffer".into(), "-b".into(), name.to_owned()]);
         }
         pasted?;
-        self.submit_pasted(target, request, Some(verify_foreground))
+        self.submit_pasted(target, request, Some(guard.before_enter))
     }
 
     fn submit_pasted(
@@ -229,7 +259,7 @@ impl<R: CommandRunner> TmuxBackend<R> {
         for _ in 0..request.retries.max(1) {
             if verify_foreground.is_some_and(|verify| !verify()) {
                 return Err(BackendError::Command(
-                    "the selected agent left the foreground before submission".into(),
+                    "the selected pane could not be verified before Enter".into(),
                 ));
             }
             let entered = self.success(["send-keys", "-t", target.endpoint(), "Enter"]);
@@ -249,6 +279,51 @@ impl<R: CommandRunner> TmuxBackend<R> {
         } else {
             Ok(ComposerState::Pending)
         }
+    }
+
+    /// Read styled visible cells only while the recorded pane remains in input mode.
+    pub fn input_screen(
+        &mut self,
+        target: &BackendTarget,
+    ) -> Result<TmuxInputScreen, BackendError> {
+        self.ensure_tmux_target(target)?;
+        let format =
+            "#{pane_id} #{pane_dead} #{pane_in_mode} #{cursor_x} #{cursor_y} #{pane_width}";
+        let before = self.display(target, format)?;
+        let mut fields = before.split_whitespace();
+        let columns = || BackendError::Malformed("unverified tmux input coordinates".into());
+        if fields.next() != Some(target.endpoint())
+            || fields.next() != Some("0")
+            || fields.next() != Some("0")
+        {
+            return Err(columns());
+        }
+        let x = fields
+            .next()
+            .and_then(|n| n.parse().ok())
+            .ok_or_else(columns)?;
+        let y = fields
+            .next()
+            .and_then(|n| n.parse().ok())
+            .ok_or_else(columns)?;
+        let columns = fields
+            .next()
+            .and_then(|n| n.parse().ok())
+            .ok_or_else(columns)?;
+        let capture = self
+            .success(["capture-pane", "-e", "-p", "-t", target.endpoint()])?
+            .stdout;
+        if fields.next().is_some() || self.display(target, format)? != before {
+            return Err(BackendError::Malformed(
+                "tmux input changed during capture".into(),
+            ));
+        }
+        Ok(TmuxInputScreen {
+            capture,
+            x,
+            y,
+            columns,
+        })
     }
 
     /// Preserve the legacy adapter's best-effort, single-command kill behavior.

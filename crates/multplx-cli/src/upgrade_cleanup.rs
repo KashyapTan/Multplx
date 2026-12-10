@@ -813,6 +813,7 @@ mod tests {
                 task_id: "done".into(),
                 brief_revision: 1,
                 workflow_revision: None,
+                attempt: None,
                 question: "Choose?".into(),
                 answer: None,
             });

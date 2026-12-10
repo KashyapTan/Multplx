@@ -119,6 +119,9 @@ fn dispatch_pending(state: &Path) -> bool {
     retained_queue_entries(&state.join(DISPATCH_QUEUE_DIRECTORY))
 }
 
+/// Active, owner-local handoffs for accepted human answers.
+pub const ANSWER_DELIVERY_DIRECTORY: &str = "human-answer-pending";
+
 // Queue presence keeps its owning background consumer eligible even when all
 // task assignments and model wakes have settled. Contents remain exclusively
 // the queue owner's responsibility, including invalid or blocked records.
@@ -196,7 +199,7 @@ pub fn inspect(state: impl AsRef<Path>, grace: Duration, now: SystemTime) -> Sup
         })
     });
     let dispatch_pending = dispatch_pending(state);
-    let parent_channel_pending = ["parent-inbox", "parent-outbox"]
+    let parent_channel_pending = ["parent-inbox", "parent-outbox", ANSWER_DELIVERY_DIRECTORY]
         .iter()
         .any(|name| retained_queue_entries(&state.join(name)));
     SupervisionStatus {
@@ -267,7 +270,11 @@ mod tests {
     fn retained_parent_channel_work_needs_supervision_without_tasks_or_wakes() {
         let temp = tempfile::tempdir().unwrap();
         let observe = || inspect(temp.path(), Duration::from_secs(300), SystemTime::now());
-        for name in ["parent-inbox", "parent-outbox"] {
+        for name in [
+            "parent-inbox",
+            "parent-outbox",
+            super::ANSWER_DELIVERY_DIRECTORY,
+        ] {
             let directory = temp.path().join(name);
             fs::create_dir(&directory).unwrap();
             assert!(!observe().needed);

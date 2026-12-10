@@ -26,7 +26,7 @@ const MAX_RECORD_BYTES: usize = 1024 * 1024;
 const MAX_INSPECT_RECORDS: usize = 4096;
 const MAX_ACTIVE_RECORDS: usize = 4096;
 const MAX_SWEEP_RECORDS: usize = MAX_ACTIVE_RECORDS * 2;
-const LOCK_TIMEOUT: Duration = Duration::from_secs(2);
+pub(super) const LOCK_TIMEOUT: Duration = Duration::from_secs(2);
 const RECEIPT_ID_PREFIX_BYTES: usize = 64 - 1 - 24;
 
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
@@ -140,6 +140,8 @@ pub struct HumanAnswerRecord {
     pub recorded_epoch: u64,
     pub disposition: HumanAnswerDisposition,
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<super::answer_delivery::AnswerDelivery>,
 }
 
 /// Bind a human question to the same canonical task/brief transition that
@@ -162,15 +164,19 @@ pub fn bind_human_question(
     if let Some(existing) = task
         .schedule
         .decisions
-        .iter()
+        .iter_mut()
         .find(|decision| decision.id == question_id)
     {
         if existing.task_id != task.task_id
             || existing.brief_revision != brief_revision
             || existing.workflow_revision.as_deref() != workflow_revision
             || existing.question != question
+            || (existing.attempt.is_some() && existing.attempt != task.attempt)
         {
             return Err("human question identity conflicts with retained history".into());
+        }
+        if existing.answer.is_none() && existing.attempt.is_none() {
+            existing.attempt = task.attempt.clone();
         }
         return Ok(existing.clone());
     }
@@ -179,6 +185,7 @@ pub fn bind_human_question(
         task_id: task.task_id.clone(),
         brief_revision,
         workflow_revision: workflow_revision.map(str::to_owned),
+        attempt: task.attempt.clone(),
         question: question.to_owned(),
         answer: None,
     };
@@ -483,7 +490,7 @@ fn archive_delivered(path: &Path, record: &ParentOutcome) -> Result<(), String> 
     }
 }
 
-fn task_record(state: &Path, id: &str) -> Result<TaskRecord, String> {
+pub(super) fn task_record(state: &Path, id: &str) -> Result<TaskRecord, String> {
     TaskId::parse(id.to_owned()).map_err(|error| error.to_string())?;
     let bytes = read_bounded_regular(
         state.join(format!("{id}.meta")),
@@ -498,7 +505,7 @@ fn task_record(state: &Path, id: &str) -> Result<TaskRecord, String> {
     Ok(record)
 }
 
-fn record_state(record: &TaskRecord) -> Result<PathBuf, String> {
+pub(super) fn record_state(record: &TaskRecord) -> Result<PathBuf, String> {
     record
         .owner_state
         .as_deref()
@@ -1445,30 +1452,6 @@ pub fn pending_outcomes(state: &Path) -> Result<usize, String> {
     Ok(health.records_observed)
 }
 
-fn publish_human_answer_wake(
-    state: &Path,
-    record: &HumanAnswerRecord,
-    answer_path: &Path,
-) -> Result<(), String> {
-    let key = format!("human-answer-{}", record.answer_id);
-    multplx_core::wake::WakeQueue::new(state)
-        .append_once(
-            multplx_core::wake::WakeKind::Signal,
-            &key,
-            &format!(
-                "human-answer: task={} question={} brief={} answer-record={}",
-                record.task_id,
-                record.question_id,
-                record.brief_revision,
-                answer_path.display()
-            ),
-            SystemTime::now(),
-            &SystemProcessProbe::default(),
-        )
-        .map(|_| ())
-        .map_err(|error| error.to_string())
-}
-
 /// Record a human answer even when its target revision is stale.  Only an
 /// exact current question mutates the task; delayed or conflicting answers are
 /// retained as historical evidence for Phase 08 and the shared projection.
@@ -1483,7 +1466,11 @@ pub fn record_human_answer(
 ) -> Result<HumanAnswerRecord, String> {
     TaskId::parse(task_id.to_owned()).map_err(|error| error.to_string())?;
     TaskId::parse(answer_id.to_owned()).map_err(|error| error.to_string())?;
-    if question_id.is_empty() || answer.is_empty() || answer.contains(['\n', '\r']) {
+    if question_id.is_empty()
+        || answer.is_empty()
+        || answer.len() > 16 * 1024
+        || answer.chars().any(char::is_control)
+    {
         return Err("human answer requires a question and one-line answer".into());
     }
     let state = resolved(state)?;
@@ -1493,46 +1480,25 @@ pub fn record_human_answer(
         LOCK_TIMEOUT,
     )
     .map_err(|error| error.to_string())?;
-    let answer_path = state
-        .join("human-answers")
-        .join(task_id)
-        .join(format!("{answer_id}.json"));
-    let operation = format!("human-answer-{task_id}-{answer_id}");
+    use super::answer_delivery;
+    let answer_path = answer_delivery::answer_path(&state, task_id, answer_id);
+    let operation = answer_delivery::operation_id(task_id, answer_id);
+    if answer_delivery::transition_present(&state, &operation)? && !answer_path.is_file() {
+        multplx_core::filesystem::recover_transition(&state, &operation)
+            .map_err(|error| error.to_string())?;
+    }
     if answer_path.is_file() {
-        let existing: HumanAnswerRecord = serde_json::from_slice(
-            &read_bounded_regular(&answer_path, MAX_RECORD_BYTES)
-                .map_err(|error| error.to_string())?,
-        )
-        .map_err(|error| error.to_string())?;
-        if existing.schema_version != SCHEMA_VERSION
-            || existing.answer_id != answer_id
-            || existing.task_id != task_id
-            || existing.question_id != question_id
+        let existing = answer_delivery::read_answer(&state, task_id, answer_id)?;
+        if existing.question_id != question_id
             || existing.brief_revision != brief_revision
             || existing.workflow_revision.as_deref() != workflow_revision
             || existing.answer != answer
         {
             return Err("human answer identity conflicts with retained history".into());
         }
-        let receipt = state.join(".transitions").join(format!("{operation}.json"));
-        if receipt.is_file() {
-            let committed = serde_json::from_slice::<serde_json::Value>(
-                &read_bounded_regular(&receipt, 16 * 1024 * 1024)
-                    .map_err(|error| error.to_string())?,
-            )
-            .map_err(|error| error.to_string())?["committed"]
-                == true;
-            if !committed {
-                let writes = multplx_core::filesystem::read_transition_writes(&state, &operation)
-                    .map_err(|error| error.to_string())?;
-                multplx_core::filesystem::recoverable_transition(&state, &operation, &writes, None)
-                    .map_err(|error| error.to_string())?;
-            }
-        } else if existing.disposition == HumanAnswerDisposition::Accepted {
-            return Err("accepted human answer is missing its canonical transition receipt".into());
-        }
         if existing.disposition == HumanAnswerDisposition::Accepted {
-            publish_human_answer_wake(&state, &existing, &answer_path)?;
+            answer_delivery::recover_accepted(&state, &existing)?;
+            answer_delivery::notify_accepted(&state, &existing)?;
         }
         return Ok(existing);
     }
@@ -1557,11 +1523,13 @@ pub fn record_human_answer(
             && decision.brief_revision == brief_revision
             && decision.workflow_revision.as_deref() == workflow_revision
             && task.accepted_brief_revision == Some(brief_revision)
+            && (decision.attempt.is_none() || decision.attempt == task.attempt)
     });
+    let already_answered = decision.is_some_and(|decision| decision.answer.is_some());
     let conflict = decision
         .and_then(|decision| decision.answer.as_deref())
         .is_some_and(|old| old != answer);
-    let disposition = if current && !conflict {
+    let disposition = if current && !already_answered {
         HumanAnswerDisposition::Accepted
     } else {
         HumanAnswerDisposition::Historical
@@ -1570,12 +1538,15 @@ pub fn record_human_answer(
         (HumanAnswerDisposition::Historical, true) => {
             Some("question already has a different answer".into())
         }
+        (HumanAnswerDisposition::Historical, false) if current && already_answered => {
+            Some("question already has this answer".into())
+        }
         (HumanAnswerDisposition::Historical, false) => {
-            Some("answer targets a stale or unknown question revision".into())
+            Some("answer targets a stale or unknown question attempt or revision".into())
         }
         _ => None,
     };
-    let record = HumanAnswerRecord {
+    let mut record = HumanAnswerRecord {
         schema_version: SCHEMA_VERSION,
         answer_id: answer_id.to_owned(),
         task_id: task_id.to_owned(),
@@ -1586,7 +1557,12 @@ pub fn record_human_answer(
         recorded_epoch: now_epoch(),
         disposition,
         reason,
+        delivery: None,
     };
+    if record.disposition == HumanAnswerDisposition::Accepted {
+        let route = decision.and_then(|decision| decision.attempt.as_ref());
+        record.delivery = Some(answer_delivery::bind(&state, &task, &record, route)?);
+    }
     fs::create_dir_all(answer_path.parent().expect("answer parent"))
         .map_err(|error| error.to_string())?;
     let answer_bytes = serde_json::to_vec_pretty(&record).map_err(|error| error.to_string())?;
@@ -1603,7 +1579,10 @@ pub fn record_human_answer(
             .schedule
             .decisions
             .iter()
-            .filter(|decision| decision.brief_revision == brief_revision)
+            .filter(|decision| {
+                decision.brief_revision == brief_revision
+                    && (decision.attempt.is_none() || decision.attempt == task.attempt)
+            })
             .all(|decision| decision.answer.is_some());
         if resumes_wait && current_questions_answered {
             task.schedule.state = super::subagent_model::WorkState::Runnable;
@@ -1611,6 +1590,7 @@ pub fn record_human_answer(
         }
         let updated = super::subagent_model::write_meta(&text, &task)?;
         let writes = vec![
+            answer_delivery::intent_write(&state, &record)?,
             multplx_core::filesystem::TransitionWrite {
                 path: answer_path
                     .strip_prefix(&state)
@@ -1627,7 +1607,7 @@ pub fn record_human_answer(
         ];
         multplx_core::filesystem::recoverable_transition(&state, &operation, &writes, None)
             .map_err(|error| error.to_string())?;
-        publish_human_answer_wake(&state, &record, &answer_path)?;
+        answer_delivery::notify_accepted(&state, &record)?;
     } else if !answer_path.is_file() {
         atomic_replace(&answer_path, &answer_bytes, 0o600).map_err(|error| error.to_string())?;
     }
@@ -2994,7 +2974,7 @@ mod tests {
         assert!(
             fs::read_to_string(root.join("state/.wake-queue"))
                 .unwrap()
-                .contains("human-answer-answer-current")
+                .contains("human-answers/decision-task/answer-current.json")
         );
         let repeated = record_human_answer(
             &root.join("state"),

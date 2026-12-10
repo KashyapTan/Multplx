@@ -1776,6 +1776,15 @@ fn send_text_to(
     .map_err(|error| error.to_string())
 }
 
+fn reconcile_answer_deliveries(state: &Path, limit: usize) -> Result<(), String> {
+    multplx_domain::lifecycle::answer_delivery::reconcile(
+        state,
+        limit,
+        |task, message| Ok(workspace_message::answer_target(state, task, message)),
+        workspace_message::submit_answer,
+    )
+}
+
 struct SendResolution {
     target: multplx_backend::facade::BackendTarget,
     meta: Option<PathBuf>,
@@ -2008,6 +2017,14 @@ fn run_send_in_home(args: &[OsString], home: PathBuf, state: PathBuf) -> i32 {
         let existing = std::env::var("MX_PENDING_REPLY_EXISTING_CORR")
             .ok()
             .or_else(|| multplx_domain::lifecycle::pending_reply::routing_correlation(&message));
+        if existing.as_ref().is_some_and(|token| {
+            multplx_domain::lifecycle::pending_reply::is_answer_correlation(&state, token)
+        }) {
+            eprintln!(
+                "error: answer delivery is owner-managed; inspect its exact submission before recovery"
+            );
+            return 1;
+        }
         let corr = if existing.as_ref().is_some_and(|value| {
             multplx_domain::lifecycle::pending_reply::reusable(&state, value, &task)
         }) {
@@ -5384,6 +5401,23 @@ fn run_spawn(args: &[OsString]) -> i32 {
         let task_tmp = multplx_domain::lifecycle::spawn::task_temp_path(&context, &request)?;
         fs::create_dir_all(task_tmp.join("gotmp"))
             .map_err(|error_value| error_value.to_string())?;
+        let pi_worker_extension = context.state.join(format!("{}.pi-ext.ts", request.id));
+        if request.harness == "pi" && !request.private_home {
+            let marker = context.state.join(format!("{}.turn-ended", request.id));
+            let marker = serde_json::to_string(&marker).map_err(|error| error.to_string())?;
+            let extension = format!(
+                "import {{ execFile }} from \"node:child_process\";\n\
+                 export default function (pi) {{\n\
+                   pi.on(\"turn_end\", () => {{ execFile(\"touch\", [{marker}]); }});\n\
+                 }}\n"
+            );
+            multplx_core::filesystem::atomic_replace(
+                &pi_worker_extension,
+                extension.as_bytes(),
+                0o600,
+            )
+            .map_err(|error| error.to_string())?;
+        }
         let cursor_plugin = task_tmp.join("cursor-turnend-plugin");
         if request.harness == "cursor" {
             fs::create_dir_all(cursor_plugin.join(".cursor-plugin"))
@@ -5619,8 +5653,7 @@ fn run_spawn(args: &[OsString]) -> i32 {
                         )?
                     )
                 } else {
-                    launch_path_word(&context.state.join(format!("{}.pi-ext.ts", request.id)))
-                        .map(|path| format!("-e {path} "))?
+                    format!("-e {} ", launch_path_word(&pi_worker_extension)?)
                 },
                 launch_path_word(
                     &source_root.join(".pi/extensions/mx-native-delegation-observe.ts")
@@ -5724,7 +5757,9 @@ fn run_spawn(args: &[OsString]) -> i32 {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        if let Err(error) = workspace_message::record_launch_process(&task_tmp, &launch_identity) {
+        if let Err(error) =
+            workspace_message::record_launch_process(&task_tmp, &launch_identity, &request.harness)
+        {
             eprintln!("warning: direct workspace messaging could not bind this launch: {error}");
         }
         {
@@ -6551,7 +6586,7 @@ fn run_fast_forward(args: &[OsString]) -> i32 {
 }
 
 fn run_parent_channel(args: &[OsString]) -> i32 {
-    const USAGE: &str = "Inspect and advance this home's durable parent channel.\n\nUsage:\n  mx parent-channel inspect\n  mx parent-channel relay [--limit <count>]\n  mx parent-channel answer --task <id> --question <id> --brief-revision <n> [--workflow-revision <id>] --answer-id <id> --answer <one-line-text>\n\nRelay consumes only MX_HOME's own parent inbox/outbox and preserves each original outcome identity. Missing parent homes remain queued. Human answers update only the exact current question/revision; delayed answers are retained as historical evidence.\n";
+    const USAGE: &str = "Inspect and advance this home's durable parent channel.\n\nUsage:\n  mx parent-channel inspect\n  mx parent-channel relay [--limit <count>]\n  mx parent-channel answer --task <id> --question <id> --brief-revision <n> [--workflow-revision <id>] --answer-id <id> --answer <one-line-text>\n  mx parent-channel recover-answer <task-id> <answer-id> (--retry-unsent | --abandon) <submission-token>\n\nAnswers are delivered through the recorded current worker route. Inspect their delivery in task-model inspect --compact. Retry an uncertain submission only after verifying that no input was submitted and no answer text remains staged. Pass the exact submission token to abandon uncertainty, or the current correlation ID to abandon a pending, unstaged delivery. Abandonment retains the accepted decision and ends automatic delivery. Relay reconciles this home's answer deliveries and preserves original report identities.\n";
     let values = args
         .iter()
         .map(|value| value.to_str().map(str::to_owned))
@@ -6592,8 +6627,10 @@ fn run_parent_channel(args: &[OsString]) -> i32 {
                     return 2;
                 }
             };
-            multplx_domain::lifecycle::parent_channel::relay(&state, limit)
-                .and_then(|health| serde_json::to_string_pretty(&health).map_err(|e| e.to_string()))
+            multplx_domain::lifecycle::parent_channel::relay(&state, limit).and_then(|health| {
+                reconcile_answer_deliveries(&state, limit.min(8))?;
+                serde_json::to_string_pretty(&health).map_err(|error| error.to_string())
+            })
         }
         "answer" => {
             let mut task = None;
@@ -6637,8 +6674,35 @@ fn run_parent_channel(args: &[OsString]) -> i32 {
                 &answer_id,
                 &answer,
             )
-            .and_then(|record| serde_json::to_string_pretty(&record).map_err(|e| e.to_string()))
+            .and_then(|record| {
+                let delivery =
+                    multplx_domain::lifecycle::answer_delivery::inspect_answer(&state, &record)?;
+                let mut value = serde_json::to_value(record).map_err(|error| error.to_string())?;
+                value["delivery"] =
+                    serde_json::to_value(delivery).map_err(|error| error.to_string())?;
+                serde_json::to_string_pretty(&value).map_err(|error| error.to_string())
+            })
         }
+        "recover-answer" => match values.as_slice() {
+            [_, task, answer, action, token]
+                if matches!(action.as_str(), "--retry-unsent" | "--abandon") =>
+            {
+                multplx_domain::lifecycle::answer_delivery::recover(
+                    &state,
+                    task,
+                    answer,
+                    token,
+                    action == "--retry-unsent",
+                )
+                .and_then(|view| {
+                    serde_json::to_string_pretty(&view).map_err(|error| error.to_string())
+                })
+            }
+            _ => {
+                eprint!("{USAGE}");
+                return 2;
+            }
+        },
         _ => {
             eprint!("{USAGE}");
             return 2;

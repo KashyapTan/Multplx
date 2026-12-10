@@ -545,15 +545,32 @@ fn needs_decision_report_records_revision_bound_question_and_answer() {
     assert!(
         fs::read_to_string(home.join("state/.wake-queue"))
             .expect("answer wake")
-            .contains("human-answer-answer-one")
+            .contains("human-answers/decision-worker/answer-one.json")
     );
 
     let accepted_path = home.join("state/human-answers/decision-worker/answer-one.json");
     let accepted_bytes = fs::read(&accepted_path).expect("accepted answer record");
     let wake_before_retry = fs::read(home.join("state/.wake-queue")).expect("wake queue");
-    let receipt = home.join("state/.transitions/human-answer-decision-worker-answer-one.json");
+    let receipt = fs::read_dir(home.join("state/.transitions"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("human-answer-v2-")
+        })
+        .expect("answer transition");
     let mut unfinished: serde_json::Value =
         serde_json::from_slice(&fs::read(&receipt).expect("answer transition")).unwrap();
+    // Recreate the pre-commit bytes. The watcher only updates the active
+    // intent's notification marker after the accepted transition commits.
+    let operation = receipt.file_stem().unwrap().to_str().unwrap();
+    let writes = multplx_core::filesystem::read_transition_writes(&home.join("state"), operation)
+        .expect("answer writes");
+    let intent = &writes[0];
+    assert!(intent.path.starts_with("human-answer-pending"));
+    fs::write(home.join("state").join(&intent.path), &intent.after).unwrap();
     unfinished["committed"] = false.into();
     fs::write(&receipt, serde_json::to_vec(&unfinished).unwrap()).unwrap();
 
@@ -1595,6 +1612,7 @@ fn parent_recovery_outcomes_preserve_provenance_and_never_complete_or_answer() {
             task_id: "worker".into(),
             brief_revision: 1,
             workflow_revision: None,
+            attempt: None,
             question: "choose".into(),
             answer: None,
         });
