@@ -15,6 +15,7 @@ use multplx_core::filesystem::{atomic_replace, read_bounded_regular};
 use multplx_core::identifiers::TaskId;
 use multplx_core::locks::DirectoryLock;
 use multplx_core::process::{ProcessProbe, SystemProcessProbe};
+use multplx_core::wake::{WakeInboxItem, WakeKind, WakeRecord};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -25,7 +26,8 @@ const MAX_RECORD_BYTES: usize = 1024 * 1024;
 const MAX_INSPECT_RECORDS: usize = 4096;
 const MAX_ACTIVE_RECORDS: usize = 4096;
 const MAX_SWEEP_RECORDS: usize = MAX_ACTIVE_RECORDS * 2;
-const LOCK_TIMEOUT: Duration = Duration::from_secs(2);
+pub(super) const LOCK_TIMEOUT: Duration = Duration::from_secs(2);
+const RECEIPT_ID_PREFIX_BYTES: usize = 64 - 1 - 24;
 
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "kebab-case")]
@@ -138,6 +140,8 @@ pub struct HumanAnswerRecord {
     pub recorded_epoch: u64,
     pub disposition: HumanAnswerDisposition,
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<super::answer_delivery::AnswerDelivery>,
 }
 
 /// Bind a human question to the same canonical task/brief transition that
@@ -160,15 +164,19 @@ pub fn bind_human_question(
     if let Some(existing) = task
         .schedule
         .decisions
-        .iter()
+        .iter_mut()
         .find(|decision| decision.id == question_id)
     {
         if existing.task_id != task.task_id
             || existing.brief_revision != brief_revision
             || existing.workflow_revision.as_deref() != workflow_revision
             || existing.question != question
+            || (existing.attempt.is_some() && existing.attempt != task.attempt)
         {
             return Err("human question identity conflicts with retained history".into());
+        }
+        if existing.answer.is_none() && existing.attempt.is_none() {
+            existing.attempt = task.attempt.clone();
         }
         return Ok(existing.clone());
     }
@@ -177,6 +185,7 @@ pub fn bind_human_question(
         task_id: task.task_id.clone(),
         brief_revision,
         workflow_revision: workflow_revision.map(str::to_owned),
+        attempt: task.attempt.clone(),
         question: question.to_owned(),
         answer: None,
     };
@@ -222,6 +231,27 @@ fn inbox(state: &Path) -> PathBuf {
     state.join("parent-inbox")
 }
 
+fn lock_ingress(state: &Path) -> Result<DirectoryLock, String> {
+    DirectoryLock::acquire_wait(
+        state.join(".parent-channel-ingress.lock"),
+        &SystemProcessProbe::default(),
+        LOCK_TIMEOUT,
+    )
+    .map_err(|error| error.to_string())
+}
+
+fn lock_inbox_directory(directory: &Path) -> Result<Option<DirectoryLock>, String> {
+    directory
+        .parent()
+        .filter(|_| {
+            directory
+                .file_name()
+                .is_some_and(|name| name == "parent-inbox")
+        })
+        .map(lock_ingress)
+        .transpose()
+}
+
 fn record_path(directory: &Path, message_id: &str) -> Result<PathBuf, String> {
     TaskId::parse(message_id.to_owned()).map_err(|error| error.to_string())?;
     Ok(directory.join(format!("{message_id}.json")))
@@ -239,8 +269,11 @@ fn inbox_record_id(outcome: &ParentOutcome) -> Result<String, String> {
         return Ok(derived);
     }
     let digest = format!("{:x}", Sha256::digest(derived.as_bytes()));
-    let prefix_bytes = 64 - 1 - 24;
-    Ok(format!("{}-{}", &derived[..prefix_bytes], &digest[..24]))
+    Ok(format!(
+        "{}-{}",
+        &derived[..RECEIPT_ID_PREFIX_BYTES],
+        &digest[..24]
+    ))
 }
 
 fn inbox_record_path(directory: &Path, outcome: &ParentOutcome) -> Result<PathBuf, String> {
@@ -366,6 +399,10 @@ fn write_immutable(path: &Path, record: &ParentOutcome) -> Result<(), String> {
 }
 
 fn rewrite(path: &Path, record: &ParentOutcome) -> Result<(), String> {
+    let directory = path
+        .parent()
+        .ok_or("parent-channel record has no directory")?;
+    let _ingress = lock_inbox_directory(directory)?;
     atomic_replace(
         path,
         &serde_json::to_vec_pretty(record).map_err(|error| error.to_string())?,
@@ -381,6 +418,7 @@ fn archive_delivered(path: &Path, record: &ParentOutcome) -> Result<(), String> 
     let state = directory
         .parent()
         .ok_or("parent-channel record has no state")?;
+    let _ingress = lock_inbox_directory(directory)?;
     let direction = directory
         .file_name()
         .and_then(|value| value.to_str())
@@ -452,7 +490,7 @@ fn archive_delivered(path: &Path, record: &ParentOutcome) -> Result<(), String> 
     }
 }
 
-fn task_record(state: &Path, id: &str) -> Result<TaskRecord, String> {
+pub(super) fn task_record(state: &Path, id: &str) -> Result<TaskRecord, String> {
     TaskId::parse(id.to_owned()).map_err(|error| error.to_string())?;
     let bytes = read_bounded_regular(
         state.join(format!("{id}.meta")),
@@ -467,7 +505,7 @@ fn task_record(state: &Path, id: &str) -> Result<TaskRecord, String> {
     Ok(record)
 }
 
-fn record_state(record: &TaskRecord) -> Result<PathBuf, String> {
+pub(super) fn record_state(record: &TaskRecord) -> Result<PathBuf, String> {
     record
         .owner_state
         .as_deref()
@@ -865,6 +903,118 @@ fn packet_for_next_hop(incoming: &ParentOutcome, state: &Path) -> Result<ParentO
     })
 }
 
+fn root_notification_payload(event: &MessageEnvelope) -> String {
+    if matches!(
+        event.kind.as_str(),
+        "working" | "paused" | "blocked" | "needs-decision" | "done" | "failed" | "resolved"
+    ) {
+        format!(
+            "report: message={} task={} state={} brief={} summary={}",
+            event.message_id,
+            event.task_id,
+            event.kind,
+            event.brief_revision.unwrap_or_default(),
+            event.summary
+        )
+    } else {
+        format!(
+            "parent-outcome: message={} task={} kind={} summary={}",
+            event.message_id, event.task_id, event.kind, event.summary
+        )
+    }
+}
+
+fn original_sender(outcome: &ParentOutcome) -> (&str, &str) {
+    outcome
+        .hops
+        .first()
+        .map(|hop| (hop.sender_id.as_str(), hop.sender_state.as_str()))
+        .unwrap_or((&outcome.route.sender_id, &outcome.route.sender_state))
+}
+
+/// Match pending wakes to root inbox records or retained delivery receipts.
+/// Read the original reporter's revision from the frozen route, including
+/// shared coordinator states. Same-home reports already have a status path.
+pub fn current_relayed_wakes(state: &Path, pending: &[WakeInboxItem]) -> BTreeSet<u64> {
+    let mut candidates = pending
+        .iter()
+        .filter(|item| item.record.kind == WakeKind::Signal)
+        .filter_map(|item| {
+            let id = item.record.key.strip_prefix("message-")?;
+            TaskId::parse(id).ok()?;
+            Some((id, &item.record))
+        })
+        .collect::<BTreeMap<_, _>>();
+    let mut current = BTreeSet::new();
+    if candidates.is_empty() {
+        return current;
+    }
+    for (directory, prefix) in [
+        (inbox(state), ""),
+        (state.join("parent-receipts"), "parent-inbox-"),
+    ] {
+        let Ok(entries) = fs::read_dir(directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(stem) = name
+                .to_str()
+                .and_then(|name| name.strip_prefix(prefix)?.strip_suffix(".json"))
+            else {
+                continue;
+            };
+            // Receipt filenames may have a truncated prefix for long IDs.
+            if !candidates
+                .keys()
+                .any(|id| stem.starts_with(&id[..id.len().min(RECEIPT_ID_PREFIX_BYTES)]))
+            {
+                continue;
+            }
+            let Ok(outcome) = read_outcome(&entry.path()) else {
+                continue;
+            };
+            let Some(wake) = candidates.get(outcome.event.message_id.as_str()) else {
+                continue;
+            };
+            let (sender, sender_state) = original_sender(&outcome);
+            let sender_state = Path::new(sender_state);
+            let expected = WakeRecord::new(
+                wake.epoch,
+                wake.sequence,
+                WakeKind::Signal,
+                &wake.key,
+                &root_notification_payload(&outcome.event),
+            );
+            if **wake != expected
+                || outcome.route.recipient_id != outcome.route.root_id
+                || !same_path(Path::new(&outcome.route.recipient_state), state)
+                || validate_route_target(&outcome.route).is_err()
+                || sender != outcome.event.task_id
+                || same_path(sender_state, state)
+            {
+                continue;
+            }
+            if let Ok(task) = task_record(sender_state, sender)
+                && let Some(parent) = task.parent_id.as_deref()
+                && task.root_id.as_deref() == Some(outcome.route.root_id.as_str())
+                && record_state(&task).is_ok_and(|path| same_path(&path, sender_state))
+                && outcome
+                    .event
+                    .validate_current(&task, sender, parent)
+                    .is_ok()
+            {
+                current.insert(wake.sequence);
+                candidates.remove(outcome.event.message_id.as_str());
+                if candidates.is_empty() {
+                    return current;
+                }
+            }
+        }
+    }
+    current
+}
+
 fn promote_inbox_record(state: &Path, path: &Path) -> Result<bool, String> {
     let mut incoming = read_outcome(path)?;
     if incoming.delivery == DeliveryState::Delivered {
@@ -879,42 +1029,17 @@ fn promote_inbox_record(state: &Path, path: &Path) -> Result<bool, String> {
         rewrite(path, &incoming)?;
     }
     if incoming.route.recipient_id == incoming.route.root_id {
-        let payload = if matches!(
-            incoming.event.kind.as_str(),
-            "working" | "paused" | "blocked" | "needs-decision" | "done" | "failed" | "resolved"
-        ) {
-            format!(
-                "report: message={} task={} state={} brief={} summary={}",
-                incoming.event.message_id,
-                incoming.event.task_id,
-                incoming.event.kind,
-                incoming.event.brief_revision.unwrap_or_default(),
-                incoming.event.summary
-            )
-        } else {
-            format!(
-                "parent-outcome: message={} task={} kind={} summary={}",
-                incoming.event.message_id,
-                incoming.event.task_id,
-                incoming.event.kind,
-                incoming.event.summary
-            )
-        };
         // Relaying replaces the route with each coordinator's route. The
         // first receipt retains the original reporting task's authoritative state.
-        let (sender_id, sender_state) = incoming
-            .hops
-            .first()
-            .map(|hop| (&hop.sender_id, &hop.sender_state))
-            .unwrap_or((&incoming.route.sender_id, &incoming.route.sender_state));
-        if sender_id != &incoming.event.task_id {
+        let (sender_id, sender_state) = original_sender(&incoming);
+        if sender_id != incoming.event.task_id {
             return Err("parent outcome original sender conflicts with reporting task".into());
         }
         crate::operational_input::publish_report_notification_from(
             state,
             Path::new(sender_state),
             &incoming.event,
-            &payload,
+            &root_notification_payload(&incoming.event),
             SystemTime::now(),
             &SystemProcessProbe::default(),
         )?;
@@ -951,13 +1076,10 @@ fn deliver_outbox_record_with_fault(path: &Path, fault_after_inbox: bool) -> Res
             target
         }
     };
-    let _ingress_lock = DirectoryLock::acquire_wait(
-        target.join(".parent-channel-ingress.lock"),
-        &SystemProcessProbe::default(),
-        LOCK_TIMEOUT,
-    )
-    .map_err(|error| error.to_string())?;
-    write_immutable(&inbox_record_path(&inbox(&target), &outgoing)?, &outgoing)?;
+    {
+        let _ingress = lock_ingress(&target)?;
+        write_immutable(&inbox_record_path(&inbox(&target), &outgoing)?, &outgoing)?;
+    }
     if fault_after_inbox {
         return Err("injected parent-channel fault after inbox publication".into());
     }
@@ -1003,6 +1125,18 @@ fn records(directory: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(paths)
 }
 
+fn inbox_records(state: &Path) -> Result<Vec<PathBuf>, String> {
+    let directory = inbox(state);
+    if !directory.try_exists().map_err(|error| error.to_string())? {
+        return Ok(Vec::new());
+    }
+    // An atomic publisher may have a temporary file in this directory.
+    // Snapshot under the publication lock and release it before relay can
+    // send to a different home's inbox.
+    let _ingress = lock_ingress(state)?;
+    records(&directory)
+}
+
 fn inspect_unlocked(state: &Path) -> Result<ParentChannelHealth, String> {
     let mut health = ParentChannelHealth {
         observed_epoch: now_epoch(),
@@ -1014,7 +1148,7 @@ fn inspect_unlocked(state: &Path) -> Result<ParentChannelHealth, String> {
         health.archived_inbox = counters.inbox;
         health.delivered_outbox = usize::try_from(counters.outbox).unwrap_or(usize::MAX);
     }
-    let inbox_records = records(&inbox(state))?;
+    let inbox_records = inbox_records(state)?;
     let outbox_records = records(&outbox(state))?;
     let total = inbox_records.len().saturating_add(outbox_records.len());
     health.scan_truncated = total > MAX_INSPECT_RECORDS;
@@ -1081,7 +1215,7 @@ pub fn relay(state: &Path, limit: usize) -> Result<ParentChannelHealth, String> 
     .map_err(|error| error.to_string())?;
     let mut progressed = 0;
     let mut last_error = None;
-    let candidates = records(&inbox(&state))?
+    let candidates = inbox_records(&state)?
         .into_iter()
         .map(|path| {
             (
@@ -1318,30 +1452,6 @@ pub fn pending_outcomes(state: &Path) -> Result<usize, String> {
     Ok(health.records_observed)
 }
 
-fn publish_human_answer_wake(
-    state: &Path,
-    record: &HumanAnswerRecord,
-    answer_path: &Path,
-) -> Result<(), String> {
-    let key = format!("human-answer-{}", record.answer_id);
-    multplx_core::wake::WakeQueue::new(state)
-        .append_once(
-            multplx_core::wake::WakeKind::Signal,
-            &key,
-            &format!(
-                "human-answer: task={} question={} brief={} answer-record={}",
-                record.task_id,
-                record.question_id,
-                record.brief_revision,
-                answer_path.display()
-            ),
-            SystemTime::now(),
-            &SystemProcessProbe::default(),
-        )
-        .map(|_| ())
-        .map_err(|error| error.to_string())
-}
-
 /// Record a human answer even when its target revision is stale.  Only an
 /// exact current question mutates the task; delayed or conflicting answers are
 /// retained as historical evidence for Phase 08 and the shared projection.
@@ -1356,7 +1466,11 @@ pub fn record_human_answer(
 ) -> Result<HumanAnswerRecord, String> {
     TaskId::parse(task_id.to_owned()).map_err(|error| error.to_string())?;
     TaskId::parse(answer_id.to_owned()).map_err(|error| error.to_string())?;
-    if question_id.is_empty() || answer.is_empty() || answer.contains(['\n', '\r']) {
+    if question_id.is_empty()
+        || answer.is_empty()
+        || answer.len() > 16 * 1024
+        || answer.chars().any(char::is_control)
+    {
         return Err("human answer requires a question and one-line answer".into());
     }
     let state = resolved(state)?;
@@ -1366,46 +1480,25 @@ pub fn record_human_answer(
         LOCK_TIMEOUT,
     )
     .map_err(|error| error.to_string())?;
-    let answer_path = state
-        .join("human-answers")
-        .join(task_id)
-        .join(format!("{answer_id}.json"));
-    let operation = format!("human-answer-{task_id}-{answer_id}");
+    use super::answer_delivery;
+    let answer_path = answer_delivery::answer_path(&state, task_id, answer_id);
+    let operation = answer_delivery::operation_id(task_id, answer_id);
+    if answer_delivery::transition_present(&state, &operation)? && !answer_path.is_file() {
+        multplx_core::filesystem::recover_transition(&state, &operation)
+            .map_err(|error| error.to_string())?;
+    }
     if answer_path.is_file() {
-        let existing: HumanAnswerRecord = serde_json::from_slice(
-            &read_bounded_regular(&answer_path, MAX_RECORD_BYTES)
-                .map_err(|error| error.to_string())?,
-        )
-        .map_err(|error| error.to_string())?;
-        if existing.schema_version != SCHEMA_VERSION
-            || existing.answer_id != answer_id
-            || existing.task_id != task_id
-            || existing.question_id != question_id
+        let existing = answer_delivery::read_answer(&state, task_id, answer_id)?;
+        if existing.question_id != question_id
             || existing.brief_revision != brief_revision
             || existing.workflow_revision.as_deref() != workflow_revision
             || existing.answer != answer
         {
             return Err("human answer identity conflicts with retained history".into());
         }
-        let receipt = state.join(".transitions").join(format!("{operation}.json"));
-        if receipt.is_file() {
-            let committed = serde_json::from_slice::<serde_json::Value>(
-                &read_bounded_regular(&receipt, 16 * 1024 * 1024)
-                    .map_err(|error| error.to_string())?,
-            )
-            .map_err(|error| error.to_string())?["committed"]
-                == true;
-            if !committed {
-                let writes = multplx_core::filesystem::read_transition_writes(&state, &operation)
-                    .map_err(|error| error.to_string())?;
-                multplx_core::filesystem::recoverable_transition(&state, &operation, &writes, None)
-                    .map_err(|error| error.to_string())?;
-            }
-        } else if existing.disposition == HumanAnswerDisposition::Accepted {
-            return Err("accepted human answer is missing its canonical transition receipt".into());
-        }
         if existing.disposition == HumanAnswerDisposition::Accepted {
-            publish_human_answer_wake(&state, &existing, &answer_path)?;
+            answer_delivery::recover_accepted(&state, &existing)?;
+            answer_delivery::notify_accepted(&state, &existing)?;
         }
         return Ok(existing);
     }
@@ -1430,11 +1523,13 @@ pub fn record_human_answer(
             && decision.brief_revision == brief_revision
             && decision.workflow_revision.as_deref() == workflow_revision
             && task.accepted_brief_revision == Some(brief_revision)
+            && (decision.attempt.is_none() || decision.attempt == task.attempt)
     });
+    let already_answered = decision.is_some_and(|decision| decision.answer.is_some());
     let conflict = decision
         .and_then(|decision| decision.answer.as_deref())
         .is_some_and(|old| old != answer);
-    let disposition = if current && !conflict {
+    let disposition = if current && !already_answered {
         HumanAnswerDisposition::Accepted
     } else {
         HumanAnswerDisposition::Historical
@@ -1443,12 +1538,15 @@ pub fn record_human_answer(
         (HumanAnswerDisposition::Historical, true) => {
             Some("question already has a different answer".into())
         }
+        (HumanAnswerDisposition::Historical, false) if current && already_answered => {
+            Some("question already has this answer".into())
+        }
         (HumanAnswerDisposition::Historical, false) => {
-            Some("answer targets a stale or unknown question revision".into())
+            Some("answer targets a stale or unknown question attempt or revision".into())
         }
         _ => None,
     };
-    let record = HumanAnswerRecord {
+    let mut record = HumanAnswerRecord {
         schema_version: SCHEMA_VERSION,
         answer_id: answer_id.to_owned(),
         task_id: task_id.to_owned(),
@@ -1459,7 +1557,12 @@ pub fn record_human_answer(
         recorded_epoch: now_epoch(),
         disposition,
         reason,
+        delivery: None,
     };
+    if record.disposition == HumanAnswerDisposition::Accepted {
+        let route = decision.and_then(|decision| decision.attempt.as_ref());
+        record.delivery = Some(answer_delivery::bind(&state, &task, &record, route)?);
+    }
     fs::create_dir_all(answer_path.parent().expect("answer parent"))
         .map_err(|error| error.to_string())?;
     let answer_bytes = serde_json::to_vec_pretty(&record).map_err(|error| error.to_string())?;
@@ -1476,7 +1579,10 @@ pub fn record_human_answer(
             .schedule
             .decisions
             .iter()
-            .filter(|decision| decision.brief_revision == brief_revision)
+            .filter(|decision| {
+                decision.brief_revision == brief_revision
+                    && (decision.attempt.is_none() || decision.attempt == task.attempt)
+            })
             .all(|decision| decision.answer.is_some());
         if resumes_wait && current_questions_answered {
             task.schedule.state = super::subagent_model::WorkState::Runnable;
@@ -1484,6 +1590,7 @@ pub fn record_human_answer(
         }
         let updated = super::subagent_model::write_meta(&text, &task)?;
         let writes = vec![
+            answer_delivery::intent_write(&state, &record)?,
             multplx_core::filesystem::TransitionWrite {
                 path: answer_path
                     .strip_prefix(&state)
@@ -1500,7 +1607,7 @@ pub fn record_human_answer(
         ];
         multplx_core::filesystem::recoverable_transition(&state, &operation, &writes, None)
             .map_err(|error| error.to_string())?;
-        publish_human_answer_wake(&state, &record, &answer_path)?;
+        answer_delivery::notify_accepted(&state, &record)?;
     } else if !answer_path.is_file() {
         atomic_replace(&answer_path, &answer_bytes, 0o600).map_err(|error| error.to_string())?;
     }
@@ -1570,6 +1677,44 @@ mod tests {
             acknowledgement: Acknowledgement::Pending,
             automatic_wake: None,
         }
+    }
+
+    #[test]
+    fn relay_snapshots_the_inbox_after_ingress_publication_and_rejects_foreign_entries() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("root");
+        let child = temp.path().join("child");
+        let state = root.join("state");
+        let child_state = child.join("state");
+        fs::create_dir_all(inbox(&state)).unwrap();
+        let worker = task("worker", &child, &root_id(&root), &root, &state, &root);
+        write_task(&child_state, &worker);
+        let event = envelope(&worker, "concurrent-ingress", "needs-decision");
+        let prepared = prepare_outcome(&child_state, &event).unwrap();
+
+        let publisher = lock_ingress(&state).unwrap();
+        let staging = inbox(&state).join(".mx-atomic.staging");
+        fs::write(&staging, serde_json::to_vec(&prepared).unwrap()).unwrap();
+        let blocked = relay(&state, 1).unwrap_err();
+        assert!(blocked.contains("lock is held"), "{blocked}");
+        assert!(!state.join(".wake-queue").exists());
+        fs::rename(
+            &staging,
+            inbox_record_path(&inbox(&state), &prepared).unwrap(),
+        )
+        .unwrap();
+        drop(publisher);
+
+        assert_eq!(relay(&state, 1).unwrap().relayed_this_tick, 1);
+        assert_eq!(
+            crate::operational_input::read_message_envelope(&state, &event.message_id).unwrap(),
+            event
+        );
+        let foreign = inbox(&state).join("foreign");
+        fs::write(&foreign, b"unknown record").unwrap();
+        let error = relay(&state, 1).unwrap_err();
+        assert!(error.contains("queue contains a foreign entry"), "{error}");
+        assert_eq!(fs::read(&foreign).unwrap(), b"unknown record");
     }
 
     #[test]
@@ -2829,7 +2974,7 @@ mod tests {
         assert!(
             fs::read_to_string(root.join("state/.wake-queue"))
                 .unwrap()
-                .contains("human-answer-answer-current")
+                .contains("human-answers/decision-task/answer-current.json")
         );
         let repeated = record_human_answer(
             &root.join("state"),

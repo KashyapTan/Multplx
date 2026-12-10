@@ -109,7 +109,9 @@ Rejected stale-attempt or stale-brief reports and retries of an already committe
 
 A worker `resolved` status does not record a human answer.
 Report receipts expose `pending_human_decisions` and `decision_owner_state`; an unresolved keyed resolution also prints the required parent action.
-The parent records the exact task/question/brief answer with `mx parent-channel answer` in that owning home before conveying the choice to the worker; see [scoped coordinator decision routing](scoped-coordinators.md#durable-communication).
+The parent records the exact task, question and brief answer with `mx parent-channel answer` in the owning home.
+The owning watcher handles worker delivery and tracks the exact correlated response.
+See [scoped coordinator decision routing](scoped-coordinators.md#durable-communication) for delivery states and recovery.
 Request answers have a separate explicit disposition.
 For an informational request, use `--state working --correlation-id TOKEN --reply-disposition answered`, or `state: "working"`, `correlation_id` and `reply_disposition: "answered"` in `report_status`.
 `acknowledged` confirms receipt and keeps the request outstanding; omitting the disposition preserves ordinary status behavior.

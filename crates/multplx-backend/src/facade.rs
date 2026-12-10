@@ -221,6 +221,15 @@ pub struct SubmitRequest<'a> {
     pub settle: Duration,
 }
 
+/// Read-only checks immediately before the two terminal input operations.
+#[derive(Clone, Copy)]
+pub struct SubmitGuard<'a> {
+    /// Verify the pane can accept staging.
+    pub before_paste: &'a dyn Fn() -> bool,
+    /// Verify the pane can submit the staged input.
+    pub before_enter: &'a dyn Fn() -> bool,
+}
+
 /// Recovery-grade endpoint state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AgentState {

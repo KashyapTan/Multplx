@@ -221,6 +221,20 @@ pub struct WakeInboxItem {
     pub acknowledged_at: Option<u64>,
 }
 
+impl WakeInboxItem {
+    fn pending(record: WakeRecord) -> Self {
+        Self {
+            schema: INBOX_SCHEMA.to_owned(),
+            event_id: WakeQueue::event_id(record.sequence),
+            record,
+            claim: None,
+            disposition: None,
+            disposition_history: Vec::new(),
+            acknowledged_at: None,
+        }
+    }
+}
+
 impl WakeRecord {
     /// Construct with delimiter-scrubbed text fields.
     #[must_use]
@@ -663,15 +677,7 @@ impl WakeQueue {
                 }
                 continue;
             }
-            self.write_item(&WakeInboxItem {
-                schema: INBOX_SCHEMA.to_owned(),
-                event_id,
-                record: record.clone(),
-                claim: None,
-                disposition: None,
-                disposition_history: Vec::new(),
-                acknowledged_at: None,
-            })?;
+            self.write_item(&WakeInboxItem::pending(record.clone()))?;
         }
         atomic_replace(&self.queue, b"", 0o600)?;
         Ok(records.len())
@@ -1056,6 +1062,30 @@ impl WakeQueue {
             .collect())
     }
 
+    /// Observe work that has not been acknowledged, including rows awaiting ingestion.
+    /// Read the queue first: ingestion writes inbox items before clearing the queue.
+    /// If both copies are visible, the inbox's claim and disposition take precedence.
+    pub fn observe_pending_items(&self) -> Result<Vec<WakeInboxItem>> {
+        let queued = match read_bounded_regular(&self.queue, MAX_QUEUE_BYTES) {
+            Ok(bytes) => coalesce_inbox_records(&parse_queue_bytes(&bytes)?),
+            Err(CoreError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+                Vec::new()
+            }
+            Err(error) => return Err(error),
+        };
+        let mut items = queued
+            .into_iter()
+            .map(|record| (record.sequence, WakeInboxItem::pending(record)))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        for (_, item) in self.scan_items_locked()? {
+            items.insert(item.record.sequence, item);
+        }
+        Ok(items
+            .into_values()
+            .filter(|item| item.acknowledged_at.is_none())
+            .collect())
+    }
+
     /// Count events that still need handling or a retained waiting continuation.
     pub fn unfinished_count(&self, processes: &impl ProcessProbe) -> Result<usize> {
         let _lock = DirectoryLock::acquire_wait(&self.lock, processes, Duration::from_secs(5))?;
@@ -1144,7 +1174,22 @@ impl WakeQueue {
         now: SystemTime,
         processes: &impl ProcessProbe,
     ) -> Result<(WakeRecord, bool)> {
+        self.append_once_matching_legacy(kind, key, payload, None, now, processes)
+    }
+
+    /// Reuse a legacy key only when its complete payload matches; another
+    /// event using that old key cannot conflict with a distinct new identity.
+    pub fn append_once_matching_legacy(
+        &self,
+        kind: WakeKind,
+        key: &str,
+        payload: &str,
+        legacy_key: Option<&str>,
+        now: SystemTime,
+        processes: &impl ProcessProbe,
+    ) -> Result<(WakeRecord, bool)> {
         let key = clean_field(key);
+        let payload = clean_field(payload);
         let _lock = DirectoryLock::acquire_wait(&self.lock, processes, Duration::from_secs(5))?;
         let queued = match read_bounded_regular(&self.queue, MAX_QUEUE_BYTES) {
             Ok(bytes) => parse_queue_bytes(&bytes)?,
@@ -1153,31 +1198,27 @@ impl WakeQueue {
             }
             Err(error) => return Err(error),
         };
-        if let Some(record) = queued
-            .into_iter()
-            .find(|record| record.kind == kind && record.key == key)
-        {
-            if record.payload != clean_field(payload) {
+        let matches_identity = |record: &WakeRecord| {
+            record.kind == kind
+                && (record.key == key
+                    || (legacy_key == Some(record.key.as_str()) && record.payload == payload))
+        };
+        let existing = if let Some(record) = queued.into_iter().find(matches_identity) {
+            Some(record)
+        } else {
+            self.scan_items_locked()?
+                .into_iter()
+                .map(|(_, item)| item.record)
+                .find(matches_identity)
+        };
+        if let Some(record) = existing {
+            if record.payload != payload {
                 return Err(CoreError::MalformedRecord {
                     kind: "wake idempotency",
                     reason: "stable kind/key conflicts with a different payload",
                 });
             }
             return Ok((record, false));
-        }
-        if let Some(item) = self
-            .scan_items_locked()?
-            .into_iter()
-            .map(|(_, item)| item)
-            .find(|item| item.record.kind == kind && item.record.key == key)
-        {
-            if item.record.payload != clean_field(payload) {
-                return Err(CoreError::MalformedRecord {
-                    kind: "wake idempotency",
-                    reason: "stable kind/key conflicts with a different payload",
-                });
-            }
-            return Ok((item.record, false));
         }
         let sequence = self.next_sequence_locked()?;
         atomic_replace(&self.sequence, format!("{sequence}\n").as_bytes(), 0o600)?;
@@ -1186,7 +1227,7 @@ impl WakeQueue {
             sequence,
             kind,
             &key,
-            payload,
+            &payload,
         );
         append_single_write(&self.queue, record.render().as_bytes(), 0o600)?;
         Ok((record, true))

@@ -18,7 +18,8 @@ use serde_json::Value;
 use crate::command::{CommandOutput, CommandRequest, CommandRunner, SystemCommandRunner};
 use crate::facade::{
     AgentState, BackendError, BackendName, BackendTarget, Capability, CaptureRequest, ContainerId,
-    KillOutcome, LiveInventory, LiveTarget, NativeState, RuntimeBackend, SubmitRequest, TaskSpec,
+    KillOutcome, LiveInventory, LiveTarget, NativeState, RuntimeBackend, SubmitGuard,
+    SubmitRequest, TaskSpec,
 };
 use crate::herdr_wire;
 
@@ -705,7 +706,26 @@ impl<R: CommandRunner> HerdrBackend<R> {
         shell_pid: u32,
         verify_foreground: &dyn Fn() -> bool,
     ) -> Result<ComposerState, BackendError> {
-        self.submit_text(target, request, Some((shell_pid, verify_foreground)))
+        self.submit_guarded(
+            target,
+            request,
+            shell_pid,
+            SubmitGuard {
+                before_paste: verify_foreground,
+                before_enter: verify_foreground,
+            },
+        )
+    }
+
+    /// Stage and submit only while the native pane and both input checks agree.
+    pub fn submit_guarded(
+        &mut self,
+        target: &BackendTarget,
+        request: SubmitRequest<'_>,
+        shell_pid: u32,
+        guard: SubmitGuard<'_>,
+    ) -> Result<ComposerState, BackendError> {
+        self.submit_text(target, request, Some((shell_pid, guard)))
     }
 
     fn verify_input_owner(
@@ -718,7 +738,7 @@ impl<R: CommandRunner> HerdrBackend<R> {
             return Ok(());
         }
         Err(BackendError::Command(
-            "the selected Herdr pane or its foreground agent changed".into(),
+            "the selected Herdr pane could not be verified for input".into(),
         ))
     }
 
@@ -900,6 +920,24 @@ impl<R: CommandRunner> HerdrBackend<R> {
         lines: u32,
     ) -> Result<Vec<u8>, BackendError> {
         self.capture_with_format(target, lines, true)
+    }
+
+    /// Read only the current styled viewport for a checked input operation.
+    pub fn input_screen(&mut self, target: &BackendTarget) -> Result<Vec<u8>, BackendError> {
+        let (session, pane) = self.ensure_target(target)?;
+        let status = self.agent_status_raw(session, pane);
+        if matches!(status.as_deref(), Some("working" | "blocked")) {
+            return Err(BackendError::Command(
+                "Herdr agent input is busy or blocked".into(),
+            ));
+        }
+        self.success_scoped(
+            session,
+            [
+                "pane", "read", pane, "--source", "visible", "--format", "ansi",
+            ],
+        )
+        .map(|output| output.stdout)
     }
 
     fn composer_from_capture(
@@ -1369,11 +1407,11 @@ impl<R: CommandRunner> HerdrBackend<R> {
         &mut self,
         target: &BackendTarget,
         request: SubmitRequest<'_>,
-        owner: Option<(u32, &dyn Fn() -> bool)>,
+        owner: Option<(u32, SubmitGuard<'_>)>,
     ) -> Result<ComposerState, BackendError> {
         let (session, pane) = self.ensure_target(target)?;
-        if let Some((pid, verify)) = owner {
-            self.verify_input_owner(target, pid, verify)?;
+        if let Some((pid, guard)) = owner {
+            self.verify_input_owner(target, pid, guard.before_paste)?;
             self.success_scoped(session, ["pane", "send-text", pane, request.text])?;
         } else {
             self.send_literal(target, request.text)?;
@@ -1382,8 +1420,8 @@ impl<R: CommandRunner> HerdrBackend<R> {
         let baseline = classify_submit(self.agent_status_raw(session, pane).as_deref());
         let budget = request.enter_delay.max(Duration::from_millis(600));
         for _ in 0..request.retries.max(1) {
-            if let Some((pid, verify)) = owner {
-                self.verify_input_owner(target, pid, verify)?;
+            if let Some((pid, guard)) = owner {
+                self.verify_input_owner(target, pid, guard.before_enter)?;
                 self.success_scoped(session, ["pane", "send-keys", pane, "enter"])?;
             } else {
                 let _ = self.send_key(target, "Enter");

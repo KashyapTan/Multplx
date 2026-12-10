@@ -1,6 +1,7 @@
 //! Native supervision entry-point transactions.
 
 pub(crate) mod codex_idle;
+mod relayed_wake;
 
 use std::fs::{self, OpenOptions};
 use std::io::Read;
@@ -1559,13 +1560,21 @@ fn cursor_stop_park(document: &serde_json::Value, source_root: &Path) -> i32 {
         .and_then(serde_json::Value::as_str)
         .unwrap_or("unknown");
     let budget_path = state.join(".turnend-cursor-blocks");
-    let emit = |kind: Kind, body: &str, failure: bool| {
+    let emit = |kind: Kind, body: &str, group_source: &str, failure: bool| {
         let Ok(_lock) = DirectoryLock::acquire_wait(&lock_path, &processes, Duration::from_secs(1))
         else {
             return quiet();
         };
         if !still_ours() {
             return quiet();
+        }
+        match relayed_wake::still_pending(&state, group_source) {
+            Ok(true) => {}
+            Ok(false) => return quiet(),
+            Err(error) => {
+                eprintln!("Cursor stop hook: cannot verify watcher handoff: {error}");
+                return 1;
+            }
         }
         if failure {
             let prior = fs::read_to_string(&budget_path)
@@ -1588,11 +1597,24 @@ fn cursor_stop_park(document: &serde_json::Value, source_root: &Path) -> i32 {
         } else {
             let _ = fs::remove_file(&budget_path);
         }
-        match construct(kind, body) {
-            Some(message) => cursor_json(serde_json::json!({"followup_message":message})),
-            None => cursor_json(serde_json::json!({})),
+        let Some(message) = construct(kind, body) else {
+            return quiet();
+        };
+        let output = format!("{}\n", serde_json::json!({"followup_message": message}));
+        match relayed_wake::publish(
+            &state,
+            Some(owner_identity.clone()),
+            group_source,
+            &output,
+            std::io::stdout().lock(),
+            false,
+        ) {
+            Ok(()) => 0,
+            Err(error) => {
+                eprintln!("Cursor stop hook: cannot publish watcher handoff: {error}");
+                1
+            }
         }
-        0
     };
     let ceiling = environment_u64("MX_CURSOR_TURNEND_LOOP_CEILING", 180).clamp(1, 180);
     if loop_count >= ceiling {
@@ -1602,6 +1624,7 @@ fn cursor_stop_park(document: &serde_json::Value, source_root: &Path) -> i32 {
         return emit(
             Kind::TurnEndGuard,
             "Cursor automatic supervision follow-up ceiling reached. Queued wakes remain durable. Claim queued wakes, record each disposition and acknowledge after handling. Automatic supervision resumes after the next human message.",
+            "",
             false,
         );
     }
@@ -1631,6 +1654,7 @@ fn cursor_stop_park(document: &serde_json::Value, source_root: &Path) -> i32 {
             .env("MX_HOME", &home)
             .env("MX_ROOT_OVERRIDE", &root)
             .env("MX_STATE_OVERRIDE", &state)
+            .env(relayed_wake::DEFER_RECEIPT, "1")
             .stdin(Stdio::null())
             .stdout(Stdio::from(capture))
             .stderr(Stdio::from(stderr))
@@ -1673,6 +1697,7 @@ fn cursor_stop_park(document: &serde_json::Value, source_root: &Path) -> i32 {
                 &format!(
                     "Multplx watcher event:\n{reasons}\nClaim queued wakes with bin/mx-wake-drain.sh, record each durable disposition and acknowledge only after handling. The Cursor stop hook owns the next watcher cycle; end the turn after handling, without a foreground checkpoint or manual arm."
                 ),
+                &detail,
                 false,
             );
         }
@@ -1686,6 +1711,7 @@ fn cursor_stop_park(document: &serde_json::Value, source_root: &Path) -> i32 {
             "Cursor stop-hook watcher could not establish a live cycle after {attempts} bounded attempts. Inspect the watcher failure and repair its cause; do not enter a repeating model-authored checkpoint loop. Queued wakes remain durable.\n{}",
             detail.lines().take(8).collect::<Vec<_>>().join("\n")
         ),
+        "",
         true,
     )
 }
@@ -1826,10 +1852,12 @@ pub(crate) fn claude_stop_autoarm(root: &Path, home: &Path, source_root: &Path) 
         Ok(lock) => lock,
         Err(_) => return 0,
     };
+    let handoff_owner = relayed_wake::owner(&state);
     write_autoarm_epoch(&state, "arming");
     let output = Command::new(source_root.join("bin/mx-watch-arm.sh"))
         .env("MX_HOME", home)
         .env("MX_STATE_OVERRIDE", &state)
+        .env(relayed_wake::DEFER_RECEIPT, "1")
         .output();
     if state.join(".afk").exists() {
         write_autoarm_epoch(&state, "afk");
@@ -1852,7 +1880,6 @@ pub(crate) fn claude_stop_autoarm(root: &Path, home: &Path, source_root: &Path) 
         write_autoarm_epoch(&state, "clean");
         return 0;
     }
-    write_autoarm_epoch(&state, "rewake");
     let selected = text
         .lines()
         .filter(|line| {
@@ -1865,25 +1892,43 @@ pub(crate) fn claude_stop_autoarm(root: &Path, home: &Path, source_root: &Path) 
         .take(8)
         .collect::<Vec<_>>()
         .join("\n");
-    if failed {
-        eprintln!(
-            "orchestrator watcher cycle FAILED - supervision is down while this home still needs it."
-        );
-        if !selected.is_empty() {
-            eprintln!("{selected}");
-        }
-        eprintln!(
-            "Run bin/mx-wake-drain.sh first. Then repair supervision with bin/mx-watch-arm.sh as its own Claude Code background task (never shell &). If the failure repeats, treat it as a blocker and report it instead of ending blind."
-        );
+    let (heading, instruction, group_source) = if failed {
+        (
+            "orchestrator watcher cycle FAILED - supervision is down while this home still needs it.",
+            "Run bin/mx-wake-drain.sh first. Then repair supervision with bin/mx-watch-arm.sh as its own Claude Code background task (never shell &). If the failure repeats, treat it as a blocker and report it instead of ending blind.",
+            "",
+        )
     } else {
-        eprintln!("orchestrator watcher wake - one supervision event needs a handling turn now.");
-        if !selected.is_empty() {
-            eprintln!("{selected}");
+        (
+            "orchestrator watcher wake - one supervision event needs a handling turn now.",
+            "Run bin/mx-wake-drain.sh first and handle the wake. This Stop hook owns watcher continuity: when the handling turn ends, the next needed cycle arms automatically - do NOT run bin/mx-watch-arm.sh after an ordinary wake.",
+            text.as_str(),
+        )
+    };
+    match relayed_wake::still_pending(&state, group_source) {
+        Ok(true) => {}
+        Ok(false) => {
+            write_autoarm_epoch(&state, "clean");
+            return 0;
         }
-        eprintln!(
-            "Run bin/mx-wake-drain.sh first and handle the wake. This Stop hook owns watcher continuity: when the handling turn ends, the next needed cycle arms automatically - do NOT run bin/mx-watch-arm.sh after an ordinary wake."
-        );
+        Err(error) => {
+            eprintln!("Claude Stop hook: cannot verify watcher handoff: {error}");
+            return 1;
+        }
     }
+    let body = format!("{heading}\n{selected}\n{instruction}\n");
+    if let Err(error) = relayed_wake::publish(
+        &state,
+        handoff_owner,
+        group_source,
+        &body,
+        std::io::stderr().lock(),
+        false,
+    ) {
+        eprintln!("Claude Stop hook: cannot publish watcher handoff: {error}");
+        return 1;
+    }
+    write_autoarm_epoch(&state, "rewake");
     2
 }
 
@@ -3883,7 +3928,17 @@ fn pending_canonical_handoff(
     source_root: &Path,
     state: &Path,
     grace: Duration,
+    parent_channel_limit: usize,
+    shutdown: &std::sync::atomic::AtomicBool,
 ) -> Result<Option<String>, ()> {
+    match pending_relayed_handoff(state, grace, parent_channel_limit, shutdown) {
+        Ok(Some(reason)) => return Ok(Some(reason)),
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("watcher: cannot hand off relayed wake: {error}");
+            return Err(());
+        }
+    }
     let canonical = |signal: &SignalObservation| {
         !signal.append_legacy_wake && !signal.routine_progress && signal.maintainer_relevant
     };
@@ -3895,6 +3950,74 @@ fn pending_canonical_handoff(
         .filter(canonical)
         .collect();
     deliver_watcher_signals(source_root, state, signals)
+}
+
+fn pending_relayed_handoff(
+    state: &Path,
+    grace: Duration,
+    parent_channel_limit: usize,
+    shutdown: &std::sync::atomic::AtomicBool,
+) -> Result<Option<String>, String> {
+    if bool_environment("MX_WATCH_RELAYED_QUEUE_CONSUMER") {
+        // This watcher still relays into the durable queue. Its owning
+        // bridge observes that queue directly and owns its delivery receipts.
+        return Ok(None);
+    }
+    let cancelled = || shutdown.load(std::sync::atomic::Ordering::SeqCst);
+    if !state.join("parent-inbox").is_dir() && !state.join("parent-receipts").is_dir() {
+        return Ok(None);
+    }
+    let mut group = relayed_wake::snapshot(state)?;
+    if group.is_some() && !grace.is_zero() {
+        // Two coordinator sends can cross the first relay scan. Use the
+        // existing signal grace, then promote and sample again before closing.
+        let started = std::time::Instant::now();
+        while !cancelled() && started.elapsed() < grace {
+            std::thread::sleep(
+                grace
+                    .saturating_sub(started.elapsed())
+                    .min(Duration::from_millis(50)),
+            );
+        }
+        if cancelled() || !watcher_lock_is_self(state) {
+            return Ok(None);
+        }
+        if let Err(error) =
+            multplx_domain::lifecycle::parent_channel::relay(state, parent_channel_limit)
+        {
+            eprintln!("watcher: cannot coalesce relayed parent outcomes: {error}");
+        }
+        group = relayed_wake::snapshot(state)?;
+    }
+    if cancelled() || !watcher_lock_is_self(state) {
+        return Ok(None);
+    }
+    if group.is_some() {
+        let _ = fs::write(state.join(".heartbeat-streak"), b"0\n");
+    }
+    Ok(group)
+}
+
+fn publish_watcher_handoff(
+    state: &Path,
+    owner: Option<multplx_core::process::ProcessIdentity>,
+    reason: &str,
+) -> i32 {
+    let output = format!("{reason}\n");
+    match relayed_wake::publish(
+        state,
+        owner,
+        &output,
+        &output,
+        std::io::stdout().lock(),
+        bool_environment(relayed_wake::DEFER_RECEIPT),
+    ) {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("watcher: cannot publish handoff: {error}");
+            1
+        }
+    }
 }
 
 pub(crate) fn watch(_root: &Path, home: &Path, source_root: &Path) -> i32 {
@@ -3969,6 +4092,7 @@ pub(crate) fn watch(_root: &Path, home: &Path, source_root: &Path) -> i32 {
             return 1;
         }
     };
+    let _ = fs::write(state.join(".last-watcher-beat"), b"");
     let poll = environment_duration("MX_POLL", 15.0);
     let signal_grace = Duration::from_secs(environment_u64("MX_SIGNAL_GRACE", 30));
     let check_interval = Duration::from_secs(environment_u64("MX_CHECK_INTERVAL", 300));
@@ -3996,6 +4120,9 @@ pub(crate) fn watch(_root: &Path, home: &Path, source_root: &Path) -> i32 {
     let parent_channel_limit = usize::try_from(environment_u64("MX_PARENT_CHANNEL_BATCH", 64))
         .unwrap_or(64)
         .clamp(1, 1024);
+    if let Err(error) = crate::reconcile_answer_deliveries(&state, parent_channel_limit.min(8)) {
+        eprintln!("watcher: cannot reconcile this home's answer deliveries: {error}");
+    }
     if let Err(error) =
         multplx_domain::lifecycle::parent_channel::relay(&state, parent_channel_limit)
     {
@@ -4012,10 +4139,15 @@ pub(crate) fn watch(_root: &Path, home: &Path, source_root: &Path) -> i32 {
             return 1;
         }
     }
-    match pending_canonical_handoff(source_root, &state, signal_grace) {
+    match pending_canonical_handoff(
+        source_root,
+        &state,
+        signal_grace,
+        parent_channel_limit,
+        &shutdown,
+    ) {
         Ok(Some(reason)) => {
-            println!("{reason}");
-            return 0;
+            return publish_watcher_handoff(&state, relayed_wake::owner(&state), &reason);
         }
         Ok(None) => {}
         Err(()) => return 1,
@@ -4047,10 +4179,15 @@ pub(crate) fn watch(_root: &Path, home: &Path, source_root: &Path) -> i32 {
             return 0;
         }
         let _ = fs::write(state.join(".last-watcher-beat"), b"");
-        match pending_canonical_handoff(source_root, &state, signal_grace) {
+        match pending_canonical_handoff(
+            source_root,
+            &state,
+            signal_grace,
+            parent_channel_limit,
+            &shutdown,
+        ) {
             Ok(Some(reason)) => {
-                println!("{reason}");
-                return 0;
+                return publish_watcher_handoff(&state, relayed_wake::owner(&state), &reason);
             }
             Ok(None) => {}
             Err(()) => return 1,
@@ -4104,6 +4241,10 @@ pub(crate) fn watch(_root: &Path, home: &Path, source_root: &Path) -> i32 {
                 }
             }
         }
+        if let Err(error) = crate::reconcile_answer_deliveries(&state, parent_channel_limit.min(8))
+        {
+            eprintln!("watcher: cannot reconcile this home's answer deliveries: {error}");
+        }
         multplx_domain::lifecycle::pending_reply::tick(&state, source_root, |task| {
             pending_reply_observation(&state, task)
         });
@@ -4130,6 +4271,19 @@ pub(crate) fn watch(_root: &Path, home: &Path, source_root: &Path) -> i32 {
                 eprintln!("watcher: report notification health publication failed: {error}");
                 return 1;
             }
+        }
+        match pending_canonical_handoff(
+            source_root,
+            &state,
+            signal_grace,
+            parent_channel_limit,
+            &shutdown,
+        ) {
+            Ok(Some(reason)) => {
+                return publish_watcher_handoff(&state, relayed_wake::owner(&state), &reason);
+            }
+            Ok(None) => {}
+            Err(()) => return 1,
         }
         if file_age(&state.join(".last-check")) >= check_interval {
             let checks = authenticated_checks(&state, source_root);
@@ -4465,14 +4619,17 @@ pub(crate) fn supervise_daemon(
         if watcher_override.is_none() {
             watcher.arg("watch");
         }
+        let handoff_owner = relayed_wake::owner(&state);
         let output = watcher
             .env("MX_HOME", home)
             .env("MX_STATE_OVERRIDE", &state)
             .env("MX_RUST_SOURCE_ROOT", source_root)
+            .env(relayed_wake::DEFER_RECEIPT, "1")
             .output();
         match output {
             Ok(output) => {
-                let reason = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+                let watcher_output = String::from_utf8_lossy(&output.stdout);
+                let reason = relayed_wake::public_output(watcher_output.trim());
                 let line = format!(
                     "[{}] watcher rc={:?} {}\n",
                     now_epoch(),
@@ -4489,16 +4646,23 @@ pub(crate) fn supervise_daemon(
                     || reason.starts_with("stale:")
                 {
                     let escalation = state.join(".subsuper-escalations");
-                    let _ = OpenOptions::new()
+                    let appended = OpenOptions::new()
                         .create(true)
                         .append(true)
                         .open(escalation)
-                        .and_then(|mut file| {
+                        .and_then(|mut file| -> std::io::Result<()> {
                             std::io::Write::write_all(
                                 &mut file,
                                 format!("{}\t{}\n", now_epoch(), reason).as_bytes(),
-                            )
+                            )?;
+                            file.sync_data()
                         });
+                    if appended.is_ok()
+                        && let Err(error) =
+                            relayed_wake::record_output(&state, handoff_owner, &watcher_output)
+                    {
+                        eprintln!("supervisor: cannot record durable watcher handoff: {error}");
+                    }
                 }
                 let _ = flush(&state);
             }
@@ -4599,12 +4763,25 @@ fn finish_owned_watcher(
     output: &str,
     cycle: ArmCycle,
     context: &ArmAttachContext<'_>,
+    handoff_owner: Option<multplx_core::process::ProcessIdentity>,
 ) -> i32 {
     let code = exit_status_code(status);
     if code == 0 {
         if let Some(reason) = actionable_output(output) {
+            let publish = relayed_wake::publish(
+                context.state,
+                handoff_owner,
+                output,
+                output,
+                std::io::stdout().lock(),
+                bool_environment(relayed_wake::DEFER_RECEIPT),
+            );
+            if let Err(error) = publish {
+                cycle.close(context.state, 1, "handoff-publication-failed", "none");
+                eprintln!("watcher: FAILED - cannot publish watcher arm output: {error}");
+                return 1;
+            }
             cycle.close(context.state, code, reason, "none");
-            print!("{output}");
             return 0;
         }
         if let Some(successor_pid) = wait_for_successor(
@@ -4654,6 +4831,18 @@ pub(crate) fn watch_arm(
     source_root: &Path,
 ) -> i32 {
     use std::sync::atomic::Ordering;
+    if args.len() == 1 && args[0] == "--record-relayed-wakes" {
+        let state = std::env::var_os("MX_STATE_OVERRIDE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("state"));
+        return match relayed_wake::record_native(&state) {
+            Ok(()) => 0,
+            Err(error) => {
+                eprintln!("watcher: cannot record relayed wake delivery: {error}");
+                1
+            }
+        };
+    }
     let restart = match args {
         [] => false,
         [argument] if argument == "arm" || argument == "--arm" => false,
@@ -4732,10 +4921,12 @@ pub(crate) fn watch_arm(
             return 1;
         }
     };
+    let handoff_owner = relayed_wake::owner(&state);
     let mut child = match Command::new(source_root.join("bin/mx-watch.sh"))
         .env("MX_ROOT_OVERRIDE", root)
         .env("MX_HOME", home)
         .env("MX_STATE_OVERRIDE", &state)
+        .env(relayed_wake::DEFER_RECEIPT, "1")
         .stdout(stdout)
         .process_group(0)
         .spawn()
@@ -4787,6 +4978,7 @@ pub(crate) fn watch_arm(
                         poll: attach_poll,
                         signal: &signal,
                     },
+                    handoff_owner,
                 );
             }
             Ok(None) if confirmed || std::time::Instant::now() < deadline => {
@@ -5308,6 +5500,7 @@ pub(crate) fn watch_checkpoint(
     let state = std::env::var_os("MX_STATE_OVERRIDE")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| home.join("state"));
+    let handoff_owner = relayed_wake::owner(&state);
     let external_timeout = program_path("timeout").or_else(|| program_path("gtimeout"));
     let mut command = if let Some(timeout) = &external_timeout {
         let mut command = Command::new(timeout);
@@ -5321,6 +5514,7 @@ pub(crate) fn watch_checkpoint(
     command
         .env("MX_ROOT_OVERRIDE", root)
         .env("MX_HOME", home)
+        .env(relayed_wake::DEFER_RECEIPT, "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
@@ -5368,8 +5562,19 @@ pub(crate) fn watch_checkpoint(
             || line.starts_with("heartbeat:")
     });
     if actionable {
-        print!("{stdout}");
+        let published = relayed_wake::publish(
+            &state,
+            handoff_owner,
+            &stdout,
+            &stdout,
+            std::io::stdout().lock(),
+            bool_environment(relayed_wake::DEFER_RECEIPT),
+        );
         eprint!("{stderr}");
+        if let Err(error) = published {
+            eprintln!("checkpoint: cannot publish watcher handoff: {error}");
+            return 1;
+        }
         return 0;
     }
     if stdout.contains("watcher: already running") || stderr.contains("watcher: already running") {

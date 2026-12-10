@@ -89,6 +89,8 @@ pub struct HumanDecision {
     pub task_id: String,
     pub brief_revision: u64,
     pub workflow_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<Attempt>,
     pub question: String,
     pub answer: Option<String>,
 }
@@ -1316,6 +1318,7 @@ pub fn command(args: &[String], state: &Path) -> Result<String, String> {
                     "decisions_total":record.schedule.decisions.len(),
                 },
                 "launch_reservation":{"intent_path":state.join(format!(".spawn-{id}.intent")),"present":state.join(format!(".spawn-{id}.intent")).exists(),"operation_path":operation_path,"retry_command":operation.as_ref().and_then(|operation| operation.get("retry_command"))},
+                "human_answer_deliveries":super::answer_delivery::inspect_task(state, id)?,
                 "pending_correlations":pending.into_iter().take(64).collect::<Vec<_>>(),
                 "pending_correlations_total":pending_count,"pending_correlations_truncated":pending_count>64,
                 "expected_current_commit":record.delivery.current_commit,
@@ -1781,6 +1784,7 @@ mod tests {
             task_id: "task".into(),
             brief_revision: 1,
             workflow_revision: Some("flow-1".into()),
+            attempt: None,
             question: "Which target?".into(),
             answer: None,
         });

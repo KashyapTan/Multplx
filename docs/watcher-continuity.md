@@ -70,6 +70,21 @@ The nudge creates no recoverable state and no listener process; the append-only 
 
 ## Signal precedence
 
+Relayed parent outcomes can close the root watcher from the canonical wake queue or durable inbox, even when the root has no status file for the reporting task.
+The relay takes a stable inbox snapshot under the publication lock before checking for foreign entries.
+The watcher checks the original reporting attempt and brief through the parent channel's route receipt and uses the configured signal grace to coalesce current, unacknowledged events before handing them off as one reason.
+Manual arms, checkpoints, and the Claude and Cursor hooks record a handoff after their final output flushes successfully.
+The away-mode supervisor records a handoff after saving its escalation for terminal delivery.
+The Codex bridge reads the canonical queue directly, while its watcher continues promoting parent outcomes and handling local status signals.
+The same session's successive cycles suppress recorded event IDs until the wake owner resumes an acknowledged wait.
+A failed publication leaves the original wake available to the next arm or Stop hook, and a replacement session can receive any remaining current events.
+Pi verifies its successor before reporting readiness if an initial retained event closes the watcher immediately.
+Pi holds in-flight event IDs out of its successor's scan and records delivery when it observes the exact native user message.
+The handoff carries every event ID independently of the shorter display summary, so Pi can suppress an entire burst if another turn has already acknowledged it.
+If Pi cannot observe an input, it reports a delivery failure and retains the group.
+The explicit `/mx-watch-arm-pi` repair checks acknowledgements, session history and an empty native queue before resubmitting an unobserved group to idle Pi.
+The wake owner still records a disposition and acknowledges each event separately.
+
 `bin/mx-classify-lib.sh` is the single owner of same-moment signal precedence used by the watcher, native push handler, current-state reader, and away-mode classifier.
 A native runtime blocker closes the watcher cycle immediately even while attributed validation continues, while a schema-valid terminal report cannot be hidden by regex-only busy text.
 The resulting wake lets the orchestrator report both the blocker and any concurrent validation progress without waiting for that validation to finish.

@@ -2280,6 +2280,8 @@ where
         .or_else(|| values.get("worktree"))
         .ok_or("standing-agent metadata has no home or worktree")?;
     let home = validate_home(context, id, Path::new(raw_home))?;
+    super::answer_delivery::maintenance_retirement_clear(&context.state, Some(id))?;
+    super::answer_delivery::maintenance_retirement_clear(&home.join("state"), None)?;
     let pending_outcomes = super::parent_channel::pending_outcomes(&home.join("state"))?;
     if pending_outcomes > 0 {
         return Err(format!(
@@ -4611,6 +4613,7 @@ esac
             brief_revision: 1,
             question: "retain pending question".into(),
             workflow_revision: None,
+            attempt: None,
             answer: None,
         });
         let original = write_meta(
