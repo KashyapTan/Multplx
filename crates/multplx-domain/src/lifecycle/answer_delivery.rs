@@ -119,6 +119,9 @@ pub(super) fn recover_accepted(state: &Path, record: &HumanAnswerRecord) -> Resu
     } else {
         format!("human-answer-{}-{}", record.task_id, record.answer_id)
     };
+    if !transition_present(state, &operation)? {
+        return Err("accepted human answer is missing its canonical transition receipt".into());
+    }
     let receipt: serde_json::Value = read_json(
         &state.join(".transitions").join(format!("{operation}.json")),
         16 * 1024 * 1024,
