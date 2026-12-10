@@ -5401,6 +5401,23 @@ fn run_spawn(args: &[OsString]) -> i32 {
         let task_tmp = multplx_domain::lifecycle::spawn::task_temp_path(&context, &request)?;
         fs::create_dir_all(task_tmp.join("gotmp"))
             .map_err(|error_value| error_value.to_string())?;
+        let pi_worker_extension = context.state.join(format!("{}.pi-ext.ts", request.id));
+        if request.harness == "pi" && !request.private_home {
+            let marker = context.state.join(format!("{}.turn-ended", request.id));
+            let marker = serde_json::to_string(&marker).map_err(|error| error.to_string())?;
+            let extension = format!(
+                "import {{ execFile }} from \"node:child_process\";\n\
+                 export default function (pi) {{\n\
+                   pi.on(\"turn_end\", () => {{ execFile(\"touch\", [{marker}]); }});\n\
+                 }}\n"
+            );
+            multplx_core::filesystem::atomic_replace(
+                &pi_worker_extension,
+                extension.as_bytes(),
+                0o600,
+            )
+            .map_err(|error| error.to_string())?;
+        }
         let cursor_plugin = task_tmp.join("cursor-turnend-plugin");
         if request.harness == "cursor" {
             fs::create_dir_all(cursor_plugin.join(".cursor-plugin"))
@@ -5636,8 +5653,7 @@ fn run_spawn(args: &[OsString]) -> i32 {
                         )?
                     )
                 } else {
-                    launch_path_word(&context.state.join(format!("{}.pi-ext.ts", request.id)))
-                        .map(|path| format!("-e {path} "))?
+                    format!("-e {} ", launch_path_word(&pi_worker_extension)?)
                 },
                 launch_path_word(
                     &source_root.join(".pi/extensions/mx-native-delegation-observe.ts")
