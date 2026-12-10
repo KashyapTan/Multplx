@@ -49,16 +49,27 @@ fn write_task(home: &Path, record: &TaskRecord) {
     .expect("metadata");
 }
 
-fn watcher_checkpoint(home: &Path) -> Output {
+fn checkpoint_command(home: &Path, seconds: &str) -> Command {
     let source_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    run(mx(home)
+    let mut command = mx(home);
+    command
         .env("MX_RUST_SOURCE_ROOT", source_root)
         .env("MX_RUST_BIN", env!("CARGO_BIN_EXE_mx"))
         .env("MX_POLL", "0.05")
         .env("MX_SIGNAL_GRACE", "0")
         .env("MX_CHECK_INTERVAL", "999999")
         .env("MX_HEARTBEAT", "999999")
-        .args(["supervision", "mx-watch-checkpoint.sh", "--seconds", "1"]))
+        .args([
+            "supervision",
+            "mx-watch-checkpoint.sh",
+            "--seconds",
+            seconds,
+        ]);
+    command
+}
+
+fn watcher_checkpoint(home: &Path) -> Output {
+    run(&mut checkpoint_command(home, "1"))
 }
 
 fn watcher_checkpoint_until(home: &Path, description: &str, progressed: impl Fn() -> bool) {
@@ -909,8 +920,16 @@ fn idle_watcher_hands_off_retained_and_live_nested_wakes_by_event() {
     assert_eq!(queue.observe_pending_items().unwrap(), retained);
     fs::remove_dir(&receipt_path).unwrap();
 
+    // A watch-arm child can complete while its adapter is interrupted before
+    // native output. The same session must still be able to offer the wake.
+    let undelivered =
+        run(checkpoint_command(&root, "5").env("MX_WATCH_DEFER_RELAYED_RECEIPT", "1"));
+    assert!(undelivered.status.success(), "{undelivered:?}");
+    assert!(String::from_utf8_lossy(&undelivered.stdout).contains(&retained[0].event_id));
+    assert!(!receipt_path.exists());
+
     let check_handoff = |items: &[multplx_core::wake::WakeInboxItem]| {
-        let output = watcher_checkpoint(&root);
+        let output = run(&mut checkpoint_command(&root, "5"));
         assert!(output.status.success(), "{output:?}");
         let text = String::from_utf8_lossy(&output.stdout);
         let reason = text
@@ -974,8 +993,13 @@ fn idle_watcher_hands_off_retained_and_live_nested_wakes_by_event() {
         summary: "Markdown selected".into(),
         ..event.clone()
     };
+    let mut burst = vec![completion, resolution];
+    burst.extend((0..8).map(|index| MessageEnvelope {
+        message_id: format!("watcher-burst-extra-{index}"),
+        ..event.clone()
+    }));
     let relay_burst = || {
-        for item in [&completion, &resolution] {
+        for item in &burst {
             record_outcome(&worker_state, item).unwrap();
             record_outcome(&worker_state, item).unwrap();
         }
@@ -985,15 +1009,33 @@ fn idle_watcher_hands_off_retained_and_live_nested_wakes_by_event() {
     };
     relay_burst();
     fs::write(root_state.join(".lock"), owner.pid.to_string()).unwrap();
-    let output = watcher_checkpoint(&root);
+    let output = run(checkpoint_command(&root, "5").env("MX_WATCH_DEFER_RELAYED_RECEIPT", "1"));
     assert!(output.status.success(), "{output:?}");
     let claimed = queue
-        .claim_available(&owner, SystemTime::now(), 8, &processes)
+        .claim_available(&owner, SystemTime::now(), 16, &processes)
         .unwrap();
-    assert_eq!(claimed.len(), 2);
+    assert_eq!(claimed.len(), burst.len());
     let text = String::from_utf8_lossy(&output.stdout);
     assert_eq!(text.matches("signal: relayed parent outcomes").count(), 1);
-    assert!(claimed.iter().all(|item| text.contains(&item.event_id)));
+    let group = text
+        .lines()
+        .find(|line| line.starts_with("relayed-wake-events: "))
+        .unwrap();
+    assert!(claimed.iter().all(|item| group.contains(&item.event_id)));
+
+    // The production Pi adapter records its observation by returning the full
+    // group from its verified session process, including IDs after the first 8.
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut receipt = mx(&root)
+        .args(["supervision", "mx-watch-arm.sh", "--record-relayed-wakes"])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(receipt.stdin.take().unwrap(), "{group}").unwrap();
+    let receipt = receipt.wait_with_output().unwrap();
+    assert!(receipt.status.success(), "{receipt:?}");
     assert!(!root_state.join("worker.status").exists());
     let quiet = watcher_checkpoint(&root);
     assert_eq!(quiet.status.code(), Some(124), "{quiet:?}");

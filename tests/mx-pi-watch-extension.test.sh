@@ -1161,6 +1161,112 @@ JS
   pass "Pi native startup timeout retains events and permits repair"
 }
 
+test_pi_relay_repair_and_large_group_acknowledgement() {
+  local repo="$TMP_ROOT/pi-relay-retry-root" home="$TMP_ROOT/pi-relay-retry-home" out status
+  install_pi_watch_extension_fixture "$repo"
+  mkdir -p "$home/state/wake-inbox"
+  : > "$home/state/task.meta"
+  cat > "$repo/bin/mx-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+set -eu
+if [ "${1:-}" = --record-relayed-wakes ]; then
+  cat >> "$MX_HOME/state/receipts"
+  exit 0
+fi
+n=1
+[ ! -f "$MX_HOME/state/arm-count" ] || n=$(( $(cat "$MX_HOME/state/arm-count") + 1 ))
+printf '%s\n' "$n" > "$MX_HOME/state/arm-count"
+printf '%s\n' "$MX_WATCH_IN_FLIGHT_RELAYED_EVENTS" > "$MX_HOME/state/exclusions-$n"
+if [ "$n" -le 2 ]; then
+  while [ ! -f "$MX_HOME/state/offer-$n" ]; do sleep .02; done
+  cat "$MX_HOME/state/offer-$n"
+  exit 0
+fi
+trap 'exit 0' TERM INT
+printf 'watcher: started pid=%s (beacon fresh)\n' "$$"
+while :; do sleep .02; done
+SH
+  chmod +x "$repo/bin/mx-watch-arm.sh"
+  out=$(PLUGIN="$repo/.pi/extensions/mx-primary-pi-watch.ts" MX_HOME="$home" MX_ROOT_OVERRIDE="$repo" NODE_NO_WARNINGS=1 node --input-type=module <<'JS'
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+const state = `${process.env.MX_HOME}/state`;
+const handlers = new Map();
+const warnings = [];
+const attempts = [];
+const receipt = `${state}/receipts`;
+let command;
+let queued = false;
+const history = [];
+const ctx = {
+  ui: { notify(message) { warnings.push(message); } },
+  isIdle: () => true,
+  hasPendingMessages: () => queued,
+  sessionManager: { getBranch: () => history },
+};
+const pi = {
+  on(event, handler) { handlers.set(event, handler); },
+  registerCommand(_name, options) { command = options.handler; },
+  registerTool() {},
+  async sendUserMessage(content) {
+    attempts.push(content);
+    if (attempts.length === 1) throw new Error("injected first delivery rejection");
+    const message = { role: "user", content: [{ type: "text", text: content }] };
+    history.push({ type: "message", message });
+    handlers.get("message_start")({ message }, ctx);
+  },
+};
+function offer(start, n, settled) {
+  const ids = Array.from({ length: 10 }, (_, i) => `wake-${String(start + i).padStart(20, "0")}`);
+  const events = Object.fromEntries(ids.map((id) => [id, 0]));
+  for (const id of ids.slice(0, settled)) {
+    writeFileSync(`${state}/wake-inbox/${id}.json`, JSON.stringify({
+      schema: "mx-wake-inbox.v1", event_id: id, acknowledged_at: 1, disposition_history: [],
+    }));
+  }
+  writeFileSync(`${state}/offer-${n}`, `relayed-wake-events: ${JSON.stringify(events)}\nsignal: relayed parent outcomes ${ids.slice(0, 8).join(" ")} and 2 more\n`);
+  return ids;
+}
+async function waitFor(predicate) {
+  for (let i = 0; i < 400; i += 1) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error("timed out waiting for a native fixture event");
+}
+writeFileSync(`${state}/.lock`, `${process.pid}\n`);
+offer(1, 1, 10);
+const second = offer(11, 2, 8);
+const mod = await import(pathToFileURL(process.env.PLUGIN).href);
+mod.default(pi);
+await command("", ctx);
+await waitFor(() => warnings.some((message) => message.includes("first delivery rejection")));
+if (attempts.length !== 1 || !attempts[0].includes(second[0])) throw new Error("large acknowledged group was replayed or partly acknowledged group was lost");
+const held = JSON.parse(readFileSync(`${state}/exclusions-3`, "utf8"));
+if (!second.every((id) => held[id] === 0) || existsSync(receipt)) throw new Error("premature receipt or incomplete in-flight exclusions");
+queued = true;
+await command("", ctx);
+if (attempts.length !== 1) throw new Error("retry duplicated a potentially queued input");
+queued = false;
+await command("", ctx);
+await waitFor(() => existsSync(receipt));
+if (attempts.length !== 2 || attempts[0] !== attempts[1]) throw new Error("repair changed the exact input");
+const recorded = JSON.parse(readFileSync(receipt, "utf8").trim().slice("relayed-wake-events: ".length));
+if (!second.every((id) => recorded[id] === 0)) throw new Error("receipt omitted group members");
+await command("", ctx);
+if (attempts.length !== 2 || existsSync(`${state}/.pi-watch-failure`)) throw new Error("observed input retried or failure remained");
+handlers.get("session_shutdown")({}, ctx);
+console.log("PASS rejected group retries only after native reconciliation");
+JS
+  )
+  status=$?
+  expect_code 0 "$status" "Pi large group must survive a rejected attempt, reconcile, and avoid duplicates"
+  assert_contains "$out" "PASS rejected group" "Pi relay repair result missing"
+  pass "Pi suppresses acknowledged large groups and repairs rejected delivery exactly once"
+}
+
+test_pi_relay_repair_and_large_group_acknowledgement
+
 test_pi_native_startup_timeout_can_repair
 test_pi_two_event_cycles_preserve_idle_silence
 test_tracked_extension_present_and_self_hashing
