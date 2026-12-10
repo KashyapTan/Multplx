@@ -63,6 +63,10 @@ fn exact_path_file(path: &Path) -> Option<PathBuf> {
 }
 
 fn installed_primary_matches(root: &Path, state: &Path, executable: &Path) -> bool {
+    installed_scope_matches(root, state, executable, false)
+}
+
+fn installed_scope_matches(root: &Path, state: &Path, executable: &Path, offline: bool) -> bool {
     let pointer = if executable.file_name().and_then(|value| value.to_str()) == Some("multplx") {
         let Some(bin_dir) = executable.parent() else {
             return false;
@@ -107,51 +111,45 @@ fn installed_primary_matches(root: &Path, state: &Path, executable: &Path) -> bo
     }
     fs::canonicalize(root).ok() == fs::canonicalize(configured_root).ok()
         && (fs::canonicalize(state).ok() == fs::canonicalize(configured_home.join("state")).ok()
-            || launched_primary_matches(state, std::process::id(), &SystemProcessProbe::default()))
+            || if offline {
+                launcher_connection(state).is_some_and(|(_, _, harness)| harness == "codex")
+            } else {
+                launched_primary_matches(state, std::process::id(), &SystemProcessProbe::default())
+            })
 }
 
 // An explicit home chosen through the managed launcher has its own exact
 // connection record. Require the recorded process lifetime in our ancestry;
 // an environment override or another live home's record is never sufficient.
-fn launched_primary_matches(state: &Path, mut pid: u32, probe: &impl ProcessProbe) -> bool {
-    let Ok(state) = fs::canonicalize(state) else {
-        return false;
-    };
-    let Some(home) = state.parent() else {
-        return false;
-    };
+fn launcher_connection(state: &Path) -> Option<(u32, String, String)> {
+    let state = fs::canonicalize(state).ok()?;
+    let home = state.parent()?;
     if state != home.join("state") {
-        return false;
+        return None;
     }
-    let Ok(bytes) =
+    let bytes =
         crate::filesystem::read_bounded_regular(state.join("workspace-connection.json"), 16 * 1024)
-    else {
-        return false;
-    };
-    let Ok(record) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return false;
-    };
+            .ok()?;
+    let record: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let harness = record["harness"].as_str()?;
     if record["schema"] != "mx-workspace-connection.v1"
         || record["home"].as_str().map(Path::new) != Some(home)
         || record["state"].as_str().map(Path::new) != Some(state.as_path())
-        || !matches!(
-            record["harness"].as_str(),
-            Some("claude" | "codex" | "cursor" | "pi")
-        )
+        || !matches!(harness, "claude" | "codex" | "cursor" | "pi")
     {
-        return false;
+        return None;
     }
-    let Some(owner) = record["owner"]["pid"]
-        .as_u64()
-        .and_then(|pid| u32::try_from(pid).ok())
-        .filter(|pid| *pid > 1)
-    else {
-        return false;
-    };
-    let Some(started) = record["owner"]["started"]
+    let owner = u32::try_from(record["owner"]["pid"].as_u64()?)
+        .ok()
+        .filter(|pid| *pid > 1)?;
+    let started = record["owner"]["started"]
         .as_str()
-        .filter(|text| !text.is_empty())
-    else {
+        .filter(|text| !text.is_empty())?;
+    Some((owner, started.to_owned(), harness.to_owned()))
+}
+
+fn launched_primary_matches(state: &Path, mut pid: u32, probe: &impl ProcessProbe) -> bool {
+    let Some((owner, started, _)) = launcher_connection(state) else {
         return false;
     };
     let Ok(identity) = probe.identity(owner) else {
@@ -236,12 +234,36 @@ pub fn matches(root: impl AsRef<Path>, state: impl AsRef<Path>) -> bool {
     )
 }
 
+/// An offline Codex operator may select a previously launched custom primary
+/// home. This proves the installed scope only; the retirement owner separately
+/// checks the exact receipt, the departed process, and the absence of a live
+/// system-lock owner.
+#[must_use]
+pub fn matches_offline_codex_recovery(root: &Path, state: &Path) -> bool {
+    if std::env::var_os("MX_TASK_ID").is_some()
+        || std::env::var_os("MX_CURRENT_ADMISSION_ID").is_some()
+        || std::env::var_os("DEEP_REVIEW_GATE").is_some()
+    {
+        return false;
+    }
+    matches(root, state)
+        || std::env::current_exe().ok().is_some_and(|executable| {
+            installed_scope_matches(root, state, &executable, true)
+                && root.join("AGENTS.md").is_file()
+                && root.join("bin").is_dir()
+                && state.is_dir()
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
     use std::os::unix::fs::symlink;
 
-    use super::{installed_primary_matches, is_daemon_home, matches, matches_with_context};
+    use super::{
+        installed_primary_matches, installed_scope_matches, is_daemon_home, matches,
+        matches_with_context,
+    };
     use crate::process::ProcessProbe;
 
     #[test]
@@ -357,6 +379,7 @@ mod tests {
         });
         let record = custom_state.join("workspace-connection.json");
         fs::write(&record, serde_json::to_vec(&connection).unwrap()).unwrap();
+        assert!(installed_scope_matches(&root, &custom_state, &binary, true));
         assert!(matches_with_context(
             &root,
             &custom_state,
@@ -406,6 +429,18 @@ mod tests {
             connection[field] = original;
         }
         fs::write(&record, serde_json::to_vec(&connection).unwrap()).unwrap();
+        connection["owner"]["started"] = serde_json::json!("departed launch");
+        fs::write(&record, serde_json::to_vec(&connection).unwrap()).unwrap();
+        assert!(!installed_primary_matches(&root, &custom_state, &binary));
+        assert!(installed_scope_matches(&root, &custom_state, &binary, true));
+        connection["harness"] = serde_json::json!("claude");
+        fs::write(&record, serde_json::to_vec(&connection).unwrap()).unwrap();
+        assert!(!installed_scope_matches(
+            &root,
+            &custom_state,
+            &binary,
+            true
+        ));
         assert!(!super::launched_primary_matches(
             &custom_state,
             1,

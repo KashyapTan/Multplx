@@ -413,3 +413,20 @@ No upstream code was copied.
 [Claude installation](https://code.claude.com/docs/en/setup), [authentication](https://code.claude.com/docs/en/authentication) and the [hook reference](https://code.claude.com/docs/en/hooks) are the provider contracts used for this recheck.
 Claude subscription OAuth, Anthropic API credentials and supported enterprise/cloud provider methods require their own legitimate authorization; a Codex subscription was not treated as Claude authentication.
 No credential extraction, authentication proxy or global configuration repair was used.
+
+## Codex native receipt retirement (2026-12-10)
+
+The installed Codex CLI 0.174.0 ran with the production hooks and native queue, disposable operational and provider homes, and a loopback synthetic Responses model.
+Fresh ordinary terminal, explicit embedded --no-daemon, stdio app-server, and already-running shared-daemon sessions each parked after an empty first Stop and delivered two independent acknowledged wakes.
+The socketless bridge retired each receipt after observing the exact marked native input in that session's transcript.
+The shared-daemon trial verified that the already-running daemon held the session lock and executed the hooks.
+No model calls occurred during quiet intervals.
+
+The [managed owner fixture](../../tests/fixtures/codex-managed-owner-live.mjs) verified two independent managed wakes and a separate human turn that acknowledged another wake while its exact native input was still staged.
+The private socket removed that item and preserved both the running turn and an unrelated queued input, which later ran.
+A separate managed run started with no local child record or status file, then acknowledged an authenticated nested question after the empty first Stop and acknowledged the later resolution and evidence-backed completion without a human turn.
+Duplicate relay attempts did not create duplicate acknowledged events.
+
+Deterministic regressions cover missing transcript qualification before enqueue, exact post-submission transcript matching, incomplete and foreign events, transcript replacement, and retained receipts when reconciliation fails.
+The server interactions used a synthetic model.
+Codex Desktop and authenticated inference are outside this verification.

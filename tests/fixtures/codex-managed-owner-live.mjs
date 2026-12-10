@@ -70,6 +70,7 @@ const env = {
 
 let phase = 'startup',
   phaseCount = 0;
+let continueHuman, finishHuman;
 const requests = [],
   completions = [];
 function stream(response, items) {
@@ -141,21 +142,23 @@ const server = http.createServer((request, response) => {
         },
       ]);
     }
-    if (phase === 'wake' && phaseCount === 1)
-      return tool(
-        response,
-        binary +
-          ' wake claim > /dev/null; ' +
-          binary +
-          ' wake list --unfinished > ' +
-          lab +
-          '/wake.claim; python3 ' +
-          lab +
-          '/handle.py ' +
-          lab +
-          '/wake.claim ' +
-          binary,
-      );
+    const handle = binary + ' wake claim > /dev/null; ' + binary +
+      ' wake list --unfinished > ' + lab + '/wake.claim; python3 ' +
+      lab + '/handle.py ' + lab + '/wake.claim ' + binary;
+    if (phase === 'human-drain' && phaseCount === 1) {
+      continueHuman = () => tool(response, handle);
+      return;
+    }
+    if (phase === 'human-drain' && phaseCount === 2) {
+      finishHuman = () => stream(response, [{
+        type: 'message',
+        role: 'assistant',
+        id: 'm' + requests.length,
+        content: [{ type: 'output_text', text: 'Fixture human drain' }],
+      }]);
+      return;
+    }
+    if (phase === 'wake' && phaseCount === 1) return tool(response, handle);
     completions.push(phase);
     stream(response, [
       {
@@ -611,10 +614,12 @@ try {
   assert.notEqual(adoptedRoute.owner.pid, original.owner.pid);
   await wait(() => completions.includes('adopt'), 'adoption startup');
   await wait(() => completions.includes('wake'), 'pending wake delivered');
-  await wait(
-    () => !fs.existsSync(state + '/.codex-idle-submission.json'),
-    'settled native wake receipt',
-  );
+  const submission = state + '/.codex-idle-submission.json';
+  const settled = () =>
+    !fs.existsSync(state + '/.codex-idle-uncertain.json') &&
+    !fs.existsSync(submission) &&
+    !fs.existsSync(state + '/.codex-idle-failure');
+  await wait(settled, 'settled native wake receipt');
   assert.equal(
     requests.filter((request) => request.phase === 'wake').length,
     2,
@@ -628,6 +633,65 @@ try {
   const wakeRequests = requests.length;
   await sleep(1500);
   assert.equal(requests.length, wakeRequests, 'no duplicate model wake');
+  const diagnosticEnv = { ...env, MX_ROOT_OVERRIDE: pkg, MX_STATE_OVERRIDE: state };
+  const publish = (key) => {
+    const result = run('bash', [
+      '-c', '. "$1"; mx_wake_append signal "$2" "Independent fixture wake"',
+      '_', pkg + '/bin/mx-wake-lib.sh', key,
+    ], { env: diagnosticEnv });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  phase = 'second-managed-wake';
+  phaseCount = 0;
+  publish('fixture-independent-2');
+  await wait(() => completions.filter((name) => name === 'wake').length === 2,
+    'second independent managed wake');
+  await wait(settled, 'second native receipt retired');
+
+  const drain = rpcWire(adoptedRoute);
+  await drain.connected;
+  await drain.call('initialize', init);
+  drain.notify('initialized');
+  await drain.call('thread/resume', { threadId: adoptedRoute.thread, excludeTurns: true });
+  phase = 'human-drain';
+  phaseCount = 0;
+  const params = { threadId: adoptedRoute.thread };
+  const { turn } = await drain.call('turn/start', {
+    ...params, input: [{ type: 'text', text: 'Human turn handles canonical wake' }],
+  });
+  await wait(() => !!continueHuman, 'human turn held open before claiming wakes');
+  publish('fixture-handled-by-human');
+  const stagedWake = readMaybe(state + '/.wake-queue')
+    .split('\n')
+    .map((line) => line.split('\t'))
+    .find((row) => row[3] === 'fixture-handled-by-human');
+  assert(stagedWake, 'canonical wake staged while the human turn is held');
+  const expectedReceipt = adoptedRoute.thread + ':' + stagedWake[1] + ':0';
+  const receipt = () => JSON.parse(readMaybe(submission) || 'null');
+  await wait(() => receipt()?.wakes.includes(expectedReceipt),
+    'exact native wake staged during human turn');
+  const nativeId = receipt().submission_id;
+  const unrelated = await drain.call('thread/queue/add', {
+    ...params,
+    clientUserMessageId: crypto.randomUUID(),
+    input: [{ type: 'text', text: 'Unrelated queued human input', textElements: [] }],
+  });
+  const nativeQueue = async () =>
+    (await drain.call('thread/queue/list', params)).data.map((entry) => entry.id);
+  assert((await nativeQueue()).includes(nativeId));
+  continueHuman();
+  await wait(() => !!finishHuman, 'human turn acknowledged wake and remains active');
+  await wait(settled, 'only exact staged wake retired');
+  assert.deepEqual(await nativeQueue(), [unrelated.queuedSubmission.id]);
+  assert(!drain.events.some(({method, params}) =>
+    method === 'turn/completed' && params.turn.id === turn.id));
+  assert.equal(completions.filter((name) => name === 'wake').length, 2);
+  phase = 'unrelated-human';
+  phaseCount = 0;
+  finishHuman();
+  await wait(() => completions.includes('unrelated-human'), 'unrelated human input ran');
+  drain.child.kill();
+  await wait(() => !children.has(drain.child), 'staged receipt frontend exit');
   const wrongStop = main('--mx-codex-stop', adoptedRoute.thread, firstRoute.socket);
   assert.equal(wrongStop.status, 3, wrongStop.stderr);
   assert.match(wrongStop.stderr, /route was replaced/);
@@ -665,4 +729,5 @@ try {
   tmux('kill-server');
   for (const child of children) child.kill('SIGTERM');
   server.close();
+  server.closeAllConnections();
 }
