@@ -138,8 +138,9 @@ jobs:
           for version in 0.81.1 1.9.0; do
             (
               prefix="$fixture/$version"
-              npm install -g --ignore-scripts --no-audit --no-fund --prefix "$prefix" "@earendil-works/pi-coding-agent@$version"
-              export PATH="$prefix/bin:$PATH"
+              mkdir -p "$prefix"
+              npm install --ignore-scripts --no-audit --no-fund --prefix "$prefix" "@earendil-works/pi-coding-agent@$version"
+              export PATH="$prefix/node_modules/.bin:$PATH"
               test "$(pi --version)" = "$version"
               target/release/mx test-run tests/mx-calm-pi-extension.test.sh
               if [[ $version == 1.9.0 ]]; then

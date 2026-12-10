@@ -46,6 +46,27 @@ require_pi_compatibility() {
   esac
 }
 
+link_pi_fixture_packages() {
+  local modules=$1 package directory
+  ln -s "$PI_PACKAGE_DIR" "$modules/@earendil-works/pi-coding-agent"
+  for package in @earendil-works/pi-tui typebox; do
+    directory=$(node - "$PI_PACKAGE_DIR" "$package" <<'JS'
+const { existsSync } = require("node:fs");
+const { createRequire } = require("node:module");
+const { join, resolve } = require("node:path");
+const [root, name] = process.argv.slice(2);
+const fromPi = createRequire(resolve(root, "package.json"));
+const directory = fromPi.resolve.paths(name)
+  .map((search) => join(search, name))
+  .find((candidate) => existsSync(join(candidate, "package.json")));
+if (!directory) process.exit(1);
+console.log(directory);
+JS
+    ) || fail "installed Pi package dependency $package could not be resolved"
+    ln -s "$directory" "$modules/$package"
+  done
+}
+
 wait_for_text() {
   local file=$1 text=$2 i=0
   while [ "$i" -lt 120 ]; do
@@ -161,9 +182,7 @@ test_home_resolution() {
   cp "$OPERATIONAL_USER_LAYOUT" "$fixture/project/.pi/extensions/lib/mx-calm-operational-user-layout.ts"
   cp "$VISIBILITY" "$fixture/project/.pi/extensions/lib/mx-calm-visibility.ts"
   cp "$PI_OPERATIONAL_INPUT" "$fixture/project/.pi/extensions/lib/mx-operational-input.ts"
-  ln -s "$PI_PACKAGE_DIR" "$fixture/project/node_modules/@earendil-works/pi-coding-agent"
-  ln -s "$PI_PACKAGE_DIR/node_modules/@earendil-works/pi-tui" "$fixture/project/node_modules/@earendil-works/pi-tui"
-  ln -s "$PI_PACKAGE_DIR/node_modules/typebox" "$fixture/project/node_modules/typebox"
+  link_pi_fixture_packages "$fixture/project/node_modules"
   printf '%s\n' '{"type":"module"}' >"$fixture/project/package.json"
 
   out=$(cd "$fixture/launch-cwd" && \
@@ -267,9 +286,7 @@ test_rendering_and_session_lifecycle() {
   cp "$VISIBILITY" "$fixture/lib/mx-calm-visibility.ts"
   cp "$ROOT/.pi/extensions/lib/mx-operational-input.ts" "$fixture/lib/mx-operational-input.ts"
   cp "$WATCH_EXT" "$fixture/mx-primary-pi-watch.ts"
-  ln -s "$PI_PACKAGE_DIR" "$fixture/node_modules/@earendil-works/pi-coding-agent"
-  ln -s "$PI_PACKAGE_DIR/node_modules/@earendil-works/pi-tui" "$fixture/node_modules/@earendil-works/pi-tui"
-  ln -s "$PI_PACKAGE_DIR/node_modules/typebox" "$fixture/node_modules/typebox"
+  link_pi_fixture_packages "$fixture/node_modules"
   printf '%s\n' '{"type":"module"}' >"$fixture/package.json"
   cat >"$fixture/operational-input-probe.sh" <<'SH'
 #!/usr/bin/env bash
@@ -290,7 +307,7 @@ const [{ AssistantMessageComponent }, { CustomEntryComponent }, { ToolExecutionC
   import(pathToFileURL(`${packageRoot}/dist/modes/interactive/components/user-message.js`).href),
   import(pathToFileURL(`${packageRoot}/dist/modes/interactive/interactive-mode.js`).href),
   import(pathToFileURL(`${packageRoot}/dist/modes/interactive/theme/theme.js`).href),
-  import(pathToFileURL(`${packageRoot}/node_modules/@earendil-works/pi-tui/dist/index.js`).href),
+  import("@earendil-works/pi-tui"),
   import(pathToFileURL(`${packageRoot}/dist/core/export-html/tool-renderer.js`).href),
 ]);
 initTheme("dark");
