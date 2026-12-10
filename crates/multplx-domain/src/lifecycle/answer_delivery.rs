@@ -448,7 +448,7 @@ pub(super) fn maintenance_retirement_clear(state: &Path, task: Option<&str>) -> 
 fn reconcile_one<T>(
     state: &Path,
     path: &Path,
-    resolve: &mut impl FnMut(&TaskRecord) -> Result<Option<T>, String>,
+    resolve: &mut impl FnMut(&TaskRecord, &str) -> Result<Option<T>, String>,
     submit: &mut impl FnMut(T, &str) -> Result<(), String>,
 ) -> Result<(), String> {
     let initial: Intent = read_json(path, 4096)?;
@@ -508,12 +508,12 @@ fn reconcile_one<T>(
             // Endpoint discovery and readiness cannot submit input. A failed
             // preflight leaves the intent eligible for a later safe retry.
             use super::subagent_model::WorkState;
+            let message = pending_reply::embed_answer(&envelope.summary, correlation);
             if matches!(
                 task.schedule.state,
                 WorkState::Runnable | WorkState::Running | WorkState::WaitingHuman
-            ) && let Some(target) = resolve(&task)?
+            ) && let Some(target) = resolve(&task, &message)?
             {
-                let message = pending_reply::embed(&envelope.summary, correlation);
                 pending_reply::begin_answer_submission(state, correlation)?;
                 submit(target, &message)?;
                 pending_reply::confirm_delivery(state, correlation)?;
@@ -533,7 +533,7 @@ fn reconcile_one<T>(
 pub fn reconcile<T>(
     state: &Path,
     limit: usize,
-    mut resolve: impl FnMut(&TaskRecord) -> Result<Option<T>, String>,
+    mut resolve: impl FnMut(&TaskRecord, &str) -> Result<Option<T>, String>,
     mut submit: impl FnMut(T, &str) -> Result<(), String>,
 ) -> Result<(), String> {
     if !has_pending(state) {
@@ -585,6 +585,7 @@ pub fn recover(
     let state = fs::canonicalize(state).map_err(|error| error.to_string())?;
     let _lock = lock_task(&state, task.as_str())?;
     let record = read_answer(&state, task.as_str(), answer.as_str())?;
+    recover_accepted(&state, &record)?;
     let current_task = task_record(&state, task.as_str())?;
     if !current(&state, &current_task, &record) {
         return Err(
@@ -599,6 +600,7 @@ pub fn recover(
         .envelope
         .as_ref()
         .ok_or("answer has no worker route")?;
+    pending_reply::ensure_answer_reply(&state, envelope)?;
     pending_reply::recover_answer_submission(&state, &envelope.correlation_id, token, retry)?;
     inspect_answer(&state, &record)
 }
@@ -664,7 +666,13 @@ mod tests {
 
         fs::remove_dir(state.join(".wake-queue")).unwrap();
         // Start a new observation with no live endpoint yet.
-        reconcile::<()>(&state, 8, |_| Ok(None), |_, _| panic!("preflight failed")).unwrap();
+        reconcile::<()>(
+            &state,
+            8,
+            |_, _| Ok(None),
+            |_, _| panic!("preflight failed"),
+        )
+        .unwrap();
         let pending = inspect_answer(&state, &accepted).unwrap();
         assert_eq!(pending.status, AnswerReplyStatus::Pending);
         assert!(pending.owner_notified);
@@ -685,7 +693,7 @@ mod tests {
             reconcile(
                 &state,
                 8,
-                |_| Ok(Some(())),
+                |_, _| Ok(Some(())),
                 |_, text| {
                     sends.set(sends.get() + 1);
                     assert!(text.contains("Accepted human decision for question format"));
@@ -699,7 +707,13 @@ mod tests {
             panic!("post-submission interruption should remain uncertain");
         };
         for _ in 0..2 {
-            reconcile(&state, 8, |_| Ok(Some(())), |_, _| panic!("blind replay")).unwrap();
+            reconcile(
+                &state,
+                8,
+                |_, _| Ok(Some(())),
+                |_, _| panic!("blind replay"),
+            )
+            .unwrap();
         }
         assert_eq!(sends.get(), 1);
         assert!(recover(&state, "worker", "answer", "wrong-token", true).is_err());
@@ -707,7 +721,7 @@ mod tests {
         reconcile(
             &state,
             8,
-            |_| Ok(Some(())),
+            |_, _| Ok(Some(())),
             |_, _| panic!("reply reconciled"),
         )
         .unwrap();
@@ -733,7 +747,7 @@ mod tests {
             reconcile(
                 &state,
                 8,
-                |_| Ok(Some(())),
+                |_, _| Ok(Some(())),
                 |_, _| Err("interrupted".into())
             )
             .is_err()
@@ -747,7 +761,7 @@ mod tests {
             reconcile(
                 &state,
                 8,
-                |_| Ok(Some(())),
+                |_, _| Ok(Some(())),
                 |_, _| panic!("confirmed input must not replay"),
             )
             .unwrap();
@@ -776,7 +790,7 @@ mod tests {
         reconcile(
             &state,
             8,
-            |_| Ok(Some(())),
+            |_, _| Ok(Some(())),
             |_, _| panic!("legacy question has no worker binding"),
         )
         .unwrap();
@@ -794,7 +808,15 @@ mod tests {
         fs::create_dir(&state).unwrap();
         setup(&state, "worker");
         let answer = accept(&state, "worker", "answer").unwrap();
-        assert!(reconcile(&state, 8, |_| Ok(Some(())), |_, _| Err("uncertain".into())).is_err());
+        assert!(
+            reconcile(
+                &state,
+                8,
+                |_, _| Ok(Some(())),
+                |_, _| Err("uncertain".into())
+            )
+            .is_err()
+        );
 
         let request = answer.delivery.as_ref().unwrap().envelope.as_ref().unwrap();
         let mut response = request.clone();
@@ -821,7 +843,13 @@ mod tests {
                 .unwrap(),
             )
             .unwrap();
-            reconcile(&state, 8, |_| Ok(Some(())), |_, _| panic!("blind replay")).unwrap();
+            reconcile(
+                &state,
+                8,
+                |_, _| Ok(Some(())),
+                |_, _| panic!("blind replay"),
+            )
+            .unwrap();
             let status = inspect_answer(&state, &answer).unwrap().status;
             if message == "wrong-receipt" {
                 assert!(matches!(status, AnswerReplyStatus::Uncertain { .. }));
@@ -847,7 +875,13 @@ mod tests {
         let accepted = accept(&state, "worker", "answer").unwrap();
         let send_unknown = || {
             assert!(
-                reconcile(&state, 8, |_| Ok(Some(())), |_, _| Err("uncertain".into())).is_err()
+                reconcile(
+                    &state,
+                    8,
+                    |_, _| Ok(Some(())),
+                    |_, _| Err("uncertain".into())
+                )
+                .is_err()
             );
             let AnswerReplyStatus::Uncertain { submission_token } =
                 inspect_answer(&state, &accepted).unwrap().status
@@ -869,7 +903,13 @@ mod tests {
         task.attempt.as_mut().unwrap().generation = 2;
         write_task(&state, &task);
         assert!(recover(&state, "worker", "answer", &second, true).is_err());
-        reconcile(&state, 8, |_| Ok(Some(())), |_, _| panic!("stale attempt")).unwrap();
+        reconcile(
+            &state,
+            8,
+            |_, _| Ok(Some(())),
+            |_, _| panic!("stale attempt"),
+        )
+        .unwrap();
         assert_eq!(
             inspect_answer(&state, &accepted).unwrap().status,
             AnswerReplyStatus::Superseded
@@ -897,7 +937,7 @@ mod tests {
             reconcile(
                 &state,
                 8,
-                |_| Ok(Some(())),
+                |_, _| Ok(Some(())),
                 |_, _| panic!("corrupt intent was routed")
             )
             .is_err()
@@ -934,7 +974,7 @@ mod tests {
             reconcile(
                 &state,
                 1,
-                |task| Ok(Some(task.task_id.clone())),
+                |task, _| Ok(Some(task.task_id.clone())),
                 |target, _| {
                     submitted.push(target);
                     Ok(())
@@ -959,7 +999,7 @@ mod tests {
             reconcile(
                 &state,
                 1,
-                |task| Ok(Some(task.task_id.clone())),
+                |task, _| Ok(Some(task.task_id.clone())),
                 |target, _| {
                     submitted.push(target);
                     Ok(())
@@ -977,7 +1017,15 @@ mod tests {
         fs::create_dir(&state).unwrap();
         setup(&state, "worker");
         let answer = accept(&state, "worker", "answer").unwrap();
-        assert!(reconcile(&state, 8, |_| Ok(Some(())), |_, _| Err("uncertain".into())).is_err());
+        assert!(
+            reconcile(
+                &state,
+                8,
+                |_, _| Ok(Some(())),
+                |_, _| Err("uncertain".into())
+            )
+            .is_err()
+        );
         let AnswerReplyStatus::Uncertain { submission_token } =
             inspect_answer(&state, &answer).unwrap().status
         else {
@@ -992,7 +1040,7 @@ mod tests {
         reconcile(
             &state,
             8,
-            |_| Ok(Some(())),
+            |_, _| Ok(Some(())),
             |_, _| panic!("abandoned answer replayed"),
         )
         .unwrap();

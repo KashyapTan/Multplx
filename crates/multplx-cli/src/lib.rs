@@ -1780,7 +1780,7 @@ fn reconcile_answer_deliveries(state: &Path, limit: usize) -> Result<(), String>
     multplx_domain::lifecycle::answer_delivery::reconcile(
         state,
         limit,
-        |task| Ok(workspace_message::answer_target(state, task)),
+        |task, message| Ok(workspace_message::answer_target(state, task, message)),
         workspace_message::submit_answer,
     )
 }
@@ -6586,7 +6586,7 @@ fn run_fast_forward(args: &[OsString]) -> i32 {
 }
 
 fn run_parent_channel(args: &[OsString]) -> i32 {
-    const USAGE: &str = "Inspect and advance this home's durable parent channel.\n\nUsage:\n  mx parent-channel inspect\n  mx parent-channel relay [--limit <count>]\n  mx parent-channel answer --task <id> --question <id> --brief-revision <n> [--workflow-revision <id>] --answer-id <id> --answer <one-line-text>\n  mx parent-channel recover-answer <task-id> <answer-id> (--retry-unsent | --abandon) <submission-token>\n\nAnswers are delivered through the recorded current worker route. Inspect their delivery in task-model inspect --compact. Retry an uncertain submission only after verifying that no input was submitted and no answer text remains staged. Abandonment retains the accepted decision and ends automatic delivery. Relay reconciles this home's answer deliveries and preserves original report identities.\n";
+    const USAGE: &str = "Inspect and advance this home's durable parent channel.\n\nUsage:\n  mx parent-channel inspect\n  mx parent-channel relay [--limit <count>]\n  mx parent-channel answer --task <id> --question <id> --brief-revision <n> [--workflow-revision <id>] --answer-id <id> --answer <one-line-text>\n  mx parent-channel recover-answer <task-id> <answer-id> (--retry-unsent | --abandon) <submission-token>\n\nAnswers are delivered through the recorded current worker route. Inspect their delivery in task-model inspect --compact. Retry an uncertain submission only after verifying that no input was submitted and no answer text remains staged. Pass the exact submission token to abandon uncertainty, or the current correlation ID to abandon a pending, unstaged delivery. Abandonment retains the accepted decision and ends automatic delivery. Relay reconciles this home's answer deliveries and preserves original report identities.\n";
     let values = args
         .iter()
         .map(|value| value.to_str().map(str::to_owned))

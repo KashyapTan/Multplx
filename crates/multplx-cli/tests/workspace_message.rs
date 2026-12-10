@@ -35,15 +35,43 @@ impl Fixture {
         fs::write(
             &provider,
             r#"#!/usr/bin/env python3
-import os, pathlib, sys, tty
+import os, pathlib, select, sys, textwrap, tty
 tty.setraw(0)
 os.write(1, b'\x1b[?2004h')
 path = pathlib.Path(sys.argv[1])
+mode_file = path.with_suffix('.mode')
+draft = b''
+previous = None
+def render(mode, width):
+    rule = '─' * (width - 1)
+    if mode == 'modal':
+        rows = ['Run this command?', '› 1. Approve', '  2. Cancel', 'Enter to confirm · Esc to cancel']
+        y, x = 2, 2
+    else:
+        text = draft.decode('utf-8', 'replace')
+        if mode == 'draft': text = 'Unsent human draft'
+        if mode == 'collapse' and text: text = '[Pasted text #1]'
+        contents = textwrap.wrap(text, max(1, width - 6)) or ['']
+        rows = [rule, '› ' + contents[0], *contents[1:], rule, '← for agents · ? for shortcuts']
+        y, x = len(contents) + 1, (2 if len(contents) == 1 else 0) + len(contents[-1])
+    display = '\x1b[2J\x1b[H' + '\r\n'.join(rows) + f'\x1b[{y};{x+1}H'
+    os.write(1, display.encode())
 with path.open('wb', buffering=0) as output:
     while True:
+        mode = mode_file.read_text() if mode_file.exists() else ''
+        width = os.get_terminal_size(1).columns
+        current = (mode, width, draft)
+        if current != previous:
+            render(mode, width)
+            previous = current
+        if not select.select([0], [], [], .04)[0]: continue
         data = os.read(0, 8192)
         if not data: break
         output.write(data)
+        if b'\r' in data or b'\x15' in data:
+            draft = b''
+        else:
+            draft += data.replace(b'\x1b[200~', b'').replace(b'\x1b[201~', b'')
 "#,
         )
         .unwrap();
@@ -365,7 +393,7 @@ impl BackendFixture {
         fs::write(
             &backend.executable,
             r#"#!/usr/bin/env python3
-import json, pathlib, sys
+import json, pathlib, sys, textwrap
 root = pathlib.Path(__file__).parent
 trace = root / 'backend-calls.jsonl'
 index = len(trace.read_text().splitlines())
@@ -373,7 +401,18 @@ with trace.open('a') as file:
     file.write(json.dumps(sys.argv[1:]) + '\n')
 responses = json.loads((root / 'backend-responses.json').read_text())
 assert index < len(responses), 'unexpected backend call'
-print(json.dumps(responses[index]))
+response = responses[index]
+if response == 'render answer':
+    calls = [json.loads(line) for line in trace.read_text().splitlines()]
+    sent = next(call for call in reversed(calls) if 'send-text' in call)
+    message = sent[sent.index('send-text') + 2]
+    limit = 80
+    body = textwrap.wrap(message, limit - 4)
+    print('\n'.join(['─'*limit, '› '+body[0], *body[1:], '─'*limit, '? for shortcuts']))
+elif isinstance(response, str):
+    print(response)
+else:
+    print(json.dumps(response))
 "#,
         )
         .unwrap();
@@ -1009,6 +1048,10 @@ fn accepted_answer_rechecks_the_herdr_worker_before_enter_and_preserves_uncertai
     let backend = BackendFixture::new(&workspace.root);
     let process = |pid| json!({"result":{"process_info":{"pane_id":"w1:p1","shell_pid":pid}}});
     let native = |status| json!({"result":{"agent":{"agent_status":status}}});
+    let empty = || {
+        let rule = "─".repeat(80);
+        json!(format!("{rule}\n›\n{rule}\n? for shortcuts"))
+    };
     let run = |args: &[&str]| {
         workspace
             .decision_command(&route)
@@ -1038,12 +1081,19 @@ fn accepted_answer_rechecks_the_herdr_worker_before_enter_and_preserves_uncertai
     // The pane was verified for paste, then replacement invalidated Enter.
     setup(&[
         process(worker),
+        native("idle"),
+        empty(),
         process(worker),
+        native("idle"),
+        empty(),
         json!({}),
         native("idle"),
         process(other),
     ]);
-    refusal(run(&["relay"]), "foreground agent changed");
+    refusal(
+        run(&["relay"]),
+        "Herdr pane could not be verified for input",
+    );
     assert_eq!(calls().matches("send-text").count(), 1);
     assert!(!calls().contains("send-keys"));
     let pending = workspace.decision_view(&route, "format");
@@ -1073,14 +1123,26 @@ fn accepted_answer_rechecks_the_herdr_worker_before_enter_and_preserves_uncertai
     ]));
     setup(&[
         process(worker),
+        native("idle"),
+        empty(),
         process(worker),
+        native("idle"),
+        empty(),
         json!({}),
         native("idle"),
         process(worker),
+        native("idle"),
+        json!("render answer"),
         json!({}),
         native("working"),
     ]);
-    receipt(run(&["relay"]));
+    let outcome = run(&["relay"]);
+    assert!(
+        outcome.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&outcome.stderr),
+        calls()
+    );
     assert_eq!(calls().matches("send-keys").count(), 1);
     assert_eq!(
         workspace.decision_view(&route, "format")["state"],
@@ -1142,7 +1204,7 @@ exec tmux -S "$ANSWER_TMUX_SOCKET" "$@"
             .args(["parent-channel", "relay"])
             .output()
             .unwrap(),
-        "selected agent left the foreground before submission",
+        "selected pane could not be verified before Enter",
     );
     assert_eq!(
         workspace.decision_view(&route, "format")["state"],
@@ -1160,6 +1222,126 @@ exec tmux -S "$ANSWER_TMUX_SOCKET" "$@"
             .unwrap(),
     );
     assert!(fs::read(replacement).unwrap().is_empty());
+}
+
+#[test]
+fn accepted_answer_preserves_drafts_and_modals_and_does_not_enter_a_collapsed_paste() {
+    if !terminal_tools_available() {
+        eprintln!("isolated terminal fixture needs tmux and python3");
+        return;
+    }
+    let workspace = Fixture::new();
+    let (worker, input) = workspace.start("answer-composer", "worker", true);
+    let endpoint = "answer-composer:worker";
+    let route = workspace.task(&workspace.root, "worker", ("tmux", endpoint), worker, false);
+    workspace.record_decision(&route, "format", "Markdown");
+    let relay = || {
+        workspace
+            .decision_command(&route)
+            .args(["parent-channel", "relay"])
+            .output()
+            .unwrap()
+    };
+    let mode = input.with_extension("mode");
+    let show = |value, visible: &str| {
+        fs::write(&mode, value).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let capture = workspace
+                .tmux()
+                .args(["capture-pane", "-p", "-t", endpoint])
+                .output()
+                .unwrap();
+            if String::from_utf8_lossy(&capture.stdout).contains(visible) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "fixture did not render {value}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    for (mode, visible) in [
+        ("draft", "Unsent human draft"),
+        ("modal", "Enter to confirm"),
+    ] {
+        show(mode, visible);
+        receipt(relay());
+        assert!(fs::read(&input).unwrap().is_empty());
+        assert_eq!(
+            workspace.decision_view(&route, "format")["state"],
+            "pending"
+        );
+    }
+    show("collapse", "? for shortcuts");
+    refusal(relay(), "selected pane could not be verified before Enter");
+    let wire = fs::read_to_string(&input).unwrap();
+    assert_eq!(wire.matches("Accepted human decision").count(), 1);
+    assert!(!wire.contains('\r'));
+    assert_eq!(
+        workspace.decision_view(&route, "format")["state"],
+        "uncertain"
+    );
+}
+
+#[test]
+fn accepted_answer_stays_pending_when_the_composer_cannot_verify_its_length() {
+    if !terminal_tools_available() {
+        eprintln!("isolated terminal fixture needs tmux and python3");
+        return;
+    }
+    let workspace = Fixture::new();
+    let (worker, input) = workspace.start("answer-length", "worker", true);
+    let route = workspace.task(
+        &workspace.root,
+        "worker",
+        ("tmux", "answer-length:worker"),
+        worker,
+        false,
+    );
+    let accepted =
+        workspace.record_decision(&route, "format", &"Long accepted answer. ".repeat(40));
+    receipt(
+        workspace
+            .decision_command(&route)
+            .args(["parent-channel", "relay"])
+            .output()
+            .unwrap(),
+    );
+    assert!(fs::read(input).unwrap().is_empty());
+    assert_eq!(
+        workspace.decision_view(&route, "format")["state"],
+        "pending"
+    );
+    let correlation = accepted["delivery"]["correlation_id"].as_str().unwrap();
+    refusal(
+        workspace
+            .decision_command(&route)
+            .args([
+                "parent-channel",
+                "recover-answer",
+                "worker",
+                "format",
+                "--retry-unsent",
+                correlation,
+            ])
+            .output()
+            .unwrap(),
+        "pending with this correlation",
+    );
+    let disposition = receipt(
+        workspace
+            .decision_command(&route)
+            .args([
+                "parent-channel",
+                "recover-answer",
+                "worker",
+                "format",
+                "--abandon",
+                correlation,
+            ])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(disposition["state"], "abandoned");
 }
 
 #[test]

@@ -405,6 +405,12 @@ pub fn embed(message: &str, correlation: &str) -> String {
     }
 }
 
+pub(super) fn embed_answer(message: &str, correlation: &str) -> String {
+    format!(
+        "{FROM_PARENT_MARK}corr={correlation} Report with this correlation_id and reply_disposition=acknowledged (CLI: --correlation-id and --reply-disposition). {message}"
+    )
+}
+
 pub fn create(
     parent_home: &Path,
     state: &Path,
@@ -669,13 +675,11 @@ pub(super) fn recover_answer_submission(
     token: &str,
     retry: bool,
 ) -> Result<(), String> {
-    if token.is_empty()
-        || reconcile_answer_reply(state, correlation)?
-            != (AnswerReplyStatus::Uncertain {
-                submission_token: token.to_owned(),
-            })
-    {
-        return Err("answer submission is no longer uncertain with this token".into());
+    match reconcile_answer_reply(state, correlation)? {
+        AnswerReplyStatus::Pending if !retry && token == correlation => {}
+        AnswerReplyStatus::Uncertain { submission_token }
+            if !token.is_empty() && submission_token == token => {}
+        _ => return Err("answer submission is no longer uncertain with this token or pending with this correlation".into()),
     }
     if !retry {
         record_set(&path(state, correlation), "phase", "answer_abandoned")?;

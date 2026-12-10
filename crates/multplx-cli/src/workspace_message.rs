@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use multplx_backend::cmux::CmuxBackend;
 use multplx_backend::command::{CommandRequest, CommandRunner, SystemCommandRunner};
-use multplx_backend::facade::{BackendName, BackendTarget, SubmitRequest};
+use multplx_backend::facade::{BackendName, BackendTarget, SubmitGuard, SubmitRequest};
 use multplx_backend::herdr::HerdrBackend;
 use multplx_backend::tmux::TmuxBackend;
 use multplx_core::filesystem::{atomic_replace, read_bounded_regular};
@@ -23,6 +23,8 @@ use multplx_domain::lifecycle::subagent_model::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+mod answer_input;
 
 const MAX_REQUEST: usize = 2 * 1024 * 1024;
 
@@ -441,9 +443,28 @@ pub(super) struct AnswerTarget {
     pane_process: ProcessIdentity,
 }
 
+impl AnswerTarget {
+    fn composer_matches(&self, message: &str, staged: bool) -> bool {
+        let screen = match &self.endpoint {
+            AnswerEndpoint::Tmux { socket, pane, .. } => TmuxBackend::system()
+                .on_socket(socket)
+                .input_screen(pane)
+                .map(answer_input::Screen::from),
+            AnswerEndpoint::Herdr(pane) => HerdrBackend::system()
+                .input_screen(pane)
+                .map(answer_input::Screen::herdr),
+        };
+        screen.is_ok_and(|screen| screen.verifies(&self.harness, message, staged))
+    }
+}
+
 /// Answer reconciliation already owns the exact task identity lock. Verify
 /// the recorded launcher and terminal without reacquiring that lock.
-pub(super) fn answer_target(state: &Path, task: &TaskRecord) -> Option<AnswerTarget> {
+pub(super) fn answer_target(
+    state: &Path,
+    task: &TaskRecord,
+    message: &str,
+) -> Option<AnswerTarget> {
     let route = admission_context(task).ok()?;
     let raw = read_owned(
         &state.join(format!("{}.meta", task.task_id)),
@@ -477,12 +498,13 @@ pub(super) fn answer_target(state: &Path, task: &TaskRecord) -> Option<AnswerTar
         return None;
     }
     let pane_process = probe.identity(pane_pid).ok()?;
-    Some(AnswerTarget {
+    let target = AnswerTarget {
         endpoint,
         harness,
         owner,
         pane_process,
-    })
+    };
+    target.composer_matches(message, false).then_some(target)
 }
 
 pub(super) fn submit_answer(target: AnswerTarget, message: &str) -> Result<(), String> {
@@ -499,6 +521,17 @@ pub(super) fn submit_answer(target: AnswerTarget, message: &str) -> Result<(), S
         retries: 1,
         settle: Duration::from_millis(300),
         enter_delay: Duration::from_millis(100),
+    };
+    let staged_in = |verify: &dyn Fn() -> bool| {
+        for attempt in 0..4 {
+            if target.composer_matches(message, true) {
+                return verify();
+            }
+            if attempt < 3 {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        false
     };
     let verdict = match &target.endpoint {
         AnswerEndpoint::Tmux {
@@ -521,13 +554,23 @@ pub(super) fn submit_answer(target: AnswerTarget, message: &str) -> Result<(), S
             };
             TmuxBackend::system()
                 .on_socket(socket)
-                .submit_exact_paste(pane, request, &verify_pane)
+                .submit_guarded_paste(
+                    pane,
+                    request,
+                    SubmitGuard {
+                        before_paste: &|| target.composer_matches(message, false) && verify_pane(),
+                        before_enter: &|| staged_in(&verify_pane),
+                    },
+                )
         }
-        AnswerEndpoint::Herdr(pane) => HerdrBackend::system().submit_exact(
+        AnswerEndpoint::Herdr(pane) => HerdrBackend::system().submit_guarded(
             pane,
             request,
             target.pane_process.pid,
-            &verify_foreground,
+            SubmitGuard {
+                before_paste: &|| target.composer_matches(message, false) && verify_foreground(),
+                before_enter: &|| staged_in(&verify_foreground),
+            },
         ),
     }
     .map_err(|error| error.to_string())?;
