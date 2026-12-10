@@ -2,7 +2,6 @@
 # Usage: mx-codex-idle.sh [--status|--register|--retry|--retire-submission TOKEN|--end|--run]
 # Stop-owned exact-thread Codex queue bridge; live manual recovery needs CODEX_THREAD_ID.
 # --retry permits duplicate input after uncertain acceptance.
-# --retire-submission archives the exact receipt after its owner exits.
 # --register captures native SessionStart readiness; --register and --run are internal.
 # Models supervise through emitted protocol, not these internal lifecycle flags.
 set -euo pipefail
