@@ -142,15 +142,16 @@ extension MultplxUITests {
     @MainActor @objc
     func testNewChatKeepsExternallyOwnedProviderRunning() throws {
         let app = try launch(demo: false, connectedChat: true)
-        let connected = app.staticTexts["Codex · Connected"]
+        let window = app.windows["Multplx"]
+        let connected = window.staticTexts["Codex · Connected"]
         XCTAssertTrue(connected.waitForExistence(timeout: 20))
         let newChat = app.buttons["chat-new"]
         XCTAssertTrue(newChat.isHittable)
         newChat.click()
-        let openConsole = app.buttons["Open Console"]
+        let openConsole = window.sheets.buttons["Open Console"]
         XCTAssertTrue(openConsole.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Start Fresh"].exists)
-        app.buttons["OK"].click()
+        window.sheets.buttons["OK"].click()
         XCTAssertTrue(openConsole.waitForNonExistence(timeout: 5))
         XCTAssertTrue(connected.exists)
     }
@@ -178,7 +179,7 @@ extension MultplxUITests {
         composer.typeText("Keep this draft")
         newChat.click()
         XCTAssertTrue(app.staticTexts["Send or clear your draft, including attachments, before changing conversations."].waitForExistence(timeout: 5))
-        app.buttons["OK"].click()
+        window.sheets.buttons["OK"].click()
         XCTAssertEqual(composer.value as? String, "Keep this draft")
 
         history.click()
@@ -198,14 +199,14 @@ extension MultplxUITests {
         let resume = app.buttons["Resume in Chat"]
         XCTAssertTrue(resume.isEnabled)
         resume.click()
-        let confirmResume = app.buttons["Resume Conversation"]
+        let confirmResume = window.sheets.buttons["Resume Conversation"]
         XCTAssertTrue(confirmResume.waitForExistence(timeout: 5))
         confirmResume.click()
         XCTAssertTrue(window.staticTexts["Resumed conversation response"].waitForExistence(timeout: 12))
         XCTAssertFalse(previous.exists)
 
         newChat.click()
-        let confirmNew = app.buttons["Start New Chat"]
+        let confirmNew = window.sheets.buttons["Start New Chat"]
         XCTAssertTrue(confirmNew.waitForExistence(timeout: 5))
         confirmNew.click()
         XCTAssertTrue(window.staticTexts["Start a conversation"].waitForExistence(timeout: 12))
