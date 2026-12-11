@@ -130,7 +130,7 @@ extension PortfolioSnapshot {
         guard !demo else { throw WorkspaceFailure("Sample workspace is read-only.") }
         guard let home, let path = store.snapshot?.home,
               URL(fileURLWithPath: path).resolvingSymlinksInPath() == home else {
-            throw WorkspaceFailure("The dashboard and chat are connected to different homes. Check Workspace setup.")
+            throw WorkspaceFailure("The dashboard and chat are connected to different homes. Check Workspace settings.")
         }
         switch recipient {
         case .orchestrator:
@@ -195,6 +195,8 @@ struct MultplxApp: App {
                     .keyboardShortcut("m", modifiers: [.command, .shift])
                 Button("Refresh workspace") { Task { await workspace.store.refresh() } }
                     .keyboardShortcut("r").disabled(workspace.demo)
+                Button("Reconnect Chat", action: workspace.chat.reconnectFromWorkspace)
+                    .disabled(workspace.home == nil || workspace.chat.changingConversation)
             }
         }
         Settings { NotificationSettings(notices: workspace.notices) }
@@ -207,6 +209,8 @@ private struct WorkspaceView: View {
     let restoreStatusItem: () -> String
     @Environment(\.openWindow) private var open
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hasChatDraft = false
+    @State private var extendsChatTitlebar = true
     @AppStorage("chatReadingWidth") private var chatReadingWidth = ChatReadingWidth.fitWindow
     @AppStorage("chatTextSize") private var chatTextSize = ChatLayout.defaultTextSize
 
@@ -234,8 +238,9 @@ private struct WorkspaceView: View {
                              workers: (snapshot?.active ?? []).map { WorkerChatTarget(task: $0, statePath: snapshot?.statePath) },
                              onWorker: workspace.showTask, onHistory: workspace.resumeConversation,
                              onWorkerMessage: workspace.send,
+                             extendsTitlebar: extendsChatTitlebar,
                              isSelected: workspace.tab == .chat,
-                             readingWidth: $chatReadingWidth, textSize: $chatTextSize)
+                             hasDraft: $hasChatDraft)
                     .visibleTab(workspace.tab == .chat)
                 }
                 if let snapshot = workspace.store.snapshot {
@@ -264,37 +269,20 @@ private struct WorkspaceView: View {
         .frame(minWidth: 850, minHeight: 540)
         .environmentObject(workspace.chat)
         .tint(.primary)
-        .background(ChatTitlebarBackground(showsSidebar: showsChat).allowsHitTesting(false).accessibilityHidden(true))
+        .background {
+            WorkspaceTitlebar(showsSidebar: showsChat) { extendsChatTitlebar = $0 }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                WorkspaceNavigation(selection: $workspace.tab)
-            }
-            ToolbarItemGroup {
-                if !workspace.demo {
-                    Button {
-                        workspace.sheet = .conversations(workspace.chat.primaryProvider ?? workspace.chat.suggestedHarness ?? .codex)
-                    } label: { Image(systemName: "clock.arrow.circlepath") }
-                        .help("Conversation history").accessibilityLabel("Conversation history")
-                        .disabled(workspace.home == nil)
-                    Button { workspace.sheet = .setup } label: {
-                        Image(systemName: workspace.startupError != nil || workspace.diagnosticsWarning != nil
-                              || workspace.report?.problems.isEmpty == false
-                              ? "wrench.and.screwdriver" : "slider.horizontal.3")
-                    }
-                        .help("Workspace setup").accessibilityLabel("Workspace setup")
-                        .accessibilityIdentifier("workspace-setup")
-                }
-                if workspace.store.isStale && !workspace.demo {
-                    Image(systemName: "clock.badge.exclamationmark").help("Showing the last available workspace update")
-                }
-                Button { workspace.sheet = .activity } label: {
-                    let count = workspace.attentionCount
-                    HStack {
-                        Image(systemName: count > 0 ? "bell.badge" : "bell")
-                        if count > 0 { Text(String(count)) }
-                    }
-                }.help("Workspace activity").accessibilityLabel("Workspace activity")
-                    .accessibilityIdentifier("workspace-activity")
+            if #available(macOS 26, *) {
+                ToolbarItem(placement: .navigation) { WorkspaceMark() }.sharedBackgroundVisibility(.hidden)
+                ToolbarItem(placement: .principal) { workspaceNavigation }.sharedBackgroundVisibility(.hidden)
+                ToolbarItem(placement: .primaryAction) { workspaceToolbar }.sharedBackgroundVisibility(.hidden)
+            } else {
+                ToolbarItem(placement: .navigation) { WorkspaceMark() }
+                ToolbarItem(placement: .principal) { workspaceNavigation }
+                ToolbarItem(placement: .primaryAction) { workspaceToolbar }
             }
         }
         .onAppear { registerWindow(open) }
@@ -308,9 +296,9 @@ private struct WorkspaceView: View {
                 }
             case .conversations(let provider):
                 if provider != .codex {
-                    ProviderHistory(provider: provider, controller: workspace.chat) { workspace.tab = .chat }
+                    ProviderHistory(provider: provider, controller: workspace.chat, hasDraft: hasChatDraft) { workspace.tab = .chat }
                 } else if let home = workspace.home {
-                    ConversationHistory(home: home, controller: workspace.chat) {
+                    ConversationHistory(home: home, controller: workspace.chat, hasDraft: hasChatDraft) {
                         workspace.tab = .chat
                     }
                 }
@@ -319,6 +307,40 @@ private struct WorkspaceView: View {
         .environment(\.chatReadingWidth, chatReadingWidth)
         .environment(\.chatTextSize, CGFloat(min(max(chatTextSize, ChatLayout.textSizes.lowerBound), ChatLayout.textSizes.upperBound)))
     }
+
+    private var workspaceNavigation: some View {
+        WorkspaceNavigation(selection: $workspace.tab)
+    }
+
+    private var workspaceToolbar: some View {
+        HStack(spacing: 0) {
+            if workspace.store.isStale && !workspace.demo {
+                Image(systemName: "clock.badge.exclamationmark")
+                    .frame(width: WorkspaceToolbarLayout.actionWidth, height: WorkspaceToolbarLayout.actionHeight)
+                    .help("Showing the last available workspace update")
+            }
+            if !workspace.demo {
+                WorkspaceToolbarButton(symbol: "clock.arrow.circlepath", label: "Conversation history") {
+                    workspace.sheet = .conversations(workspace.chat.primaryProvider ?? workspace.chat.suggestedHarness ?? .codex)
+                }
+                .accessibilityIdentifier("workspace-history")
+                .disabled(workspace.home == nil)
+            }
+            WorkspaceToolbarButton(symbol: workspace.attentionCount > 0 ? "bell.badge" : "bell",
+                                   label: "Workspace activity", count: workspace.attentionCount) {
+                workspace.sheet = .activity
+            }
+            .accessibilityIdentifier("workspace-activity")
+            if !workspace.demo {
+                WorkspaceToolbarButton(symbol: "slider.horizontal.3", label: "Workspace settings") {
+                    workspace.sheet = .setup
+                }
+                .accessibilityIdentifier("workspace-setup")
+            }
+        }
+        .fixedSize()
+    }
+
 }
 
 private struct WorkspaceNavigation: View {
@@ -339,11 +361,11 @@ private struct WorkspaceNavigation: View {
                     .frame(width: 84, height: 26)
                     .background {
                         if selection == tab {
-                            Capsule().fill(.background)
+                            RoundedRectangle(cornerRadius: WorkspaceToolbarLayout.cornerRadius).fill(.background)
                                 .shadow(color: .black.opacity(0.12), radius: 1, y: 1)
                         }
                     }
-                    .contentShape(Capsule())
+                    .contentShape(RoundedRectangle(cornerRadius: WorkspaceToolbarLayout.cornerRadius))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(tab.rawValue)
@@ -352,7 +374,7 @@ private struct WorkspaceNavigation: View {
             }
         }
         .padding(3)
-        .background(.primary.opacity(0.07), in: Capsule())
+        .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: WorkspaceToolbarLayout.cornerRadius))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Workspace navigation")
     }

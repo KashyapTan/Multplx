@@ -107,7 +107,7 @@ extension MultplxUITests {
         XCTAssertTrue(response.waitForExistence(timeout: 20))
         let window = app.windows["Multplx"]
         let composer = chatElement("chat-composer-container", in: window)
-        let appearance = window.buttons["chat-appearance"]
+        let appearance = window.toolbars.buttons["workspace-setup"]
         let reset = app.buttons["chat-font-size"]
         let fitWindow = chatAppearanceChoice("Fit Window", in: app)
         let compact = chatAppearanceChoice("Compact", in: app)
@@ -161,7 +161,7 @@ extension MultplxUITests {
         let response = window.staticTexts["Previous response"]
         XCTAssertTrue(response.waitForExistence(timeout: 20))
         XCTAssertTrue(request.isHittable)
-        XCTAssertTrue(window.buttons["chat-appearance"].isHittable)
+        XCTAssertTrue(window.toolbars.buttons["workspace-setup"].isHittable)
         let composer = chatElement("chat-composer-container", in: window)
         XCTAssertEqual(request.frame.minX, response.frame.minX, accuracy: 2)
         XCTAssertEqual(request.frame.minX, composer.frame.minX + 16, accuracy: 2)
@@ -189,6 +189,53 @@ extension MultplxUITests {
         }
     }
 
+    @MainActor @objc
+    func testChatKeepsItsNavigationAndHeaderActionsThroughFullScreen() throws {
+        let app = try launch(demo: false, connectedChat: true, extraEnvironment: chatAppearance(dark: true))
+        let window = app.windows["Multplx"]
+        let response = window.staticTexts["Previous response"]
+        XCTAssertTrue(response.waitForExistence(timeout: 20))
+        let windowedSize = window.frame.size
+        let console = window.buttons["chat-console"]
+        let newChat = window.buttons["chat-new"]
+        let chat = app.toolbars.buttons["workspace-tab-chat"].firstMatch
+        let mark = chatElement("workspace-mark", in: app)
+        let view = app.menuBars.menuBarItems["View"]
+
+        func checkChatHeader() {
+            XCTAssertTrue(response.waitForExistence(timeout: 6))
+            assertCenteredNavigation(in: app)
+            XCTAssertTrue(mark.exists)
+            XCTAssertEqual(window.title, "Multplx")
+            XCTAssertLessThan(mark.frame.maxX, chat.frame.minX)
+            XCTAssertFalse(window.staticTexts["MULTPLX"].exists)
+            XCTAssertTrue(console.isHittable)
+            XCTAssertTrue(newChat.isHittable)
+            XCTAssertLessThan(console.frame.midX, newChat.frame.midX)
+            XCTAssertEqual(console.frame.midY, newChat.frame.midY, accuracy: 2)
+        }
+
+        view.click()
+        let enterFullScreen = view.menuItems["Enter Full Screen"]
+        XCTAssertTrue(enterFullScreen.waitForExistence(timeout: 4))
+        enterFullScreen.click()
+        let resized = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            window.frame.size != windowedSize
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [resized], timeout: 8), .completed)
+        checkChatHeader()
+        captureChat(window.screenshot(), name: "Chat · full screen")
+
+        app.typeKey("2", modifierFlags: .command)
+        XCTAssertTrue(window.staticTexts["Agent hierarchy"].waitForExistence(timeout: 5))
+        XCTAssertTrue(mark.exists)
+        app.typeKey("3", modifierFlags: .command)
+        XCTAssertTrue(window.textFields["task-search"].waitForExistence(timeout: 5))
+        XCTAssertTrue(mark.exists)
+        app.typeKey("1", modifierFlags: .command)
+        checkChatHeader()
+    }
+
     @MainActor
     private func chatAppearance(dark: Bool) -> [String: String] {
         ["MX_TEST_CONSOLE_FIXTURE": "1", "MX_TEST_CONSOLE_APPEARANCE": dark ? "dark" : "light"]
@@ -206,7 +253,7 @@ extension MultplxUITests {
 
     @MainActor
     private func dismissChatAppearance(in app: XCUIApplication) {
-        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        app.sheets.firstMatch.buttons["Done"].click()
         XCTAssertTrue(app.buttons["chat-font-size"].waitForNonExistence(timeout: 4))
     }
 

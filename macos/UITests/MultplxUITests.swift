@@ -191,7 +191,7 @@ final class MultplxUITests: XCTestCase {
     }
 
     @MainActor
-    private func assertCenteredNavigation(in app: XCUIApplication) {
+    func assertCenteredNavigation(in app: XCUIApplication) {
         let chat = app.buttons["workspace-tab-chat"]
         let agents = app.buttons["workspace-tab-agents"]
         let tasks = app.buttons["workspace-tab-tasks"]
@@ -213,7 +213,7 @@ final class MultplxUITests: XCTestCase {
 
     @MainActor
     func launch(demo: Bool, connectedChat: Bool = false, composerGraph: Bool = false, freshWorkspace: Bool = false,
-                extraEnvironment: [String: String] = [:]) throws -> XCUIApplication {
+                managedChat: Bool = false, extraEnvironment: [String: String] = [:]) throws -> XCUIApplication {
         continueAfterFailure = false
         let testBundle = Bundle(for: MultplxUITests.self)
         let path = try XCTUnwrap(testBundle.object(forInfoDictionaryKey: "MultplxApplicationPath") as? String)
@@ -235,8 +235,8 @@ final class MultplxUITests: XCTestCase {
             "MX_VIZ_IDLE_SECS": "30",
             "PATH": fixture + "/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         ]
-        if connectedChat {
-            let root = fixture + "/chat"
+        if connectedChat || managedChat {
+            let root = fixture + (managedChat ? "/transition-chat" : "/chat")
             environment.merge([
                 "CODEX_HOME": root + "/Codex Home",
                 "MX_HOME": root + "/Workspace",

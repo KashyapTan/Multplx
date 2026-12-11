@@ -30,39 +30,100 @@ enum ChatLayout {
     static let sidebarRuleOpacity = 0.12
 }
 
-struct ChatTitlebarBackground: NSViewRepresentable {
+struct WorkspaceTitlebar: NSViewRepresentable {
     let showsSidebar: Bool
+    let onExtensionChange: (Bool) -> Void
 
     func makeNSView(context: Context) -> WindowAttachment { WindowAttachment() }
 
     func updateNSView(_ view: WindowAttachment, context: Context) {
+        view.onExtensionChange = onExtensionChange
         view.showsSidebar = showsSidebar
     }
 
     static func dismantleNSView(_ view: WindowAttachment, coordinator: ()) {
-        view.showsSidebar = false
+        view.detach()
     }
 
     final class WindowAttachment: NSView {
         var showsSidebar = false { didSet { updateWindow() } }
+        var onExtensionChange: ((Bool) -> Void)?
+        private weak var observedWindow: NSWindow?
         private weak var configuredWindow: NSWindow?
+        private var originalTitleVisibility: NSWindow.TitleVisibility = .visible
+        private var transitioningFullScreen = false
+        private var allowsSidebarExtension = true
         private var wasTransparent = false
         private var hadFullSizeContent = false
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            if observedWindow !== window {
+                stopObserving()
+                if let window { observe(window) }
+            }
+            updateWindow()
+        }
+
+        func detach() {
+            stopObserving()
+            onExtensionChange = nil
+        }
+
+        private func observe(_ window: NSWindow) {
+            observedWindow = window
+            originalTitleVisibility = window.titleVisibility
+            let center = NotificationCenter.default
+            for name in [NSWindow.willEnterFullScreenNotification, NSWindow.willExitFullScreenNotification] {
+                center.addObserver(self, selector: #selector(willChangeFullScreen(_:)), name: name, object: window)
+            }
+            for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+                center.addObserver(self, selector: #selector(didChangeFullScreen(_:)), name: name, object: window)
+            }
+        }
+
+        private func stopObserving() {
+            NotificationCenter.default.removeObserver(self)
+            observedWindow?.titleVisibility = originalTitleVisibility
+            observedWindow = nil
+            transitioningFullScreen = false
+            restoreWindow()
+        }
+
+        @objc private func willChangeFullScreen(_ notification: Notification) {
+            transitioningFullScreen = true
+            updateWindow()
+        }
+
+        @objc private func didChangeFullScreen(_ notification: Notification) {
+            transitioningFullScreen = false
             updateWindow()
         }
 
         private func updateWindow() {
-            if !showsSidebar || configuredWindow !== window { restoreWindow() }
-            guard showsSidebar, let window else { return }
+            // The workspace toolbar supplies the visible mark. Keep NSWindow.title for system UI.
+            if let window = observedWindow, window.titleVisibility != .hidden {
+                window.titleVisibility = .hidden
+            }
+            // AppKit moves the toolbar to a separate window while revealing the full-screen menu bar.
+            // Keep Chat's material below that native chrome throughout both transitions.
+            let allowsExtension = !transitioningFullScreen && window?.styleMask.contains(.fullScreen) != true
+            if allowsSidebarExtension != allowsExtension {
+                allowsSidebarExtension = allowsExtension
+                Task { @MainActor [weak self] in
+                    guard let self, self.allowsSidebarExtension == allowsExtension else { return }
+                    self.onExtensionChange?(allowsExtension)
+                }
+            }
+            guard showsSidebar, allowsExtension, let window else {
+                restoreWindow()
+                return
+            }
             if configuredWindow == nil {
                 configuredWindow = window
                 wasTransparent = window.titlebarAppearsTransparent
                 hadFullSizeContent = window.styleMask.contains(.fullSizeContentView)
             }
-            // Let the sidebar and divider draw under the unified title bar.
             if !window.styleMask.contains(.fullSizeContentView) { window.styleMask.insert(.fullSizeContentView) }
             if !window.titlebarAppearsTransparent { window.titlebarAppearsTransparent = true }
         }
@@ -114,55 +175,57 @@ private struct ChatConversationColumn: ViewModifier {
     }
 }
 
-struct ChatAppearanceButton: View {
-    @Binding var width: ChatReadingWidth
-    @Binding var textSize: Int
-    @State private var showing = false
+extension Binding where Value == Bool {
+    init<Selection>(presenting selection: Binding<Selection?>) {
+        self.init(get: { selection.wrappedValue != nil }, set: { presented in
+            if !presented { selection.wrappedValue = nil }
+        })
+    }
+}
+
+struct ChatAppearanceSettings: View {
+    @AppStorage("chatReadingWidth") private var width = ChatReadingWidth.fitWindow
+    @AppStorage("chatTextSize") private var textSize = ChatLayout.defaultTextSize
 
     var body: some View {
-        Button { showing.toggle() } label: {
-            Image(systemName: "textformat.size")
-                .frame(width: 24, height: 24)
-        }
-        .help("Chat appearance")
-        .accessibilityLabel("Chat appearance")
-        .accessibilityIdentifier("chat-appearance")
-        .popover(isPresented: $showing, arrowEdge: .bottom) {
-            VStack(alignment: .leading, spacing: 14) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Conversation width").font(.subheadline.weight(.medium))
-                    Picker("Conversation width", selection: $width) {
-                        ForEach(ChatReadingWidth.allCases) { option in
-                            Text(option.title).tag(option)
-                        }
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Chat appearance").font(.headline)
+            HStack {
+                Text("Conversation width")
+                Spacer(minLength: 12)
+                Picker("Conversation width", selection: $width) {
+                    ForEach(ChatReadingWidth.allCases) { option in
+                        Text(option.title).tag(option)
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .accessibilityIdentifier("chat-reading-width")
                 }
-                HStack {
-                    Text("Text size").font(.subheadline.weight(.medium))
-                    Spacer(minLength: 12)
-                    Button { textSize -= 1 } label: { Image(systemName: "minus") }
-                        .help("Decrease chat text size")
-                        .accessibilityLabel("Decrease chat text size")
-                        .disabled(textSize <= ChatLayout.textSizes.lowerBound)
-                    Button("\(textSize) pt") { textSize = ChatLayout.defaultTextSize }
-                        .monospacedDigit()
-                        .frame(minWidth: 44)
-                        .help("Reset chat text size")
-                        .accessibilityLabel("Reset chat text size")
-                        .accessibilityValue("\(textSize) points")
-                        .accessibilityIdentifier("chat-font-size")
-                    Button { textSize += 1 } label: { Image(systemName: "plus") }
-                        .help("Increase chat text size")
-                        .accessibilityLabel("Increase chat text size")
-                        .disabled(textSize >= ChatLayout.textSizes.upperBound)
-                }
-                .buttonStyle(.bordered)
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .accessibilityIdentifier("chat-reading-width")
             }
-            .padding(16)
-            .frame(width: 280)
+            HStack {
+                Text("Text size")
+                Spacer(minLength: 12)
+                Button { textSize -= 1 } label: {
+                    Image(systemName: "minus").frame(width: 16, height: 16)
+                }
+                    .help("Decrease chat text size")
+                    .accessibilityLabel("Decrease chat text size")
+                    .disabled(textSize <= ChatLayout.textSizes.lowerBound)
+                Button("\(textSize) pt") { textSize = ChatLayout.defaultTextSize }
+                    .monospacedDigit()
+                    .frame(minWidth: 44)
+                    .help("Reset chat text size")
+                    .accessibilityLabel("Reset chat text size")
+                    .accessibilityValue("\(textSize) points")
+                    .accessibilityIdentifier("chat-font-size")
+                Button { textSize += 1 } label: {
+                    Image(systemName: "plus").frame(width: 16, height: 16)
+                }
+                    .help("Increase chat text size")
+                    .accessibilityLabel("Increase chat text size")
+                    .disabled(textSize >= ChatLayout.textSizes.upperBound)
+            }
+            .buttonStyle(.bordered)
         }
     }
 }

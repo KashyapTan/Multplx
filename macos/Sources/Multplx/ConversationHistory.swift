@@ -48,10 +48,7 @@ struct SavedConversation: Identifiable, Hashable {
             }
         }
         do {
-            let env = environment
-            guard let codex = ChatRuntime.findExecutable("codex", environment: env) else {
-                throw WorkspaceFailure("Install Codex in Workspace setup to browse Codex conversations.")
-            }
+            let env = environment.merging(["MX_HOME": home.path]) { _, exact in exact }
             let paths = try await ChatRuntime.command(ChatRuntime.launcherURL(environment: env), ["paths"], environment: env)
             try Task.checkCancellation()
             guard opening == operation else { return }
@@ -68,15 +65,30 @@ struct SavedConversation: Identifiable, Hashable {
                     }
                 }
             }
+            let recorded = ChatRuntime.target(home: home)
+            let target: ChatTarget? = if let recorded,
+               (try? await recorded.verified(in: home.appendingPathComponent("state"), environment: env)) == true {
+                recorded
+            } else { nil }
+            try Task.checkCancellation()
+            guard opening == operation else { return }
             let defaultHome = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex").path
-            let codexHome = URL(fileURLWithPath: env["CODEX_HOME"] ?? ChatRuntime.target(home: home)?.codexHome ?? defaultHome)
-            providerHome = codexHome
+            let codexHome = URL(fileURLWithPath: target?.codexHome ?? env["CODEX_HOME"] ?? defaultHome)
+            guard let codex = target.flatMap({ try? $0.providerExecutable(environment: env) }) ??
+                    ChatRuntime.findExecutable("codex", environment: env) else {
+                throw WorkspaceFailure("Install Codex in Workspace settings to browse Codex conversations.")
+            }
             let client = ChatRPC(executable: codex, codexHome: codexHome, environment: env, stdio: true)
             rpc = client
             try await client.connect()
-            _ = try await client.request("initialize", ["clientInfo": ["name": "multplx_history", "version": "1"]])
+            let info = try await client.request("initialize", ["clientInfo": ["name": "multplx_history", "version": "1"],
+                                                               "capabilities": ["experimentalApi": true]])
             try Task.checkCancellation()
             guard opening == operation else { return }
+            guard sameChatDirectory(info["codexHome"] as? String, codexHome.path) else {
+                throw WorkspaceFailure("The Codex history reader belongs to a different home.")
+            }
+            providerHome = codexHome
             try client.notify("initialized")
             var seen = Set<String>()
             for path in roots.sorted() {
@@ -165,12 +177,39 @@ struct SavedConversation: Identifiable, Hashable {
 struct ConversationHistory: View {
     let home: URL
     @ObservedObject var controller: ChatController
+    let hasDraft: Bool
     let revealChat: () -> Void
     @State private var library = HistoryLibrary()
     @State private var selected: String?
     @State private var search = ""
     @State private var console = false
+    @State private var resumeConfirmation: ResumeRequest?
     @Environment(\.dismiss) private var dismiss
+
+    private struct ResumeRequest {
+        let threadID: String
+        let codexHome: URL
+        let inChat: Bool
+        let current: ChatController.ManagedConversation
+    }
+
+    private var blocked: String? {
+        hasDraft ? MessageComposer.draftChangeMessage : controller.conversationChangeUnavailable
+    }
+
+    private var filteredThreads: [SavedConversation] {
+        library.threads.filter { search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) }
+    }
+
+    private var canOpenSelection: Bool {
+        guard let selected, library.providerHome != nil else { return false }
+        return filteredThreads.contains { $0.id == selected }
+    }
+
+    private var isCurrent: Bool {
+        guard canOpenSelection, let selected, let codexHome = library.providerHome else { return false }
+        return controller.isCurrentConversation(threadID: selected, codexHome: codexHome)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -184,7 +223,7 @@ struct ConversationHistory: View {
                 VStack(alignment: .leading) {
                     TextField("Search Codex conversations", text: $search).textFieldStyle(.roundedBorder).padding(10)
                     List(selection: $selected) {
-                        ForEach(library.threads.filter { search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) }) { thread in
+                        ForEach(filteredThreads) { thread in
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(thread.title).lineLimit(2)
                                 Text(thread.date.formatted()).font(.caption).foregroundStyle(.secondary)
@@ -208,30 +247,18 @@ struct ConversationHistory: View {
             if let error = library.error { Text(error).textSelection(.enabled).padding(8) }
             Divider()
             HStack {
-                if controller.status.canStart {
-                    Button("Start fresh in Codex") { controller.start(provider: "codex"); revealChat(); dismiss() }
-                    Spacer()
-                    Button("Resume in Console") {
-                        if let selected {
-                            controller.resume(threadID: selected, codexHome: library.providerHome)
-                            revealChat()
-                            dismiss()
-                        }
-                    }.disabled(selected == nil || library.loading || library.error != nil)
-                    Button("Resume in Chat") {
-                        if let selected {
-                            controller.resume(threadID: selected, codexHome: library.providerHome, managedCodex: true)
-                            revealChat()
-                            dismiss()
-                        }
-                    }
-                    .help("Open this saved Codex conversation with native settings after the previous session has exited.")
-                    .disabled(selected == nil || library.loading || library.error != nil)
-                    .keyboardShortcut(.defaultAction)
+                if let blocked, !isCurrent { Text(blocked).foregroundStyle(.secondary) }
+                Spacer()
+                if isCurrent {
+                    Button("Open Current Chat", action: closeToChat).keyboardShortcut(.defaultAction)
+                } else if controller.managedConversation == nil && !controller.status.canStart && controller.primaryProvider == .codex {
+                    Button("Open Console") { console = true }
                 } else {
-                    Text("To switch conversations, finish or exit the current session in the CLI first.")
-                    Spacer()
-                    Button("Open CLI") { console = true }
+                    Button("Resume in Console") { selectConversation(inChat: false) }
+                        .disabled(!canOpenSelection || blocked != nil)
+                    Button("Resume in Chat") { selectConversation(inChat: true) }
+                        .disabled(!canOpenSelection || blocked != nil)
+                        .keyboardShortcut(.defaultAction)
                 }
             }.padding()
         }.frame(width: 820, height: 560)
@@ -239,19 +266,50 @@ struct ConversationHistory: View {
         .task(id: selected) { if let selected { await library.read(selected) } }
         .onDisappear { library.close() }
         .sheet(isPresented: $console) { EmbeddedConsole(controller: controller, existingOnly: true) }
+        .alert("Resume this conversation?", isPresented: Binding(presenting: $resumeConfirmation),
+               presenting: resumeConfirmation) { request in
+            Button("Resume Conversation") {
+                guard !hasDraft else { return }
+                controller.resume(threadID: request.threadID, codexHome: request.codexHome,
+                                  managedCodex: request.inChat, replacing: request.current)
+                closeToChat()
+            }
+            Button("Cancel", role: .cancel) { }
+        } message: { _ in
+            Text("The current Codex conversation stays in history. Multplx will end its idle session and resume the selected conversation.")
+        }
+    }
+
+    private func selectConversation(inChat: Bool) {
+        guard blocked == nil, canOpenSelection, let selected, let codexHome = library.providerHome else { return }
+        if let current = controller.managedConversation {
+            resumeConfirmation = ResumeRequest(threadID: selected, codexHome: codexHome, inChat: inChat, current: current)
+        } else {
+            controller.resume(threadID: selected, codexHome: codexHome, managedCodex: inChat)
+            closeToChat()
+        }
+    }
+
+    private func closeToChat() {
+        revealChat()
+        dismiss()
     }
 }
 
 struct ProviderHistory: View {
     let provider: ChatHarness
     @ObservedObject var controller: ChatController
+    let hasDraft: Bool
     let revealChat: () -> Void
+    @State private var console = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("\(provider.displayName) conversations").font(.title2.bold())
-            if controller.status.canStart {
+            if hasDraft {
+                Text(MessageComposer.draftChangeMessage)
+            } else if controller.status.canStart {
                 Text("Choose a saved conversation in the \(provider.displayName) console.")
             } else {
                 Text("Finish and exit the active session before opening the provider’s saved conversations.")
@@ -264,7 +322,9 @@ struct ProviderHistory: View {
                         controller.resume(provider: provider)
                         revealChat()
                         dismiss()
-                    }.keyboardShortcut(.defaultAction)
+                    }.keyboardShortcut(.defaultAction).disabled(hasDraft)
+                } else if controller.primaryProvider == provider {
+                    Button("Open Console") { console = true }.keyboardShortcut(.defaultAction)
                 } else {
                     Button("Back to Chat") {
                         revealChat()
@@ -274,5 +334,6 @@ struct ProviderHistory: View {
             }
         }
         .padding(24).frame(width: 420)
+        .sheet(isPresented: $console) { EmbeddedConsole(controller: controller, existingOnly: true) }
     }
 }

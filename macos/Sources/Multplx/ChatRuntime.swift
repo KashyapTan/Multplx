@@ -58,11 +58,20 @@ struct ChatTarget: Decodable, Equatable {
               ownsLock(in: state)
         else { return false }
 
-        let result = try await ChatRuntime.command(
-            URL(fileURLWithPath: "/bin/ps"),
-            ["-p", String(owner.pid), "-o", "lstart=", "-o", "command="],
-            environment: environment.merging(["LC_ALL": "C"]) { _, value in value }
-        )
+        let result: Data
+        do {
+            result = try await ChatRuntime.command(
+                URL(fileURLWithPath: "/bin/ps"),
+                ["-p", String(owner.pid), "-o", "lstart=", "-o", "command="],
+                environment: environment.merging(["LC_ALL": "C"]) { _, value in value }
+            )
+        } catch {
+            // A stopped managed session can leave its readiness receipt and lock behind.
+            if let pid = pid_t(exactly: owner.pid), Darwin.kill(pid, 0) == -1, errno == ESRCH {
+                return false
+            }
+            throw error
+        }
         let current = String(decoding: result, as: UTF8.self)
             .drop(while: { $0.isWhitespace })
             .reversed().drop(while: { $0 == "\n" }).reversed()
@@ -534,7 +543,7 @@ enum ChatRuntime {
         } catch let failure as ChatFailure {
             let message = failure.localizedDescription
             if message.contains("target '--workspace-task'") {
-                throw ChatFailure.unavailable("The installed Multplx runtime does not support direct messages. Use Workspace setup to review the runtime upgrade.")
+                throw ChatFailure.unavailable("The installed Multplx runtime does not support direct messages. Use Workspace settings to review the runtime upgrade.")
             }
             if failure.isDeliveryUnconfirmed { throw ChatFailure.managedDeliveryUnconfirmed(unconfirmed) }
             if message.hasPrefix("error: delivery to the selected endpoint could not be confirmed")

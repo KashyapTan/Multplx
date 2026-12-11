@@ -4,6 +4,41 @@ import SwiftTerm
 import Testing
 @testable import Multplx
 
+@Test @MainActor
+func chatSidebarYieldsTheTitlebarDuringFullScreenAndRestoresItOnExit() {
+    _ = NSApplication.shared
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 640),
+                          styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+    window.title = "Multplx"
+    let attachment = WorkspaceTitlebar.WindowAttachment()
+    window.contentView?.addSubview(attachment)
+    attachment.showsSidebar = true
+    #expect(window.title == "Multplx")
+    #expect(window.titleVisibility == .hidden)
+    #expect(window.titlebarAppearsTransparent)
+    #expect(window.styleMask.contains(.fullSizeContentView))
+
+    let center = NotificationCenter.default
+    center.post(name: NSWindow.willEnterFullScreenNotification, object: window)
+    #expect(!window.titlebarAppearsTransparent)
+    #expect(!window.styleMask.contains(.fullSizeContentView))
+    attachment.showsSidebar = false
+    attachment.showsSidebar = true
+    #expect(!window.titlebarAppearsTransparent)
+
+    center.post(name: NSWindow.willExitFullScreenNotification, object: window)
+    #expect(!window.titlebarAppearsTransparent)
+    center.post(name: NSWindow.didExitFullScreenNotification, object: window)
+    #expect(window.titlebarAppearsTransparent)
+    #expect(window.styleMask.contains(.fullSizeContentView))
+
+    attachment.detach()
+    #expect(window.title == "Multplx")
+    #expect(window.titleVisibility == .visible)
+    #expect(!window.titlebarAppearsTransparent)
+    #expect(!window.styleMask.contains(.fullSizeContentView))
+}
+
 @Test @MainActor func menuBarGeometryUsesTheDisplayTopAndExcludesTheNotch() {
     let display = CGRect(x: -500, y: 100, width: 1_000, height: 600)
     let strip = CGRect(x: -500, y: 670, width: 1_000, height: 30)

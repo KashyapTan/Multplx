@@ -21,6 +21,7 @@ codex_home = os.environ.get("CODEX_HOME")
 thread = "7591f52a-4782-436e-b841-2c353913a0c3"
 older = "ff6ce0de-a33d-460b-93a5-05d3247ba321"
 other = "24b8b80f-d2a0-4b46-87f9-38d88843bb70"
+fresh = "50113035-0136-4817-9b10-0d3e9eb36b7a"
 invoked = os.environ.get("MX_TEST_CHAT_COMMAND", Path(sys.argv[0]).name)
 arguments = sys.argv[1:]
 
@@ -261,6 +262,10 @@ def proxy():
                     user("earlier-user", "Earlier request", startedAtMs=1783520999000),
                     agent("earlier-answer", "Earlier response"),
                 ]}])]
+            elif flag("conversation-transition") and thread == older:
+                replies = [respond(request, data=[{"items": [agent("resumed-answer", "Resumed conversation response")]}])]
+            elif flag("conversation-transition") and thread == fresh:
+                replies = [respond(request, data=[])]
             else:
                 data = [{"items": [user("previous", "Previous request", startedAtMs=1783521000000),
                                    agent("previous-answer", "Previous response")]}]
@@ -430,6 +435,8 @@ def prepare_native_ui(pid):
     assert marker
     binding = dict(thread=thread, codex_home=codex_home, executable=str(root / "codex"),
                    owner=dict(pid=pid, marker=marker))
+    if flag("conversation-transition"):
+        binding.update(socket=str(root / "managed-codex.sock"), cwd=str(home))
     (state / ".codex-idle-hook-ready.json").write_text(json.dumps(binding), encoding="utf-8")
     (state / ".lock").write_text(f"{pid}\n", encoding="utf-8")
     (root / "live").touch()
@@ -577,13 +584,32 @@ elif invoked == "multplx" and arguments[0] == "doctor" and "--json" in arguments
                                       for severity in (("PASS",) if check else ("PASS", "WARN", "FAIL"))]}))
     sys.exit(41)
 elif invoked == "multplx" and arguments[:3] == ["chat", "codex", "--mx-codex-proxy"]:
+    if flag("conversation-transition"):
+        binding = json.loads((home / "state/.codex-idle-hook-ready.json").read_text(encoding="utf-8"))
+        thread = binding["thread"]
     assert arguments[3:] == [thread, str(root / "managed-codex.sock")]
     proxy()
+elif invoked == "multplx" and arguments[:3] == ["chat", "codex", "--mx-codex-stop"] and flag("conversation-transition"):
+    route = home / "state/.codex-idle-hook-ready.json"
+    binding = json.loads(route.read_text(encoding="utf-8"))
+    assert arguments[3:] == [binding["thread"], binding["socket"]]
+    log("managed-stop", thread=binding["thread"])
+    if flag("transition-stop-refused"):
+        sys.exit("Fixture owner has queued work")
+    route.rename(root / "ended-conversation.json")
+    (root / "live").unlink()
 elif invoked == "multplx" and arguments[0] == "chat":
     log("launch", args=arguments, codexHome=codex_home, home=os.environ["MX_HOME"])
     sys.exit("Fixture provider rejected startup")
 elif invoked == "tmux":
     log(arguments[2], args=arguments, codexHome=codex_home)
+    if arguments[2] == "new-session" and flag("conversation-transition"):
+        provider_args = arguments[arguments.index("chat") + 2:]
+        if provider_args[0] == "--mx-app-server":
+            binding = json.loads((root / "ended-conversation.json").read_text(encoding="utf-8"))
+            binding["thread"] = provider_args[1] if len(provider_args) > 1 else fresh
+            (home / "state/.codex-idle-hook-ready.json").write_text(json.dumps(binding), encoding="utf-8")
+            (root / "live").touch()
     if arguments[2] == "show-options" and flag("console-owned"):
         print("fg=white,bg=blue" if flag("custom-console-style") else "bg=green,fg=black")
     sys.exit(0 if arguments[2] == "new-session" or flag("console-owned") else 1)

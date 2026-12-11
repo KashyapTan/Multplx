@@ -17,17 +17,17 @@ struct ChatView: View {
     var onWorker: (String) -> Void = { _ in }
     var onHistory: ((ChatHarness) -> Void)? = nil
     var onWorkerMessage: ((String, ChatRecipient, [ChatAttachment]) async throws -> Void)? = nil
+    let extendsTitlebar: Bool
     let isSelected: Bool
-    @Binding var readingWidth: ChatReadingWidth
-    @Binding var textSize: Int
+    @Binding var hasDraft: Bool
 
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var console: ConsolePresentation?
     @State private var worker: WorkerChatTarget?
     @State private var chosenHarness: ChatHarness?
-    @State private var showingSwitch = false
-    @State private var managedSwitch: ChatController.ManagedStopDestination?
+    @State private var newChatConfirmation: ChatController.ManagedConversation?
+    @State private var newChatUnavailable: String?
     @State private var earlierAnchor: ChatMessage.ID?
     @State private var isReadingEarlier = false
 
@@ -48,11 +48,12 @@ struct ChatView: View {
             Rectangle()
                 .fill(.primary.opacity(ChatLayout.sidebarRuleOpacity))
                 .frame(width: 1 / displayScale)
-                .ignoresSafeArea(.container, edges: .top)
+                .ignoresSafeArea(.container, edges: extendsTitlebar ? .top : [])
                 .accessibilityHidden(true)
             VStack(spacing: 0) {
+                Divider().accessibilityHidden(true)
                 conversationHeader
-                Divider()
+                Divider().accessibilityHidden(true)
                 if let provider = controller.inlineProvider {
                     ProviderConsole(controller: controller, provider: provider).id(provider)
                 } else {
@@ -67,17 +68,24 @@ struct ChatView: View {
         .sheet(item: $worker) { selected in
             WorkerConversation(controller: controller, target: selected, onSend: onWorkerMessage)
         }
-        .confirmationDialog("Switch conversation?", isPresented: $showingSwitch) {
-            Button("Open provider console") { console = ConsolePresentation(text: nil, existingOnly: true) }
-            if let managedSwitch {
-                Button("End managed session", role: .destructive) { controller.stopManaged(managedSwitch) }
+        .alert("Start a new chat?", isPresented: Binding(presenting: $newChatConfirmation),
+               presenting: newChatConfirmation) { current in
+            Button("Start New Chat") {
+                guard !hasDraft else { newChatUnavailable = MessageComposer.draftChangeMessage; return }
+                controller.start(provider: .codex, replacing: current)
             }
-        } message: {
-            if managedSwitch != nil {
-                Text("Finish the active turn and resolve pending requests before ending the managed Codex session. You can resume this saved conversation later.")
-            } else {
-                Text("Finish any work in the live \(controller.primaryProvider?.displayName ?? "provider") session and exit it from its console or the terminal where it started. You can then start or resume a conversation.")
+            Button("Cancel", role: .cancel) { }
+        } message: { _ in
+            Text("The current Codex conversation is saved in history. Multplx will end its idle session and start a new chat.")
+        }
+        .alert("New Chat", isPresented: Binding(presenting: $newChatUnavailable),
+               presenting: newChatUnavailable) { _ in
+            if !hasDraft && controller.managedConversation == nil && controller.primaryProvider != nil {
+                Button("Open Console") { console = ConsolePresentation(text: nil, existingOnly: true) }
             }
+            Button("OK", role: .cancel) { }
+        } message: { reason in
+            Text(reason)
         }
     }
 
@@ -119,9 +127,9 @@ struct ChatView: View {
             Spacer(minLength: 0)
             conversationControls
         }
-        .buttonStyle(.borderless)
-        .padding(.horizontal, ChatLayout.columnInset)
-        .padding(.vertical, 12)
+        .padding(.leading, ChatLayout.columnInset)
+        .padding(.trailing, WorkspaceToolbarLayout.trailingInset)
+        .frame(minHeight: WorkspaceToolbarLayout.chatHeaderHeight)
     }
 
     private var conversationIdentity: some View {
@@ -141,35 +149,40 @@ struct ChatView: View {
                     } else {
                         Text(controller.status.label).font(.caption).foregroundStyle(.secondary)
                     }
+                    if controller.queuedCount > 0 {
+                        Text("· \(controller.queuedCount) queued").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
             }
         }
     }
 
     private var conversationControls: some View {
-        HStack(spacing: 12) {
-            if controller.queuedCount > 0 {
-                Text("\(controller.queuedCount) queued").font(.caption).foregroundStyle(.secondary)
+        HStack(spacing: 0) {
+            // Align the visible symbol strokes within the shared hit targets.
+            WorkspaceToolbarButton(symbol: "terminal", label: "Console", help: "Open the native provider console",
+                                   symbolYOffset: -0.25) {
+                openConsole()
             }
-            if controller.inlineProvider == nil {
-                ChatAppearanceButton(width: $readingWidth, textSize: $textSize)
-            }
-            Button { controller.reconnect() } label: {
-                Image(systemName: "arrow.clockwise")
-            }
-            .help("Reconnect")
-            .accessibilityLabel("Reconnect")
-            if controller.primaryProvider != nil {
-                Button("Switch conversation") {
-                    managedSwitch = controller.managedStopDestination
-                    showingSwitch = true
-                }
-            }
-            Button { openConsole() } label: {
-                Label("Console", systemImage: "terminal")
-            }
-            .help("Open the native provider console")
-            .disabled(controller.status.canStart && !controller.status.hasConsoleRetry)
+            .accessibilityIdentifier("chat-console")
+            .disabled(controller.changingConversation || (controller.status.canStart && !controller.status.hasConsoleRetry))
+            WorkspaceToolbarButton(symbol: "square.and.pencil", label: "New Chat", help: "Start a new conversation",
+                                   symbolYOffset: -1.25, action: startNewChat)
+                .accessibilityIdentifier("chat-new")
+                .disabled(controller.changingConversation || controller.status.isStarting ||
+                          (controller.status.canStart && selectedHarness == nil))
+        }
+    }
+
+    private func startNewChat() {
+        if hasDraft {
+            newChatUnavailable = MessageComposer.draftChangeMessage
+        } else if let reason = controller.conversationChangeUnavailable {
+            newChatUnavailable = reason
+        } else if let current = controller.managedConversation {
+            newChatConfirmation = current
+        } else if let selectedHarness {
+            controller.start(provider: selectedHarness)
         }
     }
 
@@ -305,9 +318,7 @@ struct ChatView: View {
                     Text("Install a supported provider CLI, then reconnect.").foregroundStyle(.secondary)
                 }
                 HStack {
-                    Button("Start Fresh") {
-                        if let selectedHarness { controller.start(provider: selectedHarness) }
-                    }.buttonStyle(.borderedProminent)
+                    Button("Start Fresh", action: startNewChat).buttonStyle(.borderedProminent)
                     if let onHistory {
                         Button("Resume Conversation") {
                             if let selectedHarness { onHistory(selectedHarness) }
@@ -330,10 +341,12 @@ struct ChatView: View {
             placeholder: "Message the orchestrator", editorID: "chat-composer",
             slash: controller.primarySlashContext,
             layout: .primary(controller.primaryProvider == .codex && controller.status.canSend ? controller.sessionTelemetry : nil),
-            canSend: { _, _ in controller.canSendPrimary }
+            canSend: { _, _ in controller.canSendPrimary },
+            onDraftStateChanged: { hasDraft = $0 }
         ) { text, attachments in
             try await controller.send(text, attachments: attachments)
         }
+        .disabled(controller.changingConversation)
         .chatConversationColumn()
         .padding(.bottom, 18)
     }
@@ -397,7 +410,7 @@ struct ChatView: View {
         .background {
             Rectangle()
                 .fill(.regularMaterial.opacity(0.4))
-                .ignoresSafeArea(.container, edges: .top)
+                .ignoresSafeArea(.container, edges: extendsTitlebar ? .top : [])
         }
     }
 

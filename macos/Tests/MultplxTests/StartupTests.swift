@@ -37,7 +37,7 @@ import Testing
         _ = try await StartupReport.inspect(launcher: fixture.launcher, home: fixture.home, environment: fixture.environment)
         Issue.record("Invalid diagnostics should fail with a recovery message.")
     } catch {
-        #expect(error.localizedDescription == "Workspace diagnostics returned no report. Open Workspace setup to run them again.")
+        #expect(error.localizedDescription == "Workspace diagnostics returned no report. Open Workspace settings to run them again.")
     }
 }
 
