@@ -162,6 +162,7 @@ extension MultplxUITests {
         chat.click()
         let worker = composer("worker-composer", in: app)
         try require(worker, timeout: 5, message: "The nested worker Chat composer did not open")
+        XCTAssertTrue(worker.isEnabled)
         worker.click()
         worker.typeText("/mo")
         let model = app.buttons["worker-composer-slash-model"]
@@ -426,6 +427,7 @@ extension MultplxUITests {
 
         let editor = composer("worker-composer", in: app)
         XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        XCTAssertTrue(editor.isEnabled)
         assertComposerAlignment("worker-composer", in: app)
         let firstLine = "Composer from worker chat"
         let secondLine = "Second line in the worker chat"

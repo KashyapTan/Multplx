@@ -126,6 +126,7 @@ final class MultplxUITests: XCTestCase {
         let title = app.staticTexts["Nested Fixture Worker"]
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         let toggle = app.buttons["task-sidebar-toggle"]
+        XCTAssertEqual(toggle.frame.width, 36, accuracy: 2)
         toggle.click()
         XCTAssertTrue(search.waitForNonExistence(timeout: 5))
         XCTAssertTrue(title.exists)
@@ -234,8 +235,17 @@ final class MultplxUITests: XCTestCase {
         let tasks = app.buttons["workspace-tab-tasks"]
         XCTAssertTrue(chat.exists && agents.exists && tasks.exists)
 
+        // During startup and full-screen transitions AppKit can move the toolbar
+        // between the two AX frame reads. Require it to settle at the window center.
+        let window = app.windows["Multplx"]
+        if abs(agents.frame.midX - window.frame.midX) > 2 {
+            let centered = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                abs(agents.frame.midX - window.frame.midX) <= 2
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [centered], timeout: 5), .completed)
+        }
         let tabFrames = chat.frame.union(tasks.frame)
-        XCTAssertEqual(tabFrames.midX, app.windows["Multplx"].frame.midX, accuracy: 2)
+        XCTAssertEqual(tabFrames.midX, window.frame.midX, accuracy: 2)
         XCTAssertEqual(agents.frame.midX, tabFrames.midX, accuracy: 1)
         for side in [chat.frame, tasks.frame] {
             XCTAssertEqual(side.width, agents.frame.width, accuracy: 1)
