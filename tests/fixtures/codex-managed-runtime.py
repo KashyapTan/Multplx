@@ -162,6 +162,13 @@ def fake_provider():
                         for name, script in (("sessionStart", "mx-codex-idle.sh"), ("stop", "mx-turnend-guard.sh"))
                     ]}]}
                 elif method in ("thread/start", "thread/resume"):
+                    if not loaded and approval_capable and (home / "slow-resume").exists():
+                        assert method == "thread/resume"
+                        assert params == {"threadId": THREAD, "excludeTurns": True}
+                        send(self.wfile, {"method": "thread/status/changed", "params": {"threadId": THREAD}})
+                        # Cold thread storage can take longer than ordinary
+                        # control calls even when the result excludes turns.
+                        time.sleep(4.25)
                     loaded = True
                     result = {"thread": thread}
                     if approval_pending and approval_capable:
@@ -285,6 +292,7 @@ def run_test(binary, repo):
 
         queue = state / ".wake-queue"
         queue.write_text("1\t1\tsignal\tfixture\taccepted report\n")
+        (provider / "slow-resume").touch()
         with (lab / "owner.log").open("wb") as log:
             owner = subprocess.Popen([launcher, "chat", "codex", "--mx-app-server", THREAD],
                                      cwd=home, env=env, stdout=log, stderr=log)

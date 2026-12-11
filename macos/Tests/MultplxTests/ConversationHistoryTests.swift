@@ -141,6 +141,29 @@ extension ChatProviderTests {
         #expect(attached.arguments == ["-L", ChatRuntime.socketName(fixture.home), "attach-session", "-t", "=orchestrator"])
     }
 
+    @Test @MainActor func managedResumeRemainsStartingUntilTheLiveOwnerPublishesReadiness() async throws {
+        let fixture = try ChatProviderFixture()
+        try await fixture.bind(webSocket: false, managed: true)
+        try fixture.unmark("live")
+        try fixture.writeOwnerLock(valid: false)
+        try fixture.mark("console-owned")
+
+        let controller = ChatController(environment: fixture.environment)
+        defer { controller.configure(home: nil) }
+        controller.configure(home: fixture.home)
+        try #require(await chatEventually { controller.status.canStart })
+        controller.resume(threadID: ChatProviderFixture.thread, codexHome: fixture.codexHome, managedCodex: true)
+        try #require(await chatEventually { !fixture.calls("has-session").isEmpty })
+
+        try fixture.mark("live")
+        let observed = fixture.calls("primary-observation").count
+        try #require(await chatEventually { fixture.calls("primary-observation").count >= observed + 2 })
+        #expect(controller.status == .starting)
+
+        try fixture.writeOwnerLock(valid: true)
+        try #require(await chatEventually { controller.status == .ready })
+    }
+
     @Test @MainActor func conversationHistoryCloseInvalidatesPendingOpenAndRejectsRepeatedCursors() async throws {
         let fixture = try ChatProviderFixture()
         let library = HistoryLibrary(environment: fixture.environment)
