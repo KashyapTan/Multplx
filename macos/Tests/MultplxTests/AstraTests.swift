@@ -11,6 +11,9 @@ import Testing
     #expect(AppBrand.workspaceMark.size == NSSize(width: 579, height: 400))
     let root = AstraAvatar(role: "Orchestrator", id: GraphModel.rootID)
     #expect(root.asset == "orchestrator")
+    let siblings = PortfolioSnapshot.preview.tasks.filter { $0.ownerHome == "/sample/Commerce" }
+    #expect(siblings.count == 2)
+    #expect(Set(siblings.map { AstraAvatar(role: $0.role, id: $0.id).asset }).count == siblings.count)
     let coordinator = AstraAvatar(role: "Coordinator", id: "team")
     let worker = AstraAvatar(role: "Implementer", id: "team")
     #expect(coordinator.asset.hasPrefix("coordinator-"))

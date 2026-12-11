@@ -80,7 +80,8 @@ struct AstraAvatar: View {
         let coordinator = role.lowercased().contains("coordinator")
         // FNV-1a keeps the same avatar across launches and graph reordering.
         let hash = id.utf8.reduce(UInt64(14_695_981_039_346_656_037)) { ($0 ^ UInt64($1)) &* 1_099_511_628_211 }
-        let index = Int(hash % (coordinator ? 16 : 48)) + 1
+        // Mix the upper half before mapping to a small pool. Sibling keys often share long prefixes.
+        let index = Int((hash ^ (hash >> 32)) % (coordinator ? 16 : 48)) + 1
         return (coordinator ? "coordinator-" : "worker-") + String(format: "%02d", index)
     }
 }
