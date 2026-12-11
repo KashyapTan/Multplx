@@ -173,6 +173,7 @@ final class ChatController: ObservableObject {
     private var managedStartup: ChatRuntime.Launch?
     private var startupFailure: StartupFailure?
     private var transcript = ChatTranscript()
+    private var providerActivity: ProviderActivitySource.Snapshot?
     private var rolloutMessages: [ChatMessage] = []
     private var firstVisibleMessageID: String?
     private var nativeHistoryKind: NativeHistoryKind = .items
@@ -1294,6 +1295,7 @@ final class ChatController: ObservableObject {
                 return
             }
             guard primary.identityVerified, primary.status == "live" else {
+                clearProviderActivity()
                 if primaryProvider != nil { primaryProvider = nil }
                 if let launch = detachedStartup, !(await ChatRuntime.hasOwnedConsole(home: home, environment: environment)) {
                     guard !Task.isCancelled, self.home == home, detachedStartup?.id == launch.id else { return }
@@ -1317,13 +1319,21 @@ final class ChatController: ObservableObject {
                 return
             }
             let provider = primary.provider.flatMap(ChatHarness.init(rawValue:))
-            if primaryProvider != provider { primaryProvider = provider }
+            if primaryProvider != provider {
+                clearProviderActivity()
+                if provider != .codex {
+                    resetMessageHistory()
+                    lastThread = nil
+                }
+                primaryProvider = provider
+            }
             if managedStartup == nil { detachedStartup = nil }
             startupFailure = nil
             guard primary.provider == "codex" else {
                 startingUntil = nil
                 status = ChatConnectionStatus(label: "Connected via console",
                     detail: "\(provider?.displayName ?? "This provider") uses its native console.", needsTerminal: true)
+                if let provider { await observeProviderActivity(provider, home: home) }
                 return
             }
             guard let target = ChatRuntime.target(home: home) else {
@@ -1358,6 +1368,35 @@ final class ChatController: ObservableObject {
             disconnect()
             status = ChatConnectionStatus(label: "Conversation unavailable", detail: error.localizedDescription, needsTerminal: true)
         }
+    }
+
+    private func clearProviderActivity() {
+        guard providerActivity != nil else { return }
+        providerActivity = nil
+        resetMessageHistory()
+    }
+
+    private func observeProviderActivity(_ provider: ChatHarness, home: URL) async {
+        let source: ProviderActivitySource?
+        if provider == .pi {
+            let pi = try? await ProviderNativeSession.connect(provider: provider, home: home, environment: environment)
+            source = try? await pi?.activitySource()
+        } else {
+            source = ProviderActivitySource.hook(provider, home: home)
+        }
+        guard !Task.isCancelled, self.home == home, primaryProvider == provider else { return }
+        guard let source else { clearProviderActivity(); return }
+        let previous = providerActivity
+        let snapshot = await Task.detached(priority: .utility) { source.read(previous: previous) }.value
+        guard !Task.isCancelled, self.home == home, primaryProvider == provider else { return }
+        guard let snapshot, provider == .pi || ProviderActivitySource.hook(provider, home: home) == source
+        else { clearProviderActivity(); return }
+        if previous?.source.session != source.session || previous?.source.generation != source.generation {
+            resetMessageHistory()
+        }
+        providerActivity = snapshot
+        rolloutMessages = snapshot.messages
+        publishMessages(snapshot.messages)
     }
 
     private func attachEmbedded(target: ChatTarget, home: URL) async throws {
@@ -1606,6 +1645,7 @@ final class ChatController: ObservableObject {
     }
 
     private func disconnect() {
+        clearProviderActivity()
         replayConnection = UUID()
         let previous = rpc
         rpc = nil
