@@ -191,7 +191,7 @@ final class MultplxUITests: XCTestCase {
     }
 
     @MainActor
-    private func assertCenteredNavigation(in app: XCUIApplication) {
+    func assertCenteredNavigation(in app: XCUIApplication) {
         let chat = app.buttons["workspace-tab-chat"]
         let agents = app.buttons["workspace-tab-agents"]
         let tasks = app.buttons["workspace-tab-tasks"]

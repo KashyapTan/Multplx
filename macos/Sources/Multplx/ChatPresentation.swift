@@ -101,7 +101,7 @@ struct WorkspaceTitlebar: NSViewRepresentable {
         }
 
         private func updateWindow() {
-            // The workspace toolbar supplies the visible wordmark. Keep NSWindow.title for system UI.
+            // The workspace toolbar supplies the visible mark. Keep NSWindow.title for system UI.
             if let window = observedWindow, window.titleVisibility != .hidden {
                 window.titleVisibility = .hidden
             }

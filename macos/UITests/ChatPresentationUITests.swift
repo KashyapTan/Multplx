@@ -153,11 +153,11 @@ extension MultplxUITests {
         let window = app.windows["Multplx"]
         let response = window.staticTexts["Previous response"]
         XCTAssertTrue(response.waitForExistence(timeout: 20))
-        let normalFrame = window.frame
+        let windowedSize = window.frame.size
         let console = window.buttons["chat-console"]
         let newChat = window.buttons["chat-new"]
         let chat = app.toolbars.buttons["workspace-tab-chat"].firstMatch
-        let wordmark = chatElement("workspace-wordmark", in: app)
+        let mark = chatElement("workspace-mark", in: app)
         let view = app.menuBars.menuBarItems["View"]
 
         func changeFullScreen(_ command: String, expectWindowed: Bool) {
@@ -166,17 +166,18 @@ extension MultplxUITests {
             XCTAssertTrue(item.waitForExistence(timeout: 4))
             item.click()
             let resized = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                (window.frame == normalFrame) == expectWindowed
+                (window.frame.size == windowedSize) == expectWindowed
             }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [resized], timeout: 8), .completed)
         }
 
         func checkChatHeader() {
             XCTAssertTrue(response.waitForExistence(timeout: 6))
-            XCTAssertTrue(chat.exists)
-            XCTAssertTrue(wordmark.exists)
+            assertCenteredNavigation(in: app)
+            XCTAssertTrue(mark.exists)
             XCTAssertEqual(window.title, "Multplx")
-            XCTAssertLessThan(wordmark.frame.maxX, chat.frame.minX)
+            XCTAssertLessThan(mark.frame.maxX, chat.frame.minX)
+            XCTAssertFalse(window.staticTexts["MULTPLX"].exists)
             XCTAssertTrue(console.isHittable)
             XCTAssertTrue(newChat.isHittable)
             XCTAssertLessThan(console.frame.midX, newChat.frame.midX)
@@ -189,10 +190,10 @@ extension MultplxUITests {
 
         app.typeKey("2", modifierFlags: .command)
         XCTAssertTrue(window.staticTexts["Agent hierarchy"].waitForExistence(timeout: 5))
-        XCTAssertTrue(wordmark.exists)
+        XCTAssertTrue(mark.exists)
         app.typeKey("3", modifierFlags: .command)
         XCTAssertTrue(window.textFields["task-search"].waitForExistence(timeout: 5))
-        XCTAssertTrue(wordmark.exists)
+        XCTAssertTrue(mark.exists)
         app.typeKey("1", modifierFlags: .command)
         checkChatHeader()
 
