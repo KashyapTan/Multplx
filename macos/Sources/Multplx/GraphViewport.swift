@@ -7,6 +7,7 @@ struct GraphFocusRequest: Equatable {
 }
 
 struct GraphViewport: View {
+    @Binding var spatial: Bool
     let layout: GraphLayout
     let nodes: [String: GraphNode]
     let selectedID: String?
@@ -21,6 +22,8 @@ struct GraphViewport: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var isEnabled
     @State private var camera = GraphCamera()
+    @StateObject private var orbit = GraphOrbitControls()
+    @State private var unavailable = false
     @State private var hasMoved = false
     @State private var branchAnchor: String?
     @GestureState private var dragOffset: CGSize = .zero
@@ -36,44 +39,47 @@ struct GraphViewport: View {
             )
             let visibleRect = visibleCamera.visibleRect(in: size).insetBy(dx: -24, dy: -24)
             ZStack(alignment: .bottomTrailing) {
-                ZStack {
-                    grid(camera: visibleCamera)
-                        .contentShape(Rectangle())
-                        .onTapGesture { onSelect(nil) }
-                        .simultaneousGesture(DragGesture(minimumDistance: 4)
-                            .updating($dragOffset) { value, state, _ in state = value.translation }
-                            .onEnded { value in pan(value.translation) })
-                    connections(camera: visibleCamera, visibleRect: visibleRect)
-                    ForEach(layout.placements.filter { $0.frame.intersects(visibleRect) }) { placement in
-                        if let node = nodes[placement.id] {
-                            GraphNodeCard(
-                                node: node,
-                                placement: placement,
-                                selected: selectedID == node.id,
-                                compact: visibleCamera.scale < 0.40,
-                                showingHistory: revealedHistory.contains(node.id),
-                                onSelect: { onSelect(node.id) },
-                                onToggleBranch: {
-                                    if onSetBranchCollapsed(node.id, placement.collapsedDescendants == 0) {
-                                        branchAnchor = node.id
-                                    }
-                                },
-                                onRevealHistory: { onRevealHistory(node.id) }
-                            )
-                            .scaleEffect(visibleCamera.scale)
-                            .position(visibleCamera.viewportPoint(CGPoint(x: placement.frame.midX, y: placement.frame.midY)))
+                if spatial {
+                    orbitView
+                } else {
+                    ZStack {
+                        grid(camera: visibleCamera)
+                            .contentShape(Rectangle())
+                            .onTapGesture { onSelect(nil) }
+                            .simultaneousGesture(DragGesture(minimumDistance: 4)
+                                .updating($dragOffset) { value, state, _ in state = value.translation }
+                                .onEnded { value in pan(value.translation) })
+                        connections(camera: visibleCamera, visibleRect: visibleRect)
+                        ForEach(layout.placements.filter { $0.frame.intersects(visibleRect) }) { placement in
+                            if let node = nodes[placement.id] {
+                                GraphNodeCard(
+                                    node: node,
+                                    placement: placement,
+                                    selected: selectedID == node.id,
+                                    compact: visibleCamera.scale < 0.40,
+                                    showingHistory: revealedHistory.contains(node.id),
+                                    onSelect: { onSelect(node.id) },
+                                    onToggleBranch: {
+                                        if onSetBranchCollapsed(node.id, placement.collapsedDescendants == 0) {
+                                            branchAnchor = node.id
+                                        }
+                                    },
+                                    onRevealHistory: { onRevealHistory(node.id) }
+                                )
+                                .scaleEffect(visibleCamera.scale)
+                                .position(visibleCamera.viewportPoint(CGPoint(x: placement.frame.midX, y: placement.frame.midY)))
+                            }
                         }
                     }
+                    .background {
+                        GraphScrollEvents(
+                            enabled: isEnabled,
+                            pan: pan,
+                            zoom: { factor, location in zoom(factor, at: location, minimum: minimumScale) },
+                            fit: { fit(fitted) }
+                        )
+                    }
                 }
-                .background {
-                    GraphScrollEvents(
-                        enabled: isEnabled,
-                        pan: pan,
-                        zoom: { factor, location in zoom(factor, at: location, minimum: minimumScale) },
-                        fit: { fit(fitted) }
-                    )
-                }
-
                 if let footnote {
                     Text(footnote)
                         .font(.system(size: 11, weight: .medium))
@@ -87,12 +93,13 @@ struct GraphViewport: View {
                 }
 
                 VStack(alignment: .trailing, spacing: 8) {
-                    if layout.placements.count > 1 && size.width > 280 && size.height > 235 {
+                    if !spatial && layout.placements.count > 1 && size.width > 280 && size.height > 235 {
                         GraphMinimap(layout: layout, camera: visibleCamera, viewportSize: size) { point in
                             hasMoved = true
                             camera = GraphCamera(centeredOn: point, scale: camera.scale, in: size)
                         }
                     }
+                    if spatial { orbitActions }
                     zoomControls(at: CGPoint(x: size.width / 2, y: size.height / 2), minimum: minimumScale) {
                         fit(fitted)
                     }
@@ -100,6 +107,11 @@ struct GraphViewport: View {
                 .padding(18)
             }
             .clipped()
+            .alert("3D view unavailable", isPresented: $unavailable) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Showing the flat hierarchy. 3D needs Metal and supports up to 512 visible agents. Collapse a branch to reduce the count.")
+            }
             .onAppear {
                 camera = fitted
                 locate(focus, in: size)
@@ -125,21 +137,57 @@ struct GraphViewport: View {
         }
     }
 
+    private var orbitView: some View {
+        GraphOrbitView(
+            controls: orbit, layout: layout, nodes: nodes, selectedID: selectedID, focus: focus,
+            onSelect: onSelect,
+            unavailable: { spatial = false; unavailable = true }
+        )
+        .accessibilityRepresentation {
+            ForEach(layout.placements) { placement in
+                if let node = nodes[placement.id] {
+                    Button("\(node.title), \(node.subtitle), \(node.statusLabel)") { onSelect(node.id) }
+                        .accessibilityAddTraits(node.id == selectedID ? .isSelected : [])
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var orbitActions: some View {
+        if let id = selectedID, let p = layout[id] {
+            HStack {
+                if p.visibleChildren > 0 || p.collapsedDescendants > 0 {
+                    let collapsed = p.collapsedDescendants > 0
+                    Button(collapsed ? "Expand branch" : "Collapse branch") {
+                        _ = onSetBranchCollapsed(id, !collapsed)
+                    }
+                    .accessibilityIdentifier("agent-branch-\(id)")
+                }
+                if p.collapsedDescendants == 0 && (p.hiddenHistory > 0 || revealedHistory.contains(id)) {
+                    Button(revealedHistory.contains(id) ? "Hide history" : "+\(p.hiddenHistory) history") {
+                        onRevealHistory(id)
+                    }
+                }
+            }
+            .buttonStyle(AstraButtonStyle())
+        }
+    }
+
     private func grid(camera: GraphCamera) -> some View {
-        let spacing: CGFloat = 22
+        let spacing: CGFloat = 23
         let startX = camera.offset.x.truncatingRemainder(dividingBy: spacing)
         let startY = camera.offset.y.truncatingRemainder(dividingBy: spacing)
         return Canvas { context, size in
             var dots = Path()
             for x in stride(from: startX, to: size.width, by: spacing) {
                 for y in stride(from: startY, to: size.height, by: spacing) {
-                    dots.addEllipse(in: CGRect(x: x, y: y, width: 1.25, height: 1.25))
+                    dots.addEllipse(in: CGRect(x: x, y: y, width: 2, height: 2))
                 }
             }
-            let tone = colorScheme == .dark ? 0.16 : 0.13
+            let tone = colorScheme == .dark ? 0.105 : 0.10
             context.fill(dots, with: .color(Color.primary.opacity(tone)))
         }
-        .background(Color(white: colorScheme == .dark ? 0.085 : 0.975))
+        .background(Color(white: colorScheme == .dark ? 0.098 : 0.975))
         .accessibilityHidden(true)
     }
 
@@ -181,45 +229,59 @@ struct GraphViewport: View {
 
     private func zoomControls(at center: CGPoint, minimum: CGFloat, onFit: @escaping () -> Void) -> some View {
         HStack(spacing: 2) {
-            Button { zoom(1 / 1.25, at: center, minimum: minimum, animated: true) } label: {
+            if spatial {
+                Button { orbit.surface?.reset() } label: { controlLabel("rotate-cw") }
+                    .help("Reset orbit. Drag to orbit, Shift-drag to pan, Option-drag to roll, scroll to zoom.")
+                    .accessibilityLabel("Reset orbit")
+            }
+            Button { if spatial { orbit.surface?.zoom(0.8) } else { zoom(1 / 1.25, at: center, minimum: minimum, animated: true) } } label: {
                 controlLabel("minus")
             }
-            .disabled(camera.scale <= minimum)
+            .disabled(!spatial && camera.scale <= minimum)
             .keyboardShortcut("-", modifiers: .command)
             .help("Zoom out (⌘−)")
             .accessibilityLabel("Zoom out")
 
-            Text(Double(camera.scale).formatted(.percent.precision(.fractionLength(0))))
+            Text((spatial ? Double(orbit.percent) / 100 : Double(camera.scale)).formatted(.percent.precision(.fractionLength(0))))
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                 .foregroundStyle(.secondary)
                 .frame(minWidth: 38)
                 .accessibilityIdentifier("graph-zoom-level")
 
-            Button { zoom(1.25, at: center, minimum: minimum, animated: true) } label: {
+            Button { if spatial { orbit.surface?.zoom(1.25) } else { zoom(1.25, at: center, minimum: minimum, animated: true) } } label: {
                 controlLabel("plus")
             }
-            .disabled(camera.scale >= GraphCamera.maximumScale)
+            .disabled(spatial ? orbit.percent >= 300 : camera.scale >= GraphCamera.maximumScale)
             .keyboardShortcut("=", modifiers: .command)
             .help("Zoom in (⌘=)")
             .accessibilityLabel("Zoom in")
 
             Divider().frame(height: 14).padding(.horizontal, 3)
 
-            Button(action: onFit) { controlLabel("arrow.up.left.and.arrow.down.right") }
+            Button { spatial.toggle() } label: {
+                AstraLabel(spatial ? "Flat" : "3D orbit", icon: spatial ? "panel-top" : "rotate-3d")
+                    .font(.system(size: 13, weight: .medium))
+                    .padding(.horizontal, 7)
+                    .frame(height: 28)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("graph-orbit-toggle")
+            .help(spatial ? "Return to flat hierarchy" : "Orbit the hierarchy in 3D")
+
+            Button { if spatial { orbit.surface?.fit() } else { onFit() } } label: { controlLabel("maximize") }
                 .keyboardShortcut("0", modifiers: .command)
                 .help("Fit hierarchy (⌘0)")
                 .accessibilityLabel("Fit hierarchy")
         }
         .buttonStyle(.borderless)
         .padding(4)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.primary.opacity(0.12), lineWidth: 1) }
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.12), lineWidth: 1) }
     }
 
     private func controlLabel(_ symbol: String) -> some View {
-        Image(systemName: symbol)
-            .font(.system(size: 11, weight: .medium))
-            .frame(width: 25, height: 23)
+        AstraIcon(symbol, size: 16)
+            .frame(width: 29, height: 28)
             .contentShape(Rectangle())
     }
 
@@ -289,8 +351,8 @@ private struct GraphMinimap: View {
             .gesture(DragGesture(minimumDistance: 0).onChanged { onNavigate(projection.graphPoint($0.location)) })
         }
         .frame(width: 140, height: 82)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.primary.opacity(0.12), lineWidth: 1) }
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.12), lineWidth: 1) }
         .help("Click or drag to navigate the hierarchy")
         .accessibilityHidden(true)
     }
@@ -355,7 +417,7 @@ private struct GraphScrollEvents: NSViewRepresentable {
             case .smartMagnify:
                 actions.fit()
             case .scrollWheel:
-                if event.modifierFlags.contains(.command) {
+                if event.modifierFlags.contains(.command) || !event.hasPreciseScrollingDeltas {
                     let sensitivity: CGFloat = event.hasPreciseScrollingDeltas ? 175 : 18
                     actions.zoom(exp(event.scrollingDeltaY / sensitivity), location)
                 } else {

@@ -1,0 +1,110 @@
+import AppKit
+import Metal
+import Testing
+import simd
+@testable import Multplx
+
+private func hierarchy(_ count: Int) -> GraphLayout {
+    let branches = (1..<count).map { index in
+        let parent = index % 7 == 0 ? 0 : index / 7 * 7 + [0, 0, 0, 2, 0, 4, 4][index % 7]
+        return GraphLayout.Branch(id: String(index), parentID: String(parent), isHistorical: false)
+    }
+    return GraphLayout(rootID: "0", branches: branches)
+}
+
+@Test func graphOrbitPacksRealTreeEdgesAndRetainsVisibleOrder() {
+    for count in [1, 7, 63, 126, 252, 512] {
+        let layout = hierarchy(count)
+        let tree = GraphOrbitLayout(layout)
+        #expect(tree.positions == GraphOrbitLayout(layout).positions)
+        #expect(tree.ids == layout.placements.map(\.id))
+        var closest = Float.infinity
+        var rootDistances: [Float] = []
+        for i in tree.ids.indices.dropFirst() {
+            let p = tree.parents[i]
+            #expect(tree.ids[p] == layout.placements[i].parentID)
+            #expect(tree.positions[i].y + 104 < tree.positions[0].y)
+            if p == 0 { rootDistances.append(length(tree.positions[i] - tree.positions[p])) }
+            for j in 0..<i {
+                let delta = abs(tree.positions[i] - tree.positions[j])
+                let gap = simd_max(.zero, delta - GraphOrbitLayout.halfSize(i) - GraphOrbitLayout.halfSize(j))
+                closest = min(closest, length(gap))
+            }
+        }
+        #expect(closest >= 75)
+        if count == 126 {
+            #expect(rootDistances.count == 20)
+            #expect(rootDistances.reduce(0, +) / 20 < 550)
+            #expect(rootDistances.max()! < 800)
+        }
+    }
+}
+
+@Test func graphOrbitUsesRepairedEdgesAndRespectsBranchFilters() {
+    let branches: [GraphLayout.Branch] = [
+        .init(id: "a", parentID: "b", isHistorical: false),
+        .init(id: "b", parentID: "a", isHistorical: false),
+        .init(id: "history", parentID: "a", isHistorical: true),
+        .init(id: "unknown", parentID: "missing", isHistorical: false)
+    ]
+    func projected(_ collapsed: Set<String>, _ history: Set<String>) -> GraphOrbitLayout {
+        GraphOrbitLayout(GraphLayout(rootID: "root", branches: branches, revealedHistory: history, collapsed: collapsed))
+    }
+    #expect(projected([], []).ids == ["root", "unknown", "a", "b"])
+    #expect(projected([], ["a"]).parents == [-1, 0, 0, 2, 2])
+    #expect(projected(["a"], ["a"]).ids == ["root", "unknown", "a"])
+}
+
+@Test @MainActor func graphOrbitBudgetAndFallbackKeepEveryAgentReachable() {
+    let count = GraphOrbitSurface.maximumCards
+    let mesh = GraphMesh(GraphOrbitLayout(hierarchy(count)))
+    let meshBytes = mesh.vertices.count * MemoryLayout<GraphVertex>.stride
+    let cardBytes = count * 242 * 104
+    #expect(meshBytes + cardBytes < 32 * 1024 * 1024)
+    #expect(mesh.vertices.map(\.idx).max() == Float(count-1))
+    let tooMany = hierarchy(count + 1)
+    #expect(tooMany.placements.count == count + 1)
+    let root = GraphModel(.preview).nodes[0]
+    let cards = tooMany.placements.map { GraphCardContent(root, placement: $0) }
+    let view = GraphOrbitSurface(frame: .zero)
+    view.update(layout: tooMany, cards: cards, dark: true, selectedID: nil, focus: nil)
+    #expect(view.renderer == nil)
+    #expect(view.tree == nil)
+}
+
+@Test @MainActor func graphOrbitUpdatesOnlyChangedContentAndStopsOnHide() throws {
+    _ = NSApplication.shared
+    guard MTLCreateSystemDefaultDevice() != nil else { return }
+    let model = GraphModel(.preview)
+    let layout = GraphLayout(rootID: GraphModel.rootID, branches: model.nodes.map(\.branch))
+    let cards = layout.placements.map { GraphCardContent(model.byID[$0.id]!, placement: $0) }
+    let surface = GraphOrbitSurface(frame: CGRect(x: 0, y: 0, width: 1240, height: 678))
+    #expect(surface.renderer == nil)
+    surface.update(layout: layout, cards: cards, dark: true, selectedID: nil, focus: nil)
+    let renderer = try #require(surface.renderer)
+    #expect(renderer.uploads == cards.count)
+    #expect(surface.link == nil)
+    let id = layout.placements[1].id
+    surface.update(layout: layout, cards: cards, dark: true, selectedID: id, focus: nil)
+    #expect(renderer.uploads == cards.count)
+    var changed = cards
+    changed[1] = cards[0]
+    surface.update(layout: layout, cards: changed, dark: true, selectedID: id, focus: nil)
+    #expect(renderer.uploads == cards.count + 1)
+    surface.update(layout: layout, cards: cards, dark: false, selectedID: id, focus: nil)
+    #expect(renderer.uploads == 2 * cards.count + 1)
+    let node = surface.tree.positions[0]
+    let anchor = surface.projected(node)
+    #expect(surface.hit(anchor) == 0)
+    surface.zoom(1.3, at: anchor)
+    #expect(length(surface.projected(node) - anchor) < 0.001)
+    let before = surface.tree.positions
+    let rotation = surface.rotation
+    surface.orbit(anchor, anchor + SIMD2(100, 70), 1/60)
+    #expect(surface.rotation != rotation)
+    #expect(surface.tree.positions == before)
+    surface.suspend()
+    #expect(surface.renderer == nil)
+    #expect(renderer.canvas.superlayer == nil)
+    #expect(surface.link == nil)
+}

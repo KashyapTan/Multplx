@@ -13,17 +13,17 @@ struct GraphInspector: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Label(node.role, systemImage: node.symbol)
+                AstraLabel(node.role, icon: node.graphIcon)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer()
                 Button(action: onFocus) {
-                    Image(systemName: "location.viewfinder")
+                    AstraIcon("scan")
                 }
                 .help("Center this agent")
                 .accessibilityLabel("Center this agent")
-                Button(action: onClose) { Image(systemName: "xmark") }
+                Button(action: onClose) { AstraIcon("x") }
                     .help("Close details")
                     .accessibilityLabel("Close details")
             }
@@ -40,7 +40,7 @@ struct GraphInspector: View {
                             .font(.system(size: 21, weight: .semibold))
                             .textSelection(.enabled)
                             .layoutPriority(1)
-                        Label(node.statusLabel, systemImage: node.status.symbol)
+                        AstraLabel(node.statusLabel, icon: node.graphStatusIcon)
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(.secondary)
                     }
@@ -54,7 +54,7 @@ struct GraphInspector: View {
                                 if node.isRoot { Button("New task") { onCompose(.task) } }
                             }
                         } else if node.native != nil || node.task != nil {
-                            Label("No direct message connection", systemImage: "bubble.left")
+                            AstraLabel("No direct message connection", icon: "message-square")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -67,7 +67,7 @@ struct GraphInspector: View {
                             )
                             .id(identity)
                         } else if let url = item.url {
-                            Link(destination: url) { Label("Review pull request", systemImage: "arrow.up.right") }
+                            Link(destination: url) { AstraLabel("Review pull request", icon: "arrow-up-right") }
                                 .font(.system(size: 12, weight: .semibold))
                         }
                     }
@@ -87,7 +87,7 @@ struct GraphInspector: View {
                         }
                         if let onOpenTask {
                             Button { onOpenTask(task.id) } label: {
-                                Label("Open task details", systemImage: "arrow.right")
+                                AstraLabel("Open task details", icon: "arrow-right")
                             }
                         }
                     } else if let child = node.native {
@@ -141,7 +141,7 @@ private struct GraphInlineAnswer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("Answer needed", systemImage: "bubble.left")
+            AstraLabel("Answer needed", icon: "message-alert")
                 .font(.system(size: 11, weight: .semibold))
             Text(item.text)
                 .font(.system(size: 12))

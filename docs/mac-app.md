@@ -71,6 +71,16 @@ When you want to replace the installed runtime with the bundled version, choose 
 Finish active work and exit the primary provider before upgrading the runtime if you want to avoid interrupting the conversation.
 Replacing the desktop app itself leaves the installed runtime and live provider processes in place.
 
+## Exploring the agent hierarchy
+
+**Agents** opens in **Flat**. Select a card to inspect an agent, follow its links or send a message where available.
+Use **Active** or **All**, collapse branches, or reveal folded history to choose which agents appear.
+Choose **3D orbit** in the lower right to explore the same visible agents in depth.
+Drag to orbit, Shift-drag to pan, Option-drag to roll and scroll or pinch to zoom around the pointer.
+Double-click a card to focus it. Use **Fit hierarchy** (⌘0) to frame the tree or **Reset orbit** to restore the initial angle.
+With Reduce Motion enabled, the camera stops when you release the pointer.
+Choose **Flat** to return. If Metal is unavailable or more than 512 cards are visible, the app explains why it keeps the full hierarchy in Flat.
+
 ## Conversations
 
 When there is no live primary, Chat shows which of the Codex, Claude, Cursor, and Pi CLIs are available.
