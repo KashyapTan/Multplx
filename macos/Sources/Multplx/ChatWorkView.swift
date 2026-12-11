@@ -1,5 +1,49 @@
 import SwiftUI
 
+extension ChatTurnActivity {
+    /// Provider status can arrive before the first item or after an answer delta.
+    /// Keep one label per active turn, including turns with no public work items.
+    static func display(_ messages: [ChatMessage], active: Bool, waiting: Bool,
+                        turnID: String?, startedAt: Date?) -> [ChatMessage] {
+        var result = messages
+        let current = turnID ?? messages.last(where: { $0.activity?.status == .running })?.activity?.id
+        var found = false
+        for index in messages.indices {
+            guard var work = messages[index].activity, !work.status.terminal else { continue }
+            if active && work.id == current {
+                found = true
+                work.status = .running
+                work.startedAt = work.startedAt ?? startedAt
+                if waiting { work.finish(.waiting, at: nil) }
+            } else if work.status == .running {
+                // A reconnect or idle notification alone supplies no final duration.
+                work.finish(.unknown, at: nil)
+            } else { continue }
+            result[index].activity = work
+        }
+        guard active, !found, !waiting else { return result }
+        let work = Self.begin(current ?? "pending", at: startedAt)
+        if let current, let index = result.lastIndex(where: { $0.turnID == current && $0.role == .assistant }) {
+            if result[index].activity == nil { result[index].activity = work }
+        } else {
+            result.append(work.row)
+        }
+        return result
+    }
+}
+
+private struct WorkProgress: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Group {
+            if reduceMotion { AstraIcon("clock-3", size: 14) }
+            else { ProgressView().controlSize(.mini) }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 enum ChatWorkLabel {
     static func duration(_ milliseconds: Int?) -> String? {
         guard let milliseconds, milliseconds >= 0 else { return nil }
@@ -23,6 +67,7 @@ enum ChatWorkLabel {
                 return "Working · \(time)"
             }
             return "Working…"
+        case .waiting: return "Waiting for your input"
         case .failed: return elapsed.map { "Failed after \($0)" } ?? "Work failed"
         case .interrupted: return elapsed.map { "Interrupted after \($0)" } ?? "Interrupted"
         case .completed, .unknown:
@@ -42,6 +87,8 @@ struct ChatWorkView: View {
             HStack(spacing: 12) {
                 if turn.entries.isEmpty {
                     summary
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("chat-work-status")
                 } else {
                     WorkDisclosure(expanded: $expanded, identifier: "chat-work") { summary }
                 }
@@ -73,7 +120,7 @@ struct ChatWorkView: View {
     private func label(now: Date) -> some View {
         HStack(spacing: 6) {
             if turn.status == .running {
-                ProgressView().controlSize(.mini)
+                WorkProgress()
             } else if turn.status == .failed || turn.status == .interrupted {
                 AstraIcon("circle-alert").foregroundStyle(.orange)
             } else {
@@ -164,7 +211,7 @@ private struct WorkRunView: View {
                 if run.entries.contains(where: { $0.status == .failed }) {
                     AstraIcon("circle-alert").foregroundStyle(.orange)
                 } else if run.entries.contains(where: { $0.status == .running }) {
-                    ProgressView().controlSize(.mini)
+                    WorkProgress()
                 }
             }
         }
@@ -253,7 +300,7 @@ private struct WorkStep: View {
                     .layoutPriority(-1)
             }
             switch entry.status {
-            case .running: ProgressView().controlSize(.mini)
+            case .running: WorkProgress()
             case .failed: Text("Failed").foregroundStyle(.orange)
             case .interrupted: Text("Interrupted")
             default: EmptyView()

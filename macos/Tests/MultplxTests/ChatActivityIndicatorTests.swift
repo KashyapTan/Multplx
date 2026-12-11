@@ -89,3 +89,10 @@ import Testing
         }
     }
 }
+
+@Test @MainActor func reduceMotionRemovesTheComposerIndicator() {
+    #expect(!ChatActivityIndicator.shouldShow(active: true, primaryVisible: true, reduceMotion: true))
+    #expect(!ChatActivityIndicator.shouldShow(active: true, primaryVisible: false, reduceMotion: false))
+    #expect(!ChatActivityIndicator.shouldShow(active: false, primaryVisible: true, reduceMotion: false))
+    #expect(ChatActivityIndicator.shouldShow(active: true, primaryVisible: true, reduceMotion: false))
+}

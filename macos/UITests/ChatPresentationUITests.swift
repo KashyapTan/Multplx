@@ -17,6 +17,9 @@ extension MultplxUITests {
         window.buttons["Send"].click()
 
         XCTAssertTrue(activity.waitForExistence(timeout: 5))
+        let status = chatElement("chat-work-status", in: window)
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        XCTAssertFalse(window.buttons["chat-work"].exists)
         XCTAssertEqual(activity.label, "Orchestrator is working")
         XCTAssertEqual(activity.frame.midX, composer.frame.midX, accuracy: 2)
         XCTAssertEqual(composer.frame.minY - activity.frame.maxY, 9.5, accuracy: 2)

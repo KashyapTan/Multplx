@@ -108,7 +108,9 @@ For a provider session started in its own terminal, finish and exit there before
 With a verified Codex app-server connection, **Chat** streams messages from the running conversation.
 A small droplet animation above the composer shows when the orchestrator has an active turn.
 It disappears while Codex waits for an approval or answer and returns if work resumes.
-With macOS Reduce Motion enabled, the indicator stays still.
+A working label appears even before any steps arrive. It expands only when there are details to show.
+It uses provider timing when available and stops counting while waiting for input.
+With macOS Reduce Motion enabled, the label uses a static clock and the animation above the composer disappears.
 For a managed Codex console session without that connection, Chat follows completed messages in the verified transcript and sends through the Codex queue when supported.
 In that mode, the indicator follows the transcript's turn records and pauses for approval prompts recognized in the verified tmux pane.
 Use **Navigate → Reconnect Chat** or the **Reconnect Chat** button in Workspace settings to refresh the connection, including after a Codex upgrade replaces the executable.
