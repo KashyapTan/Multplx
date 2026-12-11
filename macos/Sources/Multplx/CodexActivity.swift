@@ -107,12 +107,46 @@ extension ChatTurnActivity {
         return true
     }
 
+    // Current Codex persists the real command under an item event, even
+    // when the corresponding response item is only a generic exec wrapper.
+    mutating func rolloutEvent(_ event: ChatObject, completed: Bool) {
+        guard let row = event["item"] as? ChatObject, let id = row["id"] as? String,
+              let type = row["type"] as? String else { return }
+        var item: ChatObject = ["id": id, "type": String(type.prefix(1)).lowercased() + type.dropFirst()]
+        switch type {
+        case "CommandExecution":
+            let command = row["command"] as? [String]
+            item["command"] = command?.joined(separator: " ") ?? row["command"] as? String
+            item["aggregatedOutput"] = row["aggregated_output"]
+            item["exitCode"] = row["exit_code"]
+        case "Reasoning":
+            item["summary"] = row["summary_text"]
+        case "CollabAgentToolCall":
+            item["tool"] = row["tool"]
+            item["receiverThreadIds"] = row["receiver_thread_ids"]
+            item["agentsStates"] = row["agents_states"]
+        case "SubAgentActivity":
+            item["agentPath"] = row["agent_path"]
+            item["kind"] = row["kind"]
+        case "McpToolCall", "DynamicToolCall":
+            for key in ["server", "tool", "arguments", "result", "error", "success"] { item[key] = row[key] }
+            item["contentItems"] = row["content_items"]
+        case "FileChange": item["changes"] = row["changes"]
+        default: return
+        }
+        item["status"] = row["status"]
+        var timing: ChatObject = [:]
+        timing["startedAtMs"] = event["started_at_ms"]
+        timing["completedAtMs"] = event["completed_at_ms"]
+        _ = codexItem(item, envelope: timing, started: !completed)
+    }
+
     mutating func rolloutItem(_ item: ChatObject, fallbackID: String, at time: Date?) {
         let type = item["type"] as? String
         let id = item["call_id"] as? String ?? item["id"] as? String
         switch type {
         case "function_call", "custom_tool_call":
-            guard let id, let name = item["name"] as? String else { return }
+            guard let id, let name = item["name"] as? String, type != "custom_tool_call" || name != "exec" else { return }
             add(.call(id: id, name: name, arguments: ActivityText.object(item["arguments"]), status: .running, startedAt: time))
         case "function_call_output", "custom_tool_call_output":
             guard let id else { return }

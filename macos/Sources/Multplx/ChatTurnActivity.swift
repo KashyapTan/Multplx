@@ -30,7 +30,7 @@ extension ChatActivityStatus {
     static func provider(_ raw: Any?, fallback: Self = .unknown) -> Self {
         switch raw as? String {
         case "running", "started", "in_progress", "inProgress": .running
-        case "completed", "success", "stop", "end_turn": .completed
+        case "completed", "success", "stop", "end_turn", "finished": .completed
         case "failed", "error", "declined", "denied": .failed
         case "interrupted", "aborted", "cancelled", "canceled": .interrupted
         default: fallback
@@ -44,10 +44,11 @@ enum ActivityText {
     // Don't serialize arbitrary arguments, structured results, environments or
     // hidden reasoning. Only explicitly selected, bounded text reaches Chat.
     private static let protected = try! NSRegularExpression(pattern:
-        #"(?i)(?:\b(?:authorization|cookie|password|passwd|secret|[\w-]*(?:token|api[_-]?key|private[_-]?key|access[_-]?key)[\w-]*)["']?\s*[:= ]|\bbearer\s|://[^/\s]+:[^/\s]+@|\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA)[\w-]{8,}|-----BEGIN [^\n]*PRIVATE KEY|data:[^;]+;base64,|encrypted_content|<think(?:ing)?>|<environment_context>|# AGENTS.md instructions|MULTPLX_OP:|\[mx-from-)"#)
+        #"(?i)(?:\b(?:[\w-]*(?:authorization|cookie|password|passwd|secret|token|api[_-]?key|private[_-]?key|access[_-]?key)[\w-]*)["']?(?:\s*[:=]|\s+["']?[^\s]+)|\bbearer\s|://[^/\s]+:[^/\s]+@|\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA)[\w-]{8,}|-----BEGIN [^\n]*PRIVATE KEY|data:[^;]+;base64,|encrypted_content|<think(?:ing)?>|<environment_context>|# AGENTS.md instructions|MULTPLX_OP:|\[mx-from-)"#)
 
     static func clean(_ value: String?) -> String? {
         guard let value, !value.isEmpty else { return nil }
+        if value.hasPrefix("[Sensitive content hidden]") { return "[Sensitive content hidden]" }
         let prefix = String(decoding: value.utf8.prefix(8_192), as: UTF8.self)
         if protected.firstMatch(in: prefix, range: NSRange(prefix.startIndex..., in: prefix)) != nil {
             return "[Sensitive content hidden]"
