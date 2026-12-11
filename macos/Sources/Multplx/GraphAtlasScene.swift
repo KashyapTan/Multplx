@@ -175,6 +175,7 @@ final class GraphAtlasScene {
                 previous = p
             }
         }
+        let firstNode = items.count
         let priority = tree.ids.indices.sorted { i, j in
             func rank(_ n: Int) -> Float {
                 let value: Float =
@@ -222,6 +223,7 @@ final class GraphAtlasScene {
             }
         }
         var occupied = [Rect]()
+        var masks = [Sprite]()
         for i in priority {
             let pt = points[i]
             let h = max(7, pt.r)
@@ -303,9 +305,14 @@ final class GraphAtlasScene {
             let alpha: Float = focus >= 0 && !path.contains(i) && i != cue ? 0.53 : 1
             let tl = box.p - half
             let body = Pair(180, full ? 76 : 26)
-            draw(box.p, half + Pair(repeating: 22), 5, 0.092, 0.44, 16)
+            let blur: Float = 19
+            masks.append(Sprite(
+                rect: Vec4(box.p.x, box.p.y, half.x + blur, half.y + blur),
+                params: Vec4(5, 0, 1, blur), data: .zero))
             art(i, tl + body * size / 2, body, .zero, size, alpha)
         }
+        // Fade only links, leaving adjacent node glyphs and labels intact.
+        items.insert(contentsOf: masks, at: firstNode)
         labelBoxes = occupied
     }
 }

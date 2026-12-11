@@ -142,6 +142,12 @@ private func hierarchy(_ count: Int) -> GraphLayout {
             current = tree.parents[current]
         }
         #expect(scene.activePath == path)
+        let masks = scene.items.filter { $0.params.x == 5 }
+        #expect(masks.count == scene.labelBoxes.count)
+        for (mask, box) in zip(masks, scene.labelBoxes) {
+            #expect(mask.rect.x == box.p.x && mask.rect.y == box.p.y)
+            #expect(mask.rect.z >= box.h.x + 12 && mask.rect.w >= box.h.y + 12)
+        }
         for (offset, box) in scene.labelBoxes.enumerated() {
             #expect(!scene.labelBoxes.prefix(offset).contains { box.intersects($0) })
         }
