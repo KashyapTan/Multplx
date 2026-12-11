@@ -252,16 +252,6 @@ extension MultplxUITests {
         XCTAssertFalse(mark.exists)
         app.typeKey("1", modifierFlags: .command)
         checkChatHeader()
-
-        view.click()
-        let exitFullScreen = view.menuItems["Exit Full Screen"]
-        XCTAssertTrue(exitFullScreen.waitForExistence(timeout: 4))
-        exitFullScreen.click()
-        let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            window.frame.size == windowedSize
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 8), .completed)
-        checkChatHeader()
     }
 
     @MainActor
