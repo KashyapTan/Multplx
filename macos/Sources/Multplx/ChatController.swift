@@ -35,6 +35,7 @@ struct ChatMessage: Identifiable, Equatable {
     var timestamp: Date? = nil
     var hasUnrestorableInput = false
     var historicalImages: [ChatHistoricalImage] = []
+    var activity: ChatTurnActivity? = nil
 }
 
 struct ChatPrompt: Identifiable {
