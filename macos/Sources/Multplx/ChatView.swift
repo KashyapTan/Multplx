@@ -421,8 +421,13 @@ struct ChatView: View {
                 HStack(spacing: 10) {
                     if let onHistory {
                         Button("Resume Conversation") {
-                            if hasAnyDraft { newChatUnavailable = MessageComposer.draftChangeMessage }
-                            else if let selectedHarness { onHistory(selectedHarness) }
+                            guard let selectedHarness else { return }
+                            // Codex opens a read-only preview first. Its sheet guards the actual resume.
+                            if hasAnyDraft && selectedHarness != .codex {
+                                newChatUnavailable = MessageComposer.draftChangeMessage
+                            } else {
+                                onHistory(selectedHarness)
+                            }
                         }.buttonStyle(AstraButtonStyle())
                     }
                     Button("Start Fresh", action: startNewChat).buttonStyle(AstraButtonStyle(primary: true))
