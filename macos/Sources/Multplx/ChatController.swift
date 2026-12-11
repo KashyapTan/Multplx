@@ -1402,7 +1402,13 @@ final class ChatController: ObservableObject {
         guard !Task.isCancelled, self.home == home, primaryProvider == provider else { return }
         guard let snapshot, provider == .pi || ProviderActivitySource.hook(provider, home: home) == source
         else { clearProviderActivity(); return }
-        if previous?.source.session != source.session || previous?.source.generation != source.generation {
+        installProviderActivity(snapshot)
+    }
+
+    func installProviderActivity(_ snapshot: ProviderActivitySource.Snapshot) {
+        let previous = providerActivity?.source
+        let source = snapshot.source
+        if previous?.provider != source.provider || previous?.session != source.session || previous?.generation != source.generation {
             resetMessageHistory()
         }
         providerActivity = snapshot
