@@ -89,6 +89,7 @@ extension MultplxUITests {
         let editor = chatElement("chat-composer", in: window)
         editor.click()
         editor.typeText("Keep this draft")
+        XCTAssertEqual(toggle.frame.width, 36, accuracy: 2)
         toggle.click()
         XCTAssertTrue(projects.waitForNonExistence(timeout: 4))
         toggle.click()

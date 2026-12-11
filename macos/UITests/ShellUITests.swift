@@ -30,9 +30,9 @@ extension MultplxUITests {
         capture(XCUIScreen.main.screenshot(), named: "Multplx menu bar · completed work")
         completed.click()
         XCTAssertTrue(workspace.waitForExistence(timeout: 5))
-        XCTAssertTrue(workspace.staticTexts["Document local setup"].firstMatch.exists)
+        XCTAssertTrue(workspace.staticTexts["Document local setup"].firstMatch.waitForExistence(timeout: 5))
         let activeTab = workspace.buttons["workspace-tab-tasks"]
-        XCTAssertTrue(activeTab.exists)
+        XCTAssertTrue(activeTab.isSelected)
         XCTAssertTrue(activeTab.isHittable)
         capture(app.screenshot(), named: "Workspace navigation after reopening from the menu bar")
 

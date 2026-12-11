@@ -126,6 +126,7 @@ final class MultplxUITests: XCTestCase {
         let title = app.staticTexts["Nested Fixture Worker"]
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         let toggle = app.buttons["task-sidebar-toggle"]
+        XCTAssertEqual(toggle.frame.width, 36, accuracy: 2)
         toggle.click()
         XCTAssertTrue(search.waitForNonExistence(timeout: 5))
         XCTAssertTrue(title.exists)
