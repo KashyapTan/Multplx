@@ -61,6 +61,11 @@ final class MultplxUITests: XCTestCase {
         let answer = app.buttons["Answer in conversation"]
         XCTAssertTrue(answer.exists)
         XCTAssertFalse(answer.isEnabled)
+        XCTAssertFalse(app.buttons["task-message-agent"].isEnabled)
+        let capture = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        capture.name = "Tasks · Open decision"
+        capture.lifetime = .keepAlways
+        add(capture)
     }
 
     @MainActor
@@ -88,6 +93,9 @@ final class MultplxUITests: XCTestCase {
             format: "value CONTAINS %@", "Keep the current purchase flow usable while introducing explicit invoice payment."
         )).firstMatch
         XCTAssertTrue(contents.waitForExistence(timeout: 5))
+        app.buttons["View source"].click()
+        let raw = app.staticTexts.matching(NSPredicate(format: "value CONTAINS %@", "# Checkout task")).firstMatch
+        XCTAssertTrue(raw.waitForExistence(timeout: 4))
         app.buttons["Done"].click()
         XCTAssertFalse(contents.exists)
 
@@ -105,6 +113,35 @@ final class MultplxUITests: XCTestCase {
         XCTAssertTrue(archived.waitForExistence(timeout: 5))
         archived.click()
         XCTAssertTrue(app.staticTexts["Document local setup"].exists)
+    }
+
+    @MainActor
+    func testTaskSidebarAndAgentLinksPreserveTheSelectedTask() throws {
+        let app = try launch(demo: false, connectedChat: true, composerGraph: true)
+        app.typeKey("3", modifierFlags: .command)
+        let search = app.textFields["task-search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 20))
+        search.click()
+        search.typeText("Nested Fixture Worker")
+        let title = app.staticTexts["Nested Fixture Worker"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        let toggle = app.buttons["task-sidebar-toggle"]
+        toggle.click()
+        XCTAssertTrue(search.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(title.exists)
+        toggle.click()
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        XCTAssertEqual(search.value as? String, "Nested Fixture Worker")
+        app.buttons["task-message-agent"].click()
+        XCTAssertTrue(app.staticTexts["graph-message-recipient"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["graph-message-recipient"].label.contains("Nested Fixture Worker")
+            || (app.staticTexts["graph-message-recipient"].value as? String)?.contains("Nested Fixture Worker") == true)
+        app.buttons["Cancel"].click()
+        app.buttons["task-view-agent"].click()
+        XCTAssertTrue(app.buttons["Open task details"].waitForExistence(timeout: 5))
+        app.buttons["Open task details"].click()
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertNotEqual(search.value as? String, "Nested Fixture Worker")
     }
 
     @MainActor

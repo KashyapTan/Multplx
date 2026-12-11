@@ -1,0 +1,114 @@
+import SwiftUI
+
+struct TaskSearchField: View {
+    let prompt: String
+    @Binding var text: String
+    let id: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            AstraIcon("search", size: 15).foregroundStyle(AstraStyle.muted)
+            TextField(prompt, text: $text).textFieldStyle(.plain).accessibilityIdentifier(id)
+            if !text.isEmpty {
+                Button { text = "" } label: { AstraIcon("x", size: 14) }
+                    .buttonStyle(.plain).accessibilityLabel("Clear search").help("Clear search")
+            }
+        }
+        .font(.system(size: 13))
+        .padding(.horizontal, 10).frame(height: 34)
+        .background(AstraStyle.card, in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(AstraStyle.line))
+    }
+}
+
+extension PortfolioProject {
+    func matches(_ query: String) -> Bool {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return term.isEmpty || ([name, path ?? ""] + aliases + checkouts)
+            .contains { $0.localizedCaseInsensitiveContains(term) }
+    }
+}
+
+struct ProjectChooser: View {
+    let projects: [PortfolioProject]
+    @Binding var selection: String?
+    let readOnly: Bool
+    let refresh: () async -> Void
+    @State private var search = ""
+    @State private var failure: String?
+    @State private var adding = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let results = projects.filter { $0.matches(search) }
+        VStack(alignment: .leading, spacing: 11) {
+            TaskSearchField(prompt: "Find a project", text: $search, id: "task-project-search")
+            Text("Workspace").font(.system(size: 12, weight: .medium)).foregroundStyle(AstraStyle.muted)
+                .padding(.horizontal, 9)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 1) {
+                    row(nil, "All projects", nil)
+                    ForEach(results) { row($0.id, $0.name, $0.path) }
+                    if results.isEmpty && !search.isEmpty {
+                        Text("No matching projects").foregroundStyle(AstraStyle.muted).padding(8)
+                    }
+                }
+            }
+            if !readOnly {
+                if let failure { Text(failure).font(.caption).textSelection(.enabled) }
+                Divider()
+                Button(action: addProject) {
+                    HStack(spacing: 11) {
+                        AstraIcon("folder-plus")
+                        Text("Add local project…")
+                        Spacer()
+                    }.padding(8).contentShape(Rectangle())
+                }
+                .disabled(adding).astraSelection(false)
+            }
+        }
+        .buttonStyle(.plain).font(.system(size: 14)).foregroundStyle(AstraStyle.text)
+        .padding(14).frame(width: 345, height: 360).background(AstraStyle.rail)
+    }
+
+    private func row(_ id: String?, _ name: String, _ path: String?) -> some View {
+        Button { selection = id; dismiss() } label: {
+            HStack(spacing: 11) {
+                AstraIcon(id == nil ? "folders" : "folder")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(name).lineLimit(1)
+                    if let path {
+                        Text(path).font(.system(size: 12)).foregroundStyle(AstraStyle.muted)
+                            .lineLimit(1).truncationMode(.middle)
+                    }
+                }
+                Spacer()
+                if selection == id { AstraIcon("check") }
+            }.padding(9).contentShape(Rectangle())
+        }
+        .astraSelection(selection == id)
+        .accessibilityAddTraits(selection == id ? .isSelected : [])
+        .accessibilityIdentifier("task-project-\(id ?? "all")")
+        .help(path ?? name)
+    }
+
+    private func addProject() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Register project"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        adding = true
+        failure = nil
+        Task {
+            defer { adding = false }
+            do {
+                try await ChatRuntime.command(ChatRuntime.launcherURL(), ["project", "register", url.path],
+                                              environment: PortfolioRuntime.environment)
+                await refresh()
+                search = url.lastPathComponent
+            } catch { failure = error.localizedDescription }
+        }
+    }
+}
