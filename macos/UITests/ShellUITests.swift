@@ -33,6 +33,8 @@ extension MultplxUITests {
         let title = "Document local setup"
         let heading = app.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", title, title)).firstMatch
         XCTAssertTrue(heading.waitForExistence(timeout: 5))
+        let completedRow = app.buttons["task-row-/sample/Multplx#task:docs"]
+        XCTAssertTrue(completedRow.isSelected)
         let activeTab = workspace.buttons["workspace-tab-tasks"]
         XCTAssertTrue(activeTab.isSelected)
         XCTAssertTrue(activeTab.isHittable)
