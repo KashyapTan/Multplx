@@ -146,12 +146,12 @@ extension ChatProviderTests {
         try await fixture.bind(webSocket: false, managed: true)
         try fixture.unmark("live")
         try fixture.writeOwnerLock(valid: false)
-        try fixture.mark("console-owned")
 
         let controller = ChatController(environment: fixture.environment)
         defer { controller.configure(home: nil) }
         controller.configure(home: fixture.home)
         try #require(await chatEventually { controller.status.canStart })
+        try fixture.mark("console-owned")
         controller.resume(threadID: ChatProviderFixture.thread, codexHome: fixture.codexHome, managedCodex: true)
         try #require(await chatEventually { !fixture.calls("has-session").isEmpty })
 
