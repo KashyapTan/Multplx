@@ -116,7 +116,7 @@ Keep all required test jobs in the publication dependencies when adding lanes.
 The job updates only `Formula/multplx.rb` on the tap’s `tap` branch.
 Concurrent pushes use fast-forward updates and an ancestry check to prevent a delayed run from downgrading the tap.
 Rerun a failed job on the original main push after resolving the cause.
-If GitHub changes the archive bytes for an existing commit, verify the source and ship a new checked main revision.
+If GitHub changes the archive bytes for an existing commit, verify the source and publish a new checked main revision.
 
 ## Questions
 
