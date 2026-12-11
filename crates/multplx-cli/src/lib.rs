@@ -3,6 +3,7 @@
 mod agent_transport;
 mod authority;
 mod bootstrap;
+mod chat_activity;
 mod deep_review;
 mod doctor;
 mod domain;
@@ -1128,8 +1129,17 @@ fn run_supervision(entry: &str, args: &[OsString]) -> i32 {
     if entry == "mx-cursor-hook.sh" {
         let mut payload = String::new();
         let _ = io::stdin().read_to_string(&mut payload);
-        let (root, _, _) = active_paths();
+        let (root, home, _) = active_paths();
         let source_root = runtime_root(&root);
+        if let [event] = args
+            && let Some(event) = event.to_str()
+        {
+            chat_activity::observe(&home, "cursor", event, &payload);
+            if matches!(event, "prompt" | "response" | "result" | "failure") {
+                println!("{{}}");
+                return 0;
+            }
+        }
         return supervision::cursor_hook(args, &payload, &source_root);
     }
     if entry == "mx-codex-idle.sh" {
@@ -1190,7 +1200,10 @@ fn run_supervision(entry: &str, args: &[OsString]) -> i32 {
             .collect::<Vec<_>>();
         let mut payload = String::new();
         let _ = io::stdin().read_to_string(&mut payload);
-        let root = active_paths().0;
+        let (root, home, _) = active_paths();
+        if values == ["--provider", "claude", "--event", "reconcile"] {
+            chat_activity::observe(&home, "claude", "session-start", &payload);
+        }
         if let Err(error) = task_session::observe(&values, &payload) {
             // Optional provider identity discovery cannot suppress the existing
             // native child lifecycle observer or change its acceptance status.

@@ -35,6 +35,8 @@ struct ChatMessage: Identifiable, Equatable {
     var timestamp: Date? = nil
     var hasUnrestorableInput = false
     var historicalImages: [ChatHistoricalImage] = []
+    var activity: ChatTurnActivity? = nil
+    var turnID: String? = nil
 }
 
 struct ChatPrompt: Identifiable {
@@ -171,6 +173,7 @@ final class ChatController: ObservableObject {
     private var managedStartup: ChatRuntime.Launch?
     private var startupFailure: StartupFailure?
     private var transcript = ChatTranscript()
+    private var providerActivity: ProviderActivitySource.Snapshot?
     private var rolloutMessages: [ChatMessage] = []
     private var firstVisibleMessageID: String?
     private var nativeHistoryKind: NativeHistoryKind = .items
@@ -1292,6 +1295,7 @@ final class ChatController: ObservableObject {
                 return
             }
             guard primary.identityVerified, primary.status == "live" else {
+                clearProviderActivity()
                 if primaryProvider != nil { primaryProvider = nil }
                 if let launch = detachedStartup, !(await ChatRuntime.hasOwnedConsole(home: home, environment: environment)) {
                     guard !Task.isCancelled, self.home == home, detachedStartup?.id == launch.id else { return }
@@ -1315,13 +1319,21 @@ final class ChatController: ObservableObject {
                 return
             }
             let provider = primary.provider.flatMap(ChatHarness.init(rawValue:))
-            if primaryProvider != provider { primaryProvider = provider }
+            if primaryProvider != provider {
+                clearProviderActivity()
+                if provider != .codex {
+                    resetMessageHistory()
+                    lastThread = nil
+                }
+                primaryProvider = provider
+            }
             if managedStartup == nil { detachedStartup = nil }
             startupFailure = nil
             guard primary.provider == "codex" else {
                 startingUntil = nil
                 status = ChatConnectionStatus(label: "Connected via console",
                     detail: "\(provider?.displayName ?? "This provider") uses its native console.", needsTerminal: true)
+                if let provider { await observeProviderActivity(provider, home: home) }
                 return
             }
             guard let target = ChatRuntime.target(home: home) else {
@@ -1356,6 +1368,35 @@ final class ChatController: ObservableObject {
             disconnect()
             status = ChatConnectionStatus(label: "Conversation unavailable", detail: error.localizedDescription, needsTerminal: true)
         }
+    }
+
+    private func clearProviderActivity() {
+        guard providerActivity != nil else { return }
+        providerActivity = nil
+        resetMessageHistory()
+    }
+
+    private func observeProviderActivity(_ provider: ChatHarness, home: URL) async {
+        let source: ProviderActivitySource?
+        if provider == .pi {
+            let pi = try? await ProviderNativeSession.connect(provider: provider, home: home, environment: environment)
+            source = try? await pi?.activitySource()
+        } else {
+            source = ProviderActivitySource.hook(provider, home: home)
+        }
+        guard !Task.isCancelled, self.home == home, primaryProvider == provider else { return }
+        guard let source else { clearProviderActivity(); return }
+        let previous = providerActivity
+        let snapshot = await Task.detached(priority: .utility) { source.read(previous: previous) }.value
+        guard !Task.isCancelled, self.home == home, primaryProvider == provider else { return }
+        guard let snapshot, provider == .pi || ProviderActivitySource.hook(provider, home: home) == source
+        else { clearProviderActivity(); return }
+        if previous?.source.session != source.session || previous?.source.generation != source.generation {
+            resetMessageHistory()
+        }
+        providerActivity = snapshot
+        rolloutMessages = snapshot.messages
+        publishMessages(snapshot.messages)
     }
 
     private func attachEmbedded(target: ChatTarget, home: URL) async throws {
@@ -1430,7 +1471,7 @@ final class ChatController: ObservableObject {
             resetMessageHistory()
             lastThread = target.thread
         }
-        let previouslyLoaded = transcript.messages.count
+        let previouslyLoaded = transcript.rows.count
 
         rpc.onEvent = { [weak self, weak rpc] message in
             guard let self, let rpc, self.rpc === rpc else { return }
@@ -1562,12 +1603,9 @@ final class ChatController: ObservableObject {
         let items: [ChatMessage]
         switch kind {
         case .items:
-            items = rows.compactMap { row in
-                guard let item = row["item"] as? ChatObject else { return nil }
-                return ChatTranscript.visibleItem(item, timestamp: ChatTranscript.itemTimestamp(row))
-            }
+            items = ChatTranscript.itemRows(Array(rows))
         case .turns:
-            items = rows.flatMap(ChatTranscript.visibleTurn)
+            items = rows.flatMap(ChatTranscript.turnRows)
         }
         return NativeHistoryPage(messages: items, nextCursor: response["nextCursor"] as? String)
     }
@@ -1578,13 +1616,15 @@ final class ChatController: ObservableObject {
 
     private func loadHistory(rpc: ChatRPC, target: ChatTarget, previouslyLoaded: Int) async {
         do {
-            var kind: NativeHistoryKind = .items
+            // Whole turns carry lifecycle state and timing, and avoid splitting
+            // work from its answer. Older servers may only offer item pages.
+            var kind: NativeHistoryKind = .turns
             var page: NativeHistoryPage
             do {
                 page = try await nativeHistoryPage(rpc: rpc, target: target, kind: kind)
             } catch {
                 guard self.rpc === rpc else { return }
-                kind = .turns
+                kind = .items
                 page = try await nativeHistoryPage(rpc: rpc, target: target, kind: kind)
             }
             guard self.rpc === rpc, !Task.isCancelled else { return }
@@ -1607,6 +1647,7 @@ final class ChatController: ObservableObject {
     }
 
     private func disconnect() {
+        clearProviderActivity()
         replayConnection = UUID()
         let previous = rpc
         rpc = nil
@@ -1713,12 +1754,18 @@ final class ChatController: ObservableObject {
             return
         }
         switch method {
-        case "item/agentMessage/delta":
-            guard let id = params["itemId"] as? String, let delta = params["delta"] as? String else { return }
-            let model = activeModel(for: params)
+        case "item/reasoning/summaryPartAdded":
+            guard let index = params["summaryIndex"] as? Int, index > 0 else { return }
+            var next = params
+            next["delta"] = "\n\n"
+            transcript.delta("item/reasoning/summaryTextDelta", params: next, turnID: params["turnId"] as? String ?? activeTurn,
+                             model: nil, timestamp: nil)
+        case "item/agentMessage/delta", "item/commandExecution/outputDelta", "item/fileChange/outputDelta",
+             "item/reasoning/summaryTextDelta", "item/plan/delta":
+            guard let id = params["itemId"] as? String else { return }
             let metadata = nativeRecordedMetadata[id]
-            transcript.add(ChatMessage(id: id, role: .assistant, text: delta, model: metadata?.model ?? model,
-                                       timestamp: activeItemTimes[id] ?? metadata?.timestamp), asDelta: true)
+            transcript.delta(method, params: params, turnID: params["turnId"] as? String ?? activeTurn,
+                             model: metadata?.model ?? activeModel(for: params), timestamp: activeItemTimes[id] ?? metadata?.timestamp)
             publishMessages(transcript.messages)
         case "item/started", "item/completed":
             guard let row = params["item"] as? ChatObject else { return }
@@ -1727,14 +1774,12 @@ final class ChatController: ObservableObject {
             }
             guard let id = row["id"] as? String else { return }
             if method == "item/started", row["type"] as? String == "agentMessage" || row["type"] as? String == "userMessage",
-               let timestamp = ChatTranscript.itemTimestamp(row) {
+               let timestamp = ChatTranscript.itemTimestamp(row) ?? ChatTranscript.itemTimestamp(params) {
                 activeItemTimes[id] = timestamp
             }
-            let metadata = nativeRecordedMetadata[id]
-            guard let item = ChatTranscript.visibleItem(row, timestamp: activeItemTimes[id] ?? metadata?.timestamp,
-                                                        model: metadata?.model ?? activeModel(for: params),
-                                                        historicalInput: metadata?.historicalInput) else { return }
-            transcript.add(item)
+            transcript.item(row, turnID: params["turnId"] as? String ?? activeTurn, envelope: params,
+                            started: method == "item/started", model: activeModel(for: params),
+                            metadata: nativeRecordedMetadata[id], timestamp: activeItemTimes[id])
             if method == "item/completed" { activeItemTimes.removeValue(forKey: id) }
             publishMessages(transcript.messages)
         case "turn/started":
@@ -1742,6 +1787,7 @@ final class ChatController: ObservableObject {
                   id != completedTurn else { return }
             turnActivityRevision += 1
             activeTurn = id
+            if let work = ChatTurnActivity.codex(turn, status: .running) { transcript.lifecycle(work) }
             activeTurnModel = slashModel
             activeItemTimes = [:]
             isWorking = true
@@ -1749,6 +1795,11 @@ final class ChatController: ObservableObject {
         case "turn/completed":
             guard let turn = params["turn"] as? ChatObject, let id = turn["id"] as? String,
                   activeTurn == nil || activeTurn == id else { return }
+            for row in turn["items"] as? [ChatObject] ?? [] {
+                transcript.item(row, turnID: id, envelope: row, model: activeTurnModel)
+            }
+            if let work = ChatTurnActivity.codex(turn, status: .completed) { transcript.lifecycle(work) }
+            publishMessages(transcript.messages)
             finishTurn(id)
             if let failure = turn["error"] as? ChatObject { error = failure["message"] as? String }
         case "thread/status/changed":
@@ -1800,6 +1851,8 @@ final class ChatController: ObservableObject {
             guard params["willRetry"] as? Bool != true else { return }
             if let id = params["turnId"] as? String {
                 guard activeTurn == nil || activeTurn == id else { return }
+                transcript.lifecycle(.begin(id, at: nil, status: .failed))
+                publishMessages(transcript.messages)
                 finishTurn(id)
             }
             error = (params["error"] as? ChatObject)?["message"] as? String
