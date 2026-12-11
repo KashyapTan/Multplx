@@ -40,7 +40,9 @@ struct GraphOrbitView: NSViewRepresentable {
         let cards = layout.placements.compactMap { placement in
             nodes[placement.id].map { GraphCardContent($0, placement: placement) }
         }
-        view.update(layout: layout, cards: cards, dark: colorScheme == .dark, selectedID: selectedID, focus: focus)
+        view.update(
+            layout: layout, cards: cards, dark: colorScheme == .dark, selectedID: selectedID, focus: focus
+        )
     }
 
     static func dismantleNSView(_ view: GraphOrbitSurface, coordinator: ()) {
@@ -53,9 +55,8 @@ final class GraphOrbitSurface: NSView {
     typealias Pair = SIMD2<Float>
     typealias Q = simd_quatf
 
-    // 792 vertices × 48 bytes + 242 × 104 R8 texels per agent keeps the mesh
-    // and label data below 32 MiB for 512 cards. Flat remains available
-    // for larger trees and reuses the same branch and history filters.
+    // Bound label texture allocation to under 24 MiB of raw pixels.
+    // Larger hierarchies stay available in Flat.
     static let maximumCards = 512
     private(set) var renderer: GraphOrbitRenderer?
     private var lastLayout: GraphLayout?
@@ -78,8 +79,10 @@ final class GraphOrbitSurface: NSView {
     private(set) var link: CADisplayLink?
     private var previousTime = 0.0, lastDrag = 0.0
     private var selected = -1, hovered = -1
-    private var distance: Float { max(1600, tree.radius * (tree.ids.count > 7 ? 8.0 : 2.6)) }
-    var center: Pair { Pair(Float(bounds.midX), Float(bounds.midY) + 28) }
+    private var distance: Float {
+        max(1600, tree.radius * (tree.ids.count > 7 ? 8.0 : 2.6))
+    }
+    var center: Pair { Pair(Float(bounds.midX), Float(bounds.midY) + 12) }
     private var pixelScale: Double { min(2, window?.backingScaleFactor ?? 2) }
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -112,11 +115,12 @@ final class GraphOrbitSurface: NSView {
                 tree = GraphOrbitLayout(layout)
                 hovered = -1
                 stop()
-                rotation = orientation(tree.initialPitch, tree.ids.count > 7 ? 0.02 : 0.24)
+                rotation = orientation(tree.initialPitch, 0)
                 needsFit = true
             }
-            if first || changed { try renderer.setTree(tree) }
-            let contentChanged = try renderer.updateCards(cards, dark: dark)
+            if first || changed { renderer.painter.setTree(tree) }
+            let contentChanged = try renderer.painter.updateCards(cards)
+            let changedAppearance = self.dark != dark
             self.dark = dark
             let previous = selected
             selected = selectedID.flatMap { tree.ids.firstIndex(of: $0) } ?? -1
@@ -124,7 +128,7 @@ final class GraphOrbitSurface: NSView {
                 pendingFocus = focus
                 lastFocus = focus
             }
-            if first || changed || contentChanged || previous != selected || pendingFocus != nil {
+            if first || changed || changedAppearance || contentChanged || previous != selected || pendingFocus != nil {
                 refresh()
             }
         } catch { fallback() }
@@ -174,14 +178,11 @@ final class GraphOrbitSurface: NSView {
         CATransaction.setDisableActions(true)
         renderer.canvas.frame = bounds
         CATransaction.commit()
-        do { try renderer.resize(bounds.size, scale: pixelScale) } catch {
-            fallback()
-            return
-        }
+        renderer.resize(bounds.size, scale: pixelScale)
         if lastSize != bounds.size && scale == fitScale { needsFit = true }
         lastSize = bounds.size
         if needsFit {
-            fit()
+            fit(redraw: false)
             needsFit = false
         }
         if let request = pendingFocus, let i = tree.ids.firstIndex(of: request.nodeID) {
@@ -195,32 +196,27 @@ final class GraphOrbitSurface: NSView {
     func reset() {
         guard let tree else { return }
         stop()
-        rotation = orientation(tree.initialPitch, tree.ids.count > 7 ? 0.02 : 0.24)
+        rotation = orientation(tree.initialPitch, 0)
         fit()
     }
-    func fit() {
+    func fit(redraw: Bool = true) {
         guard let tree else { return }
         stop()
         var lo = Pair(repeating: Float.infinity)
         var hi = -lo
-        for idx in tree.positions.indices {
-            let w: Float = idx == 0 ? 122 : 112
-            for x in [-w, w] {
-                for y: Float in [-53, 53] {
-                    for z: Float in [-22, 22] {
-                        let p = rotation.act(tree.positions[idx] + V(x, y, z))
-                        let proj = Pair(p.x, p.y) / (1 - p.z / distance)
-                        lo = simd_min(lo, proj)
-                        hi = simd_max(hi, proj)
-                    }
-                }
-            }
+        for pos in tree.positions {
+            let p = rotation.act(pos)
+            let projected = Pair(p.x, p.y) / (1 - p.z / distance)
+            lo = simd_min(lo, projected)
+            hi = simd_max(hi, projected)
         }
-        let range = hi - lo
-        fitScale = min(1.2, max(1, Float(bounds.width - 80)) / range.x, max(1, Float(bounds.height - 126)) / range.y)
+        let range = hi - lo + Pair(110, 66)
+        fitScale = min(
+            1.2, max(1, Float(bounds.width - 125)) / range.x,
+            max(1, Float(bounds.height - 144)) / range.y)
+        pan = -(lo + hi) * 0.5 * fitScale
         scale = fitScale
-        pan = -(lo + hi) * 0.5 * scale
-        drawFrame()
+        if redraw { drawFrame() }
     }
     func zoom(_ factor: Float, at anchor: Pair? = nil) {
         guard factor.isFinite && factor > 0 else { return }
@@ -247,11 +243,16 @@ final class GraphOrbitSurface: NSView {
         else { return }
         let camera = GraphUniforms(
             orientation: rotation.vector,
-            frame: .init(Float(bounds.width), Float(bounds.height), pan.x, pan.y + 28),
+            frame: .init(Float(bounds.width), Float(bounds.height), pan.x, pan.y + 12),
             view: .init(distance, scale, Float(pixelScale), 0),
             options: .init(Float(hovered), Float(selected), Float(tree.ids.count), dark ? 1 : 0)
         )
-        if !renderer.render(camera), !retryPending {
+        let rendered: Bool
+        do { rendered = try renderer.render(camera) } catch {
+            fallback()
+            return
+        }
+        if !rendered, !retryPending {
             // Coalesce fast gestures and retry the latest state once after a busy queue.
             retryPending = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
@@ -271,37 +272,28 @@ final class GraphOrbitSurface: NSView {
         switch event.keyCode {
         case 53: onSelect?(nil)
         case 36 where selected >= 0: focus(selected)
+        case 15 where event.modifierFlags.intersection([.command, .control, .option]).isEmpty: reset()
         case 123, 124, 125, 126:
-            let step = (event.keyCode == 123 || event.keyCode == 126) ? -1 : 1
-            let index = min(tree.ids.count - 1, max(0, selected + step))
+            let index: Int
+            if event.keyCode == 126 && selected >= 0 {
+                index = max(0, tree.parents[selected])
+            } else if event.keyCode == 125 {
+                guard let child = tree.parents.firstIndex(of: selected) else { return }
+                index = child
+            } else {
+                let step = event.keyCode == 123 ? -1 : 1
+                index = min(tree.ids.count - 1, max(0, selected + step))
+            }
             onSelect?(tree.ids[index])
             focus(index)
         default: super.keyDown(with: event)
         }
     }
 
-    // Cast the inverse camera ray into the stationary card solids.
     func hit(_ p: Pair) -> Int {
-        guard let tree else { return -1 }
-        let point = (p - center - pan) / scale
-        let eye = rotation.inverse.act(V(0, 0, distance))
-        var dir = rotation.inverse.act(V(point.x, point.y, -distance))
-        for i in 0..<3 where abs(dir[i]) < 1e-6 { dir[i] = 1e-6 }
-        var best = Float.infinity
-        var which = -1
-        for idx in tree.positions.indices {
-            let half = GraphOrbitLayout.halfSize(idx)
-            let near = (tree.positions[idx] - half - eye) / dir
-            let far = (tree.positions[idx] + half - eye) / dir
-            let a = simd_min(near, far).max()
-            let b = simd_max(near, far).min()
-            if a <= b && a > 0 && a < best {
-                best = a
-                which = idx
-            }
-        }
-        return which
+        renderer?.painter.hit(Pair(p.x, Float(bounds.height) - p.y)) ?? -1
     }
+
     func locate(_ e: NSEvent) -> Pair {
         let p = convert(e.locationInWindow, from: nil)
         return Pair(Float(p.x), Float(bounds.height - p.y))

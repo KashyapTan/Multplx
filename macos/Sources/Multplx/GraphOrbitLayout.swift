@@ -3,7 +3,6 @@ import simd
 struct GraphOrbitLayout {
     let parents: [Int]
     let positions: [SIMD3<Float>]
-    let families: [Int]
     let radius: Float
     let ids: [String]
     let initialPitch: Float
@@ -15,24 +14,24 @@ struct GraphOrbitLayout {
         // Use GraphLayout's repaired and filtered tree, including recovered orphans.
         let parents = layout.placements.map { $0.parentID.flatMap { indices[$0] } ?? -1 }
         self.parents = parents
-        var families = [Int](repeating: 0, count: parents.count)
-        for i in parents.indices.dropFirst() {
-            families[i] = parents[i] == 0 ? i : families[parents[i]]
+        let (packed, pitch) = GraphPacking.place(parents)
+        var points = packed
+        if parents.count > 8 {
+            // Leave room for the root title above the first dense tier.
+            points[0].y += min(265, Float(parents.count) * 2)
+            for i in points.indices.dropFirst() {
+                let n = Float(i)
+                points[i] += SIMD3(20 * sin(n * 2.31), 10 * cos(n * 1.57), 12 * sin(n * 0.93))
+            }
         }
-        self.families = families
-        let (points, pitch) = GraphPacking.place(parents)
         self.initialPitch = pitch
         let center = (points.reduce(points[0], simd_min) + points.reduce(points[0], simd_max)) / 2
         self.positions = points.map { $0 - center }
         self.radius = positions.map { length($0) }.max()! + 140
     }
-
-    static func halfSize(_ index: Int) -> SIMD3<Float> {
-        index == 0 ? .init(121, 52, 22) : .init(111, 52, 17)
-    }
 }
 
-/// Level order is a stable parent-before-child array. Geometry lives in card points.
+/// Level order is a stable parent-before-child array. The sky is measured in world points.
 /// Each next level occupies an XZ plane below its parent plane. A projected
 /// clearance constraint leaves a free sight line to cards on earlier planes.
 private enum GraphPacking {
@@ -47,25 +46,27 @@ private enum GraphPacking {
         var pos = [V](repeating: .zero, count: parent.count)
         var kids = [[Int]](repeating: [], count: parent.count)
         for i in parent.indices.dropFirst() { kids[parent[i]].append(i) }
-        // Small teams can spread horizontally without hiding an entire tier
-        // under the root. Recess the middle sibling to show the depth cue.
+        // Spread smaller forks in an arc. Wider subtrees take the outside
+        // slots. A single child leans away from the center of the fork.
         if parent.count <= 8 && kids.allSatisfy({ $0.count <= 3 }) {
-            var nextLeaf: Float = 0
-            for i in parent.indices.reversed() {
-                if let first = kids[i].first, let last = kids[i].last {
-                    pos[i].x = (pos[first].x + pos[last].x) / 2
-                } else {
-                    pos[i].x = nextLeaf
-                    nextLeaf -= dx
+            let top = kids[0].sorted { (kids[$0].count, $0) < (kids[$1].count, $1) }
+            func placeBranch(_ p: Int) {
+                let children = p == 0 ? top : kids[p]
+                for (index, i) in children.enumerated() {
+                    let slot = Float(index) - Float(children.count - 1) * 0.5
+                    let outer = abs(slot)
+                    if p == 0 {
+                        pos[i] = V(slot * 350 - 30 * outer, -216 + 72 * outer, 108 - 199 * outer + 90 * slot)
+                    } else {
+                        let side: Float = pos[p].x > 0 ? 1 : -1
+                        let x = children.count == 1 ? side * 158 : slot * 244 + side * 56
+                        pos[i] = pos[p] + V(x, -223 + slot * 85, -x * 0.65 - (children.count == 1 ? 180 : 0))
+                    }
+                    placeBranch(i)
                 }
             }
-            for i in parent.indices.dropFirst() {
-                let p = parent[i]
-                pos[i].y = pos[p].y - dy
-                let recessed = kids[p].count == 3 && kids[p][1] == i
-                pos[i].z = pos[p].z + (recessed ? -84 : kids[p].count > 1 ? 60 : 25)
-            }
-            return (pos, -0.24)
+            placeBranch(0)
+            return (pos, 0)
         }
         var level = kids[0]
         var depth = 1

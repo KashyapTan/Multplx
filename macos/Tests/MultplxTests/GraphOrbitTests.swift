@@ -2,6 +2,7 @@ import AppKit
 import Metal
 import Testing
 import simd
+
 @testable import Multplx
 
 private func hierarchy(_ count: Int) -> GraphLayout {
@@ -27,15 +28,14 @@ private func hierarchy(_ count: Int) -> GraphLayout {
             if p == 0 { rootDistances.append(length(tree.positions[i] - tree.positions[p])) }
             for j in 0..<i {
                 let delta = abs(tree.positions[i] - tree.positions[j])
-                let gap = simd_max(.zero, delta - GraphOrbitLayout.halfSize(i) - GraphOrbitLayout.halfSize(j))
-                closest = min(closest, length(gap))
+                closest = min(closest, length(delta))
             }
         }
         #expect(closest >= 75)
         if count == 126 {
             #expect(rootDistances.count == 20)
-            #expect(rootDistances.reduce(0, +) / 20 < 550)
-            #expect(rootDistances.max()! < 800)
+            #expect(rootDistances.reduce(0, +) / 20 < 720)
+            #expect(rootDistances.max()! < 980)
         }
     }
 }
@@ -45,10 +45,11 @@ private func hierarchy(_ count: Int) -> GraphLayout {
         .init(id: "a", parentID: "b", isHistorical: false),
         .init(id: "b", parentID: "a", isHistorical: false),
         .init(id: "history", parentID: "a", isHistorical: true),
-        .init(id: "unknown", parentID: "missing", isHistorical: false)
+        .init(id: "unknown", parentID: "missing", isHistorical: false),
     ]
     func projected(_ collapsed: Set<String>, _ history: Set<String>) -> GraphOrbitLayout {
-        GraphOrbitLayout(GraphLayout(rootID: "root", branches: branches, revealedHistory: history, collapsed: collapsed))
+        GraphOrbitLayout(
+            GraphLayout(rootID: "root", branches: branches, revealedHistory: history, collapsed: collapsed))
     }
     #expect(projected([], []).ids == ["root", "unknown", "a", "b"])
     #expect(projected([], ["a"]).parents == [-1, 0, 0, 2, 2])
@@ -57,11 +58,13 @@ private func hierarchy(_ count: Int) -> GraphLayout {
 
 @Test @MainActor func graphOrbitBudgetAndFallbackKeepEveryAgentReachable() {
     let count = GraphOrbitSurface.maximumCards
-    let mesh = GraphMesh(GraphOrbitLayout(hierarchy(count)))
-    let meshBytes = mesh.vertices.count * MemoryLayout<GraphVertex>.stride
-    let cardBytes = count * 242 * 104
-    #expect(meshBytes + cardBytes < 32 * 1024 * 1024)
-    #expect(mesh.vertices.map(\.idx).max() == Float(count-1))
+    let tree = GraphOrbitLayout(hierarchy(count))
+    for n in [150, 151, count] {
+        let scale = GraphAtlasPainter.resolution(n)
+        let tileBytes = n * 240 * 80 * scale * scale * 2
+        #expect(tileBytes < 24 * 1024 * 1024)
+    }
+    #expect(tree.ids.count == count)
     let tooMany = hierarchy(count + 1)
     #expect(tooMany.placements.count == count + 1)
     let root = GraphModel(.preview).nodes[0]
@@ -92,19 +95,55 @@ private func hierarchy(_ count: Int) -> GraphLayout {
     surface.update(layout: layout, cards: changed, dark: true, selectedID: id, focus: nil)
     #expect(renderer.uploads == cards.count + 1)
     surface.update(layout: layout, cards: cards, dark: false, selectedID: id, focus: nil)
-    #expect(renderer.uploads == 2 * cards.count + 1)
+    #expect(renderer.uploads == cards.count + 2)
+    let scene = try #require(renderer.painter.scene)
     let node = surface.tree.positions[0]
     let anchor = surface.projected(node)
+    let camera = GraphUniforms(
+        orientation: surface.rotation.vector, frame: .init(1240, 678, surface.pan.x, surface.pan.y + 12),
+        view: .init(1600, surface.scale, 2, 0), options: .init(-1, 1, Float(cards.count), 0))
+    scene.project(camera, cards, Array(repeating: 160, count: cards.count))
+    #expect(scene.activePath.contains(0))
+    #expect(scene.activePath.contains(1))
+    #expect(scene.labelIDs.contains(1))
     #expect(surface.hit(anchor) == 0)
     surface.zoom(1.3, at: anchor)
     #expect(length(surface.projected(node) - anchor) < 0.001)
     let before = surface.tree.positions
     let rotation = surface.rotation
-    surface.orbit(anchor, anchor + SIMD2(100, 70), 1/60)
+    surface.orbit(anchor, anchor + SIMD2(100, 70), 1 / 60)
     #expect(surface.rotation != rotation)
     #expect(surface.tree.positions == before)
     surface.suspend()
     #expect(surface.renderer == nil)
     #expect(renderer.canvas.superlayer == nil)
     #expect(surface.link == nil)
+}
+
+@Test func graphAtlasKeepsLabelsSeparateAndTracesOnlyTheSelectedPath() {
+    let model = GraphModel(.preview)
+    let layout = GraphLayout(rootID: GraphModel.rootID, branches: model.nodes.map(\.branch))
+    let cards = layout.placements.map { GraphCardContent(model.byID[$0.id]!, placement: $0) }
+    let tree = GraphOrbitLayout(layout)
+    let scene = GraphAtlasScene(tree)
+    for frame in 0..<24 {
+        let idx = frame % cards.count
+        let rotation = simd_quatf(angle: Float(frame) * .pi / 12, axis: normalize(SIMD3<Float>(1, 2, 3)))
+        let p = rotation.act(tree.positions[idx])
+        let pan = -SIMD2(p.x, p.y) * 0.81 / (1 - p.z / 1600)
+        let camera = GraphUniforms(orientation: rotation.vector, frame: .init(1240, 678, pan.x, pan.y),
+                                   view: .init(1600, 0.81, 2, 0), options: .init(-1, Float(idx), Float(cards.count), 1))
+        scene.project(camera, cards, Array(repeating: 175, count: cards.count))
+        #expect(scene.labelIDs.contains(idx))
+        var path = Set<Int>()
+        var current = idx
+        while current >= 0 {
+            path.insert(current)
+            current = tree.parents[current]
+        }
+        #expect(scene.activePath == path)
+        for (offset, box) in scene.labelBoxes.enumerated() {
+            #expect(!scene.labelBoxes.prefix(offset).contains { box.intersects($0) })
+        }
+    }
 }

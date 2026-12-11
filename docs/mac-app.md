@@ -76,10 +76,12 @@ Replacing the desktop app itself leaves the installed runtime and live provider 
 **Agents** opens in **Flat**. Select a card to inspect an agent, follow its links or send a message where available.
 Use **Active** or **All**, collapse branches, or reveal folded history to choose which agents appear.
 Choose **3D orbit** in the lower right to explore the same visible agents in depth.
+Atlas arranges agents in a constellation and highlights the path back to the orchestrator.
+At high density, zoom in or move the pointer over an agent to find its name. Select it to see the full details.
 Drag to orbit, Shift-drag to pan, Option-drag to roll and scroll or pinch to zoom around the pointer.
-Double-click a card to focus it. Use **Fit hierarchy** (⌘0) to frame the tree or **Reset orbit** to restore the initial angle.
+Double-click an agent to focus it. Use Left and Right to step through agents, Up to select the parent, Down to select the first child and Return to center the selection. Use **Fit hierarchy** (⌘0) to frame the tree or **Reset orbit** to restore the initial angle.
 With Reduce Motion enabled, the camera stops when you release the pointer.
-Choose **Flat** to return. If Metal is unavailable or more than 512 cards are visible, the app explains why it keeps the full hierarchy in Flat.
+Choose **Flat** to return. If Metal is unavailable or more than 512 agents are visible, the app explains why it keeps the full hierarchy in Flat.
 
 ## Conversations
 
