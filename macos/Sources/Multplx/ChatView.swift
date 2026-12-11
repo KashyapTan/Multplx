@@ -51,9 +51,7 @@ struct ChatView: View {
                 .ignoresSafeArea(.container, edges: extendsTitlebar ? .top : [])
                 .accessibilityHidden(true)
             VStack(spacing: 0) {
-                Divider().accessibilityHidden(true)
-                conversationHeader
-                Divider().accessibilityHidden(true)
+                headerRow { conversationHeader }
                 if let provider = controller.inlineProvider {
                     ProviderConsole(controller: controller, provider: provider).id(provider)
                 } else {
@@ -121,6 +119,16 @@ struct ChatView: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: showActivity)
     }
 
+    private func headerRow<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(spacing: 0) {
+            Divider().accessibilityHidden(true)
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: WorkspaceToolbarLayout.chatHeaderHeight)
+            Divider().accessibilityHidden(true)
+        }
+    }
+
     private var conversationHeader: some View {
         HStack(spacing: 12) {
             conversationIdentity
@@ -129,7 +137,6 @@ struct ChatView: View {
         }
         .padding(.leading, ChatLayout.columnInset)
         .padding(.trailing, WorkspaceToolbarLayout.trailingInset)
-        .frame(minHeight: WorkspaceToolbarLayout.chatHeaderHeight)
     }
 
     private var conversationIdentity: some View {
@@ -354,9 +361,32 @@ struct ChatView: View {
         .padding(.bottom, 18)
     }
 
+    private var sidebarBrand: some View {
+        let mark = AppBrand.workspaceMark
+        let markHeight: CGFloat = 22
+        return HStack(spacing: 8) {
+            Image(nsImage: mark)
+                .renderingMode(.template)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .foregroundStyle(.primary)
+                .frame(width: markHeight * mark.size.width / mark.size.height, height: markHeight)
+                .accessibilityLabel("Xpdite")
+                .accessibilityIdentifier("chat-brand-mark")
+            Text("Multplx")
+                .font(.title3.weight(.semibold))
+                .accessibilityIdentifier("chat-brand-title")
+        }
+    }
+
     private var workerSidebar: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Agents").font(.headline)
+            headerRow { sidebarBrand.padding(.horizontal, 12) }
+            Text("Agents")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("chat-agents-heading")
                 .padding(.horizontal, 12)
             if workers.isEmpty {
                 Text("No agents are running")
@@ -407,7 +437,6 @@ struct ChatView: View {
                 .padding(.horizontal, 8)
             }
         }
-        .padding(.top, 16)
         .frame(width: ChatLayout.sidebarWidth)
         .frame(maxHeight: .infinity, alignment: .top)
         .background {
