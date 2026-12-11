@@ -162,6 +162,17 @@ def fake_provider():
                         for name, script in (("sessionStart", "mx-codex-idle.sh"), ("stop", "mx-turnend-guard.sh"))
                     ]}]}
                 elif method in ("thread/start", "thread/resume"):
+                    if not loaded and approval_capable:
+                        expected = (home / "cold-thread-method").read_text()
+                        assert method == expected
+                        if method == "thread/resume":
+                            assert params == {"threadId": THREAD, "excludeTurns": True}
+                        else:
+                            assert params == {"cwd": cwd}
+                        send(self.wfile, {"method": "thread/status/changed", "params": {"threadId": THREAD}})
+                        # New and restored live sessions can take longer than
+                        # an ordinary control call to initialize.
+                        time.sleep(4.25)
                     loaded = True
                     result = {"thread": thread}
                     if approval_pending and approval_capable:
@@ -220,7 +231,7 @@ def fake_provider():
         server.serve_forever()
 
 
-def run_test(binary, repo):
+def run_test(binary, repo, resume):
     with tempfile.TemporaryDirectory(prefix="mx-managed-fixture.") as directory:
         lab = Path(directory).resolve()
         root, home, provider, config = (lab / name for name in ("runtime", "home", "provider", "config"))
@@ -285,8 +296,10 @@ def run_test(binary, repo):
 
         queue = state / ".wake-queue"
         queue.write_text("1\t1\tsignal\tfixture\taccepted report\n")
+        (provider / "cold-thread-method").write_text("thread/resume" if resume else "thread/start")
+        mode = ["--mx-app-server", THREAD] if resume else ["--mx-app-server"]
         with (lab / "owner.log").open("wb") as log:
-            owner = subprocess.Popen([launcher, "chat", "codex", "--mx-app-server", THREAD],
+            owner = subprocess.Popen([launcher, "chat", "codex", *mode],
                                      cwd=home, env=env, stdout=log, stderr=log)
         frontend = None
         route = None
@@ -379,4 +392,6 @@ if __name__ == "__main__":
 
         signal.signal(signal.SIGALRM, timeout)
         signal.alarm(60)
-        run_test(*map(Path, sys.argv[1:]))
+        binary, repo = map(Path, sys.argv[1:])
+        run_test(binary, repo, resume=True)
+        run_test(binary, repo, resume=False)

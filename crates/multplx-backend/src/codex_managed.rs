@@ -23,6 +23,8 @@ pub const SOCKET_ENV: &str = "MX_CODEX_MANAGED_SOCKET";
 const READY: &str = ".codex-idle-hook-ready.json";
 pub const ARM_LOCK: &str = ".codex-idle-arm.lock";
 const START_PROMPT: &str = "\u{2063}MULTPLX_OP: v1 session-start: Run `bin/mx-session-start.sh` now, exactly once, before executing any other instructions.";
+const CONTROL_RESPONSE_TIMEOUT: Duration = Duration::from_secs(4);
+const COLD_THREAD_RESPONSE_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -275,19 +277,22 @@ impl<'a> Launch<'a> {
         }
         let hooks = control.call("hooks/list", json!({"cwds": [self.cwd]}))?;
         verify_hooks(&hooks, self.cwd)?;
-        let result = if let Some(thread) = self.resume {
+        let (method, params) = if let Some(thread) = self.resume {
             let saved = control.call(
                 "thread/read",
                 json!({"threadId": thread, "includeTurns": false}),
             )?;
             verify_thread(&saved, Some(thread), self.cwd)?;
-            control.call(
+            (
                 "thread/resume",
                 json!({"threadId": thread, "excludeTurns": true}),
-            )?
+            )
         } else {
-            control.call("thread/start", json!({"cwd": self.cwd}))?
+            ("thread/start", json!({"cwd": self.cwd}))
         };
+        // Both methods initialize a live session. A cold resume opens the
+        // saved thread and its storage even when turns are excluded.
+        let result = control.call_with_timeout(method, params, COLD_THREAD_RESPONSE_TIMEOUT)?;
         let thread = verify_thread(&result, self.resume, self.cwd)?;
         if result["thread"]["status"]["type"] != "idle" {
             return Err("the exact Codex thread is not idle".into());
@@ -660,32 +665,53 @@ impl Control {
     }
 
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.call_with_timeout(method, params, CONTROL_RESPONSE_TIMEOUT)
+    }
+
+    fn call_with_timeout(
+        &mut self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, String> {
         self.id += 1;
         self.send(json!({"id": self.id, "method": method, "params": params}))?;
-        let deadline = Instant::now() + Duration::from_secs(4);
+        let deadline = Instant::now() + timeout;
+        let timed_out = || format!("Codex {method} did not respond within {timeout:?}");
         for _ in 0..128 {
             let remaining = deadline
                 .checked_duration_since(Instant::now())
                 .filter(|value| !value.is_zero())
-                .ok_or_else(|| format!("{method} did not return before the deadline"))?;
+                .ok_or_else(timed_out)?;
             self.socket
                 .get_ref()
                 .set_read_timeout(Some(remaining))
                 .map_err(|error| error.to_string())?;
-            let message = self
-                .socket
-                .read()
-                .map_err(|error| format!("{method}: {error}"))?;
-            if let Message::Text(text) = message {
-                let value: Value =
-                    serde_json::from_str(&text).map_err(|error| error.to_string())?;
-                if value["id"].as_u64() == Some(self.id) {
-                    return value
-                        .get("result")
-                        .cloned()
-                        .ok_or_else(|| format!("{method} failed: {}", value["error"]["message"]));
+            let message = self.socket.read().map_err(|error| match error {
+                tungstenite::Error::Io(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    timed_out()
                 }
+                error => format!("{method}: {error}"),
+            })?;
+            let Message::Text(text) = message else {
+                continue;
+            };
+            let value: Value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
+            // Requests initiated by Codex have their own ID sequence. Only
+            // the attached frontend can answer its approval requests.
+            if value.get("method").is_some() || value["id"].as_u64() != Some(self.id) {
+                continue;
             }
+            return match (value.get("result"), value.get("error")) {
+                (Some(result), None) => Ok(result.clone()),
+                (None, Some(error)) => Err(format!("{method} failed: {}", error["message"])),
+                _ => Err(format!("Codex {method} returned an invalid response")),
+            };
         }
         Err(format!("{method} exceeded the response frame limit"))
     }
@@ -717,6 +743,51 @@ mod tests {
     use super::*;
 
     const THREAD: &str = "123e4567-e89b-12d3-a456-426614174000";
+
+    #[test]
+    fn control_distinguishes_timeouts_late_replies_requests_and_provider_errors() {
+        let (client, server) = UnixStream::pair().unwrap();
+        server
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let server = std::thread::spawn(move || {
+            let mut socket = tungstenite::accept(server).unwrap();
+            let receive = |socket: &mut WebSocket<UnixStream>| {
+                serde_json::from_str::<Value>(socket.read().unwrap().to_text().unwrap()).unwrap()
+            };
+            let first = receive(&mut socket);
+            let second = receive(&mut socket);
+            for frame in [
+                json!({"id": first["id"], "result": "late"}),
+                json!({"id": second["id"], "method": "item/commandExecution/requestApproval"}),
+                json!({"id": second["id"], "result": "current"}),
+            ] {
+                socket.send(Message::text(frame.to_string())).unwrap();
+            }
+            let third = receive(&mut socket);
+            assert_eq!(third["method"], "thread/read");
+            socket
+                .send(Message::text(
+                    json!({"id": third["id"], "error": {"code": -32602, "message": "missing thread"}})
+                        .to_string(),
+                ))
+                .unwrap();
+        });
+        let mut control = Control::on_stream(client, Duration::from_secs(2)).unwrap();
+        assert_eq!(
+            control.call_with_timeout("thread/resume", json!({}), Duration::from_millis(25)),
+            Err("Codex thread/resume did not respond within 25ms".into())
+        );
+        assert_eq!(
+            control.call("thread/resume", json!({})),
+            Ok(json!("current"))
+        );
+        assert_eq!(
+            control.call("thread/read", json!({})),
+            Err("thread/read failed: \"missing thread\"".into())
+        );
+        server.join().unwrap();
+    }
 
     #[test]
     fn startup_subscription_waits_for_its_turn_without_a_provider_timeout() {
