@@ -18,6 +18,8 @@ enum MessageComposerLayout {
 }
 
 struct MessageComposer: View {
+    static let draftChangeMessage = "Send or clear your draft, including attachments, before changing conversations."
+
     private struct Discovery: Equatable {
         let sourceID: UUID?
         let revision: Int
@@ -33,6 +35,7 @@ struct MessageComposer: View {
     var canSend: (String, [ChatAttachment]) -> Bool = { _, _ in true }
     var onCancel: (() -> Void)? = nil
     var onSent: (() -> Void)? = nil
+    var onDraftStateChanged: (Bool) -> Void = { _ in }
     let onSend: (String, [ChatAttachment]) async throws -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -171,9 +174,13 @@ struct MessageComposer: View {
             }
         }
         .onChange(of: draft) { _, _ in selectedSuggestion = nil }
+        .onChange(of: busy || !draft.isEmpty || !attachments.isEmpty, initial: true) { _, hasDraft in
+            onDraftStateChanged(hasDraft)
+        }
         .onAppear { visible = true }
         .onDisappear {
             visible = false
+            onDraftStateChanged(false)
             queuedImports.removeAll()
             if !sending { discardDraftAttachments() }
         }

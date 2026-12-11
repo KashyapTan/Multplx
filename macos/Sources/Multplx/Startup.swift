@@ -105,14 +105,14 @@ struct StartupReport: Decodable {
         var environment = environment
         environment["MX_HOME"] = home.path
         let arguments = ["doctor"] + (repair ? ["--fix"] : []) + ["--json"] + (check.map { ["--check", $0] } ?? [])
-        let timeoutMessage = check.map { "Startup check \($0) timed out. Use Workspace setup to retry diagnostics." }
+        let timeoutMessage = check.map { "Startup check \($0) timed out. Use Workspace settings to retry diagnostics." }
             ?? "Workspace diagnostics timed out. If macOS is asking for folder access, respond to the prompt and retry."
         let result = try await WorkspaceCommand.run(launcher, arguments, environment: environment,
                                                     timeout: timeout, timeoutMessage: timeoutMessage)
         // The doctor's nonzero exit can still carry valid findings.
         if let report = try? JSONDecoder().decode(Self.self, from: result.output) { return report }
         throw WorkspaceFailure(result.diagnostic.isEmpty
-            ? "Workspace diagnostics returned no report. Open Workspace setup to run them again." : result.diagnostic)
+            ? "Workspace diagnostics returned no report. Open Workspace settings to run them again." : result.diagnostic)
     }
 }
 
@@ -120,7 +120,7 @@ enum WorkspaceBootstrap {
     static func install(script: URL, environment: [String: String]) async throws {
         let result = try await WorkspaceCommand.run(URL(fileURLWithPath: "/bin/bash"), [script.path, "install"],
             environment: environment, timeout: .seconds(90),
-            timeoutMessage: "Multplx installation timed out. Open Workspace setup to retry.")
+            timeoutMessage: "Multplx installation timed out. Open Workspace settings to retry.")
         guard result.status == 0 else {
             throw WorkspaceFailure(result.diagnostic.isEmpty ? "The bundled Multplx installer exited with status \(result.status)."
                 : result.diagnostic)

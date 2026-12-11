@@ -101,7 +101,7 @@ struct ManagedSlashPane {
               receipt.schema == "mx-workspace-console.v1", receipt.task == route.task,
               receipt.attempt == route.attempt, receipt.backend == route.backend, receipt.harness == provider,
               receipt.owner.pid > 1, !receipt.owner.marker.isEmpty else {
-            throw ChatFailure.unavailable("The Multplx runtime could not verify the worker's terminal. Check Workspace setup for runtime updates.")
+            throw ChatFailure.unavailable("The Multplx runtime could not verify the worker's terminal. Check Workspace settings for runtime updates.")
         }
         return receipt
     }

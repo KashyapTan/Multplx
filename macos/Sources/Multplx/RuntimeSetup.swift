@@ -16,7 +16,7 @@ struct RuntimeSetup: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack {
-                Text("Workspace setup").font(.title2.bold())
+                Text("Workspace settings").font(.title2.bold())
                 Spacer()
                 if command != nil && finished {
                     Button("Back") { command = nil; finished = false }
@@ -31,7 +31,10 @@ struct RuntimeSetup: View {
                     Task { await workspace.reconcile(); await workspace.store.refresh(); workspace.chat.reconnect() }
                 }).frame(width: 760, height: 430)
             } else {
-                options.id(revision)
+                ScrollView {
+                    options.id(revision)
+                }
+                .frame(width: 450, height: 500)
             }
         }.padding(24)
         .interactiveDismissDisabled(command != nil && !finished)
@@ -44,8 +47,15 @@ struct RuntimeSetup: View {
 
     private var options: some View {
         VStack(alignment: .leading, spacing: 15) {
+            ChatAppearanceSettings()
+            Divider()
             if let installed {
-                Label("Multplx installed", systemImage: "checkmark.circle")
+                HStack {
+                    Label("Multplx installed", systemImage: "checkmark.circle")
+                    Spacer()
+                    Button("Reconnect Chat", action: workspace.chat.reconnectFromWorkspace)
+                        .disabled(workspace.home == nil || workspace.chat.changingConversation)
+                }
                 Text(verbatim: installed.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 if workspace.checking { ProgressView("Running workspace checks…").controlSize(.small) }
                 if let error = workspace.startupError { Text(error).textSelection(.enabled) }
@@ -129,7 +139,7 @@ struct RuntimeSetup: View {
                 Button("Restore menu bar item") { statusItemResult = restoreStatusItem() }
             }
             if let statusItemResult { Text(statusItemResult).font(.caption).foregroundStyle(.secondary) }
-        }.frame(width: 450, alignment: .leading)
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func install(_ action: String) {

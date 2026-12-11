@@ -3,6 +3,66 @@ import Testing
 @testable import Multplx
 
 extension ChatProviderTests {
+    @Test @MainActor func connectedManagedCodexResumesTheSelectedThreadAndStartsFresh() async throws {
+        let fixture = try ChatProviderFixture()
+        try fixture.mark("conversation-transition")
+        try await fixture.bind(webSocket: false, managed: true)
+        let controller = ChatController(environment: fixture.environment)
+        defer { controller.configure(home: nil) }
+        controller.configure(home: fixture.home)
+        try #require(await chatEventually { controller.messages.count == 2 && controller.status.canSend })
+        let original = try #require(controller.managedConversation)
+        #expect(controller.conversationChangeUnavailable == nil)
+        #expect(controller.isCurrentConversation(threadID: ChatProviderFixture.thread, codexHome: fixture.codexHome))
+
+        // A connected history reader should follow the verified route, even if the GUI inherited another CODEX_HOME.
+        var environment = fixture.environment
+        environment["CODEX_HOME"] = fixture.root.appendingPathComponent("Wrong Codex Home").path
+        let library = HistoryLibrary(environment: environment)
+        defer { library.close() }
+        await library.open(fixture.home)
+        try #require(library.providerHome == fixture.codexHome)
+        let older = try #require(library.threads.last?.id)
+        #expect(older == ChatProviderFixture.olderThread)
+        await library.read(older)
+        #expect(library.messages.last?.text == "Saved answer")
+        #expect(fixture.calls("thread/resume", transport: "stdio").isEmpty)
+
+        try fixture.mark("codex-command-busy")
+        controller.resume(threadID: older, codexHome: library.providerHome, managedCodex: true, replacing: original)
+        try #require(await chatEventually { controller.error != nil })
+        #expect(controller.error?.contains("pending approvals") == true)
+        #expect(fixture.calls("managed-stop").isEmpty)
+        #expect(controller.managedConversation == original)
+        try fixture.unmark("codex-command-busy")
+
+        try fixture.mark("transition-stop-refused")
+        controller.resume(threadID: older, codexHome: library.providerHome, managedCodex: true, replacing: original)
+        try #require(await chatEventually { controller.error == "Fixture owner has queued work" && controller.status.canSend })
+        #expect(fixture.calls("new-session").isEmpty)
+        try fixture.unmark("transition-stop-refused")
+        let stillActive = try #require(controller.managedConversation)
+        #expect(stillActive != original)
+        controller.start(provider: .codex, replacing: original)
+        #expect(controller.error == "The active conversation changed. Choose the conversation again.")
+        #expect(fixture.calls("managed-stop").count == 1)
+
+        controller.resume(threadID: older, codexHome: library.providerHome, managedCodex: true, replacing: stillActive)
+        try #require(await chatEventually { controller.messages.map(\.text) == ["Resumed conversation response"] })
+        #expect(controller.isCurrentConversation(threadID: older, codexHome: fixture.codexHome))
+        let resumed = try #require(controller.managedConversation)
+        controller.start(provider: .codex, replacing: resumed)
+        try #require(await chatEventually { controller.status.canSend && controller.messages.isEmpty })
+        #expect(!controller.isCurrentConversation(threadID: older, codexHome: fixture.codexHome))
+        let stopped = fixture.calls("managed-stop").compactMap { $0["thread"] as? String }
+        #expect(stopped == [ChatProviderFixture.thread, ChatProviderFixture.thread, older])
+        let launches = fixture.calls("new-session").compactMap { $0["args"] as? [String] }
+        #expect(launches.count == 2)
+        #expect(Array(launches.first?.suffix(4) ?? []) == ["chat", "codex", "--mx-app-server", older])
+        #expect(Array(launches.last?.suffix(3) ?? []) == ["chat", "codex", "--mx-app-server"])
+        #expect(launches.allSatisfy { $0.contains("CODEX_HOME=\(fixture.codexHome.path)") })
+    }
+
     @Test @MainActor func conversationHistoryFiltersPagesAndResumesWithTheSameProviderHome() async throws {
         let fixture = try ChatProviderFixture()
         let library = HistoryLibrary(environment: fixture.environment)
