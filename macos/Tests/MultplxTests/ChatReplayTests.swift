@@ -222,6 +222,8 @@ struct ChatReplayDeliveryTests {
         defer { controller.configure(home: nil) }
         controller.configure(home: fixture.home)
         let snapshot = try await controller.workerConversation(worker, route: route)
+        let preview = try await controller.workerConversation(worker, route: route, preview: true)
+        #expect(preview.messages == snapshot.messages)
         let original = try #require(snapshot.messages.first)
         let destination = try #require(snapshot.replayDestination)
         let action = ChatReplay(original: original, editedText: "Edited worker request")
@@ -240,6 +242,9 @@ struct ChatReplayDeliveryTests {
         try writeReceipt(session: ChatProviderFixture.thread, generation: route.generation + 1)
         let replaced = try await controller.workerConversation(worker, route: route)
         #expect(replaced.replayDestination == nil)
+        await #expect(throws: ChatFailure.self) {
+            _ = try await controller.workerConversation(worker, route: route, preview: true)
+        }
         #expect(fixture.calls("workspace-send").count == 1)
 
         try writeReceipt(session: ChatProviderFixture.thread, generation: route.generation)

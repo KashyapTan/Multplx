@@ -22,13 +22,14 @@ struct SlashConsoleView: View {
             : ConsoleSheetLayout.size(on: available)
         VStack(alignment: .leading, spacing: 9) {
             if let reason = request.manualReason, !openConsole {
+                AstraLabel(request.title, icon: "square-terminal").font(.system(size: 17, weight: .semibold))
                 Text(reason).font(.callout)
                 if !request.invocation.isBrowser {
                     Text(request.invocation.text).monospaced().textSelection(.enabled)
                 }
                 HStack {
                     Button("Back to chat") { dismiss() }.keyboardShortcut(.cancelAction)
-                    Button("Open provider console") { openConsole = true }
+                    Button("Open provider console") { openConsole = true }.buttonStyle(AstraButtonStyle(primary: true))
                 }
             } else {
                 if request.manualReason != nil, !request.invocation.isBrowser {
@@ -38,7 +39,9 @@ struct SlashConsoleView: View {
             }
         }
         .padding(16)
-        .frame(width: size.width, height: request.manualReason != nil && !openConsole ? 155 : size.height)
+        .frame(width: request.manualReason != nil && !openConsole ? min(520, size.width) : size.width,
+               height: request.manualReason != nil && !openConsole ? nil : size.height)
+        .buttonStyle(AstraButtonStyle()).astraPanel()
         .accessibilityIdentifier("slash-console")
         .task(id: openConsole) {
             guard request.manualReason == nil || openConsole else { return }
@@ -66,7 +69,7 @@ struct SlashConsoleView: View {
     @ViewBuilder private var console: some View {
         if let error, session != nil {
             HStack {
-                Label(error, systemImage: "info.circle").font(.callout).textSelection(.enabled)
+                AstraLabel(error, icon: "circle-info").font(.callout).textSelection(.enabled)
                 Spacer()
                 if !activated, session?.command != nil {
                     Button("Try Command Again") { activate() }.disabled(activating)
@@ -87,7 +90,7 @@ struct SlashConsoleView: View {
                         do { try await open(); dismiss() }
                         catch { self.error = error.localizedDescription }
                     }
-                }.disabled(activating)
+                }.buttonStyle(AstraButtonStyle(primary: true)).disabled(activating)
             }
         } else {
             ConsolePane(command: session?.command, error: error, close: { dismiss() },
@@ -156,18 +159,20 @@ struct CodexSlashModelView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(request.effortOnly ? "Reasoning effort" : "Model and reasoning effort")
-                .font(.title2.weight(.semibold))
+                .font(.system(size: 18, weight: .semibold))
+            Divider()
             if !request.effortOnly {
                 Picker("Model", selection: $selection) {
                     ForEach(request.models) { model in
                         Text(model.title).tag(Optional(model))
                     }
                 }
+                .padding(10).astraCard()
                 .accessibilityIdentifier("slash-model-picker")
             }
             if let selection {
                 if !selection.description.isEmpty {
-                    Text(selection.description).font(.callout).foregroundStyle(.secondary)
+                    Text(selection.description).font(.callout).foregroundStyle(AstraStyle.muted)
                 }
                 if !selection.efforts.isEmpty {
                     Picker("Reasoning effort", selection: $effort) {
@@ -175,24 +180,27 @@ struct CodexSlashModelView: View {
                             Text(option.title).tag(Optional(option.id))
                         }
                     }
+                    .padding(10).astraCard()
                     .accessibilityIdentifier("slash-effort-picker")
                     if let detail = selection.efforts.first(where: { $0.id == effort })?.detail, !detail.isEmpty {
-                        Text(detail).font(.callout).foregroundStyle(.secondary)
+                        Text(detail).font(.callout).foregroundStyle(AstraStyle.muted)
                     }
                 }
             }
-            if let error { Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.orange) }
+            if let error { AstraLabel(error, icon: "circle-alert").foregroundStyle(AstraStyle.text) }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(applying)
                 Button("Apply") { apply() }
+                    .buttonStyle(AstraButtonStyle(primary: true))
                     .keyboardShortcut(.defaultAction)
                     .disabled(applying || selection == nil)
                     .accessibilityIdentifier("slash-model-apply")
             }
         }
         .padding(23)
-        .frame(width: 430)
+        .frame(width: 460)
+        .buttonStyle(AstraButtonStyle()).astraPanel()
         .interactiveDismissDisabled(applying)
         .onAppear {
             selection = request.models.first { $0.id == request.currentModel } ?? request.models.first
@@ -226,7 +234,9 @@ struct CodexSlashModelView: View {
 }
 
 struct NativeSettingView: View {
-    private static let maximumOptionsHeight: CGFloat = 480
+    private static var maximumOptionsHeight: CGFloat {
+        min(480, max(120, (NSScreen.main?.visibleFrame.height ?? 720) - 246))
+    }
 
     let request: NativeSettingRequest
     var onApplied: (String?) -> Void = { _ in }
@@ -239,7 +249,7 @@ struct NativeSettingView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(request.title)
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: 17, weight: .semibold))
                 .padding(.horizontal, 20)
                 .padding(.vertical, 14)
                 .accessibilityAddTraits(.isHeader)
@@ -248,7 +258,8 @@ struct NativeSettingView: View {
             Divider()
             footer
         }
-        .frame(width: 400)
+        .frame(width: 440)
+        .buttonStyle(AstraButtonStyle()).astraPanel()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("native-setting-picker")
         .interactiveDismissDisabled(applying)
@@ -260,7 +271,7 @@ struct NativeSettingView: View {
                 if let detail = request.detail {
                     Text(verbatim: detail)
                         .font(.callout)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(AstraStyle.muted)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 20)
                         .padding(.top, 14)
@@ -273,7 +284,7 @@ struct NativeSettingView: View {
                         if let title = section.title {
                             Text(verbatim: title)
                                 .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(AstraStyle.muted)
                                 .padding(.horizontal, 10)
                                 .padding(.bottom, 4)
                                 .accessibilityAddTraits(.isHeader)
@@ -302,20 +313,17 @@ struct NativeSettingView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: option.title)
                         .font(.callout.weight(option.isSelected ? .semibold : .medium))
-                        .foregroundStyle(option.isEnabled || option.isSelected ? Color.primary : Color.secondary)
+                        .foregroundStyle(option.isEnabled || option.isSelected ? AstraStyle.text : AstraStyle.muted)
                     if !option.detail.isEmpty {
                         Text(verbatim: option.detail)
                             .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(AstraStyle.muted)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 Spacer(minLength: 0)
                 if option.isSelected {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.tint)
-                        .accessibilityHidden(true)
+                    AstraIcon("check", size: 16).foregroundStyle(AstraStyle.text)
                 }
             }
             .padding(.horizontal, 10)
@@ -338,6 +346,7 @@ struct NativeSettingView: View {
                     Spacer()
                     Button("Back") { self.confirming = nil }.keyboardShortcut(.cancelAction).disabled(applying)
                     Button("Confirm change") { apply(confirming) }
+                        .buttonStyle(AstraButtonStyle(primary: true))
                         .disabled(applying)
                         .accessibilityIdentifier("native-setting-confirm")
                 }
@@ -348,7 +357,7 @@ struct NativeSettingView: View {
                 }
             }
             if let error {
-                Label(error, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.orange)
+                AstraLabel(error, icon: "circle-alert").font(.callout).foregroundStyle(AstraStyle.text)
                     .accessibilityIdentifier("native-setting-error")
             }
         }
@@ -385,7 +394,7 @@ private struct NativeSettingRowStyle: ButtonStyle {
         configuration.label
             .background {
                 RoundedRectangle(cornerRadius: 8)
-                    .fill(selected ? Color.accentColor.opacity(0.11)
+                    .fill(selected ? AstraStyle.selection
                           : Color.primary.opacity(highlight ? (configuration.isPressed ? 0.13 : 0.075) : 0))
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: highlight)
             }
@@ -400,16 +409,17 @@ struct NativeCommandReadoutView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(readout.title).font(.headline)
+            Text(readout.title).font(.system(size: 18, weight: .semibold))
+            Divider()
             if let detail = readout.detail {
                 Text(verbatim: detail).font(.callout).textSelection(.enabled)
             }
             if !readout.fields.isEmpty {
                 ScrollView {
-                    Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 6) {
+                    Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 14) {
                         ForEach(readout.fields) { field in
                             GridRow(alignment: .top) {
-                                Text(field.label).foregroundStyle(.secondary)
+                                Text(field.label).foregroundStyle(AstraStyle.muted)
                                 Text(verbatim: field.value).textSelection(.enabled)
                             }
                         }
@@ -423,8 +433,9 @@ struct NativeCommandReadoutView: View {
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
             }
         }
-        .padding(16)
-        .frame(width: 440)
+        .padding(22)
+        .frame(width: 460)
+        .buttonStyle(AstraButtonStyle()).astraPanel()
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("native-command-readout")
@@ -442,25 +453,27 @@ struct NativeTextRequestView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(request.title).font(.headline)
+            Text(request.title).font(.system(size: 18, weight: .semibold))
             TextField(request.placeholder, text: $text)
-                .textFieldStyle(.roundedBorder)
+                .astraField()
                 .focused($focused)
                 .disabled(applying)
                 .accessibilityIdentifier("native-command-input")
             if let error {
-                Label(error, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.orange)
+                AstraLabel(error, icon: "circle-alert").font(.callout).foregroundStyle(AstraStyle.text)
             }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(applying)
                 Button("Save") { apply() }
+                    .buttonStyle(AstraButtonStyle(primary: true))
                     .keyboardShortcut(.defaultAction)
                     .disabled(applying || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
-        .padding(16)
-        .frame(width: 390)
+        .padding(22)
+        .frame(width: 460)
+        .buttonStyle(AstraButtonStyle()).astraPanel()
         .interactiveDismissDisabled(applying)
         .onAppear {
             text = request.initialValue

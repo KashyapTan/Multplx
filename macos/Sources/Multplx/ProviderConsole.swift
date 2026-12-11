@@ -23,8 +23,10 @@ struct ProviderConsole: View {
                     Spacer()
                     if !controller.messages.isEmpty {
                         Button(showsTranscript ? "Hide Transcript" : "Show Transcript") { showsTranscript.toggle() }
+                            .buttonStyle(AstraButtonStyle())
                     }
-                    Button(action: showCommands) { Label("Commands", systemImage: "command") }
+                    Button(action: showCommands) { AstraLabel("Commands", icon: "command") }
+                        .buttonStyle(AstraButtonStyle())
                         .disabled(requestingCommands)
                         .help("Show the provider’s slash commands")
                         .accessibilityIdentifier("provider-commands")
@@ -32,7 +34,7 @@ struct ProviderConsole: View {
                 }
             }
             if let commandError {
-                Label(commandError, systemImage: "info.circle")
+                AstraLabel(commandError, icon: "circle-info")
                     .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
             }
             // Always keep the CLI mounted for native controls, prompts and input.
@@ -80,7 +82,7 @@ struct ProviderConsole: View {
                         ForEach(availableCommands.commands) { suggestion in
                             if ["model", "effort", "thinking"].contains(suggestion.name) {
                                 Button { useCommand(suggestion.text) } label: { commandLabel(suggestion) }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(.plain).astraSelection(false)
                             } else {
                                 commandLabel(suggestion)
                                     .textSelection(.enabled)
@@ -91,10 +93,12 @@ struct ProviderConsole: View {
                 }
                 .frame(maxHeight: 255)
             }
-            Button("Browse all commands in CLI") { useCommand("/") }
+            Divider()
+            Button { useCommand("/") } label: { AstraLabel("Browse all commands in CLI", icon: "square-terminal") }
+                .buttonStyle(AstraButtonStyle())
         }
         .padding(12)
-        .frame(width: 282, alignment: .leading)
+        .frame(width: 304, alignment: .leading).astraPanel()
     }
 
     private func commandLabel(_ suggestion: SlashSuggestion) -> some View {
@@ -105,7 +109,7 @@ struct ProviderConsole: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 4)
+        .padding(7)
         .contentShape(Rectangle())
     }
 

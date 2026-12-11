@@ -283,6 +283,7 @@ private struct WorkspaceView: View {
         }
         .frame(minWidth: 850, minHeight: 540)
         .environmentObject(workspace.chat)
+        .environment(workspace.store)
         .tint(.primary)
         .background {
             WorkspaceTitlebar(showsSidebar: (showsChat || showsTasks) && sidebarBinding.wrappedValue) { extendsChatTitlebar = $0 }

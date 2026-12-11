@@ -34,6 +34,7 @@ struct MessageComposer: View {
     var slash: ComposerSlashContext? = nil
     var layout: MessageComposerLayout = .inline
     var canSend: (String, [ChatAttachment]) -> Bool = { _, _ in true }
+    var onBusyChanged: (Bool) -> Void = { _ in }
     var onCancel: (() -> Void)? = nil
     var onSent: (() -> Void)? = nil
     var onDraftStateChanged: (Bool) -> Void = { _ in }
@@ -186,6 +187,7 @@ struct MessageComposer: View {
             }
         }
         .onChange(of: draft) { _, _ in selectedSuggestion = nil }
+        .onChange(of: busy) { _, value in onBusyChanged(value) }
         .onChange(of: busy || !draft.isEmpty || !attachments.isEmpty, initial: true) { _, hasDraft in
             onDraftStateChanged(hasDraft)
         }
@@ -318,8 +320,7 @@ struct MessageComposer: View {
                                     .padding(.horizontal, 7)
                                     .frame(height: 25)
                                     .contentShape(Rectangle())
-                                    .background(selectedSuggestion == suggestion.id ? Color.accentColor.opacity(0.18) : .clear,
-                                                in: RoundedRectangle(cornerRadius: 4))
+                                    .astraSelection(selectedSuggestion == suggestion.id)
                                 }
                                 .buttonStyle(.plain)
                                 .id(suggestion.id)
@@ -334,7 +335,7 @@ struct MessageComposer: View {
                 }
             }
             Button { submit(command: "/") } label: {
-                Label("Browse all in \(provider.displayName) console", systemImage: "terminal")
+                AstraLabel("Browse all in \(provider.displayName) console", icon: "square-terminal")
                     .font(.callout)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(5)
@@ -344,10 +345,7 @@ struct MessageComposer: View {
             .accessibilityIdentifier(editorID + "-slash-console")
         }
         .padding(7)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
-        .overlay {
-            RoundedRectangle(cornerRadius: 9).strokeBorder(.primary.opacity(0.12)).allowsHitTesting(false)
-        }
+        .astraCard()
         .accessibilityIdentifier(editorID + "-slash-menu")
     }
 

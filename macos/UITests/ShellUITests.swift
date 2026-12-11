@@ -193,7 +193,7 @@ extension MultplxUITests {
         history.click()
         let historySheet = window.sheets.firstMatch
         XCTAssertTrue(historySheet.waitForExistence(timeout: 5))
-        let older = historySheet.staticTexts["Orchestrator conversation"]
+        let older = historySheet.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Orchestrator conversation")).firstMatch
         XCTAssertTrue(older.waitForExistence(timeout: 10))
         older.click()
         XCTAssertTrue(app.staticTexts["Saved answer"].waitForExistence(timeout: 5))
