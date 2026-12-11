@@ -213,6 +213,8 @@ private struct WorkspaceView: View {
     @State private var extendsChatTitlebar = true
     @State private var sidebarVisible = true
     @State private var taskSidebarVisible = true
+    @State private var showingFreshness = false
+    @State private var refreshingPortfolio = false
     @State private var focusedAgent: String?
     @State private var hasWorkerDraft = false
     @AppStorage("chatReadingWidth") private var chatReadingWidth = ChatReadingWidth.comfortable
@@ -341,12 +343,42 @@ private struct WorkspaceView: View {
         WorkspaceNavigation(selection: $workspace.tab)
     }
 
+    private var freshnessDetails: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            Text("Showing the last update").font(.system(size: 16, weight: .semibold))
+            if let error = workspace.store.error {
+                Text(error).lineLimit(5).textSelection(.enabled)
+            } else {
+                Text("The workspace is still refreshing. Some task details may have changed.")
+            }
+            if let date = workspace.store.snapshot?.generatedAt {
+                Text("Last update \(date.formatted(.relative(presentation: .numeric)))")
+                    .foregroundStyle(AstraStyle.muted).help(date.formatted())
+            }
+            HStack {
+                Spacer()
+                Button("Dismiss") { showingFreshness = false }.buttonStyle(AstraButtonStyle())
+                Button(refreshingPortfolio ? "Refreshing…" : "Retry") {
+                    refreshingPortfolio = true
+                    Task {
+                        await workspace.store.refresh()
+                        refreshingPortfolio = false
+                        if !workspace.store.isStale { showingFreshness = false }
+                    }
+                }.buttonStyle(AstraButtonStyle(primary: true)).disabled(refreshingPortfolio)
+            }
+        }
+        .padding(18).frame(width: 360).foregroundStyle(AstraStyle.text).background(AstraStyle.rail)
+    }
+
     private var workspaceToolbar: some View {
         HStack(spacing: 0) {
             if workspace.store.isStale && !workspace.demo {
-                AstraIcon("clock-3")
-                    .frame(width: WorkspaceToolbarLayout.actionWidth, height: WorkspaceToolbarLayout.actionHeight)
-                    .help("Showing the last available workspace update")
+                WorkspaceToolbarButton(symbol: "clock-3", label: "Showing the last available workspace update") {
+                    showingFreshness.toggle()
+                }
+                .accessibilityIdentifier("workspace-freshness")
+                .popover(isPresented: $showingFreshness) { freshnessDetails }
             }
             if !workspace.demo {
                 WorkspaceToolbarButton(symbol: "history", label: "Conversation history") {

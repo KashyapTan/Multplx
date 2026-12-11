@@ -330,6 +330,35 @@ struct ChatView: View {
         return url.flatMap(NSImage.init(contentsOf:)) ?? AppBrand.workspaceMark
     }()
 
+    private var providerPicker: some View {
+        HStack(spacing: 2) {
+            ForEach(ChatHarness.allCases) { harness in
+                let detected = controller.detectedHarnesses.contains(harness)
+                let selected = selectedHarness == harness
+                Button { chosenHarness = harness } label: {
+                    Text(harness.displayName)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(selected ? AstraStyle.text : AstraStyle.muted)
+                        .frame(width: 78, height: 31)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .astraSelection(selected)
+                .disabled(!detected)
+                .help(detected ? "Select \(harness.displayName)" : "\(harness.displayName) CLI not detected")
+                .accessibilityIdentifier("chat-harness-\(harness.rawValue)")
+                .accessibilityValue(detected ? "Detected" : "Not detected")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(AstraStyle.rail, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(AstraStyle.line))
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Provider")
+    }
+
     private var emptyConversation: some View {
         VStack(spacing: 10) {
             Image(nsImage: Self.emptyMark)
@@ -348,42 +377,28 @@ struct ChatView: View {
                     .frame(maxWidth: 420)
             }
             if controller.status.canStart {
-                HStack(spacing: 8) {
-                    ForEach(ChatHarness.allCases) { harness in
-                        let detected = controller.detectedHarnesses.contains(harness)
-                        Button { chosenHarness = harness } label: {
-                            VStack(spacing: 3) {
-                                Text(harness.displayName)
-                                Text(detected ? "Detected" : "Not detected").font(.caption)
-                            }
-                            .frame(minWidth: 78).padding(.vertical, 4)
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(!detected)
-                        .accessibilityIdentifier("chat-harness-\(harness.rawValue)")
-                        .accessibilityAddTraits(selectedHarness == harness ? .isSelected : [])
-                        .background {
-                            if selectedHarness == harness {
-                                RoundedRectangle(cornerRadius: 6).stroke(.primary.opacity(0.7))
-                            }
-                        }
-                    }
-                }.accessibilityElement(children: .contain).accessibilityLabel("Provider")
+                providerPicker
                 if controller.detectedHarnesses.isEmpty {
-                    Text("Install a supported provider CLI, then reconnect.").foregroundStyle(.secondary)
+                    Text("Install a supported provider CLI, then reconnect.").foregroundStyle(AstraStyle.muted)
+                } else {
+                    Text("Start a conversation or return to a saved session.")
+                        .font(.system(size: 13)).foregroundStyle(AstraStyle.muted)
                 }
-                HStack {
-                    Button("Start Fresh", action: startNewChat).buttonStyle(AstraButtonStyle(primary: true))
+                HStack(spacing: 10) {
                     if let onHistory {
                         Button("Resume Conversation") {
                             if let selectedHarness { onHistory(selectedHarness) }
-                        }
+                        }.buttonStyle(AstraButtonStyle())
                     }
-                }.disabled(selectedHarness == nil)
+                    Button("Start Fresh", action: startNewChat).buttonStyle(AstraButtonStyle(primary: true))
+                }
+                .disabled(selectedHarness == nil)
+                .padding(.top, 4)
             }
             HStack {
                 if controller.status.hasConsoleRetry || (!controller.status.canStart && controller.status.needsTerminal) {
                     Button(controller.status.hasConsoleRetry ? "Retry in Console" : "Open Console") { openConsole() }
+                        .buttonStyle(AstraButtonStyle())
                 }
             }
         }

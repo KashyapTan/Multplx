@@ -260,6 +260,11 @@ extension MultplxUITests {
         let previewImage = composer("attachment-image-preview", in: app)
         XCTAssertTrue(previewImage.waitForExistence(timeout: 5))
         captureComposer(app, named: "Chat attachment chips and image preview")
+        app.buttons["attachment-preview-close"].click()
+        XCTAssertTrue(previewImage.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Remove Pasted Image.png"].exists)
+        preview.click()
+        XCTAssertTrue(previewImage.waitForExistence(timeout: 5))
         app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
         XCTAssertFalse(previewImage.exists)
 
@@ -524,7 +529,14 @@ extension MultplxUITests {
         let send = app.buttons[identifier + "-send"]
         let editor = composer(identifier, in: app)
         XCTAssertTrue(attach.exists && send.exists && editor.exists)
-        XCTAssertEqual(attach.frame.midY, send.frame.midY, accuracy: 1)
+        if identifier == "graph-composer" {
+            let cancel = app.buttons["Cancel"]
+            XCTAssertEqual(send.frame.midY, cancel.frame.midY, accuracy: 1)
+            XCTAssertLessThan(cancel.frame.maxX, send.frame.minX)
+            XCTAssertGreaterThan(send.frame.minY, editor.frame.maxY)
+        } else {
+            XCTAssertEqual(attach.frame.midY, send.frame.midY, accuracy: 1)
+        }
         if identifier == "chat-composer" {
             let context = composer("chat-session-context", in: app)
             let model = app.buttons["chat-session-model"]
@@ -541,7 +553,7 @@ extension MultplxUITests {
         } else {
             XCTAssertEqual(attach.frame.minY, editor.frame.minY, accuracy: 1)
             XCTAssertLessThan(attach.frame.maxX, editor.frame.minX)
-            XCTAssertLessThan(editor.frame.maxX, send.frame.minX)
+            if identifier != "graph-composer" { XCTAssertLessThan(editor.frame.maxX, send.frame.minX) }
         }
         if hasAttachments {
             let chips = composer("draft-attachments", in: app)
