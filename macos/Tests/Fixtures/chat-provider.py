@@ -492,6 +492,10 @@ def serve_composer_viz():
             self.send_bytes(json.dumps(payload).encode("utf-8"), "application/json")
 
         def do_POST(self):
+            route, _, stage = self.path.rpartition("/")
+            if route == "/test-fixture/activity" and stage in ("tool", "reply", "approval", "complete"):
+                (root / ("activity-" + stage)).touch()
+                return self.send_bytes(b"")
             if self.path not in ("/test-fixture/attempt/1", "/test-fixture/attempt/2"):
                 return self.send_error(404)
             self.server.fixture_generation = int(self.path[-1])

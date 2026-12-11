@@ -3,13 +3,8 @@ import XCTest
 
 extension MultplxUITests {
     @MainActor @objc
-    func testChatActivityIsCenteredAndFollowsTheTurn() throws {
+    func testChatActivityIsCenteredAndFollowsTheTurn() async throws {
         let app = try launch(demo: false, connectedChat: true, extraEnvironment: chatAppearance(dark: true))
-        let root = try XCTUnwrap(app.launchEnvironment["MX_TEST_CHAT_ROOT"])
-        func advance(_ stage: String) throws {
-            let marker = URL(fileURLWithPath: root).appendingPathComponent("activity-" + stage)
-            try Data().write(to: marker)
-        }
 
         let window = app.windows["Multplx"]
         let activity = chatElement("chat-activity", in: window)
@@ -33,18 +28,18 @@ extension MultplxUITests {
         app.buttons["workspace-tab-chat"].click()
         XCTAssertTrue(activity.waitForExistence(timeout: 5))
 
-        try advance("tool")
-        try advance("reply")
+        _ = try await fixtureResponse("activity/tool", method: "POST")
+        _ = try await fixtureResponse("activity/reply", method: "POST")
         XCTAssertTrue(window.staticTexts["Here’s what I found so far."].waitForExistence(timeout: 5))
         XCTAssertTrue(activity.exists)
-        try advance("approval")
+        _ = try await fixtureResponse("activity/approval", method: "POST")
         let approve = window.buttons["Approve Once"]
         XCTAssertTrue(approve.waitForExistence(timeout: 5))
         XCTAssertTrue(activity.waitForNonExistence(timeout: 5))
 
         approve.click()
         XCTAssertTrue(activity.waitForExistence(timeout: 5))
-        try advance("complete")
+        _ = try await fixtureResponse("activity/complete", method: "POST")
         XCTAssertTrue(activity.waitForNonExistence(timeout: 5))
         XCTAssertTrue(window.staticTexts["Here’s what I found so far. The check is finishing."].exists)
     }
