@@ -45,6 +45,39 @@ extension MultplxUITests {
     }
 
     @MainActor @objc
+    func testChatKeepsAnswerVisibleWhileInspectingWork() throws {
+        let app = try launch(demo: false, connectedChat: true, extraEnvironment: ["MX_TEST_CHAT_WORK": "1"])
+        let window = app.windows["Multplx"]
+        let answer = window.staticTexts["The sidebar is ready for review."]
+        let work = window.buttons["chat-work"]
+        let update = window.staticTexts["I’ll check the layout and run the tests."]
+        let summary = window.staticTexts["Compare the two header centers."]
+        let output = window.staticTexts["All layout tests passed."]
+        XCTAssertTrue(answer.waitForExistence(timeout: 20))
+        XCTAssertTrue(work.isHittable)
+        XCTAssertFalse(update.exists)
+        XCTAssertFalse(output.exists)
+        captureChat(window.screenshot(), name: "Chat · collapsed work")
+
+        work.hover()
+        work.click()
+        XCTAssertTrue(update.waitForExistence(timeout: 4))
+        XCTAssertTrue(window.buttons["chat-work-agent"].exists)
+        XCTAssertFalse(summary.exists)
+        window.buttons["chat-work-reasoning"].click()
+        XCTAssertTrue(summary.waitForExistence(timeout: 4))
+        XCTAssertFalse(window.staticTexts["Private provider text"].exists)
+        window.buttons["chat-work-command"].click()
+        XCTAssertTrue(output.waitForExistence(timeout: 4))
+        XCTAssertTrue(answer.exists)
+        captureChat(window.screenshot(), name: "Chat · expanded work")
+        work.click()
+        XCTAssertTrue(output.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(answer.exists)
+        XCTAssertEqual(window.buttons.matching(identifier: "chat-message-copy").count, 2)
+    }
+
+    @MainActor @objc
     func testChatLoadsEarlierMessagesInOrder() throws {
         let app = try launch(demo: false, connectedChat: true, extraEnvironment: ["MX_TEST_NATIVE_OLDER_PAGE": "1"])
         let window = app.windows["Multplx"]
