@@ -170,3 +170,20 @@ import Testing
     try JSONSerialization.data(withJSONObject: receipt).write(to: binding)
     #expect(ProviderActivitySource.hook(.cursor, home: home) == nil)
 }
+
+@Test func currentCodexRolloutPrefersTypedCommandOverExecWrapper() throws {
+    let data = #"""
+    {"type":"event_msg","payload":{"type":"task_started","turn_id":"t"}}
+    {"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"wrapper","input":"private"}}
+    {"type":"event_msg","payload":{"type":"item_completed","turn_id":"t","started_at_ms":1234,"completed_at_ms":1236,"item":{"type":"CommandExecution","id":"exec-id","command":["/bin/zsh","-lc","printf ok"],"status":"completed","aggregated_output":"ok","exit_code":0}}}
+    {"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"wrapper","output":"private"}}
+    {"type":"event_msg","payload":{"type":"task_complete","turn_id":"t","duration_ms":200}}
+    """#
+    let snapshot = ChatTranscript.rollout(Data(data.utf8))
+    let work = try #require(snapshot.messages.last?.activity)
+    #expect(work.entries.map(\.id) == ["exec-id"])
+    #expect(work.entries.first?.detail == "/bin/zsh -lc printf ok")
+    #expect(work.entries.first?.output == "ok")
+    #expect(work.entries.first?.durationMs == 2)
+    #expect(work.durationMs == 200)
+}

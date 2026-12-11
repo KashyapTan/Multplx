@@ -1471,7 +1471,7 @@ final class ChatController: ObservableObject {
             resetMessageHistory()
             lastThread = target.thread
         }
-        let previouslyLoaded = transcript.messages.count
+        let previouslyLoaded = transcript.rows.count
 
         rpc.onEvent = { [weak self, weak rpc] message in
             guard let self, let rpc, self.rpc === rpc else { return }
@@ -1616,13 +1616,15 @@ final class ChatController: ObservableObject {
 
     private func loadHistory(rpc: ChatRPC, target: ChatTarget, previouslyLoaded: Int) async {
         do {
-            var kind: NativeHistoryKind = .items
+            // Whole turns carry lifecycle state and timing, and avoid splitting
+            // work from its answer. Older servers may only offer item pages.
+            var kind: NativeHistoryKind = .turns
             var page: NativeHistoryPage
             do {
                 page = try await nativeHistoryPage(rpc: rpc, target: target, kind: kind)
             } catch {
                 guard self.rpc === rpc else { return }
-                kind = .turns
+                kind = .items
                 page = try await nativeHistoryPage(rpc: rpc, target: target, kind: kind)
             }
             guard self.rpc === rpc, !Task.isCancelled else { return }
