@@ -221,7 +221,7 @@ extension MultplxUITests {
             XCTAssertEqual(window.title, "Multplx")
             XCTAssertTrue(agents.exists)
             XCTAssertTrue(title.exists)
-            XCTAssertEqual(title.label, "Multplx")
+            XCTAssertEqual(title.value as? String ?? title.label, "Multplx")
             XCTAssertEqual(mark.frame.minX - window.frame.minX, 12, accuracy: 2)
             XCTAssertGreaterThan(mark.frame.height, 30)
             XCTAssertEqual(mark.frame.width, mark.frame.height * 579 / 400, accuracy: 2)
