@@ -28,8 +28,10 @@ enum ReservoirArtwork {
     static let duration = Double(frameCount) / 60
     static let frameRects = (0...frameCount).map { frame in
         let tile = frame % frameCount
+        // The PNG rows start at the top; the unflipped layer's unit rect starts at the bottom.
+        let layerRow = rows - 1 - tile / columns
         return CGRect(x: Double(tile % columns) / Double(columns),
-                      y: Double(tile / columns) / Double(rows),
+                      y: Double(layerRow) / Double(rows),
                       width: 1 / Double(columns), height: 1 / Double(rows))
     }
 

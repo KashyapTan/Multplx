@@ -11,8 +11,9 @@ import Testing
     #expect(tiles.last == tiles.first)
     let indices = tiles.dropLast().map {
         let column = Int(($0.minX * Double(ReservoirArtwork.columns)).rounded())
-        let row = Int(($0.minY * Double(ReservoirArtwork.rows)).rounded())
-        return row * ReservoirArtwork.columns + column
+        let layerRow = Int(($0.minY * Double(ReservoirArtwork.rows)).rounded())
+        let imageRow = ReservoirArtwork.rows - 1 - layerRow
+        return imageRow * ReservoirArtwork.columns + column
     }
     #expect(indices == Array(0..<288))
     for theme in ReservoirArtwork.Theme.allCases {
@@ -58,4 +59,33 @@ import Testing
     playback.show(.hidden)
     #expect(layer.animation(forKey: key) == nil)
     #expect(layer.contents == nil)
+}
+
+@Test func reservoirPaletteStaysWithinTheNeutralMatteRanges() throws {
+    for theme in ReservoirArtwork.Theme.allCases {
+        for still in [false, true] {
+            let image = try #require(ReservoirArtwork.image(theme: theme, still: still))
+            let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+            let context = try #require(CGContext(data: nil, width: image.width, height: image.height,
+                bitsPerComponent: 8, bytesPerRow: image.width * 4, space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            let data = try #require(context.data?.assumingMemoryBound(to: UInt8.self))
+            var neutral = true
+            var minimum = 255
+            var maximum = 0
+            for pixel in 0..<(image.width * image.height) {
+                let offset = pixel * 4
+                if data[offset + 3] == 255 {
+                    let gray = Int(data[offset])
+                    neutral = neutral && data[offset] == data[offset + 1] && data[offset] == data[offset + 2]
+                    minimum = min(minimum, gray)
+                    maximum = max(maximum, gray)
+                }
+            }
+            let range = theme == .dark ? 86...98 : 170...184
+            #expect(neutral)
+            #expect(range.contains(minimum) && range.contains(maximum))
+        }
+    }
 }
