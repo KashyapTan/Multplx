@@ -1754,6 +1754,12 @@ final class ChatController: ObservableObject {
             return
         }
         switch method {
+        case "item/reasoning/summaryPartAdded":
+            guard let index = params["summaryIndex"] as? Int, index > 0 else { return }
+            var next = params
+            next["delta"] = "\n\n"
+            transcript.delta("item/reasoning/summaryTextDelta", params: next, turnID: params["turnId"] as? String ?? activeTurn,
+                             model: nil, timestamp: nil)
         case "item/agentMessage/delta", "item/commandExecution/outputDelta", "item/fileChange/outputDelta",
              "item/reasoning/summaryTextDelta", "item/plan/delta":
             guard let id = params["itemId"] as? String else { return }
