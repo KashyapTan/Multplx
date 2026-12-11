@@ -65,8 +65,8 @@ struct AstraAvatar: View {
 
     var body: some View {
         Group {
-            if let image = AstraResources.image("Agents/\(asset).png") {
-                Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
+            if let image = AstraResources.image("Agents/\(asset).svg") {
+                Image(nsImage: image).renderingMode(.template).resizable().scaledToFit()
             } else {
                 Image(systemName: "person.crop.circle").resizable().scaledToFit()
             }
@@ -80,7 +80,7 @@ struct AstraAvatar: View {
         let coordinator = role.lowercased().contains("coordinator")
         // FNV-1a keeps the same avatar across launches and graph reordering.
         let hash = id.utf8.reduce(UInt64(14_695_981_039_346_656_037)) { ($0 ^ UInt64($1)) &* 1_099_511_628_211 }
-        let index = Int(hash % (coordinator ? 12 : 36)) + 1
+        let index = Int(hash % (coordinator ? 16 : 48)) + 1
         return (coordinator ? "coordinator-" : "worker-") + String(format: "%02d", index)
     }
 }

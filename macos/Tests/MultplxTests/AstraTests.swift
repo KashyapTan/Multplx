@@ -8,7 +8,7 @@ import Testing
         let image = try #require(AstraResources.image("Icons/\(name).svg"))
         #expect(image.size == NSSize(width: 24, height: 24))
     }
-    #expect(ChatView.emptyMark.size == NSSize(width: 579, height: 400))
+    #expect(AppBrand.workspaceMark.size == NSSize(width: 579, height: 400))
     let root = AstraAvatar(role: "Orchestrator", id: GraphModel.rootID)
     #expect(root.asset == "orchestrator")
     let coordinator = AstraAvatar(role: "Coordinator", id: "team")
@@ -17,7 +17,7 @@ import Testing
     #expect(worker.asset.hasPrefix("worker-"))
     #expect(worker.asset == AstraAvatar(role: "Researcher", id: "team").asset)
     for avatar in [root, coordinator, worker] {
-        let image = try #require(AstraResources.image("Agents/\(avatar.asset).png"))
+        let image = try #require(AstraResources.image("Agents/\(avatar.asset).svg"))
         #expect(image.size.width == image.size.height)
     }
 }
@@ -47,4 +47,19 @@ import Testing
     #expect(runs.map(\.id) == ["0", "3", "4", "5", "6"])
     #expect(runs.first?.summary == "2 commands · 1 tool call")
     #expect(runs.flatMap(\.entries) == entries)
+}
+
+@Test @MainActor func sidebarArtworkIsDistinctAndScalesAsTemplateVectors() throws {
+    let workers = (1...48).map { String(format: "worker-%02d", $0) }
+    let coordinators = (1...16).map { String(format: "coordinator-%02d", $0) }
+    var rasters = Set<Data>()
+    for key in ["orchestrator"] + coordinators + workers {
+        let vector = try #require(AstraResources.image("Agents/\(key).svg"))
+        #expect(vector.size == NSSize(width: 24, height: 24))
+        let pixels = try #require(vector.tiffRepresentation)
+        #expect(rasters.insert(pixels).inserted)
+    }
+    #expect(rasters.count == 65)
+    #expect(AppBrand.statusMark.isTemplate)
+    #expect(AppBrand.attentionMark.isTemplate)
 }

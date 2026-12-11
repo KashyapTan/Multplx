@@ -323,13 +323,6 @@ struct ChatView: View {
         .frame(maxWidth: .infinity)
     }
 
-    // Use the original vector at its intrinsic ratio. The status item has its own raster resource.
-    static let emptyMark: NSImage = {
-        let url = Bundle.main.url(forResource: "xpdite-logo-github-bg", withExtension: "svg")
-            ?? Bundle.module.url(forResource: "xpdite-logo-github-bg", withExtension: "svg")
-        return url.flatMap(NSImage.init(contentsOf:)) ?? AppBrand.workspaceMark
-    }()
-
     private var providerPicker: some View {
         HStack(spacing: 2) {
             ForEach(ChatHarness.allCases) { harness in
@@ -361,12 +354,12 @@ struct ChatView: View {
 
     private var emptyConversation: some View {
         VStack(spacing: 10) {
-            Image(nsImage: Self.emptyMark)
+            Image(nsImage: AppBrand.workspaceMark)
                 .renderingMode(.template)
                 .resizable().scaledToFit()
                 .foregroundStyle(.primary)
                 .frame(width: 89)
-                .accessibilityLabel("Xpdite")
+                .accessibilityLabel("Multplx Orbit")
                 .accessibilityIdentifier("chat-empty-mark")
             Text(controller.status.canSend ? "What would you like to work on?" : controller.status.label)
                 .font(.system(size: 23, weight: .semibold))

@@ -4,7 +4,7 @@ let source = URL(fileURLWithPath: CommandLine.arguments[1])
 let directory = URL(fileURLWithPath: CommandLine.arguments[2])
 let statusLogo = URL(fileURLWithPath: CommandLine.arguments[3])
 guard let mark = NSImage(contentsOf: source), mark.isValid else {
-    fatalError("Cannot render the Xpdite logo at \(source.path)")
+    fatalError("Cannot render the Multplx Orbit logo at \(source.path)")
 }
 
 func png(width: Int, height: Int, render: (CGContext) -> Void) -> Data {
