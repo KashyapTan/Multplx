@@ -147,6 +147,63 @@ extension MultplxUITests {
         }
     }
 
+    @MainActor @objc
+    func testChatKeepsItsNavigationAndHeaderActionsThroughFullScreen() throws {
+        let app = try launch(demo: false, connectedChat: true, extraEnvironment: chatAppearance(dark: true))
+        let window = app.windows["Multplx"]
+        let response = window.staticTexts["Previous response"]
+        XCTAssertTrue(response.waitForExistence(timeout: 20))
+        let normalFrame = window.frame
+        let console = window.buttons["chat-console"]
+        let newChat = window.buttons["chat-new"]
+        let chat = app.toolbars.buttons["workspace-tab-chat"].firstMatch
+        let wordmark = chatElement("workspace-wordmark", in: app)
+        let view = app.menuBars.menuBarItems["View"]
+
+        func changeFullScreen(_ command: String, expectWindowed: Bool) {
+            view.click()
+            let item = view.menuItems[command]
+            XCTAssertTrue(item.waitForExistence(timeout: 4))
+            item.click()
+            let resized = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                (window.frame == normalFrame) == expectWindowed
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [resized], timeout: 8), .completed)
+        }
+
+        func checkChatHeader() {
+            XCTAssertTrue(response.waitForExistence(timeout: 6))
+            XCTAssertTrue(chat.exists)
+            XCTAssertTrue(wordmark.exists)
+            XCTAssertEqual(window.title, "Multplx")
+            XCTAssertLessThan(wordmark.frame.maxX, chat.frame.minX)
+            XCTAssertTrue(console.isHittable)
+            XCTAssertTrue(newChat.isHittable)
+            XCTAssertLessThan(console.frame.midX, newChat.frame.midX)
+            XCTAssertEqual(console.frame.midY, newChat.frame.midY, accuracy: 2)
+        }
+
+        changeFullScreen("Enter Full Screen", expectWindowed: false)
+        checkChatHeader()
+        captureChat(window.screenshot(), name: "Chat · full screen")
+
+        app.typeKey("2", modifierFlags: .command)
+        XCTAssertTrue(window.staticTexts["Agent hierarchy"].waitForExistence(timeout: 5))
+        XCTAssertTrue(wordmark.exists)
+        app.typeKey("3", modifierFlags: .command)
+        XCTAssertTrue(window.textFields["task-search"].waitForExistence(timeout: 5))
+        XCTAssertTrue(wordmark.exists)
+        app.typeKey("1", modifierFlags: .command)
+        checkChatHeader()
+
+        changeFullScreen("Exit Full Screen", expectWindowed: true)
+        checkChatHeader()
+        changeFullScreen("Enter Full Screen", expectWindowed: false)
+        checkChatHeader()
+        changeFullScreen("Exit Full Screen", expectWindowed: true)
+        checkChatHeader()
+    }
+
     @MainActor
     private func chatAppearance(dark: Bool) -> [String: String] {
         ["MX_TEST_CONSOLE_FIXTURE": "1", "MX_TEST_CONSOLE_APPEARANCE": dark ? "dark" : "light"]

@@ -8,6 +8,23 @@ enum WorkspaceToolbarLayout {
     static let chatHeaderHeight: CGFloat = 47
 }
 
+struct WorkspaceWordmark: View {
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(nsImage: AppBrand.statusMark)
+                .foregroundStyle(.primary)
+                .offset(y: -0.5)
+            Text("MULTPLX")
+                .font(.system(size: 12, weight: .semibold))
+                .tracking(1.15)
+        }
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Multplx")
+        .accessibilityIdentifier("workspace-wordmark")
+    }
+}
+
 struct WorkspaceToolbarButton: View {
     let symbol: String
     let label: String

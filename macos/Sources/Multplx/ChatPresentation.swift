@@ -30,39 +30,100 @@ enum ChatLayout {
     static let sidebarRuleOpacity = 0.12
 }
 
-struct ChatTitlebarBackground: NSViewRepresentable {
+struct WorkspaceTitlebar: NSViewRepresentable {
     let showsSidebar: Bool
+    let onExtensionChange: (Bool) -> Void
 
     func makeNSView(context: Context) -> WindowAttachment { WindowAttachment() }
 
     func updateNSView(_ view: WindowAttachment, context: Context) {
+        view.onExtensionChange = onExtensionChange
         view.showsSidebar = showsSidebar
     }
 
     static func dismantleNSView(_ view: WindowAttachment, coordinator: ()) {
-        view.showsSidebar = false
+        view.detach()
     }
 
     final class WindowAttachment: NSView {
         var showsSidebar = false { didSet { updateWindow() } }
+        var onExtensionChange: ((Bool) -> Void)?
+        private weak var observedWindow: NSWindow?
         private weak var configuredWindow: NSWindow?
+        private var originalTitleVisibility: NSWindow.TitleVisibility = .visible
+        private var transitioningFullScreen = false
+        private var allowsSidebarExtension = true
         private var wasTransparent = false
         private var hadFullSizeContent = false
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            if observedWindow !== window {
+                stopObserving()
+                if let window { observe(window) }
+            }
+            updateWindow()
+        }
+
+        func detach() {
+            stopObserving()
+            onExtensionChange = nil
+        }
+
+        private func observe(_ window: NSWindow) {
+            observedWindow = window
+            originalTitleVisibility = window.titleVisibility
+            let center = NotificationCenter.default
+            for name in [NSWindow.willEnterFullScreenNotification, NSWindow.willExitFullScreenNotification] {
+                center.addObserver(self, selector: #selector(willChangeFullScreen(_:)), name: name, object: window)
+            }
+            for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+                center.addObserver(self, selector: #selector(didChangeFullScreen(_:)), name: name, object: window)
+            }
+        }
+
+        private func stopObserving() {
+            NotificationCenter.default.removeObserver(self)
+            observedWindow?.titleVisibility = originalTitleVisibility
+            observedWindow = nil
+            transitioningFullScreen = false
+            restoreWindow()
+        }
+
+        @objc private func willChangeFullScreen(_ notification: Notification) {
+            transitioningFullScreen = true
+            updateWindow()
+        }
+
+        @objc private func didChangeFullScreen(_ notification: Notification) {
+            transitioningFullScreen = false
             updateWindow()
         }
 
         private func updateWindow() {
-            if !showsSidebar || configuredWindow !== window { restoreWindow() }
-            guard showsSidebar, let window else { return }
+            // The workspace toolbar supplies the visible wordmark. Keep NSWindow.title for system UI.
+            if let window = observedWindow, window.titleVisibility != .hidden {
+                window.titleVisibility = .hidden
+            }
+            // AppKit moves the toolbar to a separate window while revealing the full-screen menu bar.
+            // Keep Chat's material below that native chrome throughout both transitions.
+            let allowsExtension = !transitioningFullScreen && window?.styleMask.contains(.fullScreen) != true
+            if allowsSidebarExtension != allowsExtension {
+                allowsSidebarExtension = allowsExtension
+                Task { @MainActor [weak self] in
+                    guard let self, self.allowsSidebarExtension == allowsExtension else { return }
+                    self.onExtensionChange?(allowsExtension)
+                }
+            }
+            guard showsSidebar, allowsExtension, let window else {
+                restoreWindow()
+                return
+            }
             if configuredWindow == nil {
                 configuredWindow = window
                 wasTransparent = window.titlebarAppearsTransparent
                 hadFullSizeContent = window.styleMask.contains(.fullSizeContentView)
             }
-            // Let the sidebar and divider draw under the unified title bar.
             if !window.styleMask.contains(.fullSizeContentView) { window.styleMask.insert(.fullSizeContentView) }
             if !window.titlebarAppearsTransparent { window.titlebarAppearsTransparent = true }
         }

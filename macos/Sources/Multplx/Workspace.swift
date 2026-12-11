@@ -210,6 +210,7 @@ private struct WorkspaceView: View {
     @Environment(\.openWindow) private var open
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hasChatDraft = false
+    @State private var extendsChatTitlebar = true
     @AppStorage("chatReadingWidth") private var chatReadingWidth = ChatReadingWidth.fitWindow
     @AppStorage("chatTextSize") private var chatTextSize = ChatLayout.defaultTextSize
 
@@ -237,6 +238,7 @@ private struct WorkspaceView: View {
                              workers: (snapshot?.active ?? []).map { WorkerChatTarget(task: $0, statePath: snapshot?.statePath) },
                              onWorker: workspace.showTask, onHistory: workspace.resumeConversation,
                              onWorkerMessage: workspace.send,
+                             extendsTitlebar: extendsChatTitlebar,
                              hasDraft: $hasChatDraft)
                     .visibleTab(workspace.tab == .chat)
                 }
@@ -266,12 +268,18 @@ private struct WorkspaceView: View {
         .frame(minWidth: 850, minHeight: 540)
         .environmentObject(workspace.chat)
         .tint(.primary)
-        .background(ChatTitlebarBackground(showsSidebar: showsChat).allowsHitTesting(false).accessibilityHidden(true))
+        .background {
+            WorkspaceTitlebar(showsSidebar: showsChat) { extendsChatTitlebar = $0 }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
         .toolbar {
             if #available(macOS 26, *) {
+                ToolbarItem(placement: .navigation) { WorkspaceWordmark() }.sharedBackgroundVisibility(.hidden)
                 ToolbarItem(placement: .principal) { workspaceNavigation }.sharedBackgroundVisibility(.hidden)
                 ToolbarItem(placement: .primaryAction) { workspaceToolbar }.sharedBackgroundVisibility(.hidden)
             } else {
+                ToolbarItem(placement: .navigation) { WorkspaceWordmark() }
                 ToolbarItem(placement: .principal) { workspaceNavigation }
                 ToolbarItem(placement: .primaryAction) { workspaceToolbar }
             }

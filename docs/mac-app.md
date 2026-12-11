@@ -76,7 +76,8 @@ Replacing the desktop app itself leaves the installed runtime and live provider 
 When there is no live primary, Chat shows which of the Codex, Claude, Cursor, and Pi CLIs are available.
 Select a provider and click **Start Fresh** to open a new conversation.
 Use **Resume Conversation** to pick up saved work.
-The workspace toolbar places **Conversation history**, **Workspace activity**, and **Workspace settings** from left to right.
+The workspace toolbar shows the Multplx wordmark beside the window controls and centers **Chat**, **Agents**, and **Tasks**.
+On the right it places **Conversation history**, **Workspace activity**, and **Workspace settings** from left to right.
 For Codex, **Conversation history** lets you search, read, and select saved conversations associated with the Multplx runtime or home, including while Chat is connected.
 Claude, Cursor, and Pi open their own saved-conversation picker in the interactive provider terminal.
 Tasks and worktrees belong to the workspace and persist across conversations.

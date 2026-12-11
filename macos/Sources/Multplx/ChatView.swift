@@ -17,6 +17,7 @@ struct ChatView: View {
     var onWorker: (String) -> Void = { _ in }
     var onHistory: ((ChatHarness) -> Void)? = nil
     var onWorkerMessage: ((String, ChatRecipient, [ChatAttachment]) async throws -> Void)? = nil
+    let extendsTitlebar: Bool
     @Binding var hasDraft: Bool
 
     @Environment(\.displayScale) private var displayScale
@@ -45,7 +46,7 @@ struct ChatView: View {
             Rectangle()
                 .fill(.primary.opacity(ChatLayout.sidebarRuleOpacity))
                 .frame(width: 1 / displayScale)
-                .ignoresSafeArea(.container, edges: .top)
+                .ignoresSafeArea(.container, edges: extendsTitlebar ? .top : [])
                 .accessibilityHidden(true)
             VStack(spacing: 0) {
                 Divider().accessibilityHidden(true)
@@ -399,7 +400,7 @@ struct ChatView: View {
         .background {
             Rectangle()
                 .fill(.regularMaterial.opacity(0.4))
-                .ignoresSafeArea(.container, edges: .top)
+                .ignoresSafeArea(.container, edges: extendsTitlebar ? .top : [])
         }
     }
 
