@@ -151,9 +151,12 @@ extension ChatProviderTests {
         defer { controller.configure(home: nil) }
         controller.configure(home: fixture.home)
         try #require(await chatEventually { controller.status.canStart })
+        let consoleChecks = fixture.calls("has-session").count
         try fixture.mark("console-owned")
         controller.resume(threadID: ChatProviderFixture.thread, codexHome: fixture.codexHome, managedCodex: true)
-        try #require(await chatEventually { !fixture.calls("has-session").isEmpty })
+        try #require(await chatEventually {
+            !fixture.calls("new-session").isEmpty && fixture.calls("has-session").count > consoleChecks
+        })
 
         try fixture.mark("live")
         let observed = fixture.calls("primary-observation").count
