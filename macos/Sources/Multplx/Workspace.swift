@@ -268,36 +268,12 @@ private struct WorkspaceView: View {
         .tint(.primary)
         .background(ChatTitlebarBackground(showsSidebar: showsChat).allowsHitTesting(false).accessibilityHidden(true))
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                WorkspaceNavigation(selection: $workspace.tab)
-            }
-            ToolbarItemGroup {
-                if workspace.store.isStale && !workspace.demo {
-                    Image(systemName: "clock.badge.exclamationmark").help("Showing the last available workspace update")
-                }
-                if !workspace.demo {
-                    Button {
-                        workspace.sheet = .conversations(workspace.chat.primaryProvider ?? workspace.chat.suggestedHarness ?? .codex)
-                    } label: { Image(systemName: "clock.arrow.circlepath") }
-                        .help("Conversation history").accessibilityLabel("Conversation history")
-                        .accessibilityIdentifier("workspace-history")
-                        .disabled(workspace.home == nil)
-                }
-                Button { workspace.sheet = .activity } label: {
-                    let count = workspace.attentionCount
-                    HStack {
-                        Image(systemName: count > 0 ? "bell.badge" : "bell")
-                        if count > 0 { Text(String(count)) }
-                    }
-                }.help("Workspace activity").accessibilityLabel("Workspace activity")
-                    .accessibilityIdentifier("workspace-activity")
-                if !workspace.demo {
-                    Button { workspace.sheet = .setup } label: {
-                        Image(systemName: "slider.horizontal.3")
-                    }
-                    .help("Workspace settings").accessibilityLabel("Workspace settings")
-                    .accessibilityIdentifier("workspace-setup")
-                }
+            if #available(macOS 26, *) {
+                ToolbarItem(placement: .principal) { workspaceNavigation }.sharedBackgroundVisibility(.hidden)
+                ToolbarItem(placement: .primaryAction) { workspaceToolbar }.sharedBackgroundVisibility(.hidden)
+            } else {
+                ToolbarItem(placement: .principal) { workspaceNavigation }
+                ToolbarItem(placement: .primaryAction) { workspaceToolbar }
             }
         }
         .onAppear { registerWindow(open) }
@@ -322,6 +298,40 @@ private struct WorkspaceView: View {
         .environment(\.chatReadingWidth, chatReadingWidth)
         .environment(\.chatTextSize, CGFloat(min(max(chatTextSize, ChatLayout.textSizes.lowerBound), ChatLayout.textSizes.upperBound)))
     }
+
+    private var workspaceNavigation: some View {
+        WorkspaceNavigation(selection: $workspace.tab)
+    }
+
+    private var workspaceToolbar: some View {
+        HStack(spacing: 0) {
+            if workspace.store.isStale && !workspace.demo {
+                Image(systemName: "clock.badge.exclamationmark")
+                    .frame(width: WorkspaceToolbarLayout.actionWidth, height: WorkspaceToolbarLayout.actionHeight)
+                    .help("Showing the last available workspace update")
+            }
+            if !workspace.demo {
+                WorkspaceToolbarButton(symbol: "clock.arrow.circlepath", label: "Conversation history") {
+                    workspace.sheet = .conversations(workspace.chat.primaryProvider ?? workspace.chat.suggestedHarness ?? .codex)
+                }
+                .accessibilityIdentifier("workspace-history")
+                .disabled(workspace.home == nil)
+            }
+            WorkspaceToolbarButton(symbol: workspace.attentionCount > 0 ? "bell.badge" : "bell",
+                                   label: "Workspace activity", count: workspace.attentionCount) {
+                workspace.sheet = .activity
+            }
+            .accessibilityIdentifier("workspace-activity")
+            if !workspace.demo {
+                WorkspaceToolbarButton(symbol: "slider.horizontal.3", label: "Workspace settings") {
+                    workspace.sheet = .setup
+                }
+                .accessibilityIdentifier("workspace-setup")
+            }
+        }
+        .fixedSize()
+    }
+
 }
 
 private struct WorkspaceNavigation: View {
@@ -342,11 +352,11 @@ private struct WorkspaceNavigation: View {
                     .frame(width: 84, height: 26)
                     .background {
                         if selection == tab {
-                            Capsule().fill(.background)
+                            RoundedRectangle(cornerRadius: WorkspaceToolbarLayout.cornerRadius).fill(.background)
                                 .shadow(color: .black.opacity(0.12), radius: 1, y: 1)
                         }
                     }
-                    .contentShape(Capsule())
+                    .contentShape(RoundedRectangle(cornerRadius: WorkspaceToolbarLayout.cornerRadius))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(tab.rawValue)
@@ -355,7 +365,7 @@ private struct WorkspaceNavigation: View {
             }
         }
         .padding(3)
-        .background(.primary.opacity(0.07), in: Capsule())
+        .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: WorkspaceToolbarLayout.cornerRadius))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Workspace navigation")
     }

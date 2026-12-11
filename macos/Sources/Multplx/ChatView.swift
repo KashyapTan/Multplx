@@ -48,8 +48,9 @@ struct ChatView: View {
                 .ignoresSafeArea(.container, edges: .top)
                 .accessibilityHidden(true)
             VStack(spacing: 0) {
+                Divider().accessibilityHidden(true)
                 conversationHeader
-                Divider()
+                Divider().accessibilityHidden(true)
                 if let provider = controller.inlineProvider {
                     ProviderConsole(controller: controller, provider: provider).id(provider)
                 } else {
@@ -114,9 +115,9 @@ struct ChatView: View {
             Spacer(minLength: 0)
             conversationControls
         }
-        .buttonStyle(.borderless)
-        .padding(.horizontal, ChatLayout.columnInset)
-        .padding(.vertical, 12)
+        .padding(.leading, ChatLayout.columnInset)
+        .padding(.trailing, WorkspaceToolbarLayout.trailingInset)
+        .frame(minHeight: WorkspaceToolbarLayout.chatHeaderHeight)
     }
 
     private var conversationIdentity: some View {
@@ -146,22 +147,19 @@ struct ChatView: View {
     }
 
     private var conversationControls: some View {
-        HStack(spacing: 12) {
-            Button { openConsole() } label: {
-                Image(systemName: "terminal").frame(width: 24, height: 24)
+        HStack(spacing: 0) {
+            // Align the visible symbol strokes within the shared hit targets.
+            WorkspaceToolbarButton(symbol: "terminal", label: "Console", help: "Open the native provider console",
+                                   symbolYOffset: -0.25) {
+                openConsole()
             }
-            .help("Open the native provider console")
-            .accessibilityLabel("Console")
             .accessibilityIdentifier("chat-console")
             .disabled(controller.changingConversation || (controller.status.canStart && !controller.status.hasConsoleRetry))
-            Button(action: startNewChat) {
-                Image(systemName: "square.and.pencil").frame(width: 24, height: 24)
-            }
-            .help("Start a new conversation")
-            .accessibilityLabel("New Chat")
-            .accessibilityIdentifier("chat-new")
-            .disabled(controller.changingConversation || controller.status.isStarting ||
-                      (controller.status.canStart && selectedHarness == nil))
+            WorkspaceToolbarButton(symbol: "square.and.pencil", label: "New Chat", help: "Start a new conversation",
+                                   symbolYOffset: -1.25, action: startNewChat)
+                .accessibilityIdentifier("chat-new")
+                .disabled(controller.changingConversation || controller.status.isStarting ||
+                          (controller.status.canStart && selectedHarness == nil))
         }
     }
 
