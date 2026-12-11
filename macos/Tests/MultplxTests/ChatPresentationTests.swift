@@ -83,7 +83,7 @@ import Testing
     controller.configure(home: fixture.home)
     try #require(await chatEventually { controller.status == .ready && !controller.messages.isEmpty })
     let groups = ChatMessageGroup.rows(controller.messages)
-    #expect(groups.map(\.copyText) == ["Can I ship the sidebar fix?", "The sidebar is ready for review."])
+    #expect(groups.map(\.copyText) == ["Is the sidebar fix ready?", "The sidebar is ready for review."])
     let work = try #require(groups.last?.activity)
     #expect(ChatWorkLabel.summary(work, now: .now) == "Worked for 2m 14s")
     #expect(work.entries.map(\.kind) == [.commentary, .reasoning, .agent, .command])

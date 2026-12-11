@@ -388,6 +388,10 @@ struct ChatTranscript {
             rollout.telemetry.applySettings(model: model, effort: nil)
         case "item_started", "item_completed":
             let completed = item["type"] as? String == "item_completed"
+            if let work = rollout.work, item["turn_id"] as? String == work.id {
+                rollout.work?.rolloutEvent(item, completed: completed)
+                rollout.publishWork()
+            }
             guard let row = item["item"] as? ChatObject, let id = row["id"] as? String,
                   let type = row["type"] as? String, type == "AgentMessage" || type == "UserMessage",
                   rollout.historyIDs?.contains(id) != false else { return }
