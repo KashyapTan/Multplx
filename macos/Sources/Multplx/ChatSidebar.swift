@@ -78,7 +78,7 @@ struct ChatSidebar: View {
                     }
                     ForEach(rows) { row in agentRow(row) }
                 }
-                .font(.system(size: 14, weight: .medium))
+                .font(.system(size: 14, weight: .regular))
                 .padding(.horizontal, 12)
             }
             VStack(spacing: 4) {

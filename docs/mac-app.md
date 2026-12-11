@@ -77,6 +77,12 @@ When there is no live primary, Chat shows which of the Codex, Claude, Cursor, an
 Select a provider and click **Start Fresh** to open a new conversation.
 Use **Resume Conversation** to pick up saved work.
 The Chat sidebar shows the Xpdite app mark and **Multplx** above the **Agents** heading.
+Use the sidebar button to give the conversation more room without losing a draft.
+Expand a branch to see its child agents, or hover over a shortened task name to read its title and status.
+Choose an agent to open its verified conversation when available, or its task details or hierarchy when no conversation is available.
+Select **Orchestrator** to return to the main conversation.
+The project picker filters Chat and Tasks.
+Use **New task** to send a new request to the orchestrator.
 The workspace toolbar centers **Chat**, **Agents**, and **Tasks**.
 On the right it places **Conversation history**, **Workspace activity**, and **Workspace settings** from left to right.
 For Codex, **Conversation history** lets you search, read, and select saved conversations associated with the Multplx runtime or home, including while Chat is connected.

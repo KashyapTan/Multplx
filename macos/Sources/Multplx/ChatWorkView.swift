@@ -48,8 +48,8 @@ struct ChatWorkView: View {
             }
             if expanded {
                 VStack(alignment: .leading, spacing: 5) {
-                    ForEach(turn.entries) { entry in
-                        WorkStep(entry: entry)
+                    ForEach(ChatWorkRun.group(turn.entries)) { run in
+                        WorkRunView(run: run)
                     }
                 }
                 .padding(.leading, 25)
@@ -117,6 +117,65 @@ private struct WorkDisclosure<Label: View>: View {
     }
 }
 
+/// Group adjacent tools without crossing an update, a summary or an agent action.
+struct ChatWorkRun: Identifiable {
+    let id: String
+    var entries: [ChatActivityEntry]
+
+    static func group(_ entries: [ChatActivityEntry]) -> [Self] {
+        var runs = [Self]()
+        for entry in entries {
+            if let previous = runs.last?.entries.last,
+               [ChatActivityEntry.Kind.command, .tool].contains(previous.kind),
+               [ChatActivityEntry.Kind.command, .tool].contains(entry.kind) {
+                runs[runs.count - 1].entries.append(entry)
+            } else {
+                runs.append(Self(id: entry.id, entries: [entry]))
+            }
+        }
+        return runs
+    }
+
+    var summary: String {
+        let commands = entries.filter { $0.kind == .command }.count
+        let tools = entries.count - commands
+        return [commands > 0 ? "\(commands) command" + (commands == 1 ? "" : "s") : nil,
+                tools > 0 ? "\(tools) tool call" + (tools == 1 ? "" : "s") : nil]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+private struct WorkRunView: View {
+    let run: ChatWorkRun
+    @State private var expanded: Bool
+
+    init(run: ChatWorkRun) {
+        self.run = run
+        // Keep an already visible step in place if the stream appends a sibling.
+        _expanded = State(initialValue: run.entries.count == 1)
+    }
+
+    var body: some View {
+        let grouped = run.entries.count > 1
+        if grouped {
+            WorkDisclosure(expanded: $expanded, identifier: "chat-work-tools") {
+                AstraIcon("files")
+                Text(verbatim: run.summary)
+                if run.entries.contains(where: { $0.status == .failed }) {
+                    AstraIcon("circle-alert").foregroundStyle(.orange)
+                } else if run.entries.contains(where: { $0.status == .running }) {
+                    ProgressView().controlSize(.mini)
+                }
+            }
+        }
+        if !grouped || expanded {
+            ForEach(run.entries) { entry in
+                WorkStep(entry: entry).padding(.leading, grouped ? 22 : 0)
+            }
+        }
+    }
+}
+
 private struct WorkStep: View {
     let entry: ChatActivityEntry
     @State private var expanded = false
@@ -170,7 +229,7 @@ private struct WorkStep: View {
 
     private var stepLabel: String {
         switch entry.kind {
-        case .command: return "Command"
+        case .command: return entry.title.hasPrefix("Command · exit") ? entry.title : "Command"
         case .reasoning: return "Reasoning summary"
         case .agent:
             switch entry.title.lowercased() {

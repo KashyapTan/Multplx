@@ -83,7 +83,7 @@ struct ChatMarkdown: View, Equatable {
                 }
             }
         }
-        .font(.system(size: size))
+        .font(.system(size: size, weight: .regular))
         .lineSpacing(size * 0.32)
         .fixedSize(horizontal: false, vertical: true)
         .textSelection(.enabled)

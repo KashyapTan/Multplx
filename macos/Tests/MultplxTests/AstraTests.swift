@@ -36,3 +36,14 @@ import Testing
     #expect(filtered.compactMap { $0.node.task?.project.id }.allSatisfy { $0 == project })
     #expect(ChatSidebarRow.rows(snapshot: .preview, project: "missing", collapsed: []).isEmpty)
 }
+
+@Test func chatToolRunsKeepTheirOrderAndBoundaries() {
+    let kinds: [ChatActivityEntry.Kind] = [.command, .tool, .command, .agent, .tool, .reasoning, .command]
+    let entries = kinds.enumerated().map {
+        ChatActivityEntry(id: String($0.offset), kind: $0.element, title: "Step", status: .completed)
+    }
+    let runs = ChatWorkRun.group(entries)
+    #expect(runs.map(\.id) == ["0", "3", "4", "5", "6"])
+    #expect(runs.first?.summary == "2 commands · 1 tool call")
+    #expect(runs.flatMap(\.entries) == entries)
+}
