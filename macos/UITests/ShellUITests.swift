@@ -136,6 +136,11 @@ extension MultplxUITests {
             .object(forInfoDictionaryKey: "MultplxFixturePath") as? String)
         XCTAssertTrue(app.staticTexts[fixture + "/first-run/bin/multplx"].exists)
         XCTAssertTrue(app.buttons["Run diagnostics"].exists)
+        app.buttons["settings-square-terminal"].click()
+        XCTAssertTrue(app.staticTexts["Codex CLI"].exists)
+        app.buttons["settings-bell"].click()
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "notification-preference").firstMatch.exists)
+        app.buttons["settings-panel-top"].click()
         XCTAssertTrue(app.buttons["Restore menu bar item"].exists)
     }
 

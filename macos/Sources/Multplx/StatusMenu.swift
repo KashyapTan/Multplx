@@ -89,6 +89,11 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         let item = NSMenuItem(title: "Workspace Activity", action: #selector(openActivityInWorkspace), keyEquivalent: "")
         item.target = self
+        if let image = AstraResources.image("Icons/activity.svg")?.copy() as? NSImage {
+            image.size = NSSize(width: 16, height: 16)
+            image.isTemplate = true
+            item.image = image
+        }
         menu.addItem(item)
         return menu
     }
