@@ -24,7 +24,7 @@ const READY: &str = ".codex-idle-hook-ready.json";
 pub const ARM_LOCK: &str = ".codex-idle-arm.lock";
 const START_PROMPT: &str = "\u{2063}MULTPLX_OP: v1 session-start: Run `bin/mx-session-start.sh` now, exactly once, before executing any other instructions.";
 const CONTROL_RESPONSE_TIMEOUT: Duration = Duration::from_secs(4);
-const COLD_RESUME_RESPONSE_TIMEOUT: Duration = Duration::from_secs(20);
+const COLD_THREAD_RESPONSE_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -277,22 +277,22 @@ impl<'a> Launch<'a> {
         }
         let hooks = control.call("hooks/list", json!({"cwds": [self.cwd]}))?;
         verify_hooks(&hooks, self.cwd)?;
-        let result = if let Some(thread) = self.resume {
+        let (method, params) = if let Some(thread) = self.resume {
             let saved = control.call(
                 "thread/read",
                 json!({"threadId": thread, "includeTurns": false}),
             )?;
             verify_thread(&saved, Some(thread), self.cwd)?;
-            // A cold resume opens the saved thread and its storage even when
-            // turns are excluded from the reply. Keep one request in flight.
-            control.call_with_timeout(
+            (
                 "thread/resume",
                 json!({"threadId": thread, "excludeTurns": true}),
-                COLD_RESUME_RESPONSE_TIMEOUT,
-            )?
+            )
         } else {
-            control.call("thread/start", json!({"cwd": self.cwd}))?
+            ("thread/start", json!({"cwd": self.cwd}))
         };
+        // Both methods initialize a live session. A cold resume opens the
+        // saved thread and its storage even when turns are excluded.
+        let result = control.call_with_timeout(method, params, COLD_THREAD_RESPONSE_TIMEOUT)?;
         let thread = verify_thread(&result, self.resume, self.cwd)?;
         if result["thread"]["status"]["type"] != "idle" {
             return Err("the exact Codex thread is not idle".into());
