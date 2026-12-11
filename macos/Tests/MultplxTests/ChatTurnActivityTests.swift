@@ -153,14 +153,15 @@ import Testing
     try JSONSerialization.data(withJSONObject: receipt).write(to: binding)
     let source = try #require(ProviderActivitySource.hook(.cursor, home: home))
     let rows = source.messages([
-        ["type":"prompt","turn":"t","sessionID":"s","text":"Run it","timestamp":1000],
+        ["type":"prompt","turn":"t","sessionID":"s","text":"Run task-dispatch","timestamp":1000],
         ["type":"pre-tool","turn":"t","sessionID":"s","name":"Shell","id":"x","command":"pwd","timestamp":1100],
         ["type":"result","turn":"t","sessionID":"s","name":"Shell","id":"x","duration":52,"output":"ok"],
         ["type":"stop","turn":"t","sessionID":"s","status":"completed","timestamp":1400],
-        ["type":"response","turn":"t","sessionID":"s","text":"Done","timestamp":1410],
+        ["type":"response","turn":"t","sessionID":"s","text":"Completed task-17","timestamp":1410],
         ["type":"response","turn":"t","sessionID":"other","text":"private"]
     ])
-    #expect(rows.map(\.text) == ["Run it","Done"])
+    #expect(rows.map(\.text) == ["Run task-dispatch","Completed task-17"])
+    #expect(ActivityText.clean("Run task-dispatch with `sk-proj-example123`") == "[Sensitive content hidden]")
     let work = try #require(rows.last?.activity)
     #expect(work.entries.count == 1)
     #expect(work.entries.first?.durationMs == 52)

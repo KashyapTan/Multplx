@@ -10,6 +10,7 @@ use std::{
     io::Write,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
+    sync::LazyLock,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -136,33 +137,36 @@ fn public_text(value: &Value) -> Option<String> {
     }
     let mut bounded = text.chars().take(8192).collect::<String>();
     let lower = bounded.to_lowercase();
-    if [
-        "authorization",
-        "password",
-        "passwd",
-        "secret",
-        "token",
-        "api_key",
-        "api-key",
-        "apikey",
-        "cookie",
-        "private key",
-        "bearer ",
-        "sk-",
-        "ghp_",
-        "github_pat_",
-        "xoxb-",
-        "akia",
-        "<think",
-        "encrypted_content",
-        "multplx_op:",
-        "environment_context",
-        "[mx-from-",
-        "# agents.md instructions",
-        ";base64,",
-    ]
-    .iter()
-    .any(|key| lower.contains(key))
+    // Match credential prefixes at word boundaries, as in Swift's ActivityText.
+    // An embedded "sk-" is common in task IDs and skill names. Keep hiding
+    // standalone prefixes even when the projection cuts off the token.
+    static CREDENTIAL: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|akia)")
+            .expect("static credential prefix matcher")
+    });
+    if CREDENTIAL.is_match(&lower)
+        || [
+            "authorization",
+            "password",
+            "passwd",
+            "secret",
+            "token",
+            "api_key",
+            "api-key",
+            "apikey",
+            "cookie",
+            "private key",
+            "bearer ",
+            "<think",
+            "encrypted_content",
+            "multplx_op:",
+            "environment_context",
+            "[mx-from-",
+            "# agents.md instructions",
+            ";base64,",
+        ]
+        .iter()
+        .any(|key| lower.contains(key))
     {
         return Some("[Sensitive content hidden]".into());
     }
@@ -242,6 +246,34 @@ mod tests {
                 command: String::new(),
                 arguments: String::new(),
             })
+        }
+    }
+
+    #[test]
+    fn cursor_responses_distinguish_task_references_from_credentials() {
+        let response = |text: &str| {
+            cursor_event("response", &json!({"generation_id":"g", "text":text})).unwrap()["text"]
+                .clone()
+        };
+        for answer in [
+            "Completed task-17",
+            "Run task-dispatch",
+            "See .agents/skills/task-supervision",
+        ] {
+            assert_eq!(response(answer), answer);
+        }
+        for sensitive in [
+            "sk-example123",
+            "Run task-dispatch with `sk-proj-example123`",
+            "key=SK-EXAMPLE123",
+            "ghp_example123",
+            "github_pat_example123",
+            "xoxb-example123",
+            "AKIAEXAMPLE123",
+            "api_key=hidden",
+            "Authorization: Bearer hidden",
+        ] {
+            assert_eq!(response(sensitive), "[Sensitive content hidden]");
         }
     }
 
