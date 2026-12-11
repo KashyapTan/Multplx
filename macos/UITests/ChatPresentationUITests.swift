@@ -195,7 +195,7 @@ extension MultplxUITests {
     }
 
     @MainActor @objc
-    func testLightChatKeepsTheAgentsMarkThroughFullScreen() throws {
+    func testLightChatKeepsTheSidebarBrandThroughFullScreen() throws {
         try verifyChatBrandingThroughFullScreen(dark: false)
     }
 
@@ -208,8 +208,9 @@ extension MultplxUITests {
         let windowedSize = window.frame.size
         let console = window.buttons["chat-console"]
         let newChat = window.buttons["chat-new"]
-        let agents = window.staticTexts["Agents"]
-        let mark = chatElement("chat-agents-mark", in: window)
+        let agents = chatElement("chat-agents-heading", in: window)
+        let mark = chatElement("chat-brand-mark", in: window)
+        let title = chatElement("chat-brand-title", in: window)
         let view = app.menuBars.menuBarItems["View"]
         let appearance = dark ? "dark" : "light"
 
@@ -219,10 +220,16 @@ extension MultplxUITests {
             XCTAssertTrue(mark.exists)
             XCTAssertEqual(window.title, "Multplx")
             XCTAssertTrue(agents.exists)
+            XCTAssertTrue(title.exists)
+            XCTAssertEqual(title.label, "Multplx")
             XCTAssertEqual(mark.frame.minX - window.frame.minX, 12, accuracy: 2)
-            XCTAssertLessThan(mark.frame.maxX, agents.frame.minX)
-            XCTAssertEqual(mark.frame.midY, agents.frame.midY, accuracy: 2)
-            XCTAssertEqual(app.toolbars.descendants(matching: .any).matching(identifier: "chat-agents-mark").count, 0)
+            XCTAssertGreaterThan(mark.frame.height, 30)
+            XCTAssertEqual(mark.frame.width, mark.frame.height * 579 / 400, accuracy: 2)
+            XCTAssertLessThan(mark.frame.maxX, title.frame.minX)
+            XCTAssertEqual(mark.frame.midY, title.frame.midY, accuracy: 2)
+            XCTAssertLessThan(mark.frame.maxY, agents.frame.minY)
+            XCTAssertEqual(mark.frame.minX, agents.frame.minX, accuracy: 2)
+            XCTAssertEqual(app.toolbars.descendants(matching: .any).matching(identifier: "chat-brand-mark").count, 0)
             XCTAssertFalse(chatElement("workspace-mark", in: app).exists)
             XCTAssertFalse(window.staticTexts["MULTPLX"].exists)
             XCTAssertTrue(console.isHittable)
@@ -232,7 +239,7 @@ extension MultplxUITests {
         }
 
         checkChatHeader()
-        captureChat(window.screenshot(), name: "Chat · \(appearance) · windowed Agents heading")
+        captureChat(window.screenshot(), name: "Chat · \(appearance) · windowed sidebar brand")
         view.click()
         let enterFullScreen = view.menuItems["Enter Full Screen"]
         XCTAssertTrue(enterFullScreen.waitForExistence(timeout: 4))
@@ -242,14 +249,16 @@ extension MultplxUITests {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [resized], timeout: 8), .completed)
         checkChatHeader()
-        captureChat(window.screenshot(), name: "Chat · \(appearance) · full-screen Agents heading")
+        captureChat(window.screenshot(), name: "Chat · \(appearance) · full-screen sidebar brand")
 
         app.typeKey("2", modifierFlags: .command)
         XCTAssertTrue(window.staticTexts["Agent hierarchy"].waitForExistence(timeout: 5))
         XCTAssertFalse(mark.exists)
+        XCTAssertFalse(title.exists)
         app.typeKey("3", modifierFlags: .command)
         XCTAssertTrue(window.textFields["task-search"].waitForExistence(timeout: 5))
         XCTAssertFalse(mark.exists)
+        XCTAssertFalse(title.exists)
         app.typeKey("1", modifierFlags: .command)
         checkChatHeader()
     }

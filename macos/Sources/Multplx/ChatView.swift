@@ -351,21 +351,33 @@ struct ChatView: View {
         .padding(.bottom, 18)
     }
 
+    private var sidebarBrand: some View {
+        let mark = AppBrand.workspaceMark
+        let markHeight: CGFloat = 36
+        return HStack(spacing: 10) {
+            Image(nsImage: mark)
+                .renderingMode(.template)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .foregroundStyle(.primary)
+                .frame(width: markHeight * mark.size.width / mark.size.height, height: markHeight)
+                .accessibilityLabel("Xpdite")
+                .accessibilityIdentifier("chat-brand-mark")
+            Text("Multplx")
+                .font(.title2.weight(.semibold))
+                .accessibilityIdentifier("chat-brand-title")
+        }
+    }
+
     private var workerSidebar: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Image(nsImage: AppBrand.workspaceMark)
-                    .renderingMode(.template)
-                    .resizable()
-                    .scaledToFit()
-                    .foregroundStyle(.primary)
-                    .frame(width: 28, height: 20)
-                    .accessibilityLabel("Xpdite")
-                    .accessibilityIdentifier("chat-agents-mark")
-                Text("Agents")
-                    .font(.headline)
-                    .accessibilityAddTraits(.isHeader)
-            }
+            sidebarBrand
+                .padding(.horizontal, 12)
+            Text("Agents")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("chat-agents-heading")
             .padding(.horizontal, 12)
             if workers.isEmpty {
                 Text("No agents are running")

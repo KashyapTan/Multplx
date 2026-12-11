@@ -76,7 +76,7 @@ Replacing the desktop app itself leaves the installed runtime and live provider 
 When there is no live primary, Chat shows which of the Codex, Claude, Cursor, and Pi CLIs are available.
 Select a provider and click **Start Fresh** to open a new conversation.
 Use **Resume Conversation** to pick up saved work.
-The Xpdite app mark sits beside the **Agents** heading in the Chat sidebar.
+The Chat sidebar shows the Xpdite app mark and **Multplx** above the **Agents** heading.
 The workspace toolbar centers **Chat**, **Agents**, and **Tasks**.
 On the right it places **Conversation history**, **Workspace activity**, and **Workspace settings** from left to right.
 For Codex, **Conversation history** lets you search, read, and select saved conversations associated with the Multplx runtime or home, including while Chat is connected.
