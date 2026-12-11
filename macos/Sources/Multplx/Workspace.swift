@@ -321,7 +321,11 @@ private struct WorkspaceView: View {
             }
             .keyboardShortcut("s", modifiers: [.command, .control])
             .accessibilityIdentifier("chat-sidebar-toggle")
-            .frame(width: sidebarVisible ? 134 : 36, alignment: .trailing)
+            .frame(width: sidebarVisible ? 134 : WorkspaceToolbarLayout.actionWidth, alignment: .trailing)
+            // Keep AppKit's titlebar spacing out of the button's accessibility frame.
+            // Otherwise the activation point falls in the blank area left of the icon.
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Sidebar controls")
         }
     }
 
