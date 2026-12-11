@@ -58,11 +58,20 @@ struct ChatTarget: Decodable, Equatable {
               ownsLock(in: state)
         else { return false }
 
-        let result = try await ChatRuntime.command(
-            URL(fileURLWithPath: "/bin/ps"),
-            ["-p", String(owner.pid), "-o", "lstart=", "-o", "command="],
-            environment: environment.merging(["LC_ALL": "C"]) { _, value in value }
-        )
+        let result: Data
+        do {
+            result = try await ChatRuntime.command(
+                URL(fileURLWithPath: "/bin/ps"),
+                ["-p", String(owner.pid), "-o", "lstart=", "-o", "command="],
+                environment: environment.merging(["LC_ALL": "C"]) { _, value in value }
+            )
+        } catch {
+            // A stopped managed session can leave its readiness receipt and lock behind.
+            if let pid = pid_t(exactly: owner.pid), Darwin.kill(pid, 0) == -1, errno == ESRCH {
+                return false
+            }
+            throw error
+        }
         let current = String(decoding: result, as: UTF8.self)
             .drop(while: { $0.isWhitespace })
             .reversed().drop(while: { $0 == "\n" }).reversed()

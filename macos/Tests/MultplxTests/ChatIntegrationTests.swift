@@ -100,6 +100,14 @@ final class ChatProviderFixture {
         try "\(pid)\n".write(to: state.appendingPathComponent(".lock"), atomically: true, encoding: .utf8)
     }
 
+    func stopOwner() async throws {
+        await withCheckedContinuation { continuation in
+            owner.terminationHandler = { _ in continuation.resume() }
+            owner.terminate()
+        }
+        try unmark("live")
+    }
+
     func calls(_ method: String, transport: String? = nil) -> [ChatObject] {
         guard let data = try? Data(contentsOf: root.appendingPathComponent("calls.jsonl")) else { return [] }
         return data.split(separator: 10).compactMap { try? JSONSerialization.jsonObject(with: Data($0)) as? ChatObject }
