@@ -11,15 +11,33 @@ struct WorkerChatTarget: Identifiable {
     }
 }
 
+extension View {
+    /// Keep drafts and provider sessions mounted, but expose only the active conversation to VoiceOver.
+    func conversationLayer(visible: Bool) -> some View {
+        opacity(visible ? 1 : 0)
+            .allowsHitTesting(visible)
+            .disabled(!visible)
+            .accessibilityElement(children: .contain)
+            .accessibilityHidden(!visible)
+    }
+}
+
 struct ChatView: View {
     @ObservedObject var controller: ChatController
-    let workers: [WorkerChatTarget]
+    let snapshot: PortfolioSnapshot?
+    let sidebarVisible: Bool
+    @Binding var project: String?
+    let showAgents: (String?) -> Void
+    let refresh: () async -> Void
     var onWorker: (String) -> Void = { _ in }
     var onHistory: ((ChatHarness) -> Void)? = nil
     var onWorkerMessage: ((String, ChatRecipient, [ChatAttachment]) async throws -> Void)? = nil
     let extendsTitlebar: Bool
     let isSelected: Bool
     @Binding var hasDraft: Bool
+    @Binding var hasWorkerDraft: Bool
+    @State private var newTask: GraphComposeRequest?
+    @State private var blockedSwitch = false
 
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -44,29 +62,49 @@ struct ChatView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            workerSidebar
-            Rectangle()
-                .fill(.primary.opacity(ChatLayout.sidebarRuleOpacity))
-                .frame(width: 1 / displayScale)
-                .ignoresSafeArea(.container, edges: extendsTitlebar ? .top : [])
-                .accessibilityHidden(true)
+            if sidebarVisible {
+                workerSidebar
+                Rectangle()
+                    .fill(.primary.opacity(ChatLayout.sidebarRuleOpacity))
+                    .frame(width: 1 / displayScale)
+                    .ignoresSafeArea(.container, edges: extendsTitlebar ? .top : [])
+                    .accessibilityHidden(true)
+            }
             VStack(spacing: 0) {
-                Divider().accessibilityHidden(true)
-                conversationHeader
-                Divider().accessibilityHidden(true)
-                if let provider = controller.inlineProvider {
-                    ProviderConsole(controller: controller, provider: provider).id(provider)
-                } else {
-                    nativeConversation
+                headerRow { conversationHeader }
+                ZStack {
+                    // Preserve the primary draft and the provider's live terminal when reading a worker.
+                    VStack(spacing: 0) {
+                        if let provider = controller.inlineProvider {
+                            ProviderConsole(controller: controller, provider: provider).id(provider)
+                        } else {
+                            nativeConversation
+                        }
+                    }
+                    .conversationLayer(visible: worker == nil)
+                    if let worker {
+                        WorkerConversation(controller: controller, target: worker, onSend: onWorkerMessage,
+                                           hasDraft: $hasWorkerDraft)
+                            .id(worker.id)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .background(AstraStyle.base)
+        .foregroundStyle(AstraStyle.text)
         .sheet(item: $console) { panel in
             EmbeddedConsole(controller: controller, initialText: panel.text, existingOnly: panel.existingOnly)
         }
-        .sheet(item: $worker) { selected in
-            WorkerConversation(controller: controller, target: selected, onSend: onWorkerMessage)
+        .sheet(item: $newTask) { request in
+            if let snapshot, let onWorkerMessage {
+                GraphComposeSheet(request: request, workspaceHome: snapshot.home, onSend: onWorkerMessage)
+            }
+        }
+        .alert("Finish your agent message", isPresented: $blockedSwitch) {
+            Button("OK", role: .cancel) { }
+        } message: {
+            Text(MessageComposer.draftChangeMessage)
         }
         .alert("Start a new chat?", isPresented: Binding(presenting: $newChatConfirmation),
                presenting: newChatConfirmation) { current in
@@ -121,53 +159,63 @@ struct ChatView: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: showActivity)
     }
 
+    private func headerRow<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(spacing: 0) {
+            Divider().accessibilityHidden(true)
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: WorkspaceToolbarLayout.chatHeaderHeight)
+            Divider().accessibilityHidden(true)
+        }
+    }
+
     private var conversationHeader: some View {
         HStack(spacing: 12) {
             conversationIdentity
             Spacer(minLength: 0)
-            conversationControls
+            if let worker {
+                Button("Open task details") { onWorker(worker.id) }
+                Button("Done") { selectWorker(nil) }
+            } else {
+                conversationControls
+            }
         }
         .padding(.leading, ChatLayout.columnInset)
         .padding(.trailing, WorkspaceToolbarLayout.trailingInset)
-        .frame(minHeight: WorkspaceToolbarLayout.chatHeaderHeight)
     }
 
     private var conversationIdentity: some View {
         HStack(spacing: 10) {
-            Image(systemName: "bubble.left.and.bubble.right")
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(.secondary)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(controller.conversationName ?? "Orchestrator").font(.headline).lineLimit(1)
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(controller.status.canSend ? Color.primary.opacity(0.68) : Color.secondary.opacity(0.38))
-                        .frame(width: 5, height: 5)
-                    if let provider = controller.primaryProvider {
-                        Text("\(provider.displayName) · \(controller.status.label)")
-                            .font(.caption).foregroundStyle(.secondary)
-                    } else {
-                        Text(controller.status.label).font(.caption).foregroundStyle(.secondary)
-                    }
-                    if controller.queuedCount > 0 {
-                        Text("· \(controller.queuedCount) queued").font(.caption).foregroundStyle(.secondary)
-                    }
+            Text(verbatim: worker?.task.title ?? controller.conversationName ?? "Orchestrator")
+                .font(.system(size: 19, weight: .semibold))
+                .tracking(-0.45)
+                .lineLimit(1)
+            HStack(spacing: 6) {
+                Circle().frame(width: 6, height: 6)
+                if let worker {
+                    Text(verbatim: worker.task.statusLabel)
+                } else if let provider = controller.primaryProvider {
+                    Text("\(provider.displayName) · \(controller.status.label)")
+                } else {
+                    Text(controller.status.label)
+                }
+                if worker == nil && controller.queuedCount > 0 {
+                    Text("· \(controller.queuedCount) queued")
                 }
             }
+            .font(.system(size: 12)).foregroundStyle(AstraStyle.muted).lineLimit(1)
         }
     }
 
     private var conversationControls: some View {
         HStack(spacing: 0) {
-            // Align the visible symbol strokes within the shared hit targets.
-            WorkspaceToolbarButton(symbol: "terminal", label: "Console", help: "Open the native provider console",
-                                   symbolYOffset: -0.25) {
+            WorkspaceToolbarButton(symbol: "square-terminal", label: "Console", help: "Open the native provider console") {
                 openConsole()
             }
             .accessibilityIdentifier("chat-console")
             .disabled(controller.changingConversation || (controller.status.canStart && !controller.status.hasConsoleRetry))
-            WorkspaceToolbarButton(symbol: "square.and.pencil", label: "New Chat", help: "Start a new conversation",
-                                   symbolYOffset: -1.25, action: startNewChat)
+            WorkspaceToolbarButton(symbol: "square-pen", label: "New Chat", help: "Start a new conversation",
+                                   action: startNewChat)
                 .accessibilityIdentifier("chat-new")
                 .disabled(controller.changingConversation || controller.status.isStarting ||
                           (controller.status.canStart && selectedHarness == nil))
@@ -194,7 +242,7 @@ struct ChatView: View {
                         emptyConversation
                             .frame(minHeight: geometry.size.height)
                     } else {
-                        LazyVStack(alignment: .leading, spacing: 19) {
+                        LazyVStack(alignment: .leading, spacing: 24) {
                             if controller.hasEarlierMessages {
                                 earlierMessagesButton
                             }
@@ -223,8 +271,9 @@ struct ChatView: View {
                                 }
                         }
                         .chatConversationColumn()
-                        .padding(.top, 22)
-                        .padding(.bottom, 10)
+                        .padding(.top, 30)
+                        .padding(.bottom, 20)
+                        .frame(minHeight: geometry.size.height, alignment: .top)
                     }
                 }
                 .defaultScrollAnchor(.bottom)
@@ -282,13 +331,24 @@ struct ChatView: View {
         .frame(maxWidth: .infinity)
     }
 
+    // Use the original vector at its intrinsic ratio. The status item has its own raster resource.
+    static let emptyMark: NSImage = {
+        let url = Bundle.main.url(forResource: "xpdite-logo-github-bg", withExtension: "svg")
+            ?? Bundle.module.url(forResource: "xpdite-logo-github-bg", withExtension: "svg")
+        return url.flatMap(NSImage.init(contentsOf:)) ?? AppBrand.workspaceMark
+    }()
+
     private var emptyConversation: some View {
         VStack(spacing: 10) {
-            Image(systemName: controller.status.canSend ? "bubble.left" : "link")
-                .font(.system(size: 24, weight: .light))
-                .foregroundStyle(.secondary)
-            Text(controller.status.canSend ? "Start a conversation" : controller.status.label)
-                .font(.title3.weight(.medium))
+            Image(nsImage: Self.emptyMark)
+                .renderingMode(.template)
+                .resizable().scaledToFit()
+                .foregroundStyle(.primary)
+                .frame(width: 89)
+                .accessibilityLabel("Xpdite")
+                .accessibilityIdentifier("chat-empty-mark")
+            Text(controller.status.canSend ? "What would you like to work on?" : controller.status.label)
+                .font(.system(size: 23, weight: .semibold))
             if let detail = controller.status.detail {
                 Text(detail)
                     .foregroundStyle(.secondary)
@@ -321,7 +381,7 @@ struct ChatView: View {
                     Text("Install a supported provider CLI, then reconnect.").foregroundStyle(.secondary)
                 }
                 HStack {
-                    Button("Start Fresh", action: startNewChat).buttonStyle(.borderedProminent)
+                    Button("Start Fresh", action: startNewChat).buttonStyle(AstraButtonStyle(primary: true))
                     if let onHistory {
                         Button("Resume Conversation") {
                             if let selectedHarness { onHistory(selectedHarness) }
@@ -351,70 +411,45 @@ struct ChatView: View {
         }
         .disabled(controller.changingConversation)
         .chatConversationColumn()
-        .padding(.bottom, 18)
+        .padding(.bottom, 25)
+    }
+
+    private var sidebarBrand: some View {
+        let mark = AppBrand.workspaceMark
+        let markHeight: CGFloat = 22
+        return HStack(spacing: 8) {
+            Image(nsImage: mark)
+                .renderingMode(.template)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .foregroundStyle(.primary)
+                .frame(width: markHeight * mark.size.width / mark.size.height, height: markHeight)
+                .accessibilityLabel("Xpdite")
+                .accessibilityIdentifier("chat-brand-mark")
+            Text("Multplx")
+                .font(.title3.weight(.semibold))
+                .accessibilityIdentifier("chat-brand-title")
+        }
     }
 
     private var workerSidebar: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Agents").font(.headline)
-                .padding(.horizontal, 12)
-            if workers.isEmpty {
-                Text("No agents are running")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 12)
-            }
-            ScrollView {
-                LazyVStack(spacing: 6) {
-                    ForEach(workers) { target in
-                        let agent = target.worker
-                        HStack(spacing: 8) {
-                            Button {
-                                onWorker(agent.id)
-                            } label: {
-                                HStack(alignment: .top, spacing: 8) {
-                                    Image(systemName: "circle.grid.cross")
-                                        .foregroundStyle(.secondary)
-                                        .padding(.top, 2)
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(agent.title).font(.callout.weight(.medium))
-                                            .lineLimit(2)
-                                        Text(agent.status)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                    }
-                                    Spacer(minLength: 0)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            if agent.provider?.lowercased().contains("codex") == true || target.task.chatRoute != nil {
-                                Button { worker = target } label: {
-                                    Image(systemName: "bubble.left")
-                                }
-                                .buttonStyle(.borderless)
-                                .help("Open conversation with \(agent.title)")
-                                .accessibilityLabel("Open conversation with \(agent.title)")
-                                .accessibilityIdentifier("worker-chat-" + agent.id)
-                            }
-                        }
-                        .padding(8)
-                        .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 7))
-                    }
-                }
-                .padding(.horizontal, 8)
+        VStack(alignment: .leading, spacing: 0) {
+            headerRow { sidebarBrand.padding(.horizontal, 12) }
+            ChatSidebar(snapshot: snapshot, selection: worker?.id, project: $project,
+                        select: selectWorker, showTask: onWorker, showAgents: showAgents, refresh: refresh) {
+                newTask = GraphComposeRequest(mode: .task, recipient: .orchestrator, title: "Orchestrator",
+                                              symbol: "point.3.connected.trianglepath.dotted")
             }
         }
-        .padding(.top, 16)
         .frame(width: ChatLayout.sidebarWidth)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .background {
-            Rectangle()
-                .fill(.regularMaterial.opacity(0.4))
-                .ignoresSafeArea(.container, edges: extendsTitlebar ? .top : [])
-        }
+        .background(AstraStyle.rail.ignoresSafeArea(.container, edges: extendsTitlebar ? .top : []))
+    }
+
+    private func selectWorker(_ target: WorkerChatTarget?) {
+        guard worker?.id != target?.id else { return }
+        guard !hasWorkerDraft else { blockedSwitch = true; return }
+        worker = target
     }
 
     private func openConsole(command: String? = nil) {
@@ -495,7 +530,7 @@ private struct WorkerConversation: View {
     @ObservedObject var controller: ChatController
     let target: WorkerChatTarget
     let onSend: ((String, ChatRecipient, [ChatAttachment]) async throws -> Void)?
-    @Environment(\.dismiss) private var dismiss
+    @Binding var hasDraft: Bool
     @State private var messages: [ChatMessage] = []
     @State private var replayDestination: ChatController.WorkerReplayDestination?
     @State private var outgoing: [Outgoing] = []
@@ -518,12 +553,6 @@ private struct WorkerConversation: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(worker.title).font(.headline)
-                Spacer()
-                Button("Done") { dismiss() }
-            }
-            Divider()
             if let error {
                 Label(error, systemImage: "info.circle").foregroundStyle(.secondary)
             } else if !readsTranscript {
@@ -551,7 +580,8 @@ private struct WorkerConversation: View {
             if onSend != nil, target.task.chatRoute != nil {
                 MessageComposer(placeholder: "Message \(worker.title)", editorID: "worker-composer",
                                 sendLabel: "Send to \(worker.title)", focusOnAppear: true,
-                                slash: controller.slashContext(for: .managedTask(target.task)), onSend: sendWorkerMessage)
+                                slash: controller.slashContext(for: .managedTask(target.task)),
+                                onDraftStateChanged: { hasDraft = $0 }, onSend: sendWorkerMessage)
                 .chatConversationColumn(inset: 0)
             } else {
                 Label("No direct message connection", systemImage: "bubble.left")
@@ -560,7 +590,6 @@ private struct WorkerConversation: View {
             }
         }
         .padding(22)
-        .frame(minWidth: 560, minHeight: 370)
         .onDisappear { controller.closeWorkerHistory() }
         .task(id: worker.id) {
             guard readsTranscript else { return }

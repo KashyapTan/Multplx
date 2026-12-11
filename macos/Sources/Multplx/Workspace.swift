@@ -6,9 +6,9 @@ enum SectionTab: String, CaseIterable, Identifiable {
     var id: Self { self }
     var icon: String {
         switch self {
-        case .chat: "bubble.left.and.bubble.right"
-        case .agents: "point.3.connected.trianglepath.dotted"
-        case .tasks: "checklist"
+        case .chat: "messages-square"
+        case .agents: "workflow"
+        case .tasks: "list-checks"
         }
     }
 }
@@ -179,7 +179,7 @@ struct MultplxApp: App {
         } defaultValue: {
             .main
         }
-        .defaultSize(width: 1130, height: 740)
+        .defaultSize(width: 1240, height: 800)
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .newItem) {
@@ -211,7 +211,10 @@ private struct WorkspaceView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hasChatDraft = false
     @State private var extendsChatTitlebar = true
-    @AppStorage("chatReadingWidth") private var chatReadingWidth = ChatReadingWidth.fitWindow
+    @State private var sidebarVisible = true
+    @State private var focusedAgent: String?
+    @State private var hasWorkerDraft = false
+    @AppStorage("chatReadingWidth") private var chatReadingWidth = ChatReadingWidth.comfortable
     @AppStorage("chatTextSize") private var chatTextSize = ChatLayout.defaultTextSize
 
     private var showsChat: Bool { workspace.tab == .chat && !workspace.demo && workspace.home != nil }
@@ -235,12 +238,14 @@ private struct WorkspaceView: View {
                 if !workspace.demo && workspace.home != nil {
                     let snapshot = workspace.store.snapshot
                     ChatView(controller: workspace.chat,
-                             workers: (snapshot?.active ?? []).map { WorkerChatTarget(task: $0, statePath: snapshot?.statePath) },
+                             snapshot: snapshot, sidebarVisible: sidebarVisible, project: $workspace.filter.project,
+                             showAgents: { focusedAgent = $0; workspace.tab = .agents },
+                             refresh: { await workspace.store.refresh() },
                              onWorker: workspace.showTask, onHistory: workspace.resumeConversation,
                              onWorkerMessage: workspace.send,
                              extendsTitlebar: extendsChatTitlebar,
                              isSelected: workspace.tab == .chat,
-                             hasDraft: $hasChatDraft)
+                             hasDraft: $hasChatDraft, hasWorkerDraft: $hasWorkerDraft)
                     .visibleTab(workspace.tab == .chat)
                 }
                 if let snapshot = workspace.store.snapshot {
@@ -249,7 +254,7 @@ private struct WorkspaceView: View {
                             description: Text("Open Multplx normally to connect your conversation."))
                             .visibleTab(workspace.tab == .chat)
                     }
-                    AgentGraphView(snapshot: snapshot, isReadOnly: workspace.demo, isStale: workspace.store.isStale, onMessage: workspace.send,
+                    AgentGraphView(snapshot: snapshot, focusedTask: focusedAgent, isReadOnly: workspace.demo, isStale: workspace.store.isStale, onMessage: workspace.send,
                                    onAnswer: workspace.answer, onOpenTask: workspace.showTask)
                         .visibleTab(workspace.tab == .agents)
                     TaskBrowser(snapshot: snapshot, store: workspace.store, readOnly: workspace.demo, selected: $workspace.selected,
@@ -270,17 +275,17 @@ private struct WorkspaceView: View {
         .environmentObject(workspace.chat)
         .tint(.primary)
         .background {
-            WorkspaceTitlebar(showsSidebar: showsChat) { extendsChatTitlebar = $0 }
+            WorkspaceTitlebar(showsSidebar: showsChat && sidebarVisible) { extendsChatTitlebar = $0 }
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
         .toolbar {
             if #available(macOS 26, *) {
-                ToolbarItem(placement: .navigation) { WorkspaceMark() }.sharedBackgroundVisibility(.hidden)
+                ToolbarItem(placement: .navigation) { sidebarToggle }.sharedBackgroundVisibility(.hidden)
                 ToolbarItem(placement: .principal) { workspaceNavigation }.sharedBackgroundVisibility(.hidden)
                 ToolbarItem(placement: .primaryAction) { workspaceToolbar }.sharedBackgroundVisibility(.hidden)
             } else {
-                ToolbarItem(placement: .navigation) { WorkspaceMark() }
+                ToolbarItem(placement: .navigation) { sidebarToggle }
                 ToolbarItem(placement: .principal) { workspaceNavigation }
                 ToolbarItem(placement: .primaryAction) { workspaceToolbar }
             }
@@ -296,9 +301,9 @@ private struct WorkspaceView: View {
                 }
             case .conversations(let provider):
                 if provider != .codex {
-                    ProviderHistory(provider: provider, controller: workspace.chat, hasDraft: hasChatDraft) { workspace.tab = .chat }
+                    ProviderHistory(provider: provider, controller: workspace.chat, hasDraft: hasChatDraft || hasWorkerDraft) { workspace.tab = .chat }
                 } else if let home = workspace.home {
-                    ConversationHistory(home: home, controller: workspace.chat, hasDraft: hasChatDraft) {
+                    ConversationHistory(home: home, controller: workspace.chat, hasDraft: hasChatDraft || hasWorkerDraft) {
                         workspace.tab = .chat
                     }
                 }
@@ -308,6 +313,22 @@ private struct WorkspaceView: View {
         .environment(\.chatTextSize, CGFloat(min(max(chatTextSize, ChatLayout.textSizes.lowerBound), ChatLayout.textSizes.upperBound)))
     }
 
+    @ViewBuilder private var sidebarToggle: some View {
+        if showsChat {
+            WorkspaceToolbarButton(symbol: sidebarVisible ? "panel-left" : "panel-left-open",
+                                   label: sidebarVisible ? "Hide sidebar" : "Show sidebar") {
+                sidebarVisible.toggle()
+            }
+            .keyboardShortcut("s", modifiers: [.command, .control])
+            .accessibilityIdentifier("chat-sidebar-toggle")
+            .frame(width: sidebarVisible ? 134 : WorkspaceToolbarLayout.actionWidth, alignment: .trailing)
+            // Keep AppKit's titlebar spacing out of the button's accessibility frame.
+            // Otherwise the activation point falls in the blank area left of the icon.
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Sidebar controls")
+        }
+    }
+
     private var workspaceNavigation: some View {
         WorkspaceNavigation(selection: $workspace.tab)
     }
@@ -315,24 +336,24 @@ private struct WorkspaceView: View {
     private var workspaceToolbar: some View {
         HStack(spacing: 0) {
             if workspace.store.isStale && !workspace.demo {
-                Image(systemName: "clock.badge.exclamationmark")
+                AstraIcon("clock-3")
                     .frame(width: WorkspaceToolbarLayout.actionWidth, height: WorkspaceToolbarLayout.actionHeight)
                     .help("Showing the last available workspace update")
             }
             if !workspace.demo {
-                WorkspaceToolbarButton(symbol: "clock.arrow.circlepath", label: "Conversation history") {
+                WorkspaceToolbarButton(symbol: "history", label: "Conversation history") {
                     workspace.sheet = .conversations(workspace.chat.primaryProvider ?? workspace.chat.suggestedHarness ?? .codex)
                 }
                 .accessibilityIdentifier("workspace-history")
                 .disabled(workspace.home == nil)
             }
-            WorkspaceToolbarButton(symbol: workspace.attentionCount > 0 ? "bell.badge" : "bell",
+            WorkspaceToolbarButton(symbol: "bell",
                                    label: "Workspace activity", count: workspace.attentionCount) {
                 workspace.sheet = .activity
             }
             .accessibilityIdentifier("workspace-activity")
             if !workspace.demo {
-                WorkspaceToolbarButton(symbol: "slider.horizontal.3", label: "Workspace settings") {
+                WorkspaceToolbarButton(symbol: "sliders-horizontal", label: "Workspace settings") {
                     workspace.sheet = .setup
                 }
                 .accessibilityIdentifier("workspace-setup")
@@ -351,17 +372,15 @@ private struct WorkspaceNavigation: View {
             ForEach(SectionTab.allCases) { tab in
                 Button { selection = tab } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: tab.icon)
-                            .font(.system(size: 12, weight: .medium))
-                            .frame(width: 16, height: 16)
+                        AstraIcon(tab.icon)
                         Text(tab.rawValue)
-                            .font(.callout.weight(.medium))
+                            .font(.system(size: 13, weight: .medium))
                     }
                     .foregroundStyle(selection == tab ? .primary : .secondary)
-                    .frame(width: 84, height: 26)
+                    .frame(width: 90, height: 28)
                     .background {
                         if selection == tab {
-                            RoundedRectangle(cornerRadius: WorkspaceToolbarLayout.cornerRadius).fill(.background)
+                            RoundedRectangle(cornerRadius: WorkspaceToolbarLayout.cornerRadius).fill(AstraStyle.card)
                                 .shadow(color: .black.opacity(0.12), radius: 1, y: 1)
                         }
                     }
@@ -374,7 +393,8 @@ private struct WorkspaceNavigation: View {
             }
         }
         .padding(3)
-        .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: WorkspaceToolbarLayout.cornerRadius))
+        .background(AstraStyle.hover.opacity(0.55), in: RoundedRectangle(cornerRadius: 11))
+        .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(AstraStyle.line).allowsHitTesting(false))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Workspace navigation")
     }

@@ -8,26 +8,11 @@ enum WorkspaceToolbarLayout {
     static let chatHeaderHeight: CGFloat = 47
 }
 
-struct WorkspaceMark: View {
-    var body: some View {
-        Image(nsImage: AppBrand.workspaceMark)
-            .renderingMode(.template)
-            .resizable()
-            .scaledToFit()
-            .foregroundStyle(.primary)
-            .frame(width: 36, height: 28)
-            .offset(y: -0.4)
-            .accessibilityLabel("Multplx")
-            .accessibilityIdentifier("workspace-mark")
-    }
-}
-
 struct WorkspaceToolbarButton: View {
     let symbol: String
     let label: String
     var help: String? = nil
     var count = 0
-    var symbolYOffset: CGFloat = 0
     let action: () -> Void
 
     @Environment(\.isEnabled) private var isEnabled
@@ -36,9 +21,7 @@ struct WorkspaceToolbarButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 15, weight: .medium))
-                .offset(y: symbolYOffset)
+            AstraIcon(symbol, size: 18)
                 .overlay(alignment: .topTrailing) {
                     if count > 0 {
                         Text(count > 99 ? "99+" : String(count))

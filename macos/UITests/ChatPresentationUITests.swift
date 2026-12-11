@@ -78,6 +78,34 @@ extension MultplxUITests {
     }
 
     @MainActor @objc
+    func testChatSidebarKeepsPrimaryDraftAndProvidesWorkspaceActions() throws {
+        let app = try launch(demo: false, connectedChat: true, composerGraph: true)
+        let window = app.windows["Multplx"]
+        XCTAssertTrue(window.staticTexts["Previous response"].waitForExistence(timeout: 20))
+        let toggle = window.buttons["chat-sidebar-toggle"]
+        let projects = window.buttons["chat-project-picker"]
+        let task = window.buttons["chat-new-task"]
+        XCTAssertTrue(projects.waitForExistence(timeout: 10))
+        let editor = chatElement("chat-composer", in: window)
+        editor.click()
+        editor.typeText("Keep this draft")
+        XCTAssertEqual(toggle.frame.width, 36, accuracy: 2)
+        toggle.click()
+        XCTAssertTrue(projects.waitForNonExistence(timeout: 4))
+        toggle.click()
+        XCTAssertTrue(task.waitForExistence(timeout: 4))
+        XCTAssertEqual(editor.value as? String, "Keep this draft")
+        task.click()
+        XCTAssertTrue(chatElement("graph-composer", in: app).waitForExistence(timeout: 4))
+        app.buttons["Cancel"].click()
+        XCTAssertTrue(projects.waitForExistence(timeout: 4))
+        projects.click()
+        XCTAssertTrue(app.buttons["task-project-all"].waitForExistence(timeout: 4))
+        app.buttons["task-project-all"].click()
+        XCTAssertEqual(editor.value as? String, "Keep this draft")
+    }
+
+    @MainActor @objc
     func testChatLoadsEarlierMessagesInOrder() throws {
         let app = try launch(demo: false, connectedChat: true, extraEnvironment: ["MX_TEST_NATIVE_OLDER_PAGE": "1"])
         let window = app.windows["Multplx"]
@@ -154,7 +182,7 @@ extension MultplxUITests {
         dismissChatAppearance(in: app)
         let expanded = composer.frame
         let defaultTextHeight = response.frame.height
-        XCTAssertGreaterThan(expanded.width, window.frame.width - 285)
+        XCTAssertGreaterThan(expanded.width, window.frame.width - 315)
 
         let copy = chatElement("chat-message-assistant", in: window).buttons["chat-message-copy"]
         XCTAssertTrue(copy.isHittable)
@@ -176,7 +204,7 @@ extension MultplxUITests {
         app.terminate()
         app.launch()
         XCTAssertTrue(response.waitForExistence(timeout: 20))
-        XCTAssertEqual(composer.frame.width, min(window.frame.width - 265, 600), accuracy: 4)
+        XCTAssertEqual(composer.frame.width, min(window.frame.width - 295, 600), accuracy: 4)
         XCTAssertGreaterThan(response.frame.height, defaultTextHeight)
         appearance.click()
         XCTAssertTrue(reset.waitForExistence(timeout: 4))
@@ -196,8 +224,8 @@ extension MultplxUITests {
         XCTAssertTrue(request.isHittable)
         XCTAssertTrue(window.toolbars.buttons["workspace-setup"].isHittable)
         let composer = chatElement("chat-composer-container", in: window)
-        XCTAssertEqual(request.frame.minX, response.frame.minX, accuracy: 2)
-        XCTAssertEqual(request.frame.minX, composer.frame.minX + 16, accuracy: 2)
+        XCTAssertEqual(request.frame.minX, response.frame.minX + 20, accuracy: 2)
+        XCTAssertEqual(response.frame.minX, composer.frame.minX, accuracy: 2)
 
         let screenshot = window.screenshot()
         captureChat(screenshot, name: "Chat · dark · aligned user and assistant messages")
@@ -213,7 +241,7 @@ extension MultplxUITests {
         XCTAssertGreaterThan(try brightness(x: emptySpaceX, y: userY), try brightness(x: emptySpaceX, y: assistantY) + 0.025)
 
         // The chat split has the same x coordinate within the title bar and the transcript.
-        let splitX = Int(217 * scale)
+        let splitX = Int(247 * scale)
         for height in [12, 28, 82] {
             let y = Int(CGFloat(height) * scale)
             let rule = try (splitX - 2...splitX + 2).map { try brightness(x: $0, y: y) }.max()
@@ -224,23 +252,49 @@ extension MultplxUITests {
 
     @MainActor @objc
     func testChatKeepsItsNavigationAndHeaderActionsThroughFullScreen() throws {
-        let app = try launch(demo: false, connectedChat: true, extraEnvironment: chatAppearance(dark: true))
+        try verifyChatBrandingThroughFullScreen(dark: true)
+    }
+
+    @MainActor @objc
+    func testLightChatKeepsTheSidebarBrandThroughFullScreen() throws {
+        try verifyChatBrandingThroughFullScreen(dark: false)
+    }
+
+    @MainActor
+    private func verifyChatBrandingThroughFullScreen(dark: Bool) throws {
+        let app = try launch(demo: false, connectedChat: true, extraEnvironment: chatAppearance(dark: dark))
         let window = app.windows["Multplx"]
         let response = window.staticTexts["Previous response"]
         XCTAssertTrue(response.waitForExistence(timeout: 20))
         let windowedSize = window.frame.size
         let console = window.buttons["chat-console"]
         let newChat = window.buttons["chat-new"]
-        let chat = app.toolbars.buttons["workspace-tab-chat"].firstMatch
-        let mark = chatElement("workspace-mark", in: app)
+        let agents = chatElement("chat-agents-heading", in: window)
+        let mark = chatElement("chat-brand-mark", in: window)
+        let title = chatElement("chat-brand-title", in: window)
         let view = app.menuBars.menuBarItems["View"]
+        let appearance = dark ? "dark" : "light"
 
         func checkChatHeader() {
             XCTAssertTrue(response.waitForExistence(timeout: 6))
             assertCenteredNavigation(in: app)
             XCTAssertTrue(mark.exists)
             XCTAssertEqual(window.title, "Multplx")
-            XCTAssertLessThan(mark.frame.maxX, chat.frame.minX)
+            XCTAssertTrue(agents.exists)
+            XCTAssertTrue(title.exists)
+            XCTAssertEqual(title.value as? String ?? title.label, "Multplx")
+            XCTAssertEqual(mark.frame.minX - window.frame.minX, 12, accuracy: 2)
+            XCTAssertEqual(mark.frame.height, 22, accuracy: 1)
+            XCTAssertEqual(mark.frame.midY, console.frame.midY, accuracy: 1)
+            XCTAssertEqual(title.frame.midY, newChat.frame.midY, accuracy: 1)
+            XCTAssertGreaterThanOrEqual(agents.frame.minY - mark.frame.midY, 32)
+            XCTAssertEqual(mark.frame.width, mark.frame.height * 579 / 400, accuracy: 2)
+            XCTAssertLessThan(mark.frame.maxX, title.frame.minX)
+            XCTAssertEqual(mark.frame.midY, title.frame.midY, accuracy: 2)
+            XCTAssertLessThan(mark.frame.maxY, agents.frame.minY)
+            XCTAssertEqual(mark.frame.minX, agents.frame.minX, accuracy: 2)
+            XCTAssertEqual(app.toolbars.descendants(matching: .any).matching(identifier: "chat-brand-mark").count, 0)
+            XCTAssertFalse(chatElement("workspace-mark", in: app).exists)
             XCTAssertFalse(window.staticTexts["MULTPLX"].exists)
             XCTAssertTrue(console.isHittable)
             XCTAssertTrue(newChat.isHittable)
@@ -248,6 +302,8 @@ extension MultplxUITests {
             XCTAssertEqual(console.frame.midY, newChat.frame.midY, accuracy: 2)
         }
 
+        checkChatHeader()
+        captureChat(window.screenshot(), name: "Chat · \(appearance) · windowed sidebar brand")
         view.click()
         let enterFullScreen = view.menuItems["Enter Full Screen"]
         XCTAssertTrue(enterFullScreen.waitForExistence(timeout: 4))
@@ -257,14 +313,16 @@ extension MultplxUITests {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [resized], timeout: 8), .completed)
         checkChatHeader()
-        captureChat(window.screenshot(), name: "Chat · full screen")
+        captureChat(window.screenshot(), name: "Chat · \(appearance) · full-screen sidebar brand")
 
         app.typeKey("2", modifierFlags: .command)
         XCTAssertTrue(window.staticTexts["Agent hierarchy"].waitForExistence(timeout: 5))
-        XCTAssertTrue(mark.exists)
+        XCTAssertFalse(mark.exists)
+        XCTAssertFalse(title.exists)
         app.typeKey("3", modifierFlags: .command)
         XCTAssertTrue(window.textFields["task-search"].waitForExistence(timeout: 5))
-        XCTAssertTrue(mark.exists)
+        XCTAssertFalse(mark.exists)
+        XCTAssertFalse(title.exists)
         app.typeKey("1", modifierFlags: .command)
         checkChatHeader()
     }

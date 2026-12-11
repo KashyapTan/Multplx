@@ -10,6 +10,7 @@ let package = Package(
     targets: [
         .executableTarget(name: "Multplx", dependencies: ["SwiftTerm"], resources: [
             .copy("Resources/xpdite-logo-github-bg.svg"),
+            .copy("Resources/NativeKit"),
             .copy("Resources/Reservoir")
         ]),
         .testTarget(name: "MultplxTests", dependencies: ["Multplx"])

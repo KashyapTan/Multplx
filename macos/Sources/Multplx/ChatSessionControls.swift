@@ -40,16 +40,8 @@ struct ChatSessionControls: View {
         Button {
             contextPinned = !contextPinned
         } label: {
-            ZStack {
-                Circle().strokeBorder(.secondary.opacity(0.55), lineWidth: 2)
-                if let contextFraction {
-                    Circle().trim(from: 0, to: min(contextFraction, 1))
-                        .stroke(.primary, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                        .padding(1)
-                }
-            }
-            .frame(width: 15, height: 15)
+            AstraIcon("chart-pie", size: 16)
+                .foregroundStyle(AstraStyle.muted)
             .frame(width: 29, height: 30)
             .contentShape(Rectangle())
         }
@@ -109,12 +101,16 @@ struct ChatSessionControls: View {
             contextPresented = false
             openSetting = setting
         } label: {
-            Text(verbatim: label)
-                .lineLimit(1)
-                .padding(.horizontal, 4)
-                .frame(minHeight: 30)
-                .contentShape(Rectangle())
-                .foregroundStyle(setting == .effort ? Color.accentColor : Color.primary)
+            HStack(spacing: 5) {
+                if setting == .permissions { AstraIcon("shield-check", size: 16) }
+                Text(verbatim: label).lineLimit(1)
+                if setting != .permissions { AstraIcon("chevron-down", size: 12) }
+            }
+            .font(.system(size: 13, weight: .medium))
+            .padding(.horizontal, 7)
+            .frame(minHeight: 30)
+            .contentShape(Rectangle())
+            .foregroundStyle(AstraStyle.muted)
         }
         .disabled(slash == nil || pickerClosing)
         .accessibilityLabel(setting.title)

@@ -16,14 +16,14 @@ enum ChatReadingWidth: String, CaseIterable, Identifiable {
     var maximum: CGFloat {
         switch self {
         case .fitWindow: .infinity
-        case .comfortable: 780
+        case .comfortable: 760
         case .compact: 600
         }
     }
 }
 
 enum ChatLayout {
-    static let sidebarWidth: CGFloat = 217
+    static let sidebarWidth: CGFloat = 247
     static let columnInset: CGFloat = 24
     static let defaultTextSize = 16
     static let textSizes = 12...24
@@ -101,7 +101,7 @@ struct WorkspaceTitlebar: NSViewRepresentable {
         }
 
         private func updateWindow() {
-            // The workspace toolbar supplies the visible mark. Keep NSWindow.title for system UI.
+            // Keep the visible title bar clear while retaining NSWindow.title for system UI.
             if let window = observedWindow, window.titleVisibility != .hidden {
                 window.titleVisibility = .hidden
             }
@@ -138,7 +138,7 @@ struct WorkspaceTitlebar: NSViewRepresentable {
 }
 
 private enum ChatReadingWidthKey: EnvironmentKey {
-    static let defaultValue = ChatReadingWidth.fitWindow
+    static let defaultValue = ChatReadingWidth.comfortable
 }
 
 private enum ChatTextSizeKey: EnvironmentKey {
@@ -184,7 +184,7 @@ extension Binding where Value == Bool {
 }
 
 struct ChatAppearanceSettings: View {
-    @AppStorage("chatReadingWidth") private var width = ChatReadingWidth.fitWindow
+    @AppStorage("chatReadingWidth") private var width = ChatReadingWidth.comfortable
     @AppStorage("chatTextSize") private var textSize = ChatLayout.defaultTextSize
 
     var body: some View {
@@ -311,28 +311,17 @@ private struct ChatMessageView<Actions: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            VStack(alignment: .leading, spacing: 9) {
+            VStack(alignment: .leading, spacing: 14) {
                 if isUser {
                     if !message.text.isEmpty {
                         Text(verbatim: message.text)
                             .font(.system(size: textSize))
                             .foregroundStyle(.primary)
-                            .lineSpacing(textSize * 0.24)
+                            .lineSpacing(textSize * 0.32)
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 } else {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(verbatim: assistant)
-                            .font(.system(size: max(13, textSize - 1), weight: .semibold))
-                        if let model = message.model {
-                            Text(verbatim: model)
-                                .font(.system(size: max(12, textSize - 3)))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("chat-message-attribution")
                     if let activity = group.activity {
                         ChatWorkView(turn: activity).id(activity.id)
                     }
@@ -347,12 +336,12 @@ private struct ChatMessageView<Actions: View>: View {
                 }
                 ChatImageCount(count: message.historicalImages.count)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, isUser ? 13 : 3)
+            .padding(.horizontal, isUser ? 20 : 0)
+            .padding(.vertical, isUser ? 16 : 3)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background {
                 if isUser {
-                    RoundedRectangle(cornerRadius: 10).fill(.primary.opacity(0.065))
+                    RoundedRectangle(cornerRadius: 15).fill(AstraStyle.hover)
                 }
             }
             if isUser || group.hasAnswer { footer }
@@ -378,11 +367,15 @@ private struct ChatMessageView<Actions: View>: View {
             } else {
                 copyButton
                 timestamp
+                if let model = message.model {
+                    Text(verbatim: model).lineLimit(1).font(.system(size: 12))
+                        .accessibilityIdentifier("chat-message-attribution")
+                }
             }
         }
         .buttonStyle(.borderless)
         .foregroundStyle(.secondary)
-        .padding(.horizontal, 14)
+        .padding(.horizontal, isUser ? 5 : 0)
         .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
     }
 
@@ -403,7 +396,7 @@ private struct ChatMessageView<Actions: View>: View {
                 NSPasteboard.general.clearContents()
                 copied = NSPasteboard.general.setString(group.copyText, forType: .string)
             } label: {
-                Image(systemName: copied ? "checkmark" : "document.on.document")
+                AstraIcon(copied ? "check" : "copy", size: 14)
                     .frame(width: 22, height: 24)
                     .contentShape(Rectangle())
             }
