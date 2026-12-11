@@ -665,6 +665,9 @@ private struct ComposerTextInput: NSViewRepresentable {
         context.coordinator.parent = self
         editor.onAttachments = onAttachments
         editor.isEditable = context.environment.isEnabled
+        // AppKit's plain text view can report disabled even while accepting keyboard input.
+        editor.setAccessibilityEnabled(editor.isEditable)
+        scroll.setAccessibilityEnabled(editor.isEditable)
         if editor.font?.pointSize != textSize { editor.font = .systemFont(ofSize: textSize) }
         if editor.string != text {
             editor.string = text

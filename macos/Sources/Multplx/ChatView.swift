@@ -11,6 +11,17 @@ struct WorkerChatTarget: Identifiable {
     }
 }
 
+extension View {
+    /// Keep drafts and provider sessions mounted, but expose only the active conversation to VoiceOver.
+    func conversationLayer(visible: Bool) -> some View {
+        opacity(visible ? 1 : 0)
+            .allowsHitTesting(visible)
+            .disabled(!visible)
+            .accessibilityElement(children: .contain)
+            .accessibilityHidden(!visible)
+    }
+}
+
 struct ChatView: View {
     @ObservedObject var controller: ChatController
     let snapshot: PortfolioSnapshot?
@@ -70,10 +81,7 @@ struct ChatView: View {
                             nativeConversation
                         }
                     }
-                    .opacity(worker == nil ? 1 : 0)
-                    .accessibilityHidden(worker != nil)
-                    .allowsHitTesting(worker == nil)
-                    .disabled(worker != nil)
+                    .conversationLayer(visible: worker == nil)
                     if let worker {
                         WorkerConversation(controller: controller, target: worker, onSend: onWorkerMessage,
                                            hasDraft: $hasWorkerDraft)
