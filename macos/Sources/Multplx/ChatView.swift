@@ -323,9 +323,22 @@ struct ChatView: View {
         .frame(maxWidth: .infinity)
     }
 
+    // Use the original vector at its intrinsic ratio. The status item has its own raster resource.
+    static let emptyMark: NSImage = {
+        let url = Bundle.main.url(forResource: "xpdite-logo-github-bg", withExtension: "svg")
+            ?? Bundle.module.url(forResource: "xpdite-logo-github-bg", withExtension: "svg")
+        return url.flatMap(NSImage.init(contentsOf:)) ?? AppBrand.workspaceMark
+    }()
+
     private var emptyConversation: some View {
         VStack(spacing: 10) {
-            AstraAvatar(role: "Orchestrator", id: GraphModel.rootID, size: 89)
+            Image(nsImage: Self.emptyMark)
+                .renderingMode(.template)
+                .resizable().scaledToFit()
+                .foregroundStyle(.primary)
+                .frame(width: 89)
+                .accessibilityLabel("Xpdite")
+                .accessibilityIdentifier("chat-empty-mark")
             Text(controller.status.canSend ? "What would you like to work on?" : controller.status.label)
                 .font(.system(size: 23, weight: .semibold))
             if let detail = controller.status.detail {

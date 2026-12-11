@@ -8,6 +8,7 @@ import Testing
         let image = try #require(AstraResources.image("Icons/\(name).svg"))
         #expect(image.size == NSSize(width: 24, height: 24))
     }
+    #expect(ChatView.emptyMark.size == NSSize(width: 579, height: 400))
     let root = AstraAvatar(role: "Orchestrator", id: GraphModel.rootID)
     #expect(root.asset == "orchestrator")
     let coordinator = AstraAvatar(role: "Coordinator", id: "team")

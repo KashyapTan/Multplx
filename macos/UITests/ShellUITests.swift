@@ -216,7 +216,14 @@ extension MultplxUITests {
         let confirmNew = window.sheets.buttons["Start New Chat"]
         XCTAssertTrue(confirmNew.waitForExistence(timeout: 5))
         confirmNew.click()
-        XCTAssertTrue(window.staticTexts["What would you like to work on?"].waitForExistence(timeout: 12))
+        let heading = window.staticTexts["What would you like to work on?"]
+        XCTAssertTrue(heading.waitForExistence(timeout: 12))
+        let mark = window.descendants(matching: .any).matching(identifier: "chat-empty-mark").firstMatch
+        XCTAssertTrue(mark.waitForExistence(timeout: 4))
+        XCTAssertEqual(mark.frame.midX, heading.frame.midX, accuracy: 1)
+        XCTAssertEqual(mark.frame.width, 89, accuracy: 1)
+        XCTAssertEqual(mark.frame.height, 89 * 400 / 579.0, accuracy: 1)
+        XCTAssertLessThan(mark.frame.maxY, heading.frame.minY)
         XCTAssertFalse(window.staticTexts["Resumed conversation response"].exists)
         XCTAssertFalse(app.staticTexts["Conversations"].exists)
     }
