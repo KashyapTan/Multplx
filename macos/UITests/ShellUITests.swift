@@ -30,7 +30,11 @@ extension MultplxUITests {
         capture(XCUIScreen.main.screenshot(), named: "Multplx menu bar · completed work")
         completed.click()
         XCTAssertTrue(workspace.waitForExistence(timeout: 5))
-        XCTAssertTrue(workspace.staticTexts["Document local setup"].firstMatch.waitForExistence(timeout: 5))
+        let title = "Document local setup"
+        let heading = app.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", title, title)).firstMatch
+        XCTAssertTrue(heading.waitForExistence(timeout: 5))
+        let completedRow = app.buttons["task-row-/sample/Multplx#task:docs"]
+        XCTAssertTrue(completedRow.isSelected)
         let activeTab = workspace.buttons["workspace-tab-tasks"]
         XCTAssertTrue(activeTab.isSelected)
         XCTAssertTrue(activeTab.isHittable)
@@ -210,8 +214,9 @@ extension MultplxUITests {
         XCTAssertTrue(agent.waitForExistence(timeout: 10))
         agent.click()
         XCTAssertTrue(worker.waitForExistence(timeout: 5))
-        worker.click()
-        worker.typeText("Worker draft")
+        clickWorkerComposer(worker, in: app)
+        app.typeText("Worker draft")
+        XCTAssertEqual(worker.value as? String, "Worker draft")
         history.click()
         let current = historySheet.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Latest conversation")).firstMatch
         XCTAssertTrue(current.waitForExistence(timeout: 10))
@@ -226,9 +231,9 @@ extension MultplxUITests {
         window.buttons["Return to agent draft"].click()
         XCTAssertTrue(worker.waitForExistence(timeout: 5))
         XCTAssertEqual(worker.value as? String, "Worker draft")
-        worker.click()
-        worker.typeKey("a", modifierFlags: .command)
-        worker.typeKey(XCUIKeyboardKey.delete.rawValue, modifierFlags: [])
+        clickWorkerComposer(worker, in: app)
+        app.typeKey("a", modifierFlags: .command)
+        app.typeKey(XCUIKeyboardKey.delete.rawValue, modifierFlags: [])
 
         history.click()
         XCTAssertTrue(historySheet.waitForExistence(timeout: 5))
