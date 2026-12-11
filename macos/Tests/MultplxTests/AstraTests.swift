@@ -4,7 +4,7 @@ import Testing
 
 @Test @MainActor func astraLoadsNativeArtworkForChatAndSidebar() throws {
     for name in ["messages-square", "workflow", "list-checks", "square-terminal", "square-pen", "panel-left",
-                 "network", "history", "plus", "square-slash", "shield-check", "chart-pie", "clock-3", "files"] {
+                 "coding-agent", "network", "history", "plus", "square-slash", "shield-check", "chart-pie", "clock-3", "files"] {
         let image = try #require(AstraResources.image("Icons/\(name).svg"))
         #expect(image.size == NSSize(width: 24, height: 24))
     }

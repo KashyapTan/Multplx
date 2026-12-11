@@ -183,7 +183,7 @@ private struct WorkStep: View {
 
     private var symbol: String {
         switch entry.kind {
-        case .agent: "network"
+        case .agent: "coding-agent"
         case .reasoning: "circle-info"
         case .commentary: "message-square"
         case .command: "terminal"
@@ -244,11 +244,7 @@ private struct WorkStep: View {
 
     private var title: some View {
         HStack(spacing: 7) {
-            if entry.kind == .agent {
-                AstraAvatar(role: "Worker", id: entry.id, size: 20)
-            } else {
-                AstraIcon(symbol, size: 16)
-            }
+            AstraIcon(symbol, size: 16)
             Text(verbatim: stepLabel).fontWeight(.medium).lineLimit(1)
             if entry.kind != .reasoning, let preview = entry.detail?.split(separator: "\n").first {
                 Text(verbatim: String(preview))
