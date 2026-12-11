@@ -4,6 +4,65 @@ Install the full runtime once, register a repository and start one orchestrator 
 You do not need a prebuilt release archive.
 [Documentation index](README.md) · [Human command reference](commands.md) · [User guide](user-guide.md).
 
+## Install with Homebrew
+
+On macOS 14 or later, use current Homebrew and Xcode or Command Line Tools with Swift 6.2 or newer.
+Check `swift --version` first.
+Homebrew builds and signs the app locally for your Mac, installs the Rust build dependency and supplies Git, GitHub CLI, `jq` and `tmux`.
+Allow several minutes for each build.
+Install and authenticate your chosen agent CLI separately.
+
+Before switching, check `type -a multplx mx` for older installations.
+If the unrelated Homebrew `mx` formula is linked, resolve that name conflict before proceeding.
+Avoid forcing an overwrite.
+For a previous Multplx installer, quit the app, finish active sessions and use the old `mx launcher-install --uninstall` with the original installation paths.
+This preserves the operational home and repositories.
+If you configured a custom operational home, keep your existing installation until you have planned its migration.
+A Homebrew installation uses the default home under `~/.local/share/multplx/home` or the corresponding `XDG_DATA_HOME` location.
+Finder and your shell must use the same XDG locations.
+
+Add [our tap](https://github.com/KashyapTan/homebrew-multplx) once and [trust just its formula](https://docs.brew.sh/Tap-Trust).
+
+```sh
+brew tap kashyaptan/multplx
+brew trust --formula kashyaptan/multplx/multplx
+brew install multplx
+multplx paths
+multplx --app
+```
+
+Alternatively, `brew install kashyaptan/multplx/multplx` adds the tap and trusts this formula on first install.
+Run `multplx` for the terminal workspace or `mx --help` to explore the coordination commands.
+Homebrew keeps the Mac app in its prefix.
+For a Finder shortcut, create a link to the stable path only if the destination is free.
+
+```sh
+mkdir -p "$HOME/Applications"
+link="$HOME/Applications/Multplx.app"
+if [ ! -e "$link" ] && [ ! -L "$link" ]; then
+  ln -s "$(brew --prefix multplx)/libexec/Multplx.app" "$link"
+fi
+```
+
+Quit the app and finish managed sessions before updating.
+
+```sh
+brew update
+brew upgrade multplx
+multplx paths
+```
+
+The formula tracks successful builds of `main`.
+The first app or terminal launch after a change runs the bundled transactional installer and preserves your projects and home.
+It refuses to adopt a different installation or run mismatched assets.
+If an upgrade needs confirmation, review it in the terminal or use **Workspace settings** in the app.
+Homebrew owns both public commands and the bundle.
+Per-user executables live under the data directory in `multplx/brew-bin` and do not need to be added to your shell path.
+
+To remove the per-user runtime, run `mx launcher-install --uninstall` before `brew uninstall multplx`.
+Removing the formula alone leaves per-user files in place.
+Remove the optional Finder shortcut separately if you created it.
+
 ## Prerequisites
 
 Use macOS or Linux with Bash, Git and current stable Rust/Cargo for the source build.

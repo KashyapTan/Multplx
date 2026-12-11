@@ -100,6 +100,24 @@ Tests that need a real optional backend or an explicit opt-in (real herdr/cmux s
 Timeout increases, reduced fault matrices, retries, and new skips are not test-performance fixes.
 The [Herdr backend guide](docs/herdr-backend.md#destructive-lab-safety) owns the lane's isolation boundary, while [runtime backend verification](docs/verification/runtime-backends.md#herdr) owns active empirical evidence; live harness credential tests remain opt-in.
 
+## Homebrew releases
+
+The [first-party tap](https://github.com/KashyapTan/homebrew-multplx) tracks the full app and command-line tools together.
+CI installs the formula on a disposable Mac using the exact checkout archive for pull requests and GitHub’s checksummed commit archive for pushes.
+Only a successful push build on `KashyapTan/Multplx` branch `main` can publish.
+The formula version counts first-parent commits on that branch so every merge advances it independently of the Cargo version.
+The publishing job runs in the `homebrew` environment, restricted to branch `main`.
+Keep `HOMEBREW_TAP_DEPLOY_KEY` there as a write-enabled SSH deploy key for the tap repository alone.
+Rotate that key in the tap’s Deploy keys settings and replace the environment secret together.
+Review changes to the [GitHub SSH host key fingerprint](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints) before changing the pin.
+
+[CI](.github/workflows/ci.yml) tests the formula and passes its source SHA-256 to a fresh publication job without sharing build credentials.
+Keep all required test jobs in the publication dependencies when adding lanes.
+The job updates only `Formula/multplx.rb` on the tap’s `tap` branch.
+Concurrent pushes use fast-forward updates and an ancestry check to prevent a delayed run from downgrading the tap.
+Rerun a failed job on the original main push after resolving the cause.
+If GitHub changes the archive bytes for an existing commit, verify the source and ship a new checked main revision.
+
 ## Questions
 
 Open a [GitHub issue](https://github.com/KashyapTan/Multplx/issues) for a bug, question, or concrete proposal.

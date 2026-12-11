@@ -2,11 +2,16 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 case "${1:-}" in
-  ""|--install) ;;
-  *) echo "Usage: ./macos/build.sh [--install]" >&2; exit 2 ;;
+  ""|--install|--homebrew) ;;
+  *) echo "Usage: ./macos/build.sh [--install|--homebrew]" >&2; exit 2 ;;
 esac
-swift build -c release
-bin=$(swift build -c release --show-bin-path)
+swift_args=(-c release)
+if [[ ${1:-} == --homebrew ]]; then
+  # Homebrew already sandboxes this build. macOS rejects nested sandboxes.
+  swift_args+=(--force-resolved-versions --disable-sandbox)
+fi
+swift build "${swift_args[@]}"
+bin=$(swift build "${swift_args[@]}" --show-bin-path)
 root=$(git rev-parse --show-toplevel)
 cargo build --manifest-path "$root/Cargo.toml" --release --workspace --locked --target-dir "$root/target"
 output="$PWD/dist"
@@ -29,6 +34,12 @@ cp Sources/Multplx/Resources/xpdite-logo-github-bg.svg "$app/Contents/Resources/
 cp -R Sources/Multplx/Resources/Reservoir "$app/Contents/Resources/"
 "$root/bin/mx-release-package.sh" "$stage/package" "$root/target/release/mx"
 cp "$stage/package.tar.gz" RuntimeSetup.sh "$app/Contents/Resources/"
+if [[ ${1:-} == --homebrew ]]; then
+  resources="$app/Contents/Resources"
+  cp "$stage/package/SHA256SUMS" "$resources/"
+  cp Homebrew.sh "$resources/multplx"
+  cp Homebrew.sh "$resources/mx"
+fi
 cp .build/checkouts/SwiftTerm/LICENSE "$app/Contents/Resources/SwiftTerm-LICENSE"
 swift Icon.swift "$app/Contents/Resources/xpdite-logo-github-bg.svg" "$stage/Multplx.iconset" \
   "$app/Contents/Resources/StatusLogo.png"

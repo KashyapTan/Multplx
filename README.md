@@ -68,6 +68,22 @@ Missing, partial and stale observations are shown explicitly; an unobserved agen
 
 ## Getting Started
 
+### Homebrew on macOS
+
+Install the native app, `multplx` and `mx` together from [our tap](https://github.com/KashyapTan/homebrew-multplx).
+You need Xcode or Command Line Tools with Swift 6.2 or newer.
+[Check existing installations](./docs/getting-started.md#install-with-homebrew) before switching.
+
+```sh
+brew tap kashyaptan/multplx
+brew trust --formula kashyaptan/multplx/multplx
+brew install multplx
+multplx --app
+```
+
+Run `multplx` for the terminal workspace.
+Quit the app and finish active sessions before running `brew update && brew upgrade multplx`.
+
 ### Native Mac app
 
 On macOS, build and install the Swift app with `./macos/build.sh --install`, then open **Multplx** in Applications.

@@ -9,7 +9,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Let every merge finish. Pull requests still cancel superseded runs.
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -718,3 +719,52 @@ jobs:
             printf '%s\n' "$tracked"
             exit 1
           fi
+
+  homebrew:
+    name: Homebrew full installation
+    runs-on: macos-latest
+    timeout-minutes: 30
+    outputs:
+      digest: ${{ steps.package.outputs.digest }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test idempotent and out-of-order publication against local Git remotes
+        run: packaging/homebrew/test-publication.sh
+      - name: Build and exercise the formula in a disposable tap
+        id: package
+        run: packaging/homebrew/check.sh
+
+  publish-homebrew:
+    name: Publish Homebrew formula
+    if: github.event_name == 'push' && github.repository == 'KashyapTan/Multplx' && github.ref == 'refs/heads/main'
+    needs:
+      - homebrew
+      - mac-app
+      - mac-pi
+      - rust
+      - rust-macos-boundaries
+      - rust-advisories
+      - rust-coverage
+      - test-coverage
+      - tests-portable-parallel-1
+      - tests-portable-parallel-2
+      - tests-portable-serial
+      - tests-herdr
+      - tests-timing-aggregate
+      - invariants
+    runs-on: ubuntu-latest
+    environment: homebrew
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Advance the tap after every required check passes
+        env:
+          DIGEST: ${{ needs.homebrew.outputs.digest }}
+          HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+        run: packaging/homebrew/publish.sh
