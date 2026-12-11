@@ -106,8 +106,12 @@ The console sheet adapts to the available space on the display and follows the a
 Under **Chat appearance** in **Workspace settings**, pick **Fit Window**, **Comfortable**, or **Compact** and set the chat text size between 12 and 24 points.
 Click the point size to reset it to 16 points.
 Multplx remembers these preferences and uses them in the main conversation, worker chats, and saved conversation previews.
-Message rows show timestamps when available and label assistant responses with the model reported for that turn.
-Use the copy button below a message to copy its text.
+Assistant responses show the model and timestamp when available.
+Expand **Worked for** above an answer to see the provider’s updates, tool calls, agent activity and reasoning summaries.
+The label shows a step count when the provider omits the duration.
+Expand a step to read its details or command output.
+The answer stays visible and its copy button copies only the answer.
+When a transcript is available above a provider terminal, drag the divider to resize it or choose **Hide Transcript** to give the CLI more room.
 In a live native Codex chat, scroll to the top and choose **Load earlier messages** when more history is available.
 The app keeps your current place as it adds the older page above it.
 In worker chats and saved conversation previews, scroll up to see earlier messages from the verified transcript.
