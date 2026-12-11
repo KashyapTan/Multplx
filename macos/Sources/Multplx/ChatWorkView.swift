@@ -45,7 +45,6 @@ struct ChatWorkView: View {
                 } else {
                     WorkDisclosure(expanded: $expanded, identifier: "chat-work") { summary }
                 }
-                Rectangle().fill(.primary.opacity(0.10)).frame(height: 1).accessibilityHidden(true)
             }
             if expanded {
                 VStack(alignment: .leading, spacing: 5) {
@@ -53,12 +52,12 @@ struct ChatWorkView: View {
                         WorkStep(entry: entry)
                     }
                 }
-                .padding(.leading, 15)
-                .overlay(alignment: .leading) { Rectangle().fill(.primary.opacity(0.12)).frame(width: 1).padding(.leading, 4) }
+                .padding(.leading, 25)
+                .overlay(alignment: .leading) { Rectangle().fill(.primary.opacity(0.12)).frame(width: 1).padding(.leading, 7) }
                 .padding(.bottom, 6)
             }
         }
-        .font(.system(size: max(12, textSize - 2)))
+        .font(.system(size: max(12, textSize - 3), weight: .medium))
     }
 
     @ViewBuilder private var summary: some View {
@@ -76,7 +75,9 @@ struct ChatWorkView: View {
             if turn.status == .running {
                 ProgressView().controlSize(.mini)
             } else if turn.status == .failed || turn.status == .interrupted {
-                Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
+                AstraIcon("circle-alert").foregroundStyle(.orange)
+            } else {
+                AstraIcon("clock-3", size: 14)
             }
             Text(verbatim: ChatWorkLabel.summary(turn, now: now))
                 .monospacedDigit()
@@ -101,10 +102,7 @@ private struct WorkDisclosure<Label: View>: View {
         } label: {
             HStack(spacing: 7) {
                 label()
-                Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .frame(width: 12)
-                    .accessibilityHidden(true)
+                AstraIcon(expanded ? "chevron-down" : "chevron-right", size: 13)
             }
             .frame(minHeight: 25)
             .contentShape(Rectangle())
@@ -112,7 +110,7 @@ private struct WorkDisclosure<Label: View>: View {
         .buttonStyle(.plain)
         .focused($focused)
         .onHover { hovering = $0 }
-        .foregroundStyle(hovering || focused ? Color.primary : Color.secondary)
+        .foregroundStyle(hovering || focused ? AstraStyle.text : AstraStyle.muted)
         .accessibilityValue(expanded ? "Expanded" : "Collapsed")
         .accessibilityIdentifier(identifier)
         .help(expanded ? "Hide details" : "Show details")
@@ -126,11 +124,11 @@ private struct WorkStep: View {
 
     private var symbol: String {
         switch entry.kind {
-        case .agent: "person.2"
-        case .reasoning: "lightbulb"
-        case .commentary: "text.bubble"
+        case .agent: "network"
+        case .reasoning: "circle-info"
+        case .commentary: "message-square"
         case .command: "terminal"
-        case .tool: "wrench.and.screwdriver"
+        case .tool: "files"
         }
     }
 
@@ -187,7 +185,11 @@ private struct WorkStep: View {
 
     private var title: some View {
         HStack(spacing: 7) {
-            Image(systemName: symbol).frame(width: 17).accessibilityHidden(true)
+            if entry.kind == .agent {
+                AstraAvatar(role: "Worker", id: entry.id, size: 20)
+            } else {
+                AstraIcon(symbol, size: 16)
+            }
             Text(verbatim: stepLabel).fontWeight(.medium).lineLimit(1)
             if entry.kind != .reasoning, let preview = entry.detail?.split(separator: "\n").first {
                 Text(verbatim: String(preview))

@@ -86,7 +86,7 @@ struct MessageComposer: View {
         }
         return slash.terminalSuggestions ? HarnessSlashCatalog.suggestions(for: slash.provider, input: draft) : []
     }
-    private var cornerRadius: CGFloat { layout.isPrimary ? 16 : 13 }
+    private var cornerRadius: CGFloat { layout.isPrimary ? 20 : 13 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -102,8 +102,12 @@ struct MessageComposer: View {
                 }
                 inputArea
             }
-            .padding(8)
-            .background(.primary.opacity(layout.isPrimary ? 0.055 : 0.035), in: RoundedRectangle(cornerRadius: cornerRadius))
+            .padding(layout.isPrimary ? 13 : 8)
+            .background {
+                RoundedRectangle(cornerRadius: cornerRadius)
+                    .fill(AstraStyle.card)
+                    .shadow(color: .black.opacity(layout.isPrimary ? 0.12 : 0), radius: 5, y: 3)
+            }
             .overlay {
                 RoundedRectangle(cornerRadius: cornerRadius)
                     .strokeBorder(.primary.opacity(0.12))
@@ -195,10 +199,26 @@ struct MessageComposer: View {
                 sendButton
             }
         case .primary(let telemetry):
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 13) {
                 editor.padding(.horizontal, 6)
                 HStack(spacing: ComposerMetrics.controlSpacing) {
                     attachButton
+                    if slash != nil {
+                        Button {
+                            draft = "/"
+                            hiddenSuggestionsFor = nil
+                            focusRequest += 1
+                        } label: {
+                            AstraIcon("square-slash", size: 16)
+                                .frame(width: 30, height: 34)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Commands")
+                        .accessibilityIdentifier(editorID + "-commands")
+                        .disabled(busy || !draft.isEmpty || !attachments.isEmpty)
+                        .help(draft.isEmpty && attachments.isEmpty ? "Commands" : "Finish the current draft to use commands")
+                    }
                     Spacer(minLength: 8)
                     if let telemetry {
                         ChatSessionControls(telemetry: telemetry, slash: slash, onSettingClosed: { focusRequest += 1 })
@@ -229,8 +249,7 @@ struct MessageComposer: View {
 
     private var attachButton: some View {
         Button(action: pickFiles) {
-            Image(systemName: "plus")
-                .font(.system(size: 14, weight: .medium))
+            AstraIcon("plus", size: 19)
                 .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
                 .contentShape(Rectangle())
         }
@@ -250,7 +269,7 @@ struct MessageComposer: View {
         } else {
             Button(action: submit) {
                 Image(systemName: "arrow.up")
-                    .font(.system(size: layout.isPrimary ? 16 : 13, weight: .semibold))
+                    .font(.system(size: layout.isPrimary ? 20 : 13, weight: .semibold))
             }
             .buttonStyle(ComposerSendStyle(circular: layout.isPrimary))
             .keyboardShortcut(.return, modifiers: .command)
@@ -277,7 +296,7 @@ struct MessageComposer: View {
                                         Text(suggestion.text).font(.system(.callout, design: .monospaced))
                                         Spacer(minLength: 2)
                                         if suggestion.consoleOnly {
-                                            Image(systemName: "terminal").font(.caption).foregroundStyle(.secondary)
+                                            AstraIcon("terminal", size: 14).foregroundStyle(.secondary)
                                                 .accessibilityLabel("Provider console")
                                         }
                                         if let detail = suggestion.detail ?? suggestion.inputHint {
@@ -471,8 +490,8 @@ private struct ComposerSendStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: circular ? ComposerMetrics.controlSize / 2 : 8)
-        let fill = isEnabled ? (circular ? Color.primary : Color.accentColor) : Color.primary.opacity(0.08)
-        let ink = isEnabled ? (circular ? Color(nsColor: .windowBackgroundColor) : .white) : .secondary
+        let fill = isEnabled ? AstraStyle.text : AstraStyle.text.opacity(0.53)
+        let ink = AstraStyle.base
         return configuration.label
             .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
             .foregroundStyle(ink)
@@ -541,7 +560,7 @@ private struct AttachmentChip: View {
                     .padding(14)
                 }
             } else {
-                Image(systemName: "doc")
+                AstraIcon("file-text")
                     .foregroundStyle(.secondary)
                     .frame(width: 20, height: 24)
                     .accessibilityHidden(true)
@@ -554,7 +573,7 @@ private struct AttachmentChip: View {
                 .help(attachment.name)
             if let onRemove {
                 Button { onRemove(attachment) } label: {
-                    Image(systemName: "xmark")
+                    AstraIcon("x", size: 13)
                         .font(.system(size: 8, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .frame(width: 18, height: 22)
@@ -583,7 +602,7 @@ private struct AttachmentChip: View {
             if let preview {
                 Image(decorative: preview, scale: 1).resizable().scaledToFill()
             } else {
-                Image(systemName: "photo").foregroundStyle(.secondary)
+                AstraIcon("image").foregroundStyle(.secondary)
             }
         }
         .frame(width: 24, height: 24)

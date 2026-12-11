@@ -68,7 +68,7 @@ struct ChatMarkdown: View, Equatable {
     let size: CGFloat
 
     var body: some View {
-        VStack(alignment: .leading, spacing: size * 0.45) {
+        VStack(alignment: .leading, spacing: size * 0.80) {
             ForEach(ChatMarkdownBlock.parse(source)) { block in
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
                     if block.indent > 0 {
@@ -84,7 +84,7 @@ struct ChatMarkdown: View, Equatable {
             }
         }
         .font(.system(size: size))
-        .lineSpacing(size * 0.25)
+        .lineSpacing(size * 0.32)
         .fixedSize(horizontal: false, vertical: true)
         .textSelection(.enabled)
     }
@@ -93,7 +93,7 @@ struct ChatMarkdown: View, Equatable {
         switch block.kind {
         case .heading(let level):
             Text(block.text)
-                .font(.system(size: size + CGFloat(max(1, 4 - level)) * 1.5, weight: .semibold))
+                .font(.system(size: size + CGFloat(max(1, 4 - level)) * 2.5, weight: .semibold))
                 .padding(.top, block.id == 0 ? 0 : size * 0.48)
                 .accessibilityAddTraits(.isHeader)
         case .code:

@@ -78,6 +78,33 @@ extension MultplxUITests {
     }
 
     @MainActor @objc
+    func testChatSidebarKeepsPrimaryDraftAndProvidesWorkspaceActions() throws {
+        let app = try launch(demo: false, connectedChat: true, composerGraph: true)
+        let window = app.windows["Multplx"]
+        XCTAssertTrue(window.staticTexts["Previous response"].waitForExistence(timeout: 20))
+        let toggle = window.buttons["chat-sidebar-toggle"]
+        let projects = window.buttons["chat-project-picker"]
+        let task = window.buttons["chat-new-task"]
+        XCTAssertTrue(projects.waitForExistence(timeout: 10))
+        let editor = chatElement("chat-composer", in: window)
+        editor.click()
+        editor.typeText("Keep this draft")
+        toggle.click()
+        XCTAssertTrue(projects.waitForNonExistence(timeout: 4))
+        toggle.click()
+        XCTAssertTrue(task.waitForExistence(timeout: 4))
+        XCTAssertEqual(editor.value as? String, "Keep this draft")
+        task.click()
+        XCTAssertTrue(chatElement("graph-composer", in: app).waitForExistence(timeout: 4))
+        app.buttons["Cancel"].click()
+        XCTAssertTrue(projects.waitForExistence(timeout: 4))
+        projects.click()
+        XCTAssertTrue(app.buttons["task-project-all"].waitForExistence(timeout: 4))
+        app.buttons["task-project-all"].click()
+        XCTAssertEqual(editor.value as? String, "Keep this draft")
+    }
+
+    @MainActor @objc
     func testChatLoadsEarlierMessagesInOrder() throws {
         let app = try launch(demo: false, connectedChat: true, extraEnvironment: ["MX_TEST_NATIVE_OLDER_PAGE": "1"])
         let window = app.windows["Multplx"]
@@ -154,7 +181,7 @@ extension MultplxUITests {
         dismissChatAppearance(in: app)
         let expanded = composer.frame
         let defaultTextHeight = response.frame.height
-        XCTAssertGreaterThan(expanded.width, window.frame.width - 285)
+        XCTAssertGreaterThan(expanded.width, window.frame.width - 315)
 
         let copy = chatElement("chat-message-assistant", in: window).buttons["chat-message-copy"]
         XCTAssertTrue(copy.isHittable)
@@ -176,7 +203,7 @@ extension MultplxUITests {
         app.terminate()
         app.launch()
         XCTAssertTrue(response.waitForExistence(timeout: 20))
-        XCTAssertEqual(composer.frame.width, min(window.frame.width - 265, 600), accuracy: 4)
+        XCTAssertEqual(composer.frame.width, min(window.frame.width - 295, 600), accuracy: 4)
         XCTAssertGreaterThan(response.frame.height, defaultTextHeight)
         appearance.click()
         XCTAssertTrue(reset.waitForExistence(timeout: 4))
@@ -196,8 +223,8 @@ extension MultplxUITests {
         XCTAssertTrue(request.isHittable)
         XCTAssertTrue(window.toolbars.buttons["workspace-setup"].isHittable)
         let composer = chatElement("chat-composer-container", in: window)
-        XCTAssertEqual(request.frame.minX, response.frame.minX, accuracy: 2)
-        XCTAssertEqual(request.frame.minX, composer.frame.minX + 16, accuracy: 2)
+        XCTAssertEqual(request.frame.minX, response.frame.minX + 20, accuracy: 2)
+        XCTAssertEqual(response.frame.minX, composer.frame.minX, accuracy: 2)
 
         let screenshot = window.screenshot()
         captureChat(screenshot, name: "Chat · dark · aligned user and assistant messages")
@@ -213,7 +240,7 @@ extension MultplxUITests {
         XCTAssertGreaterThan(try brightness(x: emptySpaceX, y: userY), try brightness(x: emptySpaceX, y: assistantY) + 0.025)
 
         // The chat split has the same x coordinate within the title bar and the transcript.
-        let splitX = Int(217 * scale)
+        let splitX = Int(247 * scale)
         for height in [12, 28, 82] {
             let y = Int(CGFloat(height) * scale)
             let rule = try (splitX - 2...splitX + 2).map { try brightness(x: $0, y: y) }.max()

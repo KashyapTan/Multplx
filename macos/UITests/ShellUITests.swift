@@ -216,7 +216,7 @@ extension MultplxUITests {
         let confirmNew = window.sheets.buttons["Start New Chat"]
         XCTAssertTrue(confirmNew.waitForExistence(timeout: 5))
         confirmNew.click()
-        XCTAssertTrue(window.staticTexts["Start a conversation"].waitForExistence(timeout: 12))
+        XCTAssertTrue(window.staticTexts["What would you like to work on?"].waitForExistence(timeout: 12))
         XCTAssertFalse(window.staticTexts["Resumed conversation response"].exists)
         XCTAssertFalse(app.staticTexts["Conversations"].exists)
     }

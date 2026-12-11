@@ -236,8 +236,8 @@ extension MultplxUITests {
         assertComposerAlignment("chat-composer", in: app)
         let singleLine = editor.frame
         let composerBounds = composer("chat-composer-container", in: app).frame
-        XCTAssertEqual(composerBounds.minX + 16, app.staticTexts["Previous response"].frame.minX, accuracy: 2)
-        XCTAssertEqual(composerBounds.minX + 16, app.staticTexts["Previous request"].frame.minX, accuracy: 2)
+        XCTAssertEqual(composerBounds.minX, app.staticTexts["Previous response"].frame.minX, accuracy: 2)
+        XCTAssertEqual(composerBounds.minX + 20, app.staticTexts["Previous request"].frame.minX, accuracy: 2)
         editor.click()
         paste(fileItem(clipboardFile), in: app)
         XCTAssertTrue(app.buttons["Remove Clipboard report bin.dat"].waitForExistence(timeout: 8))
