@@ -83,7 +83,7 @@ Tasks and worktrees belong to the workspace and persist across conversations.
 **Start Fresh** in Codex opens a launcher-managed app server that supplies the conversation to **Chat**.
 For a saved Codex conversation, choose **Resume in Chat** after its previous owner exits, or choose **Resume in Console** to use the interactive CLI.
 With a verified Codex app-server connection, **Chat** streams messages from the running conversation.
-A silver ribbon above the composer shows when the orchestrator has an active turn.
+A small droplet animation above the composer shows when the orchestrator has an active turn.
 It disappears while Codex waits for an approval or answer and returns if work resumes.
 With macOS Reduce Motion enabled, the indicator stays still.
 For a managed Codex console session without that connection, Chat follows completed messages in the verified transcript and sends through the Codex queue when supported.

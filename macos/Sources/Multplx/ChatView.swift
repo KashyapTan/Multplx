@@ -105,7 +105,8 @@ struct ChatView: View {
         VStack(spacing: 0) {
             if showActivity {
                 ChatActivityIndicator()
-                    .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                    .padding(.bottom, 9.5)
+                    .transition(.identity)
             }
             composer
         }
