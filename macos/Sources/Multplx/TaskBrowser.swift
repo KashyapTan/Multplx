@@ -258,7 +258,7 @@ private struct ArtifactList: View {
     }
 }
 
-private struct ProjectChooser: View {
+struct ProjectChooser: View {
     let projects: [PortfolioProject]
     @Binding var selection: String?
     let readOnly: Bool
