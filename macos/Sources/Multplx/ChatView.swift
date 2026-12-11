@@ -353,8 +353,20 @@ struct ChatView: View {
 
     private var workerSidebar: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Agents").font(.headline)
-                .padding(.horizontal, 12)
+            HStack(spacing: 8) {
+                Image(nsImage: AppBrand.workspaceMark)
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .foregroundStyle(.primary)
+                    .frame(width: 28, height: 20)
+                    .accessibilityLabel("Xpdite")
+                    .accessibilityIdentifier("chat-agents-mark")
+                Text("Agents")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            .padding(.horizontal, 12)
             if workers.isEmpty {
                 Text("No agents are running")
                     .font(.callout)
