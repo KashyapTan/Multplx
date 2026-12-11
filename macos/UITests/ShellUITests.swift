@@ -30,7 +30,9 @@ extension MultplxUITests {
         capture(XCUIScreen.main.screenshot(), named: "Multplx menu bar · completed work")
         completed.click()
         XCTAssertTrue(workspace.waitForExistence(timeout: 5))
-        XCTAssertTrue(workspace.staticTexts["Document local setup"].firstMatch.waitForExistence(timeout: 5))
+        let title = "Document local setup"
+        let heading = app.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", title, title)).firstMatch
+        XCTAssertTrue(heading.waitForExistence(timeout: 5))
         let activeTab = workspace.buttons["workspace-tab-tasks"]
         XCTAssertTrue(activeTab.isSelected)
         XCTAssertTrue(activeTab.isHittable)

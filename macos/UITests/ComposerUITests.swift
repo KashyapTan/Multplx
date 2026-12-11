@@ -162,9 +162,9 @@ extension MultplxUITests {
         chat.click()
         let worker = composer("worker-composer", in: app)
         try require(worker, timeout: 5, message: "The nested worker Chat composer did not open")
-        XCTAssertTrue(worker.isEnabled)
-        worker.click()
-        worker.typeText("/mo")
+        clickWorkerComposer(worker, in: app)
+        app.typeText("/mo")
+        XCTAssertEqual(worker.value as? String, "/mo")
         let model = app.buttons["worker-composer-slash-model"]
         try require(model, timeout: 5, message: "The worker Chat composer did not offer /model")
         model.click()
@@ -422,15 +422,14 @@ extension MultplxUITests {
 
         let editor = composer("worker-composer", in: app)
         XCTAssertTrue(editor.waitForExistence(timeout: 5))
-        XCTAssertTrue(editor.isEnabled)
         assertComposerAlignment("worker-composer", in: app)
         let firstLine = "Composer from worker chat"
         let secondLine = "Second line in the worker chat"
         let request = firstLine + "\n" + secondLine
-        editor.click()
-        editor.typeText(firstLine)
+        clickWorkerComposer(editor, in: app)
+        app.typeText(firstLine)
         pressReturn(app, shift: true)
-        editor.typeText(secondLine)
+        app.typeText(secondLine)
         XCTAssertEqual(editor.value as? String, request)
         assertComposerAlignment("worker-composer", in: app)
         pressReturn(app)
@@ -506,6 +505,21 @@ extension MultplxUITests {
     @MainActor
     private func composer(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
         app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
+
+    @MainActor
+    func clickWorkerComposer(_ editor: XCUIElement, in app: XCUIApplication) {
+        // XCTest tries to scroll the nested NSTextView by (0, 0) before clicking
+        // and fails in its NSScrollView. Use the editor's actual window position.
+        let window = app.windows["Multplx"]
+        let bounds = window.frame
+        let frame = editor.frame
+        XCTAssertTrue(editor.isEnabled)
+        XCTAssertTrue(bounds.contains(frame))
+        XCTAssertFalse(frame.isEmpty)
+        window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: frame.midX - bounds.minX, dy: frame.midY - bounds.minY))
+            .click()
     }
 
     @MainActor
