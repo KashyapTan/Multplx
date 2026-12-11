@@ -89,10 +89,15 @@ When an idle Codex session is managed by the app, confirm the change to save the
 Finish active turns, queued messages, and pending requests, and send or clear a composer draft before changing conversations.
 For a provider session started in its own terminal, finish and exit there before changing conversations in the app.
 With a verified Codex app-server connection, **Chat** streams messages from the running conversation.
+A small droplet animation above the composer shows when the orchestrator has an active turn.
+It disappears while Codex waits for an approval or answer and returns if work resumes.
+With macOS Reduce Motion enabled, the indicator stays still.
 For a managed Codex console session without that connection, Chat follows completed messages in the verified transcript and sends through the Codex queue when supported.
-Use **Navigate → Reconnect Chat** or the **Reconnect Chat** button in Workspace settings if the connection needs to be refreshed.
+In that mode, the indicator follows the transcript's turn records and pauses for approval prompts recognized in the verified tmux pane.
+Use **Navigate → Reconnect Chat** or the **Reconnect Chat** button in Workspace settings to refresh the connection, including after a Codex upgrade replaces the executable.
 Use **Console** to handle prompts and approvals in that mode.
 With tmux, Claude, Cursor, and Pi run in their interactive terminals inside Chat.
+Provider terminals, including the separate Codex Console, display their own activity and prompts.
 Type `/` or use **Commands** to show the provider’s live command menu.
 For a primary started in a terminal without tmux, use the original terminal to continue.
 Use the terminal for sign-in, folder access and hook reviews.

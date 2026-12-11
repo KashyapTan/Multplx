@@ -3,6 +3,48 @@ import XCTest
 
 extension MultplxUITests {
     @MainActor @objc
+    func testChatActivityIsCenteredAndFollowsTheTurn() async throws {
+        let app = try launch(demo: false, connectedChat: true, extraEnvironment: chatAppearance(dark: true))
+
+        let window = app.windows["Multplx"]
+        let activity = chatElement("chat-activity", in: window)
+        let composer = chatElement("chat-composer-container", in: window)
+        XCTAssertTrue(window.staticTexts["Previous response"].waitForExistence(timeout: 20))
+        XCTAssertFalse(activity.exists)
+        let editor = chatElement("chat-composer", in: composer)
+        editor.click()
+        editor.typeText("Verify turn activity")
+        window.buttons["Send"].click()
+
+        XCTAssertTrue(activity.waitForExistence(timeout: 5))
+        XCTAssertEqual(activity.label, "Orchestrator is working")
+        XCTAssertEqual(activity.frame.midX, composer.frame.midX, accuracy: 2)
+        XCTAssertEqual(composer.frame.minY - activity.frame.maxY, 9.5, accuracy: 2)
+        XCTAssertEqual(activity.frame.width, 56, accuracy: 1)
+        XCTAssertEqual(activity.frame.height, 18, accuracy: 1)
+        captureChat(window.screenshot(), name: "Chat · Reservoir above the composer")
+        app.buttons["workspace-tab-tasks"].click()
+        XCTAssertTrue(activity.waitForNonExistence(timeout: 5))
+        app.buttons["workspace-tab-chat"].click()
+        XCTAssertTrue(activity.waitForExistence(timeout: 5))
+
+        _ = try await fixtureResponse("activity/tool", method: "POST")
+        _ = try await fixtureResponse("activity/reply", method: "POST")
+        XCTAssertTrue(window.staticTexts["Here’s what I found so far."].waitForExistence(timeout: 5))
+        XCTAssertTrue(activity.exists)
+        _ = try await fixtureResponse("activity/approval", method: "POST")
+        let approve = window.buttons["Approve Once"]
+        XCTAssertTrue(approve.waitForExistence(timeout: 5))
+        XCTAssertTrue(activity.waitForNonExistence(timeout: 5))
+
+        approve.click()
+        XCTAssertTrue(activity.waitForExistence(timeout: 5))
+        _ = try await fixtureResponse("activity/complete", method: "POST")
+        XCTAssertTrue(activity.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(window.staticTexts["Here’s what I found so far. The check is finishing."].exists)
+    }
+
+    @MainActor @objc
     func testChatLoadsEarlierMessagesInOrder() throws {
         let app = try launch(demo: false, connectedChat: true, extraEnvironment: ["MX_TEST_NATIVE_OLDER_PAGE": "1"])
         let window = app.windows["Multplx"]

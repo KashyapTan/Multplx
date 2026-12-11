@@ -239,6 +239,7 @@ private struct WorkspaceView: View {
                              onWorker: workspace.showTask, onHistory: workspace.resumeConversation,
                              onWorkerMessage: workspace.send,
                              extendsTitlebar: extendsChatTitlebar,
+                             isSelected: workspace.tab == .chat,
                              hasDraft: $hasChatDraft)
                     .visibleTab(workspace.tab == .chat)
                 }

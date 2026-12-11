@@ -18,9 +18,11 @@ struct ChatView: View {
     var onHistory: ((ChatHarness) -> Void)? = nil
     var onWorkerMessage: ((String, ChatRecipient, [ChatAttachment]) async throws -> Void)? = nil
     let extendsTitlebar: Bool
+    let isSelected: Bool
     @Binding var hasDraft: Bool
 
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var console: ConsolePresentation?
     @State private var worker: WorkerChatTarget?
     @State private var chosenHarness: ChatHarness?
@@ -107,7 +109,16 @@ struct ChatView: View {
             Button("Review in Console") { openConsole() }
                 .padding(.bottom, 12)
         }
-        composer
+        let showActivity = isSelected && controller.showsTurnActivity
+        VStack(spacing: 0) {
+            if showActivity {
+                ChatActivityIndicator()
+                    .padding(.bottom, 9.5)
+                    .transition(.identity)
+            }
+            composer
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: showActivity)
     }
 
     private var conversationHeader: some View {
@@ -138,7 +149,6 @@ struct ChatView: View {
                     } else {
                         Text(controller.status.label).font(.caption).foregroundStyle(.secondary)
                     }
-                    if controller.isWorking { ProgressView().controlSize(.small).help("Codex is working") }
                     if controller.queuedCount > 0 {
                         Text("· \(controller.queuedCount) queued").font(.caption).foregroundStyle(.secondary)
                     }

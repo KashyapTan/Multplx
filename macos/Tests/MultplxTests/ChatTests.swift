@@ -27,7 +27,8 @@ import Testing
     #expect(String(decoding: message, as: UTF8.self) == "hello")
 }
 
-@Test func chatRolloutRetainsEarlierMessagesAndHidesOperationalContent() throws {
+@Test(arguments: ["task_complete", "turn_aborted"])
+func chatRolloutRetainsEarlierMessagesAndHidesOperationalContent(terminalEvent: String) throws {
     func message(id: String, role: String, text: String, origin: String) -> ChatObject {
         [
             "type": "response_item",
@@ -61,12 +62,13 @@ import Testing
     #expect(transcript.messages.first?.text == "First line\nSecond line")
 
     let update = try lines([
-        message(id: "reply", role: "assistant", text: "Acknowledged.", origin: "assistant.text"),
-        event("task_complete")
+        message(id: "reply", role: "assistant", text: "Acknowledged.", origin: "assistant.text")
     ])
     ChatTranscript.appendRollout(update, to: &transcript)
-    #expect(!transcript.isWorking)
+    #expect(transcript.isWorking)
     #expect(transcript.messages.map(\.id) == ["human", "reply"])
+    ChatTranscript.appendRollout(try lines([event(terminalEvent)]), to: &transcript)
+    #expect(!transcript.isWorking)
 }
 
 @Test func fileChangePromptRoutesToProviderReview() {

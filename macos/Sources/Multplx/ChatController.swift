@@ -180,6 +180,7 @@ final class ChatController: ObservableObject {
     private var activeTurnModel: String?
     private var activeItemTimes: [String: Date] = [:]
     private var completedTurn: String?
+    private var turnActivityRevision = 0
     @Published private(set) var sendingMessage = false
     @Published private(set) var changingConversation = false
     private var replayConnection = UUID()
@@ -480,6 +481,10 @@ final class ChatController: ObservableObject {
 
     var canSendPrimary: Bool { status.canSend && !sendingMessage && !changingNativeSettings && !changingConversation }
 
+    var showsTurnActivity: Bool {
+        status.canSend && isWorking && !needsNativeInput && pendingPrompts.isEmpty
+    }
+
     var conversationChangeUnavailable: String? {
         if changingConversation || status.isStarting { return "Wait for Chat to connect." }
         if status.canStart { return nil }
@@ -590,6 +595,7 @@ final class ChatController: ObservableObject {
             "input": blocks
         ]
         let result: ChatObject
+        let earlierActivity = turnActivityRevision
         do {
             result = try await rpc.request(method, params)
         } catch ChatFailure.wire where isReplay {
@@ -597,7 +603,8 @@ final class ChatController: ObservableObject {
         }
         if method == "turn/start", self.rpc === rpc,
            let turn = result["turn"] as? ChatObject, let id = turn["id"] as? String,
-           turn["status"] as? String == "inProgress", completedTurn != id, activeTurn == nil {
+           turn["status"] as? String == "inProgress", completedTurn != id, activeTurn == nil,
+           turnActivityRevision == earlierActivity || isWorking {
             activeTurn = id
             activeTurnModel = slashModel
             isWorking = true
@@ -1268,10 +1275,10 @@ final class ChatController: ObservableObject {
             if let target, rpc != nil || rollout != nil {
                 if ChatRuntime.target(home: home) == target,
                    try await target.verified(in: state, environment: environment) {
-                    if rpc == nil, rollout != nil, isWorking || needsNativeInput {
+                    if rpc == nil, let rollout, isWorking || needsNativeInput {
                         let reason = await ChatRuntime.consoleApproval(home: home, target: target, environment: environment)
-                        guard !Task.isCancelled, self.target == target, rollout != nil else { return }
-                        updateConsoleApproval(reason, threadID: target.thread)
+                        guard !Task.isCancelled, self.target == target, self.rollout === rollout else { return }
+                        updateConsoleApproval(isWorking ? reason : nil, threadID: target.thread)
                     }
                     return
                 }
@@ -1403,8 +1410,9 @@ final class ChatController: ObservableObject {
                 telemetry.effort = initialSettings.effort
             }
             if self.sessionTelemetry != telemetry { self.sessionTelemetry = telemetry }
-            self.isWorking = snapshot.isWorking
-            self.error = snapshot.error
+            if self.isWorking != snapshot.isWorking { self.isWorking = snapshot.isWorking }
+            if !snapshot.isWorking, self.needsNativeInput { self.updateConsoleApproval(nil, threadID: target.thread) }
+            if self.error != snapshot.error { self.error = snapshot.error }
         }
     }
 
@@ -1467,6 +1475,7 @@ final class ChatController: ObservableObject {
 
         let earlierSettings = settingsRevision
         let earlierName = nameRevision
+        let earlierActivity = turnActivityRevision
         let resumed = try await rpc.request("thread/resume", ["threadId": target.thread, "excludeTurns": true])
         guard let thread = resumed["thread"] as? ChatObject, thread["id"] as? String == target.thread,
               target.cwd.map({ sameChatDirectory(thread["cwd"] as? String, $0) && sameChatDirectory(resumed["cwd"] as? String, $0) }) ?? true,
@@ -1489,7 +1498,8 @@ final class ChatController: ObservableObject {
             slashVersion = thread["cliVersion"] as? String
         }
         followNativeRollout(thread: thread, target: target)
-        applyThreadStatus(thread["status"] as? ChatObject)
+        // A newer lifecycle notification can arrive in the same read as this response.
+        if turnActivityRevision == earlierActivity { applyThreadStatus(thread["status"] as? ChatObject) }
         guard self.rpc === rpc else { return }
         startingUntil = nil
         status = .ready
@@ -1668,10 +1678,26 @@ final class ChatController: ObservableObject {
 
     private func applyThreadStatus(_ current: ChatObject?) {
         guard let type = current?["type"] as? String else { return }
+        turnActivityRevision += 1
         let flags = current?["activeFlags"] as? [String] ?? []
         isWorking = type == "active"
-        needsNativeInput = flags.contains("waitingOnApproval") || flags.contains("waitingOnUserInput")
+        needsNativeInput = isWorking && (flags.contains("waitingOnApproval") || flags.contains("waitingOnUserInput"))
         if type == "notLoaded" { reconnect() }
+    }
+
+    private func finishTurn(_ id: String) {
+        turnActivityRevision += 1
+        activeTurn = nil
+        activeTurnModel = nil
+        activeItemTimes = [:]
+        if sessionTelemetry.model != slashModel {
+            sessionTelemetry.applySettings(model: slashModel, effort: slashEffort)
+            nativeUsesRPCContext = false
+        }
+        completedTurn = id
+        isWorking = false
+        needsNativeInput = false
+        pendingPrompts = []
     }
 
     private func receive(_ message: ChatObject, target: ChatTarget) {
@@ -1712,27 +1738,19 @@ final class ChatController: ObservableObject {
             if method == "item/completed" { activeItemTimes.removeValue(forKey: id) }
             publishMessages(transcript.messages)
         case "turn/started":
-            let turn = params["turn"] as? ChatObject
-            activeTurn = turn?["id"] as? String
+            guard let turn = params["turn"] as? ChatObject, let id = turn["id"] as? String,
+                  id != completedTurn else { return }
+            turnActivityRevision += 1
+            activeTurn = id
             activeTurnModel = slashModel
             activeItemTimes = [:]
             isWorking = true
             error = nil
         case "turn/completed":
-            let turn = params["turn"] as? ChatObject
-            let id = turn?["id"] as? String
-            guard activeTurn == nil || activeTurn == id else { return }
-            activeTurn = nil
-            activeTurnModel = nil
-            activeItemTimes = [:]
-            if sessionTelemetry.model != slashModel {
-                sessionTelemetry.applySettings(model: slashModel, effort: slashEffort)
-                nativeUsesRPCContext = false
-            }
-            completedTurn = id
-            isWorking = false
-            pendingPrompts = []
-            if let failure = turn?["error"] as? ChatObject { error = failure["message"] as? String }
+            guard let turn = params["turn"] as? ChatObject, let id = turn["id"] as? String,
+                  activeTurn == nil || activeTurn == id else { return }
+            finishTurn(id)
+            if let failure = turn["error"] as? ChatObject { error = failure["message"] as? String }
         case "thread/status/changed":
             applyThreadStatus(params["status"] as? ChatObject)
         case "thread/name/updated":
@@ -1780,6 +1798,10 @@ final class ChatController: ObservableObject {
             pendingPrompts.removeAll { $0.id == key }
         case "error":
             guard params["willRetry"] as? Bool != true else { return }
+            if let id = params["turnId"] as? String {
+                guard activeTurn == nil || activeTurn == id else { return }
+                finishTurn(id)
+            }
             error = (params["error"] as? ChatObject)?["message"] as? String
         default: break
         }
