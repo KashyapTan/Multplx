@@ -186,17 +186,21 @@ extension MultplxUITests {
         XCTAssertEqual(composer.value as? String, "Keep this draft")
 
         history.click()
-        let older = app.staticTexts["Orchestrator conversation"]
+        let historySheet = window.sheets.firstMatch
+        XCTAssertTrue(historySheet.waitForExistence(timeout: 5))
+        let older = historySheet.staticTexts["Orchestrator conversation"]
         XCTAssertTrue(older.waitForExistence(timeout: 10))
         older.click()
         XCTAssertTrue(app.staticTexts["Saved answer"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Resume in Chat"].isEnabled)
-        app.buttons["Done"].click()
+        historySheet.buttons["Done"].click()
+        XCTAssertTrue(historySheet.waitForNonExistence(timeout: 5))
         composer.click()
         composer.typeKey("a", modifierFlags: .command)
         composer.typeKey(XCUIKeyboardKey.delete.rawValue, modifierFlags: [])
 
         history.click()
+        XCTAssertTrue(historySheet.waitForExistence(timeout: 5))
         XCTAssertTrue(older.waitForExistence(timeout: 10))
         older.click()
         let resume = app.buttons["Resume in Chat"]

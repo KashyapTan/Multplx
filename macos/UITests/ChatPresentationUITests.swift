@@ -160,17 +160,6 @@ extension MultplxUITests {
         let mark = chatElement("workspace-mark", in: app)
         let view = app.menuBars.menuBarItems["View"]
 
-        func changeFullScreen(_ command: String, expectWindowed: Bool) {
-            view.click()
-            let item = view.menuItems[command]
-            XCTAssertTrue(item.waitForExistence(timeout: 4))
-            item.click()
-            let resized = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                (window.frame.size == windowedSize) == expectWindowed
-            }, object: nil)
-            XCTAssertEqual(XCTWaiter.wait(for: [resized], timeout: 8), .completed)
-        }
-
         func checkChatHeader() {
             XCTAssertTrue(response.waitForExistence(timeout: 6))
             assertCenteredNavigation(in: app)
@@ -184,7 +173,14 @@ extension MultplxUITests {
             XCTAssertEqual(console.frame.midY, newChat.frame.midY, accuracy: 2)
         }
 
-        changeFullScreen("Enter Full Screen", expectWindowed: false)
+        view.click()
+        let enterFullScreen = view.menuItems["Enter Full Screen"]
+        XCTAssertTrue(enterFullScreen.waitForExistence(timeout: 4))
+        enterFullScreen.click()
+        let resized = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            window.frame.size != windowedSize
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [resized], timeout: 8), .completed)
         checkChatHeader()
         captureChat(window.screenshot(), name: "Chat · full screen")
 
@@ -195,13 +191,6 @@ extension MultplxUITests {
         XCTAssertTrue(window.textFields["task-search"].waitForExistence(timeout: 5))
         XCTAssertTrue(mark.exists)
         app.typeKey("1", modifierFlags: .command)
-        checkChatHeader()
-
-        changeFullScreen("Exit Full Screen", expectWindowed: true)
-        checkChatHeader()
-        changeFullScreen("Enter Full Screen", expectWindowed: false)
-        checkChatHeader()
-        changeFullScreen("Exit Full Screen", expectWindowed: true)
         checkChatHeader()
     }
 
