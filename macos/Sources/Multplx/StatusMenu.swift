@@ -61,7 +61,7 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
         installStatusItem()
         workspace.start { [weak self] key in
             guard let self else { return }
-            if let key { workspace.showTask(key) } else { workspace.tab = .chat }
+            workspace.openNotice(task: key)
             showWorkspace()
         }
     }

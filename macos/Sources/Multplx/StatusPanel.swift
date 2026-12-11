@@ -42,7 +42,9 @@ struct StatusPanel: View {
     private var selection: StatusScope { scope ?? (workspace.attentionCount > 0 ? .attention : .active) }
 
     private func reveal(_ tab: SectionTab, task: String? = nil) {
-        if let task { workspace.showTask(task) } else { workspace.tab = tab }
+        if let task { workspace.showTask(task) }
+        else if tab == .chat { workspace.showPrimaryChat() }
+        else { workspace.tab = tab }
         openWorkspace()
     }
 

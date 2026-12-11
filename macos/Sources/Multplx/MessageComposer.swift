@@ -18,6 +18,7 @@ enum MessageComposerLayout {
 }
 
 struct MessageComposer: View {
+    @Environment(\.isEnabled) private var isEnabled
     static let draftChangeMessage = "Send or clear your draft, including attachments, before changing conversations."
 
     private struct Discovery: Equatable {
@@ -390,7 +391,7 @@ struct MessageComposer: View {
     }
 
     private func submit(command: String?) {
-        guard ready else { return }
+        guard isEnabled, ready else { return }
         let text = command ?? trimmedText
         let pending = attachments
         sending = true
@@ -700,6 +701,9 @@ private struct ComposerTextInput: NSViewRepresentable {
         context.coordinator.parent = self
         editor.onAttachments = onAttachments
         editor.isEditable = context.environment.isEnabled
+        if !editor.isEditable, let window = editor.window, window.firstResponder === editor {
+            window.makeFirstResponder(nil)
+        }
         if editor.font?.pointSize != textSize { editor.font = .systemFont(ofSize: textSize) }
         if editor.string != text {
             editor.string = text
@@ -708,7 +712,7 @@ private struct ComposerTextInput: NSViewRepresentable {
         if context.coordinator.focusRequest != focusRequest {
             context.coordinator.focusRequest = focusRequest
             DispatchQueue.main.async { [weak editor] in
-                guard let editor, let window = editor.window, window.attachedSheet == nil else { return }
+                guard let editor, editor.isEditable, let window = editor.window, window.attachedSheet == nil else { return }
                 window.makeFirstResponder(editor)
             }
         }
@@ -740,7 +744,7 @@ private struct ComposerTextInput: NSViewRepresentable {
         }
 
         func textView(_ textView: NSTextView, doCommandBy command: Selector) -> Bool {
-            guard !textView.hasMarkedText() else { return false }
+            guard textView.isEditable, !textView.hasMarkedText() else { return false }
             if parent.onCommand(command) { return true }
             guard command == #selector(NSResponder.insertNewline(_:)) else { return false }
             let modifiers = NSApp.currentEvent?.modifierFlags ?? []
@@ -762,12 +766,13 @@ private struct ComposerTextInput: NSViewRepresentable {
             guard focusOnAppear, window != nil else { return }
             focusOnAppear = false
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+                guard let self, self.isEditable else { return }
                 window?.makeFirstResponder(self)
             }
         }
 
         override func paste(_ sender: Any?) {
+            guard isEditable else { return }
             let attachments = ChatAttachmentSource.read(from: .general)
             if !attachments.isEmpty, let onAttachments {
                 onAttachments(attachments)

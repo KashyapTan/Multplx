@@ -60,6 +60,7 @@ extension PortfolioSnapshot {
     let chat = ChatController()
     let notices = Notices()
     var tab = SectionTab.chat
+    var chatSelection = ChatSelection()
     var selected: String?
     var filter = TaskFilter()
     var history = false
@@ -117,11 +118,20 @@ extension PortfolioSnapshot {
         tab = .tasks
     }
 
+    func showPrimaryChat() {
+        chatSelection.showPrimary()
+        tab = .chat
+    }
+
+    func openNotice(task key: String?) {
+        if let key { showTask(key) } else { showPrimaryChat() }
+    }
+
     func resumeConversation(in provider: ChatHarness) {
         if provider == .codex {
             sheet = .conversations(provider)
         } else {
-            tab = .chat
+            showPrimaryChat()
             chat.resume(provider: provider)
         }
     }
@@ -216,7 +226,7 @@ private struct WorkspaceView: View {
     @State private var showingFreshness = false
     @State private var refreshingPortfolio = false
     @State private var focusedAgent: String?
-    @State private var hasWorkerDraft = false
+    private var hasAnyDraft: Bool { hasChatDraft || workspace.chatSelection.hasWorkerDraft }
     @AppStorage("chatReadingWidth") private var chatReadingWidth = ChatReadingWidth.comfortable
     @AppStorage("chatTextSize") private var chatTextSize = ChatLayout.defaultTextSize
 
@@ -251,7 +261,7 @@ private struct WorkspaceView: View {
                              onWorkerMessage: workspace.send,
                              extendsTitlebar: extendsChatTitlebar,
                              isSelected: workspace.tab == .chat,
-                             hasDraft: $hasChatDraft, hasWorkerDraft: $hasWorkerDraft)
+                             hasDraft: $hasChatDraft, selection: $workspace.chatSelection)
                     .visibleTab(workspace.tab == .chat)
                 }
                 if let snapshot = workspace.store.snapshot {
@@ -323,11 +333,11 @@ private struct WorkspaceView: View {
                 }
             case .conversations(let provider):
                 if provider != .codex {
-                    ProviderHistory(provider: provider, controller: workspace.chat, hasDraft: hasChatDraft || hasWorkerDraft) { workspace.tab = .chat }
+                    ProviderHistory(provider: provider, controller: workspace.chat, hasDraft: hasAnyDraft,
+                                    revealChat: workspace.showPrimaryChat)
                 } else if let home = workspace.home {
-                    ConversationHistory(home: home, controller: workspace.chat, hasDraft: hasChatDraft || hasWorkerDraft) {
-                        workspace.tab = .chat
-                    }
+                    ConversationHistory(home: home, controller: workspace.chat, hasDraft: hasAnyDraft,
+                                        revealChat: workspace.showPrimaryChat)
                 }
             }
         }

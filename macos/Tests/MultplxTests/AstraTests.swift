@@ -77,3 +77,51 @@ import Testing
         #expect(image.size == NSSize(width: 24, height: 24))
     }
 }
+
+@Test @MainActor func primaryChatRoutesResetOnlyExplicitRecipientChanges() throws {
+    let workspace = Workspace(demo: true)
+    let task = try #require(PortfolioSnapshot.preview.tasks.first)
+    let target = WorkerChatTarget(task: task, statePath: nil)
+    let selected = workspace.chatSelection.select(target)
+    #expect(selected)
+    workspace.openNotice(task: task.id)
+    #expect(workspace.tab == .tasks)
+    workspace.tab = .chat
+    #expect(workspace.chatSelection.selectedWorker?.id == target.id)
+    workspace.resumeConversation(in: .codex)
+    #expect(workspace.chatSelection.selectedWorker?.id == target.id)
+    workspace.showPrimaryChat()
+    #expect(workspace.chatSelection.selectedWorker == nil)
+    #expect(workspace.chatSelection.worker == nil)
+
+    let selectedAgain = workspace.chatSelection.select(target)
+    #expect(selectedAgain)
+    workspace.tab = .agents
+    workspace.openNotice(task: nil)
+    #expect(workspace.tab == .chat)
+    #expect(workspace.chatSelection.selectedWorker == nil)
+}
+
+@Test @MainActor func primaryPromptPreservesWorkerDraftAndOriginalRecipient() throws {
+    let workspace = Workspace(demo: true)
+    let tasks = PortfolioSnapshot.preview.tasks
+    let first = WorkerChatTarget(task: try #require(tasks.first), statePath: "/original")
+    let other = WorkerChatTarget(task: try #require(tasks.dropFirst().first), statePath: nil)
+    let selected = workspace.chatSelection.select(first)
+    #expect(selected)
+    workspace.chatSelection.hasWorkerDraft = true
+    workspace.openNotice(task: nil)
+    #expect(workspace.chatSelection.selectedWorker == nil)
+    #expect(workspace.chatSelection.worker?.id == first.id)
+    #expect(workspace.chatSelection.hasWorkerDraft)
+    let switched = workspace.chatSelection.select(other)
+    #expect(!switched)
+    #expect(workspace.chatSelection.selectedWorker == nil)
+    let returned = workspace.chatSelection.select(WorkerChatTarget(task: first.task, statePath: "/changed"))
+    #expect(returned)
+    #expect(workspace.chatSelection.selectedWorker?.statePath == "/original")
+    workspace.chatSelection.hasWorkerDraft = false
+    let switchedAfterClearingDraft = workspace.chatSelection.select(other)
+    #expect(switchedAfterClearingDraft)
+    #expect(workspace.chatSelection.selectedWorker?.id == other.id)
+}

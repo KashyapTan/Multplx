@@ -11,6 +11,29 @@ struct WorkerChatTarget: Identifiable {
     }
 }
 
+/// A primary-chat deep link may interrupt a worker draft. Keep its composer mounted
+/// with its original attempt and recipient until the user returns to it.
+struct ChatSelection {
+    private(set) var worker: WorkerChatTarget?
+    private(set) var showingWorker = false
+    var hasWorkerDraft = false
+    var selectedWorker: WorkerChatTarget? { showingWorker ? worker : nil }
+
+    mutating func showPrimary() {
+        showingWorker = false
+        if !hasWorkerDraft { worker = nil }
+    }
+
+    mutating func select(_ target: WorkerChatTarget) -> Bool {
+        if worker?.id != target.id {
+            guard !hasWorkerDraft else { return false }
+            worker = target
+        }
+        showingWorker = true
+        return true
+    }
+}
+
 struct ChatView: View {
     @ObservedObject var controller: ChatController
     let snapshot: PortfolioSnapshot?
@@ -24,14 +47,15 @@ struct ChatView: View {
     let extendsTitlebar: Bool
     let isSelected: Bool
     @Binding var hasDraft: Bool
-    @Binding var hasWorkerDraft: Bool
+    @Binding var selection: ChatSelection
     @State private var newTask: GraphComposeRequest?
     @State private var blockedSwitch = false
 
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var console: ConsolePresentation?
-    @State private var worker: WorkerChatTarget?
+    private var worker: WorkerChatTarget? { selection.selectedWorker }
+    private var hasAnyDraft: Bool { hasDraft || selection.hasWorkerDraft }
     @State private var chosenHarness: ChatHarness?
     @State private var newChatConfirmation: ChatController.ManagedConversation?
     @State private var newChatUnavailable: String?
@@ -74,10 +98,14 @@ struct ChatView: View {
                     .accessibilityHidden(worker != nil)
                     .allowsHitTesting(worker == nil)
                     .disabled(worker != nil)
-                    if let worker {
-                        WorkerConversation(controller: controller, target: worker, onSend: onWorkerMessage,
-                                           hasDraft: $hasWorkerDraft)
-                            .id(worker.id)
+                    if let target = selection.worker {
+                        WorkerConversation(controller: controller, target: target, onSend: onWorkerMessage,
+                                           hasDraft: $selection.hasWorkerDraft)
+                            .id(target.id)
+                            .opacity(worker == nil ? 0 : 1)
+                            .accessibilityHidden(worker == nil)
+                            .allowsHitTesting(worker != nil)
+                            .disabled(worker == nil)
                     }
                 }
             }
@@ -101,7 +129,7 @@ struct ChatView: View {
         .alert("Start a new chat?", isPresented: Binding(presenting: $newChatConfirmation),
                presenting: newChatConfirmation) { current in
             Button("Start New Chat") {
-                guard !hasDraft else { newChatUnavailable = MessageComposer.draftChangeMessage; return }
+                guard !hasAnyDraft else { newChatUnavailable = MessageComposer.draftChangeMessage; return }
                 controller.start(provider: .codex, replacing: current)
             }
             Button("Cancel", role: .cancel) { }
@@ -110,7 +138,7 @@ struct ChatView: View {
         }
         .alert("New Chat", isPresented: Binding(presenting: $newChatUnavailable),
                presenting: newChatUnavailable) { _ in
-            if !hasDraft && controller.managedConversation == nil && controller.primaryProvider != nil {
+            if !hasAnyDraft && controller.managedConversation == nil && controller.primaryProvider != nil {
                 Button("Open Console") { console = ConsolePresentation(text: nil, existingOnly: true) }
             }
             Button("OK", role: .cancel) { }
@@ -166,9 +194,17 @@ struct ChatView: View {
             conversationIdentity
             Spacer(minLength: 0)
             if let worker {
+                if !controller.pendingPrompts.isEmpty || controller.needsNativeInput || controller.error != nil {
+                    Button("Review orchestrator") { selection.showPrimary() }.buttonStyle(AstraButtonStyle())
+                }
                 Button("Open task details") { onWorker(worker.id) }.buttonStyle(AstraButtonStyle())
                 Button("Done") { selectWorker(nil) }.buttonStyle(AstraButtonStyle())
             } else {
+                if let target = selection.worker, selection.hasWorkerDraft {
+                    Button("Return to agent draft") { selectWorker(target) }
+                        .buttonStyle(AstraButtonStyle())
+                        .help(target.task.title)
+                }
                 conversationControls
             }
         }
@@ -215,7 +251,7 @@ struct ChatView: View {
     }
 
     private func startNewChat() {
-        if hasDraft {
+        if hasAnyDraft {
             newChatUnavailable = MessageComposer.draftChangeMessage
         } else if let reason = controller.conversationChangeUnavailable {
             newChatUnavailable = reason
@@ -380,7 +416,8 @@ struct ChatView: View {
                 HStack(spacing: 10) {
                     if let onHistory {
                         Button("Resume Conversation") {
-                            if let selectedHarness { onHistory(selectedHarness) }
+                            if hasAnyDraft { newChatUnavailable = MessageComposer.draftChangeMessage }
+                            else if let selectedHarness { onHistory(selectedHarness) }
                         }.buttonStyle(AstraButtonStyle())
                     }
                     Button("Start Fresh", action: startNewChat).buttonStyle(AstraButtonStyle(primary: true))
@@ -428,9 +465,8 @@ struct ChatView: View {
     }
 
     private func selectWorker(_ target: WorkerChatTarget?) {
-        guard worker?.id != target?.id else { return }
-        guard !hasWorkerDraft else { blockedSwitch = true; return }
-        worker = target
+        guard let target else { selection.showPrimary(); return }
+        if !selection.select(target) { blockedSwitch = true }
     }
 
     private func openConsole(command: String? = nil) {
