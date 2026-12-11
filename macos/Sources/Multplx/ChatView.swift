@@ -122,7 +122,7 @@ struct ChatView: View {
     @ViewBuilder private var nativeConversation: some View {
         conversation
         if let error = controller.error {
-            Label(error, systemImage: "exclamationmark.circle")
+            AstraLabel(error, icon: "circle-alert")
                 .font(.callout)
                 .foregroundStyle(Color.orange)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -136,7 +136,7 @@ struct ChatView: View {
                 .chatConversationColumn()
                 .padding(.bottom, 12)
         } else if controller.needsNativeInput {
-            Button("Review in Console") { openConsole() }
+            Button("Review in Console") { openConsole() }.buttonStyle(AstraButtonStyle())
                 .padding(.bottom, 12)
         }
         let showActivity = isSelected && controller.showsTurnActivity
@@ -166,8 +166,8 @@ struct ChatView: View {
             conversationIdentity
             Spacer(minLength: 0)
             if let worker {
-                Button("Open task details") { onWorker(worker.id) }
-                Button("Done") { selectWorker(nil) }
+                Button("Open task details") { onWorker(worker.id) }.buttonStyle(AstraButtonStyle())
+                Button("Done") { selectWorker(nil) }.buttonStyle(AstraButtonStyle())
             } else {
                 conversationControls
             }
@@ -239,7 +239,7 @@ struct ChatView: View {
                                 earlierMessagesButton
                             }
                             if !controller.status.canSend, let detail = controller.status.detail {
-                                Label(detail, systemImage: "info.circle")
+                                AstraLabel(detail, icon: "circle-info")
                                     .font(.callout)
                                     .foregroundStyle(.secondary)
                             }
@@ -313,10 +313,10 @@ struct ChatView: View {
                     Text("Loading earlier messages")
                 }
             } else {
-                Label("Load earlier messages", systemImage: "arrow.up")
+                AstraLabel("Load earlier messages", icon: "arrow-up")
             }
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(AstraButtonStyle())
         .controlSize(.small)
         .disabled(controller.isLoadingEarlierMessages)
         .accessibilityIdentifier("chat-load-earlier")
@@ -466,7 +466,7 @@ private struct WorkerConversation: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let error {
-                Label(error, systemImage: "info.circle").foregroundStyle(.secondary)
+                AstraLabel(error, icon: "circle-info").foregroundStyle(.secondary)
             } else if !readsTranscript {
                 Text("Conversation history is unavailable for this provider.").foregroundStyle(.secondary)
             } else if messages.isEmpty && outgoing.isEmpty {
@@ -496,7 +496,7 @@ private struct WorkerConversation: View {
                                 onDraftStateChanged: { hasDraft = $0 }, onSend: sendWorkerMessage)
                 .chatConversationColumn(inset: 0)
             } else {
-                Label("No direct message connection", systemImage: "bubble.left")
+                AstraLabel("No direct message connection", icon: "message-square")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

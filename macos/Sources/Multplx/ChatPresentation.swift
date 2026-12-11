@@ -238,7 +238,7 @@ struct ChatImageCount: View {
 
     var body: some View {
         if count > 0 {
-            Label(count == 1 ? "Image" : "\(count) images", systemImage: "photo")
+            AstraLabel(count == 1 ? "Image" : "\(count) images", icon: "image")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 8)

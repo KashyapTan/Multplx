@@ -232,13 +232,13 @@ private struct WorkspaceView: View {
             }
             if let error = workspace.startupError ?? workspace.store.error {
                 HStack {
-                    Label(error, systemImage: "exclamationmark.triangle").lineLimit(3).textSelection(.enabled)
+                    AstraLabel(error, icon: "triangle-alert").lineLimit(3).textSelection(.enabled)
                     Spacer()
                     Button("Retry") { Task {
                         await workspace.reconcile()
                         if workspace.home != nil { await workspace.store.refresh() }
                     } }
-                }.padding(12).background(.primary.opacity(0.06))
+                }.buttonStyle(AstraButtonStyle()).padding(12).background(AstraStyle.card)
             }
             ZStack {
                 if !workspace.demo && workspace.home != nil {
@@ -256,8 +256,12 @@ private struct WorkspaceView: View {
                 }
                 if let snapshot = workspace.store.snapshot {
                     if workspace.demo {
-                        ContentUnavailableView("Sample workspace", systemImage: "bubble.left",
-                            description: Text("Open Multplx normally to connect your conversation."))
+                        ContentUnavailableView {
+                            AstraIcon("messages-square", size: 32)
+                            Text("Sample workspace")
+                        } description: {
+                            Text("Open Multplx normally to connect your conversation.")
+                        }.astraPanel()
                             .visibleTab(workspace.tab == .chat)
                     }
                     AgentGraphView(snapshot: snapshot, focusedTask: focusedAgent, isReadOnly: workspace.demo, isStale: workspace.store.isStale, onMessage: workspace.send,
@@ -275,8 +279,12 @@ private struct WorkspaceView: View {
                         ProgressView(workspace.installing ? "Installing Multplx…" : "Opening workspace…")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
-                        ContentUnavailableView("Workspace unavailable", systemImage: "rectangle.connected.to.line.below",
-                            description: Text("Check the installed Multplx CLI and retry."))
+                        ContentUnavailableView {
+                            AstraIcon("network", size: 32)
+                            Text("Workspace unavailable")
+                        } description: {
+                            Text("Check the installed Multplx CLI and retry.")
+                        }.astraPanel()
                     }
                 }
             }.animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: workspace.tab)

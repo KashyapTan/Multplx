@@ -23,7 +23,8 @@ struct GraphComposeSheet: View {
 
     private var role: String {
         if let task {
-            return [task.role.capitalized, task.harness?.displayName ?? task.provider]
+            let provider = task.harness ?? task.provider.flatMap { ChatHarness(rawValue: $0.lowercased()) }
+            return [task.role.capitalized, provider?.displayName ?? task.provider]
                 .compactMap { $0 }.joined(separator: " · ")
         }
         return [controller.primaryProvider?.displayName, controller.status.label]
@@ -104,9 +105,11 @@ struct GraphComposeSheet: View {
                 .frame(width: 36, height: 36).astraCard(radius: 9)
             VStack(alignment: .leading, spacing: 4) {
                 if request.mode == .task { Text("New task").font(.system(size: 17, weight: .semibold)) }
-                Text("To \(request.title)")
+                Text(verbatim: request.mode == .task ? "To \(request.title)" : request.title)
                     .font(request.mode == .task ? .callout : .system(size: 17, weight: .semibold))
                     .lineLimit(2).help(request.title)
+                    .accessibilityLabel("Recipient")
+                    .accessibilityValue("To \(request.title)")
                     .accessibilityIdentifier("graph-message-recipient")
                 if request.mode == .message {
                     Text(verbatim: role).font(.system(size: 12)).foregroundStyle(AstraStyle.muted)

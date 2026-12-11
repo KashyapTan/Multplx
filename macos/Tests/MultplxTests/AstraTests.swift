@@ -63,3 +63,14 @@ import Testing
     #expect(AppBrand.statusMark.isTemplate)
     #expect(AppBrand.attentionMark.isTemplate)
 }
+
+@Test @MainActor func secondaryPanelsHaveArtworkForAllSettingsAndActions() throws {
+    let actions = ["activity", "arrow-up-right", "bell-off", "check", "chevron-right", "circle-alert",
+                   "circle-check", "circle-dashed", "circle-dot", "circle-help", "circle-info", "command",
+                   "git-pull-request", "history", "message-square", "minus", "plus", "power", "rotate-cw",
+                   "scan", "shield-check", "square-terminal", "triangle-alert", "x"]
+    for name in Set(SetupSection.allCases.map(\.icon) + actions) {
+        let image = try #require(AstraResources.image("Icons/\(name).svg"))
+        #expect(image.size == NSSize(width: 24, height: 24))
+    }
+}
