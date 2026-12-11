@@ -267,7 +267,7 @@ def proxy():
             elif os.environ.get("MX_TEST_CHAT_WORK") == "1":
                 replies = [respond(request, data=[{
                     "id": "build", "status": "completed", "durationMs": 134000, "items": [
-                        user("question", "Can I ship the sidebar fix?", startedAtMs=1783521000000),
+                        user("question", "Is the sidebar fix ready?", startedAtMs=1783521000000),
                         agent("note", "I’ll check the layout and run the tests.", phase="commentary"),
                         {"type": "reasoning", "id": "summary", "summary": ["Compare the two header centers."],
                          "content": ["Private provider text"]},
