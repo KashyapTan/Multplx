@@ -21,7 +21,7 @@ node tests/fixtures/codex-managed-owner-live.mjs "$PWD" "$(command -v codex)"
 cargo test --locked -p multplx-cli --test codex_managed_runtime
 ```
 
-The instrumented Rust test uses an isolated Unix app-server fixture to cover startup failures, paginated loaded-thread verification, the frontend lease, exact socket queue delivery and cancellation, and denial of idle stop while a wake receipt remains outstanding.
+The instrumented Rust test uses an isolated Unix app-server fixture to cover startup failures, cold starts and resumes that exceed the ordinary control-call timeout, paginated loaded-thread verification, the frontend lease, exact socket queue delivery and cancellation, and denial of idle stop while a wake receipt remains outstanding. Each cold launch has one bounded response window while Codex opens the live thread. Unrelated notifications, late replies, and provider requests do not satisfy a control call.
 The real CLI probe uses a simulated model, a disposable Codex home, and a local provider with no login requirement.
 Set `MX_TEST_SWIFT_CODEX=1` on that probe to exercise the real Swift ChatController through the same packaged launcher and Codex.
 This variant reconnects while a startup approval is pending, rejects a response from the old client, then confirms that only the current request can be accepted once.

@@ -1293,10 +1293,21 @@ final class ChatController: ObservableObject {
             }
             guard primary.identityVerified, primary.status == "live" else {
                 if primaryProvider != nil { primaryProvider = nil }
-                if let launch = detachedStartup, !(await ChatRuntime.hasOwnedConsole(home: home, environment: environment)) {
+                if let launch = detachedStartup {
+                    let running = await ChatRuntime.hasOwnedConsole(home: home, environment: environment)
                     guard !Task.isCancelled, self.home == home, detachedStartup?.id == launch.id else { return }
-                    failDetachedStartup(launch)
-                } else if let startupFailure {
+                    if !running {
+                        failDetachedStartup(launch)
+                        return
+                    }
+                    // Managed Codex publishes its startup error or exact chat
+                    // route. The pane is still starting while it does neither.
+                    if launch.isManagedCodex {
+                        status = .starting
+                        return
+                    }
+                }
+                if let startupFailure {
                     status = startupFailure.status
                 } else if let deadline = startingUntil, deadline > Date() {
                     status = .starting
@@ -1324,7 +1335,12 @@ final class ChatController: ObservableObject {
                     detail: "\(provider?.displayName ?? "This provider") uses its native console.", needsTerminal: true)
                 return
             }
-            guard let target = ChatRuntime.target(home: home) else {
+            let ready = ChatRuntime.target(home: home)
+            if managedStartup != nil, detachedStartup != nil, ready?.ownsLock(in: state) != true {
+                status = .starting
+                return
+            }
+            guard let target = ready else {
                 status = ChatConnectionStatus(label: "Codex setup required",
                     detail: "Open the console and complete any sign-in, folder or hook review. Then reconnect.",
                     isStarting: startingUntil.map { $0 > Date() } ?? false, needsTerminal: true)
