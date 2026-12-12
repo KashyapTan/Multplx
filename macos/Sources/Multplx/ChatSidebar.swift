@@ -185,7 +185,7 @@ struct ChatSidebar: View {
     }
 }
 
-private extension View {
+extension View {
     func astraSelection(_ selected: Bool) -> some View { modifier(SidebarHighlight(selected: selected)) }
 }
 
@@ -197,5 +197,28 @@ private struct SidebarHighlight: ViewModifier {
             .background(selected ? AstraStyle.selection : hovered ? AstraStyle.hover : .clear,
                         in: RoundedRectangle(cornerRadius: 10))
             .onHover { hovered = $0 }
+    }
+}
+
+struct SidebarBrand: View {
+    let scope: String
+
+    var body: some View {
+        let mark = AppBrand.workspaceMark
+        let markHeight: CGFloat = 22
+        return HStack(spacing: 8) {
+            Image(nsImage: mark)
+                .renderingMode(.template)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .foregroundStyle(.primary)
+                .frame(width: markHeight * mark.size.width / mark.size.height, height: markHeight)
+                .accessibilityLabel("Xpdite")
+                .accessibilityIdentifier("\(scope)-brand-mark")
+            Text("Multplx")
+                .font(.title3.weight(.semibold))
+                .accessibilityIdentifier("\(scope)-brand-title")
+        }
     }
 }
