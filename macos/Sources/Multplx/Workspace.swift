@@ -276,11 +276,9 @@ private struct WorkspaceView: View {
         }
         .toolbar {
             if #available(macOS 26, *) {
-                ToolbarItem(placement: .navigation) { WorkspaceMark() }.sharedBackgroundVisibility(.hidden)
                 ToolbarItem(placement: .principal) { workspaceNavigation }.sharedBackgroundVisibility(.hidden)
                 ToolbarItem(placement: .primaryAction) { workspaceToolbar }.sharedBackgroundVisibility(.hidden)
             } else {
-                ToolbarItem(placement: .navigation) { WorkspaceMark() }
                 ToolbarItem(placement: .principal) { workspaceNavigation }
                 ToolbarItem(placement: .primaryAction) { workspaceToolbar }
             }

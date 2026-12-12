@@ -191,23 +191,49 @@ extension MultplxUITests {
 
     @MainActor @objc
     func testChatKeepsItsNavigationAndHeaderActionsThroughFullScreen() throws {
-        let app = try launch(demo: false, connectedChat: true, extraEnvironment: chatAppearance(dark: true))
+        try verifyChatBrandingThroughFullScreen(dark: true)
+    }
+
+    @MainActor @objc
+    func testLightChatKeepsTheSidebarBrandThroughFullScreen() throws {
+        try verifyChatBrandingThroughFullScreen(dark: false)
+    }
+
+    @MainActor
+    private func verifyChatBrandingThroughFullScreen(dark: Bool) throws {
+        let app = try launch(demo: false, connectedChat: true, extraEnvironment: chatAppearance(dark: dark))
         let window = app.windows["Multplx"]
         let response = window.staticTexts["Previous response"]
         XCTAssertTrue(response.waitForExistence(timeout: 20))
         let windowedSize = window.frame.size
         let console = window.buttons["chat-console"]
         let newChat = window.buttons["chat-new"]
-        let chat = app.toolbars.buttons["workspace-tab-chat"].firstMatch
-        let mark = chatElement("workspace-mark", in: app)
+        let agents = chatElement("chat-agents-heading", in: window)
+        let mark = chatElement("chat-brand-mark", in: window)
+        let title = chatElement("chat-brand-title", in: window)
         let view = app.menuBars.menuBarItems["View"]
+        let appearance = dark ? "dark" : "light"
 
         func checkChatHeader() {
             XCTAssertTrue(response.waitForExistence(timeout: 6))
             assertCenteredNavigation(in: app)
             XCTAssertTrue(mark.exists)
             XCTAssertEqual(window.title, "Multplx")
-            XCTAssertLessThan(mark.frame.maxX, chat.frame.minX)
+            XCTAssertTrue(agents.exists)
+            XCTAssertTrue(title.exists)
+            XCTAssertEqual(title.value as? String ?? title.label, "Multplx")
+            XCTAssertEqual(mark.frame.minX - window.frame.minX, 12, accuracy: 2)
+            XCTAssertEqual(mark.frame.height, 22, accuracy: 1)
+            XCTAssertEqual(mark.frame.midY, console.frame.midY, accuracy: 1)
+            XCTAssertEqual(title.frame.midY, newChat.frame.midY, accuracy: 1)
+            XCTAssertGreaterThanOrEqual(agents.frame.minY - mark.frame.midY, 32)
+            XCTAssertEqual(mark.frame.width, mark.frame.height * 579 / 400, accuracy: 2)
+            XCTAssertLessThan(mark.frame.maxX, title.frame.minX)
+            XCTAssertEqual(mark.frame.midY, title.frame.midY, accuracy: 2)
+            XCTAssertLessThan(mark.frame.maxY, agents.frame.minY)
+            XCTAssertEqual(mark.frame.minX, agents.frame.minX, accuracy: 2)
+            XCTAssertEqual(app.toolbars.descendants(matching: .any).matching(identifier: "chat-brand-mark").count, 0)
+            XCTAssertFalse(chatElement("workspace-mark", in: app).exists)
             XCTAssertFalse(window.staticTexts["MULTPLX"].exists)
             XCTAssertTrue(console.isHittable)
             XCTAssertTrue(newChat.isHittable)
@@ -215,6 +241,8 @@ extension MultplxUITests {
             XCTAssertEqual(console.frame.midY, newChat.frame.midY, accuracy: 2)
         }
 
+        checkChatHeader()
+        captureChat(window.screenshot(), name: "Chat · \(appearance) · windowed sidebar brand")
         view.click()
         let enterFullScreen = view.menuItems["Enter Full Screen"]
         XCTAssertTrue(enterFullScreen.waitForExistence(timeout: 4))
@@ -224,14 +252,16 @@ extension MultplxUITests {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [resized], timeout: 8), .completed)
         checkChatHeader()
-        captureChat(window.screenshot(), name: "Chat · full screen")
+        captureChat(window.screenshot(), name: "Chat · \(appearance) · full-screen sidebar brand")
 
         app.typeKey("2", modifierFlags: .command)
         XCTAssertTrue(window.staticTexts["Agent hierarchy"].waitForExistence(timeout: 5))
-        XCTAssertTrue(mark.exists)
+        XCTAssertFalse(mark.exists)
+        XCTAssertFalse(title.exists)
         app.typeKey("3", modifierFlags: .command)
         XCTAssertTrue(window.textFields["task-search"].waitForExistence(timeout: 5))
-        XCTAssertTrue(mark.exists)
+        XCTAssertFalse(mark.exists)
+        XCTAssertFalse(title.exists)
         app.typeKey("1", modifierFlags: .command)
         checkChatHeader()
     }
