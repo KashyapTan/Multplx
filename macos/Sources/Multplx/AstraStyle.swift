@@ -1,0 +1,103 @@
+import AppKit
+import SwiftUI
+
+/// Neutral colors from the approved native palette, resolved by AppKit at draw time.
+enum AstraStyle {
+    private static func neutral(_ light: Int, _ dark: Int) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let channel = CGFloat(isDark ? dark : light) / 255
+            return NSColor(srgbRed: channel, green: channel, blue: channel, alpha: 1)
+        })
+    }
+
+    static let base = neutral(255, 23)
+    static let rail = neutral(245, 29)
+    static let card = neutral(250, 33)
+    static let text = neutral(24, 242)
+    static let muted = neutral(104, 170)
+    static let line = Color.primary.opacity(0.12)
+    static let hover = Color.primary.opacity(0.065)
+    static let selection = Color.primary.opacity(0.095)
+}
+
+@MainActor
+enum AstraResources {
+    private static let cache = NSCache<NSString, NSImage>()
+
+    static func image(_ path: String) -> NSImage? {
+        if let cached = cache.object(forKey: path as NSString) { return cached }
+        let resource = "NativeKit/" + path
+        let url = Bundle.main.url(forResource: resource, withExtension: nil)
+            ?? Bundle.module.url(forResource: resource, withExtension: nil)
+        guard let url, let image = NSImage(contentsOf: url) else { return nil }
+        cache.setObject(image, forKey: path as NSString)
+        return image
+    }
+}
+
+struct AstraIcon: View {
+    let name: String
+    let size: CGFloat
+
+    init(_ name: String, size: CGFloat = 16) {
+        self.name = name
+        self.size = size
+    }
+
+    var body: some View {
+        Group {
+            if let image = AstraResources.image("Icons/\(name).svg") {
+                Image(nsImage: image).renderingMode(.template).resizable().scaledToFit()
+            } else {
+                Image(systemName: "questionmark.circle").resizable().scaledToFit()
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+struct AstraAvatar: View {
+    let role: String
+    let id: String
+    var size: CGFloat = 26
+
+    var body: some View {
+        Group {
+            if let image = AstraResources.image("Agents/\(asset).png") {
+                Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
+            } else {
+                Image(systemName: "person.crop.circle").resizable().scaledToFit()
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+
+    var asset: String {
+        if id == GraphModel.rootID { return "orchestrator" }
+        let coordinator = role.lowercased().contains("coordinator")
+        // FNV-1a keeps the same avatar across launches and graph reordering.
+        let hash = id.utf8.reduce(UInt64(14_695_981_039_346_656_037)) { ($0 ^ UInt64($1)) &* 1_099_511_628_211 }
+        let index = Int(hash % (coordinator ? 12 : 36)) + 1
+        return (coordinator ? "coordinator-" : "worker-") + String(format: "%02d", index)
+    }
+}
+
+struct AstraButtonStyle: ButtonStyle {
+    var primary = false
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(primary ? AstraStyle.base : AstraStyle.text)
+            .padding(.horizontal, 13)
+            .frame(minHeight: 32)
+            .background(primary ? AstraStyle.text : AstraStyle.hover, in: RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(AstraStyle.line))
+            .opacity(enabled ? (configuration.isPressed ? 0.7 : 1) : 0.45)
+            .contentShape(Rectangle())
+    }
+}

@@ -32,6 +32,7 @@ trap 'cleanup || exit 1' EXIT
 logo=xpdite-logo-github-bg.svg
 resources="$app/Contents/Resources"
 cmp "$directory/Sources/Multplx/Resources/$logo" "$resources/$logo"
+diff -qr "$directory/Sources/Multplx/Resources/NativeKit" "$resources/NativeKit"
 diff -qr "$directory/Sources/Multplx/Resources/Reservoir" "$resources/Reservoir"
 icon=$(plutil -extract CFBundleIconFile raw "$app/Contents/Info.plist")
 mkdir "$scratch/expected.iconset"

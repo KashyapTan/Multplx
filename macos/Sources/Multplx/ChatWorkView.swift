@@ -45,20 +45,19 @@ struct ChatWorkView: View {
                 } else {
                     WorkDisclosure(expanded: $expanded, identifier: "chat-work") { summary }
                 }
-                Rectangle().fill(.primary.opacity(0.10)).frame(height: 1).accessibilityHidden(true)
             }
             if expanded {
                 VStack(alignment: .leading, spacing: 5) {
-                    ForEach(turn.entries) { entry in
-                        WorkStep(entry: entry)
+                    ForEach(ChatWorkRun.group(turn.entries)) { run in
+                        WorkRunView(run: run)
                     }
                 }
-                .padding(.leading, 15)
-                .overlay(alignment: .leading) { Rectangle().fill(.primary.opacity(0.12)).frame(width: 1).padding(.leading, 4) }
+                .padding(.leading, 25)
+                .overlay(alignment: .leading) { Rectangle().fill(.primary.opacity(0.12)).frame(width: 1).padding(.leading, 7) }
                 .padding(.bottom, 6)
             }
         }
-        .font(.system(size: max(12, textSize - 2)))
+        .font(.system(size: max(12, textSize - 3), weight: .medium))
     }
 
     @ViewBuilder private var summary: some View {
@@ -76,7 +75,9 @@ struct ChatWorkView: View {
             if turn.status == .running {
                 ProgressView().controlSize(.mini)
             } else if turn.status == .failed || turn.status == .interrupted {
-                Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
+                AstraIcon("circle-alert").foregroundStyle(.orange)
+            } else {
+                AstraIcon("clock-3", size: 14)
             }
             Text(verbatim: ChatWorkLabel.summary(turn, now: now))
                 .monospacedDigit()
@@ -101,10 +102,7 @@ private struct WorkDisclosure<Label: View>: View {
         } label: {
             HStack(spacing: 7) {
                 label()
-                Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .frame(width: 12)
-                    .accessibilityHidden(true)
+                AstraIcon(expanded ? "chevron-down" : "chevron-right", size: 13)
             }
             .frame(minHeight: 25)
             .contentShape(Rectangle())
@@ -112,10 +110,69 @@ private struct WorkDisclosure<Label: View>: View {
         .buttonStyle(.plain)
         .focused($focused)
         .onHover { hovering = $0 }
-        .foregroundStyle(hovering || focused ? Color.primary : Color.secondary)
+        .foregroundStyle(hovering || focused ? AstraStyle.text : AstraStyle.muted)
         .accessibilityValue(expanded ? "Expanded" : "Collapsed")
         .accessibilityIdentifier(identifier)
         .help(expanded ? "Hide details" : "Show details")
+    }
+}
+
+/// Group adjacent tools without crossing an update, a summary or an agent action.
+struct ChatWorkRun: Identifiable {
+    let id: String
+    var entries: [ChatActivityEntry]
+
+    static func group(_ entries: [ChatActivityEntry]) -> [Self] {
+        var runs = [Self]()
+        for entry in entries {
+            if let previous = runs.last?.entries.last,
+               [ChatActivityEntry.Kind.command, .tool].contains(previous.kind),
+               [ChatActivityEntry.Kind.command, .tool].contains(entry.kind) {
+                runs[runs.count - 1].entries.append(entry)
+            } else {
+                runs.append(Self(id: entry.id, entries: [entry]))
+            }
+        }
+        return runs
+    }
+
+    var summary: String {
+        let commands = entries.filter { $0.kind == .command }.count
+        let tools = entries.count - commands
+        return [commands > 0 ? "\(commands) command" + (commands == 1 ? "" : "s") : nil,
+                tools > 0 ? "\(tools) tool call" + (tools == 1 ? "" : "s") : nil]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+private struct WorkRunView: View {
+    let run: ChatWorkRun
+    @State private var expanded: Bool
+
+    init(run: ChatWorkRun) {
+        self.run = run
+        // Keep an already visible step in place if the stream appends a sibling.
+        _expanded = State(initialValue: run.entries.count == 1)
+    }
+
+    var body: some View {
+        let grouped = run.entries.count > 1
+        if grouped {
+            WorkDisclosure(expanded: $expanded, identifier: "chat-work-tools") {
+                AstraIcon("files")
+                Text(verbatim: run.summary)
+                if run.entries.contains(where: { $0.status == .failed }) {
+                    AstraIcon("circle-alert").foregroundStyle(.orange)
+                } else if run.entries.contains(where: { $0.status == .running }) {
+                    ProgressView().controlSize(.mini)
+                }
+            }
+        }
+        if !grouped || expanded {
+            ForEach(run.entries) { entry in
+                WorkStep(entry: entry).padding(.leading, grouped ? 22 : 0)
+            }
+        }
     }
 }
 
@@ -126,11 +183,11 @@ private struct WorkStep: View {
 
     private var symbol: String {
         switch entry.kind {
-        case .agent: "person.2"
-        case .reasoning: "lightbulb"
-        case .commentary: "text.bubble"
+        case .agent: "coding-agent"
+        case .reasoning: "circle-info"
+        case .commentary: "message-square"
         case .command: "terminal"
-        case .tool: "wrench.and.screwdriver"
+        case .tool: "files"
         }
     }
 
@@ -172,7 +229,7 @@ private struct WorkStep: View {
 
     private var stepLabel: String {
         switch entry.kind {
-        case .command: return "Command"
+        case .command: return entry.title.hasPrefix("Command · exit") ? entry.title : "Command"
         case .reasoning: return "Reasoning summary"
         case .agent:
             switch entry.title.lowercased() {
@@ -187,7 +244,7 @@ private struct WorkStep: View {
 
     private var title: some View {
         HStack(spacing: 7) {
-            Image(systemName: symbol).frame(width: 17).accessibilityHidden(true)
+            AstraIcon(symbol, size: 16)
             Text(verbatim: stepLabel).fontWeight(.medium).lineLimit(1)
             if entry.kind != .reasoning, let preview = entry.detail?.split(separator: "\n").first {
                 Text(verbatim: String(preview))

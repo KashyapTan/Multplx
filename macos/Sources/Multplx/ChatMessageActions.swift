@@ -12,7 +12,7 @@ struct ChatMessageActions: View {
 
         var title: String { self == .edit ? "Edit message" : "Retry message" }
         var button: String { self == .edit ? "Send edited message" : "Send again" }
-        var symbol: String { self == .edit ? "pencil" : "arrow.clockwise" }
+        var symbol: String { self == .edit ? "pencil" : "rotate-cw" }
         var identifier: String { self == .edit ? "chat-message-edit" : "chat-message-retry" }
     }
 
@@ -38,7 +38,7 @@ struct ChatMessageActions: View {
             guard unavailable == nil, presentation == nil else { return }
             presentation = Presentation(action: action, message: message, send: onSend)
         } label: {
-            Image(systemName: action.symbol)
+            AstraIcon(action.symbol, size: 14)
                 .frame(width: 24, height: 24)
                 .contentShape(Rectangle())
         }
