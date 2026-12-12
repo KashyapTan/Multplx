@@ -75,8 +75,8 @@ struct ChatMessageActions: View {
 
         var body: some View {
             VStack(alignment: .leading, spacing: 12) {
-                Label(request.action.title, systemImage: request.action.symbol)
-                    .font(.headline)
+                AstraLabel(request.action.title, icon: request.action.symbol)
+                    .font(.system(size: 17, weight: .semibold))
                 Text("Send a new turn and keep the original message. The provider may run the request again.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -86,7 +86,7 @@ struct ChatMessageActions: View {
                         .font(.system(size: textSize))
                         .padding(5)
                         .scrollContentBackground(.hidden)
-                        .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
+                        .astraCard()
                         .frame(height: 125)
                         .focused($editing)
                         .disabled(sending)
@@ -103,7 +103,7 @@ struct ChatMessageActions: View {
                 }
                 ChatImageCount(count: request.message.historicalImages.count)
                 if let error {
-                    Label(error, systemImage: "exclamationmark.circle")
+                    AstraLabel(error, icon: "circle-alert")
                         .font(.callout)
                         .foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
@@ -118,20 +118,19 @@ struct ChatMessageActions: View {
                         .disabled(sending)
                         .accessibilityIdentifier("chat-message-action-cancel")
                     Button(action: submit) {
-                        Text(request.action.button).foregroundStyle(.white)
+                        Text(request.action.button)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.accentColor)
+                    .buttonStyle(AstraButtonStyle(primary: true))
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(!ready)
                     .accessibilityIdentifier("chat-message-action-send")
                 }
                 .controlSize(.regular)
-                .buttonStyle(.bordered)
+                .buttonStyle(AstraButtonStyle())
             }
-            .padding(16)
-            .frame(width: 410)
-            .foregroundStyle(.primary)
+            .padding(20)
+            .frame(width: 450)
+            .astraPanel()
             .interactiveDismissDisabled(sending)
             .onAppear { editing = request.action == .edit }
         }

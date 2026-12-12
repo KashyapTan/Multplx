@@ -35,6 +35,7 @@ struct EmbeddedConsole: View {
         ConsolePane(command: command, draft: initialText, error: error, close: { dismiss() })
             .padding(16)
             .frame(width: size.width, height: size.height)
+            .astraPanel()
             .background(ConsoleDisplayReader { displaySize = $0 }.allowsHitTesting(false))
             .task {
                 do { command = try await controller.terminalCommand(existingOnly: existingOnly) }
@@ -110,15 +111,15 @@ struct ConsolePane: View {
         VStack(spacing: 12) {
             HStack(spacing: 14) {
                 if close != nil {
-                    Label(title, systemImage: "terminal")
-                        .font(.headline)
+                    AstraLabel(title, icon: "square-terminal")
+                        .font(.system(size: 17, weight: .semibold))
                         .lineLimit(1)
                 }
                 if let onCommands {
-                    Button("Commands", systemImage: "command") {
+                    Button {
                         terminal?.window?.makeFirstResponder(terminal)
                         onCommands()
-                    }
+                    } label: { AstraLabel("Commands", icon: "command") }
                     .disabled(terminal == nil || status != nil)
                     .help("Show the provider’s slash commands")
                     .accessibilityIdentifier("provider-commands")
@@ -127,7 +128,8 @@ struct ConsolePane: View {
                 if command != nil { textSizeControls }
                 if let close { Button("Back to chat", action: close).fixedSize() }
             }
-            .frame(minHeight: 28)
+            .buttonStyle(AstraButtonStyle())
+            .frame(minHeight: 32)
             if let command {
                 if let draft, !draft.isEmpty, !inserted {
                     HStack {
@@ -139,6 +141,7 @@ struct ConsolePane: View {
                             terminal.window?.makeFirstResponder(terminal)
                             inserted = true
                         }
+                        .buttonStyle(AstraButtonStyle(primary: true))
                         .fixedSize()
                         .disabled(terminal == nil || status != nil || draft.contains("\u{1b}"))
                     }
@@ -156,13 +159,18 @@ struct ConsolePane: View {
                 .background(Color(nsColor: palette.background), in: RoundedRectangle(cornerRadius: 10))
                 .clipShape(RoundedRectangle(cornerRadius: 10))
                 .overlay {
-                    RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.14)).allowsHitTesting(false)
+                    RoundedRectangle(cornerRadius: 10).strokeBorder(AstraStyle.line).allowsHitTesting(false)
                 }
                 if let status {
                     Text(status).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                 }
             } else if let error {
-                ContentUnavailableView(error, systemImage: "terminal")
+                VStack(spacing: 12) {
+                    AstraIcon("square-terminal", size: 32)
+                    Text("Console unavailable").font(.system(size: 18, weight: .semibold))
+                    Text(verbatim: error).textSelection(.enabled).foregroundStyle(AstraStyle.muted)
+                        .multilineTextAlignment(.center).frame(maxWidth: 420)
+                }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -171,30 +179,9 @@ struct ConsolePane: View {
     }
 
     private var textSizeControls: some View {
-        HStack(spacing: 0) {
-            Button { resizeText(to: fontSize - 1) } label: {
-                Image(systemName: "minus").frame(width: 28, height: 26)
-            }
-            .help("Decrease console text size")
-            .accessibilityLabel("Decrease console text size")
-            .disabled(fontSize <= ConsoleTypography.minimumSize)
-            Button { resizeText(to: ConsoleTypography.defaultSize) } label: {
-                Text("\(fontSize) pt").monospacedDigit().frame(width: 44, height: 26)
-            }
-            .help("Reset console text size")
-            .accessibilityLabel("Reset console text size")
-            .accessibilityValue("\(fontSize) points")
-            .accessibilityIdentifier("console-font-size")
-            Button { resizeText(to: fontSize + 1) } label: {
-                Image(systemName: "plus").frame(width: 28, height: 26)
-            }
-            .help("Increase console text size")
-            .accessibilityLabel("Increase console text size")
-            .disabled(fontSize >= ConsoleTypography.maximumSize)
-        }
-        .font(.callout)
-        .buttonStyle(.borderless)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+        AstraTextSize(scope: "console", value: fontSize,
+                      range: ConsoleTypography.minimumSize...ConsoleTypography.maximumSize,
+                      defaultSize: ConsoleTypography.defaultSize, set: resizeText)
     }
 
     private func resizeText(to size: Int) {

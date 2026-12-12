@@ -82,7 +82,7 @@ struct ChatWorkView: View {
             Text(verbatim: ChatWorkLabel.summary(turn, now: now))
                 .monospacedDigit()
             if turn.status != .failed && turn.entries.contains(where: { $0.status == .failed }) {
-                Label("Step failed", systemImage: "exclamationmark.circle")
+                AstraLabel("Step failed", icon: "circle-alert")
                     .foregroundStyle(.orange)
             }
         }

@@ -215,45 +215,6 @@ struct GraphComposeRequest: Identifiable {
     let symbol: String
 }
 
-struct GraphComposeSheet: View {
-    let request: GraphComposeRequest
-    let workspaceHome: String
-    let onSend: (String, ChatRecipient, [ChatAttachment]) async throws -> Void
-    @EnvironmentObject private var controller: ChatController
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 12) {
-                Image(systemName: request.symbol)
-                    .font(.system(size: 17, weight: .medium))
-                    .frame(width: 42, height: 42)
-                    .background(.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 11))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(request.mode.title).font(.title2.weight(.semibold))
-                    Text("To \(request.title)")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .accessibilityIdentifier("graph-message-recipient")
-                }
-            }
-            MessageComposer(
-                placeholder: request.mode.placeholder, editorID: "graph-composer",
-                sendLabel: "Send to \(request.title)", editorHeight: 125, focusOnAppear: true,
-                slash: controller.slashContext(for: request.recipient, workspaceHome: workspaceHome),
-                onCancel: { dismiss() }, onSent: { dismiss() }
-            ) { text, attachments in
-                try await onSend(request.mode.message(for: text), request.recipient, attachments)
-            }
-        }
-        .padding(24)
-        .frame(width: 520)
-        .interactiveDismissDisabled()
-    }
-}
-
 private struct GraphTextInput: View {
     @Binding var text: String
     let placeholder: String

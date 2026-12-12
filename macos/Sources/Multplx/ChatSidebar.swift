@@ -214,7 +214,7 @@ struct SidebarBrand: View {
                 .scaledToFit()
                 .foregroundStyle(.primary)
                 .frame(width: markHeight * mark.size.width / mark.size.height, height: markHeight)
-                .accessibilityLabel("Xpdite")
+                .accessibilityLabel("Multplx Orbit")
                 .accessibilityIdentifier("\(scope)-brand-mark")
             Text("Multplx")
                 .font(.title3.weight(.semibold))

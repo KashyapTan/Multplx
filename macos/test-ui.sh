@@ -30,7 +30,7 @@ transition="$fixture/transition-chat"
 first_run="$fixture/first-run"
 first_run_tools="$first_run/provider tools"
 mkdir -p "$fixture/user" "$fixture/codex" "$connected" "$transition" "$first_run/user" "$first_run_tools"
-composer_viz_pid=
+composer_viz_pids=()
 fixture_env=(
   /usr/bin/env -i "HOME=$fixture/user" "PATH=/usr/bin:/bin:/usr/sbin:/sbin"
   "XDG_BIN_HOME=$fixture/bin" "XDG_CONFIG_HOME=$fixture/config" "XDG_DATA_HOME=$fixture/data"
@@ -38,10 +38,12 @@ fixture_env=(
 cleanup() {
   local status=$? workspace retained=0
   trap - EXIT
-  if [[ -n "$composer_viz_pid" ]]; then
-    kill "$composer_viz_pid" 2>/dev/null || true
-    wait "$composer_viz_pid" 2>/dev/null || true
-  fi
+  for composer_viz_pid in "${composer_viz_pids[@]-}"; do
+    if [[ -n "$composer_viz_pid" ]]; then
+      kill "$composer_viz_pid" 2>/dev/null || true
+      wait "$composer_viz_pid" 2>/dev/null || true
+    fi
+  done
   for workspace in "$fixture/data/multplx/home" "$connected/Workspace" "$transition/Workspace" "$first_run/data/multplx/home"; do
     if [[ -e "$workspace/state/.viz/server.run" ]]; then
       "${fixture_env[@]}" "MX_HOME=$workspace" "$fixture/bin/mx" viz stop || retained=1
@@ -85,15 +87,18 @@ for command in mx multplx codex tmux; do install -m 755 "$provider" "$transition
 touch "$transition/conversation-transition"
 "${fixture_env[@]}" "MX_TEST_CHAT_ROOT=$transition" "CODEX_HOME=$transition/Codex Home" \
   "$transition/codex" prepare-native-ui "$$"
-"${fixture_env[@]}" "MX_TEST_CHAT_ROOT=$connected" "MX_TEST_CHAT_HOME=$connected/Workspace" \
-  "$connected/codex" serve-composer-viz &
-composer_viz_pid=$!
-for attempt in {1..100}; do
-  [[ -s "$connected/composer-viz-url" ]] && break
-  kill -0 "$composer_viz_pid"
-  sleep 0.05
+for workspace in "$connected" "$transition"; do
+  "${fixture_env[@]}" "MX_TEST_CHAT_ROOT=$workspace" "MX_TEST_CHAT_HOME=$workspace/Workspace" \
+    "$workspace/codex" serve-composer-viz &
+  composer_viz_pid=$!
+  composer_viz_pids+=("$composer_viz_pid")
+  for attempt in {1..100}; do
+    [[ -s "$workspace/composer-viz-url" ]] && break
+    kill -0 "$composer_viz_pid"
+    sleep 0.05
+  done
+  [[ -s "$workspace/composer-viz-url" ]]
 done
-[[ -s "$connected/composer-viz-url" ]]
 composer_viz_url=$(<"$connected/composer-viz-url")
 fixture_port=${composer_viz_url#http://127.0.0.1:}
 fixture_port=${fixture_port%/}

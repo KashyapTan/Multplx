@@ -212,71 +212,140 @@ struct ConversationHistory: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        let available = ConsoleSheetLayout.size(on: NSScreen.main?.visibleFrame.size)
+        VStack(spacing: 18) {
             HStack {
-                Text("Conversations").font(.title2.bold())
+                Text("Conversations").font(.system(size: 20, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
-            }.padding()
-            Divider()
-            HStack(spacing: 0) {
-                VStack(alignment: .leading) {
-                    TextField("Search Codex conversations", text: $search).textFieldStyle(.roundedBorder).padding(10)
-                    List(selection: $selected) {
-                        ForEach(filteredThreads) { thread in
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(thread.title).lineLimit(2)
-                                Text(thread.date.formatted()).font(.caption).foregroundStyle(.secondary)
-                            }.padding(.vertical, 6).tag(thread.id)
-                        }
-                    }
-                }.frame(width: 272)
+            }
+            HStack(alignment: .top, spacing: 16) {
+                conversationList.frame(width: min(265, available.width * 0.34))
                 Divider()
-                if selected == nil {
-                    ContentUnavailableView("Codex history", systemImage: "clock.arrow.circlepath",
-                        description: Text("Browse conversations saved in the Multplx runtime and home. Select one to read or resume it."))
-                } else {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 20) {
-                            ChatMessageRows(messages: library.messages)
-                        }.chatConversationColumn().padding(.vertical, 24)
-                    }.id(selected)
+                preview.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            if library.loading { ProgressView().controlSize(.small) }
+            if let error = library.error {
+                HStack {
+                    AstraLabel(error, icon: "circle-alert").textSelection(.enabled)
+                    Spacer()
+                    Button("Try again") {
+                        Task {
+                            if let selected, canOpenSelection { await library.read(selected) }
+                            else { await library.open(home) }
+                        }
+                    }.disabled(library.loading)
                 }
             }
-            if library.loading { ProgressView().controlSize(.small).padding(6) }
-            if let error = library.error { Text(error).textSelection(.enabled).padding(8) }
             Divider()
             HStack {
-                if let blocked, !isCurrent { Text(blocked).foregroundStyle(.secondary) }
+                if let blocked, !isCurrent { Text(blocked).foregroundStyle(AstraStyle.muted) }
                 Spacer()
                 if isCurrent {
                     Button("Open Current Chat", action: closeToChat).keyboardShortcut(.defaultAction)
+                        .buttonStyle(AstraButtonStyle(primary: true))
                 } else if controller.managedConversation == nil && !controller.status.canStart && controller.primaryProvider == .codex {
                     Button("Open Console") { console = true }
                 } else {
                     Button("Resume in Console") { selectConversation(inChat: false) }
                         .disabled(!canOpenSelection || blocked != nil)
                     Button("Resume in Chat") { selectConversation(inChat: true) }
+                        .buttonStyle(AstraButtonStyle(primary: true))
                         .disabled(!canOpenSelection || blocked != nil)
                         .keyboardShortcut(.defaultAction)
                 }
-            }.padding()
-        }.frame(width: 820, height: 560)
+            }
+        }
+        .padding(24)
+        .frame(width: min(834, available.width), height: min(560, available.height))
+        .buttonStyle(AstraButtonStyle())
+        .astraPanel()
         .task { await library.open(home) }
         .task(id: selected) { if let selected { await library.read(selected) } }
         .onDisappear { library.close() }
         .sheet(isPresented: $console) { EmbeddedConsole(controller: controller, existingOnly: true) }
-        .alert("Resume this conversation?", isPresented: Binding(presenting: $resumeConfirmation),
-               presenting: resumeConfirmation) { request in
-            Button("Resume Conversation") {
-                guard !hasDraft else { return }
-                controller.resume(threadID: request.threadID, codexHome: request.codexHome,
-                                  managedCodex: request.inChat, replacing: request.current)
-                closeToChat()
+        .sheet(isPresented: Binding(presenting: $resumeConfirmation)) {
+            if let request = resumeConfirmation {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("Resume this conversation?").font(.system(size: 18, weight: .semibold))
+                    Text("The current Codex conversation stays in history. Multplx will end its idle session and resume the selected conversation.")
+                        .fixedSize(horizontal: false, vertical: true).foregroundStyle(AstraStyle.muted)
+                    HStack {
+                        Spacer()
+                        Button("Cancel") { resumeConfirmation = nil }.keyboardShortcut(.cancelAction)
+                        Button("Resume Conversation") {
+                            guard blocked == nil, selected == request.threadID, canOpenSelection else { return }
+                            resumeConfirmation = nil
+                            controller.resume(threadID: request.threadID, codexHome: request.codexHome,
+                                              managedCodex: request.inChat, replacing: request.current)
+                            closeToChat()
+                        }
+                        .buttonStyle(AstraButtonStyle(primary: true)).disabled(blocked != nil)
+                    }
+                }.padding(24).frame(width: 423).buttonStyle(AstraButtonStyle()).astraPanel()
             }
-            Button("Cancel", role: .cancel) { }
-        } message: { _ in
-            Text("The current Codex conversation stays in history. Multplx will end its idle session and resume the selected conversation.")
+        }
+    }
+
+    private var conversationList: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            TaskSearchField(prompt: "Search conversations", text: $search, id: "history-search")
+            ScrollViewReader { reader in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(filteredThreads) { thread in
+                            Button { selected = thread.id } label: {
+                                HStack(spacing: 10) {
+                                    AstraIcon("message-square")
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(verbatim: thread.title).lineLimit(2)
+                                        Text(thread.date.formatted()).font(.system(size: 12))
+                                            .foregroundStyle(AstraStyle.muted)
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(10).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).astraSelection(selected == thread.id)
+                            .accessibilityAddTraits(selected == thread.id ? .isSelected : [])
+                            .accessibilityIdentifier("history-thread-" + thread.id)
+                            .help(thread.title)
+                        }
+                    }
+                }
+                .onMoveCommand { direction in
+                    let items = filteredThreads
+                    guard !items.isEmpty, direction == .down || direction == .up else { return }
+                    let index = items.firstIndex { $0.id == selected } ?? (direction == .down ? -1 : items.count)
+                    let next = max(0, min(items.count - 1, index + (direction == .down ? 1 : -1)))
+                    selected = items[next].id
+                    reader.scrollTo(items[next].id)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var preview: some View {
+        if let thread = filteredThreads.first(where: { $0.id == selected }) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(verbatim: thread.title).font(.system(size: 17, weight: .semibold)).lineLimit(2)
+                Text(isCurrent ? "Current conversation" : thread.date.formatted())
+                    .font(.system(size: 12)).foregroundStyle(AstraStyle.muted)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 20) {
+                        ChatMessageRows(messages: library.messages)
+                    }.chatConversationColumn(inset: 0).padding(.vertical, 8)
+                }.id(selected)
+            }
+        } else if !library.loading {
+            VStack(spacing: 12) {
+                AstraIcon("history", size: 25)
+                Text(filteredThreads.isEmpty ? (search.isEmpty ? "No saved conversations" : "No matching conversations") : "Codex history")
+                    .font(.system(size: 17, weight: .semibold))
+                if !filteredThreads.isEmpty {
+                    Text("Select a conversation to read or resume it.").foregroundStyle(AstraStyle.muted)
+                }
+            }
         }
     }
 
@@ -306,7 +375,7 @@ struct ProviderHistory: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("\(provider.displayName) conversations").font(.title2.bold())
+            AstraLabel("\(provider.displayName) conversations", icon: "history").font(.system(size: 18, weight: .semibold))
             if hasDraft {
                 Text(MessageComposer.draftChangeMessage)
             } else if controller.status.canStart {
@@ -322,7 +391,7 @@ struct ProviderHistory: View {
                         controller.resume(provider: provider)
                         revealChat()
                         dismiss()
-                    }.keyboardShortcut(.defaultAction).disabled(hasDraft)
+                    }.buttonStyle(AstraButtonStyle(primary: true)).keyboardShortcut(.defaultAction).disabled(hasDraft)
                 } else if controller.primaryProvider == provider {
                     Button("Open Console") { console = true }.keyboardShortcut(.defaultAction)
                 } else {
@@ -333,7 +402,7 @@ struct ProviderHistory: View {
                 }
             }
         }
-        .padding(24).frame(width: 420)
+        .padding(24).frame(width: 430).buttonStyle(AstraButtonStyle()).astraPanel()
         .sheet(isPresented: $console) { EmbeddedConsole(controller: controller, existingOnly: true) }
     }
 }

@@ -29,8 +29,9 @@ cleanup() {
   rm -rf "$scratch"
 }
 trap 'cleanup || exit 1' EXIT
-logo=xpdite-logo-github-bg.svg
+logo=multplx-orbit-white.svg
 resources="$app/Contents/Resources"
+cmp "$directory/Sources/Multplx/Resources/multplx-orbit.svg" "$resources/multplx-orbit.svg"
 cmp "$directory/Sources/Multplx/Resources/$logo" "$resources/$logo"
 diff -qr "$directory/Sources/Multplx/Resources/NativeKit" "$resources/NativeKit"
 diff -qr "$directory/Sources/Multplx/Resources/Reservoir" "$resources/Reservoir"

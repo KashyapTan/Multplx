@@ -11,6 +11,29 @@ struct WorkerChatTarget: Identifiable {
     }
 }
 
+/// A primary-chat deep link may interrupt a worker draft. Keep its composer mounted
+/// with its original attempt and recipient until the user returns to it.
+struct ChatSelection {
+    private(set) var worker: WorkerChatTarget?
+    private(set) var showingWorker = false
+    var hasWorkerDraft = false
+    var selectedWorker: WorkerChatTarget? { showingWorker ? worker : nil }
+
+    mutating func showPrimary() {
+        showingWorker = false
+        if !hasWorkerDraft { worker = nil }
+    }
+
+    mutating func select(_ target: WorkerChatTarget) -> Bool {
+        if worker?.id != target.id {
+            guard !hasWorkerDraft else { return false }
+            worker = target
+        }
+        showingWorker = true
+        return true
+    }
+}
+
 extension View {
     /// Keep drafts and provider sessions mounted, but expose only the active conversation to VoiceOver.
     func conversationLayer(visible: Bool) -> some View {
@@ -35,14 +58,15 @@ struct ChatView: View {
     let extendsTitlebar: Bool
     let isSelected: Bool
     @Binding var hasDraft: Bool
-    @Binding var hasWorkerDraft: Bool
+    @Binding var selection: ChatSelection
     @State private var newTask: GraphComposeRequest?
     @State private var blockedSwitch = false
 
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var console: ConsolePresentation?
-    @State private var worker: WorkerChatTarget?
+    private var worker: WorkerChatTarget? { selection.selectedWorker }
+    private var hasAnyDraft: Bool { hasDraft || selection.hasWorkerDraft }
     @State private var chosenHarness: ChatHarness?
     @State private var newChatConfirmation: ChatController.ManagedConversation?
     @State private var newChatUnavailable: String?
@@ -82,10 +106,11 @@ struct ChatView: View {
                         }
                     }
                     .conversationLayer(visible: worker == nil)
-                    if let worker {
-                        WorkerConversation(controller: controller, target: worker, onSend: onWorkerMessage,
-                                           hasDraft: $hasWorkerDraft)
-                            .id(worker.id)
+                    if let target = selection.worker {
+                        WorkerConversation(controller: controller, target: target, onSend: onWorkerMessage,
+                                           hasDraft: $selection.hasWorkerDraft)
+                            .id(target.id)
+                            .conversationLayer(visible: worker != nil)
                     }
                 }
             }
@@ -109,7 +134,7 @@ struct ChatView: View {
         .alert("Start a new chat?", isPresented: Binding(presenting: $newChatConfirmation),
                presenting: newChatConfirmation) { current in
             Button("Start New Chat") {
-                guard !hasDraft else { newChatUnavailable = MessageComposer.draftChangeMessage; return }
+                guard !hasAnyDraft else { newChatUnavailable = MessageComposer.draftChangeMessage; return }
                 controller.start(provider: .codex, replacing: current)
             }
             Button("Cancel", role: .cancel) { }
@@ -118,7 +143,7 @@ struct ChatView: View {
         }
         .alert("New Chat", isPresented: Binding(presenting: $newChatUnavailable),
                presenting: newChatUnavailable) { _ in
-            if !hasDraft && controller.managedConversation == nil && controller.primaryProvider != nil {
+            if !hasAnyDraft && controller.managedConversation == nil && controller.primaryProvider != nil {
                 Button("Open Console") { console = ConsolePresentation(text: nil, existingOnly: true) }
             }
             Button("OK", role: .cancel) { }
@@ -130,7 +155,7 @@ struct ChatView: View {
     @ViewBuilder private var nativeConversation: some View {
         conversation
         if let error = controller.error {
-            Label(error, systemImage: "exclamationmark.circle")
+            AstraLabel(error, icon: "circle-alert")
                 .font(.callout)
                 .foregroundStyle(Color.orange)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -144,7 +169,7 @@ struct ChatView: View {
                 .chatConversationColumn()
                 .padding(.bottom, 12)
         } else if controller.needsNativeInput {
-            Button("Review in Console") { openConsole() }
+            Button("Review in Console") { openConsole() }.buttonStyle(AstraButtonStyle())
                 .padding(.bottom, 12)
         }
         let showActivity = isSelected && controller.showsTurnActivity
@@ -174,9 +199,17 @@ struct ChatView: View {
             conversationIdentity
             Spacer(minLength: 0)
             if let worker {
-                Button("Open task details") { onWorker(worker.id) }
-                Button("Done") { selectWorker(nil) }
+                if !controller.pendingPrompts.isEmpty || controller.needsNativeInput || controller.error != nil {
+                    Button("Review orchestrator") { selection.showPrimary() }.buttonStyle(AstraButtonStyle())
+                }
+                Button("Open task details") { onWorker(worker.id) }.buttonStyle(AstraButtonStyle())
+                Button("Done") { selectWorker(nil) }.buttonStyle(AstraButtonStyle())
             } else {
+                if let target = selection.worker, selection.hasWorkerDraft {
+                    Button("Return to agent draft") { selectWorker(target) }
+                        .buttonStyle(AstraButtonStyle())
+                        .help(target.task.title)
+                }
                 conversationControls
             }
         }
@@ -223,7 +256,7 @@ struct ChatView: View {
     }
 
     private func startNewChat() {
-        if hasDraft {
+        if hasAnyDraft {
             newChatUnavailable = MessageComposer.draftChangeMessage
         } else if let reason = controller.conversationChangeUnavailable {
             newChatUnavailable = reason
@@ -247,7 +280,7 @@ struct ChatView: View {
                                 earlierMessagesButton
                             }
                             if !controller.status.canSend, let detail = controller.status.detail {
-                                Label(detail, systemImage: "info.circle")
+                                AstraLabel(detail, icon: "circle-info")
                                     .font(.callout)
                                     .foregroundStyle(.secondary)
                             }
@@ -321,31 +354,53 @@ struct ChatView: View {
                     Text("Loading earlier messages")
                 }
             } else {
-                Label("Load earlier messages", systemImage: "arrow.up")
+                AstraLabel("Load earlier messages", icon: "arrow-up")
             }
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(AstraButtonStyle())
         .controlSize(.small)
         .disabled(controller.isLoadingEarlierMessages)
         .accessibilityIdentifier("chat-load-earlier")
         .frame(maxWidth: .infinity)
     }
 
-    // Use the original vector at its intrinsic ratio. The status item has its own raster resource.
-    static let emptyMark: NSImage = {
-        let url = Bundle.main.url(forResource: "xpdite-logo-github-bg", withExtension: "svg")
-            ?? Bundle.module.url(forResource: "xpdite-logo-github-bg", withExtension: "svg")
-        return url.flatMap(NSImage.init(contentsOf:)) ?? AppBrand.workspaceMark
-    }()
+    private var providerPicker: some View {
+        HStack(spacing: 2) {
+            ForEach(ChatHarness.allCases) { harness in
+                let detected = controller.detectedHarnesses.contains(harness)
+                let selected = selectedHarness == harness
+                Button { chosenHarness = harness } label: {
+                    Text(harness.displayName)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(selected ? AstraStyle.text : AstraStyle.muted)
+                        .frame(width: 78, height: 31)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .astraSelection(selected)
+                .disabled(!detected)
+                .help(detected ? "Select \(harness.displayName)" : "\(harness.displayName) CLI not detected")
+                .accessibilityIdentifier("chat-harness-\(harness.rawValue)")
+                .accessibilityValue(detected ? "Detected" : "Not detected")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(AstraStyle.rail, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(AstraStyle.line))
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Provider")
+    }
 
     private var emptyConversation: some View {
         VStack(spacing: 10) {
-            Image(nsImage: Self.emptyMark)
+            Image(nsImage: AppBrand.workspaceMark)
                 .renderingMode(.template)
                 .resizable().scaledToFit()
                 .foregroundStyle(.primary)
                 .frame(width: 89)
-                .accessibilityLabel("Xpdite")
+                .accessibilityLabel("Multplx Orbit")
                 .accessibilityIdentifier("chat-empty-mark")
             Text(controller.status.canSend ? "What would you like to work on?" : controller.status.label)
                 .font(.system(size: 23, weight: .semibold))
@@ -356,42 +411,34 @@ struct ChatView: View {
                     .frame(maxWidth: 420)
             }
             if controller.status.canStart {
-                HStack(spacing: 8) {
-                    ForEach(ChatHarness.allCases) { harness in
-                        let detected = controller.detectedHarnesses.contains(harness)
-                        Button { chosenHarness = harness } label: {
-                            VStack(spacing: 3) {
-                                Text(harness.displayName)
-                                Text(detected ? "Detected" : "Not detected").font(.caption)
-                            }
-                            .frame(minWidth: 78).padding(.vertical, 4)
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(!detected)
-                        .accessibilityIdentifier("chat-harness-\(harness.rawValue)")
-                        .accessibilityAddTraits(selectedHarness == harness ? .isSelected : [])
-                        .background {
-                            if selectedHarness == harness {
-                                RoundedRectangle(cornerRadius: 6).stroke(.primary.opacity(0.7))
-                            }
-                        }
-                    }
-                }.accessibilityElement(children: .contain).accessibilityLabel("Provider")
+                providerPicker
                 if controller.detectedHarnesses.isEmpty {
-                    Text("Install a supported provider CLI, then reconnect.").foregroundStyle(.secondary)
+                    Text("Install a supported provider CLI, then reconnect.").foregroundStyle(AstraStyle.muted)
+                } else {
+                    Text("Start a conversation or return to a saved session.")
+                        .font(.system(size: 13)).foregroundStyle(AstraStyle.muted)
                 }
-                HStack {
-                    Button("Start Fresh", action: startNewChat).buttonStyle(AstraButtonStyle(primary: true))
+                HStack(spacing: 10) {
                     if let onHistory {
                         Button("Resume Conversation") {
-                            if let selectedHarness { onHistory(selectedHarness) }
-                        }
+                            guard let selectedHarness else { return }
+                            // Codex opens a read-only preview first. Its sheet guards the actual resume.
+                            if hasAnyDraft && selectedHarness != .codex {
+                                newChatUnavailable = MessageComposer.draftChangeMessage
+                            } else {
+                                onHistory(selectedHarness)
+                            }
+                        }.buttonStyle(AstraButtonStyle())
                     }
-                }.disabled(selectedHarness == nil)
+                    Button("Start Fresh", action: startNewChat).buttonStyle(AstraButtonStyle(primary: true))
+                }
+                .disabled(selectedHarness == nil)
+                .padding(.top, 4)
             }
             HStack {
                 if controller.status.hasConsoleRetry || (!controller.status.canStart && controller.status.needsTerminal) {
                     Button(controller.status.hasConsoleRetry ? "Retry in Console" : "Open Console") { openConsole() }
+                        .buttonStyle(AstraButtonStyle())
                 }
             }
         }
@@ -428,82 +475,12 @@ struct ChatView: View {
     }
 
     private func selectWorker(_ target: WorkerChatTarget?) {
-        guard worker?.id != target?.id else { return }
-        guard !hasWorkerDraft else { blockedSwitch = true; return }
-        worker = target
+        guard let target else { selection.showPrimary(); return }
+        if !selection.select(target) { blockedSwitch = true }
     }
 
     private func openConsole(command: String? = nil) {
         console = ConsolePresentation(text: command)
-    }
-}
-
-private struct ChatPromptView: View {
-    let prompt: ChatPrompt
-    @ObservedObject var controller: ChatController
-    let openConsole: () -> Void
-    @State private var answers: [String: String] = [:]
-    @State private var customAnswers: Set<String> = []
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Label(prompt.title, systemImage: "exclamationmark.bubble")
-                .font(.callout.weight(.semibold))
-            if let detail = prompt.detail, !detail.isEmpty {
-                Text(detail).font(.system(.caption, design: .monospaced))
-                    .textSelection(.enabled).lineLimit(12)
-            }
-            switch prompt.kind {
-            case .approval(let allowsAccept):
-                HStack {
-                    Button("Decline") { controller.resolve(prompt, approve: false) }
-                    if allowsAccept {
-                        Button("Approve Once") { controller.resolve(prompt, approve: true) }
-                            .buttonStyle(.borderedProminent)
-                    } else {
-                        Button("Review in Console", action: openConsole)
-                    }
-                }
-            case .questions(let questions):
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(questions) { question in
-                            Text(question.text).font(.callout)
-                            ForEach(question.choices) { choice in
-                                Button {
-                                    customAnswers.remove(question.id)
-                                    answers[question.id] = choice.label
-                                } label: {
-                                    Label(choice.label, systemImage: answers[question.id] == choice.label
-                                          && !customAnswers.contains(question.id) ? "largecircle.fill.circle" : "circle")
-                                }
-                                .buttonStyle(.plain)
-                                .help(choice.detail)
-                            }
-                            if question.allowsOther {
-                                let binding = Binding(get: { customAnswers.contains(question.id) ? answers[question.id] ?? "" : "" },
-                                    set: { value in customAnswers.insert(question.id); answers[question.id] = value })
-                                if question.isSecret {
-                                    SecureField("Answer", text: binding)
-                                } else {
-                                    TextField(question.choices.isEmpty ? "Answer" : "Other answer", text: binding)
-                                }
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxHeight: 115)
-                Button("Send Answers") { controller.resolve(prompt, answers: answers) }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(questions.contains { answers[$0.id]?.isEmpty != false })
-            case .console:
-                Button("Review in Console", action: openConsole)
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -535,7 +512,7 @@ private struct WorkerConversation: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let error {
-                Label(error, systemImage: "info.circle").foregroundStyle(.secondary)
+                AstraLabel(error, icon: "circle-info").foregroundStyle(.secondary)
             } else if !readsTranscript {
                 Text("Conversation history is unavailable for this provider.").foregroundStyle(.secondary)
             } else if messages.isEmpty && outgoing.isEmpty {
@@ -565,7 +542,7 @@ private struct WorkerConversation: View {
                                 onDraftStateChanged: { hasDraft = $0 }, onSend: sendWorkerMessage)
                 .chatConversationColumn(inset: 0)
             } else {
-                Label("No direct message connection", systemImage: "bubble.left")
+                AstraLabel("No direct message connection", icon: "message-square")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

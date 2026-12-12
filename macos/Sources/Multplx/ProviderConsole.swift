@@ -23,8 +23,10 @@ struct ProviderConsole: View {
                     Spacer()
                     if !controller.messages.isEmpty {
                         Button(showsTranscript ? "Hide Transcript" : "Show Transcript") { showsTranscript.toggle() }
+                            .buttonStyle(AstraButtonStyle())
                     }
-                    Button(action: showCommands) { Label("Commands", systemImage: "command") }
+                    Button(action: showCommands) { AstraLabel("Commands", icon: "command") }
+                        .buttonStyle(AstraButtonStyle())
                         .disabled(requestingCommands)
                         .help("Show the provider’s slash commands")
                         .accessibilityIdentifier("provider-commands")
@@ -32,22 +34,15 @@ struct ProviderConsole: View {
                 }
             }
             if let commandError {
-                Label(commandError, systemImage: "info.circle")
+                AstraLabel(commandError, icon: "circle-info")
                     .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
             }
             // Always keep the CLI mounted for native controls, prompts and input.
             VSplitView {
                 if showsTranscript, controller.primaryProvider == provider, !controller.messages.isEmpty {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 19) {
-                            ChatMessageRows(messages: controller.messages, assistant: provider.displayName)
-                        }
-                        .chatConversationColumn(inset: 0)
-                        .padding(.vertical, 12)
-                    }
-                    .defaultScrollAnchor(.bottom)
-                    .frame(minHeight: 100)
-                    .id(controller.primarySlashContext?.sourceID)
+                    ProviderTranscript(controller: controller, provider: provider)
+                        .frame(minHeight: 100)
+                        .id(controller.primarySlashContext?.sourceID)
                 }
                 ConsolePane(command: command, error: error, onReady: { terminal = $0 }, onExit: { _ in controller.reconnect() })
                     .frame(minHeight: 180)
@@ -80,7 +75,7 @@ struct ProviderConsole: View {
                         ForEach(availableCommands.commands) { suggestion in
                             if ["model", "effort", "thinking"].contains(suggestion.name) {
                                 Button { useCommand(suggestion.text) } label: { commandLabel(suggestion) }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(.plain).astraSelection(false)
                             } else {
                                 commandLabel(suggestion)
                                     .textSelection(.enabled)
@@ -91,10 +86,12 @@ struct ProviderConsole: View {
                 }
                 .frame(maxHeight: 255)
             }
-            Button("Browse all commands in CLI") { useCommand("/") }
+            Divider()
+            Button { useCommand("/") } label: { AstraLabel("Browse all commands in CLI", icon: "square-terminal") }
+                .buttonStyle(AstraButtonStyle())
         }
         .padding(12)
-        .frame(width: 282, alignment: .leading)
+        .frame(width: 304, alignment: .leading).astraPanel()
     }
 
     private func commandLabel(_ suggestion: SlashSuggestion) -> some View {
@@ -105,7 +102,7 @@ struct ProviderConsole: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 4)
+        .padding(7)
         .contentShape(Rectangle())
     }
 
@@ -151,6 +148,56 @@ struct ProviderConsole: View {
                     terminal?.window?.makeFirstResponder(terminal)
                 }
             } catch { commandError = error.localizedDescription }
+        }
+    }
+}
+
+/// Keep paging separate from the CLI so revealing earlier messages never remounts the terminal.
+struct ProviderTranscript: View {
+    @ObservedObject var controller: ChatController
+    let provider: ChatHarness
+    @State private var anchor: ChatMessage.ID?
+
+    var body: some View {
+        VStack(spacing: 8) {
+            earlierMessagesControl
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 19) {
+                        ChatMessageRows(messages: controller.messages, assistant: provider.displayName)
+                    }
+                    .chatConversationColumn(inset: 0)
+                    .padding(.vertical, 12)
+                }
+                .defaultScrollAnchor(.bottom)
+                .onChange(of: controller.messages.first?.id) { _, first in
+                    guard let previous = anchor, previous != first else { return }
+                    anchor = nil
+                    let rows = ChatMessageGroup.rows(controller.messages)
+                    if let row = rows.first(where: { row in
+                        row.first.id == previous || row.continuations.contains { $0.id == previous }
+                    }) {
+                        proxy.scrollTo(row.id, anchor: .center)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder var earlierMessagesControl: some View {
+        if controller.hasEarlierMessages {
+            Button {
+                anchor = controller.messages.first?.id
+                Task {
+                    await controller.loadEarlierMessages()
+                    if controller.messages.first?.id == anchor { anchor = nil }
+                }
+            } label: {
+                AstraLabel("Load earlier messages", icon: "arrow-up")
+            }
+            .buttonStyle(AstraButtonStyle())
+            .disabled(controller.isLoadingEarlierMessages)
+            .accessibilityIdentifier("provider-load-earlier")
         }
     }
 }

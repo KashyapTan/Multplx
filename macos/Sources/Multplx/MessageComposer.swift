@@ -18,6 +18,7 @@ enum MessageComposerLayout {
 }
 
 struct MessageComposer: View {
+    @Environment(\.isEnabled) private var isEnabled
     static let draftChangeMessage = "Send or clear your draft, including attachments, before changing conversations."
 
     private struct Discovery: Equatable {
@@ -28,11 +29,13 @@ struct MessageComposer: View {
     let placeholder: String
     let editorID: String
     var sendLabel = "Send"
+    var sendActionTitle = "Send message"
     var editorHeight: CGFloat? = nil
     var focusOnAppear = false
     var slash: ComposerSlashContext? = nil
     var layout: MessageComposerLayout = .inline
     var canSend: (String, [ChatAttachment]) -> Bool = { _, _ in true }
+    var onBusyChanged: (Bool) -> Void = { _ in }
     var onCancel: (() -> Void)? = nil
     var onSent: (() -> Void)? = nil
     var onDraftStateChanged: (Bool) -> Void = { _ in }
@@ -118,11 +121,10 @@ struct MessageComposer: View {
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: attachments.map(\.id))
 
             if let error {
-                Label(error, systemImage: "exclamationmark.circle")
-                    .font(.callout)
-                    .foregroundStyle(.orange)
-                    .textSelection(.enabled)
-                    .accessibilityIdentifier(editorID + "-error")
+                HStack(spacing: 7) {
+                    AstraIcon("circle-alert")
+                    Text(error).textSelection(.enabled).accessibilityIdentifier(editorID + "-error")
+                }.font(.callout).foregroundStyle(.orange)
             }
 
             if let onCancel {
@@ -136,7 +138,15 @@ struct MessageComposer: View {
                         onCancel()
                     }
                     .keyboardShortcut(.cancelAction)
+                    .buttonStyle(AstraButtonStyle())
                     .disabled(busy)
+                    Button(sendActionTitle, action: submit)
+                        .buttonStyle(AstraButtonStyle(primary: true))
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .disabled(!ready)
+                        .help(sendLabel)
+                        .accessibilityLabel(sendLabel)
+                        .accessibilityIdentifier(editorID + "-send")
                 }
             }
         }
@@ -178,6 +188,7 @@ struct MessageComposer: View {
             }
         }
         .onChange(of: draft) { _, _ in selectedSuggestion = nil }
+        .onChange(of: busy) { _, value in onBusyChanged(value) }
         .onChange(of: busy || !draft.isEmpty || !attachments.isEmpty, initial: true) { _, hasDraft in
             onDraftStateChanged(hasDraft)
         }
@@ -196,7 +207,12 @@ struct MessageComposer: View {
             HStack(alignment: .top, spacing: ComposerMetrics.controlSpacing) {
                 attachButton
                 editor
-                sendButton
+                if onCancel == nil {
+                    sendButton
+                } else if busy {
+                    ProgressView().controlSize(.small)
+                        .accessibilityLabel(sending ? "Sending" : "Adding attachments")
+                }
             }
         case .primary(let telemetry):
             VStack(alignment: .leading, spacing: 13) {
@@ -268,8 +284,7 @@ struct MessageComposer: View {
                 .accessibilityLabel(sending ? "Sending" : "Adding attachments")
         } else {
             Button(action: submit) {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: layout.isPrimary ? 20 : 13, weight: .semibold))
+                AstraIcon("arrow-up", size: layout.isPrimary ? 21 : 17)
             }
             .buttonStyle(ComposerSendStyle(circular: layout.isPrimary))
             .keyboardShortcut(.return, modifiers: .command)
@@ -306,8 +321,7 @@ struct MessageComposer: View {
                                     .padding(.horizontal, 7)
                                     .frame(height: 25)
                                     .contentShape(Rectangle())
-                                    .background(selectedSuggestion == suggestion.id ? Color.accentColor.opacity(0.18) : .clear,
-                                                in: RoundedRectangle(cornerRadius: 4))
+                                    .astraSelection(selectedSuggestion == suggestion.id)
                                 }
                                 .buttonStyle(.plain)
                                 .id(suggestion.id)
@@ -322,7 +336,7 @@ struct MessageComposer: View {
                 }
             }
             Button { submit(command: "/") } label: {
-                Label("Browse all in \(provider.displayName) console", systemImage: "terminal")
+                AstraLabel("Browse all in \(provider.displayName) console", icon: "square-terminal")
                     .font(.callout)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(5)
@@ -332,10 +346,7 @@ struct MessageComposer: View {
             .accessibilityIdentifier(editorID + "-slash-console")
         }
         .padding(7)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
-        .overlay {
-            RoundedRectangle(cornerRadius: 9).strokeBorder(.primary.opacity(0.12)).allowsHitTesting(false)
-        }
+        .astraCard()
         .accessibilityIdentifier(editorID + "-slash-menu")
     }
 
@@ -380,7 +391,7 @@ struct MessageComposer: View {
     }
 
     private func submit(command: String?) {
-        guard ready else { return }
+        guard isEnabled, ready else { return }
         let text = command ?? trimmedText
         let pending = attachments
         sending = true
@@ -534,80 +545,105 @@ private struct AttachmentChip: View {
     @State private var showingPreview = false
 
     var body: some View {
-        HStack(spacing: 7) {
-            if attachment.isImage {
-                Button { showingPreview.toggle() } label: {
-                    thumbnail
-                }
-                .buttonStyle(.plain)
-                .help("Preview \(attachment.name)")
-                .accessibilityLabel("Preview \(attachment.name)")
-                .popover(isPresented: $showingPreview, arrowEdge: .bottom) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(attachment.name).font(.headline).textSelection(.enabled)
-                        if let image = attachment.preview(maxPixelSize: 960) {
-                            Image(image, scale: 1, label: Text(attachment.name))
-                                .resizable()
-                                .scaledToFit()
-                                .frame(maxWidth: 420, maxHeight: 330)
-                                .clipShape(RoundedRectangle(cornerRadius: 7))
-                                .accessibilityIdentifier("attachment-image-preview")
-                        } else {
-                            Label("Preview unavailable", systemImage: "photo")
-                                .foregroundStyle(.secondary)
+        HStack(spacing: 3) {
+            Group {
+                if attachment.isImage {
+                    Button { showingPreview = true } label: { contents }
+                        .buttonStyle(.plain)
+                        .astraSelection(false)
+                        .help("Preview \(attachment.name)")
+                        .accessibilityLabel("Preview \(attachment.name)")
+                        .popover(isPresented: $showingPreview, arrowEdge: .bottom) {
+                            AttachmentPreview(attachment: attachment)
                         }
-                    }
-                    .padding(14)
+                } else {
+                    contents.help(attachment.name)
                 }
-            } else {
-                AstraIcon("file-text")
-                    .foregroundStyle(.secondary)
-                    .frame(width: 20, height: 24)
-                    .accessibilityHidden(true)
             }
-            Text(attachment.name)
-                .font(.caption.weight(.medium))
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .frame(maxWidth: 150)
-                .help(attachment.name)
+            .background(AstraStyle.rail, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(AstraStyle.line).allowsHitTesting(false))
             if let onRemove {
                 Button { onRemove(attachment) } label: {
-                    AstraIcon("x", size: 13)
-                        .font(.system(size: 8, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 18, height: 22)
-                        .contentShape(Rectangle())
+                    AstraIcon("x", size: 14)
+                        .frame(width: 24, height: 26).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain).astraSelection(false)
+                .foregroundStyle(AstraStyle.muted)
                 .help("Remove \(attachment.name)")
                 .accessibilityLabel("Remove \(attachment.name)")
             }
         }
-        .padding(.vertical, 4)
-        .padding(.horizontal, 6)
-        .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(.primary.opacity(0.10))
-                .allowsHitTesting(false)
-        }
         .task(id: attachment.id) {
-            preview = await Task.detached(priority: .utility) { attachment.preview(maxPixelSize: 64) }.value
+            guard attachment.isImage else { return }
+            preview = await Task.detached(priority: .utility) { attachment.preview(maxPixelSize: 72) }.value
         }
     }
 
-    private var thumbnail: some View {
-        Group {
+    private var contents: some View {
+        HStack(spacing: 8) {
             if let preview {
                 Image(decorative: preview, scale: 1).resizable().scaledToFill()
+                    .frame(width: 26, height: 26)
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
             } else {
-                AstraIcon("image").foregroundStyle(.secondary)
+                AstraIcon(attachment.isImage ? "image" : "file-text")
             }
+            Text(attachment.name)
+                .font(.system(size: 13, weight: .medium))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: 150, alignment: .leading)
         }
-        .frame(width: 24, height: 24)
-        .clipShape(RoundedRectangle(cornerRadius: 4))
-        .accessibilityHidden(true)
+        .foregroundStyle(AstraStyle.text)
+        .padding(.horizontal, 10)
+        .frame(height: 36)
+        .contentShape(Rectangle())
+    }
+}
+
+private struct AttachmentPreview: View {
+    let attachment: ChatAttachment
+    @Environment(\.dismiss) private var dismiss
+    @State private var image: CGImage?
+    @State private var loading = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 9) {
+                AstraIcon("image", size: 18)
+                Text(attachment.name).font(.system(size: 15, weight: .semibold))
+                    .lineLimit(1).truncationMode(.middle).help(attachment.name).textSelection(.enabled)
+                Spacer()
+                WorkspaceToolbarButton(symbol: "x", label: "Close preview") { dismiss() }
+                    .accessibilityIdentifier("attachment-preview-close")
+            }
+            Group {
+                if let image {
+                    Image(image, scale: 1, label: Text(attachment.name))
+                        .resizable().scaledToFit()
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .accessibilityIdentifier("attachment-image-preview")
+                } else if loading {
+                    ProgressView().controlSize(.small)
+                } else {
+                    HStack {
+                        AstraIcon("circle-alert")
+                        Text("Preview unavailable")
+                    }.foregroundStyle(AstraStyle.muted)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 248)
+            .background(AstraStyle.base, in: RoundedRectangle(cornerRadius: 10))
+            Text(ByteCountFormatter.string(fromByteCount: Int64(attachment.byteCount), countStyle: .file))
+                .font(.system(size: 12)).foregroundStyle(AstraStyle.muted)
+        }
+        .padding(16).frame(width: 440)
+        .foregroundStyle(AstraStyle.text).background(AstraStyle.rail)
+        .task(id: attachment.id) {
+            image = await Task.detached(priority: .utility) { attachment.preview(maxPixelSize: 960) }.value
+            loading = false
+        }
     }
 }
 
@@ -665,6 +701,9 @@ private struct ComposerTextInput: NSViewRepresentable {
         context.coordinator.parent = self
         editor.onAttachments = onAttachments
         editor.isEditable = context.environment.isEnabled
+        if !editor.isEditable, let window = editor.window, window.firstResponder === editor {
+            window.makeFirstResponder(nil)
+        }
         // AppKit's plain text view can report disabled even while accepting keyboard input.
         editor.setAccessibilityEnabled(editor.isEditable)
         scroll.setAccessibilityEnabled(editor.isEditable)
@@ -676,7 +715,7 @@ private struct ComposerTextInput: NSViewRepresentable {
         if context.coordinator.focusRequest != focusRequest {
             context.coordinator.focusRequest = focusRequest
             DispatchQueue.main.async { [weak editor] in
-                guard let editor, let window = editor.window, window.attachedSheet == nil else { return }
+                guard let editor, editor.isEditable, let window = editor.window, window.attachedSheet == nil else { return }
                 window.makeFirstResponder(editor)
             }
         }
@@ -708,7 +747,7 @@ private struct ComposerTextInput: NSViewRepresentable {
         }
 
         func textView(_ textView: NSTextView, doCommandBy command: Selector) -> Bool {
-            guard !textView.hasMarkedText() else { return false }
+            guard textView.isEditable, !textView.hasMarkedText() else { return false }
             if parent.onCommand(command) { return true }
             guard command == #selector(NSResponder.insertNewline(_:)) else { return false }
             let modifiers = NSApp.currentEvent?.modifierFlags ?? []
@@ -730,12 +769,13 @@ private struct ComposerTextInput: NSViewRepresentable {
             guard focusOnAppear, window != nil else { return }
             focusOnAppear = false
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+                guard let self, self.isEditable else { return }
                 window?.makeFirstResponder(self)
             }
         }
 
         override func paste(_ sender: Any?) {
+            guard isEditable else { return }
             let attachments = ChatAttachmentSource.read(from: .general)
             if !attachments.isEmpty, let onAttachments {
                 onAttachments(attachments)

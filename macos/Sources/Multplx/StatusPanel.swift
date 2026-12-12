@@ -5,7 +5,7 @@ enum StatusScope: String, CaseIterable, Identifiable {
     var id: Self { self }
     var title: String {
         switch self {
-        case .attention: "Needs attention"
+        case .attention: "Needs you"
         case .active: "Active"
         case .completed: "Completed"
         }
@@ -30,7 +30,7 @@ private extension PortfolioTask {
 }
 
 struct StatusPanel: View {
-    static let preferredSize = CGSize(width: 370, height: 354)
+    static let preferredSize = CGSize(width: 410, height: 388)
 
     let workspace: Workspace
     @ObservedObject var notices: Notices
@@ -42,7 +42,9 @@ struct StatusPanel: View {
     private var selection: StatusScope { scope ?? (workspace.attentionCount > 0 ? .attention : .active) }
 
     private func reveal(_ tab: SectionTab, task: String? = nil) {
-        if let task { workspace.showTask(task) } else { workspace.tab = tab }
+        if let task { workspace.showTask(task) }
+        else if tab == .chat { workspace.showPrimaryChat() }
+        else { workspace.tab = tab }
         openWorkspace()
     }
 
@@ -50,102 +52,105 @@ struct StatusPanel: View {
         section == .attention ? workspace.attentionCount : section.tasks(in: workspace.store.snapshot).count
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Image(nsImage: AppBrand.statusMark)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 32, height: 30)
-                    .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
-                    .accessibilityHidden(true)
-                Text("Multplx").font(.headline).foregroundStyle(.primary)
-                Spacer()
-                if workspace.demo { Text("Sample workspace") }
-                else if workspace.store.isStale || workspace.store.error != nil { Text("Last known state") }
-                else if let date = workspace.store.snapshot?.generatedAt {
-                    Text(date, style: .relative)
-                }
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            if !workspace.demo {
-                ConversationStatus(controller: workspace.chat) { reveal(.chat) }
-            }
-            HStack(spacing: 2) {
-                ForEach(StatusScope.allCases) { section in
-                    Button { scope = section } label: {
-                        Text("\(section.title) · \(count(for: section))")
-                            .font(.caption.weight(selection == section ? .semibold : .medium))
-                            .foregroundStyle(selection == section ? .primary : .secondary)
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5)
-                            .background {
-                                if selection == section {
-                                    RoundedRectangle(cornerRadius: 6).fill(.background)
-                                        .shadow(color: .black.opacity(0.12), radius: 1, y: 1)
-                                }
-                            }
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("status-tab-\(section.rawValue)")
-                    .accessibilityAddTraits(selection == section ? .isSelected : [])
-                }
-            }
-            .padding(3)
-            .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+    @State private var confirmQuit = false
 
-            if let snapshot = workspace.store.snapshot {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 4) {
-                        if selection == .attention {
-                            attentionRows(snapshot)
-                        } else {
-                            taskRows(snapshot, scope: selection)
-                        }
+    var body: some View {
+        VStack(alignment: .leading, spacing: size.height < 320 ? 5 : 9) {
+            HStack {
+                SidebarBrand(scope: "status")
+                Spacer()
+                Group {
+                    if workspace.demo { Text("Sample workspace") }
+                    else if workspace.store.isStale || workspace.store.error != nil { Text("Last known state") }
+                    else if let date = workspace.store.snapshot?.generatedAt {
+                        Text(date, style: .relative)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                }.font(.system(size: 12)).foregroundStyle(AstraStyle.muted)
+            }
+            Divider()
+            if confirmQuit {
+                Text("Quit Multplx?").font(.system(size: 18, weight: .semibold))
+                Text("Menu bar alerts will stop until you open Multplx again.").foregroundStyle(AstraStyle.muted)
+                Spacer()
+                HStack {
+                    Spacer()
+                    Button("Cancel") { confirmQuit = false }.keyboardShortcut(.cancelAction)
+                    Button("Quit") { NSApp.terminate(nil) }.buttonStyle(AstraButtonStyle(primary: true))
+                }.buttonStyle(AstraButtonStyle())
+            } else {
+                if !workspace.demo {
+                    ConversationStatus(controller: workspace.chat) { reveal(.chat) }
+                }
+                HStack(spacing: 1) {
+                    ForEach(StatusScope.allCases) { section in
+                        AstraSegment(title: "\(section.title) · \(count(for: section))", selected: selection == section) {
+                            scope = section
+                        }
+                        .accessibilityIdentifier("status-tab-\(section.rawValue)")
+                    }
+                }.padding(3).astraCard(radius: 11)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 1) {
+                        if let issue = notices.issue {
+                            AstraLabel(issue, icon: "circle-alert").font(.callout).padding(8)
+                        }
+                        if let snapshot = workspace.store.snapshot {
+                            if selection == .attention {
+                                attentionRows(snapshot)
+                            } else {
+                                taskRows(snapshot, scope: selection)
+                            }
+                        } else {
+                            empty(workspace.store.error ?? "Connecting to the workspace…")
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .id(selection)
-            } else {
-                Text(workspace.store.error ?? "Connecting to the workspace…")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .frame(maxHeight: .infinity, alignment: .top)
-            }
-
-            Divider()
-            HStack(spacing: 12) {
-                if inWorkspace {
-                    Button("Done", action: openWorkspace).keyboardShortcut(.cancelAction)
-                } else {
-                    Button("Open workspace", systemImage: "arrow.up.forward.app", action: openWorkspace)
-                }
-                Spacer()
-                if !workspace.demo {
-                    Button {
-                        Task { await notices.setEnabled(!notices.enabled) }
-                    } label: {
-                        Image(systemName: notices.enabled ? "bell.fill" : "bell.slash")
-                    }
-                    .help(notices.enabled ? "Turn alerts off" : "Enable alerts")
-                    .accessibilityLabel(notices.enabled ? "Turn alerts off" : "Enable alerts")
-                }
-                Button("Quit", systemImage: "power") { NSApp.terminate(nil) }
-                    .labelStyle(.iconOnly)
-                    .help("Quit Multplx")
-                    .accessibilityLabel("Quit Multplx")
-            }
-            .controlSize(.small)
-            if let issue = notices.issue {
-                Text(issue).font(.caption).foregroundStyle(.secondary)
+                Divider()
+                footer
             }
         }
-        .padding(14)
+        .padding(size.width < 370 ? 10 : 15)
         .frame(width: size.width, height: size.height)
+        .font(.system(size: 13))
+        .foregroundStyle(AstraStyle.text)
+        .background(inWorkspace ? AstraStyle.base : AstraStyle.card.opacity(0.82))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("multplx-status-panel")
+    }
+
+    private var footer: some View {
+        HStack(spacing: 8) {
+            if inWorkspace {
+                Button("Done", action: openWorkspace).keyboardShortcut(.cancelAction).buttonStyle(AstraButtonStyle())
+            } else {
+                Button(action: openWorkspace) {
+                    AstraLabel("Open workspace", icon: "arrow-up-right")
+                }.buttonStyle(AstraButtonStyle())
+            }
+            Spacer()
+            if !workspace.demo {
+                if !notices.enabled && size.width >= 380 {
+                    Text("Alerts are off").font(.caption).foregroundStyle(AstraStyle.muted)
+                }
+                Button {
+                    Task { await notices.setEnabled(!notices.enabled) }
+                } label: {
+                    AstraIcon(notices.enabled ? "bell" : "bell-off")
+                        .frame(width: 32, height: 32).contentShape(Rectangle())
+                }
+                .astraSelection(false)
+                .help(notices.enabled ? "Turn alerts off" : "Enable alerts")
+                .accessibilityLabel(notices.enabled ? "Turn alerts off" : "Enable alerts")
+            }
+            Button { confirmQuit = true } label: {
+                AstraIcon("power").frame(width: 32, height: 32).contentShape(Rectangle())
+            }
+            .astraSelection(false)
+            .help("Quit Multplx")
+            .accessibilityLabel("Quit Multplx")
+        }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder
@@ -156,7 +161,7 @@ struct StatusPanel: View {
         ForEach(snapshot.attention) { item in
             StatusRow(title: item.title,
                       detail: item.kind == .question ? item.text : "Pull request ready for review",
-                      icon: item.kind == .question ? "bubble.left" : "arrow.up.right") {
+                      icon: item.kind == .question ? "circle-help" : "git-pull-request") {
                 reveal(.tasks, task: item.taskKey)
             }
             .accessibilityIdentifier("status-attention-\(item.id)")
@@ -170,7 +175,7 @@ struct StatusPanel: View {
         if tasks.isEmpty { empty(scope == .active ? "No active tasks" : "No completed tasks") }
         ForEach(tasks) { task in
             StatusRow(title: task.title, detail: "\(task.project.name) · \(task.statusLabel)",
-                      icon: scope == .active ? "circle.dotted" : "checkmark.circle") {
+                      icon: scope == .active ? "circle-dashed" : "circle-check") {
                 reveal(.tasks, task: task.id)
             }
             .accessibilityIdentifier("status-task-\(task.id)")
@@ -187,28 +192,25 @@ private struct StatusRow: View {
     let detail: String
     let icon: String
     let action: () -> Void
-    @State private var hovered = false
-
     var body: some View {
         Button(action: action) {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: icon).frame(width: 16).padding(.top, 1)
-                    .foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.callout.weight(.medium)).lineLimit(1)
-                    Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+            HStack(spacing: 10) {
+                AstraIcon(icon)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: title).lineLimit(1)
+                    Text(verbatim: detail).font(.system(size: 12)).foregroundStyle(AstraStyle.muted).lineLimit(3)
                 }
                 Spacer(minLength: 4)
-                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary).padding(.top, 3)
+                AstraIcon("chevron-right", size: 14).foregroundStyle(AstraStyle.muted)
             }
             .multilineTextAlignment(.leading)
             .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.primary.opacity(hovered ? 0.09 : 0.035), in: RoundedRectangle(cornerRadius: 8))
-            .contentShape(RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hovered = $0 }
+        .astraSelection(false)
+        .help(title + "\n" + detail)
     }
 }
 
@@ -217,16 +219,30 @@ private struct ConversationStatus: View {
     let open: () -> Void
 
     var body: some View {
-        Button(action: open) {
-            HStack {
-                Image(systemName: "bubble.left.and.bubble.right")
-                Text(controller.needsNativeInput ? "Review console prompt" :
-                        controller.isWorking ? "Orchestrator working" : controller.status.label)
-                Spacer()
-                if controller.isWorking { ProgressView().controlSize(.small) }
-                Image(systemName: "chevron.right").foregroundStyle(.secondary)
-            }.contentShape(Rectangle())
-        }.buttonStyle(.plain)
+        let status = controller.needsNativeInput ? "Review console prompt" :
+            controller.isWorking ? "Working" : controller.status.label
+        let detail = [controller.primaryProvider?.displayName, status].compactMap { $0 }.joined(separator: " · ")
+        StatusRow(title: "Orchestrator", detail: detail, icon: "messages-square", action: open)
+    }
+}
+
+struct NotificationOptions: View {
+    @ObservedObject var notices: Notices
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            AstraSettingRow(title: "Questions and pull requests", detail: "Show a notification when a task needs you.") {
+                Toggle("Notify me about questions and pull requests", isOn: Binding(
+                    get: { notices.enabled }, set: { value in Task { await notices.setEnabled(value) } }))
+                    .toggleStyle(.switch).labelsHidden()
+                    .accessibilityIdentifier("notification-preference")
+            }
+            Text("Alerts include task titles. Click an alert to open its task. Keep Multplx running in the menu bar to receive updates.")
+                .fixedSize(horizontal: false, vertical: true).foregroundStyle(AstraStyle.muted)
+            if let issue = notices.issue {
+                AstraLabel(issue, icon: "circle-alert").padding(12).astraCard()
+            }
+        }
     }
 }
 
@@ -234,13 +250,9 @@ struct NotificationSettings: View {
     @ObservedObject var notices: Notices
 
     var body: some View {
-        Form {
-            Toggle("Notify me about questions and pull requests", isOn: Binding(
-                get: { notices.enabled }, set: { value in Task { await notices.setEnabled(value) } }))
-                .accessibilityIdentifier("notification-preference")
-            Text("Alerts include task titles. Click an alert to open the task. Keep Multplx running in the menu bar to receive updates.")
-                .foregroundStyle(.secondary)
-            if let issue = notices.issue { Text(issue) }
-        }.padding(24).frame(width: 420)
+        VStack(alignment: .leading, spacing: 16) {
+            AstraLabel("Notifications", icon: "bell").font(.system(size: 18, weight: .semibold))
+            NotificationOptions(notices: notices)
+        }.padding(24).frame(width: 460).astraPanel()
     }
 }

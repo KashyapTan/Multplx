@@ -3,8 +3,8 @@ import OSLog
 
 enum AppBrand {
     static let workspaceMark: NSImage = {
-        let url = Bundle.main.url(forResource: "StatusLogo", withExtension: "png")
-            ?? Bundle.module.url(forResource: "xpdite-logo-github-bg", withExtension: "svg")
+        let url = Bundle.main.url(forResource: "multplx-orbit-white", withExtension: "svg")
+            ?? Bundle.module.url(forResource: "multplx-orbit-white", withExtension: "svg")
         return url.flatMap(NSImage.init(contentsOf:))
             ?? NSImage(systemSymbolName: "arrow.up.right.circle", accessibilityDescription: nil)!
     }()
@@ -13,7 +13,8 @@ enum AppBrand {
     static let attentionMark = makeStatusMark(attention: true)
 
     private static func makeStatusMark(attention: Bool) -> NSImage {
-        let source = workspaceMark
+        let source = Bundle.main.url(forResource: "StatusLogo", withExtension: "png")
+            .flatMap(NSImage.init(contentsOf:)) ?? workspaceMark
         let width: CGFloat = 17
         let height = width * source.size.height / source.size.width
         let image = NSImage(size: NSSize(width: 21, height: 17), flipped: false) { rect in
@@ -60,7 +61,7 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
         installStatusItem()
         workspace.start { [weak self] key in
             guard let self else { return }
-            if let key { workspace.showTask(key) } else { workspace.tab = .chat }
+            workspace.openNotice(task: key)
             showWorkspace()
         }
     }
@@ -89,6 +90,11 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         let item = NSMenuItem(title: "Workspace Activity", action: #selector(openActivityInWorkspace), keyEquivalent: "")
         item.target = self
+        if let image = AstraResources.image("Icons/activity.svg")?.copy() as? NSImage {
+            image.size = NSSize(width: 16, height: 16)
+            image.isTemplate = true
+            item.image = image
+        }
         menu.addItem(item)
         return menu
     }

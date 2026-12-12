@@ -76,7 +76,7 @@ Replacing the desktop app itself leaves the installed runtime and live provider 
 When there is no live primary, Chat shows which of the Codex, Claude, Cursor, and Pi CLIs are available.
 Select a provider and click **Start Fresh** to open a new conversation.
 Use **Resume Conversation** to pick up saved work.
-The Chat sidebar shows the Xpdite app mark and **Multplx** above the **Agents** heading.
+The Chat sidebar shows the Multplx Orbit mark and **Multplx** above the **Agents** heading.
 Use the sidebar button to give the conversation more room without losing a draft.
 Expand a branch to see its child agents, or hover over a shortened task name to read its title and status.
 Choose an agent to open its verified conversation when available, or its task details or hierarchy when no conversation is available.
@@ -204,7 +204,7 @@ For an interactive provider, let the current turn finish, then exit the provider
 Closing the window leaves the menu bar app running, and **Quit Multplx** stops desktop updates.
 A detached `tmux` session can keep running in both cases.
 Click the monochrome Multplx mark at the right of the macOS menu bar and choose **Open workspace** to bring the window back.
-The menu bar and Dock use the same Xpdite mark.
+The menu bar and Dock use the same Multplx Orbit mark.
 If the mark is hidden, click Multplx in the Dock or reopen it from Spotlight.
 You can also Control-click Multplx in the Dock and choose **Workspace Activity**.
 Click **Workspace Activity** in the toolbar or press **Shift-Command-M** to open the same activity views.
