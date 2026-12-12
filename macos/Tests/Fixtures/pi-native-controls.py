@@ -132,10 +132,14 @@ def main():
             wait_for("Pi did not receive the local model response", lambda: "MX_PI_LOOPBACK_REPLY" in tmux("capture-pane", "-p"))
             assert requests == ["two"], requests
             session = wait_for("Pi did not save the fixture conversation", lambda: next((home / "sessions").rglob("*.jsonl"), None))
+            activity = invoke(receipt, "activity")["result"]
+            assert activity["sessionID"] == receipt["sessionID"] and activity["leafID"]
+            assert Path(activity["transcriptPath"]).samefile(session)
             quit_pi()
             continued = launch("--session", str(session))
             assert continued["sessionID"] == receipt["sessionID"] and continued["token"] != receipt["token"]
             assert "error" in invoke(continued, "capabilities", token=receipt["token"])
+            assert invoke(continued, "activity")["result"] == activity
             resumed = invoke(continued, "capabilities")["result"]
             assert resumed["model"] == current["model"] and resumed["effort"] == current["effort"]
             wait_for("Pi did not restore the CLI history", lambda: "MX_PI_LOOPBACK_REPLY" in tmux("capture-pane", "-p"))

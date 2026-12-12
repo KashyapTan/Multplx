@@ -50,6 +50,9 @@ export default function (pi: ExtensionAPI) {
     if (!ctx.isProjectTrusted() || !ownsSession() || active?.token !== token || request.token !== token || request.sessionID !== sessionID
       || ctx.sessionManager.getSessionId() !== sessionID) throw new Error("The Pi session changed. Reopen its controls.");
 
+    if (request.method === "activity") {
+      return { sessionID, transcriptPath: ctx.sessionManager.getSessionFile(), leafID: ctx.sessionManager.getLeafId() };
+    }
     const { model, effort, models, efforts } = options(ctx);
     if (request.method === "capabilities") {
       const commands = pi.getCommands().map(({ name, description }) => ({ name, detail: description }));

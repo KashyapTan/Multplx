@@ -104,6 +104,17 @@ For a primary started in a terminal without tmux, use the original terminal to c
 Use the terminal for sign-in, folder access and hook reviews.
 The console sheet adapts to the available space on the display and follows the app's light or dark appearance.
 
+Activity in Chat comes from the selected provider session.
+Codex streams item events through the app server and restores completed work from saved turns or the verified transcript.
+Claude supplies a transcript through its SessionStart hook, and Pi supplies the active session file and branch through its trusted native extension.
+Cursor records selected public hook fields in a private file under the Multplx home at `state/.chat-cursor-<conversation-id>.jsonl`.
+These fields can include prompt and response text, tool names, commands and output.
+Chat ignores private reasoning fields and filters common credential patterns, but commands and tool output can contain sensitive information.
+Cursor history starts when those hooks become available for the conversation.
+The app reads up to the most recent 8 MiB of a Claude, Cursor or Pi transcript and refreshes it while the session is connected.
+Older runtimes or disabled hooks may leave only the terminal available.
+The provider's terminal remains the place to approve requests and read omitted or truncated output.
+
 Under **Chat appearance** in **Workspace settings**, pick **Fit Window**, **Comfortable**, or **Compact** and set the chat text size between 12 and 24 points.
 Click the point size to reset it to 16 points.
 Multplx remembers these preferences and uses them in the main conversation, worker chats, and saved conversation previews.

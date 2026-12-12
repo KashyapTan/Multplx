@@ -51,6 +51,8 @@ struct ProviderNativeSession {
         let models: [Option]?
         let efforts: [String]?
         let commands: [Command]?
+        let transcriptPath: String?
+        let leafID: String?
     }
 
     private struct Response: Decodable {
@@ -69,6 +71,13 @@ struct ProviderNativeSession {
         let session = Self(receipt: receipt, home: home, environment: environment)
         try await session.verify()
         return session
+    }
+
+    func activitySource() async throws -> ProviderActivitySource? {
+        let snapshot = try await request("activity")
+        guard let path = snapshot.transcriptPath, path.hasPrefix("/"), let leaf = snapshot.leafID else { return nil }
+        return ProviderActivitySource(provider: .pi, session: receipt.sessionID, url: URL(fileURLWithPath: path),
+                                      generation: receipt.token.uuidString, leaf: leaf)
     }
 
     func capabilities() async throws -> NativeSlashCapabilities {

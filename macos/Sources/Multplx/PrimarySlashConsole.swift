@@ -96,7 +96,7 @@ struct PrimarySlashPane {
         return route
     }
 
-    private static func readRecord(home: URL) throws -> Record {
+    static func readRecord(home: URL) throws -> Record {
         let state = home.appendingPathComponent("state")
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase

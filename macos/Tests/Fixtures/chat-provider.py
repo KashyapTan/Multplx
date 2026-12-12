@@ -257,7 +257,9 @@ def proxy():
                 replies = [reject(request, -32601, "Use turns instead")]
         elif method == "thread/turns/list":
             has_older_page = os.environ.get("MX_TEST_NATIVE_OLDER_PAGE") == "1" or flag("native-older-page")
-            if has_older_page and params.get("cursor") == "native-older":
+            if flag("native-items-history"):
+                replies = [reject(request, -32601, "Use items instead")]
+            elif has_older_page and params.get("cursor") == "native-older":
                 replies = [respond(request, data=[{"items": [
                     user("earlier-user", "Earlier request", startedAtMs=1783520999000),
                     agent("earlier-answer", "Earlier response"),

@@ -19,6 +19,30 @@
         "failClosed": false
       }
     ],
+    "beforeSubmitPrompt": [
+      {
+        "command": "./bin/mx-cursor-hook.sh prompt",
+        "failClosed": false
+      }
+    ],
+    "afterAgentResponse": [
+      {
+        "command": "./bin/mx-cursor-hook.sh response",
+        "failClosed": false
+      }
+    ],
+    "postToolUse": [
+      {
+        "command": "./bin/mx-cursor-hook.sh result",
+        "failClosed": false
+      }
+    ],
+    "postToolUseFailure": [
+      {
+        "command": "./bin/mx-cursor-hook.sh failure",
+        "failClosed": false
+      }
+    ],
     "stop": [
       {
         "command": "./bin/mx-cursor-hook.sh stop",
