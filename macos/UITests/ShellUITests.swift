@@ -207,6 +207,7 @@ extension MultplxUITests {
         newChat.click()
         XCTAssertTrue(app.staticTexts["Send or clear your draft, including attachments, before changing conversations."].waitForExistence(timeout: 5))
         window.sheets.buttons["OK"].click()
+        XCTAssertTrue(window.sheets.firstMatch.waitForNonExistence(timeout: 5))
         XCTAssertEqual(composer.value as? String, "Keep this draft")
 
         history.click()
@@ -229,7 +230,7 @@ extension MultplxUITests {
         XCTAssertTrue(agent.waitForExistence(timeout: 10))
         agent.click()
         XCTAssertTrue(worker.waitForExistence(timeout: 5))
-        clickWorkerComposer(worker, in: app)
+        clickWorkerControl(worker, in: app)
         app.typeText("Worker draft")
         XCTAssertEqual(worker.value as? String, "Worker draft")
         history.click()
@@ -246,7 +247,7 @@ extension MultplxUITests {
         window.buttons["Return to agent draft"].click()
         XCTAssertTrue(worker.waitForExistence(timeout: 5))
         XCTAssertEqual(worker.value as? String, "Worker draft")
-        clickWorkerComposer(worker, in: app)
+        clickWorkerControl(worker, in: app)
         app.typeKey("a", modifierFlags: .command)
         app.typeKey(XCUIKeyboardKey.delete.rawValue, modifierFlags: [])
 

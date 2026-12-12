@@ -162,12 +162,12 @@ extension MultplxUITests {
         chat.click()
         let worker = composer("worker-composer", in: app)
         try require(worker, timeout: 5, message: "The nested worker Chat composer did not open")
-        clickWorkerComposer(worker, in: app)
+        clickWorkerControl(worker, in: app)
         app.typeText("/mo")
         XCTAssertEqual(worker.value as? String, "/mo")
         let model = app.buttons["worker-composer-slash-model"]
         try require(model, timeout: 5, message: "The worker Chat composer did not offer /model")
-        model.click()
+        clickWorkerControl(model, in: app)
         let chatCommand = try await waitForComposerCall(method: "worker-slash", containing: "/model")
         XCTAssertEqual(chatCommand["pane"] as? String, "%101")
         let prompt = try await composerCall(method: "workspace-send", containing: "/model")
@@ -431,7 +431,7 @@ extension MultplxUITests {
         let firstLine = "Composer from worker chat"
         let secondLine = "Second line in the worker chat"
         let request = firstLine + "\n" + secondLine
-        clickWorkerComposer(editor, in: app)
+        clickWorkerControl(editor, in: app)
         app.typeText(firstLine)
         pressReturn(app, shift: true)
         app.typeText(secondLine)
@@ -445,13 +445,14 @@ extension MultplxUITests {
 
         let edit = userMessage(request, in: app).buttons["chat-message-edit"]
         try require(edit, timeout: 5, message: "The delivered worker message did not offer Edit")
-        edit.click()
+        clickWorkerControl(edit, in: app)
         let workerEdit = composer("chat-message-edit-draft", in: app)
         try require(workerEdit, timeout: 5, message: "The worker message editor did not open")
         workerEdit.click()
         app.typeKey("a", modifierFlags: .command)
         let edited = "Composer revised in worker chat"
-        workerEdit.typeText(edited)
+        app.typeText(edited)
+        XCTAssertEqual(workerEdit.value as? String, edited)
         app.buttons["chat-message-action-send"].click()
         let editCall = try await waitForComposerCall(method: "workspace-send", containing: edited)
         try assertManagedRoute(editCall, task: "nested", home: owner)
@@ -513,13 +514,13 @@ extension MultplxUITests {
     }
 
     @MainActor
-    func clickWorkerComposer(_ editor: XCUIElement, in app: XCUIApplication) {
-        // XCTest tries to scroll the nested NSTextView by (0, 0) before clicking
-        // and fails in its NSScrollView. Use the editor's actual window position.
+    func clickWorkerControl(_ control: XCUIElement, in app: XCUIApplication) {
+        // XCTest attempts to scroll already-visible controls in the nested
+        // transcript and slash menu. Click their measured window positions.
         let window = app.windows["Multplx"]
         let bounds = window.frame
-        let frame = editor.frame
-        XCTAssertTrue(editor.isEnabled)
+        let frame = control.frame
+        XCTAssertTrue(control.isEnabled)
         XCTAssertTrue(bounds.contains(frame))
         XCTAssertFalse(frame.isEmpty)
         window.coordinate(withNormalizedOffset: .zero)
