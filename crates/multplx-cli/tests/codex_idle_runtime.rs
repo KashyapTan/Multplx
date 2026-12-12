@@ -124,7 +124,20 @@ assert not (state/'.codex-idle-process.json').exists()
 # Qualification can restore the missing-readiness diagnostic without
 # clearing the prior failure.
 assert 'readiness is missing' in call()
-# An initially empty home parks its bridge before the first report arrives.
+# Retained, settled history must not cause a watcher or model turn.
+inbox=state/'wake-inbox'
+inbox.mkdir()
+def publish(n, settled):
+    event=f'wake-{n:020}'
+    item=dict(schema='mx-wake-inbox.v1',event_id=event,
+        record=dict(epoch=1,sequence=n,kind='signal',key=f'child-{n}',payload='done'),
+        claim=None,disposition=dict(kind='handled',recorded_at=1,detail='done') if settled else None,
+        disposition_history=[],acknowledged_at=1 if settled else None)
+    tmp=inbox/'.staged'
+    tmp.write_text(json.dumps(item))
+    tmp.replace(inbox/(event+'.json'))
+publish(100, True)
+# An initially quiet home parks its bridge before the first report arrives.
 (state/'.wake-queue').write_text('')
 task_state('completed')
 first_output = call(['--retry'],extra={'CODEX_THREAD_ID':thread})
@@ -134,9 +147,10 @@ status=json.loads(call(['--status'],extra={'CODEX_THREAD_ID':thread}))
 assert status['mode']=='idle-no-work', status
 assert status['receipt_retirement']=='exact-transcript-consumption'
 assert not (state/'watch-live').exists() and not sends()
-task_state('running')
+# A raw append alone must wake a parked bridge with settled inbox history.
 append(1)
 wait(lambda:len(sends())==1 and not (state/'.codex-idle-failure').exists())
+task_state('running')
 status=json.loads(call(['--status'],extra={'CODEX_THREAD_ID':thread}))
 assert status['mode']=='awaiting-wake-reconciliation' and status['outstanding_delivery']
 assert json.loads((state/'.codex-idle-process.json').read_text()) == first
@@ -161,8 +175,10 @@ assert 'MULTPLX_OP:' in sends()[0] and (state/'.wake-queue').exists()
 assert 'already bound' in call(payload={'session_id':'123e4567-e89b-12d3-a456-426614174001'})
 assert not (state/'.codex-idle-failure').exists(), 'other thread poisoned owner'
 # A new durable report reaches the bridge while the watcher stays parked.
-# No synthetic watcher trigger or repeated Stop may be needed for delivery.
-append(2)
+# Simulate a report already ingested between polls. The raw queue stays empty
+# and no synthetic watcher trigger or repeated Stop can cause delivery.
+publish(2, False)
+assert not (state/'.wake-queue').read_text()
 wait(lambda:len(sends())==2)
 assert json.loads((state/'.codex-idle-process.json').read_text())==first
 assert call().strip() == '{}'
@@ -192,6 +208,7 @@ transport(); assert call(['--retry'],extra={'CODEX_THREAD_ID':thread}).strip() =
 time.sleep(.15); assert len(sends())==2
 call(['--end'],extra={'CODEX_THREAD_ID':thread})
 # The fixture receiver acknowledges cycle two before the next fault matrix.
+publish(2, True)
 (state/'.wake-queue').write_text('')
 transport('failed'); append(3); call()
 wait(lambda:(state/'.codex-idle-failure').exists() and not (state/'.codex-idle.lock').exists())
