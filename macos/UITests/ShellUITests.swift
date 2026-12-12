@@ -30,11 +30,26 @@ extension MultplxUITests {
         capture(XCUIScreen.main.screenshot(), named: "Multplx menu bar · completed work")
         completed.click()
         XCTAssertTrue(workspace.waitForExistence(timeout: 5))
-        let title = "Document local setup"
-        let heading = app.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", title, title)).firstMatch
-        XCTAssertTrue(heading.waitForExistence(timeout: 5))
         let completedRow = app.buttons["task-row-/sample/Multplx#task:docs"]
+        XCTAssertTrue(completedRow.waitForExistence(timeout: 5))
         XCTAssertTrue(completedRow.isSelected)
+        XCTAssertTrue(completedRow.label.hasPrefix("Document local setup"))
+        XCTAssertTrue(workspace.buttons["task-view-agent"].waitForExistence(timeout: 5))
+
+        // On a reopened window AppKit exposes selectable text in the AX snapshot
+        // even when the predicate index misses its label. Verify the detail header
+        // directly, excluding the sidebar button and its combined label.
+        var pending = [try workspace.snapshot()]
+        var detailText = Set<String>()
+        while let element = pending.popLast() {
+            if element.elementType == .staticText {
+                detailText.insert(element.label)
+                if let value = element.value as? String { detailText.insert(value) }
+            }
+            pending.append(contentsOf: element.children)
+        }
+        XCTAssertTrue(detailText.contains("docs"))
+        XCTAssertTrue(detailText.contains("Document local setup"))
         let activeTab = workspace.buttons["workspace-tab-tasks"]
         XCTAssertTrue(activeTab.isSelected)
         XCTAssertTrue(activeTab.isHittable)
