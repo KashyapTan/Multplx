@@ -16,9 +16,9 @@ struct GraphLayout: Equatable {
         let collapsedDescendants: Int
     }
 
-    static let cardSize = CGSize(width: 246, height: 92)
-    private static let columnSpacing: CGFloat = cardSize.width + 38
-    private static let rowSpacing: CGFloat = cardSize.height + 72
+    static let cardSize = CGSize(width: 222, height: 104)
+    private static let columnSpacing: CGFloat = cardSize.width + 56
+    private static let rowSpacing: CGFloat = cardSize.height + 86
 
     let placements: [Placement]
     let bounds: CGRect
@@ -130,7 +130,7 @@ struct GraphLayout: Equatable {
             return Placement(
                 id: id,
                 parentID: parents[id],
-                frame: CGRect(origin: CGPoint(x: x, y: y), size: Self.cardSize),
+                frame: CGRect(origin: CGPoint(x: x, y: y), size: Self.cardSize).insetBy(dx: id == rootID ? -10 : 0, dy: 0),
                 visibleChildren: visibleChildren[id, default: []].count,
                 hiddenHistory: hiddenHistory[id, default: 0],
                 collapsedDescendants: collapsed.contains(id) ? subtreeSize[id, default: 1] - 1 : 0

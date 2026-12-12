@@ -4,11 +4,14 @@ import QuartzCore
 import SwiftUI
 
 struct ChatActivityIndicator: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
 
+    static func shouldShow(active: Bool, primaryVisible: Bool, reduceMotion: Bool) -> Bool {
+        active && primaryVisible && !reduceMotion
+    }
+
     var body: some View {
-        ReservoirView(theme: colorScheme == .dark ? .dark : .light, reduceMotion: reduceMotion)
+        ReservoirView(theme: colorScheme == .dark ? .dark : .light)
             .frame(width: ReservoirArtwork.pointSize.width, height: ReservoirArtwork.pointSize.height)
             .allowsHitTesting(false)
             .accessibilityElement(children: .ignore)
@@ -122,12 +125,11 @@ final class ReservoirPlayback {
 
 private struct ReservoirView: NSViewRepresentable {
     let theme: ReservoirArtwork.Theme
-    let reduceMotion: Bool
 
     func makeNSView(context: Context) -> ReservoirHostView { ReservoirHostView() }
 
     func updateNSView(_ view: ReservoirHostView, context: Context) {
-        view.configure(theme: theme, reduceMotion: reduceMotion)
+        view.configure(theme: theme)
     }
 
     static func dismantleNSView(_ view: ReservoirHostView, coordinator: ()) {
@@ -138,7 +140,6 @@ private struct ReservoirView: NSViewRepresentable {
 private final class ReservoirHostView: NSView {
     private let playback = ReservoirPlayback()
     private var theme: ReservoirArtwork.Theme = .light
-    private var reduceMotion = false
     private var configured = false
 
     init() {
@@ -150,9 +151,8 @@ private final class ReservoirHostView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("Use init()") }
 
-    func configure(theme: ReservoirArtwork.Theme, reduceMotion: Bool) {
+    func configure(theme: ReservoirArtwork.Theme) {
         self.theme = theme
-        self.reduceMotion = reduceMotion
         configured = true
         updatePlayback()
     }
@@ -209,6 +209,6 @@ private final class ReservoirHostView: NSView {
             playback.show(.hidden)
             return
         }
-        playback.show(reduceMotion ? .still(theme) : .animated(theme))
+        playback.show(.animated(theme))
     }
 }

@@ -1,7 +1,7 @@
 import Foundation
 
 enum ChatActivityStatus: Equatable {
-    case running, completed, failed, interrupted, unknown
+    case running, waiting, completed, failed, interrupted, unknown
 }
 
 /// A projection of provider-reported work. Never store raw provider objects here.
@@ -37,7 +37,7 @@ extension ChatActivityStatus {
         }
     }
 
-    var terminal: Bool { self != .running && self != .unknown }
+    var terminal: Bool { self != .running && self != .waiting && self != .unknown }
 }
 
 enum ActivityText {

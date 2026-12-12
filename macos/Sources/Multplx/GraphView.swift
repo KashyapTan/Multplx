@@ -13,6 +13,7 @@ struct AgentGraphView: View {
     let onAnswer: (PortfolioAttention, String) async throws -> Void
     var onOpenTask: ((String) -> Void)? = nil
 
+    @State var spatial = false
     @State private var selectedID: String?
     @State private var focusRequest: GraphFocusRequest?
     @State private var revealedHistory: Set<String> = []
@@ -33,7 +34,7 @@ struct AgentGraphView: View {
             Divider()
             HStack(spacing: 0) {
                 GraphViewport(
-                    layout: layout, nodes: model.byID, selectedID: selectedID, focus: focusRequest,
+                    spatial: $spatial, layout: layout, nodes: model.byID, selectedID: selectedID, focus: focusRequest,
                     footnote: footnote(shown: layout.placements.count, total: model.nodes.count),
                     revealedHistory: showHistory ? [] : revealedHistory,
                     onSelect: { selectedID = $0 },
@@ -74,6 +75,7 @@ struct AgentGraphView: View {
             revealedHistory.removeAll()
             collapsed.removeAll()
             submitted.removeAll()
+            spatial = false
             showHistory = false
             composing = nil
             revealAndFocus(focusedTask, branches: branches)
@@ -91,9 +93,12 @@ struct AgentGraphView: View {
         let questions = snapshot.attention.filter { $0.kind == .question }.count
         let messageNode = model.byID[selectedID ?? GraphModel.rootID]
         return HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
+            Image(nsImage: AppBrand.workspaceMark)
+                .renderingMode(.template).resizable().scaledToFit().frame(width: 30, height: 22)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
                 Text("Agent hierarchy")
-                    .font(.system(size: 24, weight: .semibold))
+                    .font(.system(size: 17, weight: .semibold))
                     .tracking(-0.6)
                 Text(overview(active: live.count, questions: questions))
                     .font(.system(size: 12))
@@ -114,8 +119,9 @@ struct AgentGraphView: View {
             Button {
                 if let messageNode { compose(.message, to: messageNode) }
             } label: {
-                Label("Message", systemImage: "bubble.left")
+                AstraLabel("Message", icon: "message-square")
             }
+            .buttonStyle(AstraButtonStyle())
             .accessibilityIdentifier("graph-message")
             .help(messageNode.map { "Message \($0.title)" } ?? "Message")
             .disabled(isReadOnly || messageNode?.chatRecipient == nil)
@@ -123,17 +129,16 @@ struct AgentGraphView: View {
             Button {
                 if let root = model.byID[GraphModel.rootID] { compose(.task, to: root) }
             } label: {
-                Label("New task", systemImage: "plus")
+                AstraLabel("New task", icon: "plus")
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.accentColor)
+            .buttonStyle(AstraButtonStyle(primary: true))
             .help("Describe a new task for the orchestrator")
             .disabled(isReadOnly)
         }
         .controlSize(.regular)
         .padding(.horizontal, 24)
-        .padding(.vertical, 16)
-        .background(.background)
+        .padding(.vertical, 12)
+        .background(AstraStyle.base)
     }
 
     private func compose(_ mode: GraphComposeMode, to node: GraphNode) {
@@ -205,57 +210,53 @@ struct GraphNodeCard: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var hovered = false
 
-    private var foreground: Color {
-        if node.isRoot { colorScheme == .dark ? Color(white: 0.12) : Color(white: 0.98) }
-        else { .primary }
-    }
-
+    private var foreground: Color { AstraStyle.text }
     private var background: Color {
-        if node.isRoot { colorScheme == .dark ? Color(white: 0.90) : Color(white: 0.125) }
-        else { colorScheme == .dark ? Color(white: 0.145) : .white }
+        colorScheme == .dark ? Color(white: node.isRoot ? 0.19 : 0.145) : .white
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 11)
+        let card = GraphCardContent(node, placement: placement)
+        let shape = RoundedRectangle(cornerRadius: 13)
         ZStack(alignment: .topTrailing) {
             Button(action: onSelect) {
                 if compact {
-                    RoundedRectangle(cornerRadius: 11)
-                        .fill(foreground.opacity(node.isRoot || node.status == .attention ? 0.2 : 0.06))
-                        .overlay(alignment: .leading) {
-                            Image(systemName: node.symbol).font(.system(size: 29, weight: .semibold)).padding(.leading, 19)
-                        }
-                        .overlay(alignment: .trailing) {
-                            if node.status == .attention { Image(systemName: node.status.symbol).font(.system(size: 28)).padding(.trailing, 19) }
-                        }
+                    HStack(spacing: 12) {
+                        AstraIcon(card.icon, size: 30)
+                        Text(card.title).font(.system(size: 20, weight: .semibold)).lineLimit(1)
+                        if node.status == .attention { AstraIcon(card.statusIcon, size: 21) }
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                    .contentShape(shape)
                 } else {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(alignment: .center, spacing: 10) {
-                            Image(systemName: node.symbol)
-                                .font(.system(size: 13, weight: .medium))
-                                .frame(width: 32, height: 32)
-                                .background(foreground.opacity(0.075), in: RoundedRectangle(cornerRadius: 7))
-                                .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 11) {
+                        HStack(spacing: 10) {
+                            AstraIcon(card.icon, size: 19)
+                                .foregroundStyle(node.isRoot ? AstraStyle.base : foreground)
+                                .frame(width: 34, height: 34)
+                                .background(node.isRoot ? foreground : AstraStyle.hover, in: RoundedRectangle(cornerRadius: 9))
+                                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(AstraStyle.line))
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(node.title)
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.leading)
-                                Text(node.subtitle)
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(foreground.opacity(0.64))
-                                    .lineLimit(1)
+                                Text(card.title).font(.system(size: 14.5, weight: .semibold)).lineLimit(1)
+                                Text(card.subtitle).font(.system(size: 12)).foregroundStyle(AstraStyle.muted).lineLimit(1)
                             }
                         }
-
-                        Label(node.statusLabel, systemImage: node.status.symbol)
-                            .font(.system(size: 10.5, weight: node.status == .attention ? .semibold : .medium))
-                            .foregroundStyle(foreground.opacity(node.status == .attention ? 0.93 : 0.68))
-                            .lineLimit(1)
-                            .padding(.trailing, placement.hiddenHistory > 0 || showingHistory ? 77 : 0)
+                        .padding(.trailing, hasBranchControl ? 22 : 0)
+                        Divider()
+                        HStack(spacing: 6) {
+                            AstraIcon(card.statusIcon, size: 13)
+                            Text(card.status).lineLimit(1).layoutPriority(1)
+                            Spacer(minLength: 2)
+                            if !showingHistory && placement.hiddenHistory == 0 {
+                                Text(card.detail).lineLimit(1).truncationMode(.middle)
+                            }
+                        }
+                        .font(.system(size: 12))
+                        .foregroundStyle(node.status == .attention ? foreground : AstraStyle.muted)
+                        .padding(.trailing, placement.hiddenHistory > 0 || showingHistory ? 77 : 0)
                     }
-                    .padding(.horizontal, 11)
-                    .padding(.trailing, hasBranchControl ? 19 : 0)
+                    .padding(.horizontal, 15)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     .contentShape(shape)
                 }
@@ -297,11 +298,22 @@ struct GraphNodeCard: View {
             }
         }
         .overlay {
-            shape.strokeBorder(Color.primary.opacity(selected ? 0.78 : hovered ? 0.36 : 0.17), lineWidth: selected ? 2 : 1)
+            shape.strokeBorder(Color.primary.opacity(selected ? 0.78 : hovered ? 0.56 : node.isRoot ? 0.31 : 0.16), lineWidth: selected ? 2 : 1)
                 .allowsHitTesting(false)
+        }
+        .overlay(alignment: .top) {
+            if placement.parentID != nil { port.offset(y: -3.5) }
+        }
+        .overlay(alignment: .bottom) {
+            if placement.visibleChildren > 0 { port.offset(y: 3.5) }
         }
         .shadow(color: .black.opacity(node.isRoot ? 0.13 : 0.055), radius: 8, y: 3)
         .onHover { hovered = $0 }
+    }
+
+    private var port: some View {
+        Circle().fill(AstraStyle.base).overlay(Circle().stroke(AstraStyle.muted, lineWidth: 1))
+            .frame(width: 7, height: 7).allowsHitTesting(false)
     }
 
     private var hasBranchControl: Bool { placement.visibleChildren > 0 || placement.collapsedDescendants > 0 }

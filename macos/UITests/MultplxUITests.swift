@@ -41,6 +41,36 @@ final class MultplxUITests: XCTestCase {
     }
 
     @MainActor
+    func testGraphOrbitKeepsTaskSelectionAndReturnsToFlat() throws {
+        let app = try launch(demo: true)
+        let checkout = checkoutNode(in: app)
+        XCTAssertTrue(checkout.waitForExistence(timeout: 10))
+        checkout.click()
+        let toggle = app.buttons["graph-orbit-toggle"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        toggle.click()
+        let unavailable = app.staticTexts["3D view unavailable"]
+        if unavailable.waitForExistence(timeout: 2) {
+            app.buttons["OK"].click()
+            XCTAssertTrue(checkout.waitForExistence(timeout: 5))
+        } else {
+            let reset = app.buttons["Reset orbit"]
+            XCTAssertTrue(reset.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts[checkoutQuestion].exists)
+            app.buttons["Zoom in"].click()
+            reset.click()
+            app.typeKey("1", modifierFlags: .command)
+            XCTAssertTrue(toggle.waitForNonExistence(timeout: 5))
+            app.typeKey("2", modifierFlags: .command)
+            XCTAssertTrue(reset.waitForExistence(timeout: 5))
+            toggle.click()
+            XCTAssertTrue(checkout.waitForExistence(timeout: 5))
+        }
+        XCTAssertTrue(app.buttons["Open task details"].exists)
+        XCTAssertTrue(app.staticTexts[checkoutQuestion].exists)
+    }
+
+    @MainActor
     func testOpenTaskDetailsFromGraph() throws {
         let app = try launch(demo: true)
         let checkout = checkoutNode(in: app)

@@ -290,6 +290,7 @@ struct ChatProviderTests {
 
         try await controller.send("Verify turn activity")
         #expect(controller.showsTurnActivity)
+        #expect(controller.primaryDisplayMessages.filter { $0.activity?.status == .running }.count == 1)
         try fixture.mark("activity-tool")
         try fixture.mark("activity-reply")
         try #require(await chatEventually { controller.messages.last?.text == "Here’s what I found so far." })
@@ -308,6 +309,7 @@ struct ChatProviderTests {
         try fixture.mark("activity-complete")
         try #require(await chatEventually { !controller.showsTurnActivity })
         #expect(!controller.isWorking)
+        #expect(!controller.primaryDisplayMessages.contains { $0.activity?.status == .running })
         #expect(!controller.needsNativeInput)
         #expect(controller.pendingPrompts.isEmpty)
         #expect(controller.error == (ending == "failed" ? "Fixture turn failed" : nil))

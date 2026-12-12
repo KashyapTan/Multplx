@@ -169,7 +169,7 @@ struct ChatTranscript {
         return transcript.rows
     }
 
-    private func activity(_ turn: String) -> ChatTurnActivity? {
+    func activity(_ turn: String) -> ChatTurnActivity? {
         rows.last { $0.activity?.id == turn }?.activity
     }
 

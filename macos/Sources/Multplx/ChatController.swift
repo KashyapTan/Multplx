@@ -488,6 +488,13 @@ final class ChatController: ObservableObject {
         status.canSend && isWorking && !needsNativeInput && pendingPrompts.isEmpty
     }
 
+    /// Never insert transient status rows in the transcript, history or replay source.
+    var primaryDisplayMessages: [ChatMessage] {
+        ChatTurnActivity.display(messages, active: status.canSend && isWorking,
+                                 waiting: needsNativeInput || !pendingPrompts.isEmpty,
+                                 turnID: activeTurn, startedAt: activeTurn.flatMap { transcript.activity($0)?.startedAt })
+    }
+
     var conversationChangeUnavailable: String? {
         if changingConversation || status.isStarting { return "Wait for Chat to connect." }
         if status.canStart { return nil }
@@ -609,6 +616,7 @@ final class ChatController: ObservableObject {
            turn["status"] as? String == "inProgress", completedTurn != id, activeTurn == nil,
            turnActivityRevision == earlierActivity || isWorking {
             activeTurn = id
+            if let work = ChatTurnActivity.codex(turn, status: .running) { transcript.lifecycle(work) }
             activeTurnModel = slashModel
             isWorking = true
         }
