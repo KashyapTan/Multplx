@@ -27,6 +27,11 @@ enum PortfolioRuntime {
             }
             return URL(fileURLWithPath: override)
         }
+        // A Homebrew build carries its exact launchers. A PATH lookup could
+        // select a previous install or the unrelated Homebrew mx formula.
+        if let bundled = Bundle.main.url(forResource: "mx", withExtension: nil) {
+            return bundled
+        }
         for path in (environment["PATH"] ?? "").split(separator: ":") {
             let executable = URL(fileURLWithPath: String(path), isDirectory: true).appendingPathComponent("mx")
             if FileManager.default.isExecutableFile(atPath: executable.path) {

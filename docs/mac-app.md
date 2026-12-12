@@ -3,6 +3,8 @@
 ## Install
 
 The app runs on macOS 14 or later.
+[Install with Homebrew](getting-started.md#install-with-homebrew) for the app, `multplx --app` shortcut and terminal tools together.
+The following instructions cover standalone builds.
 To build from a checkout, use Swift 6.2 or newer with the macOS SDK, Git, and the Rust toolchain specified in `rust-toolchain.toml`.
 Use Xcode or Command Line Tools that include the required Swift version.
 The first build fetches dependencies and compiles the Rust runtime into the app bundle.
