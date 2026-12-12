@@ -6,7 +6,9 @@ trap 'rm -rf "$lab"' EXIT
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
 git init -q -b tap "$lab/tap"
-git -C "$lab/tap" commit --allow-empty -qm initial
+echo retained > "$lab/tap/README.md"
+git -C "$lab/tap" add README.md
+git -C "$lab/tap" commit -qm initial
 git clone -q --bare "$lab/tap" "$lab/destination"
 git init -q -b main "$lab/project"
 mkdir "$lab/project/packaging"
@@ -38,3 +40,4 @@ git -C "$lab/destination" show tap:Formula/multplx.rb | grep -F "releases/downlo
 git -C "$lab/destination" show tap:Formula/multplx.rb | grep -F "arm64_tahoe:"
 if (cd "$lab/project" && packaging/homebrew/formula.sh "$digest" all "$digest" any); then exit 1; fi
 if (cd "$lab/project" && packaging/homebrew/formula.sh "$digest" arm64_tahoe bad any); then exit 1; fi
+git -C "$lab/destination" show tap:README.md | grep -Fx retained

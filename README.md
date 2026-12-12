@@ -70,7 +70,7 @@ Missing, partial and stale observations are shown explicitly; an unobserved agen
 
 ### Homebrew on macOS
 
-Install the native app, `multplx` and `mx` together from [our tap](https://github.com/KashyapTan/homebrew-multplx).
+Once [our tap](https://github.com/KashyapTan/homebrew-multplx) lists the formula, install the native app, `multplx` and `mx` together.
 Homebrew downloads a prebuilt package on compatible Apple silicon Macs.
 Other supported Macs build from source with Swift 6.2 or newer.
 [Check existing installations](./docs/getting-started.md#install-with-homebrew) before switching.

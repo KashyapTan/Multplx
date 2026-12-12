@@ -49,7 +49,7 @@ update_tap() {
 # Build the actual source fallback and let Homebrew choose the platform,
 # relocation requirements, remote filename and checksum. Never relabel a tag.
 build_bottle() {
-  local source=$1 dir=$2 digest metadata filename localname tag checksum cellar
+  local source=$1 dir=$2 digest metadata filename localname tag checksum cellar version
   mkdir "$dir"
   digest=$(shasum -a 256 "$source" | cut -d ' ' -f1)
   render() {
@@ -67,7 +67,7 @@ build_bottle() {
   (cd "$dir" && brew bottle --json --no-rebuild "$full")
   metadata=("$dir"/*.bottle.json)
   tag=$(jq -er '.[].bottle.tags | keys | .[0]' "$metadata")
-  cellar=$(jq -er '.[].bottle.cellar' "$metadata")
+  cellar=$(jq -er '.[].bottle | .cellar // .tags[].cellar' "$metadata")
   checksum=$(jq -er '.[].bottle.tags[].sha256' "$metadata")
   filename=$(jq -er '.[].bottle.tags[].filename' "$metadata")
   localname=$(jq -er '.[].bottle.tags[].local_filename' "$metadata")

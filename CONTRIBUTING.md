@@ -122,7 +122,8 @@ It uploads the tested bottle to a commit-specific GitHub prerelease and verifies
 The tag is `brew-<full commit ID>`.
 A prerelease never replaces the repository’s latest stable release.
 The separate tap job reconstructs the formula from the tested digests and Homebrew’s platform and Cellar metadata.
-The job updates only `Formula/multplx.rb` on the tap’s `tap` branch.
+The job updates `Formula/multplx.rb` on the tap’s `tap` branch.
+The first publication also replaces the original tap README if it still matches the bootstrap file exactly.
 Concurrent pushes use fast-forward updates and an ancestry check to prevent a delayed run from downgrading the tap.
 Rerun a failed job on the original main push after resolving the cause.
 If GitHub changes the archive bytes for an existing commit, verify the source and publish a new checked main revision.

@@ -7,6 +7,7 @@ You do not need a prebuilt release archive.
 ## Install with Homebrew
 
 Use current Homebrew on macOS 14 or later.
+Installation becomes available when the first successful main release adds the formula to the tap.
 On a new installation, add [our tap](https://github.com/KashyapTan/homebrew-multplx) and [trust just its formula](https://docs.brew.sh/Tap-Trust) in one command.
 
 ```sh

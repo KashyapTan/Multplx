@@ -24,6 +24,12 @@ for attempt in 1 2 3; do
       exit 0
     fi
     git merge-base --is-ancestor "$previous" "$GITHUB_SHA"
+  elif [[ -f "$tap/README.md" && ! -L "$tap/README.md" &&
+          $(git -C "$tap" rev-parse HEAD:README.md) == fc1f87cb40523b1340a25f710e747f388e4052fa ]]; then
+    # Replace only the original bootstrap notice on the first publication.
+    # Subsequent releases and any independently edited README stay untouched.
+    cp packaging/homebrew/tap-readme.md.in "$tap/README.md"
+    git -C "$tap" add -- README.md
   fi
   mkdir -p "$tap/Formula"
   cp "$scratch/multplx.rb" "$file"
