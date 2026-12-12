@@ -276,7 +276,7 @@ struct GraphViewport: View {
         .buttonStyle(.borderless)
         .padding(4)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.12), lineWidth: 1) }
+        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.12), lineWidth: 1).allowsHitTesting(false) }
     }
 
     private func controlLabel(_ symbol: String) -> some View {
@@ -352,7 +352,7 @@ private struct GraphMinimap: View {
         }
         .frame(width: 140, height: 82)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.12), lineWidth: 1) }
+        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.12), lineWidth: 1).allowsHitTesting(false) }
         .help("Click or drag to navigate the hierarchy")
         .accessibilityHidden(true)
     }

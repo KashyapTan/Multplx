@@ -16,35 +16,48 @@ extension MultplxUITests {
         editor.typeText("Verify turn activity")
         window.buttons["Send"].click()
 
-        XCTAssertTrue(activity.waitForExistence(timeout: 5))
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let status = chatElement("chat-work-status", in: window)
         XCTAssertTrue(status.waitForExistence(timeout: 5))
+        XCTAssertTrue((status.value as? String)?.hasPrefix("Working") == true)
         XCTAssertFalse(window.buttons["chat-work"].exists)
-        XCTAssertEqual(activity.label, "Orchestrator is working")
-        XCTAssertEqual(activity.frame.midX, composer.frame.midX, accuracy: 2)
-        XCTAssertEqual(composer.frame.minY - activity.frame.maxY, 9.5, accuracy: 2)
-        XCTAssertEqual(activity.frame.width, 56, accuracy: 1)
-        XCTAssertEqual(activity.frame.height, 18, accuracy: 1)
-        captureChat(window.screenshot(), name: "Chat · Reservoir above the composer")
+        if reduceMotion {
+            XCTAssertFalse(activity.exists)
+        } else {
+            XCTAssertTrue(activity.waitForExistence(timeout: 5))
+            XCTAssertEqual(activity.label, "Orchestrator is working")
+            XCTAssertEqual(activity.frame.midX, composer.frame.midX, accuracy: 2)
+            XCTAssertEqual(composer.frame.minY - activity.frame.maxY, 9.5, accuracy: 2)
+            XCTAssertEqual(activity.frame.width, 56, accuracy: 1)
+            XCTAssertEqual(activity.frame.height, 18, accuracy: 1)
+        }
+        captureChat(window.screenshot(), name: reduceMotion ? "Chat · Static turn status" : "Chat · Reservoir above the composer")
         app.buttons["workspace-tab-tasks"].click()
+        XCTAssertTrue(status.waitForNonExistence(timeout: 5))
         XCTAssertTrue(activity.waitForNonExistence(timeout: 5))
         app.buttons["workspace-tab-chat"].click()
-        XCTAssertTrue(activity.waitForExistence(timeout: 5))
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        XCTAssertEqual(activity.exists, !reduceMotion)
 
         _ = try await fixtureResponse("activity/tool", method: "POST")
         _ = try await fixtureResponse("activity/reply", method: "POST")
         XCTAssertTrue(window.staticTexts["Here’s what I found so far."].waitForExistence(timeout: 5))
-        XCTAssertTrue(activity.exists)
+        XCTAssertEqual(activity.exists, !reduceMotion)
         _ = try await fixtureResponse("activity/approval", method: "POST")
         let approve = window.buttons["Approve Once"]
         XCTAssertTrue(approve.waitForExistence(timeout: 5))
         XCTAssertTrue(activity.waitForNonExistence(timeout: 5))
 
         approve.click()
-        XCTAssertTrue(activity.waitForExistence(timeout: 5))
+        XCTAssertTrue(approve.waitForNonExistence(timeout: 5))
+        if reduceMotion {
+            XCTAssertFalse(activity.exists)
+        } else {
+            XCTAssertTrue(activity.waitForExistence(timeout: 5))
+        }
         _ = try await fixtureResponse("activity/complete", method: "POST")
         XCTAssertTrue(activity.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(window.staticTexts["Here’s what I found so far. The check is finishing."].exists)
+        XCTAssertTrue(window.staticTexts["Here’s what I found so far. The check is finishing."].waitForExistence(timeout: 5))
     }
 
     @MainActor @objc
