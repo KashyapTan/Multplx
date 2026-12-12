@@ -1907,8 +1907,12 @@ const synthetic = entries.find((entry) => entry.type === "custom_message" && ent
 if (!synthetic || synthetic.display) process.exit(1);
 JS
   chrome=$(find_chrome) || fail "Chrome or Chromium is required for rendered export DOM assertions"
-  "$chrome" \
-    --headless=new \
+  # A throwaway Chrome profile alone still permits macOS Keychain requests.
+  local chrome_flags=(--headless=new)
+  if [ "$(uname -s)" = Darwin ]; then
+    chrome_flags+=(--use-mock-keychain --password-store=basic)
+  fi
+  "$chrome" "${chrome_flags[@]}" \
     --disable-gpu \
     --no-sandbox \
     --user-data-dir="$TMP_ROOT/chrome-profile" \

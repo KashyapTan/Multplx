@@ -100,6 +100,38 @@ Tests that need a real optional backend or an explicit opt-in (real herdr/cmux s
 Timeout increases, reduced fault matrices, retries, and new skips are not test-performance fixes.
 The [Herdr backend guide](docs/herdr-backend.md#destructive-lab-safety) owns the lane's isolation boundary, while [runtime backend verification](docs/verification/runtime-backends.md#herdr) owns active empirical evidence; live harness credential tests remain opt-in.
 
+## Homebrew releases
+
+The [first-party tap](https://github.com/KashyapTan/homebrew-multplx) tracks the full app and command-line tools together.
+CI uses the exact checkout archive for pull requests and GitHub’s checksummed commit archive for pushes.
+On a disposable Apple silicon Mac it builds two source generations, runs `brew bottle` and tests fresh installs and an upgrade over loopback HTTP.
+It checks Homebrew’s download requests and installation receipts, the app signature and launch, both commands and preservation of user data.
+The test exercises Homebrew’s normal installation path.
+It cannot guarantee acceptance by every Mac’s local security policy.
+Only a successful push build on `KashyapTan/Multplx` branch `main` can publish.
+The formula version counts first-parent commits on that branch so every merge advances it independently of the Cargo version.
+The publishing job runs in the `homebrew` environment, restricted to branch `main`.
+Keep `HOMEBREW_TAP_DEPLOY_KEY` there as a write-enabled SSH deploy key for the tap repository alone.
+Rotate that key in the tap’s Deploy keys settings and replace the environment secret together.
+Review changes to the [GitHub SSH host key fingerprint](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints) before changing the pin.
+
+[CI](.github/workflows/ci.yml) keeps all installable files on test runners until every required check succeeds.
+Pull requests test Homebrew in parallel and upload only test diagnostics.
+On main the `homebrew` job runs last among tests, then uploads the verified bottle.
+Add new test jobs to its dependencies and run `ruby packaging/homebrew/test-gate.rb`.
+The check rejects missing, cancelled, skipped and failed lanes.
+After the bottle tests, fresh macOS and Linux jobs rebuild the CLI archives at the same commit, verify the extracted binaries and smoke-test installation before uploading.
+Only `release-homebrew` receives repository contents write permission.
+It uploads the tested bottle to a commit-specific GitHub prerelease and verifies the public HTTPS download.
+The tag is `brew-<full commit ID>`.
+A prerelease never replaces the repository’s latest stable release.
+The separate tap job reconstructs the formula from the tested digests and Homebrew’s platform and Cellar metadata.
+The job updates `Formula/multplx.rb` on the tap’s `tap` branch.
+The first publication also replaces the original tap README if it still matches the bootstrap file exactly.
+Concurrent pushes use fast-forward updates and an ancestry check to prevent a delayed run from downgrading the tap.
+Rerun a failed job on the original main push after resolving the cause.
+If GitHub changes the archive bytes for an existing commit, verify the source and publish a new checked main revision.
+
 ## Questions
 
 Open a [GitHub issue](https://github.com/KashyapTan/Multplx/issues) for a bug, question, or concrete proposal.

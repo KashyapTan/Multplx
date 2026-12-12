@@ -4,6 +4,90 @@ Install the full runtime once, register a repository and start one orchestrator 
 You do not need a prebuilt release archive.
 [Documentation index](README.md) · [Human command reference](commands.md) · [User guide](user-guide.md).
 
+## Install with Homebrew
+
+Use current Homebrew on macOS 14 or later.
+Installation becomes available when the first successful main release adds the formula to the tap.
+On a new installation, add [our tap](https://github.com/KashyapTan/homebrew-multplx) and [trust just its formula](https://docs.brew.sh/Tap-Trust) in one command.
+
+```sh
+brew install kashyaptan/multplx/multplx
+```
+
+Homebrew downloads a checksummed [bottle](https://docs.brew.sh/Bottles) on Apple silicon Macs compatible with the build runner’s macOS version and Homebrew prefix.
+It installs Git, GitHub CLI, `jq` and `tmux` as needed.
+There is no Swift or Rust compilation when the bottle is used.
+The prebuilt app uses an ad hoc signature and has no Apple notarization.
+If local security policy requires building on your Mac, use `brew install --build-from-source kashyaptan/multplx/multplx`.
+On other supported Macs, Homebrew falls back to the source build.
+Source builds need Xcode or Command Line Tools with Swift 6.2 or newer and take several minutes.
+Homebrew supplies Rust and Cargo as build dependencies.
+Install and authenticate your chosen agent CLI separately.
+
+### Switch from another installation
+
+Before switching, check `type -a multplx mx` for older installations.
+If the unrelated Homebrew `mx` formula is linked, resolve that name conflict before proceeding.
+Avoid forcing an overwrite.
+Commands in `~/.local/bin` may take precedence over the Homebrew links.
+If you configured a custom operational home, keep your existing installation until you have planned its migration.
+For a previous default Multplx installation, verify the paths, quit the app and finish active sessions before removing the old launchers.
+
+```sh
+"$HOME/.local/bin/multplx" paths
+"$HOME/.local/bin/multplx" launcher-install --uninstall
+```
+
+This preserves the operational home and repositories.
+Use [the original installation options](#uninstall) for custom paths.
+Start a fresh shell after switching and check `type -a multplx mx` again.
+A Homebrew installation uses the default home under `~/.local/share/multplx/home` or the corresponding `XDG_DATA_HOME` location.
+Finder and your shell must use the same XDG locations.
+
+### Use the short command
+
+If you prefer `brew install multplx` on first install, add the tap and trust the formula once.
+
+```sh
+brew tap kashyaptan/multplx
+brew trust --formula kashyaptan/multplx/multplx
+brew install multplx
+multplx paths
+multplx --app
+```
+
+Use `multplx --app` to open the app after either installation method.
+Run `multplx` for the terminal workspace or `mx --help` to explore the coordination commands.
+Homebrew keeps the Mac app in its prefix.
+For a Finder shortcut, create a link to the stable path only if the destination is free.
+
+```sh
+mkdir -p "$HOME/Applications"
+link="$HOME/Applications/Multplx.app"
+if [ ! -e "$link" ] && [ ! -L "$link" ]; then
+  ln -s "$(brew --prefix multplx)/libexec/Multplx.app" "$link"
+fi
+```
+
+Quit the app and finish managed sessions before updating.
+
+```sh
+brew update
+brew upgrade multplx
+multplx paths
+```
+
+The formula tracks successful builds of `main`.
+The first app or terminal launch after a change runs the bundled transactional installer and preserves your projects and home.
+It refuses to adopt a different installation or run mismatched assets.
+If an upgrade needs confirmation, review it in the terminal or use **Workspace settings** in the app.
+Homebrew owns both public commands and the bundle.
+Per-user executables live under the data directory in `multplx/brew-bin` and do not need to be added to your shell path.
+
+To remove the per-user runtime, run `mx launcher-install --uninstall` before `brew uninstall multplx`.
+Removing the formula alone leaves per-user files in place.
+Remove the optional Finder shortcut separately if you created it.
+
 ## Prerequisites
 
 Use macOS or Linux with Bash, Git and current stable Rust/Cargo for the source build.
