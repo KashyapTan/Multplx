@@ -72,6 +72,10 @@ struct ChatSessionControls: View {
             Text("Context window").font(.system(size: 13, weight: .semibold))
             if let contextPercent {
                 Text("\(contextPercent) used")
+                if let contextFraction {
+                    ProgressView(value: min(max(contextFraction, 0), 1)).tint(AstraStyle.text)
+                        .frame(width: 192).accessibilityHidden(true)
+                }
             }
             if let used = telemetry.contextUsed, let limit = telemetry.contextLimit {
                 Text("\(used.formatted()) / \(limit.formatted()) tokens")
@@ -86,8 +90,9 @@ struct ChatSessionControls: View {
         }
         .font(.system(size: 12))
         .monospacedDigit()
-        .padding(14)
+        .padding(16)
         .fixedSize()
+        .astraPanel()
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("chat-context-details")
     }
@@ -177,6 +182,7 @@ private struct ChatSessionPicker: View {
                 .frame(width: 265, alignment: .leading)
             }
         }
+        .astraPanel()
         .task {
             do { result = try await slash.execute(SlashInvocation(setting.invocation)) }
             catch { if !Task.isCancelled { failure = error.localizedDescription } }
@@ -231,13 +237,15 @@ private struct ChatSessionPicker: View {
                     }
                 }
                 Spacer(minLength: 4)
-                if selected { Image(systemName: "checkmark").font(.caption.weight(.semibold)).foregroundStyle(.tint) }
+                if selected { AstraIcon("check", size: 15) }
             }
             .padding(.vertical, 6)
             .padding(.horizontal, 5)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .astraSelection(selected)
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("chat-session-option-" + id)
     }
 

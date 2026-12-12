@@ -60,6 +60,7 @@ extension PortfolioSnapshot {
     let chat = ChatController()
     let notices = Notices()
     var tab = SectionTab.chat
+    var chatSelection = ChatSelection()
     var selected: String?
     var filter = TaskFilter()
     var history = false
@@ -117,11 +118,20 @@ extension PortfolioSnapshot {
         tab = .tasks
     }
 
+    func showPrimaryChat() {
+        chatSelection.showPrimary()
+        tab = .chat
+    }
+
+    func openNotice(task key: String?) {
+        if let key { showTask(key) } else { showPrimaryChat() }
+    }
+
     func resumeConversation(in provider: ChatHarness) {
         if provider == .codex {
             sheet = .conversations(provider)
         } else {
-            tab = .chat
+            showPrimaryChat()
             chat.resume(provider: provider)
         }
     }
@@ -213,8 +223,10 @@ private struct WorkspaceView: View {
     @State private var extendsChatTitlebar = true
     @State private var sidebarVisible = true
     @State private var taskSidebarVisible = true
+    @State private var showingFreshness = false
+    @State private var refreshingPortfolio = false
     @State private var focusedAgent: String?
-    @State private var hasWorkerDraft = false
+    private var hasAnyDraft: Bool { hasChatDraft || workspace.chatSelection.hasWorkerDraft }
     @AppStorage("chatReadingWidth") private var chatReadingWidth = ChatReadingWidth.comfortable
     @AppStorage("chatTextSize") private var chatTextSize = ChatLayout.defaultTextSize
 
@@ -230,13 +242,13 @@ private struct WorkspaceView: View {
             }
             if let error = workspace.startupError ?? workspace.store.error {
                 HStack {
-                    Label(error, systemImage: "exclamationmark.triangle").lineLimit(3).textSelection(.enabled)
+                    AstraLabel(error, icon: "triangle-alert").lineLimit(3).textSelection(.enabled)
                     Spacer()
                     Button("Retry") { Task {
                         await workspace.reconcile()
                         if workspace.home != nil { await workspace.store.refresh() }
                     } }
-                }.padding(12).background(.primary.opacity(0.06))
+                }.buttonStyle(AstraButtonStyle()).padding(12).background(AstraStyle.card)
             }
             ZStack {
                 if !workspace.demo && workspace.home != nil {
@@ -249,13 +261,17 @@ private struct WorkspaceView: View {
                              onWorkerMessage: workspace.send,
                              extendsTitlebar: extendsChatTitlebar,
                              isSelected: workspace.tab == .chat,
-                             hasDraft: $hasChatDraft, hasWorkerDraft: $hasWorkerDraft)
+                             hasDraft: $hasChatDraft, selection: $workspace.chatSelection)
                     .visibleTab(workspace.tab == .chat)
                 }
                 if let snapshot = workspace.store.snapshot {
                     if workspace.demo {
-                        ContentUnavailableView("Sample workspace", systemImage: "bubble.left",
-                            description: Text("Open Multplx normally to connect your conversation."))
+                        ContentUnavailableView {
+                            AstraIcon("messages-square", size: 32)
+                            Text("Sample workspace")
+                        } description: {
+                            Text("Open Multplx normally to connect your conversation.")
+                        }.astraPanel()
                             .visibleTab(workspace.tab == .chat)
                     }
                     AgentGraphView(snapshot: snapshot, focusedTask: focusedAgent, isReadOnly: workspace.demo, isStale: workspace.store.isStale, onMessage: workspace.send,
@@ -273,14 +289,19 @@ private struct WorkspaceView: View {
                         ProgressView(workspace.installing ? "Installing Multplx…" : "Opening workspace…")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
-                        ContentUnavailableView("Workspace unavailable", systemImage: "rectangle.connected.to.line.below",
-                            description: Text("Check the installed Multplx CLI and retry."))
+                        ContentUnavailableView {
+                            AstraIcon("network", size: 32)
+                            Text("Workspace unavailable")
+                        } description: {
+                            Text("Check the installed Multplx CLI and retry.")
+                        }.astraPanel()
                     }
                 }
             }.animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: workspace.tab)
         }
         .frame(minWidth: 850, minHeight: 540)
         .environmentObject(workspace.chat)
+        .environment(workspace.store)
         .tint(.primary)
         .background {
             WorkspaceTitlebar(showsSidebar: (showsChat || showsTasks) && sidebarBinding.wrappedValue) { extendsChatTitlebar = $0 }
@@ -312,11 +333,11 @@ private struct WorkspaceView: View {
                 }
             case .conversations(let provider):
                 if provider != .codex {
-                    ProviderHistory(provider: provider, controller: workspace.chat, hasDraft: hasChatDraft || hasWorkerDraft) { workspace.tab = .chat }
+                    ProviderHistory(provider: provider, controller: workspace.chat, hasDraft: hasAnyDraft,
+                                    revealChat: workspace.showPrimaryChat)
                 } else if let home = workspace.home {
-                    ConversationHistory(home: home, controller: workspace.chat, hasDraft: hasChatDraft || hasWorkerDraft) {
-                        workspace.tab = .chat
-                    }
+                    ConversationHistory(home: home, controller: workspace.chat, hasDraft: hasAnyDraft,
+                                        revealChat: workspace.showPrimaryChat)
                 }
             }
         }
@@ -345,12 +366,42 @@ private struct WorkspaceView: View {
         WorkspaceNavigation(selection: $workspace.tab)
     }
 
+    private var freshnessDetails: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            Text("Showing the last update").font(.system(size: 16, weight: .semibold))
+            if let error = workspace.store.error {
+                Text(error).lineLimit(5).textSelection(.enabled)
+            } else {
+                Text("The workspace is still refreshing. Some task details may have changed.")
+            }
+            if let date = workspace.store.snapshot?.generatedAt {
+                Text("Last update \(date.formatted(.relative(presentation: .numeric)))")
+                    .foregroundStyle(AstraStyle.muted).help(date.formatted())
+            }
+            HStack {
+                Spacer()
+                Button("Dismiss") { showingFreshness = false }.buttonStyle(AstraButtonStyle())
+                Button(refreshingPortfolio ? "Refreshing…" : "Retry") {
+                    refreshingPortfolio = true
+                    Task {
+                        await workspace.store.refresh()
+                        refreshingPortfolio = false
+                        if !workspace.store.isStale { showingFreshness = false }
+                    }
+                }.buttonStyle(AstraButtonStyle(primary: true)).disabled(refreshingPortfolio)
+            }
+        }
+        .padding(18).frame(width: 360).foregroundStyle(AstraStyle.text).background(AstraStyle.rail)
+    }
+
     private var workspaceToolbar: some View {
         HStack(spacing: 0) {
             if workspace.store.isStale && !workspace.demo {
-                AstraIcon("clock-3")
-                    .frame(width: WorkspaceToolbarLayout.actionWidth, height: WorkspaceToolbarLayout.actionHeight)
-                    .help("Showing the last available workspace update")
+                WorkspaceToolbarButton(symbol: "clock-3", label: "Showing the last available workspace update") {
+                    showingFreshness.toggle()
+                }
+                .accessibilityIdentifier("workspace-freshness")
+                .popover(isPresented: $showingFreshness) { freshnessDetails }
             }
             if !workspace.demo {
                 WorkspaceToolbarButton(symbol: "history", label: "Conversation history") {

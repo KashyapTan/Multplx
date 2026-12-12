@@ -8,16 +8,19 @@ import Testing
         let image = try #require(AstraResources.image("Icons/\(name).svg"))
         #expect(image.size == NSSize(width: 24, height: 24))
     }
-    #expect(ChatView.emptyMark.size == NSSize(width: 579, height: 400))
+    #expect(AppBrand.workspaceMark.size == NSSize(width: 579, height: 400))
     let root = AstraAvatar(role: "Orchestrator", id: GraphModel.rootID)
     #expect(root.asset == "orchestrator")
+    let siblings = PortfolioSnapshot.preview.tasks.filter { $0.ownerHome == "/sample/Commerce" }
+    #expect(siblings.count == 2)
+    #expect(Set(siblings.map { AstraAvatar(role: $0.role, id: $0.id).asset }).count == siblings.count)
     let coordinator = AstraAvatar(role: "Coordinator", id: "team")
     let worker = AstraAvatar(role: "Implementer", id: "team")
     #expect(coordinator.asset.hasPrefix("coordinator-"))
     #expect(worker.asset.hasPrefix("worker-"))
     #expect(worker.asset == AstraAvatar(role: "Researcher", id: "team").asset)
     for avatar in [root, coordinator, worker] {
-        let image = try #require(AstraResources.image("Agents/\(avatar.asset).png"))
+        let image = try #require(AstraResources.image("Agents/\(avatar.asset).svg"))
         #expect(image.size.width == image.size.height)
     }
 }
@@ -47,4 +50,78 @@ import Testing
     #expect(runs.map(\.id) == ["0", "3", "4", "5", "6"])
     #expect(runs.first?.summary == "2 commands · 1 tool call")
     #expect(runs.flatMap(\.entries) == entries)
+}
+
+@Test @MainActor func sidebarArtworkIsDistinctAndScalesAsTemplateVectors() throws {
+    let workers = (1...48).map { String(format: "worker-%02d", $0) }
+    let coordinators = (1...16).map { String(format: "coordinator-%02d", $0) }
+    var rasters = Set<Data>()
+    for key in ["orchestrator"] + coordinators + workers {
+        let vector = try #require(AstraResources.image("Agents/\(key).svg"))
+        #expect(vector.size == NSSize(width: 24, height: 24))
+        let pixels = try #require(vector.tiffRepresentation)
+        #expect(rasters.insert(pixels).inserted)
+    }
+    #expect(rasters.count == 65)
+    #expect(AppBrand.statusMark.isTemplate)
+    #expect(AppBrand.attentionMark.isTemplate)
+}
+
+@Test @MainActor func secondaryPanelsHaveArtworkForAllSettingsAndActions() throws {
+    let actions = ["activity", "arrow-up-right", "bell-off", "check", "chevron-right", "circle-alert",
+                   "circle-check", "circle-dashed", "circle-dot", "circle-help", "circle-info", "command",
+                   "git-pull-request", "history", "message-square", "minus", "plus", "power", "rotate-cw",
+                   "scan", "shield-check", "square-terminal", "triangle-alert", "x"]
+    for name in Set(SetupSection.allCases.map(\.icon) + actions) {
+        let image = try #require(AstraResources.image("Icons/\(name).svg"))
+        #expect(image.size == NSSize(width: 24, height: 24))
+    }
+}
+
+@Test @MainActor func primaryChatRoutesResetOnlyExplicitRecipientChanges() throws {
+    let workspace = Workspace(demo: true)
+    let task = try #require(PortfolioSnapshot.preview.tasks.first)
+    let target = WorkerChatTarget(task: task, statePath: nil)
+    let selected = workspace.chatSelection.select(target)
+    #expect(selected)
+    workspace.openNotice(task: task.id)
+    #expect(workspace.tab == .tasks)
+    workspace.tab = .chat
+    #expect(workspace.chatSelection.selectedWorker?.id == target.id)
+    workspace.resumeConversation(in: .codex)
+    #expect(workspace.chatSelection.selectedWorker?.id == target.id)
+    workspace.showPrimaryChat()
+    #expect(workspace.chatSelection.selectedWorker == nil)
+    #expect(workspace.chatSelection.worker == nil)
+
+    let selectedAgain = workspace.chatSelection.select(target)
+    #expect(selectedAgain)
+    workspace.tab = .agents
+    workspace.openNotice(task: nil)
+    #expect(workspace.tab == .chat)
+    #expect(workspace.chatSelection.selectedWorker == nil)
+}
+
+@Test @MainActor func primaryPromptPreservesWorkerDraftAndOriginalRecipient() throws {
+    let workspace = Workspace(demo: true)
+    let tasks = PortfolioSnapshot.preview.tasks
+    let first = WorkerChatTarget(task: try #require(tasks.first), statePath: "/original")
+    let other = WorkerChatTarget(task: try #require(tasks.dropFirst().first), statePath: nil)
+    let selected = workspace.chatSelection.select(first)
+    #expect(selected)
+    workspace.chatSelection.hasWorkerDraft = true
+    workspace.openNotice(task: nil)
+    #expect(workspace.chatSelection.selectedWorker == nil)
+    #expect(workspace.chatSelection.worker?.id == first.id)
+    #expect(workspace.chatSelection.hasWorkerDraft)
+    let switched = workspace.chatSelection.select(other)
+    #expect(!switched)
+    #expect(workspace.chatSelection.selectedWorker == nil)
+    let returned = workspace.chatSelection.select(WorkerChatTarget(task: first.task, statePath: "/changed"))
+    #expect(returned)
+    #expect(workspace.chatSelection.selectedWorker?.statePath == "/original")
+    workspace.chatSelection.hasWorkerDraft = false
+    let switchedAfterClearingDraft = workspace.chatSelection.select(other)
+    #expect(switchedAfterClearingDraft)
+    #expect(workspace.chatSelection.selectedWorker?.id == other.id)
 }

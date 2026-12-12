@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Multplx
 
@@ -186,4 +187,51 @@ import Testing
     #expect(work.entries.first?.output == "ok")
     #expect(work.entries.first?.durationMs == 2)
     #expect(work.durationMs == 200)
+}
+
+@Test(arguments: [ChatHarness.claude, .pi, .cursor])
+@MainActor func providerTranscriptPagesEarlierRowsAndResetsForNewSessions(provider: ChatHarness) async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: url) }
+    let source = ProviderActivitySource(provider: provider, session: "s", url: url, generation: "owner", leaf: "400")
+    var lines = [#"{"type":"session","id":"s"}"#]
+    for index in 0...400 {
+        switch provider {
+        case .claude:
+            lines.append(#"{"type":"user","sessionId":"s","uuid":"\#(index)","message":{"role":"user","content":"Message \#(index)"}}"#)
+        case .pi:
+            lines.append(#"{"type":"message","id":"\#(index)","parentId":"\#(index-1)","message":{"role":"user","content":"Message \#(index)"}}"#)
+        case .cursor:
+            lines.append(#"{"type":"prompt","turn":"\#(index)","sessionID":"s","text":"Message \#(index)"}"#)
+        case .codex: return
+        }
+    }
+    try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: url)
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    let snapshot = try #require(source.read(previous: nil))
+    #expect(snapshot.messages.count == 401)
+    let controller = ChatController()
+    _ = NSApplication.shared
+    let transcript = ProviderTranscript(controller: controller, provider: provider)
+    func showsLoadEarlier() -> Bool {
+        NSHostingView(rootView: transcript.earlierMessagesControl).fittingSize.height > 0
+    }
+    controller.installProviderActivity(snapshot)
+    #expect(showsLoadEarlier())
+    #expect(controller.hasEarlierMessages)
+    #expect(controller.messages.first?.text == "Message 201")
+    await controller.loadEarlierMessages()
+    #expect(controller.messages.count == 400)
+    #expect(controller.messages.first?.text == "Message 1")
+    #expect(controller.hasEarlierMessages)
+    controller.installProviderActivity(snapshot)
+    #expect(controller.messages.count == 400)
+    await controller.loadEarlierMessages()
+    #expect(!controller.hasEarlierMessages)
+    #expect(!showsLoadEarlier())
+    #expect(controller.messages == snapshot.messages)
+    let next = ProviderActivitySource(provider: provider, session: "s", url: url, generation: "next", leaf: "400")
+    controller.installProviderActivity(try #require(next.read(previous: snapshot)))
+    #expect(controller.messages.count == 200)
+    #expect(controller.hasEarlierMessages)
 }

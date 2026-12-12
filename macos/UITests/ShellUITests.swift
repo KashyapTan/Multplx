@@ -155,6 +155,11 @@ extension MultplxUITests {
             .object(forInfoDictionaryKey: "MultplxFixturePath") as? String)
         XCTAssertTrue(app.staticTexts[fixture + "/first-run/bin/multplx"].exists)
         XCTAssertTrue(app.buttons["Run diagnostics"].exists)
+        app.buttons["settings-square-terminal"].click()
+        XCTAssertTrue(app.staticTexts["Codex CLI"].exists)
+        app.buttons["settings-bell"].click()
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "notification-preference").firstMatch.exists)
+        app.buttons["settings-panel-top"].click()
         XCTAssertTrue(app.buttons["Restore menu bar item"].exists)
     }
 
@@ -177,7 +182,7 @@ extension MultplxUITests {
 
     @MainActor @objc
     func testConnectedHistoryResumesAnOlderChatAndStartsNewWithDraftGuard() throws {
-        let app = try launch(demo: false, managedChat: true)
+        let app = try launch(demo: false, composerGraph: true, managedChat: true)
         let window = app.windows["Multplx"]
         let previous = window.staticTexts["Previous response"]
         XCTAssertTrue(previous.waitForExistence(timeout: 20))
@@ -202,12 +207,13 @@ extension MultplxUITests {
         newChat.click()
         XCTAssertTrue(app.staticTexts["Send or clear your draft, including attachments, before changing conversations."].waitForExistence(timeout: 5))
         window.sheets.buttons["OK"].click()
+        XCTAssertTrue(window.sheets.firstMatch.waitForNonExistence(timeout: 5))
         XCTAssertEqual(composer.value as? String, "Keep this draft")
 
         history.click()
         let historySheet = window.sheets.firstMatch
         XCTAssertTrue(historySheet.waitForExistence(timeout: 5))
-        let older = historySheet.staticTexts["Orchestrator conversation"]
+        let older = historySheet.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Orchestrator conversation")).firstMatch
         XCTAssertTrue(older.waitForExistence(timeout: 10))
         older.click()
         XCTAssertTrue(app.staticTexts["Saved answer"].waitForExistence(timeout: 5))
@@ -217,6 +223,33 @@ extension MultplxUITests {
         composer.click()
         composer.typeKey("a", modifierFlags: .command)
         composer.typeKey(XCUIKeyboardKey.delete.rawValue, modifierFlags: [])
+
+        let agent = window.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@", "worker-chat-", "#task:nested")).firstMatch
+        let worker = window.descendants(matching: .any).matching(identifier: "worker-composer").firstMatch
+        XCTAssertTrue(agent.waitForExistence(timeout: 10))
+        agent.click()
+        XCTAssertTrue(worker.waitForExistence(timeout: 5))
+        clickWorkerControl(worker, in: app)
+        app.typeText("Worker draft")
+        XCTAssertEqual(worker.value as? String, "Worker draft")
+        history.click()
+        let current = historySheet.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Latest conversation")).firstMatch
+        XCTAssertTrue(current.waitForExistence(timeout: 10))
+        current.click()
+        let open = historySheet.buttons["Open Current Chat"]
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        open.click()
+        XCTAssertTrue(historySheet.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        XCTAssertTrue(composer.isEnabled)
+        XCTAssertEqual(composer.value as? String, "")
+        window.buttons["Return to agent draft"].click()
+        XCTAssertTrue(worker.waitForExistence(timeout: 5))
+        XCTAssertEqual(worker.value as? String, "Worker draft")
+        clickWorkerControl(worker, in: app)
+        app.typeKey("a", modifierFlags: .command)
+        app.typeKey(XCUIKeyboardKey.delete.rawValue, modifierFlags: [])
 
         history.click()
         XCTAssertTrue(historySheet.waitForExistence(timeout: 5))
@@ -230,6 +263,9 @@ extension MultplxUITests {
         confirmResume.click()
         XCTAssertTrue(window.staticTexts["Resumed conversation response"].waitForExistence(timeout: 12))
         XCTAssertFalse(previous.exists)
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        XCTAssertTrue(composer.isEnabled)
+        XCTAssertFalse(worker.exists)
 
         newChat.click()
         let confirmNew = window.sheets.buttons["Start New Chat"]

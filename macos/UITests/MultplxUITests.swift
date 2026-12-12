@@ -174,14 +174,15 @@ final class MultplxUITests: XCTestCase {
         XCTAssertFalse(send.isEnabled)
 
         app.buttons["Resume Conversation"].click()
-        let saved = app.staticTexts["Latest conversation"]
+        let saved = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Latest conversation")).firstMatch
         XCTAssertTrue(saved.waitForExistence(timeout: 10))
-        XCTAssertFalse(app.staticTexts["Worker"].exists)
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Worker")).firstMatch.exists)
         saved.click()
         XCTAssertTrue(app.staticTexts["Saved request"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Saved answer"].waitForExistence(timeout: 5))
         app.buttons["Done"].click()
         XCTAssertTrue(saved.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(composer.value as? String, "Keep this as a draft")
 
         app.toolbars.buttons["workspace-setup"].click()
         XCTAssertTrue(app.staticTexts["Multplx installed"].waitForExistence(timeout: 10))

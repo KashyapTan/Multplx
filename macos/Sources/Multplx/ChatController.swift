@@ -1132,7 +1132,7 @@ final class ChatController: ObservableObject {
         return try await reader.readLatest().messages
     }
 
-    func workerConversation(_ worker: ChatWorker, route: ManagedChatRoute?) async throws
+    func workerConversation(_ worker: ChatWorker, route: ManagedChatRoute?, preview: Bool = false) async throws
         -> (messages: [ChatMessage], replayDestination: WorkerReplayDestination?) {
         guard let home else { throw ChatFailure.unavailable("The Multplx home is still being located.") }
         let receipt = try await ChatRuntime.workerReceipt(worker, home: home, environment: environment)
@@ -1141,7 +1141,18 @@ final class ChatController: ObservableObject {
         }
         let identity = WorkerTranscriptIdentity(home: home, file: URL(fileURLWithPath: path),
                                                 session: receipt.binding.sessionID)
-        let messages = try await readWorkerHistory(identity)
+        let messages: [ChatMessage]
+        if preview {
+            // A compose sheet may be open over another worker's live transcript reader.
+            guard let route, receipt.matches(route) else {
+                throw ChatFailure.unavailable("The selected agent’s session changed. Reopen its conversation.")
+            }
+            let reader = try ChatRolloutObserver(url: identity.file, threadID: identity.session)
+            defer { reader.close() }
+            messages = try await reader.readLatest().messages
+        } else {
+            messages = try await readWorkerHistory(identity)
+        }
         try Task.checkCancellation()
         guard self.home == home else { throw ChatFailure.unavailable("The selected agent belongs to a different workspace.") }
         let destination = route.flatMap { route in
@@ -1391,7 +1402,13 @@ final class ChatController: ObservableObject {
         guard !Task.isCancelled, self.home == home, primaryProvider == provider else { return }
         guard let snapshot, provider == .pi || ProviderActivitySource.hook(provider, home: home) == source
         else { clearProviderActivity(); return }
-        if previous?.source.session != source.session || previous?.source.generation != source.generation {
+        installProviderActivity(snapshot)
+    }
+
+    func installProviderActivity(_ snapshot: ProviderActivitySource.Snapshot) {
+        let previous = providerActivity?.source
+        let source = snapshot.source
+        if previous?.provider != source.provider || previous?.session != source.session || previous?.generation != source.generation {
             resetMessageHistory()
         }
         providerActivity = snapshot

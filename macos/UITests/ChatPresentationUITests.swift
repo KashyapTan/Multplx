@@ -174,6 +174,7 @@ extension MultplxUITests {
         let compact = chatAppearanceChoice("Compact", in: app)
 
         appearance.click()
+        app.buttons["settings-messages-square"].click()
         XCTAssertTrue(reset.waitForExistence(timeout: 4))
         XCTAssertTrue(fitWindow.exists)
         fitWindow.click()
@@ -191,6 +192,7 @@ extension MultplxUITests {
         captureChat(window.screenshot(), name: "Chat · light · fit window · 16 pt")
 
         appearance.click()
+        app.buttons["settings-messages-square"].click()
         XCTAssertTrue(compact.waitForExistence(timeout: 4))
         compact.click()
         let increase = app.buttons["Increase chat text size"]
@@ -207,6 +209,7 @@ extension MultplxUITests {
         XCTAssertEqual(composer.frame.width, min(window.frame.width - 295, 600), accuracy: 4)
         XCTAssertGreaterThan(response.frame.height, defaultTextHeight)
         appearance.click()
+        app.buttons["settings-messages-square"].click()
         XCTAssertTrue(reset.waitForExistence(timeout: 4))
         XCTAssertEqual(reset.value as? String, "19 points")
         captureChat(app.screenshot(), name: "Chat appearance · persisted reading preferences")
