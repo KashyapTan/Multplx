@@ -115,9 +115,13 @@ Keep `HOMEBREW_TAP_DEPLOY_KEY` there as a write-enabled SSH deploy key for the t
 Rotate that key in the tap’s Deploy keys settings and replace the environment secret together.
 Review changes to the [GitHub SSH host key fingerprint](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints) before changing the pin.
 
-[CI](.github/workflows/ci.yml) passes the tested bottle and both SHA-256 digests to fresh release jobs.
-Keep every required test in `release-homebrew` dependencies when adding lanes.
-Only this job receives repository contents write permission.
+[CI](.github/workflows/ci.yml) keeps all installable files on test runners until every required check succeeds.
+Pull requests test Homebrew in parallel and upload only test diagnostics.
+On main the `homebrew` job runs last among tests, then uploads the verified bottle.
+Add new test jobs to its dependencies and run `ruby packaging/homebrew/test-gate.rb`.
+The check rejects missing, cancelled, skipped and failed lanes.
+After the bottle tests, fresh macOS and Linux jobs rebuild the CLI archives at the same commit, verify the extracted binaries and smoke-test installation before uploading.
+Only `release-homebrew` receives repository contents write permission.
 It uploads the tested bottle to a commit-specific GitHub prerelease and verifies the public HTTPS download.
 The tag is `brew-<full commit ID>`.
 A prerelease never replaces the repository’s latest stable release.

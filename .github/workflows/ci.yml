@@ -25,6 +25,7 @@ jobs:
         target/release/.fingerprint
         target/release/build
         target/release/deps
+        !target/release/deps/mx-*
         macos/.build/repositories
     steps:
       - uses: actions/checkout@v6
@@ -44,7 +45,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.NATIVE_BUILD_CACHE_PATHS }}
-          key: multplx-native-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.native_tools.outputs.fingerprint }}-${{ hashFiles('Cargo.lock', 'macos/Package.resolved') }}
+          key: multplx-native-deps-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.native_tools.outputs.fingerprint }}-${{ hashFiles('Cargo.lock', 'macos/Package.resolved') }}
       - name: Build signed application bundle
         id: mac_build
         run: ./macos/build.sh
@@ -158,10 +159,11 @@ jobs:
           exit "$status"
 
   rust:
-    # The existing required macOS check remains the final artifact consumer.
-    name: ${{ matrix.os == 'macos-latest' && 'Rust build (macos-latest)' || format('Rust ({0})', matrix.os) }}
+    # Keep the macOS build and boundary checks on one runner. No package
+    # leaves a test runner. Allow both previous 15-minute budgets on macOS.
+    name: Rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 30 || 15 }}
     strategy:
       fail-fast: false
       matrix:
@@ -184,7 +186,7 @@ jobs:
       - name: Require runtime test dependencies
         run: |
           set -eu
-          for tool in rg tmux python3 zsh; do
+          for tool in rg tmux python3 zsh cargo; do
             command -v "$tool" >/dev/null || {
               echo "::error::$tool is required by the Rust and shell test fixtures"
               exit 1
@@ -199,114 +201,7 @@ jobs:
       - name: Build release workspace
         run: cargo build --release --workspace --locked
       - name: Build and verify platform release package
-        run: |
-          set -eu
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          git diff --exit-code
-          package="$RUNNER_TEMP/multplx-${{ runner.os }}-${{ runner.arch }}"
-          bin/mx-release-package.sh "$package" target/release/mx
-          python3 - "$package.provenance.json" "$(git rev-parse HEAD)" "${{ runner.os }}" "${{ runner.arch }}" target/release/mx "$(rustc --version)" <<'PY'
-          import hashlib, json, pathlib, sys
-          destination, revision, platform, architecture, binary, toolchain = sys.argv[1:]
-          pathlib.Path(destination).write_text(json.dumps({
-              "revision": revision, "os": platform, "arch": architecture, "toolchain": toolchain,
-              "binary_sha256": hashlib.sha256(pathlib.Path(binary).read_bytes()).hexdigest(),
-          }, sort_keys=True) + "\n")
-          PY
-          case "${{ runner.os }}" in
-            macOS) (cd "$RUNNER_TEMP" && shasum -a 256 -c "$(basename "$package").tar.gz.sha256") ;;
-            Linux) (cd "$RUNNER_TEMP" && sha256sum -c "$(basename "$package").tar.gz.sha256") ;;
-          esac
-          target/release/mx launcher-install --package "$package" \
-            --bin-dir "$RUNNER_TEMP/package-install/bin" \
-            --config-dir "$RUNNER_TEMP/package-install/config" \
-            --data-dir "$RUNNER_TEMP/package-install/data"
-          "$RUNNER_TEMP/package-install/bin/multplx" paths
-          target/release/mx launcher-install --uninstall \
-            --bin-dir "$RUNNER_TEMP/package-install/bin" \
-            --config-dir "$RUNNER_TEMP/package-install/config" \
-            --data-dir "$RUNNER_TEMP/package-install/data"
-      - name: Upload platform release package
-        uses: actions/upload-artifact@v4
-        with:
-          name: multplx-${{ runner.os }}-${{ runner.arch }}
-          path: |
-            ${{ runner.temp }}/multplx-${{ runner.os }}-${{ runner.arch }}.tar.gz
-            ${{ runner.temp }}/multplx-${{ runner.os }}-${{ runner.arch }}.tar.gz.sha256
-            ${{ runner.temp }}/multplx-${{ runner.os }}-${{ runner.arch }}.provenance.json
-          if-no-files-found: error
-      - name: Exercise production Rust command boundaries
-        if: runner.os != 'macOS'
-        run: target/release/mx test-run --family pure-contract-unit --jobs auto
-
-  rust-macos-boundaries:
-    # Keep the old required check name on the final macOS gate, including a
-    # producer failure rather than allowing an automatically skipped success.
-    name: Rust (macos-latest)
-    needs: rust
-    if: always()
-    runs-on: macos-latest
-    timeout-minutes: 15
-    steps:
-      - name: Require successful exact-run platform producers
-        env:
-          PRODUCER_RESULT: ${{ needs.rust.result }}
-        run: test "$PRODUCER_RESULT" = success
-      - uses: actions/checkout@v6
-      - name: Install stable Rust toolchain
-        run: |
-          rustup set profile minimal
-          rustup toolchain install stable --component clippy,rustfmt --no-self-update
-          rustup default stable
-          rustc --version
-          cargo --version
-      - name: Install runtime test dependencies (macOS)
-        run: brew install ripgrep tmux
-      - name: Require runtime test dependencies
-        run: |
-          set -eu
-          for tool in rg tmux python3 zsh cargo; do
-            command -v "$tool" >/dev/null || {
-              echo "::error::$tool is required by the existing command-boundary fixtures"
-              exit 1
-            }
-          done
-      - name: Download exact-run macOS platform release package
-        uses: actions/download-artifact@v4
-        with:
-          name: multplx-${{ runner.os }}-${{ runner.arch }}
-          path: ${{ runner.temp }}
-      - name: Verify package, revision, platform and binary identity
-        run: |
-          set -eu
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          package="$RUNNER_TEMP/multplx-${{ runner.os }}-${{ runner.arch }}"
-          (cd "$RUNNER_TEMP" && shasum -a 256 -c "$(basename "$package").tar.gz.sha256")
-          tar -xzf "$package.tar.gz" -C "$RUNNER_TEMP"
-          python3 - "$package.provenance.json" "$GITHUB_SHA" "${{ runner.os }}" "${{ runner.arch }}" "$package/bin/mx" "$(rustc --version)" <<'PY'
-          import hashlib, json, pathlib, sys
-          provenance, revision, platform, architecture, binary, toolchain = sys.argv[1:]
-          record = json.loads(pathlib.Path(provenance).read_text())
-          expected = {
-              "revision": revision, "os": platform, "arch": architecture, "toolchain": toolchain,
-              "binary_sha256": hashlib.sha256(pathlib.Path(binary).read_bytes()).hexdigest(),
-          }
-          if record != expected:
-              raise SystemExit("platform artifact does not match this revision, runner or binary")
-          PY
-          # The canonical installer verifies every packaged byte and platform;
-          # all installation paths are confined to this job's temporary files.
-          "$package/bin/mx" launcher-install --package "$package" \
-            --bin-dir "$RUNNER_TEMP/boundary-package-install/bin" \
-            --config-dir "$RUNNER_TEMP/boundary-package-install/config" \
-            --data-dir "$RUNNER_TEMP/boundary-package-install/data"
-          "$package/bin/mx" launcher-install --uninstall \
-            --bin-dir "$RUNNER_TEMP/boundary-package-install/bin" \
-            --config-dir "$RUNNER_TEMP/boundary-package-install/config" \
-            --data-dir "$RUNNER_TEMP/boundary-package-install/data"
-          mkdir -p target/release
-          cp "$package/bin/mx" target/release/mx
-          chmod 755 target/release/mx
+        run: packaging/verify-platform.sh
       - name: Exercise production Rust command boundaries
         run: target/release/mx test-run --family pure-contract-unit --jobs auto
 
@@ -706,6 +601,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+      - name: Require every test lane before uploading installable packages
+        run: ruby packaging/homebrew/test-gate.rb
       - name: Symlinks must stay intact
         run: |
           set -eu
@@ -720,48 +617,35 @@ jobs:
             exit 1
           fi
 
-  homebrew:
+  # PRs run the same checks in parallel, with no distributable upload.
+  homebrew-pr:
     name: Homebrew full installation
+    if: github.event_name == 'pull_request'
     runs-on: macos-latest
-    # Build two full source generations and exercise both bottles over HTTP.
     timeout-minutes: 40
-    outputs:
-      digest: ${{ steps.package.outputs.digest }}
-      tag: ${{ steps.package.outputs.tag }}
-      checksum: ${{ steps.package.outputs.checksum }}
-      cellar: ${{ steps.package.outputs.cellar }}
-      artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - &checkout_package
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Test idempotent and out-of-order publication against local Git remotes
+      - &publication_tests
+        name: Test idempotent and out-of-order publication against local Git remotes
         run: packaging/homebrew/test-publication.sh
-      - name: Build and exercise the formula in a disposable tap
+      - &bottle_tests
+        name: Build and exercise the formula in a disposable tap
         id: package
         run: packaging/homebrew/check.sh
-      - name: Preserve the tested main bottle
-        if: github.event_name == 'push' && github.repository == 'KashyapTan/Multplx' && github.ref == 'refs/heads/main'
-        id: upload
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: multplx-bottle-${{ github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/bottle/*.bottle.tar.gz
-          compression-level: 0
-          if-no-files-found: error
 
-  release-homebrew:
-    name: Release tested Homebrew bottle
-    permissions:
-      contents: write
-    if: github.event_name == 'push' && github.repository == 'KashyapTan/Multplx' && github.ref == 'refs/heads/main'
+  # Main runs those checks last so the verified bottle can stay local until
+  # the very last test passes. A failed, skipped or cancelled lane blocks it.
+  homebrew:
+    name: Verify and stage Homebrew bottle
+    if: &green_main success() && !cancelled() && github.event_name == 'push' && github.repository == 'KashyapTan/Multplx' && github.ref == 'refs/heads/main'
     needs:
-      - homebrew
       - mac-app
       - mac-pi
       - rust
-      - rust-macos-boundaries
       - rust-advisories
       - rust-coverage
       - test-coverage
@@ -771,6 +655,71 @@ jobs:
       - tests-herdr
       - tests-timing-aggregate
       - invariants
+    runs-on: macos-latest
+    timeout-minutes: 40
+    outputs:
+      digest: ${{ steps.package.outputs.digest }}
+      tag: ${{ steps.package.outputs.tag }}
+      checksum: ${{ steps.package.outputs.checksum }}
+      cellar: ${{ steps.package.outputs.cellar }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - *checkout_package
+      - name: Require every direct CI dependency to report success
+        env:
+          REQUIRED_RESULTS: ${{ toJSON(needs) }}
+        run: ruby packaging/homebrew/test-gate.rb --check-results
+      - *publication_tests
+      - *bottle_tests
+      - name: Preserve the tested main bottle
+        if: success() && !cancelled() && steps.package.outcome == 'success'
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: multplx-bottle-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bottle/*.bottle.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+
+  # Rebuild from this same checkout after all tests, including Homebrew.
+  # No PR or earlier job uploads a CLI archive for use as a transport.
+  publish-platform:
+    name: Verified CLI archive (${{ matrix.os }})
+    if: *green_main
+    needs: homebrew
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - *checkout_package
+      - name: Build release workspace from the tested commit
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          cargo build --release --workspace --locked
+      - name: Build and verify platform release package
+        id: verify_cli
+        run: packaging/verify-platform.sh
+      - name: Upload platform release package
+        if: success() && !cancelled() && steps.verify_cli.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: multplx-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            ${{ runner.temp }}/multplx-${{ runner.os }}-${{ runner.arch }}.tar.gz
+            ${{ runner.temp }}/multplx-${{ runner.os }}-${{ runner.arch }}.tar.gz.sha256
+            ${{ runner.temp }}/multplx-${{ runner.os }}-${{ runner.arch }}.provenance.json
+          if-no-files-found: error
+
+  release-homebrew:
+    name: Release tested Homebrew bottle
+    permissions:
+      contents: write
+    if: *green_main
+    needs: [homebrew, publish-platform]
     runs-on: ubuntu-latest
     environment: homebrew
     timeout-minutes: 5
@@ -795,7 +744,7 @@ jobs:
 
   publish-homebrew:
     name: Publish Homebrew formula
-    if: github.event_name == 'push' && github.repository == 'KashyapTan/Multplx' && github.ref == 'refs/heads/main'
+    if: *green_main
     needs: [homebrew, release-homebrew]
     runs-on: ubuntu-latest
     environment: homebrew
