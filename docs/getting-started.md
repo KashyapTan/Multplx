@@ -6,11 +6,24 @@ You do not need a prebuilt release archive.
 
 ## Install with Homebrew
 
-On macOS 14 or later, use current Homebrew and Xcode or Command Line Tools with Swift 6.2 or newer.
-Check `swift --version` first.
-Homebrew builds and signs the app locally for your Mac, installs the Rust build dependency and supplies Git, GitHub CLI, `jq` and `tmux`.
-Allow several minutes for each build.
+Use current Homebrew on macOS 14 or later.
+On a new installation, add [our tap](https://github.com/KashyapTan/homebrew-multplx) and [trust just its formula](https://docs.brew.sh/Tap-Trust) in one command.
+
+```sh
+brew install kashyaptan/multplx/multplx
+```
+
+Homebrew downloads a checksummed [bottle](https://docs.brew.sh/Bottles) on Apple silicon Macs compatible with the build runner’s macOS version and Homebrew prefix.
+It installs Git, GitHub CLI, `jq` and `tmux` as needed.
+There is no Swift or Rust compilation when the bottle is used.
+The prebuilt app uses an ad hoc signature and has no Apple notarization.
+If local security policy requires building on your Mac, use `brew install --build-from-source kashyaptan/multplx/multplx`.
+On other supported Macs, Homebrew falls back to the source build.
+Source builds need Xcode or Command Line Tools with Swift 6.2 or newer and take several minutes.
+Homebrew supplies Rust and Cargo as build dependencies.
 Install and authenticate your chosen agent CLI separately.
+
+### Switch from another installation
 
 Before switching, check `type -a multplx mx` for older installations.
 If the unrelated Homebrew `mx` formula is linked, resolve that name conflict before proceeding.
@@ -30,7 +43,9 @@ Start a fresh shell after switching and check `type -a multplx mx` again.
 A Homebrew installation uses the default home under `~/.local/share/multplx/home` or the corresponding `XDG_DATA_HOME` location.
 Finder and your shell must use the same XDG locations.
 
-Add [our tap](https://github.com/KashyapTan/homebrew-multplx) once and [trust just its formula](https://docs.brew.sh/Tap-Trust).
+### Use the short command
+
+If you prefer `brew install multplx` on first install, add the tap and trust the formula once.
 
 ```sh
 brew tap kashyaptan/multplx
@@ -40,7 +55,7 @@ multplx paths
 multplx --app
 ```
 
-Alternatively, `brew install kashyaptan/multplx/multplx` adds the tap and trusts this formula on first install.
+Use `multplx --app` to open the app after either installation method.
 Run `multplx` for the terminal workspace or `mx --help` to explore the coordination commands.
 Homebrew keeps the Mac app in its prefix.
 For a Finder shortcut, create a link to the stable path only if the destination is free.

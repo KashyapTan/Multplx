@@ -7,7 +7,7 @@ scratch=$(mktemp -d "$RUNNER_TEMP/publish.XXXXXXXX")
 trap 'rm -rf "$scratch"' EXIT
 printf '%s\n' "${HOMEBREW_TAP_DEPLOY_KEY:?}" > "$scratch/key"
 unset HOMEBREW_TAP_DEPLOY_KEY
-packaging/homebrew/formula.sh "$DIGEST" > "$scratch/multplx.rb"
+packaging/homebrew/formula.sh "$DIGEST" "$BOTTLE_TAG" "$BOTTLE_DIGEST" "$CELLAR" > "$scratch/multplx.rb"
 # https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints
 ssh-keyscan -t ed25519 github.com > "$scratch/known_hosts"
 [[ $(ssh-keygen -lf "$scratch/known_hosts" | cut -d' ' -f2 | sort -u) == SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU ]] || exit 1

@@ -723,9 +723,14 @@ jobs:
   homebrew:
     name: Homebrew full installation
     runs-on: macos-latest
-    timeout-minutes: 30
+    # Build two full source generations and exercise both bottles over HTTP.
+    timeout-minutes: 40
     outputs:
       digest: ${{ steps.package.outputs.digest }}
+      tag: ${{ steps.package.outputs.tag }}
+      checksum: ${{ steps.package.outputs.checksum }}
+      cellar: ${{ steps.package.outputs.cellar }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -736,9 +741,20 @@ jobs:
       - name: Build and exercise the formula in a disposable tap
         id: package
         run: packaging/homebrew/check.sh
+      - name: Preserve the tested main bottle
+        if: github.event_name == 'push' && github.repository == 'KashyapTan/Multplx' && github.ref == 'refs/heads/main'
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: multplx-bottle-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bottle/*.bottle.tar.gz
+          compression-level: 0
+          if-no-files-found: error
 
-  publish-homebrew:
-    name: Publish Homebrew formula
+  release-homebrew:
+    name: Release tested Homebrew bottle
+    permissions:
+      contents: write
     if: github.event_name == 'push' && github.repository == 'KashyapTan/Multplx' && github.ref == 'refs/heads/main'
     needs:
       - homebrew
@@ -763,8 +779,37 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Advance the tap after every required check passes
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.homebrew.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/bottle
+      - name: Publish and verify the public download
         env:
           DIGEST: ${{ needs.homebrew.outputs.digest }}
+          BOTTLE_TAG: ${{ needs.homebrew.outputs.tag }}
+          BOTTLE_DIGEST: ${{ needs.homebrew.outputs.checksum }}
+          CELLAR: ${{ needs.homebrew.outputs.cellar }}
+          GH_TOKEN: ${{ github.token }}
+        run: packaging/homebrew/release.sh
+
+  publish-homebrew:
+    name: Publish Homebrew formula
+    if: github.event_name == 'push' && github.repository == 'KashyapTan/Multplx' && github.ref == 'refs/heads/main'
+    needs: [homebrew, release-homebrew]
+    runs-on: ubuntu-latest
+    environment: homebrew
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Advance the tap after release verification
+        env:
+          DIGEST: ${{ needs.homebrew.outputs.digest }}
+          BOTTLE_TAG: ${{ needs.homebrew.outputs.tag }}
+          BOTTLE_DIGEST: ${{ needs.homebrew.outputs.checksum }}
+          CELLAR: ${{ needs.homebrew.outputs.cellar }}
           HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
         run: packaging/homebrew/publish.sh

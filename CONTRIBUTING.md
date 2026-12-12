@@ -103,7 +103,11 @@ The [Herdr backend guide](docs/herdr-backend.md#destructive-lab-safety) owns the
 ## Homebrew releases
 
 The [first-party tap](https://github.com/KashyapTan/homebrew-multplx) tracks the full app and command-line tools together.
-CI installs the formula on a disposable Mac using the exact checkout archive for pull requests and GitHub’s checksummed commit archive for pushes.
+CI uses the exact checkout archive for pull requests and GitHub’s checksummed commit archive for pushes.
+On a disposable Apple silicon Mac it builds two source generations, runs `brew bottle` and tests fresh installs and an upgrade over loopback HTTP.
+It checks Homebrew’s download requests and installation receipts, the app signature and launch, both commands and preservation of user data.
+The test exercises Homebrew’s normal installation path.
+It cannot guarantee acceptance by every Mac’s local security policy.
 Only a successful push build on `KashyapTan/Multplx` branch `main` can publish.
 The formula version counts first-parent commits on that branch so every merge advances it independently of the Cargo version.
 The publishing job runs in the `homebrew` environment, restricted to branch `main`.
@@ -111,8 +115,13 @@ Keep `HOMEBREW_TAP_DEPLOY_KEY` there as a write-enabled SSH deploy key for the t
 Rotate that key in the tap’s Deploy keys settings and replace the environment secret together.
 Review changes to the [GitHub SSH host key fingerprint](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints) before changing the pin.
 
-[CI](.github/workflows/ci.yml) tests the formula and passes its source SHA-256 to a fresh publication job without sharing build credentials.
-Keep all required test jobs in the publication dependencies when adding lanes.
+[CI](.github/workflows/ci.yml) passes the tested bottle and both SHA-256 digests to fresh release jobs.
+Keep every required test in `release-homebrew` dependencies when adding lanes.
+Only this job receives repository contents write permission.
+It uploads the tested bottle to a commit-specific GitHub prerelease and verifies the public HTTPS download.
+The tag is `brew-<full commit ID>`.
+A prerelease never replaces the repository’s latest stable release.
+The separate tap job reconstructs the formula from the tested digests and Homebrew’s platform and Cellar metadata.
 The job updates only `Formula/multplx.rb` on the tap’s `tap` branch.
 Concurrent pushes use fast-forward updates and an ancestry check to prevent a delayed run from downgrading the tap.
 Rerun a failed job on the original main push after resolving the cause.
