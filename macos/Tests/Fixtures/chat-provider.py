@@ -264,6 +264,21 @@ def proxy():
                     user("earlier-user", "Earlier request", startedAtMs=1783520999000),
                     agent("earlier-answer", "Earlier response"),
                 ]}])]
+            elif os.environ.get("MX_TEST_CHAT_WORK") == "1":
+                replies = [respond(request, data=[{
+                    "id": "build", "status": "completed", "durationMs": 134000, "items": [
+                        user("question", "Is the sidebar fix ready?", startedAtMs=1783521000000),
+                        agent("note", "I’ll check the layout and run the tests.", phase="commentary"),
+                        {"type": "reasoning", "id": "summary", "summary": ["Compare the two header centers."],
+                         "content": ["Private provider text"]},
+                        {"type": "collabAgentToolCall", "id": "helper", "tool": "spawnAgent",
+                         "receiverThreadIds": ["layout-review"], "status": "completed"},
+                        {"type": "commandExecution", "id": "test", "command": "swift test",
+                         "aggregatedOutput": "All layout tests passed.", "durationMs": 17200, "status": "completed"},
+                        agent("result", "The sidebar is ready for review.", phase="final_answer",
+                              startedAtMs=1783521134000),
+                    ],
+                }])]
             elif flag("conversation-transition") and thread == older:
                 replies = [respond(request, data=[{"items": [agent("resumed-answer", "Resumed conversation response")]}])]
             elif flag("conversation-transition") and thread == fresh:

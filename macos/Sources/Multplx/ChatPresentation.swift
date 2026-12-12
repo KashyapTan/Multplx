@@ -230,17 +230,45 @@ struct ChatAppearanceSettings: View {
     }
 }
 
+/// Keep source messages intact for replay and pagination. Consecutive legacy
+/// fragments have no turn ID, so share their footer without hiding any text.
+struct ChatMessageGroup: Identifiable {
+    let first: ChatMessage
+    var continuations: [ChatMessage] = []
+    var activity: ChatTurnActivity?
+
+    var id: String { activity.map { "activity:" + $0.id } ?? first.id }
+    var timestamp: Date? { continuations.last?.timestamp ?? first.timestamp }
+    var copyText: String { ([first] + continuations).map(\.text).joined(separator: "\n\n") }
+    var hasAnswer: Bool { !first.text.isEmpty || !continuations.isEmpty }
+
+    static func rows(_ messages: [ChatMessage]) -> [Self] {
+        var rows = [Self]()
+        for message in messages {
+            if message.role == .assistant, let previous = rows.last?.first, previous.role == .assistant,
+               previous.turnID == message.turnID, previous.model == message.model,
+               previous.attachments.isEmpty, message.attachments.isEmpty,
+               message.turnID != nil || (previous.activity == nil && message.activity == nil) {
+                let index = rows.count - 1
+                rows[index].continuations.append(message)
+                if let activity = message.activity { rows[index].activity = activity }
+            } else {
+                rows.append(Self(first: message, activity: message.activity))
+            }
+        }
+        return rows
+    }
+}
+
 struct ChatMessageRows<Actions: View>: View {
     let messages: [ChatMessage]
     var assistant: String = "Multplx"
     @ViewBuilder var actions: (ChatMessage) -> Actions
 
     var body: some View {
-        ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
-            let previous = index > 0 ? messages[index - 1] : nil
-            ChatMessageView(message: message, assistant: assistant,
-                            showsAttribution: previous?.role != .assistant || previous?.model != message.model) {
-                actions(message)
+        ForEach(ChatMessageGroup.rows(messages)) { group in
+            ChatMessageView(group: group, assistant: assistant) {
+                actions(group.first)
             }
         }
     }
@@ -268,9 +296,9 @@ struct ChatImageCount: View {
 }
 
 private struct ChatMessageView<Actions: View>: View {
-    let message: ChatMessage
+    let group: ChatMessageGroup
     let assistant: String
-    let showsAttribution: Bool
+    private var message: ChatMessage { group.first }
     @ViewBuilder var actions: () -> Actions
 
     @Environment(\.chatTextSize) private var textSize
@@ -284,19 +312,35 @@ private struct ChatMessageView<Actions: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             VStack(alignment: .leading, spacing: 9) {
-                if !isUser && showsAttribution {
-                    Text(verbatim: attribution)
-                        .font(.system(size: max(13, textSize - 2), weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("chat-message-attribution")
-                }
-                if !message.text.isEmpty {
-                    Text(attributed)
-                        .font(.system(size: textSize))
-                        .foregroundStyle(.primary)
-                        .lineSpacing(textSize * 0.24)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
+                if isUser {
+                    if !message.text.isEmpty {
+                        Text(verbatim: message.text)
+                            .font(.system(size: textSize))
+                            .foregroundStyle(.primary)
+                            .lineSpacing(textSize * 0.24)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(verbatim: assistant)
+                            .font(.system(size: max(13, textSize - 1), weight: .semibold))
+                        if let model = message.model {
+                            Text(verbatim: model)
+                                .font(.system(size: max(12, textSize - 3)))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("chat-message-attribution")
+                    if let activity = group.activity {
+                        ChatWorkView(turn: activity).id(activity.id)
+                    }
+                    ForEach([message] + group.continuations) { fragment in
+                        if !fragment.text.isEmpty {
+                            ChatMarkdown(source: fragment.text, size: textSize).equatable()
+                        }
+                    }
                 }
                 if !message.attachments.isEmpty {
                     AttachmentRow(attachments: message.attachments)
@@ -311,7 +355,7 @@ private struct ChatMessageView<Actions: View>: View {
                     RoundedRectangle(cornerRadius: 10).fill(.primary.opacity(0.065))
                 }
             }
-            footer
+            if isUser || group.hasAnswer { footer }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(isUser ? "You" : attribution)
@@ -343,7 +387,7 @@ private struct ChatMessageView<Actions: View>: View {
     }
 
     @ViewBuilder private var timestamp: some View {
-        if let date = message.timestamp {
+        if let date = group.timestamp {
             let today = Calendar.current.isDateInToday(date)
             Text(date.formatted(date: today ? .omitted : .abbreviated, time: .shortened))
                 .font(.system(size: 12).monospacedDigit())
@@ -354,10 +398,10 @@ private struct ChatMessageView<Actions: View>: View {
     }
 
     @ViewBuilder private var copyButton: some View {
-        if !message.text.isEmpty {
+        if group.hasAnswer {
             Button {
                 NSPasteboard.general.clearContents()
-                copied = NSPasteboard.general.setString(message.text, forType: .string)
+                copied = NSPasteboard.general.setString(group.copyText, forType: .string)
             } label: {
                 Image(systemName: copied ? "checkmark" : "document.on.document")
                     .frame(width: 22, height: 24)
@@ -367,11 +411,5 @@ private struct ChatMessageView<Actions: View>: View {
             .accessibilityLabel(copied ? "Message copied" : "Copy message")
             .accessibilityIdentifier("chat-message-copy")
         }
-    }
-
-    private var attributed: AttributedString {
-        guard !isUser else { return AttributedString(message.text) }
-        return (try? AttributedString(markdown: message.text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-            ?? AttributedString(message.text)
     }
 }

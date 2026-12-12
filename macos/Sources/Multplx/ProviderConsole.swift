@@ -4,6 +4,7 @@ import SwiftTerm
 struct ProviderConsole: View {
     @ObservedObject var controller: ChatController
     let provider: ChatHarness
+    @State private var showsTranscript = true
     @State private var command: ConsoleCommand?
     @State private var error: String?
     @State private var commandError: String?
@@ -20,6 +21,9 @@ struct ProviderConsole: View {
                 HStack {
                     ChatSessionControls(telemetry: controller.sessionTelemetry, slash: slash)
                     Spacer()
+                    if !controller.messages.isEmpty {
+                        Button(showsTranscript ? "Hide Transcript" : "Show Transcript") { showsTranscript.toggle() }
+                    }
                     Button(action: showCommands) { Label("Commands", systemImage: "command") }
                         .disabled(requestingCommands)
                         .help("Show the provider’s slash commands")
@@ -31,7 +35,23 @@ struct ProviderConsole: View {
                 Label(commandError, systemImage: "info.circle")
                     .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
             }
-            ConsolePane(command: command, error: error, onReady: { terminal = $0 }, onExit: { _ in controller.reconnect() })
+            // Always keep the CLI mounted for native controls, prompts and input.
+            VSplitView {
+                if showsTranscript, controller.primaryProvider == provider, !controller.messages.isEmpty {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 19) {
+                            ChatMessageRows(messages: controller.messages, assistant: provider.displayName)
+                        }
+                        .chatConversationColumn(inset: 0)
+                        .padding(.vertical, 12)
+                    }
+                    .defaultScrollAnchor(.bottom)
+                    .frame(minHeight: 100)
+                    .id(controller.primarySlashContext?.sourceID)
+                }
+                ConsolePane(command: command, error: error, onReady: { terminal = $0 }, onExit: { _ in controller.reconnect() })
+                    .frame(minHeight: 180)
+            }
         }
         .padding(14)
         .accessibilityIdentifier("inline-provider-console")

@@ -217,6 +217,7 @@ struct ChatView: View {
                                     try await controller.replay($0, to: destination)
                                 }
                             }
+                            .id(controller.primarySlashContext?.sourceID)
                             Color.clear.frame(height: 1)
                                 .id("conversation-end")
                                 .onGeometryChange(for: Bool.self) { geometry in
@@ -237,8 +238,10 @@ struct ChatView: View {
                 .onChange(of: controller.messages.first?.id) { _, first in
                     guard let anchor = earlierAnchor, first != anchor else { return }
                     earlierAnchor = nil
-                    if controller.messages.contains(where: { $0.id == anchor }) {
-                        proxy.scrollTo(anchor, anchor: .top)
+                    if let row = ChatMessageGroup.rows(controller.messages).first(where: { group in
+                        group.first.id == anchor || group.continuations.contains { $0.id == anchor }
+                    }) {
+                        proxy.scrollTo(row.id, anchor: .top)
                     } else {
                         isReadingEarlier = false
                     }

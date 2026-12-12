@@ -1,0 +1,123 @@
+import SwiftUI
+
+/// Foundation supplies block boundaries and inline styles. SwiftUI Text only
+/// renders the inline styles, so retain the surrounding list and block layout.
+struct ChatMarkdownBlock: Identifiable {
+    enum Kind: Equatable {
+        case prose, heading(Int), code, divider, table
+    }
+
+    let id: Int
+    var text: AttributedString
+    var kind: Kind = .prose
+    var marker: String?
+    var indent = 0
+    var quote = false
+    var rows: [[AttributedString]] = []
+
+    static func parse(_ source: String) -> [Self] {
+        guard let document = try? AttributedString(markdown: source), !document.characters.isEmpty else {
+            return [Self(id: 0, text: AttributedString(source))]
+        }
+        var blocks: [Self] = []
+        var previousItem: Int?
+        var previousTable: Int?
+        for (intent, range) in document.runs[\.presentationIntent] {
+            var content = AttributedString(document[range])
+            content.presentationIntent = nil
+            var block = Self(id: blocks.count, text: content)
+            var item: (id: Int, ordinal: Int)?
+            var tableCell: (row: Int, column: Int)?
+            for part in intent?.components ?? [] {
+                switch part.kind {
+                case .header(let level): block.kind = .heading(level)
+                case .codeBlock: block.kind = .code
+                case .thematicBreak: block.kind = .divider
+                case .blockQuote: block.quote = true
+                case .listItem(let ordinal):
+                    if item == nil { item = (part.identity, ordinal) }
+                    block.indent += 1
+                case .orderedList, .unorderedList:
+                    if let item, block.indent == 1, previousItem != item.id {
+                        block.marker = part.kind == .orderedList ? "\(item.ordinal)." : "•"
+                    }
+                case .tableCell(let column): tableCell = (0, column)
+                case .tableRow(let row): tableCell?.row = row
+                case .table:
+                    guard let cell = tableCell else { continue }
+                    if previousTable != part.identity {
+                        previousTable = part.identity
+                        blocks.append(Self(id: blocks.count, text: "", kind: .table))
+                    }
+                    let index = blocks.count - 1
+                    while blocks[index].rows.count <= cell.row { blocks[index].rows.append([]) }
+                    while blocks[index].rows[cell.row].count <= cell.column { blocks[index].rows[cell.row].append("") }
+                    blocks[index].rows[cell.row][cell.column] = content
+                default: break
+                }
+            }
+            previousItem = item?.id
+            if tableCell == nil { blocks.append(block) }
+        }
+        return blocks
+    }
+}
+
+struct ChatMarkdown: View, Equatable {
+    let source: String
+    let size: CGFloat
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: size * 0.45) {
+            ForEach(ChatMarkdownBlock.parse(source)) { block in
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    if block.indent > 0 {
+                        Text(verbatim: block.marker ?? "").foregroundStyle(.secondary)
+                            .frame(minWidth: size, alignment: .trailing)
+                    }
+                    body(of: block)
+                }
+                .padding(.leading, CGFloat(max(0, block.indent - 1)) * size + (block.quote ? 12 : 0))
+                .overlay(alignment: .leading) {
+                    if block.quote { Rectangle().fill(.secondary.opacity(0.45)).frame(width: 2) }
+                }
+            }
+        }
+        .font(.system(size: size))
+        .lineSpacing(size * 0.25)
+        .fixedSize(horizontal: false, vertical: true)
+        .textSelection(.enabled)
+    }
+
+    @ViewBuilder private func body(of block: ChatMarkdownBlock) -> some View {
+        switch block.kind {
+        case .heading(let level):
+            Text(block.text)
+                .font(.system(size: size + CGFloat(max(1, 4 - level)) * 1.5, weight: .semibold))
+                .padding(.top, block.id == 0 ? 0 : size * 0.48)
+                .accessibilityAddTraits(.isHeader)
+        case .code:
+            Text(verbatim: String(block.text.characters).trimmingCharacters(in: .newlines))
+                .font(.system(size: max(12, size - 2), design: .monospaced))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+        case .divider:
+            Divider()
+        case .table:
+            Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 6) {
+                ForEach(block.rows.indices, id: \.self) { row in
+                    GridRow(alignment: .top) {
+                        ForEach(block.rows[row].indices, id: \.self) { column in
+                            Text(block.rows[row][column]).fontWeight(row == 0 ? .semibold : .regular)
+                        }
+                    }
+                    if row == 0 { Divider().gridCellUnsizedAxes(.horizontal) }
+                }
+            }
+            .padding(.vertical, 5)
+        case .prose:
+            Text(block.text)
+        }
+    }
+}
