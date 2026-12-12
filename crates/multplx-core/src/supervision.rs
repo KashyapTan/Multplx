@@ -1,8 +1,9 @@
 //! Missing-supervision predicate from `bin/mx-supervision-lib.sh`.
 
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::filesystem::MAX_TASK_METADATA_BYTES;
 
@@ -161,9 +162,91 @@ impl SupervisionStatus {
     }
 }
 
+/// Repeated read-only observations for one supervisor. Only a settled inbox
+/// is reusable. Tasks, raw queue bytes, other queues and health remain live.
+pub struct SupervisionPoll<'a> {
+    state: &'a Path,
+    settled: Option<(Instant, InboxStamp)>,
+}
+
+#[derive(Eq, PartialEq)]
+struct InboxStamp {
+    device: u64,
+    inode: u64,
+    modified: SystemTime,
+    changed: (i64, i64),
+}
+
+impl InboxStamp {
+    fn read(state: &Path) -> Option<Self> {
+        let meta = fs::symlink_metadata(state.join("wake-inbox")).ok()?;
+        meta.is_dir().then_some(Self {
+            device: meta.dev(),
+            inode: meta.ino(),
+            modified: meta.modified().ok()?,
+            changed: (meta.ctime(), meta.ctime_nsec()),
+        })
+    }
+}
+
+impl<'a> SupervisionPoll<'a> {
+    /// Start with no assumptions about prior observations.
+    pub fn new(state: &'a Path) -> Self {
+        Self {
+            state,
+            settled: None,
+        }
+    }
+
+    /// Check raw bytes before the inbox. Ingestion publishes each inbox item
+    /// by atomic replacement before clearing the raw queue, so a claim between
+    /// polls changes the directory stamp even when the raw queue is empty again.
+    fn queue_pending(&mut self, now: Instant, scan: impl FnOnce() -> bool) -> bool {
+        match fs::symlink_metadata(self.state.join(".wake-queue")) {
+            Ok(meta) if meta.is_file() && meta.len() == 0 => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => {
+                self.settled = None;
+                return true;
+            }
+        }
+        // Stamp before scanning so a racing publication invalidates the next
+        // observation. Bound reuse even on coarse clocks or in-place repairs.
+        let stamp = InboxStamp::read(self.state);
+        if let Some((at, prior)) = &self.settled
+            && now.duration_since(*at) < Duration::from_secs(5)
+            && stamp.as_ref() == Some(prior)
+        {
+            return false;
+        }
+        let pending = scan();
+        self.settled = stamp.filter(|_| !pending).map(|stamp| (now, stamp));
+        pending
+    }
+
+    /// Inspect current work without claiming, acknowledging or rewriting it.
+    pub fn inspect(&mut self, grace: Duration, now: SystemTime) -> SupervisionStatus {
+        let state = self.state;
+        let queue_pending = self.queue_pending(Instant::now(), || {
+            crate::wake::WakeQueue::new(state)
+                .observe_unfinished_count()
+                .map_or(true, |count| count > 0)
+        });
+        inspect_work(state, grace, now, queue_pending)
+    }
+}
+
 /// Inspect one state directory using an injected current time.
 pub fn inspect(state: impl AsRef<Path>, grace: Duration, now: SystemTime) -> SupervisionStatus {
-    let state = state.as_ref();
+    SupervisionPoll::new(state.as_ref()).inspect(grace, now)
+}
+
+fn inspect_work(
+    state: &Path,
+    grace: Duration,
+    now: SystemTime,
+    queue_pending: bool,
+) -> SupervisionStatus {
     let in_flight = fs::read_dir(state)
         .ok()
         .into_iter()
@@ -185,11 +268,6 @@ pub fn inspect(state: impl AsRef<Path>, grace: Duration, now: SystemTime) -> Sup
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => (false, "never".to_owned()),
         Err(_) => (false, "unknown".to_owned()),
     };
-    let queue_pending = fs::metadata(state.join(".wake-queue"))
-        .is_ok_and(|metadata| metadata.len() > 0)
-        || crate::wake::WakeQueue::new(state.to_path_buf())
-            .observe_unfinished_count()
-            .map_or(true, |count| count > 0);
     let explicit_checks = fs::read_dir(state).is_ok_and(|entries| {
         entries.flatten().any(|entry| {
             entry
@@ -223,6 +301,57 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use super::inspect;
+
+    #[test]
+    fn settled_history_is_scanned_once_per_window_and_raw_work_invalidates_it() {
+        let home = tempfile::tempdir().unwrap();
+        let state = home.path();
+        fs::create_dir(state.join("wake-inbox")).unwrap();
+        let mut poll = super::SupervisionPoll::new(state);
+        let start = std::time::Instant::now();
+        let mut scans = 0;
+        for tick in 0..100 {
+            assert!(
+                !poll.queue_pending(start + Duration::from_millis(100 * tick), || {
+                    scans += 1;
+                    false
+                })
+            );
+        }
+        assert_eq!(scans, 2);
+        let raw = state.join(".wake-queue");
+        let now = start + Duration::from_millis(9950);
+        fs::write(&raw, "1\t1\tsignal\tchild\tdone\n").unwrap();
+        assert!(poll.queue_pending(now, || panic!("raw work needs no scan")));
+        fs::write(raw, "").unwrap();
+        // Never reuse a settled result across a queue transition, an
+        // unfinished observation, or an unreadable inbox.
+        assert!(poll.queue_pending(now, || true));
+        assert!(poll.queue_pending(now, || true));
+        assert!(!poll.queue_pending(now, || false));
+        fs::remove_dir(state.join("wake-inbox")).unwrap();
+        fs::write(state.join("wake-inbox"), "invalid").unwrap();
+        assert!(poll.inspect(Duration::ZERO, SystemTime::now()).unhealthy());
+    }
+
+    #[test]
+    fn settled_inbox_does_not_mask_in_place_task_changes_or_beacon_expiry() {
+        let home = tempfile::tempdir().unwrap();
+        let state = home.path();
+        fs::create_dir(state.join("wake-inbox")).unwrap();
+        let mut poll = super::SupervisionPoll::new(state);
+        let beat = state.join(".last-watcher-beat");
+        fs::write(&beat, "").unwrap();
+        let now = fs::metadata(beat).unwrap().modified().unwrap();
+        let grace = Duration::from_secs(1);
+        assert!(!poll.inspect(grace, now).needed);
+        fs::write(state.join("task.meta"), "id=task").unwrap();
+        let active = poll.inspect(grace, now);
+        assert!(active.needed && !active.unhealthy() && !active.queue_pending);
+        assert!(poll.inspect(grace, now + grace).unhealthy());
+        fs::remove_file(state.join("task.meta")).unwrap();
+        assert!(!poll.inspect(grace, now + grace).needed);
+    }
 
     #[test]
     fn queued_dispatch_needs_supervision_without_task_metadata_and_stays_local() {
@@ -341,6 +470,16 @@ canonical_model={"schema_version":2,"task_id":"standing","role":"sub-orchestrato
         let queue = crate::wake::WakeQueue::new(temp.path());
         let probe = crate::process::SystemProcessProbe::default();
         let owner = probe.identity(std::process::id()).unwrap();
+        let inbox_path = temp.path().join("wake-inbox");
+        fs::create_dir(&inbox_path).unwrap();
+        // Avoid relying on the host filesystem's timestamp resolution.
+        fs::File::open(&inbox_path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
+        let mut poll = super::SupervisionPoll::new(temp.path());
+        assert!(!poll.inspect(Duration::ZERO, SystemTime::now()).needed);
+        // Both append and ingestion finish between observations.
         queue
             .append(
                 crate::wake::WakeKind::Signal,
@@ -358,7 +497,6 @@ canonical_model={"schema_version":2,"task_id":"standing","role":"sub-orchestrato
             fs::metadata(temp.path().join(".wake-queue")).unwrap().len(),
             0
         );
-        let inbox_path = temp.path().join("wake-inbox");
         let before = fs::read_dir(&inbox_path)
             .unwrap()
             .map(|entry| {
@@ -369,7 +507,7 @@ canonical_model={"schema_version":2,"task_id":"standing","role":"sub-orchestrato
         let lock_path = temp.path().join(".wake-queue.lock");
         let lock = crate::locks::DirectoryLock::try_acquire(&lock_path, &probe).unwrap();
         let started = std::time::Instant::now();
-        let status = inspect(temp.path(), Duration::from_secs(300), SystemTime::now());
+        let status = poll.inspect(Duration::from_secs(300), SystemTime::now());
         assert!(started.elapsed() < Duration::from_secs(1));
         assert!(lock_path.exists());
         drop(lock);

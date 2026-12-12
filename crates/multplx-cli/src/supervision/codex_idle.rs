@@ -228,8 +228,13 @@ fn valid_wake_key(key: &str) -> bool {
     })
 }
 
-fn eligible_for_delivery(state: &Path) -> Result<BTreeSet<String>, String> {
-    retirement::partition(state, pending(state)?).map(|(eligible, _)| eligible)
+fn eligible_for_delivery(state: &Path, queue_pending: bool) -> Result<BTreeSet<String>, String> {
+    let keys = if queue_pending {
+        pending(state)?
+    } else {
+        BTreeSet::new()
+    };
+    retirement::partition(state, keys).map(|(eligible, _)| eligible)
 }
 
 /// A transport receipt is not a wake disposition. Read without claiming/draining.
@@ -308,9 +313,9 @@ fn retire(state: &Path, target: &Target, submitted: &Submitted) -> Result<bool, 
     rollout::read(state, target)?.consumed(target, evidence)
 }
 
-fn notify(state: &Path, target: &Target) -> Result<(), String> {
+fn notify(state: &Path, target: &Target, queue_pending: bool) -> Result<(), String> {
     if !state.join(SUBMITTED).exists()
-        && eligible_for_delivery(state)?.is_empty()
+        && eligible_for_delivery(state, queue_pending)?.is_empty()
         && (!state.join(RECEIPTS).exists()
             || read_json::<BTreeSet<String>>(&state.join(RECEIPTS))?.is_empty())
     {
@@ -449,7 +454,8 @@ fn notify_group(
     } else {
         BTreeSet::new()
     };
-    let mut outstanding = eligible_for_delivery(state)?;
+    // Re-read under the arm lock before any delivery or receipt mutation.
+    let mut outstanding = eligible_for_delivery(state, true)?;
     let before = receipts.clone();
     receipts.retain(|receipt| receipt_outstanding(receipt, &target.thread, &outstanding));
     if !existed || before != receipts {
@@ -471,7 +477,7 @@ fn notify_group(
             return Ok(());
         }
         fs::remove_file(&submission_path).map_err(|error| error.to_string())?;
-        outstanding = eligible_for_delivery(state)?;
+        outstanding = eligible_for_delivery(state, true)?;
     }
     // One accepted native input can cover everything the receiver drains.
     // New arrivals remain durable and unmarked until this receipt group is
@@ -558,6 +564,7 @@ fn run_bridge(root: &Path, home: &Path, source_root: &Path, state: &Path) -> Res
         .map(|signal| signal_hook::flag::register(signal, shutdown.clone()))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| error.to_string())?;
+    let mut poll = multplx_core::supervision::SupervisionPoll::new(state);
     let result = (|| {
         while !shutdown.load(std::sync::atomic::Ordering::SeqCst)
             && owner_matches(state, &target, &probe)
@@ -566,12 +573,15 @@ fn run_bridge(root: &Path, home: &Path, source_root: &Path, state: &Path) -> Res
             if state.join(FAILURE).exists() || state.join(UNCERTAIN).exists() {
                 return Err(REPAIR.into());
             }
-            notify(state, &target)?;
+            let status = poll.inspect(grace(), SystemTime::now());
+            notify(state, &target, status.queue_pending)?;
             // Task completion is committed before its report wake is appended.
             // Keep the exact-session bridge through that no-work window; another
             // Stop callback cannot occur until the later wake reaches the model.
             // An idle home needs no watcher child or model input.
-            if !autoarm_needed(state) {
+            // Enqueue can block while the receiver settles the final wake.
+            // Recheck before spawning a watcher for potentially stale work.
+            if !status.needed || !poll.inspect(grace(), SystemTime::now()).needed {
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
             }
@@ -594,7 +604,8 @@ fn run_bridge(root: &Path, home: &Path, source_root: &Path, state: &Path) -> Res
                 {
                     return Ok(());
                 }
-                if !autoarm_needed(state) {
+                let status = poll.inspect(grace(), SystemTime::now());
+                if !status.needed {
                     break;
                 }
                 match child.0.try_wait().map_err(|error| error.to_string())? {
@@ -605,12 +616,12 @@ fn run_bridge(root: &Path, home: &Path, source_root: &Path, state: &Path) -> Res
                         // scans, including after a watcher already marked the
                         // status endpoint. Queue receipts deduplicate delivery;
                         // observing does not claim or settle the model's wake.
-                        notify(state, &target)?;
+                        notify(state, &target, status.queue_pending)?;
                         std::thread::sleep(Duration::from_millis(100));
                     }
                 }
             }
-            notify(state, &target)?;
+            notify(state, &target, true)?;
             std::thread::sleep(Duration::from_millis(100));
         }
         Ok(())
@@ -639,7 +650,7 @@ fn run_bridge(root: &Path, home: &Path, source_root: &Path, state: &Path) -> Res
                 )
                 .is_ok()
             {
-                let _ = notify(state, &target);
+                let _ = notify(state, &target, true);
             }
         }
         let _ = fail(state, error);
@@ -762,9 +773,9 @@ pub(crate) fn entry(
             (retirement_candidate.is_err() || outstanding_delivery.is_err())
                 .then_some("delivery receipts or durable wakes cannot be read; inspect retained state before recovery")
         });
-        let watcher_fresh =
-            multplx_core::supervision::inspect(&state, grace(), SystemTime::now()).watcher_fresh;
-        let needed = autoarm_needed(&state);
+        let status = multplx_core::supervision::inspect(&state, grace(), SystemTime::now());
+        let watcher_fresh = status.watcher_fresh;
+        let needed = status.needed;
         let away = state.join(".afk").exists();
         let awaiting_consumption = !awaiting_reconciliation
             && target
