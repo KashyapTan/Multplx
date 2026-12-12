@@ -89,3 +89,36 @@ import Testing
     #expect(work.entries.map(\.kind) == [.commentary, .reasoning, .agent, .command])
     #expect(work.entries.last?.output == "All layout tests passed.")
 }
+
+@Test func chatWorkingStatusCoversQuietTurnsWithoutDuplicatingWork() throws {
+    let start = Date(timeIntervalSince1970: 1_800_000_000)
+    func display(_ rows: [ChatMessage], active: Bool = true, waiting: Bool = false) -> [ChatMessage] {
+        ChatTurnActivity.display(rows, active: active, waiting: waiting, turnID: "current", startedAt: start)
+    }
+
+    let quiet = try #require(display([]).first?.activity)
+    #expect(quiet.entries.isEmpty)
+    #expect(ChatWorkLabel.summary(quiet, now: start.addingTimeInterval(5)) == "Working · 5s")
+    #expect(display([], active: false).isEmpty)
+    #expect(display([], waiting: true).isEmpty)
+    let answer = ChatMessage(id: "answer", role: .assistant, text: "Visible answer", turnID: "current")
+    let partial = display([answer])
+    #expect(partial.count == 1)
+    #expect(partial.first?.text == answer.text)
+    #expect(partial.first?.activity == quiet)
+
+    var live = quiet
+    live.add(.init(id: "command", kind: .command, title: "Run tests", status: .running))
+    #expect(display([live.row]).compactMap(\.activity) == [live])
+    let waiting = try #require(display([live.row], waiting: true).first?.activity)
+    #expect(waiting.status == .waiting)
+    #expect(waiting.entries.first?.status == .waiting)
+    #expect(ChatWorkLabel.summary(waiting, now: start.addingTimeInterval(7)) == "Waiting for your input")
+    let idle = try #require(display([live.row], active: false).first?.activity)
+    #expect(idle.status == .unknown)
+    #expect(idle.entries.first?.status == .unknown)
+    #expect(ChatWorkLabel.summary(idle, now: start.addingTimeInterval(17)) == "1 step")
+    live.finish(.completed, at: start.addingTimeInterval(9))
+    #expect(display([live.row], active: false).compactMap(\.activity) == [live])
+    #expect(ChatWorkLabel.summary(live, now: start.addingTimeInterval(25)) == "Worked for 9s")
+}

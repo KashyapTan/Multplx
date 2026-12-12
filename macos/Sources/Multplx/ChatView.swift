@@ -172,7 +172,9 @@ struct ChatView: View {
             Button("Review in Console") { openConsole() }.buttonStyle(AstraButtonStyle())
                 .padding(.bottom, 12)
         }
-        let showActivity = isSelected && controller.showsTurnActivity
+        let showActivity = ChatActivityIndicator.shouldShow(
+            active: controller.showsTurnActivity, primaryVisible: isSelected && worker == nil, reduceMotion: reduceMotion
+        )
         VStack(spacing: 0) {
             if showActivity {
                 ChatActivityIndicator()
@@ -268,10 +270,11 @@ struct ChatView: View {
     }
 
     private var conversation: some View {
-        GeometryReader { geometry in
+        let displayed = controller.primaryDisplayMessages
+        return GeometryReader { geometry in
             ScrollViewReader { proxy in
                 ScrollView {
-                    if controller.status.canStart || (controller.messages.isEmpty && !controller.hasEarlierMessages) {
+                    if controller.status.canStart || (displayed.isEmpty && !controller.hasEarlierMessages) {
                         emptyConversation
                             .frame(minHeight: geometry.size.height)
                     } else {
@@ -284,7 +287,7 @@ struct ChatView: View {
                                     .font(.callout)
                                     .foregroundStyle(.secondary)
                             }
-                            ChatMessageRows(messages: controller.messages) { message in
+                            ChatMessageRows(messages: displayed) { message in
                                 let destination = controller.primaryReplayDestination
                                 ChatMessageActions(message: message,
                                                    unavailable: controller.replayAvailability(for: message, destination: destination)) {
@@ -321,7 +324,7 @@ struct ChatView: View {
                         isReadingEarlier = false
                     }
                 }
-                .onChange(of: controller.messages.last?.id) { _, _ in
+                .onChange(of: displayed.last?.id) { _, _ in
                     if !isReadingEarlier { proxy.scrollTo("conversation-end", anchor: .bottom) }
                 }
                 .onChange(of: controller.messages.last?.text.count) { _, _ in

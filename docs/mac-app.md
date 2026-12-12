@@ -71,6 +71,18 @@ When you want to replace the installed runtime with the bundled version, choose 
 Finish active work and exit the primary provider before upgrading the runtime if you want to avoid interrupting the conversation.
 Replacing the desktop app itself leaves the installed runtime and live provider processes in place.
 
+## Exploring the agent hierarchy
+
+**Agents** opens in **Flat**. Select a card to inspect an agent, follow its links or send a message where available.
+Use **Active** or **All**, collapse branches, or reveal folded history to choose which agents appear.
+Choose **3D orbit** in the lower right to explore the same visible agents in depth.
+Atlas arranges agents in a constellation and highlights the path back to the orchestrator.
+At high density, zoom in or move the pointer over an agent to find its name. Select it to see the full details.
+Drag to orbit, Shift-drag to pan, Option-drag to roll and scroll or pinch to zoom around the pointer.
+Double-click an agent to focus it. Use Left and Right to step through agents, Up to select the parent, Down to select the first child and Return to center the selection. Use **Fit hierarchy** (⌘0) to frame the tree or **Reset orbit** to restore the initial angle.
+With Reduce Motion enabled, the camera stops when you release the pointer.
+Choose **Flat** to return. If Metal is unavailable or more than 512 agents are visible, the app explains why it keeps the full hierarchy in Flat.
+
 ## Conversations
 
 When there is no live primary, Chat shows which of the Codex, Claude, Cursor, and Pi CLIs are available.
@@ -98,7 +110,9 @@ For a provider session started in its own terminal, finish and exit there before
 With a verified Codex app-server connection, **Chat** streams messages from the running conversation.
 A small droplet animation above the composer shows when the orchestrator has an active turn.
 It disappears while Codex waits for an approval or answer and returns if work resumes.
-With macOS Reduce Motion enabled, the indicator stays still.
+A working label appears even before any steps arrive. It expands only when there are details to show.
+It uses provider timing when available and stops counting while waiting for input.
+With macOS Reduce Motion enabled, the label uses a static clock and the animation above the composer disappears.
 For a managed Codex console session without that connection, Chat follows completed messages in the verified transcript and sends through the Codex queue when supported.
 In that mode, the indicator follows the transcript's turn records and pauses for approval prompts recognized in the verified tmux pane.
 Use **Navigate → Reconnect Chat** or the **Reconnect Chat** button in Workspace settings to refresh the connection, including after a Codex upgrade replaces the executable.
