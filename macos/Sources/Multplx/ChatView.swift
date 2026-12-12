@@ -414,28 +414,9 @@ struct ChatView: View {
         .padding(.bottom, 25)
     }
 
-    private var sidebarBrand: some View {
-        let mark = AppBrand.workspaceMark
-        let markHeight: CGFloat = 22
-        return HStack(spacing: 8) {
-            Image(nsImage: mark)
-                .renderingMode(.template)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
-                .foregroundStyle(.primary)
-                .frame(width: markHeight * mark.size.width / mark.size.height, height: markHeight)
-                .accessibilityLabel("Xpdite")
-                .accessibilityIdentifier("chat-brand-mark")
-            Text("Multplx")
-                .font(.title3.weight(.semibold))
-                .accessibilityIdentifier("chat-brand-title")
-        }
-    }
-
     private var workerSidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
-            headerRow { sidebarBrand.padding(.horizontal, 12) }
+            headerRow { SidebarBrand(scope: "chat").padding(.horizontal, 12) }
             ChatSidebar(snapshot: snapshot, selection: worker?.id, project: $project,
                         select: selectWorker, showTask: onWorker, showAgents: showAgents, refresh: refresh) {
                 newTask = GraphComposeRequest(mode: .task, recipient: .orchestrator, title: "Orchestrator",

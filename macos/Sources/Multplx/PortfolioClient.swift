@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import ImageIO
 
 enum PortfolioRuntime {
     static var environment: [String: String] {
@@ -252,7 +253,7 @@ actor PortfolioClient {
         }
     }
 
-    func readArtifact(_ artifact: PortfolioArtifact) async throws -> String {
+    func artifactPreview(_ artifact: PortfolioArtifact) async throws -> ArtifactPreview {
         guard catalog.contains(artifact), let route = artifact.route, PortfolioEndpoint.isArtifactRoute(route),
               let baseURL, let url = PortfolioEndpoint.url(route, from: baseURL) else {
             throw PortfolioError.artifactUnavailable
@@ -268,15 +269,35 @@ actor PortfolioClient {
         let extensionName = URL(fileURLWithPath: source).pathExtension.lowercased()
         let isText = mimeType.hasPrefix("text/") || ["application/json", "application/xml"].contains(mimeType)
             || ["txt", "md", "markdown", "json", "jsonl", "html", "htm", "csv", "log", "yaml", "yml"].contains(extensionName)
+        if ["png", "jpg", "jpeg"].contains(extensionName) {
+            return try ArtifactPreview.thumbnail(data)
+        }
         guard isText, !data.contains(0), let text = String(data: data, encoding: .utf8) else {
             throw PortfolioError.artifactIsBinary
         }
-        return text
+        return .text(text)
     }
 
     private func boundedData(_ file: URL, limit: Int) throws -> Data {
         let values = try file.resourceValues(forKeys: [.fileSizeKey])
         guard let size = values.fileSize, size <= limit else { throw PortfolioError.responseTooLarge }
         return try Data(contentsOf: file, options: .mappedIfSafe)
+    }
+}
+
+enum ArtifactPreview: Sendable {
+    case text(String)
+    case image(CGImage)
+
+    static func thumbnail(_ data: Data) throws -> Self {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let type = CGImageSourceGetType(source) as String?,
+              ["public.png", "public.jpeg"].contains(type),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 2048
+              ] as CFDictionary) else { throw PortfolioError.artifactIsBinary }
+        return .image(image)
     }
 }

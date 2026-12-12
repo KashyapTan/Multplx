@@ -1,0 +1,169 @@
+import SwiftUI
+import ImageIO
+
+extension PortfolioSnapshot {
+    func artifacts(in project: String?) -> [PortfolioArtifact] {
+        guard let project else { return artifacts }
+        return tasks.filter { $0.project.id == project }.flatMap(\.artifacts)
+    }
+}
+
+extension PortfolioArtifact {
+    var fileExtension: String {
+        ((sourcePath ?? route ?? title) as NSString).pathExtension.lowercased()
+    }
+
+    var format: (icon: String, name: String) {
+        switch fileExtension {
+        case "md", "markdown": ("file-text", "Markdown")
+        case "log": ("square-terminal", "Log")
+        case "png", "jpg", "jpeg": ("image", "Image")
+        case "json", "jsonl", "xml", "yml", "yaml", "html", "htm": ("file-code", fileExtension.uppercased())
+        default: ("file-text", kind.capitalized)
+        }
+    }
+
+    func matches(_ query: String) -> Bool {
+        query.isEmpty || [title, sourcePath ?? "", kind, format.name].contains { $0.localizedCaseInsensitiveContains(query) }
+    }
+
+    static func results(_ files: [Self], search: String) -> [Self] {
+        let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let unique = Dictionary(files.filter { $0.matches(term) }.map { ($0.id, $0) },
+                                uniquingKeysWith: { first, _ in first })
+        return unique.values.sorted {
+            if $0.title == $1.title { return $0.id < $1.id }
+            return $0.title.localizedStandardCompare($1.title) == .orderedAscending
+        }
+    }
+}
+
+struct TaskArtifactRow: View {
+    let file: PortfolioArtifact
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                AstraIcon(file.format.icon)
+                Text(file.title).lineLimit(2).multilineTextAlignment(.leading)
+                Spacer()
+                Text(file.format.name).font(.system(size: 12)).foregroundStyle(AstraStyle.muted)
+                AstraIcon("chevron-right", size: 13)
+            }
+            .font(.system(size: 14)).padding(.horizontal, 6).frame(minHeight: 41).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).astraSelection(false)
+        .help(file.sourcePath ?? file.title)
+    }
+}
+
+struct ArtifactList: View {
+    let files: [PortfolioArtifact]
+    let project: String
+    let select: (PortfolioArtifact) -> Void
+    @State private var search = ""
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let matches = PortfolioArtifact.results(files, search: search)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Artifacts").font(.system(size: 16, weight: .semibold))
+                Spacer()
+                WorkspaceToolbarButton(symbol: "x", label: "Close artifacts") { dismiss() }
+            }
+            TaskSearchField(prompt: "Search artifacts", text: $search, id: "artifact-search")
+            Text(project).font(.system(size: 12, weight: .medium)).lineLimit(1).foregroundStyle(AstraStyle.muted)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if matches.isEmpty {
+                        Text(files.isEmpty ? "No artifacts yet" : "No matching files")
+                            .foregroundStyle(AstraStyle.muted).padding(7)
+                    }
+                    ForEach(matches) { file in
+                        TaskArtifactRow(file: file) { select(file) }
+                            .accessibilityIdentifier("artifact-result-\(file.id)")
+                    }
+                }
+            }
+        }
+        .padding(16).frame(width: 374, height: 356)
+        .foregroundStyle(AstraStyle.text).background(AstraStyle.rail)
+    }
+}
+
+struct ArtifactReader: View {
+    let artifact: PortfolioArtifact
+    let store: PortfolioStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var preview: ArtifactPreview?
+    @State private var failure: String?
+    @State private var source = false
+    @State private var retry = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 9) {
+                AstraIcon(artifact.format.icon, size: 19)
+                Text(artifact.title).font(.system(size: 18, weight: .semibold)).lineLimit(1)
+                Spacer()
+                if case .text(let text) = preview, canRenderMarkdown(text) {
+                    Button(source ? "Preview" : "View source") { source.toggle() }
+                        .buttonStyle(AstraButtonStyle())
+                }
+                WorkspaceToolbarButton(symbol: "x", label: "Close preview") { dismiss() }
+            }
+            if let path = artifact.sourcePath {
+                Text(path).font(.system(size: 13)).foregroundStyle(AstraStyle.muted)
+                    .lineLimit(1).truncationMode(.middle).help(path).textSelection(.enabled)
+            }
+            Divider()
+            Group {
+                switch preview {
+                case .text(let text):
+                    ScrollView {
+                        Group {
+                            if !source && canRenderMarkdown(text) {
+                                ChatMarkdown(source: text, size: 15)
+                                    .environment(\.openURL, OpenURLAction { url in
+                                        ["https", "http"].contains(url.scheme?.lowercased() ?? "") ? .systemAction : .discarded
+                                    })
+                            } else {
+                                Text(verbatim: text).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
+                    }
+                case .image(let image):
+                    Image(decorative: image, scale: 1).resizable().scaledToFit()
+                        .accessibilityLabel(artifact.title)
+                case nil:
+                    if let failure {
+                        VStack(spacing: 12) {
+                            AstraIcon("circle-alert", size: 28)
+                            Text(failure).textSelection(.enabled)
+                            Button("Refresh workspace") { retry += 1 }.buttonStyle(AstraButtonStyle())
+                        }
+                    } else { ProgressView() }
+                }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            Divider()
+            HStack {
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(AstraButtonStyle(primary: true))
+            }
+        }
+        .padding(22).frame(width: 728, height: 482)
+        .foregroundStyle(AstraStyle.text).background(AstraStyle.base)
+        .task(id: retry) {
+            failure = nil
+            if retry > 0 { await store.refresh() }
+            do { preview = try await store.artifactPreview(artifact) }
+            catch { failure = error.localizedDescription }
+        }
+    }
+
+    private func canRenderMarkdown(_ text: String) -> Bool {
+        ["md", "markdown"].contains(artifact.fileExtension) && text.utf8.count <= 128 * 1024
+    }
+}

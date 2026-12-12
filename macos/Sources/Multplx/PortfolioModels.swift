@@ -71,6 +71,7 @@ struct PortfolioTask: Identifiable, Sendable {
     var ownerState: String? = nil
     var attemptGeneration: Int? = nil
     var harness: ChatHarness? = nil
+    var updatedAt: Date? = nil
 
     var chatRoute: ManagedChatRoute? {
         guard !isHistory, let ownerHome, let ownerState, let attemptID, let attemptGeneration,

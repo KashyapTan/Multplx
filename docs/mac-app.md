@@ -231,7 +231,11 @@ Answering a task question requires a current snapshot so the app can confirm tha
   Provider-native child sessions and agents without a verified route show **No direct message connection**.
   **New task** and formal question answers go to the main orchestrator.
 - **Tasks** filters by project and searches titles, roles, and artifacts.
-  Select a task to see its summary, review link, open questions, and available text artifacts.
+  Select a task to see its summary, latest update, review link and open questions.
+  **View agent** focuses its node in Agents. **Message agent** is available for a verified live route.
+  Use **Browse artifacts** to search files in the selected project. The reader previews catalogued Markdown, text, PNG and JPEG files up to 4 MiB. **View source** shows the original Markdown.
+  Expand **Recorded state** for the workflow, brief revision, commit and session history when available.
+  Drag the sidebar divider to resize it or double-click the divider to return to its original width.
   Expand **Completed & archived** to see task history.
 - **Answers** go to the main orchestrator with task and question context.
   The orchestrator verifies the current revision and records the decision through Multplx.

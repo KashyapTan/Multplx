@@ -45,13 +45,18 @@ import Observation
     }
 
     func readArtifact(_ artifact: PortfolioArtifact) async throws -> String {
+        guard case .text(let text) = try await artifactPreview(artifact) else { throw PortfolioError.artifactIsBinary }
+        return text
+    }
+
+    func artifactPreview(_ artifact: PortfolioArtifact) async throws -> ArtifactPreview {
         if let client {
-            return try await client.readArtifact(artifact)
+            return try await client.artifactPreview(artifact)
         }
         guard let route = artifact.route, let text = PortfolioSnapshot.previewArtifactText[route] else {
             throw PortfolioError.artifactUnavailable
         }
-        return text
+        return .text(text)
     }
 
     private func pollOnce() async {

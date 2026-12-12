@@ -212,12 +212,16 @@ private struct WorkspaceView: View {
     @State private var hasChatDraft = false
     @State private var extendsChatTitlebar = true
     @State private var sidebarVisible = true
+    @State private var taskSidebarVisible = true
     @State private var focusedAgent: String?
     @State private var hasWorkerDraft = false
     @AppStorage("chatReadingWidth") private var chatReadingWidth = ChatReadingWidth.comfortable
     @AppStorage("chatTextSize") private var chatTextSize = ChatLayout.defaultTextSize
 
     private var showsChat: Bool { workspace.tab == .chat && !workspace.demo && workspace.home != nil }
+
+    private var showsTasks: Bool { workspace.tab == .tasks && workspace.store.snapshot != nil }
+    private var sidebarBinding: Binding<Bool> { showsTasks ? $taskSidebarVisible : $sidebarVisible }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -258,7 +262,11 @@ private struct WorkspaceView: View {
                                    onAnswer: workspace.answer, onOpenTask: workspace.showTask)
                         .visibleTab(workspace.tab == .agents)
                     TaskBrowser(snapshot: snapshot, store: workspace.store, readOnly: workspace.demo, selected: $workspace.selected,
-                                filter: $workspace.filter, history: $workspace.history, answer: workspace.answer)
+                                filter: $workspace.filter, history: $workspace.history,
+                                sidebarVisible: taskSidebarVisible, extendsTitlebar: extendsChatTitlebar,
+                                answer: workspace.answer, send: workspace.send,
+                                showAgent: { focusedAgent = $0; workspace.tab = .agents },
+                                showTask: workspace.showTask)
                         .visibleTab(workspace.tab == .tasks)
                 } else if workspace.tab != .chat || workspace.home == nil {
                     if workspace.startupError == nil && workspace.store.error == nil {
@@ -275,7 +283,7 @@ private struct WorkspaceView: View {
         .environmentObject(workspace.chat)
         .tint(.primary)
         .background {
-            WorkspaceTitlebar(showsSidebar: showsChat && sidebarVisible) { extendsChatTitlebar = $0 }
+            WorkspaceTitlebar(showsSidebar: (showsChat || showsTasks) && sidebarBinding.wrappedValue) { extendsChatTitlebar = $0 }
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
@@ -291,6 +299,9 @@ private struct WorkspaceView: View {
             }
         }
         .onAppear { registerWindow(open) }
+        .onChange(of: workspace.tab) { _, tab in
+            if tab != .agents { focusedAgent = nil }
+        }
         .sheet(item: $workspace.sheet) { sheet in
             switch sheet {
             case .setup:
@@ -314,13 +325,14 @@ private struct WorkspaceView: View {
     }
 
     @ViewBuilder private var sidebarToggle: some View {
-        if showsChat {
+        if showsChat || showsTasks {
+            let sidebarVisible = sidebarBinding.wrappedValue
             WorkspaceToolbarButton(symbol: sidebarVisible ? "panel-left" : "panel-left-open",
                                    label: sidebarVisible ? "Hide sidebar" : "Show sidebar") {
-                sidebarVisible.toggle()
+                sidebarBinding.wrappedValue.toggle()
             }
             .keyboardShortcut("s", modifiers: [.command, .control])
-            .accessibilityIdentifier("chat-sidebar-toggle")
+            .accessibilityIdentifier(showsTasks ? "task-sidebar-toggle" : "chat-sidebar-toggle")
             .frame(width: sidebarVisible ? 134 : WorkspaceToolbarLayout.actionWidth, alignment: .trailing)
             // Keep AppKit's titlebar spacing out of the button's accessibility frame.
             // Otherwise the activation point falls in the blank area left of the icon.
