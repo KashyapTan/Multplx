@@ -15,9 +15,18 @@ Install and authenticate your chosen agent CLI separately.
 Before switching, check `type -a multplx mx` for older installations.
 If the unrelated Homebrew `mx` formula is linked, resolve that name conflict before proceeding.
 Avoid forcing an overwrite.
-For a previous Multplx installer, quit the app, finish active sessions and use the old `mx launcher-install --uninstall` with the original installation paths.
-This preserves the operational home and repositories.
+Commands in `~/.local/bin` may take precedence over the Homebrew links.
 If you configured a custom operational home, keep your existing installation until you have planned its migration.
+For a previous default Multplx installation, verify the paths, quit the app and finish active sessions before removing the old launchers.
+
+```sh
+"$HOME/.local/bin/multplx" paths
+"$HOME/.local/bin/multplx" launcher-install --uninstall
+```
+
+This preserves the operational home and repositories.
+Use [the original installation options](#uninstall) for custom paths.
+Start a fresh shell after switching and check `type -a multplx mx` again.
 A Homebrew installation uses the default home under `~/.local/share/multplx/home` or the corresponding `XDG_DATA_HOME` location.
 Finder and your shell must use the same XDG locations.
 
