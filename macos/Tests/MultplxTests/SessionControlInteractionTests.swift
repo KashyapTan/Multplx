@@ -160,7 +160,7 @@ extension NativeSessionTests {
         try await view.wait(for: "status report") { !view.views(NSScrollView.self).isEmpty }
         let scroll = try #require(view.views(NSScrollView.self).first)
         let document = try #require(scroll.documentView)
-        #expect(scroll.frame.height > 0 && scroll.frame.height <= 280)
+        #expect(scroll.frame.height > 280 && scroll.frame.height < view.host.bounds.height)
         #expect(document.frame.height > scroll.frame.height)
         _ = document.scrollToVisible(CGRect(x: 0, y: document.bounds.maxY - 8, width: 8, height: 8))
         #expect(scroll.documentVisibleRect.minY > 0)

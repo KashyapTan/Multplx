@@ -212,7 +212,6 @@ struct ConversationHistory: View {
     }
 
     var body: some View {
-        let available = ConsoleSheetLayout.size(on: NSScreen.main?.visibleFrame.size)
         VStack(spacing: 18) {
             HStack {
                 Text("Conversations").font(.system(size: 20, weight: .semibold)).accessibilityAddTraits(.isHeader)
@@ -220,7 +219,7 @@ struct ConversationHistory: View {
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             HStack(alignment: .top, spacing: 16) {
-                conversationList.frame(width: min(265, available.width * 0.34))
+                conversationList.frame(minWidth: 184, idealWidth: 240, maxWidth: 290)
                 Divider()
                 preview.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -257,7 +256,7 @@ struct ConversationHistory: View {
             }
         }
         .padding(24)
-        .frame(width: min(834, available.width), height: min(560, available.height))
+        .readerFrame()
         .buttonStyle(AstraButtonStyle())
         .astraPanel()
         .task { await library.open(home) }

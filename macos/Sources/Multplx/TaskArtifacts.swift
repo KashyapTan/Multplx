@@ -126,7 +126,7 @@ struct ArtifactReader: View {
                 AstraIcon(artifact.format.icon, size: 19)
                 Text(artifact.title).font(.system(size: 18, weight: .semibold)).lineLimit(1)
                 Spacer()
-                if case .text(let text) = preview, canRenderMarkdown(text) {
+                if case .text(let text) = preview, isHTML || canRenderMarkdown(text) {
                     Button(source ? "Preview" : "View source") { source.toggle() }
                         .buttonStyle(AstraButtonStyle())
                 }
@@ -139,18 +139,27 @@ struct ArtifactReader: View {
             Divider()
             Group {
                 switch preview {
+                case .text(let text) where isHTML && !source:
+                    ArtifactHTML(source: text) { source = true }
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .accessibilityLabel("Static HTML preview")
                 case .text(let text):
+                    let markdown = !source && canRenderMarkdown(text)
                     ScrollView {
                         Group {
-                            if !source && canRenderMarkdown(text) {
-                                ChatMarkdown(source: text, size: 15)
+                            if markdown {
+                                ChatMarkdown(source: text, size: 16)
+                                    .frame(maxWidth: 880, alignment: .leading)
                                     .environment(\.openURL, OpenURLAction { url in
                                         ["https", "http"].contains(url.scheme?.lowercased() ?? "") ? .systemAction : .discarded
                                     })
                             } else {
-                                Text(verbatim: text).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                                Text(verbatim: text).font(.system(size: 14, design: .monospaced))
+                                    .lineSpacing(4).fixedSize(horizontal: false, vertical: true)
+                                    .textSelection(.enabled)
                             }
-                        }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
+                        }.frame(maxWidth: .infinity, alignment: markdown ? .center : .leading)
+                            .padding(8)
                     }
                 case .image(let image):
                     Image(decorative: image, scale: 1).resizable().scaledToFit()
@@ -171,7 +180,7 @@ struct ArtifactReader: View {
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(AstraButtonStyle(primary: true))
             }
         }
-        .padding(22).frame(width: 728, height: 482)
+        .padding(22).readerFrame()
         .foregroundStyle(AstraStyle.text).background(AstraStyle.base)
         .task(id: retry) {
             failure = nil
@@ -180,6 +189,8 @@ struct ArtifactReader: View {
             catch { failure = error.localizedDescription }
         }
     }
+
+    private var isHTML: Bool { ["html", "htm"].contains(artifact.fileExtension) }
 
     private func canRenderMarkdown(_ text: String) -> Bool {
         ["md", "markdown"].contains(artifact.fileExtension) && text.utf8.count <= 128 * 1024

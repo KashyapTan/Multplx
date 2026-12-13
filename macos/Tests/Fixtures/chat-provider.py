@@ -570,6 +570,11 @@ def serve_composer_viz():
                 if attachment is None or attachment_home not in attachment.parents or not attachment.is_file():
                     return self.send_error(404)
                 return self.send_bytes(attachment.read_bytes())
+            if request.path == "/test-fixture/reader-resource":
+                log("unexpected-reader-request")
+                return self.send_error(404)
+            if request.path == "/artifact/data/reader.html" and flag("reader.html"):
+                return self.send_bytes((root / "reader.html").read_bytes(), "text/html")
             if request.path == "/artifact/data/report-0002.md" and self.server.large_history:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/plain")
@@ -615,6 +620,9 @@ def serve_composer_viz():
                 "portfolio": {"schema": "mx-portfolio.v1", "freshness": {"status": "fresh"},
                               "tasks": [coordinator, worker], "native_children": {"records": [observed]}},
             }}
+            if flag("reader.html"):
+                payload["artifacts"] = [{"label": "Checkout report", "source_path": "/sample/reader.html",
+                                         "url": "/artifact/data/reader.html"}]
             if self.server.large_history:
                 large_task_history(payload)
                 data = json.dumps(payload).encode("utf-8")
