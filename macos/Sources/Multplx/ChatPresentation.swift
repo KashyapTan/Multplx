@@ -30,7 +30,9 @@ enum ChatLayout {
 }
 
 struct WorkspaceTitlebar: NSViewRepresentable {
+    let scale: CGFloat
     let zoomIn: () -> Void
+    let onAvailableContent: (CGSize) -> Void
     let onExtensionChange: (Bool) -> Void
 
     func makeNSView(context: Context) -> WindowAttachment { WindowAttachment() }
@@ -38,6 +40,8 @@ struct WorkspaceTitlebar: NSViewRepresentable {
     func updateNSView(_ view: WindowAttachment, context: Context) {
         view.onExtensionChange = onExtensionChange
         view.zoomIn = zoomIn
+        view.onAvailableContent = onAvailableContent
+        view.scale = scale
         view.updateWindow()
     }
 
@@ -48,6 +52,11 @@ struct WorkspaceTitlebar: NSViewRepresentable {
     final class WindowAttachment: NSView {
         var onExtensionChange: ((Bool) -> Void)?
         var zoomIn: (() -> Void)?
+        var scale: CGFloat = 1 {
+            didSet { if scale != oldValue { scheduleFit() } }
+        }
+        var onAvailableContent: ((CGSize) -> Void)?
+        private var fitScheduled = false
         private var eventMonitor: Any?
         private weak var observedWindow: NSWindow?
         private weak var configuredWindow: NSWindow?
@@ -61,7 +70,10 @@ struct WorkspaceTitlebar: NSViewRepresentable {
             super.viewDidMoveToWindow()
             if observedWindow !== window {
                 stopObserving()
-                if let window { observe(window) }
+                if let window {
+                    observe(window)
+                    scheduleFit()
+                }
             }
             updateWindow()
         }
@@ -70,6 +82,7 @@ struct WorkspaceTitlebar: NSViewRepresentable {
             stopObserving()
             onExtensionChange = nil
             zoomIn = nil
+            onAvailableContent = nil
         }
 
         private func observe(_ window: NSWindow) {
@@ -93,12 +106,41 @@ struct WorkspaceTitlebar: NSViewRepresentable {
                 return nil
             }
             let center = NotificationCenter.default
+            for name in [NSWindow.didResizeNotification, NSWindow.didChangeScreenNotification] {
+                center.addObserver(self, selector: #selector(scheduleFit(_:)), name: name, object: window)
+            }
             for name in [NSWindow.willEnterFullScreenNotification, NSWindow.willExitFullScreenNotification] {
                 center.addObserver(self, selector: #selector(willChangeFullScreen(_:)), name: name, object: window)
             }
             for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
                 center.addObserver(self, selector: #selector(didChangeFullScreen(_:)), name: name, object: window)
             }
+        }
+
+        // AppKit grows the minimum frame from the top left as zoom increases.
+        // Keep both the trailing controls and composer reachable on small displays.
+        @objc private func scheduleFit(_ notification: Notification? = nil) {
+            guard !fitScheduled, let window = observedWindow, !window.inLiveResize else { return }
+            fitScheduled = true
+            DispatchQueue.main.async { [weak self, weak window] in
+                guard let self else { return }
+                defer { self.fitScheduled = false }
+                guard let window, self.observedWindow === window, !window.inLiveResize,
+                      !self.transitioningFullScreen, !window.styleMask.contains(.fullScreen),
+                      let area = window.screen?.visibleFrame else { return }
+                let chrome = max(0, window.frame.height - window.contentLayoutRect.height)
+                self.onAvailableContent?(CGSize(width: area.width, height: max(0, area.height - chrome)))
+                let frame = Self.fittedFrame(window.frame, in: area)
+                if frame != window.frame { window.setFrame(frame, display: true) }
+            }
+        }
+
+        static func fittedFrame(_ frame: CGRect, in area: CGRect) -> CGRect {
+            let width = min(frame.width, area.width)
+            let height = min(frame.height, area.height)
+            return CGRect(x: min(max(frame.minX, area.minX), area.maxX - width),
+                          y: min(max(frame.minY, area.minY), area.maxY - height),
+                          width: width, height: height)
         }
 
         // Unified title bars can treat a double-click on flexible space as another drag.
@@ -135,6 +177,7 @@ struct WorkspaceTitlebar: NSViewRepresentable {
         @objc private func didChangeFullScreen(_ notification: Notification) {
             transitioningFullScreen = false
             updateWindow()
+            scheduleFit()
         }
 
         fileprivate func updateWindow() {
