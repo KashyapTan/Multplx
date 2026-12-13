@@ -297,3 +297,98 @@ fn project_filters_affect_launch_context_and_pi_arguments_only_inside_assignment
         assert_eq!(master.context.contains("Different capability"), !assignment);
     }
 }
+
+#[test]
+fn damaged_aliases_warn_without_hiding_valid_skills() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let library = home.join(".agents/skills");
+    write(&library, "healthy", "Still available");
+    write(&library, "invalid\npath", "Skip this skill");
+    fs::create_dir_all(home.join(".cursor")).unwrap();
+    fs::write(home.join(".cursor/skills"), "wrong type").unwrap();
+    for (name, target) in [("missing", "nowhere"), ("misdirected", "notes.txt")] {
+        let folder = library.join(name);
+        fs::create_dir(&folder).unwrap();
+        if name == "misdirected" {
+            fs::write(folder.join(target), "unrelated private data").unwrap();
+        }
+        symlink(target, folder.join("SKILL.md")).unwrap();
+    }
+    let catalog = Catalog::scan(home, home, &[], vec![], None).unwrap();
+    assert_eq!(catalog.skills.len(), 1);
+    assert_eq!(catalog.skills[0].name, "healthy");
+    for message in [
+        "Cannot read",
+        "Cannot resolve",
+        "non-skill file",
+        "invalid skill path",
+    ] {
+        assert!(
+            catalog.warnings.iter().any(|w| w.contains(message)),
+            "{message}"
+        );
+    }
+    assert!(!catalog.context().contains("private data"));
+}
+
+#[test]
+fn import_rejects_excessive_depth_without_leaving_partial_installation() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let config = home.join("config");
+    fs::create_dir(&config).unwrap();
+    let input = write(home, "nested", "Nested resources");
+    let deep = (0..17).fold(input.clone(), |dir, _| dir.join("child"));
+    fs::create_dir_all(deep).unwrap();
+    assert!(import(home, &input).unwrap_err().contains("16 levels"));
+    assert_eq!(fs::read_dir(&config).unwrap().count(), 0);
+    import(home, &input.join("SKILL.md")).unwrap();
+    assert!(config.join("skills/nested/SKILL.md").is_file());
+    assert!(!config.join("skills/nested/child").exists());
+}
+
+#[test]
+fn empty_and_oversized_projections_do_not_supply_partial_launch_arguments() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let empty = Catalog::scan(home, home, &[], vec![], None).unwrap();
+    let launch = empty.project("pi", home, None).unwrap();
+    assert!(launch.context.is_empty() && launch.arguments.is_empty());
+    let library = home.join("a".repeat(180)).join("b".repeat(180));
+    for i in 0..260 {
+        write(&library, &format!("skill-{i}"), "Long resource paths");
+    }
+    let catalog =
+        Catalog::scan(home, home, &[], vec![(library, "global", &["codex"])], None).unwrap();
+    assert_eq!(catalog.skills.len(), 260);
+    assert!(matches!(catalog.project("pi",home,None), Err(reason) if reason.contains("96 KiB")));
+    assert!(
+        catalog
+            .project("cursor", home, None)
+            .unwrap()
+            .arguments
+            .is_empty()
+    );
+}
+
+#[test]
+fn linked_native_restrictions_apply_without_mutating_their_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let file = home.join("managed.json");
+    let rules = r#"{"skillOverrides":{"private":"off"}}"#;
+    fs::write(&file, rules).unwrap();
+    symlink(&file, home.join("settings.json")).unwrap();
+    write(
+        &home.join(".agents/skills"),
+        "private",
+        "Sensitive operations",
+    );
+    let mut catalog = Catalog::scan(home, home, &[], vec![], None).unwrap();
+    catalog.apply_native("Claude", home, None, None);
+    assert!(!catalog.skills[0].available);
+    assert!(!catalog.context().contains("Sensitive operations"));
+    assert_eq!(fs::read_to_string(file).unwrap(), rules);
+    assert!(home.join("settings.json").is_symlink());
+}
