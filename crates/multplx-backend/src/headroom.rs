@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use multplx_core::filesystem::{atomic_replace, read_bounded_regular};
 use multplx_core::locks::DirectoryLock;
+use multplx_core::model_selection::defaults::Selection;
 use multplx_core::process::{ProcessIdentity, ProcessProbe, SystemProcessProbe};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1167,6 +1168,10 @@ pub struct AdmissionReceipt {
     pub owner_state: PathBuf,
     pub attempt_id: String,
     pub backend: String,
+    /// Persist a resolved launch before any allocation or endpoint side effects.
+    /// Older receipts only pinned the harness resource.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<Selection>,
     /// Exact process lifetime that currently owns a reservation. Active and
     /// terminal dispositions retain it as audit evidence.
     pub owner: Option<ProcessIdentity>,
@@ -1202,6 +1207,22 @@ fn read_receipt(paths: &HeadroomPaths, request_id: &str) -> Result<Option<Admiss
         return Err(message("admission receipt identity is invalid; retained"));
     }
     Ok(Some(receipt))
+}
+
+/// Never borrow another home's or another task's selection on an ID collision.
+pub fn admitted_selection(
+    paths: &HeadroomPaths,
+    request: &str,
+    task: &str,
+    state: &Path,
+) -> Result<Option<Selection>> {
+    Ok(read_receipt(paths, request)?
+        .filter(|receipt| {
+            receipt.task_id == task
+                && same_path(&receipt.owner_state, state)
+                && receipt.state != AdmissionState::Released
+        })
+        .and_then(|receipt| receipt.selection))
 }
 
 fn same_path(left: &Path, right: &Path) -> bool {
@@ -1645,6 +1666,7 @@ fn same_receipt_identity(existing: &AdmissionReceipt, expected: &AdmissionReceip
         && existing.attempt_id == expected.attempt_id
         && existing.backend == expected.backend
         && existing.resources == expected.resources
+        && (existing.selection.is_none() || existing.selection == expected.selection)
 }
 
 fn reserve(paths: &HeadroomPaths, record: &QueueRecord, now: u64) -> Result<()> {
@@ -1658,6 +1680,11 @@ fn reserve(paths: &HeadroomPaths, record: &QueueRecord, now: u64) -> Result<()> 
         owner_state: record.owner_state.clone(),
         attempt_id: attempt_id(record)?,
         backend: record.backend.clone(),
+        selection: Some(Selection {
+            harness: record.harness.clone(),
+            model: record.model.clone(),
+            effort: record.effort.clone(),
+        }),
         owner: Some(process),
         resources: record.resources.clone(),
         state: AdmissionState::Reserved,
@@ -1671,6 +1698,10 @@ fn reserve(paths: &HeadroomPaths, record: &QueueRecord, now: u64) -> Result<()> 
             return Err(message(
                 "admission request conflicts with its durable receipt",
             ));
+        }
+        if existing.selection.is_none() {
+            existing.selection = receipt.selection;
+            write_receipt(paths, &existing)?;
         }
         if existing.state == AdmissionState::Retryable {
             existing.state = AdmissionState::Reserved;
@@ -2106,6 +2137,11 @@ fn dispatch_proves_never_started(paths: &HeadroomPaths, record: &QueueRecord) ->
         || !same_path(&receipt.owner_state, &record.owner_state)
         || receipt.attempt_id != attempt_id(record)?
         || receipt.resources != record.resources
+        || receipt.selection.as_ref().is_some_and(|selection| {
+            selection.harness != record.harness
+                || selection.model != record.model
+                || selection.effort != record.effort
+        })
         || receipt.backend != record.backend
         || !receipt
             .owner
@@ -3239,6 +3275,25 @@ mod tests {
         equivalent.owner_home = linked.clone();
         equivalent.owner_state = linked.join("state");
         assert!(same_receipt_identity(&receipt, &equivalent));
+        let mut updated = record.clone();
+        updated.model = "different".into();
+        assert!(reserve(&paths, &updated, 2).is_err());
+        let mut legacy = receipt.clone();
+        legacy.selection = None;
+        super::write_receipt(&paths, &legacy).unwrap();
+        assert_eq!(
+            super::admitted_selection(&paths, "request", "task", &record.owner_state).unwrap(),
+            None
+        );
+        reserve(&paths, &record, 3).unwrap();
+        assert_eq!(
+            super::admitted_selection(&paths, "request", "task", &record.owner_state).unwrap(),
+            receipt.selection
+        );
+        assert_eq!(
+            super::admitted_selection(&paths, "request", "other", &record.owner_state).unwrap(),
+            None
+        );
 
         let absolute = absolute_ps_identity(std::process::id()).expect("absolute ps identity");
         assert_eq!(absolute.pid, std::process::id());

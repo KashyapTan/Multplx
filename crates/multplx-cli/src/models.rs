@@ -120,6 +120,8 @@ pub(crate) fn apply_worker(
     settings: &HarnessConfig,
     state: &Path,
     queued: Option<&QueueRecord>,
+    paths: &multplx_backend::headroom::HeadroomPaths,
+    request_id: &str,
 ) -> Result<bool, String> {
     let explicit = request.overrides.harness;
     if !explicit {
@@ -131,8 +133,11 @@ pub(crate) fn apply_worker(
                 model: q.model.clone(),
                 effort: q.effort.clone(),
             })
+        } else if let Some(selection) = recorded(state, &request.id)? {
+            Some(selection)
         } else {
-            recorded(state, &request.id)?
+            multplx_backend::headroom::admitted_selection(paths, request_id, &request.id, state)
+                .map_err(|error| error.to_string())?
         };
         let selection = match frozen {
             Some(value) => value,

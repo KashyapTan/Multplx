@@ -2767,6 +2767,8 @@ fn queue_spawn(
         &settings,
         &context.state,
         queued.as_ref(),
+        &provisional_paths,
+        queued_request_id,
     )?;
     codex_launch_environment(&request.harness, std::env::var_os("CODEX_HOME").as_deref())?;
     if let Some(prior) = queued.and_then(|record| record.canonical_model) {
@@ -3710,23 +3712,18 @@ fn run_spawn(args: &[OsString]) -> i32 {
             OsString::from("--role"),
             OsString::from("sub-orchestrator"),
         ];
-        coordinator_args.push(OsString::from("--harness"));
-        coordinator_args.push(OsString::from(&harness));
-        coordinator_args.extend([
-            "--backend".into(),
-            backend.into(),
-            "--model".into(),
-            selected_model.into(),
-        ]);
-        if let Some(effort) =
-            option_value("--effort").or_else(|| defaults.map(|value| value.effort))
-        {
-            coordinator_args.extend(["--effort".into(), effort.into()]);
+        // Only forward caller-supplied selections. A synthesized --harness
+        // would bypass the frozen provider on coordinator recovery.
+        for name in ["--harness", "--backend", "--model", "--effort"] {
+            if let Some(value) = option_value(name) {
+                coordinator_args.push(OsString::from(name));
+                coordinator_args.push(OsString::from(value));
+            }
         }
         parse_args = coordinator_args;
         prepared_coordinator = Some(prepared);
     }
-    let default_harness = if args
+    let default_harness = if parse_args
         .iter()
         .any(|value| matches!(value.to_str(), Some("--daemon" | "--persistent")))
     {
@@ -3890,6 +3887,8 @@ fn run_spawn(args: &[OsString]) -> i32 {
         &settings,
         &context.state,
         queued.as_ref(),
+        &queued_paths,
+        &queued_request_id,
     ) {
         Ok(explicit) => explicit,
         Err(error) => {

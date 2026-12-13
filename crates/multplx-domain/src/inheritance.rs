@@ -1372,6 +1372,10 @@ mod tests {
         fs::create_dir_all(&source).unwrap();
         fs::create_dir_all(&destination).unwrap();
         for (name, value) in [
+            (
+                "models.json",
+                r#"{"worker":{"harness":"pi","model":"provider/m","effort":"low"}}"#,
+            ),
             ("subagent-harness", "codex\n"),
             ("persistent-subagent-harness", "claude opus high\n"),
             (
@@ -1384,6 +1388,7 @@ mod tests {
         let result = propagate_config(&source, &destination).unwrap();
         assert!(!result.failed);
         for name in [
+            "models.json",
             "subagent-harness",
             "persistent-subagent-harness",
             "subagent-dispatch.json",

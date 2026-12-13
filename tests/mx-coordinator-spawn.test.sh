@@ -370,22 +370,26 @@ test_stopped_idea_domain_binds_project_and_restarts_new_generation() {
 
 test_queued_request_replay_keeps_one_domain_and_home() {
   local first second before after
+  run_mx models set '{"worker":{"harness":"codex","model":"original","effort":"high"}}' >/dev/null || fail 'initial settings'
   first=$(MX_HEADROOM_API_CAPACITY=0 MX_HEADROOM_SKIP_QUEUE=0 \
     run_mx spawn queued-domain --sub-orchestrator --idea queued-idea \
       --scope 'wait for shared capacity' --request-id queued-domain-create \
-      --backend tmux --harness codex --json) || fail 'queued coordinator request failed'
+      --backend tmux --json) || fail 'queued coordinator request failed'
   printf '%s' "$first" | jq -e '.disposition == "queued" and .endpoint == null' >/dev/null \
     || fail 'capacity-limited coordinator did not report a queued result'
   before=$(find "$TMP_ROOT" -name '.mx-daemon-home' -print | sort)
+  run_mx models set '{"worker":{"harness":"claude","model":"sonnet","effort":"low"}}' >/dev/null || fail 'changed settings'
   second=$(MX_HEADROOM_API_CAPACITY=0 MX_HEADROOM_SKIP_QUEUE=0 \
     run_mx spawn queued-domain --sub-orchestrator --idea queued-idea \
       --scope 'wait for shared capacity' --request-id queued-domain-create \
-      --backend tmux --harness codex --json) || fail 'queued coordinator replay failed'
+      --backend tmux --json) || fail 'queued coordinator replay failed'
   printf '%s' "$second" | jq -e '.disposition == "queued" and .request_id == "queued-domain-create"' \
     >/dev/null || fail 'queued replay did not recover the same request'
   after=$(find "$TMP_ROOT" -name '.mx-daemon-home' -print | sort)
   [ "$before" = "$after" ] || fail 'queued replay created a duplicate private home'
   assert_absent "$HOME_DIR/state/queued-domain.meta" 'queued coordinator published a running task record'
+  assert_grep 'model=original' "$HOME_DIR/state/.dispatch-queue/queued-domain-create.request" 'queued coordinator changed model on retry'
+  run_mx models set '{}' >/dev/null || fail 'clear fixture defaults'
   # This case deliberately leaves a durable pending request. Settle it before
   # later cases share the same root admission queue; once it ages, coordinator
   # fairness correctly reserves the next slot and would make an unrelated

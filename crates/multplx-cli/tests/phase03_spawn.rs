@@ -1892,3 +1892,29 @@ fn model_defaults_apply_to_reviewers_and_explicit_provider_switches_start_clean(
         }
     }
 }
+
+#[test]
+fn model_defaults_after_interruption_keep_original_admission() {
+    let f = Fixture::new();
+    let cmux = install_fake_cmux(&f);
+    let config = f.home.join("config/models.json");
+    fs::write(
+        &config,
+        r#"{"worker":{"harness":"codex","model":"original","effort":"high"}}"#,
+    )
+    .unwrap();
+    let spawn = || cmux_spawn(&f, "task", Some("once"), &cmux);
+    f.refused(
+        run(spawn().env("MX_SPAWN_FAULT", "after-intent")),
+        "interruption after durable launch intent",
+    );
+    fs::write(
+        &config,
+        r#"{"worker":{"harness":"claude","model":"sonnet","effort":"medium"}}"#,
+    )
+    .unwrap();
+    success(&mut spawn());
+    let meta = fs::read_to_string(f.home.join("state/task.meta")).unwrap();
+    assert!(meta.contains("harness=codex\n"));
+    assert!(meta.contains("model=original\neffort=high\n"));
+}
