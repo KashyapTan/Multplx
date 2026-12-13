@@ -537,6 +537,44 @@ pub struct Dependency {
     pub owner_state: PathBuf,
 }
 
+/// Paths for a worker and any cross-provider descendants. Only these names
+/// cross the terminal boundary. Tokens and other environment values stay out.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderDirectories {
+    pub claude: Option<String>,
+    pub pi: Option<String>,
+    /// A non-Codex worker may later start Codex children. A Codex worker
+    /// keeps using its existing codex_home field for queue compatibility.
+    pub nested_codex: Option<String>,
+}
+
+impl ProviderDirectories {
+    pub fn entries<'a>(
+        &'a self,
+        codex_home: Option<&'a str>,
+    ) -> [(&'static str, Option<&'a str>); 3] {
+        [
+            ("CODEX_HOME", codex_home.or(self.nested_codex.as_deref())),
+            ("CLAUDE_CONFIG_DIR", self.claude.as_deref()),
+            ("PI_CODING_AGENT_DIR", self.pi.as_deref()),
+        ]
+    }
+    fn validate(&self, harness: &str) -> Result<()> {
+        if self.nested_codex.is_some() && harness == "codex" {
+            return Err(message("ambiguous queued Codex home"));
+        }
+        for (key, value) in self.entries(None) {
+            if let Some(path) = value
+                && (!Path::new(path).is_absolute() || path.contains('\0'))
+            {
+                return Err(message(format!("queued {key} requires an absolute path")));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct QueueRecord {
     /// Stable caller identity. Repeated submission with this ID must converge.
@@ -552,6 +590,7 @@ pub struct QueueRecord {
     pub harness: String,
     /// Explicit provider home frozen at submission, never the draining shell's home.
     pub codex_home: Option<String>,
+    pub directories: ProviderDirectories,
     pub model: String,
     pub effort: String,
     pub backend: String,
@@ -584,6 +623,7 @@ impl QueueRecord {
             project,
             harness: String::new(),
             codex_home: None,
+            directories: Default::default(),
             model: String::new(),
             effort: String::new(),
             backend: String::new(),
@@ -653,6 +693,12 @@ impl QueueRecord {
             text.push_str(&format!(
                 "codex_home={}\n",
                 serde_json::to_string(home).expect("provider home")
+            ));
+        }
+        if self.directories != ProviderDirectories::default() {
+            text.push_str(&format!(
+                "provider_directories={}\n",
+                serde_json::to_string(&self.directories).expect("provider paths")
             ));
         }
         if let Some(model) = &self.canonical_model {
@@ -727,6 +773,13 @@ impl QueueRecord {
             .copied()
             .unwrap_or_default()
             .to_owned();
+        let directories = fields
+            .get("provider_directories")
+            .map(|value| serde_json::from_str::<ProviderDirectories>(value))
+            .transpose()
+            .map_err(|_| message("invalid queued provider directories"))?
+            .unwrap_or_default();
+        directories.validate(&harness)?;
         let codex_home = fields
             .get("codex_home")
             .map(|value| serde_json::from_str::<String>(value))
@@ -848,6 +901,7 @@ impl QueueRecord {
             project,
             harness,
             codex_home,
+            directories,
             model,
             effort,
             backend,
@@ -1011,6 +1065,7 @@ fn valid_resource(value: &str) -> bool {
 }
 
 fn validate_record(paths: &HeadroomPaths, record: &QueueRecord) -> Result<()> {
+    record.directories.validate(&record.harness)?;
     if let Some(home) = &record.codex_home
         && (record.harness != "codex" || !Path::new(home).is_absolute())
     {
@@ -2264,11 +2319,11 @@ fn bind_queued_launch_environment(command: &mut Command, record: &QueueRecord) -
         .env("MX_PROJECTS_OVERRIDE", record.owner_home.join("projects"))
         .env("MX_CONFIG_OVERRIDE", record.owner_home.join("config"));
     // The durable record, not this observer's environment, owns provider context.
-    if record.harness == "codex" {
-        if let Some(home) = &record.codex_home {
-            command.env("CODEX_HOME", home);
+    for (name, directory) in record.directories.entries(record.codex_home.as_deref()) {
+        if let Some(path) = directory {
+            command.env(name, path);
         } else {
-            command.env_remove("CODEX_HOME");
+            command.env_remove(name);
         }
     }
     let parent = queued_parent_identity(record)?;
@@ -2608,6 +2663,7 @@ mod tests {
             project: "/tmp/project".into(),
             harness: "codex".into(),
             codex_home: None,
+            directories: Default::default(),
             model: "default".into(),
             effort: "default".into(),
             backend: "tmux".into(),
@@ -2682,6 +2738,44 @@ mod tests {
             multplx_core::filesystem::atomic_replace(&path, &record.render(), 0o600).unwrap();
             assert!(QueueRecord::parse(&path, "invalid").is_err());
         }
+    }
+
+    #[test]
+    fn provider_directories_survive_queue_and_clear_the_draining_process() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = paths(&temp);
+        let path = temp.path().join("context.request");
+        let mut record = admission_record(&paths, "context", "worker");
+        record.harness = "pi".into();
+        for pinned in [true, false] {
+            record.directories = super::ProviderDirectories {
+                claude: pinned.then(|| "/a b".into()),
+                pi: pinned.then(|| "/pi".into()),
+                nested_codex: pinned.then(|| "/nested".into()),
+            };
+            multplx_core::filesystem::atomic_replace(&path, &record.render(), 0o600).unwrap();
+            let replay = QueueRecord::parse(&path, "context").unwrap();
+            let mut command = std::process::Command::new("/bin/sh");
+            command
+                .args([
+                    "-c",
+                    r#"printf '%s' "$CLAUDE_CONFIG_DIR:$PI_CODING_AGENT_DIR:$CODEX_HOME""#,
+                ])
+                .env("CLAUDE_CONFIG_DIR", "/wrong")
+                .env("PI_CODING_AGENT_DIR", "/wrong")
+                .env("CODEX_HOME", "/wrong");
+            super::bind_queued_launch_environment(&mut command, &replay).unwrap();
+            let output = command.output().unwrap();
+            assert!(output.status.success());
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                if pinned { "/a b:/pi:/nested" } else { "::" }
+            );
+        }
+        record.directories.nested_codex = Some("/nested".into());
+        assert!(record.directories.validate("codex").is_err());
+        record.directories.pi = Some("relative".into());
+        assert!(validate_record(&paths, &record).is_err());
     }
 
     #[test]

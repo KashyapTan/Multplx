@@ -290,8 +290,9 @@ Codex Desktop event delivery is unverified and is not automatically activated by
 Queue activation also requires the tracked native SessionStart `--register` handshake to publish a readiness receipt matching the exact thread, `CODEX_HOME` and live session-lock owner.
 Complete the provider's native one-time hook trust review when prompted; skipped review or disabled hooks retain bounded foreground supervision, and the integration does not override disabled hooks or change private trust state.
 Managed primary and worker Codex launches use one canonical CLI hook bundle covering primary registration, Stop delivery, SessionEnd cleanup and task-guarded worker handlers.
-Managed Codex workers retain the caller's explicit absolute `CODEX_HOME` across terminal launches and deferred dispatch, so provider configuration and native hook approvals stay with the selected Codex home.
-An absent or empty caller value uses Codex's default home; unrelated provider environments are not copied into the worker launch.
+Managed launches preserve explicit absolute `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and `PI_CODING_AGENT_DIR` paths across terminal sessions, deferred dispatch and nested assignments.
+The launcher clears stale terminal overrides when the initiating process supplies no path.
+This mechanism records only directory paths and never copies authentication tokens.
 The first primary native review includes that bundle alongside any separately loaded project hooks; standing and nested workers using the same installed runtime reuse its native session-flag identity across working directories.
 The bundle fingerprints the deployed observer, merge-check, idle bridge, turn-end and watcher adapters.
 An installed runtime whose executable matches the running launcher uses a build identity covering Rust dispatch, supervision, shared runtime sources, pinned dependencies and target configuration.

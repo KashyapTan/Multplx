@@ -1869,11 +1869,22 @@ fn model_defaults_apply_to_reviewers_and_explicit_provider_switches_start_clean(
         fs::write(f.home.join("config/models.json"),r#"{"worker":{"harness":"claude","model":"sonnet","effort":"high"},"researcher":{"harness":"cursor","model":"composer","effort":"medium"}}"#).unwrap();
         for provider in ["codex", "agent", "pi", "claude"] {
             let path = f.fake.join(provider);
-            fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+            fs::write(&path, r#"#!/bin/sh
+printf '%s\n' "${CLAUDE_CONFIG_DIR:-unset}" "${PI_CODING_AGENT_DIR:-unset}" "${CODEX_HOME:-unset}" > "$MX_HOME/profiles"
+"#).unwrap();
             fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
         }
         let cmux = install_fake_cmux(&f);
-        success(cmux_spawn(&f, "task", None, &cmux).args(&args));
+        let mut cmd = cmux_spawn(&f, "task", None, &cmux);
+        for name in ["CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "CODEX_HOME"] {
+            cmd.env_remove(name);
+        }
+        if harness != "codex" {
+            cmd.env("CLAUDE_CONFIG_DIR", "/tmp/Claude's home")
+                .env("PI_CODING_AGENT_DIR", "/tmp/pi home")
+                .env("CODEX_HOME", "/tmp/nested");
+        }
+        success(cmd.args(&args));
         let meta = fs::read_to_string(f.home.join("state/task.meta")).unwrap();
         for field in [
             format!("harness={harness}"),
@@ -1883,6 +1894,24 @@ fn model_defaults_apply_to_reviewers_and_explicit_provider_switches_start_clean(
             assert!(meta.lines().any(|line| line == field), "{field} {args:?}");
         }
         let script = fs::read_to_string(f.fake.join("launch-script")).unwrap();
+        success(
+            Command::new("/bin/sh")
+                .arg(f.fake.join("launch-script"))
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("CLAUDE_CONFIG_DIR", "/stale/claude")
+                .env("PI_CODING_AGENT_DIR", "/stale/pi")
+                .env("CODEX_HOME", "/stale/codex"),
+        );
+        let profiles = fs::read_to_string(f.home.join("profiles")).unwrap();
+        assert_eq!(
+            profiles,
+            if harness == "codex" {
+                "unset\nunset\nunset\n"
+            } else {
+                "/tmp/Claude's home\n/tmp/pi home\n/tmp/nested\n"
+            }
+        );
         match harness {
             "codex" => assert!(!script.contains("--model ")),
             "claude" => assert!(script.contains(&format!("--model '{model}' --effort '{effort}'"))),

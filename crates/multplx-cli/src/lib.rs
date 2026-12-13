@@ -2616,15 +2616,7 @@ fn admission_record(
         ),
     ]);
     resources.extend(additional_resources.clone());
-    let explicit_codex_home = std::env::var_os("CODEX_HOME");
-    codex_launch_environment(&request.harness, explicit_codex_home.as_deref())?;
-    let codex_home = if request.harness == "codex" {
-        explicit_codex_home
-            .filter(|home| !home.is_empty())
-            .map(|home| home.into_string().expect("validated provider home"))
-    } else {
-        None
-    };
+    let (codex_home, directories) = provider_directories(&request.harness)?;
     let record = QueueRecord {
         request_id,
         task_id: request.id.clone(),
@@ -2637,6 +2629,7 @@ fn admission_record(
         project: request.project.to_string_lossy().into_owned(),
         harness: request.harness.clone(),
         codex_home,
+        directories,
         model: request.model.clone(),
         effort: request.effort.clone(),
         backend: request.backend.clone(),
@@ -2802,7 +2795,7 @@ fn queue_spawn(
         &provisional_paths,
         queued_request_id,
     )?;
-    codex_launch_environment(&request.harness, std::env::var_os("CODEX_HOME").as_deref())?;
+    provider_directories(&request.harness)?;
     if let Some(prior) = queued.and_then(|record| record.canonical_model) {
         request.binding = Some(multplx_domain::lifecycle::subagent_model::read_meta(
             id,
@@ -3330,24 +3323,46 @@ fn launch_environment_block(
     Ok(environment.join(" "))
 }
 
-// Terminal backends start a separate shell; their server environment is not
-// the initiating provider context. Carry only the explicit Codex home, so its
-// config, auth and native hook consent remain under the same provider owner.
-fn codex_launch_environment(harness: &str, home: Option<&OsStr>) -> Result<String, String> {
-    if harness != "codex" {
-        return Ok(String::new());
-    }
+// Only absolute provider paths are portable across worker and nested homes.
+fn provider_directory(key: &str, home: Option<&OsStr>) -> Result<Option<String>, String> {
     let Some(home) = home.filter(|value| !value.is_empty()) else {
-        return Ok(String::new());
+        return Ok(None);
     };
-    let home = Path::new(home);
-    if !home.is_absolute() {
-        return Err("explicit CODEX_HOME must be absolute for a managed Codex launch".into());
+    if !Path::new(home).is_absolute() {
+        return Err(format!(
+            "explicit {key} must be absolute for a managed launch"
+        ));
     }
     let home = home
         .to_str()
-        .ok_or("launch CODEX_HOME is not valid UTF-8")?;
-    Ok(launch_environment("CODEX_HOME", home))
+        .ok_or_else(|| format!("launch {key} is not valid UTF-8"))?;
+    Ok(Some(home.into()))
+}
+
+fn provider_directories(
+    harness: &str,
+) -> Result<
+    (
+        Option<String>,
+        multplx_backend::headroom::ProviderDirectories,
+    ),
+    String,
+> {
+    let directory = |name: &str| provider_directory(name, std::env::var_os(name).as_deref());
+    let codex = directory("CODEX_HOME")?;
+    let (codex_home, nested_codex) = if harness == "codex" {
+        (codex, None)
+    } else {
+        (None, codex)
+    };
+    Ok((
+        codex_home,
+        multplx_backend::headroom::ProviderDirectories {
+            claude: directory("CLAUDE_CONFIG_DIR")?,
+            pi: directory("PI_CODING_AGENT_DIR")?,
+            nested_codex,
+        },
+    ))
 }
 
 fn private_home_environment(home: &Path, runtime_root: &Path) -> Result<String, String> {
@@ -3928,15 +3943,10 @@ fn run_spawn(args: &[OsString]) -> i32 {
             return 1;
         }
     };
-    let provider_environment =
-        match codex_launch_environment(&request.harness, std::env::var_os("CODEX_HOME").as_deref())
-        {
-            Ok(environment) => environment,
-            Err(error) => {
-                eprintln!("error: {error}");
-                return 1;
-            }
-        };
+    if let Err(error) = provider_directories(&request.harness) {
+        eprintln!("error: {error}");
+        return 1;
+    }
     if !matches!(
         request.harness.as_str(),
         "codex" | "claude" | "pi" | "cursor"
@@ -5688,18 +5698,31 @@ fn run_spawn(args: &[OsString]) -> i32 {
         } else {
             String::new()
         };
+        // A reused terminal server can carry stale paths for any provider.
+        // Rebuild the allowlisted directory context from this admission.
+        for (name, path) in admission_record
+            .directories
+            .entries(admission_record.codex_home.as_deref())
+        {
+            if let Some(path) = path {
+                common_environment.push(' ');
+                common_environment.push_str(&launch_environment(name, path));
+            }
+        }
         let environment = match request.harness.as_str() {
-            "codex" => format!(
-                "{common_environment} {provider_environment} MX_CODEX_IDLE_CLI=1 MX_CODEX_SHARED_WORKER_HOOKS=1"
-            ),
+            "codex" => {
+                format!("{common_environment} MX_CODEX_IDLE_CLI=1 MX_CODEX_SHARED_WORKER_HOOKS=1")
+            }
             "claude" => format!("{common_environment} CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false"),
             _ => common_environment,
         };
-        let unset_environment: &[&str] = if request.harness == "codex" {
-            &["CODEX_HOME", "CODEX_THREAD_ID", "CODEX_SESSION_ID"]
-        } else {
-            &[]
-        };
+        let unset_environment: &[&str] = &[
+            "CLAUDE_CONFIG_DIR",
+            "PI_CODING_AGENT_DIR",
+            "CODEX_HOME",
+            "CODEX_THREAD_ID",
+            "CODEX_SESSION_ID",
+        ];
         let launch = match request.harness.as_str() {
             "codex" => format!(
                 "{harness_word} {codex_mcp}{codex_native_hooks}{model}{codex_effort}--dangerously-bypass-approvals-and-sandbox {brief_command}"
@@ -9734,31 +9757,32 @@ mod tests {
     }
 
     #[test]
-    fn codex_provider_home_is_explicit_scoped_and_shell_quoted() {
+    fn explicit_provider_paths_must_be_absolute_utf8_and_shell_quoted() {
         use std::os::unix::ffi::OsStrExt;
-        assert_eq!(codex_launch_environment("codex", None).unwrap(), "");
-        assert_eq!(
-            codex_launch_environment("codex", Some(OsStr::new(""))).unwrap(),
-            ""
-        );
-        assert_eq!(
-            codex_launch_environment("claude", Some(OsStr::new("relative"))).unwrap(),
-            ""
-        );
-        assert_eq!(
-            codex_launch_environment("codex", Some(OsStr::new("/tmp/Codex's home"))).unwrap(),
-            "CODEX_HOME='/tmp/Codex'\\''s home'"
-        );
-        assert!(
-            codex_launch_environment("codex", Some(OsStr::new("relative")))
-                .unwrap_err()
-                .contains("must be absolute")
-        );
-        assert!(
-            codex_launch_environment("codex", Some(OsStr::from_bytes(&[b'/', 0xff])))
-                .unwrap_err()
-                .contains("not valid UTF-8")
-        );
+        for name in ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR"] {
+            assert_eq!(provider_directory(name, None).unwrap(), None);
+            assert_eq!(
+                provider_directory(name, Some(OsStr::new(""))).unwrap(),
+                None
+            );
+            let path = provider_directory(name, Some(OsStr::new("/tmp/Codex's home")))
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                launch_environment(name, &path),
+                format!("{name}='/tmp/Codex'\\''s home'")
+            );
+            assert!(
+                provider_directory(name, Some(OsStr::new("relative")))
+                    .unwrap_err()
+                    .contains("must be absolute")
+            );
+            assert!(
+                provider_directory(name, Some(OsStr::from_bytes(&[b'/', 0xff])))
+                    .unwrap_err()
+                    .contains("not valid UTF-8")
+            );
+        }
     }
 
     #[test]
