@@ -186,8 +186,8 @@ private struct UsagePanel: View {
                 }
                 UsageChart(series: series).id(period)
                 VStack(alignment: .leading, spacing: 4) {
-                    if !series.totals.costDetails.isEmpty {
-                        Text(series.totals.costDetails)
+                    if series.totals.unpriced > 0 || (series.totals.estimated != nil && series.totals.reported != nil) {
+                        Text("\(period) days  ·  " + series.totals.costDetails)
                     }
                     Text("Local history can include other workspaces. USD estimates use API rates. Check your provider for actual charges.")
                 }
@@ -229,8 +229,8 @@ private struct UsagePanel: View {
     private var cursorImport: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                Link(destination: URL(string: "https://cursor.com/dashboard/usage")!) {
-                    AstraLabel("Cursor dashboard", icon: "arrow-up-right")
+                if let dashboard = URL(string: "https://cursor.com/dashboard/usage") {
+                    Link(destination: dashboard) { AstraLabel("Cursor dashboard", icon: "arrow-up-right") }
                 }
                 Spacer()
                 if cursorCSV != nil { ProgressView().controlSize(.small) }

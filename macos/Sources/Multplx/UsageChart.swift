@@ -91,8 +91,12 @@ struct UsageChart: View {
         let ticks = (0...4).map { last * $0 / 4 }
         return Chart(series.points) { point in
             if let value = metric.value(point.amounts) {
-                BarMark(x: .value("Day", Double(point.index) + 0.5),
-                        y: .value(metric.title(series.totals), value), width: .ratio(0.72))
+                // An isolated observation has no neighboring x values from
+                // which Charts can infer a bar width. Use calendar-day edges.
+                RectangleMark(xStart: .value("Day", Double(point.index) + 0.14),
+                              xEnd: .value("Day", Double(point.index) + 0.86),
+                              yStart: .value(metric.title(series.totals), 0.0),
+                              yEnd: .value(metric.title(series.totals), value))
                     .cornerRadius(count > 30 ? 2 : 4)
                     .foregroundStyle(AstraStyle.text.opacity(point.index == index ? 1 : contrast == .increased ? 0.76 : 0.52))
                     .accessibilityLabel(point.label)
@@ -176,8 +180,8 @@ struct UsageChart: View {
 
     private func daySummary(_ amounts: UsageAmounts) -> String {
         var parts = [String]()
-        if let tokens = amounts.tokens { parts.append("\(tokens.formatted()) tokens") }
-        if let tools = amounts.tools { parts.append("\(tools.formatted()) tool calls") }
+        if let tokens = amounts.tokens { parts.append(tokens == 1 ? "1 token" : "\(tokens.formatted()) tokens") }
+        if let tools = amounts.tools { parts.append(tools == 1 ? "1 tool call" : "\(tools.formatted()) tool calls") }
         return parts.joined(separator: "  ·  ")
     }
 
