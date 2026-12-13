@@ -30,6 +30,17 @@ fn command(base: &Path) -> Command {
         .env("MX_HOME", base.join("home"))
         .env("MX_ROOT_OVERRIDE", base.join("runtime"))
         .current_dir(base);
+    // The fixture cwd is deleted after every test. Keep cargo-llvm-cov's
+    // profiles in the build tree while the rest of the environment stays isolated.
+    if let Some(path) = std::env::var_os("LLVM_PROFILE_FILE").map(PathBuf::from)
+        && path.is_absolute()
+        && path.extension().is_some_and(|ext| ext == "profraw")
+        && path
+            .parent()
+            .is_some_and(|dir| Path::new(env!("CARGO_BIN_EXE_mx")).starts_with(dir))
+    {
+        command.env("LLVM_PROFILE_FILE", path);
+    }
     command
 }
 fn success(output: Output) -> String {
@@ -350,4 +361,74 @@ fn only_the_bound_project_controls_shared_skill_discovery() {
             assert_eq!(skill(&worker, name)["enabled"], enabled);
         }
     }
+}
+
+#[test]
+fn default_listing_keeps_local_skills_and_warns_when_project_registry_is_corrupt() {
+    let temp = fixture();
+    let root = temp.path();
+    create(root, "home/.agents/skills", "available");
+    create(root, "home/.agents/skills", "hidden");
+    let broken = create(root, "home/.agents/skills", "invalid");
+    fs::write(broken.join("SKILL.md"), "missing header").unwrap();
+    let registry = root.join("home/data/projects.json");
+    fs::write(&registry, "not JSON").unwrap();
+    let initial: Value = serde_json::from_str(&success(
+        command(root).args(["skills", "--json"]).output().unwrap(),
+    ))
+    .unwrap();
+    let hidden = skill(&initial, "hidden")["id"].as_str().unwrap();
+    assert!(
+        initial["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("Project registry unavailable")
+    );
+    let output = command(root)
+        .args(["skills", "disable", hidden])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Project registry unavailable"));
+    let text = success(output);
+    assert!(text.contains("enabled  home  available"));
+    assert!(text.contains("disabled  home  hidden"));
+    assert!(text.contains("invalid  home  invalid"));
+    assert_eq!(fs::read_to_string(&registry).unwrap(), "not JSON");
+    let prefs = root.join("home/config/skills.json");
+    let before = fs::read(&prefs).unwrap();
+    let invalid = skill(&initial, "invalid")["id"].as_str().unwrap();
+    let failure = command(root)
+        .args(["skills", "enable", invalid])
+        .output()
+        .unwrap();
+    assert_eq!(failure.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("Missing YAML"));
+    assert_eq!(fs::read(prefs).unwrap(), before);
+}
+
+#[test]
+fn invalid_worker_scope_and_linked_preferences_do_not_fall_back_to_unscoped_data() {
+    let temp = fixture();
+    let root = temp.path();
+    create(root, "home/.agents/skills", "private");
+    let bad_scope = command(root)
+        .env("MX_TASK_ID", "worker")
+        .env("MX_SKILL_SCOPE", "malformed")
+        .args(["skills", "list", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(bad_scope.status.code(), Some(2));
+    assert!(bad_scope.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&bad_scope.stderr).contains("Invalid skill project scope"));
+    let external = root.join("external");
+    fs::write(&external, r#"{"disabled":[]}"#).unwrap();
+    symlink(&external, root.join("home/config/skills.json")).unwrap();
+    let failure = command(root)
+        .args(["skills", "add", "home/.agents/skills/private"])
+        .output()
+        .unwrap();
+    assert_eq!(failure.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("Expected a regular file"));
+    assert_eq!(fs::read_to_string(external).unwrap(), r#"{"disabled":[]}"#);
+    assert!(!root.join("home/config/skills").exists());
 }
