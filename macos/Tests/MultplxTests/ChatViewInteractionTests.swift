@@ -1,0 +1,89 @@
+import SwiftUI
+import Testing
+@testable import Multplx
+
+@Test @MainActor func mountedChatPreservesRejectedPrimaryDraftDuringAnIndependentWorkerSend() async throws {
+    let fixture = try ChatProviderFixture()
+    try await fixture.bind(webSocket: true)
+    let controller = ChatController(environment: fixture.environment)
+    defer { controller.configure(home: nil) }
+    controller.configure(home: fixture.home)
+    try #require(await chatEventually { controller.status == .ready && controller.messages.count == 2 })
+
+    let data = Data("""
+    {"snapshot":{"mx_home":"/fixture","portfolio":{"schema":"mx-portfolio.v1","tasks":[
+      {"key":"/fixture#task:review","id":"review","title":"Fixture review","state":"running","role":"implementer",
+       "owner":{"home":"/fixture","state":"/fixture/state"},"brief":{"revision":2},
+       "attempt":{"id":"attempt-review","generation":1},
+       "sessions":[{"provider":"tmux","endpoint":"session:review","current":true,"attempt_id":"attempt-review"}]}
+    ]}}}
+    """.utf8)
+    let snapshot = try PortfolioSnapshot.decode(data)
+    let worker = try #require(snapshot.tasks.first)
+    let target = WorkerChatTarget(task: worker, statePath: nil)
+    @Bindable var workspace = Workspace(demo: true)
+    var primaryDraft = false
+    var workerMessages: [String] = []
+    let view = HostedView(ChatView(
+        controller: controller, snapshot: snapshot, sidebarVisible: .constant(true), project: .constant(nil),
+        showAgents: { _ in }, refresh: {}, onWorkerMessage: { text, recipient, files in
+            guard case .managedTask(let task) = recipient else {
+                Issue.record("Worker draft was sent to the primary conversation")
+                return
+            }
+            #expect(files.isEmpty)
+            #expect(task.chatRoute?.endpoint == "session:review")
+            workerMessages.append(text)
+        }, extendsTitlebar: false, isSelected: true,
+        hasDraft: Binding(get: { primaryDraft }, set: { primaryDraft = $0 }), selection: $workspace.chatSelection
+    ).environmentObject(controller).environment(workspace.store), width: 880, height: 590)
+    defer { view.close() }
+    func editor(_ id: String) -> NSTextView? {
+        view.views(NSTextView.self).first { $0.accessibilityIdentifier() == id && $0.isEditable }
+    }
+    func enter(_ message: String, in field: NSTextView) {
+        field.insertText(message, replacementRange: NSRange(location: 0, length: field.string.utf16.count))
+    }
+    func send(_ field: NSTextView, primary: Bool) throws {
+        view.host.layoutSubtreeIfNeeded()
+        let bounds = field.convert(field.bounds, to: view.host)
+        let point = primary ? CGPoint(x: bounds.maxX - 11, y: bounds.maxY + 30)
+                            : CGPoint(x: bounds.maxX + 23, y: bounds.midY)
+        try view.click(point)
+    }
+
+    try await view.wait(for: "primary editor") { editor("chat-composer") != nil }
+    let root = try #require(editor("chat-composer"))
+    enter("rejected", in: root)
+    try await view.wait(for: "edited primary") { primaryDraft }
+    try send(root, primary: true)
+    try await view.wait(for: "rejected request") {
+        fixture.calls("turn/start").count == 1 && !controller.sendingMessage && root.isEditable
+    }
+    #expect(root.string == "rejected")
+    #expect(primaryDraft)
+    let switched = workspace.chatSelection.select(target)
+    try #require(switched)
+    try await view.wait(for: "worker editor") { editor("worker-composer") != nil }
+    let agent = try #require(editor("worker-composer"))
+    #expect(!root.isEditable)
+    #expect(agent.string.isEmpty)
+    enter("Review the result", in: agent)
+    try await view.wait(for: "worker draft") { workspace.chatSelection.hasWorkerDraft }
+    try send(agent, primary: false)
+    try await view.wait(for: "accepted worker message") { !workspace.chatSelection.hasWorkerDraft }
+    #expect(workerMessages == ["Review the result"])
+    #expect(fixture.calls("turn/start").count == 1)
+
+    workspace.chatSelection.showPrimary()
+    try await view.wait(for: "restored primary") { editor("chat-composer") === root }
+    #expect(root.string == "rejected")
+    enter("Send from the Mac app", in: root)
+    try send(root, primary: true)
+    try await view.wait(for: "streamed primary reply") {
+        controller.messages.last?.text == "Streamed reply from the fixture." && !primaryDraft
+    }
+    #expect(root.string.isEmpty)
+    #expect(fixture.calls("turn/start").count == 2)
+    #expect(!controller.messages.contains { $0.text == "Review the result" })
+}
