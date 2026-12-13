@@ -55,13 +55,16 @@ setup="$app/Contents/Resources/RuntimeSetup.sh"
 bash "$setup" install
 "$XDG_BIN_HOME/multplx" paths | grep -Fx "home=$runtime_home"
 bash "$setup" upgrade </dev/null
-"$XDG_BIN_HOME/mx" spawn --help >/dev/null
+for command in spawn models usage mcp skills; do
+  "$XDG_BIN_HOME/mx" "$command" --help >/dev/null
+done
 cmp "$XDG_BIN_HOME/mx" "$XDG_BIN_HOME/multplx"
 
 if [[ $swift_tests == true ]]; then
   export MX_MAC_TEST_RUNTIME_HOME="$runtime_home"
   export MX_MAC_TEST_NESTED_HOME="$scratch/nested"
   export MX_MACOS_EXECUTABLE="$XDG_BIN_HOME/mx"
+  export MX_MODEL_TEST_EXECUTABLE="$MX_MACOS_EXECUTABLE"
   export MX_VIZ_IDLE_SECS=30
   export MX_VIZ_REFRESH_SECS=1
   "$directory/../tests/fixtures/viz/nested-portfolio-home.sh" "$runtime_home" "$scratch/child" "$MX_MAC_TEST_NESTED_HOME"

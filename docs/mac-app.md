@@ -92,6 +92,32 @@ The separate signed UI bundle stays in `macos/dist/coverage` and is never used f
 )
 ```
 
+## Workspace settings
+
+Press Command-Comma or click **Workspace settings** in the toolbar.
+Use the sidebar or press Option-Command with a number to switch sections.
+In a narrow view, hover over an icon to see its name and shortcut.
+Press Escape or choose **Done** to return to your workspace.
+
+| Number | Section | What you can do |
+| --- | --- | --- |
+| 1 | Workspace | Choose the orchestrator model, inspect diagnostics or review a runtime upgrade. |
+| 2 | Projects | Register local repositories and organize service groups. |
+| 3 | Models | Connect provider CLIs and set [defaults](configuration.md#model-defaults-for-new-conversations-and-assignments) for the orchestrator, workers and researchers. |
+| 4 | Usage | Compare [recorded usage](workspace-entry.md#provider-usage) and available quota reports across providers. |
+| 5 | MCP | Inspect [MCP servers](configuration.md#mcp-servers-in-settings) and manage entries in selected provider profiles. |
+| 6 | Skills | Find skills by source, change which ones are offered and import local skills. |
+| 7 | Local tools | Check runtime dependencies and install missing tools with Homebrew. |
+| 8 | Chat appearance | Set reading width and text size. |
+| 9 | Notifications | Control alerts and preview menu bar activity. |
+| 0 | Menu bar | Restore the status item or open workspace activity. |
+
+Choose **Models** to check sign-in status and review installation options for Codex, Claude, Cursor and Pi.
+New model defaults apply to future launches.
+Keep the current chat open to continue using its existing settings.
+If the installed runtime lacks a settings command, save your work and choose **Workspace** then **Review upgrade and cleanup**.
+See [terminal commands](commands.md#configure-models-usage-mcp-and-skills) for the same settings from the command line.
+
 ## First launch
 
 The app shares the operational home used by your installed `multplx` command.
@@ -100,7 +126,7 @@ If installation needs attention, **Workspace settings** shows the installer's me
 The runtime uses Git, GitHub CLI, and `jq`.
 Install `tmux` to let the app manage a detached session that can run while its windows are closed.
 Without `tmux`, **Start Fresh** can open the provider in Terminal.
-Workspace settings can install missing tools with Homebrew and install or sign in to Codex.
+In [Workspace settings](#workspace-settings), **Local tools** covers dependencies and **Models** covers provider installation and sign-in.
 Install and sign in to your chosen provider’s CLI before starting a conversation.
 
 Multplx locates your home through the installed launcher and reconnects to a verified primary session when one is running.
