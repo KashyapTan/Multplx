@@ -382,6 +382,7 @@ final class ChatUITests: WorkspaceUITestCase {
         }
 
         checkChatHeader()
+        try checkNavigationAppearance(window: window, dark: dark)
         try checkTitleBar("Chat")
         window.buttons["chat-sidebar-toggle"].click()
         XCTAssertTrue(mark.waitForNonExistence(timeout: 5))
@@ -427,6 +428,47 @@ final class ChatUITests: WorkspaceUITestCase {
         XCTAssertFalse(title.exists)
         app.typeKey("1", modifierFlags: .command)
         checkChatHeader()
+    }
+
+    @MainActor
+    private func checkNavigationAppearance(window: XCUIElement, dark: Bool) throws {
+        let chat = window.buttons["workspace-tab-chat"]
+        let agents = window.buttons["workspace-tab-agents"]
+        let tasks = window.buttons["workspace-tab-tasks"]
+        let bounds = window.frame
+        let console = window.buttons["chat-console"]
+        agents.hover()
+        let shot = window.screenshot()
+        captureChat(shot, name: "Chat · hover Agents · " + (dark ? "dark" : "light"))
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: shot.pngRepresentation))
+        let scale = CGFloat(bitmap.pixelsWide) / bounds.width
+        func sample(_ x: Int, _ y: Int) throws -> CGFloat {
+            try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)).redComponent
+        }
+        func fill(_ tab: XCUIElement) throws -> CGFloat {
+            let frame = tab.frame
+            let value = try sample(Int((frame.minX - bounds.minX + 5) * scale),
+                                   Int((frame.midY - bounds.minY) * scale))
+            return dark ? value : 1 - value
+        }
+        XCTAssertTrue(chat.isSelected)
+        XCTAssertFalse(agents.isSelected)
+        let hover = try fill(agents)
+        XCTAssertGreaterThan(try fill(chat), hover + 0.01)
+        XCTAssertGreaterThan(hover, try fill(tasks) + 0.01)
+
+        // The header is one tonal band. At either boundary there must be no
+        // extra bright or dark stroke outside the two adjacent background tones.
+        let x = Int((bounds.width - 180) * scale)
+        let middle = Int((console.frame.midY - bounds.minY) * scale)
+        let radius = Int(30 * scale)
+        let header = try sample(x, middle)
+        let body = try sample(x, middle + radius)
+        XCTAssertGreaterThan(abs(header - body), 0.008)
+        let allowed = (min(header, body) - 0.006) ... (max(header, body) + 0.006)
+        for y in middle - radius ... middle + radius {
+            XCTAssertTrue(allowed.contains(try sample(x, y)), "Unexpected Chat header rule at row \(y)")
+        }
     }
 
     @MainActor
