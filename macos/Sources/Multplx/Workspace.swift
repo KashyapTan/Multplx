@@ -428,6 +428,8 @@ private struct WorkspaceNavigation: View {
         }
         .padding(3)
         .background(AstraStyle.hover.opacity(0.55), in: RoundedRectangle(cornerRadius: 11))
+        // At narrow widths the adjustable Tasks split can pass behind the tabs.
+        .background(AstraStyle.base, in: RoundedRectangle(cornerRadius: 11))
         .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(AstraStyle.line).allowsHitTesting(false))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Workspace navigation")
