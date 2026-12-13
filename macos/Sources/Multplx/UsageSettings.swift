@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -8,11 +9,14 @@ import UniformTypeIdentifiers
 
 struct UsageSettings: View {
     let workspace: Workspace
+    var readCodex: (@MainActor (URL) async throws -> CodexUsageSnapshot?)?
     @State var filters = UsageFilters()
 
     var body: some View {
         let home = workspace.demo ? nil : workspace.home
-        UsagePanel(home: home, environment: workspace.settingsEnvironment, cache: workspace.usageCache, filters: filters).id(home)
+        UsagePanel(home: home, environment: workspace.settingsEnvironment, cache: workspace.usageCache,
+                   chat: workspace.chat, readCodex: readCodex ?? workspace.chat.currentCodexUsage,
+                   filters: filters).id(home)
     }
 }
 
@@ -20,6 +24,13 @@ private struct UsagePanel: View {
     let home: URL?
     let environment: [String: String]
     let cache: UsageCache
+    let chat: ChatController
+    let readCodex: @MainActor (URL) async throws -> CodexUsageSnapshot?
+    @State private var codexRequest = 0
+    @State private var fetchingLimits = false
+    @State private var live: CodexUsageSnapshot?
+    @State private var checkedAt: Date?
+    @State private var liveUnavailable = false
     @Bindable var filters: UsageFilters
     @State private var report: UsageReport?
     @State private var error: String?
@@ -45,9 +56,14 @@ private struct UsagePanel: View {
                     .labelsHidden().fixedSize().accessibilityIdentifier("usage-provider")
                 }
                 if home != nil {
-                    Button { cache.clear(); refreshID += 1 } label: { AstraIcon("rotate-cw") }
-                        .accessibilityLabel("Refresh usage").help("Refresh usage")
-                        .disabled(refreshing || cursorCSV != nil)
+                    Button {
+                        cache.clear()
+                        refreshID += 1
+                        if includesCodex { codexRequest += 1 }
+                    } label: { AstraIcon("rotate-cw") }
+                    .accessibilityLabel("Refresh usage")
+                    .help(includesCodex ? "Refresh local usage and request limits from the connected Codex session" : "Refresh local usage")
+                    .disabled(refreshing || fetchingLimits || cursorCSV != nil)
                 }
             }
             ScrollView {
@@ -62,6 +78,17 @@ private struct UsagePanel: View {
                     }
                     if let error {
                         AstraLabel(error, icon: "circle-alert").textSelection(.enabled)
+                    }
+                    if includesCodex {
+                        if fetchingLimits {
+                            Text("Checking Codex limits…").foregroundStyle(AstraStyle.muted)
+                        } else if liveUnavailable {
+                            AstraLabel("Live Codex limits unavailable. Only local records are shown.", icon: "circle-info")
+                                .foregroundStyle(AstraStyle.muted).font(.system(size: 13))
+                        }
+                        if let live {
+                            limitCard("Codex", plan: live.plan, windows: live.limits, checked: checkedAt, spend: live.spend)
+                        }
                     }
                     if let report {
                         let series = report.series(providerID: providerID, period: period, cursor: cache.imported?.providers.first)
@@ -89,6 +116,28 @@ private struct UsagePanel: View {
             }
             refreshing = false
         }
+        // Only the explicit Refresh action may contact a provider. Keep the
+        // reply scoped to the account and connection that supplied it.
+        .task(id: codexRequest) {
+            guard codexRequest > 0, let home else { return }
+            let session = chat.codexUsageSession
+            live = nil
+            liveUnavailable = false
+            fetchingLimits = true
+            let result = try? await readCodex(home)
+            guard !Task.isCancelled, chat.codexUsageSession == session else { return }
+            checkedAt = Date()
+            live = result
+            liveUnavailable = result == nil
+            fetchingLimits = false
+            codexRequest = 0
+        }
+        .onReceive(chat.$codexUsageSession.dropFirst()) { _ in
+            codexRequest = 0
+            live = nil
+            liveUnavailable = false
+            fetchingLimits = false
+        }
         .task(id: cursorCSV) {
             guard let home, let cursorCSV else { return }
             defer { self.cursorCSV = nil }
@@ -101,41 +150,86 @@ private struct UsagePanel: View {
         }
     }
 
+    private var includesCodex: Bool { providerID == nil || providerID == "codex" }
+
     @ViewBuilder private func limits(_ providers: [UsageReport.Provider]) -> some View {
-        let observed = providers.filter { !$0.limits.isEmpty }
-        if observed.isEmpty {
+        let local = providers.filter { !$0.limits.isEmpty && ($0.id != "codex" || live == nil) }
+        if local.isEmpty && !(includesCodex && (live != nil || fetchingLimits || liveUnavailable)) {
             AstraLabel("No subscription limits reported for this selection.", icon: "circle-info")
                 .foregroundStyle(AstraStyle.muted).font(.system(size: 13))
         }
-        ForEach(observed) { provider in
-            let times = Set(provider.limits.map(\.observedAt))
-            let columns = Array(repeating: GridItem(.flexible(), spacing: 28), count: min(2, provider.limits.count))
-            VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    AstraLabel("\(provider.name) limits", icon: "activity")
-                        .font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                    if let plan = provider.plan, !plan.isEmpty {
-                        Text(verbatim: plan.capitalized)
-                            .font(.system(size: 12, weight: .medium))
-                            .padding(.horizontal, 8).padding(.vertical, 3)
-                            .background(AstraStyle.selection, in: Capsule())
-                    }
-                    if times.count == 1, let date = times.first {
-                        Spacer()
-                        Text("Reported \(date.formatted(date: .abbreviated, time: .shortened))")
-                            .foregroundStyle(AstraStyle.muted).font(.system(size: 13))
-                    }
+        ForEach(local) { provider in
+            limitCard(provider.name, plan: provider.plan, windows: provider.limits)
+        }
+    }
+
+    private func limitCard(_ name: String, plan: String?, windows: [UsageReport.Limit], checked: Date? = nil,
+                           spend: CodexUsageSnapshot.Spend? = nil) -> some View {
+        let times = Set(windows.map(\.observedAt))
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 28), count: windows.count > 1 ? 2 : 1)
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                AstraLabel("\(name) limits", icon: "activity")
+                    .font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                if let plan, !plan.isEmpty {
+                    Text(verbatim: plan.capitalized)
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(AstraStyle.selection, in: Capsule())
                 }
-                TimelineView(.everyMinute) { context in
+                Spacer()
+                let source = checked == nil ? "Local snapshot" : "Live check"
+                let timestamp = checked ?? (times.count == 1 ? times.first : nil)
+                let date = timestamp?.formatted(date: .abbreviated, time: .shortened)
+                Text(source + (date.map { " · " + $0 } ?? ""))
+                    .foregroundStyle(AstraStyle.muted).font(.system(size: 13))
+            }
+            TimelineView(.everyMinute) { context in
+                if !windows.isEmpty {
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
-                        ForEach(provider.limits.indices, id: \.self) { index in
-                            limit(provider.limits[index], now: context.date, showObservation: times.count > 1)
+                        ForEach(windows.indices, id: \.self) { index in
+                            limit(windows[index], now: context.date, showObservation: times.count > 1)
                         }
                     }
                 }
+                if let spend { spending(spend, now: context.date) }
             }
-            .padding(16).astraCard()
         }
+        .padding(16).astraCard()
+    }
+
+    private func spending(_ spend: CodexUsageSnapshot.Spend, now: Date) -> some View {
+        let expired = spend.resetsAt.map { $0 <= now } ?? false
+        let value = spend.display(spend.used)
+        let cap = spend.limit.map { " of " + spend.display($0) } ?? " · Unlimited"
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text(spend.unit == .usd ? "Individual spend" : "Individual credits")
+                    .fontWeight(.medium)
+                Spacer()
+                Text(value + cap).fontWeight(.semibold).monospacedDigit()
+            }
+            if !expired, let limit = spend.limit, limit > 0 {
+                meter(NSDecimalNumber(decimal: spend.used / limit).doubleValue)
+            }
+            if let reset = spend.resetsAt {
+                Text("\(expired ? "Reset" : "Resets") \(reset.formatted(date: .abbreviated, time: .shortened))")
+                    .foregroundStyle(AstraStyle.muted)
+            }
+        }
+        .font(.system(size: 13))
+        .accessibilityElement(children: .combine)
+    }
+
+    private func meter(_ fraction: Double) -> some View {
+        Capsule().fill(AstraStyle.selection)
+            .overlay(alignment: .leading) {
+                GeometryReader { size in
+                    Capsule().fill(AstraStyle.text)
+                        .frame(width: size.size.width * min(1, max(0, fraction)))
+                }
+            }
+            .frame(height: 6).accessibilityHidden(true)
     }
 
     private func limit(_ limit: UsageReport.Limit, now: Date, showObservation: Bool) -> some View {
@@ -148,16 +242,7 @@ private struct UsagePanel: View {
                 Text(expired ? "\(percent)% before reset" : "\(percent)% used")
                     .monospacedDigit().fontWeight(.semibold)
             }
-            if !expired {
-                Capsule().fill(AstraStyle.selection)
-                    .overlay(alignment: .leading) {
-                        GeometryReader { size in
-                            Capsule().fill(AstraStyle.text)
-                                .frame(width: size.size.width * min(1, max(0, limit.usedPercent / 100)))
-                        }
-                    }
-                    .frame(height: 6).accessibilityHidden(true)
-            }
+            if !expired { meter(limit.usedPercent / 100) }
             if let reset = limit.resetsAt {
                 Text("\(expired ? "Reset" : "Resets") \(reset.formatted(date: .abbreviated, time: .shortened))")
                     .foregroundStyle(AstraStyle.muted)
@@ -263,5 +348,12 @@ private struct UsagePanel: View {
             }
             if let importError { AstraLabel(importError, icon: "circle-alert") }
         }
+    }
+}
+
+extension CodexUsageSnapshot.Spend {
+    func display(_ amount: Decimal) -> String {
+        let number = amount.formatted(.number)
+        return unit == .credit ? number : "$" + number
     }
 }

@@ -145,7 +145,14 @@ extension NativeSessionTests {
         let workspace = Workspace(demo: false, settingsEnvironment: fixture.environment)
         workspace.home = fixture.home
         let filters = UsageFilters()
-        let page = UsageSettings(workspace: workspace, filters: filters).buttonStyle(AstraButtonStyle())
+        var checks = 0
+        let page = UsageSettings(workspace: workspace, readCodex: { home in
+            #expect(home == fixture.home)
+            checks += 1
+            return CodexUsageSnapshot(plan: "Pro", limits: [
+                .init(windowMinutes: 300, usedPercent: 43, resetsAt: .now.addingTimeInterval(3600), observedAt: .now)
+            ], spend: .init(unit: .credit, used: 120, limit: 500, resetsAt: nil))
+        }, filters: filters).buttonStyle(AstraButtonStyle())
             .font(.system(size: 14)).padding(20).astraPanel()
         let view = HostedView(page, width: 1010, height: 810)
         defer { view.close() }
@@ -175,6 +182,12 @@ extension NativeSessionTests {
         try await captureUsage("usage-week", host: view.host)
         let commands = try String(contentsOf: fixture.home.appendingPathComponent("commands"), encoding: .utf8)
         #expect(commands == "30\n")
+        #expect(checks == 0)
+        try view.click(CGPoint(x: view.host.bounds.maxX - 40, y: 36))
+        try await view.wait(for: "explicit Codex check and local refresh") {
+            checks == 1 && workspace.usageCache.cached != nil
+        }
+        try await captureUsage("usage-live", host: view.host)
         workspace.home = nil
         try await view.wait(for: "workspace disconnect") {
             view.views(NSScrollView.self).allSatisfy { ($0.documentView?.frame.height ?? 0) <= $0.bounds.height }
