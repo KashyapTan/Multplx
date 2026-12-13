@@ -18,6 +18,7 @@ repository = "https://github.com/KashyapTan/Multplx"
 [workspace.dependencies]
 clap = { version = "4.5.45", features = ["derive"] }
 crossterm = "0.29.0"
+csv = "1.4"
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 regex = "1.11.1"
 rustix = { version = "1.1.6", features = ["fs", "process"] }
@@ -28,8 +29,8 @@ signal-hook = "0.3.18"
 tempfile = "3.20.0"
 thiserror = "2.0.16"
 time = { version = "0.3.41", features = ["formatting", "parsing"] }
+toml_edit = { version = "0.25", features = ["serde"] }
 zstd = { version = "0.13.3", default-features = false }
-csv = "1.4"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
