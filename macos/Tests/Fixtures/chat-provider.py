@@ -206,10 +206,10 @@ def proxy():
             main = dict(limitId="codex", planType="plus",
                         primary=dict(windowDurationMins=300, usedPercent=45, resetsAt=1893456000),
                         secondary=dict(windowDurationMins=10080, usedPercent=2, resetsAt=None))
-            other = dict(limitId="codex_other", limitName="Other",
+            other_limit = dict(limitId="codex_other", limitName="Other",
                          primary=dict(windowDurationMins=300, usedPercent=0), secondary=None)
             replies.append(reject(request, -32601, "fixture-secret") if flag("reject-quota") else
-                           respond(request, rateLimits=main, rateLimitsByLimitId={"codex_other": other, "codex": main}))
+                           respond(request, rateLimits=main, rateLimitsByLimitId={"codex_other": other_limit, "codex": main}))
         elif method == "config/mcpServer/reload":
             replies = [reject(request, -32601, "fixture-secret") if flag("reject-mcp") else respond(request)]
         elif method == "mcpServerStatus/list":
