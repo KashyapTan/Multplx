@@ -769,6 +769,46 @@ extension ChatUITests {
     }
 
     @MainActor @objc
+    func testDeclineAndAnswerWithoutSendingAnotherChatTurn() async throws {
+        let app = try launch(demo: false, connectedChat: true)
+        let window = app.windows["Multplx"]
+        try require(window.staticTexts["Previous response"], timeout: 20, message: "Missing connected chat")
+        let before = try await composerCalls().count
+        let editor = composer("chat-composer", in: app)
+        editor.click()
+        editor.typeText("Review fixture prompts")
+        window.buttons["chat-composer-send"].click()
+        let decline = window.buttons["Decline"]
+        try require(decline, timeout: 8, message: "Missing command approval")
+        XCTAssertTrue(window.buttons["Approve Once"].isHittable)
+        decline.click()
+        let submit = window.buttons["Send Answers"]
+        try require(submit, timeout: 8, message: "Missing provider question")
+        XCTAssertFalse(submit.isEnabled)
+        let choice = window.buttons["Use report"]
+        try require(choice, timeout: 5, message: "Missing provider choice")
+        choice.click()
+        XCTAssertTrue(submit.isEnabled)
+        captureComposer(app, named: "Provider question · selected answer")
+        submit.click()
+        try requireDismissal(of: submit, message: "Answered prompt did not close")
+        let calls = try await composerCalls().dropFirst(before)
+        let replies = calls.compactMap { entry -> [String: Any]? in
+            guard entry["method"] as? String == "reply" else { return nil }
+            return entry["request"] as? [String: Any]
+        }
+        XCTAssertEqual(replies.count, 2)
+        XCTAssertEqual(replies.first?["id"] as? Int, 19)
+        let first = try XCTUnwrap(replies.first?["result"] as? [String: Any])
+        XCTAssertEqual(first["decision"] as? String, "decline")
+        XCTAssertEqual(replies.last?["id"] as? Int, 20)
+        let second = try XCTUnwrap(replies.last?["result"] as? [String: Any])
+        let answers = try XCTUnwrap(second["answers"] as? [String: [String: [String]]])
+        XCTAssertEqual(answers["answer"]?["answers"], ["Use report"])
+        XCTAssertEqual(calls.filter { $0["method"] as? String == "turn/start" }.count, 1)
+    }
+
+    @MainActor @objc
     func testGraphAnswerRoutesToPrimaryAndReviewRestoresTheAgentDraft() async throws {
         _ = try await fixtureResponse("large-history/1", method: "POST")
         addTeardownBlock { @MainActor in _ = try await self.fixtureResponse("large-history/0", method: "POST") }

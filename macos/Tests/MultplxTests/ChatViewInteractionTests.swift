@@ -87,3 +87,41 @@ import Testing
     #expect(fixture.calls("turn/start").count == 2)
     #expect(!controller.messages.contains { $0.text == "Review the result" })
 }
+
+@Test @MainActor func mountedPromptsDeclineACommandAndAnswerOnlyTheCurrentQuestion() async throws {
+    let fixture = try ChatProviderFixture()
+    try await fixture.bind(webSocket: true)
+    let controller = ChatController(environment: fixture.environment)
+    defer { controller.configure(home: nil) }
+    controller.configure(home: fixture.home)
+    try #require(await chatEventually { controller.status == .ready })
+    try await controller.send("Review fixture prompts")
+    try #require(await chatEventually { controller.pendingPrompts.count == 3 })
+    let approval = try #require(controller.pendingPrompts.first)
+    let content = ChatPromptView(prompt: approval, controller: controller) { Issue.record("Unexpected console") }
+        .frame(width: 520, height: 270, alignment: .bottom)
+    let view = HostedView(content, width: 520, height: 270)
+    defer { view.close() }
+    try await Task.sleep(for: .milliseconds(60))
+    try view.click(CGPoint(x: 340, y: 240))
+    try await view.wait(for: "remaining question") { controller.pendingPrompts.count == 1 }
+    let prompt = try #require(controller.pendingPrompts.first)
+    #expect(prompt.id == "n:20")
+    let panel = HostedView(ChatPromptView(prompt: prompt, controller: controller) { Issue.record("Unexpected console") }
+        .frame(width: 520, height: 270, alignment: .bottom), width: 520, height: 270)
+    defer { panel.close() }
+    try await panel.wait(for: "answer choices") { !panel.views(NSScrollView.self).isEmpty }
+    let choices = try #require(panel.views(NSScrollView.self).first)
+    let area = choices.convert(choices.bounds, to: panel.host)
+    let submit = CGPoint(x: 440, y: 240)
+    try panel.click(submit)
+    try panel.click(CGPoint(x: area.midX, y: area.minY + 44))
+    try await Task.sleep(for: .milliseconds(60))
+    try panel.click(submit)
+    try await panel.wait(for: "accepted answer") { fixture.calls("reply").count == 2 }
+    let replies = fixture.calls("reply").compactMap { fixture.request($0)?["result"] as? ChatObject }
+    #expect(replies.first?["decision"] as? String == "decline")
+    let answers = replies.last?["answers"] as? [String: [String: [String]]]
+    #expect(answers?["answer"]?["answers"] == ["Use report"])
+    #expect(controller.pendingPrompts.isEmpty)
+}

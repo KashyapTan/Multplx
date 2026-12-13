@@ -221,13 +221,19 @@ import Testing
     #expect(showsLoadEarlier())
     #expect(controller.hasEarlierMessages)
     #expect(controller.messages.first?.text == "Message 201")
-    await controller.loadEarlierMessages()
+    let view = HostedView(transcript, width: 630, height: 440)
+    defer { view.close() }
+    try await view.wait(for: "provider transcript") { !view.views(NSScrollView.self).isEmpty }
+    let load = CGPoint(x: view.host.bounds.midX, y: 15)
+    try view.click(load)
+    try await view.wait(for: "second provider page") { controller.messages.count == 400 }
     #expect(controller.messages.count == 400)
     #expect(controller.messages.first?.text == "Message 1")
     #expect(controller.hasEarlierMessages)
     controller.installProviderActivity(snapshot)
     #expect(controller.messages.count == 400)
-    await controller.loadEarlierMessages()
+    try view.click(load)
+    try await view.wait(for: "last provider page") { !controller.hasEarlierMessages }
     #expect(!controller.hasEarlierMessages)
     #expect(!showsLoadEarlier())
     #expect(controller.messages == snapshot.messages)

@@ -346,6 +346,9 @@ def proxy():
                            respond(request, turn={"id": turn_id, "status": "completed"})]
             else:
                 current_turn = turn_id
+                question = {"id": "answer", "question": "Proceed?"}
+                if message == "Review fixture prompts":
+                    question.update(isOther=True, options=[{"label": "Use report", "description": "Fixture report"}])
                 replies = [event("turn/started", turn={"id": turn_id}),
                            event("turn/completed", turn={"id": "stale", "error": {"message": "Stale failure"}}),
                            event("item/completed", threadId=other, item=agent("ghost", "Unrelated")),
@@ -355,7 +358,7 @@ def proxy():
                            event("error", willRetry=True, error={"message": "Retrying quietly"}),
                            dict(event("item/commandExecution/requestApproval", command="fixture command"), id=19),
                            dict(event("item/permissions/requestApproval", permissions={"network": {"enabled": True}}), id="19"),
-                           dict(event("item/tool/requestUserInput", questions=[{"id": "answer", "question": "Proceed?"}]), id=20),
+                           dict(event("item/tool/requestUserInput", questions=[question]), id=20),
                            respond(request, turn={"id": turn_id, "status": "inProgress"})]
         elif method == "thread/queue/add":
             queue_count += 1
