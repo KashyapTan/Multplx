@@ -713,7 +713,11 @@ A newly added server can be registered while idle if its name and revision match
 The socket never accepts executable configuration.
 Only a matching registration made by this extension can be unregistered through it.
 Pi's [MCP settings](https://pi.dev/docs/latest/mcp) can take precedence, and other changes require `/reload` in Pi or a new launch.
-Run `MX_MAC_PI_MCP_FIXTURE=1 python3 macos/Tests/Fixtures/pi-native-controls.py` for an isolated check.
+The [Pi fixture](../../macos/Tests/Fixtures/pi-native-controls.py) passed with Pi 1.9.0 and `MX_MAC_PI_MCP_FIXTURE=1`.
+The test read the configured server's advertised tool, rejected a stale token and a stale installation revision, registered a second local server in the same session and observed its tool appear.
+It refused premature removal, then unregistered only that second server and observed its tool disappear.
+This fixture supplies synthetic ownership records and makes no model request.
+The native Pi API does not expose connection health through the tool catalog.
 
 The installed Claude Code and Cursor Agent MCP command help exposed standalone inventory commands.
 A standalone probe can establish an independent connection and cannot establish the state of a running terminal session.
