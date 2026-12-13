@@ -55,7 +55,7 @@ final class MultplxUITests: WorkspaceUITestCase {
         toggle.click()
         let unavailable = app.staticTexts["3D view unavailable"]
         if unavailable.waitForExistence(timeout: 2) {
-            app.buttons["OK"].click()
+            app.windows["Multplx"].sheets.buttons["OK"].click()
             XCTAssertTrue(checkout.waitForExistence(timeout: 5))
         } else {
             let reset = app.buttons["Reset orbit"]

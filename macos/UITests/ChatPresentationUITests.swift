@@ -395,7 +395,7 @@ final class ChatUITests: WorkspaceUITestCase {
         try checkTitleBar("Agents")
         orbit.click()
         if app.staticTexts["3D view unavailable"].waitForExistence(timeout: 2) {
-            app.buttons["OK"].click()
+            app.windows["Multplx"].sheets.buttons["OK"].click()
             XCTAssertTrue(orbit.isHittable)
         } else {
             XCTAssertTrue(window.buttons["Reset orbit"].waitForExistence(timeout: 5))

@@ -323,7 +323,7 @@ private struct WorkspaceView: View {
                 // A principal item centers itself, but AppKit otherwise packs the actions beside it.
                 ToolbarSpacer(.flexible, placement: .primaryAction)
                 ToolbarItem(placement: .primaryAction) {
-                    workspaceToolbar.padding(.trailing, 4)
+                    workspaceToolbar.padding(.trailing, WorkspaceToolbarLayout.toolbarTrailingPadding)
                 }.sharedBackgroundVisibility(.hidden)
             } else {
                 ToolbarItem(placement: .navigation) { sidebarToggle }

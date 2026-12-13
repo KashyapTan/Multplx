@@ -110,7 +110,7 @@ extension ChatUITests {
         clickWorkerControl(editor, in: app)
         app.typeText(first)
         worker.click()
-        let ok = app.buttons["OK"]
+        let ok = app.windows["Multplx"].sheets.buttons["OK"]
         try require(ok, timeout: 5, message: "Switching agents must protect an unsent draft")
         ok.click()
         XCTAssertEqual(editor.value as? String, first)
@@ -160,7 +160,7 @@ extension ChatUITests {
                     let reset = app.buttons["Reset orbit"]
                     let unavailable = app.staticTexts["3D view unavailable"]
                     if unavailable.waitForExistence(timeout: 2) {
-                        app.buttons["OK"].click()
+                        app.windows["Multplx"].sheets.buttons["OK"].click()
                         XCTAssertFalse(reset.exists)
                         XCTAssertTrue(app.buttons["graph-agent-message"].isHittable)
                         captureComposer(app, named: "Metal unavailable · flat fallback retained")

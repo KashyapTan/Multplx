@@ -4,6 +4,11 @@ enum WorkspaceToolbarLayout {
     static let actionWidth: CGFloat = 36
     static let actionHeight: CGFloat = 32
     static let trailingInset: CGFloat = 8
+    // AppKit insets primary actions by 8 pt on macOS 26 and 4 pt on macOS 27.
+    static var toolbarTrailingPadding: CGFloat {
+        if #available(macOS 27, *) { return trailingInset - 4 }
+        return 0
+    }
     static let cornerRadius: CGFloat = 8
     static let chatHeaderHeight: CGFloat = 47
 }
