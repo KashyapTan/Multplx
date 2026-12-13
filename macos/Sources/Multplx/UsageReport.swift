@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 /// Aggregates only what the runtime observed. Missing days and unpriced activity
 /// stay distinct from recorded zeroes, including when providers are combined.
@@ -46,11 +47,15 @@ struct UsageReport: Decodable, Sendable {
     let days: Int
     let providers: [Provider]
 
-    static func load(home: URL, days: Int, environment: [String: String]) async throws -> Self {
+    static func load(home: URL, days: Int, environment: [String: String], cursorCSV: URL? = nil) async throws -> Self {
         var environment = environment
         environment["MX_HOME"] = home.path
         let executable = try PortfolioRuntime.defaultExecutable(environment: environment)
-        let result = try await WorkspaceCommand.run(executable, ["usage", "--json", "--days", String(days)],
+        // An imported filename belongs only to the short-lived validation process.
+        environment["MX_USAGE_CURSOR_CSV"] = cursorCSV?.path
+        var arguments = ["usage", "--json", "--days", String(days)]
+        if cursorCSV != nil { arguments.append("--cursor-only") }
+        let result = try await WorkspaceCommand.run(executable, arguments,
             environment: environment, timeout: .seconds(30),
             timeoutMessage: "Reading usage timed out. Refresh to try again.")
         guard result.status == 0 else {
@@ -65,8 +70,9 @@ struct UsageReport: Decodable, Sendable {
         return report
     }
 
-    func series(providerID: String?, period: Int) -> UsageSeries {
-        let sources = providers.filter { providerID == nil || $0.id == providerID }
+    func series(providerID: String?, period: Int, cursor: Provider? = nil) -> UsageSeries {
+        let sources = providers.map { $0.id == "cursor" ? (cursor ?? $0) : $0 }
+            .filter { providerID == nil || $0.id == providerID }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .gmt
         let today = calendar.startOfDay(for: generatedAt)
@@ -101,7 +107,7 @@ struct UsagePoint: Identifiable {
 
     var id: Int { index }
     var label: String {
-        date.formatted(Date.FormatStyle(timeZone: .gmt).month(.abbreviated).day())
+        date.formatted(Date.FormatStyle(calendar: Calendar(identifier: .gregorian), timeZone: .gmt).month(.abbreviated).day())
     }
 }
 
@@ -155,23 +161,57 @@ struct UsageAmounts {
     }
 }
 
-/// One workspace, one current snapshot. Keep it only in memory across Settings
-/// visits. Wider snapshots answer shorter periods without rescanning logs.
-@MainActor final class UsageCache {
-    private var cached: (home: URL, report: UsageReport, fetched: ContinuousClock.Instant)?
+/// Keep the snapshot in memory across Settings visits. A wider query can
+/// answer shorter periods. Only aggregates survive an explicit CSV import.
+@MainActor @Observable final class UsageCache {
+    private struct Scope: Equatable {
+        let home: URL
+        let paths: [String?]
+        let utcDay: Int
+
+        init(home: URL, environment: [String: String]) {
+            self.home = home
+            paths = ["HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "CURSOR_CONFIG_DIR",
+                     "PI_CODING_AGENT_DIR", "MX_MACOS_EXECUTABLE"].map { environment[$0] }
+            utcDay = Int(Date.now.timeIntervalSince1970 / 86_400)
+        }
+    }
+
+    private var scope: Scope?
+    private var cached: (report: UsageReport, fetched: ContinuousClock.Instant)?
+    private(set) var imported: UsageReport?
 
     func clear() { cached = nil }
+    func clearImport() { imported = nil }
 
     func load(home: URL, period: Int, environment: [String: String]) async throws -> UsageReport {
+        let current = Scope(home: home, environment: environment)
+        if current != scope {
+            clear()
+            clearImport()
+            scope = current
+        }
         let days = max(30, period)
-        if let cached, cached.home == home, cached.report.days >= days,
-           cached.fetched.duration(to: .now) < .seconds(300),
-           floor(cached.report.generatedAt.timeIntervalSince1970 / 86_400) == floor(Date.now.timeIntervalSince1970 / 86_400) {
+        if let cached, cached.report.days >= days, cached.fetched.duration(to: .now) < .seconds(300) {
             return cached.report
         }
         let report = try await UsageReport.load(home: home, days: days, environment: environment)
         try Task.checkCancellation()
-        cached = (home, report, .now)
+        guard scope == current else { throw CancellationError() }
+        cached = (report, .now)
         return report
+    }
+
+    func importCursor(_ csv: URL, home: URL, environment: [String: String]) async throws {
+        let current = Scope(home: home, environment: environment)
+        guard scope == current else { throw WorkspaceFailure("Refresh usage before importing.") }
+        let report = try await UsageReport.load(home: home, days: 90, environment: environment, cursorCSV: csv)
+        try Task.checkCancellation()
+        guard scope == current else { throw CancellationError() }
+        guard report.providers.count == 1, let cursor = report.providers.first,
+              cursor.id == "cursor", !cursor.daily.isEmpty else {
+            throw WorkspaceFailure("No Cursor activity found in the last 90 days.")
+        }
+        imported = report
     }
 }

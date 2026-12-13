@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct UsageSettings: View {
     let workspace: Workspace
@@ -19,6 +20,8 @@ private struct UsagePanel: View {
     @State private var refreshID = 0
     @State private var providerID: String?
     @State private var period = 30
+    @State private var cursorCSV: URL?
+    @State private var importError: String?
 
     var body: some View {
         VStack(spacing: 16) {
@@ -37,7 +40,7 @@ private struct UsagePanel: View {
                 if home != nil {
                     Button { cache.clear(); refreshID += 1 } label: { AstraIcon("rotate-cw") }
                         .accessibilityLabel("Refresh usage").help("Refresh usage")
-                        .disabled(refreshing)
+                        .disabled(refreshing || cursorCSV != nil)
                 }
             }
             ScrollView {
@@ -54,7 +57,7 @@ private struct UsagePanel: View {
                         AstraLabel(error, icon: "circle-alert").textSelection(.enabled)
                     }
                     if let report {
-                        let series = report.series(providerID: providerID, period: period)
+                        let series = report.series(providerID: providerID, period: period, cursor: cache.imported?.providers.first)
                         limits(series.sources)
                         activity(series, ready: report.days >= period)
                         sources(series.sources, generatedAt: report.generatedAt)
@@ -78,6 +81,16 @@ private struct UsagePanel: View {
                 self.error = error.localizedDescription
             }
             refreshing = false
+        }
+        .task(id: cursorCSV) {
+            guard let home, let cursorCSV else { return }
+            defer { self.cursorCSV = nil }
+            do {
+                try await cache.importCursor(cursorCSV, home: home, environment: environment)
+            } catch {
+                guard !Task.isCancelled else { return }
+                importError = "Couldn’t import Cursor usage. Choose a dashboard CSV with activity in the last 90 days."
+            }
         }
     }
 
@@ -207,8 +220,41 @@ private struct UsagePanel: View {
                     Spacer()
                     Text(provider.status.capitalized).fontWeight(.medium)
                 }.accessibilityElement(children: .combine)
+                if provider.id == "cursor" { cursorImport }
             }
         }
         .font(.system(size: 13))
+    }
+
+    private var cursorImport: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                Link(destination: URL(string: "https://cursor.com/dashboard/usage")!) {
+                    AstraLabel("Cursor dashboard", icon: "arrow-up-right")
+                }
+                Spacer()
+                if cursorCSV != nil { ProgressView().controlSize(.small) }
+                if cache.imported != nil {
+                    Button("Clear import") { cache.clearImport(); importError = nil }
+                }
+                Button("Import usage CSV…") {
+                    let panel = NSOpenPanel()
+                    panel.allowedContentTypes = [.commaSeparatedText]
+                    panel.prompt = "Import"
+                    panel.message = "Choose a Cursor dashboard export. Only daily totals stay in memory."
+                    if panel.runModal() == .OK {
+                        importError = nil
+                        cursorCSV = panel.url
+                    }
+                }
+                .accessibilityIdentifier("usage-cursor-import")
+            }
+            .disabled(refreshing || cursorCSV != nil)
+            if let imported = cache.imported {
+                Text("Imported \(imported.generatedAt.formatted(date: .abbreviated, time: .shortened)). Totals stay in memory for this UTC day.")
+                    .foregroundStyle(AstraStyle.muted)
+            }
+            if let importError { AstraLabel(importError, icon: "circle-alert") }
+        }
     }
 }
