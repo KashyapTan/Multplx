@@ -173,7 +173,7 @@ struct TaskBrowser: View {
     private func sidebar(_ sections: TaskSections, current: PortfolioTask?, loading: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             SidebarHeading(scope: "task", visible: $sidebarVisible).frame(height: 56)
-            Divider()
+                .padding(.bottom, 1 / displayScale)
             VStack(alignment: .leading, spacing: 8) {
                 Button { picking = true } label: {
                     HStack(spacing: 10) {

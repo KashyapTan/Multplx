@@ -95,7 +95,7 @@ struct ChatView: View {
                     .accessibilityHidden(true)
             }
             VStack(spacing: 0) {
-                headerRow { conversationHeader }
+                conversationHeaderRow
                 ZStack {
                     // Preserve the primary draft and the provider's live terminal when reading a worker.
                     VStack(spacing: 0) {
@@ -187,9 +187,9 @@ struct ChatView: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: showActivity)
     }
 
-    private func headerRow<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+    private var conversationHeaderRow: some View {
         VStack(spacing: 0) {
-            content()
+            conversationHeader
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .frame(height: WorkspaceToolbarLayout.chatHeaderHeight)
                 .background(AstraStyle.card, ignoresSafeAreaEdges: [])
@@ -468,7 +468,9 @@ struct ChatView: View {
 
     private var workerSidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
-            headerRow { SidebarHeading(scope: "chat", visible: $sidebarVisible) }
+            SidebarHeading(scope: "chat", visible: $sidebarVisible)
+                .frame(height: WorkspaceToolbarLayout.chatHeaderHeight)
+                .padding(.bottom, 1 / displayScale)
             ChatSidebar(snapshot: snapshot, selection: worker?.id, project: $project,
                         select: selectWorker, showTask: onWorker, showAgents: showAgents, refresh: refresh) {
                 newTask = GraphComposeRequest(mode: .task, recipient: .orchestrator, title: "Orchestrator",
