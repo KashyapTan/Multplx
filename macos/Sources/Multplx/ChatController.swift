@@ -159,6 +159,7 @@ final class ChatController: ObservableObject {
     @Published private(set) var queuedCount = 0
     @Published private(set) var error: String?
     @Published private(set) var liveMCP = MCPLiveSnapshot()
+    @Published private(set) var codexUsageSession = UUID()
     private var mcpRequest = UUID()
     private var mcpUpdates: Task<Void, Never>?
     @Published private(set) var canReloadPiMCP = false
@@ -805,6 +806,30 @@ final class ChatController: ObservableObject {
                 })
             }
         }
+    }
+
+    /// Explicit Settings refresh only. Never reconnect or fall back to the server's
+    /// default account, which can differ from the loaded thread's provider.
+    func currentCodexUsage(home: URL) async throws -> CodexUsageSnapshot? {
+        try Task.checkCancellation()
+        guard let current = self.home, sameChatDirectory(home.path, current.path),
+              primaryProvider == .codex, status.canSend, let rpc, let target else { return nil }
+        let scope = NativeCodexScope(rpc: rpc, target: target, home: current)
+        let session = codexUsageSession
+        func stillCurrent() async throws -> Bool {
+            try Task.checkCancellation()
+            let verified: Void? = try? await verifySlashThread(scope)
+            try Task.checkCancellation()
+            return verified != nil && codexUsageSession == session && primaryProvider == .codex
+                && target.ownsLock(in: current.appendingPathComponent("state"))
+        }
+        guard try await stillCurrent() else { return nil }
+        let reply = try? await rpc.request("account/rateLimits/read", ["threadId": target.thread])
+        guard try await stillCurrent() else { return nil }
+        guard let reply, let snapshot = CodexUsageSnapshot(reply: reply) else {
+            throw ChatFailure.unavailable("The connected Codex session did not report subscription limits.")
+        }
+        return snapshot
     }
 
     /// Read the verified account's catalog without probing or changing thread settings.
@@ -1722,6 +1747,7 @@ final class ChatController: ObservableObject {
         resetMCP()
         clearProviderActivity()
         replayConnection = UUID()
+        codexUsageSession = UUID()
         let previous = rpc
         rpc = nil
         target = nil
@@ -1817,6 +1843,7 @@ final class ChatController: ObservableObject {
     private func receive(_ message: ChatObject, target: ChatTarget) {
         guard let method = message["method"] as? String else { return }
         if ["skills/changed", "account/login/completed", "account/updated"].contains(method) {
+            if method.hasPrefix("account/") { codexUsageSession = UUID() }
             slashInventoryRevision += 1
             return
         }

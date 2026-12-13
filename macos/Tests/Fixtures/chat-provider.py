@@ -195,6 +195,21 @@ def proxy():
             goal = {"threadId": other if flag("wrong-goal-thread") else thread, "status": "active",
                     "objective": "Finish the fixture objective", "tokensUsed": 20, "tokenBudget": 100}
             replies = [respond(request, goal=goal if flag("codex-thread-goal") else None)]
+        elif method == "account/rateLimits/read":
+            assert params == {"threadId": thread}
+            if flag("hold-quota"):
+                activity_gate("quota")
+            if flag("replace-quota-owner"):
+                (home / "state" / ".lock").write_text("1\n")
+            if flag("switch-quota-account"):
+                replies.append(event("account/updated", authMode="chatgpt"))
+            main = dict(limitId="codex", planType="plus",
+                        primary=dict(windowDurationMins=300, usedPercent=45, resetsAt=1893456000),
+                        secondary=dict(windowDurationMins=10080, usedPercent=2, resetsAt=None))
+            other = dict(limitId="codex_other", limitName="Other",
+                         primary=dict(windowDurationMins=300, usedPercent=0), secondary=None)
+            replies.append(reject(request, -32601, "fixture-secret") if flag("reject-quota") else
+                           respond(request, rateLimits=main, rateLimitsByLimitId={"codex_other": other, "codex": main}))
         elif method == "config/mcpServer/reload":
             replies = [reject(request, -32601, "fixture-secret") if flag("reject-mcp") else respond(request)]
         elif method == "mcpServerStatus/list":
