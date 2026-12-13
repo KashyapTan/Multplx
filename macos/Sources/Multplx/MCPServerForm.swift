@@ -1,0 +1,68 @@
+import SwiftUI
+
+struct MCPServerForm: View {
+    @Binding var draft: MCPDraft
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Server name").fontWeight(.medium)
+                TextField("e.g. team-docs", text: $draft.name).astraField()
+                    .accessibilityLabel("Server name").accessibilityIdentifier("mcp-name")
+            }
+            HStack(spacing: 2) {
+                AstraSegment(title: "Remote URL", selected: draft.remote) { draft.remote = true }
+                AstraSegment(title: "Local command", selected: !draft.remote) { draft.remote = false }
+            }.padding(3).astraCard()
+            VStack(alignment: .leading, spacing: 8) {
+                if draft.remote {
+                    Text("Server URL").fontWeight(.medium)
+                    TextField("https://example.com/mcp", text: $draft.address).astraField()
+                        .accessibilityLabel("Server URL").accessibilityIdentifier("mcp-url")
+                } else {
+                    command
+                }
+                Text("Keep secrets out of these fields. Providers store server settings on disk.")
+                    .font(.system(size: 13)).foregroundStyle(AstraStyle.muted)
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Share with providers").fontWeight(.medium)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), alignment: .leading)], spacing: 10) {
+                    ForEach(ChatHarness.allCases) { provider in
+                        Toggle(provider.displayName, isOn: Binding(get: {
+                            draft.targets.contains(provider)
+                        }, set: { include in
+                            if include { draft.targets.insert(provider) }
+                            else { draft.targets.remove(provider) }
+                        })).toggleStyle(.checkbox)
+                    }
+                }
+                Text("Applies to all agents using these providers, including sessions outside Multplx.")
+                    .font(.system(size: 13)).foregroundStyle(AstraStyle.muted)
+            }.padding(16).astraCard()
+        }.autocorrectionDisabled()
+    }
+
+    @ViewBuilder private var command: some View {
+        Text("Executable").fontWeight(.medium)
+        HStack {
+            TextField("Command name or absolute path", text: $draft.command).astraField()
+                .accessibilityLabel("Executable").accessibilityIdentifier("mcp-command")
+            Button("Choose…") {
+                let panel = NSOpenPanel()
+                panel.canChooseDirectories = false
+                panel.allowsMultipleSelection = false
+                if panel.runModal() == .OK, let url = panel.url { draft.command = url.path }
+            }
+        }
+        ForEach(draft.arguments.indices, id: \.self) { index in
+            HStack {
+                TextField("Argument \(index + 1)", text: $draft.arguments[index]).astraField()
+                Button { draft.arguments.remove(at: index) } label: { AstraIcon("minus") }
+                    .accessibilityLabel("Remove argument \(index + 1)")
+            }
+        }
+        Button { draft.arguments.append("") } label: { AstraLabel("Add argument", icon: "plus") }
+            .disabled(draft.arguments.count >= 64)
+    }
+}

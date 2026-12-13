@@ -1,0 +1,162 @@
+import SwiftUI
+import Testing
+@testable import Multplx
+
+private let inventoryFixture = """
+{"servers":[
+ {"name":"team-docs","transport":"http","source":"Multplx","managed":true,"revision":"r1","tools":[],"harnesses":[
+  {"harness":"codex","status":"configured","detail":""},
+  {"harness":"claude","status":"configured","detail":"Restart existing sessions to apply changes."},
+  {"harness":"cursor","status":"configured","detail":"Restart existing sessions to apply changes."},
+  {"harness":"pi","status":"configured","detail":"Reload or restart Pi to apply changes."}]},
+ {"name":"local-search","transport":"stdio","source":"Claude","managed":false,"tools":[],"harnesses":[
+  {"harness":"claude","status":"configured","detail":""}]}
+],"warnings":[]}
+"""
+
+private let liveFixture = MCPLiveSnapshot(servers: [
+    .init(harness: .codex, name: "team-docs", status: "connected", detail: "",
+          tools: ["search_pages", "get_page", "list_collections"]),
+    .init(harness: .codex, name: "design", status: "auth_required", detail: "Sign in with Codex.", tools: [])
+], detail: "Live status reflects the main Codex conversation.")
+
+@Test func mcpSettingsMatchOnlyProviderSpecificConnections() throws {
+    let inventory = try JSONDecoder().decode(MCPInventory.self, from: Data(inventoryFixture.utf8))
+    var live = liveFixture
+    live.servers.append(.init(harness: .codex, name: "local-search", status: "connected", detail: "", tools: []))
+    let rows = inventory.rows(live: live)
+    try #require(rows.count == 4)
+    #expect(rows[0].summary == "Connected · Codex")
+    #expect(rows[0].matches("PAGE"))
+    #expect(rows[0].tools == ["get_page", "list_collections", "search_pages"])
+    #expect(rows[1].summary == "Configured")
+    #expect(rows[2].summary == "Sign-in required")
+    #expect(rows[3].server == nil)
+    let ambiguous = MCPInventory(servers: inventory.servers + inventory.servers, warnings: [])
+    #expect(ambiguous.rows(live: liveFixture).allSatisfy { $0.server == nil || $0.live.isEmpty })
+}
+
+@Test func mcpSettingsValidateAndSeparateTransportInputs() throws {
+    var draft = MCPDraft(name: "team-docs", address: "https://example.invalid/mcp", command: "/opt/local tool",
+                         arguments: ["--arg", "a b"])
+    #expect(throws: WorkspaceFailure.self) { try draft.request(existing: ["Team_Docs"]) }
+    for address in ["http://example.invalid", "https://user:password@example.invalid",
+                    "https://example.invalid?secret", "https://example.invalid/#fragment"] {
+        draft.address = address
+        #expect(throws: WorkspaceFailure.self) { try draft.request(existing: []) }
+    }
+    draft.address = "http://localhost:8080/mcp"
+    let http = try #require(JSONSerialization.jsonObject(with: draft.request(existing: [])) as? [String: Any])
+    #expect(http["command"] == nil && http["args"] == nil)
+    #expect(http["targets"] as? [String] == ["codex", "claude", "cursor", "pi"])
+    draft.remote = false
+    draft.targets = [.pi]
+    let local = try #require(JSONSerialization.jsonObject(with: draft.request(existing: [])) as? [String: Any])
+    #expect(local["url"] == nil)
+    #expect(local["command"] as? String == draft.command)
+    #expect(local["args"] as? [String] == draft.arguments)
+    #expect(local["targets"] as? [String] == ["pi"])
+    draft.targets = []
+    #expect(throws: WorkspaceFailure.self) { try draft.request(existing: []) }
+    draft.targets = [.codex]
+    for command in ["", "abc --arg", "${HOME}/bin", "tool\n"] {
+        draft.command = command
+        #expect(throws: WorkspaceFailure.self) { try draft.request(existing: []) }
+    }
+    draft.command = "tool"
+    for name in ["", "bad name", "Multplx-status", "/a", String(repeating: "x", count: 65)] {
+        draft.name = name
+        #expect(throws: WorkspaceFailure.self) { try draft.request(existing: []) }
+    }
+}
+
+@MainActor extension NativeSessionTests {
+    private func captureMCP(_ name: String, _ host: NSView) async throws {
+        guard let path = ProcessInfo.processInfo.environment["MX_MCP_SCREENSHOTS"] else { return }
+        try await Task.sleep(for: .milliseconds(200))
+        host.layoutSubtreeIfNeeded()
+        let image = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: image)
+        let data = try #require(image.representation(using: .png, properties: [:]))
+        try data.write(to: URL(fileURLWithPath: path).appendingPathComponent(name + ".png"))
+    }
+
+    @Test func mcpSettingsClickReviewAndApplyInDisposableHome() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let mx = root.appendingPathComponent("mx")
+        let script = """
+        #!/bin/sh
+        [ "$1" = mcp ] && [ "$3" = --json ] && [ "$#" = 3 ] && [ "$HOME" = "$MX_HOME" ] || exit 2
+        if [ -f "$HOME/failure" ]; then echo '/secret/path' >&2; exit 1; fi
+        if [ "$2" != list ]; then /bin/cat > "$HOME/$2"; fi
+        echo '\(inventoryFixture)'
+        """
+        try script.write(to: mx, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: mx.path)
+        let environment = ["HOME": root.path, "MX_MACOS_EXECUTABLE": mx.path]
+        let model = MCPSettingsModel(environment: environment)
+        var reloads = [Bool]()
+        func pane(_ model: MCPSettingsModel) -> some View {
+            MCPSettingsPane(model: model, home: root, live: liveFixture, canReload: true, canReloadPi: false) {
+                reloads.append($0.reloadCodex)
+            }
+                .buttonStyle(AstraButtonStyle()).font(.system(size: 14)).padding(24).astraPanel()
+        }
+        let view = HostedView(pane(model), width: 924, height: 768)
+        defer { view.close() }
+        view.window.appearance = NSAppearance(named: .aqua)
+        try await view.wait(for: "MCP list") { model.inventory != nil || model.error != nil }
+        try #require(model.error == nil)
+        #expect(reloads == [false])
+        try await captureMCP("light", view.host)
+        try view.click(CGPoint(x: 90, y: 188))
+        try await view.wait(for: "expanded tools") { model.expanded == 0 }
+        view.window.appearance = NSAppearance(named: .darkAqua)
+        try await captureMCP("dark", view.host)
+        try view.click(CGPoint(x: 846, y: 40))
+        try await view.wait(for: "MCP form") {
+            if case .add = model.screen { return true }
+            return false
+        }
+        model.draft = MCPDraft(name: "calendar", address: "https://example.invalid/mcp")
+        try await view.wait(for: "server name") { view.views(NSTextField.self).contains { $0.stringValue == "calendar" } }
+        try await captureMCP("add", view.host)
+        let submit = CGPoint(x: 862, y: 728)
+        try view.click(submit)
+        try await view.wait(for: "MCP review") {
+            if case .confirmAdd = model.screen { return true }
+            return false
+        }
+        try await captureMCP("review", view.host)
+        let add = root.appendingPathComponent("add")
+        #expect(!files.fileExists(atPath: add.path))
+        try await Task.sleep(for: .milliseconds(60))
+        try view.click(submit)
+        try await view.wait(for: "add and live reload") { reloads == [false, true] }
+        let request = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: add)) as? [String: Any])
+        #expect(request["name"] as? String == "calendar")
+        let server = try #require(model.inventory?.servers.first)
+        model.show(.remove(server))
+        await model.submit(home: root.appendingPathComponent("other"), live: liveFixture) { _ in Issue.record() }
+        #expect(model.error?.contains("changed") == true)
+        await model.submit(home: root, live: liveFixture) { reloads.append($0.reloadCodex) }
+        let data = try Data(contentsOf: root.appendingPathComponent("remove"))
+        #expect(try JSONDecoder().decode([String: String].self, from: data) == ["name": "team-docs", "revision": "r1"])
+        #expect(reloads.last == true)
+
+        let small = MCPSettingsModel(environment: environment)
+        let compact = HostedView(pane(small), width: 565, height: 400)
+        defer { compact.close() }
+        try await compact.wait(for: "compact server list") { small.inventory != nil }
+        try await captureMCP("compact", compact.host)
+        #expect(compact.host.bounds.width <= 565)
+        try Data().write(to: root.appendingPathComponent("failure"))
+        model.show(.list)
+        await model.submit(home: root, live: liveFixture) { _ in }
+        #expect(model.error != nil && model.inventory == nil)
+        #expect(model.error?.contains("/secret") == false)
+    }
+}
