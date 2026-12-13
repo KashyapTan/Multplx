@@ -7,6 +7,45 @@ These paths are independent of the directory from which `multplx` is launched.
 [Getting started](getting-started.md) owns installation and first entry; [configuration](configuration.md) owns persistent settings.
 The exact command grammar is available through `multplx --help`, `multplx projects --help` and `multplx task --help`.
 
+## Provider usage
+
+Run `multplx usage` or `mx usage --days 90 --json` for daily tokens, observed tool calls and dollar values.
+The default is 30 UTC days including today, with a range of 1 to 365.
+The report reads local files without starting a provider, reading credentials or sending requests.
+Only aggregate data is returned.
+It covers retained activity across projects and potentially multiple accounts on this machine.
+A day with no records is omitted.
+
+- Codex reads `sessions` and `archived_sessions` under `CODEX_HOME` (default `~/.codex`), including Zstandard-compressed JSONL.
+  The latest recorded Codex limit snapshot supplies the [plan label](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/auth.rs), percentage used and reset time when available.
+  Check the observation time before relying on a limit, especially after a reset or account change.
+  Repeated cumulative events are skipped and cached input and reasoning are counted once.
+- Claude Code reads `projects` under `CLAUDE_CONFIG_DIR` (default `~/.claude`) and combines streamed blocks by assistant message ID.
+- Pi reads `sessions` under `PI_CODING_AGENT_DIR` (default `~/.pi/agent`), including assistant messages and separate usage, compaction and branch summary entries.
+- For Cursor, save one CSV export from the [usage dashboard](https://cursor.com/dashboard/usage) to `~/.cursor/usage.csv` (or `usage.csv` in `CURSOR_CONFIG_DIR`).
+  Replace the file when refreshing so overlapping exports are counted once.
+  The export needs a timestamped Date, Input (w/ Cache Write), Input (w/o Cache Write), Cache Read and Output Tokens columns.
+  The optional Cost column supplies reported dollars.
+  Cursor exports omit tool calls.
+
+In JSON, `generated_at`, `observed_at` and `resets_at` are Unix seconds.
+Each provider has a status, a note about coverage, any recorded limits and a `daily` list.
+Input excludes cache reads and writes, which have separate counts.
+Tool counts reflect logged invocations, including calls that failed.
+Provider-reported values (`reported_usd`) may include Pi's model cost estimates or Cursor's included usage.
+For other priced events, `estimated_usd` uses public standard short-context [OpenAI](https://developers.openai.com/api/docs/pricing?latest-pricing=standard&latest-pricing-expanded=true&site_locale=en) and [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing) prices checked on 2026-12-13.
+Each event contributes to at most one dollar column.
+These estimates use short-lived cache write rates unless Claude reports an hour-long write.
+They exclude service tier adjustments, tool fees, subscription fees and taxes.
+Actual bills can differ.
+Unknown rates leave `unpriced_tokens` visible and dollar values absent.
+
+The scan visits up to 32,768 entries and reads recent files first, with a 6 GiB decoded budget, 2 MiB record limit and 250,000 events per provider.
+The time budget for log scanning is eight seconds for Codex and four each for Claude Code and Pi.
+Cursor accepts a single export up to 16 MiB.
+An interrupted scan or invalid record can yield partial results.
+Missing or unsupported data appears as unavailable when no usable observations remain.
+
 ## Local checkout lifecycle
 
 Remember an existing checkout without cloning or moving it:
