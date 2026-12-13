@@ -303,10 +303,7 @@ final class MultplxUITests: WorkspaceUITestCase {
         let fixture = try XCTUnwrap(Bundle(for: MultplxUITests.self)
             .object(forInfoDictionaryKey: "MultplxFixturePath") as? String)
         let user = fixture + "/settings-user"
-        try FileManager.default.createDirectory(atPath: user + "/.codex", withIntermediateDirectories: true)
-        let config = URL(fileURLWithPath: user + "/.codex/config.toml")
-        let server = "[mcp_servers.documents]\nurl = \"https://example.invalid/mcp\"\n"
-        try server.write(to: config, atomically: true, encoding: .utf8)
+        // test-ui.sh owns the isolated profile and verifies it stays byte-for-byte unchanged.
         let app = try launch(demo: false, extraEnvironment: [
             "HOME": user, "CFFIXED_USER_HOME": user, "CODEX_HOME": user + "/.codex",
             "PATH": fixture + "/first-run/provider tools:" + fixture + "/bin:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -316,6 +313,7 @@ final class MultplxUITests: WorkspaceUITestCase {
         XCTAssertTrue(composer.waitForExistence(timeout: 20))
         composer.click()
         composer.typeText("Keep this draft")
+        XCTAssertEqual(composer.value as? String, "Keep this draft")
         app.typeKey(",", modifierFlags: .command)
         let sheet = window.sheets.firstMatch
         let models = sheet.buttons["settings-models"]
@@ -351,6 +349,7 @@ final class MultplxUITests: WorkspaceUITestCase {
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.click()
         name.typeText("sample-server")
+        XCTAssertEqual(name.value as? String, "sample-server")
         sheet.buttons["Cancel"].click()
         XCTAssertTrue(name.waitForNonExistence(timeout: 5))
         add.click()
@@ -364,7 +363,6 @@ final class MultplxUITests: WorkspaceUITestCase {
         sheet.buttons["Done"].click()
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
         XCTAssertEqual(composer.value as? String, "Keep this draft")
-        XCTAssertEqual(try String(contentsOf: config, encoding: .utf8), server)
     }
 
     @MainActor

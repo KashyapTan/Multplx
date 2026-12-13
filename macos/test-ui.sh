@@ -74,6 +74,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# The sandboxed UI test runner controls the app but cannot write to its home.
+# Keep both the input and the post-test byte comparison in the fixture owner.
+settings_config="$fixture/settings-user/.codex/config.toml"
+mkdir -p "$(dirname "$settings_config")"
+cat >"$scratch/expected-settings.toml" <<'TOML'
+[mcp_servers.documents]
+url = "https://example.invalid/mcp"
+TOML
+cp "$scratch/expected-settings.toml" "$settings_config"
+
 fullscreen_fixture="$fixture/Fullscreen Fixture.app"
 mkdir -p "$fullscreen_fixture/Contents/MacOS"
 cat >"$fullscreen_fixture/Contents/Info.plist" <<'PLIST'
@@ -126,6 +136,10 @@ xcodebuild test ${selector[@]+"${selector[@]}"} \
   -destination "platform=macOS,arch=$(uname -m)" -parallel-testing-enabled NO \
   -derivedDataPath "$scratch/DerivedData" -resultBundlePath "$result" \
   "MULTPLX_APP_PATH=$app" "MULTPLX_FIXTURE_PATH=$fixture" "MULTPLX_FIXTURE_PORT=$fixture_port" || status=$?
+if ! cmp "$scratch/expected-settings.toml" "$settings_config"; then
+  echo "Cancelling the MCP editor changed the disposable provider configuration." >&2
+  status=1
+fi
 if (( status )); then
   /usr/bin/log show --last 3m --style compact \
     --predicate 'subsystem == "com.kashyaptan.multplx" AND category == "Sample graph"' || true
