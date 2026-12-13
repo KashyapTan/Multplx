@@ -95,7 +95,7 @@ struct MCPLiveSnapshot: Equatable {
     }
 
     @MainActor
-    static func codex(thread: String, request: (ChatObject) async throws -> ChatObject) async throws -> Self {
+    static func codex(thread: String, request: @MainActor (ChatObject) async throws -> ChatObject) async throws -> Self {
         var params: ChatObject = ["threadId": thread, "detail": "toolsAndAuthOnly", "limit": 20]
         var servers: [String: MCPLiveServer] = [:]
         var cursors = Set<String>()

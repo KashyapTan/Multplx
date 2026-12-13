@@ -2013,12 +2013,27 @@ extension ChatController {
                 snapshot = inventory
                 mcpPiSession = session
                 canReloadPiMCP = canRegister
+                if canRegister, let name = piAdd?["name"], !inventory.servers.contains(where: { $0.name == name }) {
+                    // Registration is synchronous but Pi starts the server in
+                    // the background. Take one follow-up snapshot without
+                    // repeating the mutation or replacing a pending notice.
+                    mcpUpdates?.cancel()
+                    mcpUpdates = Task { [weak self] in
+                        do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                        guard self?.mcpRequest == request, session.isCurrent,
+                              let (updated, _) = try? await session.mcpInventory(add: nil, remove: nil),
+                              self?.mcpRequest == request, updated.servers.contains(where: { $0.name == name }) else { return }
+                        self?.liveMCP = updated
+                    }
+                }
             case .claude, .cursor:
                 snapshot = MCPLiveSnapshot(detail: "This console session does not report live connections. Check /mcp there or reopen it to load changes.")
             case nil:
                 snapshot = MCPLiveSnapshot(detail: "No verified primary session. New sessions load saved servers.")
             }
         } catch {
+            guard mcpRequest == request else { return }
+            canReloadPiMCP = false
             snapshot = MCPLiveSnapshot(detail: "Could not verify live MCP status. Refresh or reopen the session to check changes.")
         }
         guard mcpRequest == request, !Task.isCancelled else { return }
@@ -2038,10 +2053,12 @@ extension ChatController {
             liveMCP.servers.sort { $0.name < $1.name }
             guard server.status == "connected" else { return }
         }
+        let observed = mcpRequest
         mcpUpdates?.cancel()
         mcpUpdates = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
-            await self?.refreshMCP(home: home)
+            guard let self, self.mcpRequest == observed else { return }
+            await self.refreshMCP(home: home)
         }
     }
 }
