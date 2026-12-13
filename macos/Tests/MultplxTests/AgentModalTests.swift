@@ -367,28 +367,37 @@ extension NativeSessionTests {
         var selected: [String] = []
         for atlas in [false, true] {
             if atlas && MTLCreateSystemDefaultDevice() == nil { continue }
-            func viewport(_ key: String, sequence: Int) -> GraphViewport {
-                GraphViewport(spatial: .constant(atlas), layout: layout, nodes: model.byID, selectedID: nil,
-                              focus: atlas ? GraphFocusRequest(nodeID: key, sequence: sequence) : nil,
-                              footnote: nil, revealedHistory: [], onSelect: { id in
-                    if let id { selected.append(id) }
-                }, onSetBranchCollapsed: { _, _ in false }, onRevealHistory: { _ in })
-            }
-            let view = HostedView(viewport(GraphModel.rootID, sequence: 0), width: 960, height: 720)
+            let viewport = GraphViewport(
+                spatial: .constant(atlas), layout: layout, nodes: model.byID, selectedID: nil,
+                focus: nil, footnote: nil, revealedHistory: [],
+                onSelect: { if let id = $0 { selected.append(id) } },
+                onSetBranchCollapsed: { _, _ in false }, onRevealHistory: { _ in }
+            )
+            let view = HostedView(viewport, width: 960, height: 720)
             defer { view.close() }
-            for (index, node) in model.nodes.enumerated() {
-                view.host.rootView = viewport(node.id, sequence: index + 1)
-                let camera = GraphCamera.fit(layout.bounds, in: view.host.bounds.size)
-                let frame = try #require(layout[node.id]?.frame)
-                let center = atlas ? CGPoint(x: 480, y: 348) : camera.viewportPoint(CGPoint(x: frame.midX, y: frame.midY))
+            if atlas {
+                // A transparent window may stop receiving Metal drawables. Click
+                // four distinct positions on the same fitted, rendered frame.
+                try await view.wait(for: "Atlas frame") {
+                    (view.views(GraphOrbitSurface.self).first?.renderer?.draws ?? 0) > 0
+                }
+            } else {
+                try await view.wait(for: "Flat cards") { !view.views(NSButton.self).isEmpty }
+            }
+            let camera = GraphCamera.fit(layout.bounds, in: view.host.bounds.size)
+            for node in model.nodes {
+                let center: CGPoint
                 if atlas {
-                    try await view.wait(for: "Atlas camera on \(node.title)") {
-                        guard let surface = view.views(GraphOrbitSurface.self).first, let tree = surface.tree,
-                              let key = tree.ids.firstIndex(of: node.id) else { return false }
-                        return surface.hit(.init(Float(center.x), Float(720 - center.y))) == key
-                    }
+                    let surface = try #require(view.views(GraphOrbitSurface.self).first)
+                    let tree = try #require(surface.tree)
+                    let key = try #require(tree.ids.firstIndex(of: node.id))
+                    let projected = surface.projected(tree.positions[key])
+                    #expect(surface.hit(projected) == key)
+                    let local = CGPoint(x: CGFloat(projected.x), y: surface.bounds.height - CGFloat(projected.y))
+                    center = surface.convert(local, to: view.host)
                 } else {
-                    try await view.wait(for: "Flat cards") { !view.views(NSButton.self).isEmpty }
+                    let frame = try #require(layout[node.id]?.frame)
+                    center = camera.viewportPoint(CGPoint(x: frame.midX, y: frame.midY))
                 }
                 try view.click(center)
                 try await view.wait(for: "\(atlas ? "Atlas" : "Flat") click on \(node.title)") { selected.last == node.id }
