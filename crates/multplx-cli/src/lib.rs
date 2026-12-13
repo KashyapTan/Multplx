@@ -737,10 +737,12 @@ impl Cli {
             }
             Command::Send { args }
                 if args.first().is_some_and(|argument| {
-                    argument == "--workspace-task" || argument == "--workspace-console"
+                    argument == "--workspace-task"
+                        || argument == "--workspace-console"
+                        || argument == "--workspace-primary"
                 }) =>
             {
-                workspace_message::run(&args[1..], args[0] == "--workspace-console")
+                workspace_message::run(&args[1..], &args[0])
             }
             Command::Send { args } => match routed_task_arguments(&args, 0) {
                 Ok((args, Some((home, state)))) => run_send_in_home(&args, home, state),
@@ -1919,7 +1921,7 @@ fn send_resolve(raw: &str, state: &Path) -> Result<SendResolution, String> {
 }
 
 fn run_send(args: &[OsString]) -> i32 {
-    const USAGE: &str = "Usage: mx send <task-id> <text...> [--authority-state <absolute-path>]\n       mx send <task-id> --key <key> [--authority-state <absolute-path>]\n       mx send --workspace-task <absolute-root-home> < request.json\n       mx send --workspace-console <absolute-root-home> < request.json\n\n--authority-state routes a transferred task through its retained canonical record after validating the current owning coordinator. Workspace requests require the exact current task, owner, attempt, brief and runtime endpoint. --workspace-console verifies the selected harness and returns a live terminal binding. For cmux, a matching focus_owner from that binding also focuses the surface.\n";
+    const USAGE: &str = "Usage: mx send <task-id> <text...> [--authority-state <absolute-path>]\n       mx send <task-id> --key <key> [--authority-state <absolute-path>]\n       mx send --workspace-task <absolute-root-home> < request.json\n       mx send --workspace-console <absolute-root-home> < request.json\n       mx send --workspace-primary <absolute-root-home> < request.json\n\n--workspace-primary takes provider, session_id, generation and text for one short Claude or Cursor message. A submitted status confirms a terminal echo only. Check the conversation before retrying an uncertain send.\n--authority-state routes a transferred task through its retained canonical record after validating the current owning coordinator. Workspace requests require the exact current task, owner, attempt, brief and runtime endpoint. --workspace-console verifies the selected harness and returns a live terminal binding. For cmux, a matching focus_owner from that binding also focuses the surface.\n";
     if args
         .iter()
         .any(|value| matches!(value.to_str(), Some("-h" | "--help")))

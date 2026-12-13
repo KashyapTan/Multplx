@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 mod answer_input;
+mod primary;
 
 const MAX_REQUEST: usize = 2 * 1024 * 1024;
 
@@ -706,10 +707,10 @@ fn console(root: &Path, request: &ConsoleRequest) -> Result<Value, String> {
     }))
 }
 
-pub(super) fn run(args: &[OsString], is_console: bool) -> i32 {
+pub(super) fn run(args: &[OsString], mode: &std::ffi::OsStr) -> i32 {
     let outcome = (|| {
         let [root] = args else {
-            return Err("usage: mx send --workspace-task|--workspace-console <absolute-root-home> < request.json".into());
+            return Err("usage: mx send --workspace-task|--workspace-console|--workspace-primary <absolute-root-home> < request.json".into());
         };
         let root = Path::new(root);
         if multplx_core::gate_refuse::is_gate_agent(
@@ -726,7 +727,12 @@ pub(super) fn run(args: &[OsString], is_console: bool) -> i32 {
         if input.len() > MAX_REQUEST {
             return Err("workspace message request is too large".into());
         }
-        if is_console {
+        if mode == "--workspace-primary" {
+            primary::send(
+                root,
+                &serde_json::from_slice(&input).map_err(|e| e.to_string())?,
+            )
+        } else if mode == "--workspace-console" {
             console(
                 root,
                 &serde_json::from_slice(&input).map_err(|e| e.to_string())?,
