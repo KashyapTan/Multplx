@@ -12,7 +12,11 @@ script=${1#\'}
 script=${script%\'}
 [ -f "$script" ] || exit 0
 trace_inert_stage tail-begin
-case "$(tail -n 1 "$script")" in
+# The final exec may span lines when the launch brief includes skill metadata.
+# Identify the provider on its command line, never in the untrusted brief.
+invocation=$(awk '/^exec / { print; exit }' "$script")
+[ -n "$invocation" ] || exit 1
+case "$invocation" in
   *'hooks.SessionStart='*) harness=codex ;;
   *--mcp-config*) harness=claude ;;
   *--plugin-dir*) harness=agent ;;
@@ -31,7 +35,7 @@ trace_inert_stage dirname-begin
 launch="$(dirname "$script")/inert-launch.sh"
 trace_inert_stage dirname-end
 trace_inert_stage sed-begin
-sed '$d' "$script" > "$launch"
+sed '/^exec /,$d' "$script" > "$launch"
 trace_inert_stage sed-end
 printf 'exec -a %s python3 "%s"\n' "$harness" "$stub" >> "$launch"
 trace_inert_stage launch-begin
