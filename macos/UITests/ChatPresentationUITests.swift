@@ -280,13 +280,20 @@ final class ChatUITests: WorkspaceUITestCase {
         XCTAssertLessThan(try XCTUnwrap(rail.max()) - XCTUnwrap(rail.min()), 0.008,
                           "The sidebar should use a single background through the brand and Agents heading")
 
-        // The chat split has the same x coordinate within the title bar and the transcript.
+        // The two backgrounds meet directly at the split. Scan every row,
+        // preserving the horizontal rule on the conversation side only.
         let splitX = Int(247 * scale)
-        for height in [12, 28, 82] {
-            let y = Int(CGFloat(height) * scale)
-            let rule = try (splitX - 2...splitX + 2).map { try brightness(x: $0, y: y) }.max()
-            let nearby = max(try brightness(x: splitX - 6, y: y), try brightness(x: splitX + 6, y: y))
-            XCTAssertGreaterThan(try XCTUnwrap(rule), nearby + 0.025, "No sidebar divider at \(height) points from the top")
+        let bodyY = Int(180 * scale)
+        XCTAssertGreaterThan(try brightness(x: splitX - 6, y: bodyY), try brightness(x: splitX + 6, y: bodyY))
+        for y in 0 ..< bitmap.pixelsHigh {
+            let left = try brightness(x: splitX - 6, y: y)
+            let right = try brightness(x: splitX + 6, y: y)
+            let allowed = (min(left, right) - 0.008) ... (max(left, right) + 0.008)
+            for x in splitX - 2 ... splitX + 2 {
+                if try !allowed.contains(brightness(x: x, y: y)) {
+                    return XCTFail("Unexpected vertical sidebar rule at pixel (\(x), \(y))")
+                }
+            }
         }
     }
 

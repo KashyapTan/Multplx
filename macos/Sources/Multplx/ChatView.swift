@@ -88,11 +88,6 @@ struct ChatView: View {
         HStack(spacing: 0) {
             if sidebarVisible {
                 workerSidebar
-                Rectangle()
-                    .fill(.primary.opacity(ChatLayout.sidebarRuleOpacity))
-                    .frame(width: 1 / displayScale)
-                    .ignoresSafeArea(.container, edges: extendsTitlebar ? .top : [])
-                    .accessibilityHidden(true)
             }
             VStack(spacing: 0) {
                 conversationHeaderRow
@@ -478,6 +473,7 @@ struct ChatView: View {
             }
         }
         .frame(width: ChatLayout.sidebarWidth)
+        .padding(.trailing, 1 / displayScale)
         .background(AstraStyle.rail.ignoresSafeArea(.container, edges: extendsTitlebar ? .top : []))
     }
 

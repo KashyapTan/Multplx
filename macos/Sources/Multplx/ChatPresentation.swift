@@ -27,7 +27,6 @@ enum ChatLayout {
     static let columnInset: CGFloat = 24
     static let defaultTextSize = 16
     static let textSizes = 12...24
-    static let sidebarRuleOpacity = 0.12
 }
 
 struct WorkspaceTitlebar: NSViewRepresentable {
