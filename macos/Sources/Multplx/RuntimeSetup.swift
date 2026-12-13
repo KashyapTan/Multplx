@@ -164,7 +164,7 @@ struct RuntimeSetup: View {
             HStack {
                 AstraLabel("Multplx installed", icon: "circle-check").fixedSize()
                 Spacer()
-                WorkspacePathButton(path: installed.path)
+                WorkspacePathButton(path: installed.path, actionLabel: "Copy launcher path")
             }.padding(14).astraCard()
             VStack(spacing: 0) {
                 ConversationSetting(controller: workspace.chat, available: workspace.home != nil)
@@ -201,7 +201,7 @@ struct RuntimeSetup: View {
     private func workspaceLocation(_ path: String) -> some View {
         HStack(spacing: 6) {
             AstraLabel("Workspace folder", icon: "folder")
-            WorkspacePathButton(path: path)
+            WorkspacePathButton(path: path, actionLabel: "Copy workspace path")
         }.foregroundStyle(AstraStyle.muted)
     }
 

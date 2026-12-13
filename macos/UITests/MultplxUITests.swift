@@ -357,9 +357,9 @@ class WorkspaceUITestCase: XCTestCase {
         prepareClipboard()
         let sheet = app.windows["Multplx"].sheets.firstMatch
         XCTAssertFalse(sheet.staticTexts[path].exists)
-        let copy = sheet.buttons.matching(identifier: "copy-path").firstMatch
+        let copy = sheet.buttons.matching(NSPredicate(format: "label == %@", "Copy launcher path")).firstMatch
         XCTAssertTrue(copy.waitForExistence(timeout: 5))
-        XCTAssertEqual(copy.label, "Copy path")
+        XCTAssertEqual(copy.identifier, "copy-path")
         copy.click()
         XCTAssertEqual(NSPasteboard.general.string(forType: .string), path)
     }

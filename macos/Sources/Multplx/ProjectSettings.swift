@@ -113,7 +113,7 @@ struct ProjectSettings: View {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
                         AstraLabel(name, icon: "folder").fontWeight(.semibold).lineLimit(1).help(name)
-                        WorkspacePathButton(path: checkout.canonicalPath, pasteboard: pasteboard)
+                        WorkspacePathButton(path: checkout.canonicalPath, actionLabel: "Copy \(name) path", pasteboard: pasteboard)
                         let aliases = WorkspaceLocation.aliases(project.aliases)
                         if !aliases.isEmpty {
                             Text(verbatim: aliases).foregroundStyle(AstraStyle.muted).lineLimit(1)

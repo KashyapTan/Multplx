@@ -127,7 +127,7 @@ struct ArtifactReader: View {
             HStack(spacing: 9) {
                 AstraIcon(artifact.format.icon, size: 19)
                 Text(verbatim: artifact.displayTitle).font(.system(size: 18, weight: .semibold)).lineLimit(1)
-                if let path = artifact.sourcePath { WorkspacePathButton(path: path) }
+                if let path = artifact.sourcePath { WorkspacePathButton(path: path, actionLabel: "Copy artifact path") }
                 Spacer()
                 if case .text(let text) = preview, canRenderMarkdown(text) {
                     Button(source ? "Preview" : "View source") { source.toggle() }

@@ -94,7 +94,7 @@ struct ProjectChooser: View {
             .accessibilityAddTraits(selection == id ? .isSelected : [])
             .accessibilityIdentifier("task-project-\(id ?? "all")")
             .help(name)
-            if let path { WorkspacePathButton(path: path, pasteboard: pasteboard) }
+            if let path { WorkspacePathButton(path: path, actionLabel: "Copy \(name) path", pasteboard: pasteboard) }
         }
     }
 

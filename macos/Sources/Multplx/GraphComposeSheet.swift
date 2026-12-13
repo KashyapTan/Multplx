@@ -129,7 +129,7 @@ struct GraphComposeSheet: View {
                             if let task {
                                 HStack(spacing: 6) {
                                     AstraLabel(task.project.name, icon: "folder")
-                                    if let path = task.project.path { WorkspacePathButton(path: path) }
+                                    if let path = task.project.path { WorkspacePathButton(path: path, actionLabel: "Copy project path") }
                                 }
                                 Text(verbatim: task.taskID).textSelection(.enabled)
                                 AstraLabel(task.statusLabel, icon: TaskSections.icon(task))
@@ -137,7 +137,7 @@ struct GraphComposeSheet: View {
                             } else {
                                 HStack(spacing: 6) {
                                     AstraLabel("Workspace", icon: "folder")
-                                    WorkspacePathButton(path: workspaceHome)
+                                    WorkspacePathButton(path: workspaceHome, actionLabel: "Copy workspace path")
                                 }
                             }
                         }.padding(18).frame(width: 310, alignment: .leading).astraPanel()

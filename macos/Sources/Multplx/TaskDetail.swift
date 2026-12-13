@@ -57,7 +57,7 @@ struct TaskDetail: View {
                 AstraIcon("folder")
                 let projectName = task.project.label(in: snapshot.projects)
                 Text(verbatim: projectName).lineLimit(1).truncationMode(.middle).help(projectName)
-                if let path = task.project.path { WorkspacePathButton(path: path) }
+                if let path = task.project.path { WorkspacePathButton(path: path, actionLabel: "Copy project path") }
                 Text("/").foregroundStyle(AstraStyle.muted)
                 Text(task.taskID).foregroundStyle(AstraStyle.muted).lineLimit(1)
                     .truncationMode(.middle).help(task.taskID).textSelection(.enabled)
@@ -136,7 +136,7 @@ struct TaskDetail: View {
                         ForEach(task.unavailableEvidence) { file in
                             HStack {
                                 Text(verbatim: file.displayTitle)
-                                if let path = file.sourcePath { WorkspacePathButton(path: path) }
+                                if let path = file.sourcePath { WorkspacePathButton(path: path, actionLabel: "Copy artifact path") }
                             }
                         }
                     }.padding(10)
