@@ -124,10 +124,10 @@ enum HarnessSlashCatalog {
 
 struct SlashConsoleSession {
     let command: ConsoleCommand?
-    var activate: ((SlashInvocation) async throws -> Void)? = nil
-    var activateInTerminal: ((SlashInvocation, SlashTerminalInput) async throws -> Void)? = nil
+    var activate: (@MainActor (SlashInvocation) async throws -> Void)? = nil
+    var activateInTerminal: (@MainActor (SlashInvocation, SlashTerminalInput) async throws -> Void)? = nil
     var openExternal: (() async throws -> Void)? = nil
-    var closeOwnedPicker: (() async -> Void)? = nil
+    var closeOwnedPicker: (@MainActor () async -> Void)? = nil
     var onClose: (() -> Void)? = nil
 }
 

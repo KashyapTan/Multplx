@@ -257,7 +257,7 @@ private struct ChatConversationColumn: ViewModifier {
 }
 
 extension Binding where Value == Bool {
-    init<Selection>(presenting selection: Binding<Selection?>) {
+    init<Selection: Sendable>(presenting selection: Binding<Selection?>) {
         self.init(get: { selection.wrappedValue != nil }, set: { presented in
             if !presented { selection.wrappedValue = nil }
         })
@@ -294,16 +294,76 @@ struct ChatMessageGroup: Identifiable {
     }
 }
 
+/// A recent row with local interaction state keeps its SwiftUI identity as new
+/// turns arrive. A separate lazy run follows each such row, so other messages
+/// still leave the measured tail even when a disclosure stays open.
+struct ChatRowInteraction: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        let next = nextValue()
+        value = value || next
+    }
+}
+
+struct ChatRowSections {
+    struct Section: Identifiable {
+        let group: ChatMessageGroup
+        let history: ArraySlice<ChatMessageGroup>
+        var id: String { group.id }
+    }
+
+    let history: ArraySlice<ChatMessageGroup>
+    let recent: [Section]
+
+    init(groups: [ChatMessageGroup], retained: Set<String>) {
+        let cutoff = max(0, groups.count - 6)
+        let indices = groups.indices.filter { $0 >= cutoff || retained.contains(groups[$0].id) }
+        history = groups[..<(indices.first ?? groups.count)]
+        recent = zip(indices, indices.dropFirst() + [groups.count]).map { index, end in
+            Section(group: groups[index], history: groups[(index + 1)..<end])
+        }
+    }
+}
+
 struct ChatMessageRows<Actions: View>: View {
     let messages: [ChatMessage]
     var assistant: String = "Multplx"
+    var lazyHistorySpacing: CGFloat?
+    @State private var retained = Set<String>()
     @ViewBuilder var actions: (ChatMessage) -> Actions
 
     var body: some View {
-        ForEach(ChatMessageGroup.rows(messages)) { group in
-            ChatMessageView(group: group, assistant: assistant) {
-                actions(group.first)
+        let groups = ChatMessageGroup.rows(messages)
+        if let lazyHistorySpacing {
+            let sections = ChatRowSections(groups: groups, retained: retained)
+            history(sections.history, spacing: lazyHistorySpacing)
+            ForEach(sections.recent) { section in
+                VStack(alignment: .leading, spacing: lazyHistorySpacing) {
+                    row(section.group)
+                    history(section.history, spacing: lazyHistorySpacing)
+                }
+                .onPreferenceChange(ChatRowInteraction.self) { interacting in
+                    if interacting { retained.insert(section.id) }
+                    else { retained.remove(section.id) }
+                }
             }
+        } else {
+            ForEach(groups, content: row)
+        }
+    }
+
+    @ViewBuilder
+    private func history(_ groups: ArraySlice<ChatMessageGroup>, spacing: CGFloat) -> some View {
+        if !groups.isEmpty {
+            LazyVStack(alignment: .leading, spacing: spacing) {
+                ForEach(groups, content: row)
+            }
+        }
+    }
+
+    private func row(_ group: ChatMessageGroup) -> some View {
+        ChatMessageView(group: group, assistant: assistant) {
+            actions(group.first)
         }
     }
 }

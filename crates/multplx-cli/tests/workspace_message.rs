@@ -856,23 +856,31 @@ fn workspace_chat_targets_exact_managed_pane_and_rejects_reused_task_ids() {
             String::from_utf8_lossy(&pane.stdout).trim()
         );
     }
-    let draft = "A literal multi-line draft\nAn attachment location with spaces and 'quotes'.";
-    for (route, log) in [
-        (&nested, &nested_log),
-        (&coordinator, &coord_log),
-        (&top, &top_log),
-    ] {
-        let result = f.send(route, draft);
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        let receipt: Value = serde_json::from_slice(&result.stdout).unwrap();
-        assert_eq!(receipt["task"], route["task"]);
-        assert_eq!(receipt["attempt"], route["attempt"]);
-        let input = fs::read(log).unwrap();
-        assert_eq!(input, format!("\x1b[200~{draft}\x1b[201~\r").as_bytes());
+    // The workers have the same task ID but different owners. Interleave two
+    // turns and check every pane, including those already verified on turn one.
+    let recipients = [
+        ("nested worker", &nested, &nested_log),
+        ("coordinator", &coordinator, &coord_log),
+        ("top worker", &top, &top_log),
+    ];
+    let mut expected = recipients.map(|_| String::new());
+    for turn in 1..=2 {
+        for (index, (name, route, _)) in recipients.iter().enumerate() {
+            let draft =
+                format!("{name} turn {turn}\nAn attachment location with spaces and 'quotes'.");
+            let result = receipt(f.send(route, &draft));
+            assert_eq!(result["schema"], "mx-workspace-send.v1");
+            assert_eq!(result["task"], route["task"]);
+            assert_eq!(result["attempt"], route["attempt"]);
+            expected[index].push_str(&format!("\x1b[200~{draft}\x1b[201~\r"));
+            for ((pane, _, log), text) in recipients.iter().zip(&expected) {
+                assert_eq!(
+                    fs::read(log).unwrap(),
+                    text.as_bytes(),
+                    "unexpected bytes in {pane} after sending to {name} on turn {turn}"
+                );
+            }
+        }
     }
 }
 

@@ -329,6 +329,29 @@ def proxy():
                            token_usage(turn_id, used=41_000),
                            event("turn/completed", turn={"id": turn_id}),
                            respond(request, turn={"id": turn_id, "status": "completed"})]
+            elif message == "Stream a long report":
+                replies = [respond(request, turn={"id": turn_id, "status": "inProgress"}),
+                           event("turn/started", turn={"id": turn_id, "status": "inProgress"}),
+                           event("item/completed", item=user(turn_id, message))]
+                for section in range(1, 25):
+                    paragraph = f"Section {section}. " + "A line of the streamed report. " * 12
+                    replies.append(event("item/agentMessage/delta", turnId=turn_id,
+                                         itemId=turn_id + "-reply", delta=paragraph + "\n\n"))
+                    if section == 12:
+                        replies.append(event("item/agentMessage/delta", turnId=turn_id,
+                                             itemId=turn_id + "-reply", delta="Report in progress.\n\n"))
+                        send_messages(replies)
+                        activity_gate("report")
+                        replies = []
+                replies.extend([event("item/agentMessage/delta", turnId=turn_id,
+                                      itemId=turn_id + "-reply", delta="End of the report."),
+                                event("turn/completed", turn={"id": turn_id})])
+            elif message.startswith("Orchestrator round "):
+                replies = [event("turn/started", turn={"id": turn_id}),
+                           event("item/completed", item=user(turn_id, message)),
+                           event("item/completed", item=agent(turn_id + "-reply", "Reply to " + message)),
+                           event("turn/completed", turn={"id": turn_id}),
+                           respond(request, turn={"id": turn_id, "status": "completed"})]
             elif message.startswith("Composer root"):
                 deadline = time.monotonic() + 5
                 while flag("hold-replay-response") and time.monotonic() < deadline:
@@ -340,6 +363,9 @@ def proxy():
                            respond(request, turn={"id": turn_id, "status": "completed"})]
             else:
                 current_turn = turn_id
+                question = {"id": "answer", "question": "Proceed?"}
+                if message == "Review fixture prompts":
+                    question.update(isOther=True, options=[{"label": "Use report", "description": "Fixture report"}])
                 replies = [event("turn/started", turn={"id": turn_id}),
                            event("turn/completed", turn={"id": "stale", "error": {"message": "Stale failure"}}),
                            event("item/completed", threadId=other, item=agent("ghost", "Unrelated")),
@@ -349,7 +375,7 @@ def proxy():
                            event("error", willRetry=True, error={"message": "Retrying quietly"}),
                            dict(event("item/commandExecution/requestApproval", command="fixture command"), id=19),
                            dict(event("item/permissions/requestApproval", permissions={"network": {"enabled": True}}), id="19"),
-                           dict(event("item/tool/requestUserInput", questions=[{"id": "answer", "question": "Proceed?"}]), id=20),
+                           dict(event("item/tool/requestUserInput", questions=[question]), id=20),
                            respond(request, turn={"id": turn_id, "status": "inProgress"})]
         elif method == "thread/queue/add":
             queue_count += 1
@@ -493,6 +519,33 @@ def large_task_history(payload):
         portfolio["tasks"].append(row)
 
 
+# Only the transcript test enables these two independent Codex sessions. Switching
+# agents must reopen the matching rollout through the normal inspect command.
+reply_sessions = {"coordinator": "012cfd6b-ecb3-4025-87cc-fb93208b1d20",
+                  "nested": "da92eace-6794-43ce-a275-267689887a42"}
+
+
+def reply_path(task):
+    return root / (reply_sessions[task] + ".jsonl")
+
+
+def reply_receipt(task):
+    state = home / "state" if task == "coordinator" else home / "Coordinator Home/state"
+    assert Path(os.environ["MX_STATE_OVERRIDE"]) == state
+    binding = {"task_id": task, "session_id": reply_sessions[task], "transcript_path": str(reply_path(task)),
+               "owner_state": str(state), "backend": "tmux",
+               "attempt": {"id": "attempt-" + task, "generation": 1, "brief_revision": 3}}
+    return {"provider_session": binding, "transcript_available": True, "binding": "current-task-attempt"}
+
+
+def record_reply(task, text):
+    with reply_path(task).open("a", encoding="utf-8") as stream:
+        for role, kind, body in [("user", "input_text", text), ("assistant", "output_text", "Reply to " + text)]:
+            message = {"type": "message", "id": f"{task}-{stream.tell()}", "role": role,
+                       "content": [{"type": kind, "text": body}]}
+            print(json.dumps({"type": "response_item", "payload": message}), file=stream)
+
+
 def serve_composer_viz():
     picker = root / "Picker Files"
     picker.mkdir()
@@ -538,11 +591,11 @@ def serve_composer_viz():
             if self.server.large_history and self.headers.get("If-None-Match") == '"history"':
                 self.send_response(304)
                 self.send_header("ETag", '"history"')
-                if flag("poll-stale"):
+                if flag("poll-stale") or self.server.history_failure:
                     self.send_header("X-Multplx-Cache", "stale")
                     self.send_header("X-Multplx-Refresh", "in-flight")
                     self.send_header("X-Multplx-Observation-Age-Ms", "2600")
-                if flag("poll-failed"):
+                if self.server.history_failure:
                     self.send_header("X-Multplx-Refresh-Error", "Fixture unavailable")
                 self.end_headers()
                 return
@@ -551,6 +604,8 @@ def serve_composer_viz():
             worker = composer_task(scope, "nested", "Nested Fixture Worker", "implementer",
                                    parent_id="coordinator", parent_home=str(home))
             worker["attempt"]["generation"] = self.server.fixture_generation
+            if self.server.reply_threads:
+                worker["harness"] = "codex"
             observed = {"key": "provider-native", "child_id": "native-fixture", "parent_task_key": worker["key"],
                         "provider": "codex", "state": "started", "current_attempt": True}
             payload = {"snapshot": {
@@ -574,14 +629,15 @@ def serve_composer_viz():
 
         def do_POST(self):
             route, _, stage = self.path.rpartition("/")
-            if route == "/test-fixture/large-history" and stage in ("0", "1", "preview"):
+            if route == "/test-fixture/large-history" and stage in ("0", "1", "preview", "failed"):
+                self.server.history_failure = stage == "failed"
                 if stage == "1":
                     self.server.release_preview.clear()
                 else:
                     self.server.release_preview.set()
                 self.server.large_history = stage != "0"
                 return self.send_bytes(b"")
-            if route == "/test-fixture/activity" and stage in ("tool", "reply", "approval", "complete"):
+            if route == "/test-fixture/activity" and stage in ("tool", "reply", "approval", "complete", "report"):
                 (root / ("activity-" + stage)).touch()
                 return self.send_bytes(b"")
             if self.path not in ("/test-fixture/attempt/1", "/test-fixture/attempt/2"):
@@ -599,12 +655,22 @@ def serve_composer_viz():
         def log_message(self, format, *args):
             pass
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Viz) as server:
-        server.fixture_generation = 1
-        server.large_history = flag("large-history")
-        server.release_preview = threading.Event()
-        (root / "composer-viz-url").write_text(f"http://127.0.0.1:{server.server_port}/", encoding="utf-8")
-        server.serve_forever()
+    # Give the two-turn test its own endpoint. A failed or interrupted run
+    # must never change another process's nested worker from Claude to Codex.
+    with ThreadingHTTPServer(("127.0.0.1", 0), Viz) as replies, ThreadingHTTPServer(("127.0.0.1", 0), Viz) as default:
+        for server in (default, replies):
+            server.fixture_generation = 1
+            server.reply_threads = server is replies
+            server.large_history = flag("large-history")
+            server.history_failure = False
+            server.release_preview = threading.Event()
+        for task, session in reply_sessions.items():
+            header = {"type": "session_meta", "payload": {"id": session}}
+            reply_path(task).write_text(json.dumps(header) + "\n", encoding="utf-8")
+        threading.Thread(target=replies.serve_forever, daemon=True).start()
+        (root / "replies-viz-url").write_text(f"http://127.0.0.1:{replies.server_port}/", encoding="utf-8")
+        (root / "composer-viz-url").write_text(f"http://127.0.0.1:{default.server_port}/", encoding="utf-8")
+        default.serve_forever()
 
 
 if invoked == "codex" and arguments[0] == "prepare-native-ui":
@@ -612,7 +678,10 @@ if invoked == "codex" and arguments[0] == "prepare-native-ui":
 elif invoked == "codex" and arguments[0] == "serve-composer-viz":
     serve_composer_viz()
 elif invoked == "mx" and arguments[0] == "viz" and os.environ.get("MX_TEST_COMPOSER_VIZ"):
-    print((root / "composer-viz-url").read_text(encoding="utf-8"))
+    endpoint = "replies-viz-url" if os.environ.get("MX_TEST_REPLY_THREADS") else "composer-viz-url"
+    print((root / endpoint).read_text(encoding="utf-8"))
+elif invoked == "mx" and arguments[:2] == ["task-session", "inspect"] and os.environ.get("MX_TEST_REPLY_THREADS"):
+    print(json.dumps(reply_receipt(arguments[2])))
 elif invoked == "mx" and arguments[:2] == ["task-session", "inspect"] and (root / "worker-receipt.json").is_file():
     print((root / "worker-receipt.json").read_text(encoding="utf-8"))
 elif (invoked == "mx" and arguments[:2] == ["send", "--workspace-task"] and len(arguments) == 3
@@ -622,6 +691,8 @@ elif (invoked == "mx" and arguments[:2] == ["send", "--workspace-task"] and len(
     log("workspace-send", payload=payload, home=arguments[2], env_home=os.environ["MX_HOME"])
     if flag("worker-send-uncertain"):
         sys.exit("error: message may still be in the selected agent's terminal composer; check it before retrying")
+    if os.environ.get("MX_TEST_REPLY_THREADS"):
+        record_reply(route["task"], payload["text"])
     print(json.dumps({"schema": "mx-workspace-send.v1", "task": route["task"], "attempt": route["attempt"]}))
 elif (invoked == "mx" and arguments[:2] == ["send", "--workspace-console"] and len(arguments) == 3
       and Path(arguments[2]) == home.resolve() and os.environ.get("MX_TEST_COMPOSER_VIZ")):

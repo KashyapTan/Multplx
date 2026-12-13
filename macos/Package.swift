@@ -13,6 +13,9 @@ let package = Package(
             .copy("Resources/multplx-orbit-white.svg"),
             .copy("Resources/NativeKit"),
             .copy("Resources/Reservoir")
+        ], swiftSettings: [
+            // Check app code in the existing test build, independently of dependency warnings.
+            .unsafeFlags(["-strict-concurrency=complete", "-warnings-as-errors"], .when(configuration: .debug))
         ]),
         .testTarget(name: "MultplxTests", dependencies: ["Multplx"])
     ]

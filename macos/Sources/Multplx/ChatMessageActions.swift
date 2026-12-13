@@ -28,6 +28,7 @@ struct ChatMessageActions: View {
             actionButton(.edit)
             actionButton(.retry)
         }
+        .preference(key: ChatRowInteraction.self, value: presentation != nil)
         .popover(item: $presentation, arrowEdge: .bottom) { request in
             ReplayEditor(request: request) { presentation = nil }
         }

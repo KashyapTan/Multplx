@@ -7,7 +7,7 @@ publication = %w[homebrew publish-platform release-homebrew publish-homebrew]
 tests = jobs.keys - publication - ["homebrew-pr"]
 main = jobs.fetch("homebrew")
 abort "Every CI job must gate the bottle upload" unless main.fetch("needs").sort == tests.sort
-abort "Missing Swift or Rust checks" unless (%w[mac-app rust invariants] - tests).empty?
+abort "Missing Swift or Rust checks" unless (%w[mac-app swift-coverage rust invariants] - tests).empty?
 # A matrix is a single dependency in needs. Require both native test suites.
 native = jobs.fetch("mac-app")
 abort "Incomplete native UI gate" unless native.dig("strategy", "matrix") == { "ui" => %w[workspace chat] } &&
@@ -27,12 +27,13 @@ abort "Tap must follow verified release" unless jobs["publish-homebrew"]["needs"
 
 # This is the complete list of test diagnostics that can leave a runner early.
 diagnostics = %w[
-  multplx-swift-coverage.json multplx-native-ui.xcresult multplx-native-ui-tests.json
+  multplx-swift-unit.json multplx-swift-coverage.json
+  multplx-native-ui.xcresult multplx-native-ui-tests.json
   multplx-native-ui-attachments rust-coverage-failure mx-herdr/sessions-before.json
   mx-herdr/default-server.log mx-test/mx-test-timing-aggregate.json mx-test/mx-test-timing-herdr.json
   mx-test/mx-test-timing-portable-parallel-1.json mx-test/mx-test-timing-portable-parallel-2.json
   mx-test/mx-test-timing-portable-serial.json
-].map { |path| '${{ runner.temp }}/' + path }
+].push('multplx-swift-${{ matrix.ui }}.json').map { |path| '${{ runner.temp }}/' + path }
 jobs.each do |name, job|
   next if %w[homebrew publish-platform].include?(name)
   job.fetch("steps", []).each do |step|

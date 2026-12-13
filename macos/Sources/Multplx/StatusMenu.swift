@@ -6,7 +6,8 @@ enum AppBrand {
         let url = Bundle.main.url(forResource: "multplx-orbit-white", withExtension: "svg")
             ?? Bundle.module.url(forResource: "multplx-orbit-white", withExtension: "svg")
         return url.flatMap(NSImage.init(contentsOf:))
-            ?? NSImage(systemSymbolName: "arrow.up.right.circle", accessibilityDescription: nil)!
+            ?? NSImage(systemSymbolName: "arrow.up.right.circle", accessibilityDescription: nil)
+            ?? NSImage(size: NSSize(width: 17, height: 17))
     }()
 
     static let statusMark = makeStatusMark(attention: false)

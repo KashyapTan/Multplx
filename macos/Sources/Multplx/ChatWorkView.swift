@@ -105,6 +105,7 @@ struct ChatWorkView: View {
             }
         }
         .font(.system(size: max(12, textSize - 3), weight: .medium))
+        .preference(key: ChatRowInteraction.self, value: expanded)
     }
 
     @ViewBuilder private var summary: some View {

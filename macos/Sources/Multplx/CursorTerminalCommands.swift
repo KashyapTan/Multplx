@@ -24,7 +24,11 @@ extension ChatRuntime {
 struct CursorTerminalCommands {
     private static let version = "2026.10.01-e373342"
     private static var transactions = Set<URL>()
-    let pane: PrimarySlashPane
+    let pane: any SlashMenuPane
+
+    init(verifiedPane: any SlashMenuPane) {
+        pane = verifiedPane
+    }
 
     init?(pane: PrimarySlashPane) {
         guard pane.record.harness == .cursor, let pid = Int32(exactly: pane.record.owner.pid) else { return nil }
@@ -34,7 +38,7 @@ struct CursorTerminalCommands {
         let versionDirectory = node.deletingLastPathComponent()
         guard node.lastPathComponent == "node", versionDirectory.lastPathComponent == Self.version,
               versionDirectory.deletingLastPathComponent().lastPathComponent == "versions" else { return nil }
-        self.pane = pane
+        self.init(verifiedPane: pane)
     }
 
     func commands() async throws -> NativeSlashCapabilities {
@@ -44,7 +48,7 @@ struct CursorTerminalCommands {
             try await send(["BSpace"], from: completion, draft: "/")
             try await Task.sleep(for: .milliseconds(90))
             _ = try await emptyComposer()
-            return NativeSlashCapabilities(sessionID: "tmux:\(pane.record.owner.pid):\(pane.record.owner.started)",
+            return NativeSlashCapabilities(sessionID: pane.sessionID,
                                            version: Self.version, commands: completion.menu.commands)
         }
     }
@@ -123,7 +127,7 @@ struct CursorTerminalCommands {
     }
 
     private func readModel() async throws -> ModelCapture? {
-        let cursor = try await pane.verify()
+        let cursor = try await pane.verify(forInput: true)
         let screen = try await pane.screen(y: cursor.y)
         guard cursor.x == 0, screen.cursorModelRegion != nil else { return nil }
         let styled = try await pane.tmuxCommand(["capture-pane", "-p", "-e", "-t", pane.pane])
@@ -201,7 +205,7 @@ struct CursorTerminalCommands {
     }
 
     private func emptyComposer() async throws -> (cursor: (x: Int, y: Int), screen: SlashTerminalScreen) {
-        let cursor = try await pane.verify()
+        let cursor = try await pane.verify(forInput: true)
         let screen = try await pane.screen(y: cursor.y)
         let providerCwd = try await pane.tmuxCommand(["display-message", "-p", "-t", pane.pane, "#{pane_current_path}"])
             .trimmingCharacters(in: .newlines)
@@ -222,7 +226,7 @@ struct CursorTerminalCommands {
     private func observe(draft: String) async throws -> Capture {
         var previous: Capture?
         for _ in 0..<8 {
-            let cursor = try await pane.verify()
+            let cursor = try await pane.verify(forInput: true)
             let screen = try await pane.screen(y: cursor.y)
             if cursor.x == 0, let menu = screen.cursorCompletions(draft: draft) {
                 if let previous, previous.cursor == cursor, previous.screen.rows == screen.rows { return (cursor, screen, menu) }
@@ -238,7 +242,7 @@ struct CursorTerminalCommands {
     private func send(_ arguments: [String], from capture: Capture, draft: String) async throws {
         var current = capture
         for _ in 0..<3 {
-            let cursor = try await pane.verify()
+            let cursor = try await pane.verify(forInput: true)
             let screen = try await pane.screen(y: cursor.y)
             if cursor == current.cursor, screen.rows == current.screen.rows {
                 _ = try await pane.tmuxCommand(["send-keys", "-t", pane.pane] + arguments)

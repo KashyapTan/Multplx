@@ -6,7 +6,7 @@ extension ChatRuntime {
     static func claudeTerminalCommands(home: URL, environment: [String: String]) async throws -> NativeSlashCapabilities? {
         guard let session = try await ClaudeTerminalCommands.connect(home: home, environment: environment) else { return nil }
         let commands = try await session.commands()
-        return NativeSlashCapabilities(sessionID: "tmux:\(session.pane.record.owner.pid):\(session.pane.record.owner.started)",
+        return NativeSlashCapabilities(sessionID: session.pane.sessionID,
                                        version: ClaudeTerminalCommands.version, commands: commands)
     }
 
@@ -20,10 +20,10 @@ extension ChatRuntime {
 }
 
 @MainActor
-private struct ClaudeTerminalCommands {
+struct ClaudeTerminalCommands {
     static let version = "2.1.332"
     private static var busyHomes = Set<URL>()
-    let pane: PrimarySlashPane
+    let pane: any SlashMenuPane
 
     static func connect(home: URL, environment: [String: String]) async throws -> Self? {
         guard let pane = try? await PrimarySlashPane.connect(provider: .claude, home: home, environment: environment),
@@ -90,7 +90,7 @@ private struct ClaudeTerminalCommands {
 
     private func exactBrowser() async throws -> (cursor: (x: Int, y: Int), screen: SlashTerminalScreen, commands: [SlashSuggestion]) {
         for _ in 0..<6 {
-            let cursor = try await pane.verify()
+            let cursor = try await pane.verify(forInput: true)
             let screen = try await pane.screen(y: cursor.y)
             if cursor.x == 3, let commands = screen.claudeBrowserCommands { return (cursor, screen, commands) }
             try await Task.sleep(for: .milliseconds(70))
@@ -100,7 +100,7 @@ private struct ClaudeTerminalCommands {
 
     private func eraseBrowser() async throws {
         let (cursor, screen, _) = try await exactBrowser()
-        let fresh = try await pane.verify()
+        let fresh = try await pane.verify(forInput: true)
         guard fresh == cursor, try await pane.screen(y: fresh.y).rows == screen.rows else { throw changed }
         _ = try await pane.tmuxCommand(["send-keys", "-t", pane.pane, "BSpace"])
         try await waitForEmptyPrompt()
@@ -119,7 +119,7 @@ private struct ClaudeTerminalCommands {
     private typealias Picker = (cursor: (x: Int, y: Int), screen: SlashTerminalScreen, menu: ClaudeModelMenu)
 
     private func picker() async throws -> Picker {
-        let cursor = try await pane.verify()
+        let cursor = try await pane.verify(forInput: true)
         let screen = try await pane.screen(y: cursor.y)
         guard cursor.x == 2, let menu = screen.claudeModelMenu else { throw changed }
         return (cursor, screen, menu)
@@ -148,7 +148,7 @@ private struct ClaudeTerminalCommands {
     private func waitForEmptyPrompt() async throws {
         var previous: (x: Int, y: Int, rows: [String])?
         for _ in 0..<8 {
-            let cursor = try await pane.verify()
+            let cursor = try await pane.verify(forInput: true)
             let screen = try await pane.screen(y: cursor.y)
             if screen.isEmptyPrompt(provider: .claude, x: cursor.x), try await pane.hasNoTypedContent(y: cursor.y) {
                 if let previous, previous.x == cursor.x, previous.y == cursor.y, previous.rows == screen.rows { return }
