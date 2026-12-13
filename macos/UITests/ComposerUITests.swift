@@ -5,6 +5,237 @@ import XCTest
 
 extension MultplxUITests {
     @MainActor @objc
+    func testSettingsStayAboveComposerAtWindowAndKeyboardZoomSizes() throws {
+        let app = try launch(demo: false, connectedChat: true)
+        let window = app.windows["Multplx"]
+        let editor = composer("chat-composer", in: app)
+        try require(app.staticTexts["Previous response"], timeout: 20, message: "No fixture chat")
+        XCTAssertFalse(app.buttons["chat-composer-commands"].exists)
+        editor.click()
+        editor.typeText("Keep this draft")
+        pressReturn(app, shift: true)
+        app.typeText("through a resize")
+        let draft = "Keep this draft\nthrough a resize"
+        try exerciseSettings(in: app, size: "Original")
+        resizeWorkspace(window: window, toWidth: 850)
+        app.typeKey("=", modifierFlags: .command)
+        try exerciseSettings(in: app, size: "Narrow, zoomed in")
+        app.typeKey("0", modifierFlags: .command)
+        app.typeKey("-", modifierFlags: .command)
+        try exerciseSettings(in: app, size: "Narrow, zoomed out")
+        app.typeKey("0", modifierFlags: .command)
+        XCTAssertEqual(editor.value as? String, draft)
+    }
+
+    @MainActor @objc
+    func testSettingsStayAboveComposerInFullscreen() throws {
+        let app = try launch(demo: false, connectedChat: true)
+        try require(app.staticTexts["Previous response"], timeout: 20, message: "No fixture chat")
+        let window = app.windows["Multplx"]
+        let original = window.frame.size
+        let view = app.menuBars.menuBarItems["View"]
+        view.click()
+        view.menuItems["Enter Full Screen"].click()
+        let fullscreen = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            window.frame.size != original
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [fullscreen], timeout: 8), .completed)
+        try exerciseSettings(in: app, size: "Fullscreen")
+    }
+
+    @MainActor
+    private func exerciseSettings(in app: XCUIApplication, size: String) throws {
+        let window = app.windows["Multplx"]
+        let panel = composer("chat-session-picker", in: app)
+        let container = composer("chat-composer-container", in: app)
+        let desktopTop = try XCTUnwrap(NSScreen.screens.first).frame.maxY
+        let visible = NSScreen.screens.map { screen in
+            let frame = screen.visibleFrame
+            return CGRect(x: frame.minX, y: desktopTop - frame.maxY, width: frame.width, height: frame.height)
+        }
+        let cases = [("model", "chat-session-option-model-fixture-primary"),
+                     ("effort", "chat-session-option-effort-medium"),
+                     ("permissions", "native-setting-option-permissions-:workspace")]
+        for (setting, optionID) in cases {
+            let button = app.buttons["chat-session-" + setting]
+            let option = app.buttons[optionID]
+            try require(button, timeout: 5, message: "No \(setting) selector")
+            XCTAssertTrue(button.isHittable)
+            button.click()
+            try require(option, timeout: 6, message: "\(setting) list did not load")
+            let bounds = panel.frame
+            XCTAssertFalse(bounds.isEmpty)
+            XCTAssertTrue(window.frame.contains(bounds))
+            XCTAssertTrue(visible.contains { $0.contains(bounds) })
+            XCTAssertLessThanOrEqual(bounds.maxY, container.frame.minY)
+            XCTAssertLessThan(container.frame.minY - bounds.maxY, 20)
+            XCTAssertTrue(bounds.contains(option.frame))
+            XCTAssertTrue(option.isHittable)
+            captureComposer(app, named: "\(size) · \(setting)")
+            switch setting {
+            case "model": app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+            case "effort": option.click()
+            default:
+                let close = panel.buttons["Close"]
+                XCTAssertTrue(close.isHittable)
+                XCTAssertTrue(bounds.contains(close.frame))
+                window.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5)).click()
+            }
+            try requireDismissal(of: panel, message: "\(setting) picker did not dismiss")
+        }
+    }
+
+    @MainActor @objc
+    func testClickSendFromChatDeliversOnlyToTheVisibleConversation() async throws {
+        let app = try launch(demo: false, connectedChat: true, composerGraph: true)
+        try require(app.staticTexts["Previous response"], timeout: 20, message: "No fixture chat")
+        prepareClipboard()
+        let home = try composerFixture().appendingPathComponent("Workspace")
+        let scope = home.appendingPathComponent("Coordinator Home")
+        let root = composer("chat-composer", in: app)
+        let draft = "Composer root click in Chat"
+        root.click()
+        paste(draft as NSString, in: app)
+        let coordinator = workerChatButton(taskKey: home.path + "#task:coordinator", in: app)
+        let worker = workerChatButton(taskKey: scope.path + "#task:nested", in: app)
+        try require(coordinator, timeout: 8, message: "No scoped coordinator in Chat")
+        coordinator.click()
+        let editor = composer("worker-composer", in: app)
+        try require(editor, timeout: 5, message: "No coordinator composer")
+        let first = "Click from Chat to coordinator"
+        clickWorkerControl(editor, in: app)
+        app.typeText(first)
+        worker.click()
+        let ok = app.buttons["OK"]
+        try require(ok, timeout: 5, message: "Switching agents must protect an unsent draft")
+        ok.click()
+        XCTAssertEqual(editor.value as? String, first)
+        try await clickSend(in: app, editorID: "worker-composer", message: first, task: "coordinator", owner: home)
+
+        worker.click()
+        let second = "Click from Chat to nested worker"
+        let file = try composerFixture().appendingPathComponent("For Nested Worker.txt")
+        let send = app.buttons["worker-composer-send"]
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Send to Nested Fixture Worker"), object: send)
+        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 5), .completed)
+        clickWorkerControl(editor, in: app)
+        paste(fileItem(file), in: app)
+        try require(app.buttons["Remove For Nested Worker.txt"], timeout: 6, message: "Missing worker attachment")
+        clickWorkerControl(editor, in: app)
+        paste(second as NSString, in: app)
+        let body = try await clickSend(in: app, editorID: "worker-composer", message: second, task: "nested", owner: scope)
+        let received = try await attachedFile(named: file.lastPathComponent, in: body)
+        XCTAssertEqual(received, Data("Exact bytes for the nested worker\n".utf8))
+
+        app.buttons["chat-orchestrator"].click()
+        try require(root, timeout: 5, message: "Primary conversation did not return")
+        XCTAssertEqual(root.value as? String, draft)
+        try await clickSend(in: app, editorID: "chat-composer", message: draft)
+    }
+
+    @MainActor @objc
+    func testClickSendFromHierarchyAndOrbitDeliversOnlyToSelectedRecipient() async throws {
+        let app = try launch(demo: false, connectedChat: true, composerGraph: true)
+        try require(app.staticTexts["Previous response"], timeout: 20, message: "No fixture chat")
+        app.buttons["workspace-tab-agents"].click()
+        try require(app.staticTexts["Agent hierarchy"], timeout: 8, message: "No hierarchy")
+        let home = try composerFixture().appendingPathComponent("Workspace")
+        let toggle = app.buttons["graph-orbit-toggle"]
+        let editor = composer("graph-composer", in: app)
+        let label = composer("graph-message-recipient", in: app)
+        let targets = [("Orchestrator", nil as String?, home),
+                       ("Fixture Coordinator", "coordinator", home),
+                       ("Nested Fixture Worker", "nested", home.appendingPathComponent("Coordinator Home"))]
+        for orbit in [false, true] {
+            let mode = orbit ? "Orbit" : "Flat"
+            for (name, task, owner) in targets {
+                app.buttons["Fit hierarchy"].click()
+                chooseGraphNode(name, in: app)
+                if orbit {
+                    toggle.click()
+                    let reset = app.buttons["Reset orbit"]
+                    let unavailable = app.staticTexts["3D view unavailable"]
+                    if unavailable.waitForExistence(timeout: 2) {
+                        app.buttons["OK"].click()
+                        XCTAssertFalse(reset.exists)
+                        XCTAssertTrue(app.buttons["graph-agent-message"].isHittable)
+                        captureComposer(app, named: "Metal unavailable · flat fallback retained")
+                        return
+                    }
+                    try require(reset, timeout: 5, message: "Orbit did not open")
+                    reset.click()
+                }
+                app.buttons["Center this agent"].click()
+                app.buttons[orbit ? "graph-agent-message" : "graph-message"].click()
+                try require(editor, timeout: 6, message: "No modal composer for \(name)")
+                XCTAssertEqual(label.value as? String ?? label.label, "To " + name)
+                XCTAssertFalse(app.buttons["graph-composer-send"].isEnabled)
+                if task == nil && !orbit {
+                    app.buttons["Conversation history"].click()
+                    try require(app.buttons["Done"], timeout: 4, message: "Conversation history did not open")
+                    app.buttons["Done"].click()
+                    app.buttons["Inspect agent"].click()
+                    try require(app.staticTexts[home.path], timeout: 4, message: "Inspector did not show the fixture home")
+                    app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+                    XCTAssertTrue(editor.exists)
+                }
+                let message = "Composer root click \(mode) to \(name)"
+                editor.click()
+                editor.typeText(message)
+                captureComposer(app, named: "\(mode) · \(name) before Send")
+                try await clickSend(in: app, editorID: "graph-composer", message: message, task: task, owner: owner)
+                if orbit { toggle.click() }
+                app.buttons["Close details"].click()
+                try requireDismissal(of: app.buttons["graph-agent-message"], message: "Graph inspector did not close")
+            }
+        }
+    }
+
+    /// Observe both fixture transports since the click. This catches duplicate delivery
+    /// and accidental forwarding to a second recipient even when the UI looks correct.
+    @MainActor @discardableResult
+    private func clickSend(in app: XCUIApplication, editorID: String, message: String,
+                           task: String? = nil, owner: URL? = nil) async throws -> String {
+        let send = app.buttons[editorID + "-send"]
+        let editor = composer(editorID, in: app)
+        XCTAssertEqual(editor.value as? String, message)
+        let before = try await composerCalls().count
+        XCTAssertTrue(send.isEnabled)
+        if editorID == "worker-composer" {
+            clickWorkerControl(send, in: app)
+        } else {
+            XCTAssertTrue(send.isHittable)
+            send.click()
+        }
+        if editorID == "graph-composer" {
+            try requireDismissal(of: editor, message: "Graph message was not accepted")
+        } else {
+            try require(app.staticTexts[message], timeout: 8, message: "No accepted message in \(editorID)")
+            XCTAssertEqual(editor.value as? String, "")
+        }
+        let deliveries = try await composerCalls().dropFirst(before).filter {
+            ["turn/start", "workspace-send", "turn/steer", "thread/queue/add"].contains($0["method"] as? String ?? "")
+        }
+        XCTAssertEqual(deliveries.count, 1)
+        let call = try XCTUnwrap(deliveries.first)
+        if let task {
+            XCTAssertEqual(call["method"] as? String, "workspace-send")
+            try assertManagedRoute(call, task: task, home: XCTUnwrap(owner))
+            let payload = try XCTUnwrap(call["payload"] as? [String: Any])
+            let text = try XCTUnwrap(payload["text"] as? String)
+            XCTAssertTrue(text == message || text.hasPrefix(message + "\n\n"))
+            return text
+        }
+        XCTAssertEqual(call["method"] as? String, "turn/start")
+        let request = try XCTUnwrap(call["request"] as? [String: Any])
+        let params = try XCTUnwrap(request["params"] as? [String: Any])
+        XCTAssertEqual(params["threadId"] as? String, "7591f52a-4782-436e-b841-2c353913a0c3")
+        let inputs = try XCTUnwrap(params["input"] as? [[String: Any]])
+        XCTAssertEqual(inputs.first?["text"] as? String, message)
+        return message
+    }
+
+    @MainActor @objc
     func testSlashAutocompleteOpensTheCodexModelAndEffortPickers() async throws {
         let app = try launch(demo: false, connectedChat: true, composerGraph: true)
         XCTAssertTrue(app.staticTexts["Previous response"].waitForExistence(timeout: 20))
@@ -476,7 +707,7 @@ extension MultplxUITests {
         editor.typeText(draft)
 
         _ = try await fixtureResponse("attempt/2", method: "POST")
-        pressReturn(app)
+        app.buttons["graph-composer-send"].click()
         XCTAssertTrue(composer("graph-composer-error", in: app).waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts["The selected agent’s assignment or session changed. Reopen its conversation before sending."].exists)
         XCTAssertEqual(editor.value as? String, draft)
@@ -484,7 +715,10 @@ extension MultplxUITests {
         XCTAssertEqual(recipient.value as? String ?? recipient.label, "To Nested Fixture Worker")
         let delivered = try await composerCall(method: "workspace-send", containing: draft)
         XCTAssertNil(delivered)
+        let misdirected = try await composerCall(method: "turn/start", containing: draft)
+        XCTAssertNil(misdirected)
         app.buttons["Cancel"].click()
+        try requireDismissal(of: editor, message: "Cancel did not close the failed draft")
     }
 
     @MainActor

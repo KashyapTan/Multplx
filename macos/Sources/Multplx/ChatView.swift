@@ -116,6 +116,7 @@ struct ChatView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .modifier(ChatSessionPickerHost(active: isSelected && worker == nil))
         .background(AstraStyle.base)
         .foregroundStyle(AstraStyle.text)
         .sheet(item: $console) { panel in

@@ -240,7 +240,13 @@ struct NativeSettingView: View {
 
     let request: NativeSettingRequest
     var onApplied: (String?) -> Void = { _ in }
-    @Environment(\.dismiss) private var dismiss
+    var onClose: (() -> Void)?
+    var onApplying: (Bool) -> Void = { _ in }
+    @Environment(\.dismiss) private var dismissSheet
+    private func dismiss() {
+        if let onClose { onClose() } else { dismissSheet() }
+    }
+
     @State private var confirming: NativeSettingOption?
     @State private var applying = false
     @State private var error: String?
@@ -258,10 +264,11 @@ struct NativeSettingView: View {
             Divider()
             footer
         }
-        .frame(width: 440)
+        .frame(width: onClose == nil ? 440 : nil)
         .buttonStyle(AstraButtonStyle()).astraPanel()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("native-setting-picker")
+        .onChange(of: applying) { _, value in onApplying(value) }
         .interactiveDismissDisabled(applying)
     }
 
@@ -300,7 +307,7 @@ struct NativeSettingView: View {
             } action: { optionsHeight = $0 }
         }
         .scrollBounceBehavior(.basedOnSize)
-        .frame(height: optionsHeight)
+        .frame(idealHeight: optionsHeight, maxHeight: optionsHeight)
         .accessibilityIdentifier("native-setting-options")
     }
 
