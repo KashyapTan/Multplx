@@ -769,6 +769,66 @@ extension ChatUITests {
     }
 
     @MainActor @objc
+    func testGraphAnswerRoutesToPrimaryAndReviewRestoresTheAgentDraft() async throws {
+        _ = try await fixtureResponse("large-history/1", method: "POST")
+        addTeardownBlock { @MainActor in _ = try await self.fixtureResponse("large-history/0", method: "POST") }
+        let app = try launch(demo: false, connectedChat: true, composerGraph: true)
+        let window = app.windows["Multplx"]
+        try require(window.staticTexts["Previous response"], timeout: 20, message: "Missing connected chat")
+        let home = try composerFixture().appendingPathComponent("Workspace")
+        let before = try await composerCalls().count
+        window.buttons["workspace-tab-agents"].click()
+        try require(window.staticTexts["Agent hierarchy"], timeout: 8, message: "Missing graph")
+        chooseGraphNode("Fixture Coordinator", in: app)
+        let answer = window.buttons["Send answer"]
+        try require(answer, timeout: 6, message: "No inline question")
+        XCTAssertFalse(answer.isEnabled)
+        let field = window.textViews.firstMatch
+        field.click()
+        field.typeText("Use the signed report")
+        XCTAssertTrue(answer.isEnabled)
+        answer.click()
+        try requireDismissal(of: answer, message: "Question was not marked submitted")
+        let calls = try await composerCalls().dropFirst(before).filter {
+            ["turn/start", "workspace-send"].contains($0["method"] as? String ?? "")
+        }
+        XCTAssertEqual(calls.count, 1)
+        let request = try XCTUnwrap(calls.first?["request"] as? [String: Any])
+        let params = try XCTUnwrap(request["params"] as? [String: Any])
+        let inputs = try XCTUnwrap(params["input"] as? [[String: Any]])
+        let text = try XCTUnwrap(inputs.first?["text"] as? String)
+        XCTAssertTrue(text.contains("Task coordinator, owning home \(home.path), decision fixture-answer, brief 3"))
+        XCTAssertTrue(text.contains("My answer: Use the signed report"))
+        captureComposer(app, named: "Graph · answer forwarded to orchestrator")
+
+        // The fixture raises a primary approval request while the user is working
+        // with a coordinator. Reviewing it must not send or discard that draft.
+        window.buttons["workspace-tab-chat"].click()
+        let coordinator = workerChatButton(taskKey: home.path + "#task:coordinator", in: app)
+        try require(coordinator, timeout: 5, message: "Missing coordinator")
+        coordinator.click()
+        let editor = composer("worker-composer", in: app)
+        try require(editor, timeout: 5, message: "Missing coordinator editor")
+        clickWorkerControl(editor, in: app)
+        let draft = "Keep for the coordinator"
+        app.typeText(draft)
+        let review = window.buttons["Review orchestrator"]
+        try require(review, timeout: 5, message: "Missing pending approval link")
+        review.click()
+        let resume = window.buttons["Return to agent draft"]
+        try require(resume, timeout: 5, message: "No route back to the draft")
+        XCTAssertFalse(editor.exists)
+        resume.click()
+        try require(editor, timeout: 5, message: "Did not restore coordinator editor")
+        XCTAssertEqual(editor.value as? String, draft)
+        XCTAssertEqual(window.buttons["worker-composer-send"].label, "Send to Fixture Coordinator")
+        window.buttons["Done"].click()
+        try require(resume, timeout: 5, message: "Done discarded the draft")
+        let delivery = try await composerCall(method: "workspace-send", containing: draft)
+        XCTAssertNil(delivery)
+    }
+
+    @MainActor @objc
     func testGraphKeepsDraftWhenSelectedAgentRouteChanges() async throws {
         let app = try launch(demo: false, connectedChat: true, composerGraph: true)
         addTeardownBlock { @MainActor in _ = try await self.fixtureResponse("attempt/1", method: "POST") }
