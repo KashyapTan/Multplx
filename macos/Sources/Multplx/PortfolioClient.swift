@@ -172,11 +172,57 @@ private final class PortfolioNoRedirect: NSObject, URLSessionTaskDelegate {
     }
 }
 
+// A download task stages every 200 response in a file, even in an ephemeral
+// session. Keep portfolio polls in memory and bound actual, decoded bytes,
+// including when the server omits Content-Length. Each task owns one delegate;
+// URLSession serializes its callbacks on the default serial delegate queue.
+private final class PortfolioBody: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    typealias Response = (Data, HTTPURLResponse)
+    private let limit: Int
+    private var data = Data()
+    private var overflow = false
+    private let output: AsyncThrowingStream<Response, Error>.Continuation
+
+    private init(limit: Int, output: AsyncThrowingStream<Response, Error>.Continuation) {
+        self.limit = limit
+        self.output = output
+    }
+
+    static func read(_ request: URLRequest, in session: URLSession, limit: Int) async throws -> Response {
+        let (stream, output) = AsyncThrowingStream<Response, Error>.makeStream()
+        let task = session.dataTask(with: request)
+        task.delegate = PortfolioBody(limit: limit, output: output)
+        task.resume()
+        defer { task.cancel() }
+        guard let response = try await stream.first(where: { _ in true }) else { throw CancellationError() }
+        return response
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+        guard chunk.count <= limit - data.count else {
+            overflow = true
+            dataTask.cancel()
+            return
+        }
+        data.append(chunk)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if overflow { output.finish(throwing: PortfolioError.responseTooLarge) }
+        else if let error { output.finish(throwing: error) }
+        else if let http = task.response as? HTTPURLResponse {
+            output.yield((data, http))
+            output.finish()
+        } else { output.finish(throwing: PortfolioError.invalidEndpoint) }
+    }
+}
+
 struct PortfolioPoll: Sendable {
     let snapshot: PortfolioSnapshot?
     let isStale: Bool
     let observationAge: TimeInterval?
     let error: String?
+    let revalidating: Bool
 }
 
 actor PortfolioClient {
@@ -225,25 +271,26 @@ actor PortfolioClient {
         if let etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
 
         do {
-            let (file, response) = try await session.download(for: request)
-            defer { try? FileManager.default.removeItem(at: file) }
-            guard let http = response as? HTTPURLResponse else { throw PortfolioError.invalidEndpoint }
+            let (data, http) = try await PortfolioBody.read(request, in: session, limit: 40 * 1024 * 1024)
+            let revalidating = http.value(forHTTPHeaderField: "X-Multplx-Refresh") == "in-flight"
             let isStale = http.value(forHTTPHeaderField: "X-Multplx-Cache") == "stale"
             let age = http.value(forHTTPHeaderField: "X-Multplx-Observation-Age-Ms")
                 .flatMap(Double.init).flatMap { $0.isFinite && $0 >= 0 ? $0 / 1_000 : nil }
             let refreshError = http.value(forHTTPHeaderField: "X-Multplx-Refresh-Error")
             switch http.statusCode {
             case 304 where etag != nil:
-                return PortfolioPoll(snapshot: nil, isStale: isStale, observationAge: age, error: refreshError)
+                return PortfolioPoll(snapshot: nil, isStale: isStale, observationAge: age, error: refreshError,
+                                     revalidating: revalidating)
             case 200:
-                let snapshot = try PortfolioSnapshot.decode(boundedData(file, limit: 40 * 1024 * 1024))
+                let snapshot = try PortfolioSnapshot.decode(data)
                 if let identity, identity.home != snapshot.home || identity.state != snapshot.statePath {
                     throw PortfolioError.serviceUnavailable("Viz returned a different Multplx home or state directory.")
                 }
                 identity = (snapshot.home, snapshot.statePath)
                 catalog = Set(snapshot.artifacts + snapshot.tasks.flatMap(\.artifacts))
                 etag = http.value(forHTTPHeaderField: "ETag")
-                return PortfolioPoll(snapshot: snapshot, isStale: isStale, observationAge: age, error: refreshError)
+                return PortfolioPoll(snapshot: snapshot, isStale: isStale, observationAge: age, error: refreshError,
+                                     revalidating: revalidating)
             case 503:
                 let message = refreshError ?? "Viz is still collecting the portfolio."
                 throw PortfolioError.serviceUnavailable(message)
@@ -263,12 +310,8 @@ actor PortfolioClient {
               let baseURL, let url = PortfolioEndpoint.url(route, from: baseURL) else {
             throw PortfolioError.artifactUnavailable
         }
-        let (file, response) = try await session.download(for: URLRequest(url: url))
-        defer { try? FileManager.default.removeItem(at: file) }
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            throw PortfolioError.artifactUnavailable
-        }
-        let data = try boundedData(file, limit: 4 * 1024 * 1024)
+        let (data, http) = try await PortfolioBody.read(URLRequest(url: url), in: session, limit: 4 * 1024 * 1024)
+        guard http.statusCode == 200 else { throw PortfolioError.artifactUnavailable }
         let mimeType = http.mimeType ?? ""
         let source = artifact.sourcePath ?? route
         let extensionName = URL(fileURLWithPath: source).pathExtension.lowercased()
@@ -281,12 +324,6 @@ actor PortfolioClient {
             throw PortfolioError.artifactIsBinary
         }
         return .text(text)
-    }
-
-    private func boundedData(_ file: URL, limit: Int) throws -> Data {
-        let values = try file.resourceValues(forKeys: [.fileSizeKey])
-        guard let size = values.fileSize, size <= limit else { throw PortfolioError.responseTooLarge }
-        return try Data(contentsOf: file, options: .mappedIfSafe)
     }
 }
 

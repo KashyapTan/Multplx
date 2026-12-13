@@ -1,7 +1,7 @@
 import Foundation
 import XCTest
 
-final class MultplxUITests: XCTestCase {
+final class MultplxUITests: WorkspaceUITestCase {
     private let checkoutTitle = "Add invoice payment to checkout"
     private let checkoutQuestion = "Should customers need approval for invoices over $5,000, or should all invoice payments use the same approval policy?"
 
@@ -14,7 +14,11 @@ final class MultplxUITests: XCTestCase {
         XCTAssertTrue(zoom.waitForExistence(timeout: 5))
         let fittedZoom = try XCTUnwrap(zoom.value as? String)
         app.buttons["Zoom in"].click()
-        XCTAssertNotEqual(try XCTUnwrap(zoom.value as? String), fittedZoom)
+        let increased = try XCTUnwrap(zoom.value as? String)
+        XCTAssertNotEqual(increased, fittedZoom)
+        app.buttons["Zoom out"].click()
+        XCTAssertNotEqual(try XCTUnwrap(zoom.value as? String), increased)
+        app.buttons["Zoom in"].click()
         app.buttons["Fit hierarchy"].click()
         XCTAssertEqual(zoom.value as? String, fittedZoom)
 
@@ -51,7 +55,7 @@ final class MultplxUITests: XCTestCase {
         toggle.click()
         let unavailable = app.staticTexts["3D view unavailable"]
         if unavailable.waitForExistence(timeout: 2) {
-            app.buttons["OK"].click()
+            app.windows["Multplx"].sheets.buttons["OK"].click()
             XCTAssertTrue(checkout.waitForExistence(timeout: 5))
         } else {
             let reset = app.buttons["Reset orbit"]
@@ -214,7 +218,8 @@ final class MultplxUITests: XCTestCase {
         XCTAssertTrue(saved.waitForNonExistence(timeout: 5))
         XCTAssertEqual(composer.value as? String, "Keep this as a draft")
 
-        app.toolbars.buttons["workspace-setup"].click()
+        XCTAssertTrue(app.windows["Multplx"].sheets.firstMatch.waitForNonExistence(timeout: 5))
+        clickToolbarButton(app.toolbars.buttons["workspace-setup"])
         XCTAssertTrue(app.staticTexts["Multplx installed"].waitForExistence(timeout: 10))
         let testBundle = Bundle(for: MultplxUITests.self)
         let fixture = try XCTUnwrap(testBundle.object(forInfoDictionaryKey: "MultplxFixturePath") as? String)
@@ -260,6 +265,13 @@ final class MultplxUITests: XCTestCase {
     }
 
     @MainActor
+    private func checkoutNode(in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", checkoutTitle + ",")).firstMatch
+    }
+}
+
+class WorkspaceUITestCase: XCTestCase {
+    @MainActor
     func assertCenteredNavigation(in app: XCUIApplication) {
         let chat = app.buttons["workspace-tab-chat"]
         let agents = app.buttons["workspace-tab-agents"]
@@ -285,19 +297,16 @@ final class MultplxUITests: XCTestCase {
     }
 
     @MainActor
-    private func checkoutNode(in app: XCUIApplication) -> XCUIElement {
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", checkoutTitle + ",")).firstMatch
-    }
-
-    @MainActor
     func launch(demo: Bool, connectedChat: Bool = false, composerGraph: Bool = false, freshWorkspace: Bool = false,
-                managedChat: Bool = false, extraEnvironment: [String: String] = [:]) throws -> XCUIApplication {
+                managedChat: Bool = false, extraEnvironment: [String: String] = [:],
+                extraArguments: [String] = [], alertsInitiallyEnabled: Bool = false) throws -> XCUIApplication {
         continueAfterFailure = false
         let testBundle = Bundle(for: MultplxUITests.self)
         let path = try XCTUnwrap(testBundle.object(forInfoDictionaryKey: "MultplxApplicationPath") as? String)
         let fixture = try XCTUnwrap(testBundle.object(forInfoDictionaryKey: "MultplxFixturePath") as? String)
         let app = XCUIApplication(url: URL(fileURLWithPath: path, isDirectory: true))
-        app.launchArguments = ["-ApplePersistenceIgnoreState", "YES", "-alertsEnabled", "NO"]
+        app.launchArguments = ["-ApplePersistenceIgnoreState", "YES", "-alertsEnabled",
+                               alertsInitiallyEnabled ? "YES" : "NO"] + extraArguments
         if demo { app.launchArguments.append("--demo") }
         var environment = [
             "HOME": fixture + "/user",

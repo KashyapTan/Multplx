@@ -29,8 +29,11 @@ extension PortfolioArtifact {
 
     static func results(_ files: [Self], search: String) -> [Self] {
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let unique = Dictionary(files.filter { $0.matches(term) }.map { ($0.id, $0) },
-                                uniquingKeysWith: { first, _ in first })
+        var unique: [String: Self] = [:]
+        for file in files {
+            if Task.isCancelled { return [] }
+            if unique[file.id] == nil, file.matches(term) { unique[file.id] = file }
+        }
         return unique.values.sorted {
             if $0.title == $1.title { return $0.id < $1.id }
             return $0.title.localizedStandardCompare($1.title) == .orderedAscending
@@ -59,14 +62,16 @@ struct TaskArtifactRow: View {
 }
 
 struct ArtifactList: View {
-    let files: [PortfolioArtifact]
+    let snapshot: PortfolioSnapshot
+    let projectID: String?
     let project: String
     let select: (PortfolioArtifact) -> Void
     @State private var search = ""
+    @State private var result: (query: TaskQuery, empty: Bool, files: [PortfolioArtifact])?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let matches = PortfolioArtifact.results(files, search: search)
+        let query = TaskQuery(revision: snapshot.revision, filter: TaskFilter(project: projectID, search: search), history: true)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Artifacts").font(.system(size: 16, weight: .semibold))
@@ -77,16 +82,28 @@ struct ArtifactList: View {
             Text(project).font(.system(size: 12, weight: .medium)).lineLimit(1).foregroundStyle(AstraStyle.muted)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if matches.isEmpty {
-                        Text(files.isEmpty ? "No artifacts yet" : "No matching files")
-                            .foregroundStyle(AstraStyle.muted).padding(7)
-                    }
-                    ForEach(matches) { file in
-                        TaskArtifactRow(file: file) { select(file) }
-                            .accessibilityIdentifier("artifact-result-\(file.id)")
+                    if let result, result.query.filter == query.filter {
+                        if result.files.isEmpty {
+                            Text(result.empty ? "No artifacts yet" : "No matching files")
+                                .foregroundStyle(AstraStyle.muted).padding(7)
+                        }
+                        ForEach(result.files) { file in
+                            TaskArtifactRow(file: file) { select(file) }
+                                .accessibilityIdentifier("artifact-result-\(file.id)")
+                        }
+                    } else {
+                        WorkspaceLoading("Loading artifacts…").padding(7)
                     }
                 }
             }
+        }
+        .task(id: query) {
+            let (empty, files) = await PortfolioWork.run { [snapshot] in
+                let files = snapshot.artifacts(in: query.filter.project)
+                return (files.isEmpty, PortfolioArtifact.results(files, search: query.filter.search))
+            }
+            guard !Task.isCancelled else { return }
+            result = (query, empty, files)
         }
         .padding(16).frame(width: 374, height: 356)
         .foregroundStyle(AstraStyle.text).background(AstraStyle.rail)
@@ -144,7 +161,7 @@ struct ArtifactReader: View {
                             Text(failure).textSelection(.enabled)
                             Button("Refresh workspace") { retry += 1 }.buttonStyle(AstraButtonStyle())
                         }
-                    } else { ProgressView() }
+                    } else { WorkspaceLoading("Loading preview…") }
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()

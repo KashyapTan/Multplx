@@ -1,7 +1,7 @@
 import AppKit
 import XCTest
 
-extension MultplxUITests {
+final class ChatUITests: WorkspaceUITestCase {
     @MainActor @objc
     func testChatActivityIsCenteredAndFollowsTheTurn() async throws {
         let app = try launch(demo: false, connectedChat: true, extraEnvironment: chatAppearance(dark: true))
@@ -111,6 +111,20 @@ extension MultplxUITests {
         toggle.click()
         XCTAssertTrue(task.waitForExistence(timeout: 4))
         XCTAssertEqual(editor.value as? String, "Keep this draft")
+        let branch = window.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@", "chat-branch-", "#task:coordinator")).firstMatch
+        let nested = window.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@", "worker-chat-", "#task:nested")).firstMatch
+        XCTAssertTrue(nested.waitForExistence(timeout: 5))
+        branch.click()
+        XCTAssertTrue(nested.waitForNonExistence(timeout: 5))
+        branch.click()
+        XCTAssertTrue(nested.waitForExistence(timeout: 5))
+        window.buttons["chat-hierarchy"].click()
+        XCTAssertTrue(window.staticTexts["Agent hierarchy"].waitForExistence(timeout: 5))
+        window.buttons["workspace-tab-chat"].click()
+        XCTAssertTrue(task.waitForExistence(timeout: 4))
+        XCTAssertEqual(editor.value as? String, "Keep this draft")
         task.click()
         XCTAssertTrue(chatElement("graph-composer", in: app).waitForExistence(timeout: 4))
         app.buttons["Cancel"].click()
@@ -189,7 +203,7 @@ extension MultplxUITests {
         let fitWindow = chatAppearanceChoice("Fit Window", in: app)
         let compact = chatAppearanceChoice("Compact", in: app)
 
-        appearance.click()
+        clickToolbarButton(appearance)
         app.buttons["settings-messages-square"].click()
         XCTAssertTrue(reset.waitForExistence(timeout: 4))
         XCTAssertTrue(fitWindow.exists)
@@ -207,7 +221,7 @@ extension MultplxUITests {
         XCTAssertEqual(NSPasteboard.general.string(forType: .string), "Previous response")
         captureChat(window.screenshot(), name: "Chat · light · fit window · 16 pt")
 
-        appearance.click()
+        clickToolbarButton(appearance)
         app.buttons["settings-messages-square"].click()
         XCTAssertTrue(compact.waitForExistence(timeout: 4))
         compact.click()
@@ -224,7 +238,7 @@ extension MultplxUITests {
         XCTAssertTrue(response.waitForExistence(timeout: 20))
         XCTAssertEqual(composer.frame.width, min(window.frame.width - 295, 600), accuracy: 4)
         XCTAssertGreaterThan(response.frame.height, defaultTextHeight)
-        appearance.click()
+        clickToolbarButton(appearance)
         app.buttons["settings-messages-square"].click()
         XCTAssertTrue(reset.waitForExistence(timeout: 4))
         XCTAssertEqual(reset.value as? String, "19 points")
@@ -259,13 +273,27 @@ extension MultplxUITests {
         let assistantY = Int((response.frame.midY - window.frame.minY) * scale)
         XCTAssertGreaterThan(try brightness(x: emptySpaceX, y: userY), try brightness(x: emptySpaceX, y: assistantY) + 0.025)
 
-        // The chat split has the same x coordinate within the title bar and the transcript.
+        // Sample the empty strip between the wordmark and the sidebar toggle,
+        // crossing both edges of the brand row, including single-pixel rules.
+        let railX = Int(150 * scale)
+        let rail = try (Int(28 * scale)...Int(114 * scale)).map { try brightness(x: railX, y: $0) }
+        XCTAssertLessThan(try XCTUnwrap(rail.max()) - XCTUnwrap(rail.min()), 0.008,
+                          "The sidebar should use a single background through the brand and Agents heading")
+
+        // The two backgrounds meet directly at the split. Scan every row,
+        // preserving the horizontal rule on the conversation side only.
         let splitX = Int(247 * scale)
-        for height in [12, 28, 82] {
-            let y = Int(CGFloat(height) * scale)
-            let rule = try (splitX - 2...splitX + 2).map { try brightness(x: $0, y: y) }.max()
-            let nearby = max(try brightness(x: splitX - 6, y: y), try brightness(x: splitX + 6, y: y))
-            XCTAssertGreaterThan(try XCTUnwrap(rule), nearby + 0.025, "No sidebar divider at \(height) points from the top")
+        let bodyY = Int(180 * scale)
+        XCTAssertGreaterThan(try brightness(x: splitX - 6, y: bodyY), try brightness(x: splitX + 6, y: bodyY))
+        for y in 0 ..< bitmap.pixelsHigh {
+            let left = try brightness(x: splitX - 6, y: y)
+            let right = try brightness(x: splitX + 6, y: y)
+            let allowed = (min(left, right) - 0.008) ... (max(left, right) + 0.008)
+            for x in splitX - 2 ... splitX + 2 {
+                if try !allowed.contains(brightness(x: x, y: y)) {
+                    return XCTFail("Unexpected vertical sidebar rule at pixel (\(x), \(y))")
+                }
+            }
         }
     }
 
@@ -305,6 +333,12 @@ extension MultplxUITests {
             XCTAssertEqual(mark.frame.minX - window.frame.minX, 12, accuracy: 2)
             XCTAssertEqual(mark.frame.height, 22, accuracy: 1)
             XCTAssertEqual(mark.frame.midY, console.frame.midY, accuracy: 1)
+            let toggle = window.buttons["chat-sidebar-toggle"]
+            XCTAssertEqual(toggle.frame.midY, mark.frame.midY, accuracy: 1)
+            XCTAssertEqual(toggle.frame.midX, window.buttons["chat-hierarchy"].frame.midX, accuracy: 1)
+            XCTAssertGreaterThan(toggle.frame.minX, title.frame.maxX)
+            XCTAssertTrue(toggle.isHittable)
+            assertWorkspaceActions(in: app)
             XCTAssertEqual(title.frame.midY, newChat.frame.midY, accuracy: 1)
             XCTAssertGreaterThanOrEqual(agents.frame.minY - mark.frame.midY, 32)
             XCTAssertEqual(mark.frame.width, mark.frame.height * 579 / 400, accuracy: 2)
@@ -321,8 +355,58 @@ extension MultplxUITests {
             XCTAssertEqual(console.frame.midY, newChat.frame.midY, accuracy: 2)
         }
 
+        // Compare the same clear title-bar area between the tabs and the
+        // action buttons, leaving Chat's distinct sidebar background intact.
+        var chatBackground: NSColor?
+        func checkTitleBar(_ state: String) throws {
+            let shot = window.screenshot()
+            captureChat(shot, name: "\(state) · \(appearance) · title bar")
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(data: shot.pngRepresentation))
+            let bounds = window.frame
+            let scale = CGFloat(bitmap.pixelsWide) / bounds.width
+            let tab = window.buttons["workspace-tab-tasks"].frame
+            let history = window.toolbars.buttons["workspace-history"].frame
+            let x = Int(((tab.maxX + history.minX) / 2 - bounds.minX) * scale)
+            let y = Int((tab.midY - bounds.minY) * scale)
+            let color = try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+            // Use Chat's empty right margin as the reference to account for
+            // the display profile applied to screenshots on each runner.
+            if chatBackground == nil {
+                let margin = bitmap.pixelsWide - Int(16 * scale)
+                chatBackground = bitmap.colorAt(x: margin, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB)
+            }
+            let reference = try XCTUnwrap(chatBackground)
+            XCTAssertEqual(color.redComponent, reference.redComponent, accuracy: 0.008, state)
+            XCTAssertEqual(color.greenComponent, reference.greenComponent, accuracy: 0.008, state)
+            XCTAssertEqual(color.blueComponent, reference.blueComponent, accuracy: 0.008, state)
+        }
+
         checkChatHeader()
-        captureChat(window.screenshot(), name: "Chat · \(appearance) · windowed sidebar brand")
+        try checkNavigationAppearance(window: window, dark: dark)
+        try checkTitleBar("Chat")
+        window.buttons["chat-sidebar-toggle"].click()
+        XCTAssertTrue(mark.waitForNonExistence(timeout: 5))
+        try checkTitleBar("Chat with sidebar hidden")
+        window.buttons["chat-sidebar-toggle"].click()
+        XCTAssertTrue(mark.waitForExistence(timeout: 5))
+        window.buttons["workspace-tab-agents"].click()
+        let orbit = window.buttons["graph-orbit-toggle"]
+        XCTAssertTrue(orbit.waitForExistence(timeout: 10))
+        try checkTitleBar("Agents")
+        orbit.click()
+        if app.staticTexts["3D view unavailable"].waitForExistence(timeout: 2) {
+            app.windows["Multplx"].sheets.buttons["OK"].click()
+            XCTAssertTrue(orbit.isHittable)
+        } else {
+            XCTAssertTrue(window.buttons["Reset orbit"].waitForExistence(timeout: 5))
+            try checkTitleBar("Agents in 3D")
+            orbit.click()
+        }
+        window.buttons["workspace-tab-tasks"].click()
+        XCTAssertTrue(window.textFields["task-search"].waitForExistence(timeout: 5))
+        try checkTitleBar("Tasks")
+        window.buttons["workspace-tab-chat"].click()
+        checkChatHeader()
         view.click()
         let enterFullScreen = view.menuItems["Enter Full Screen"]
         XCTAssertTrue(enterFullScreen.waitForExistence(timeout: 4))
@@ -347,6 +431,47 @@ extension MultplxUITests {
     }
 
     @MainActor
+    private func checkNavigationAppearance(window: XCUIElement, dark: Bool) throws {
+        let chat = window.buttons["workspace-tab-chat"]
+        let agents = window.buttons["workspace-tab-agents"]
+        let tasks = window.buttons["workspace-tab-tasks"]
+        let bounds = window.frame
+        let console = window.buttons["chat-console"]
+        agents.hover()
+        let shot = window.screenshot()
+        captureChat(shot, name: "Chat · hover Agents · " + (dark ? "dark" : "light"))
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: shot.pngRepresentation))
+        let scale = CGFloat(bitmap.pixelsWide) / bounds.width
+        func sample(_ x: Int, _ y: Int) throws -> CGFloat {
+            try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)).redComponent
+        }
+        func fill(_ tab: XCUIElement) throws -> CGFloat {
+            let frame = tab.frame
+            let value = try sample(Int((frame.minX - bounds.minX + 5) * scale),
+                                   Int((frame.midY - bounds.minY) * scale))
+            return dark ? value : 1 - value
+        }
+        XCTAssertTrue(chat.isSelected)
+        XCTAssertFalse(agents.isSelected)
+        let hover = try fill(agents)
+        XCTAssertGreaterThan(try fill(chat), hover + 0.01)
+        XCTAssertGreaterThan(hover, try fill(tasks) + 0.01)
+
+        // The header is one tonal band. At either boundary there must be no
+        // extra bright or dark stroke outside the two adjacent background tones.
+        let x = Int((bounds.width - 180) * scale)
+        let middle = Int((console.frame.midY - bounds.minY) * scale)
+        let radius = Int(30 * scale)
+        let header = try sample(x, middle)
+        let body = try sample(x, middle + radius)
+        XCTAssertGreaterThan(abs(header - body), 0.008)
+        let allowed = (min(header, body) - 0.006) ... (max(header, body) + 0.006)
+        for y in middle - radius ... middle + radius {
+            XCTAssertTrue(allowed.contains(try sample(x, y)), "Unexpected Chat header rule at row \(y)")
+        }
+    }
+
+    @MainActor
     private func chatAppearance(dark: Bool) -> [String: String] {
         ["MX_TEST_CONSOLE_FIXTURE": "1", "MX_TEST_CONSOLE_APPEARANCE": dark ? "dark" : "light"]
     }
@@ -364,7 +489,8 @@ extension MultplxUITests {
     @MainActor
     private func dismissChatAppearance(in app: XCUIApplication) {
         app.sheets.firstMatch.buttons["Done"].click()
-        XCTAssertTrue(app.buttons["chat-font-size"].waitForNonExistence(timeout: 4))
+        XCTAssertTrue(app.sheets.firstMatch.waitForNonExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["chat-font-size"].exists)
     }
 
     @MainActor

@@ -238,8 +238,8 @@ struct GraphViewport: View {
                 controlLabel("minus")
             }
             .disabled(!spatial && camera.scale <= minimum)
-            .keyboardShortcut("-", modifiers: .command)
-            .help("Zoom out (⌘−)")
+            .keyboardShortcut("-", modifiers: [.command, .option])
+            .help("Zoom out (⌥⌘−)")
             .accessibilityLabel("Zoom out")
 
             Text((spatial ? Double(orbit.percent) / 100 : Double(camera.scale)).formatted(.percent.precision(.fractionLength(0))))
@@ -252,8 +252,8 @@ struct GraphViewport: View {
                 controlLabel("plus")
             }
             .disabled(spatial ? orbit.percent >= 300 : camera.scale >= GraphCamera.maximumScale)
-            .keyboardShortcut("=", modifiers: .command)
-            .help("Zoom in (⌘=)")
+            .keyboardShortcut("=", modifiers: [.command, .option])
+            .help("Zoom in (⌥⌘=)")
             .accessibilityLabel("Zoom in")
 
             Divider().frame(height: 14).padding(.horizontal, 3)
@@ -269,8 +269,8 @@ struct GraphViewport: View {
             .help(spatial ? "Return to flat hierarchy" : "Orbit the hierarchy in 3D")
 
             Button { if spatial { orbit.surface?.fit() } else { onFit() } } label: { controlLabel("maximize") }
-                .keyboardShortcut("0", modifiers: .command)
-                .help("Fit hierarchy (⌘0)")
+                .keyboardShortcut("0", modifiers: [.command, .option])
+                .help("Fit hierarchy (⌥⌘0)")
                 .accessibilityLabel("Fit hierarchy")
         }
         .buttonStyle(.borderless)

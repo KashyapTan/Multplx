@@ -118,6 +118,7 @@ struct MessageComposer: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier(editorID + "-container")
+            .sessionPickerAnchor(primary: layout.isPrimary)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: attachments.map(\.id))
 
             if let error {
@@ -219,22 +220,6 @@ struct MessageComposer: View {
                 editor.padding(.horizontal, 6)
                 HStack(spacing: ComposerMetrics.controlSpacing) {
                     attachButton
-                    if slash != nil {
-                        Button {
-                            draft = "/"
-                            hiddenSuggestionsFor = nil
-                            focusRequest += 1
-                        } label: {
-                            AstraIcon("square-slash", size: 16)
-                                .frame(width: 30, height: 34)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Commands")
-                        .accessibilityIdentifier(editorID + "-commands")
-                        .disabled(busy || !draft.isEmpty || !attachments.isEmpty)
-                        .help(draft.isEmpty && attachments.isEmpty ? "Commands" : "Finish the current draft to use commands")
-                    }
                     Spacer(minLength: 8)
                     if let telemetry {
                         ChatSessionControls(telemetry: telemetry, slash: slash, onSettingClosed: { focusRequest += 1 })

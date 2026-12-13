@@ -210,7 +210,7 @@ extension MultplxUITests {
         XCTAssertTrue(window.sheets.firstMatch.waitForNonExistence(timeout: 5))
         XCTAssertEqual(composer.value as? String, "Keep this draft")
 
-        history.click()
+        clickToolbarButton(history)
         let historySheet = window.sheets.firstMatch
         XCTAssertTrue(historySheet.waitForExistence(timeout: 5))
         let older = historySheet.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Orchestrator conversation")).firstMatch
@@ -233,7 +233,7 @@ extension MultplxUITests {
         clickWorkerControl(worker, in: app)
         app.typeText("Worker draft")
         XCTAssertEqual(worker.value as? String, "Worker draft")
-        history.click()
+        clickToolbarButton(history)
         let current = historySheet.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Latest conversation")).firstMatch
         XCTAssertTrue(current.waitForExistence(timeout: 10))
         current.click()
@@ -251,7 +251,7 @@ extension MultplxUITests {
         app.typeKey("a", modifierFlags: .command)
         app.typeKey(XCUIKeyboardKey.delete.rawValue, modifierFlags: [])
 
-        history.click()
+        clickToolbarButton(history)
         XCTAssertTrue(historySheet.waitForExistence(timeout: 5))
         XCTAssertTrue(older.waitForExistence(timeout: 10))
         older.click()
@@ -312,6 +312,8 @@ extension MultplxUITests {
         _ = try await readConsoleGrid(appearance: "light") { $0.columns < initial.columns || $0.rows < initial.rows }
         try captureConsole(app.screenshot(), dark: false, named: "Provider console · light · 14 pt")
         XCTAssertTrue(close.isHittable)
+        app.buttons["Decrease console text size"].click()
+        XCTAssertEqual(reset.value as? String, "13 points")
         reset.click()
         _ = try await readConsoleGrid(appearance: "light") { $0 == initial }
         close.click()
@@ -385,5 +387,384 @@ extension MultplxUITests {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+}
+
+extension WorkspaceUITestCase {
+    @MainActor
+    func clickWorkerControl(_ control: XCUIElement, in app: XCUIApplication) {
+        // XCTest attempts to scroll already-visible controls in the nested
+        // transcript and slash menu. Click their measured window positions.
+        let window = app.windows["Multplx"]
+        let bounds = window.frame
+        let frame = control.frame
+        XCTAssertTrue(control.isEnabled)
+        XCTAssertTrue(bounds.contains(frame))
+        XCTAssertFalse(frame.isEmpty)
+        window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: frame.midX - bounds.minX, dy: frame.midY - bounds.minY))
+            .click()
+    }
+
+    @MainActor
+    func resizeWorkspace(window: XCUIElement, toWidth width: CGFloat) {
+        let edge = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.65))
+            .withOffset(CGVector(dx: -1, dy: 0))
+        edge.click(forDuration: 0.2, thenDragTo: edge.withOffset(CGVector(dx: width - window.frame.width, dy: 0)))
+        let resized = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            abs(window.frame.width - width) < 6
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [resized], timeout: 5), .completed)
+    }
+
+    @MainActor
+    func clickToolbarButton(_ button: XCUIElement) {
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: button)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
+        button.click()
+    }
+
+    @MainActor
+    func assertWorkspaceActions(in app: XCUIApplication) {
+        let window = app.windows["Multplx"]
+        let actions = [("workspace-history", "Conversation history"),
+                       ("workspace-activity", "Workspace activity"),
+                       ("workspace-setup", "Workspace settings")]
+        let settings = app.toolbars.buttons["workspace-setup"]
+        // The native toolbar can move between AX windows during a full-screen transition.
+        let aligned = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            settings.exists && abs(settings.frame.maxX - window.frame.maxX + 8) <= 2
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [aligned], timeout: 5), .completed)
+        for (index, action) in actions.enumerated() {
+            let button = app.toolbars.buttons[action.0]
+            XCTAssertEqual(button.label, action.1)
+            XCTAssertTrue(button.isHittable)
+            XCTAssertEqual(button.frame.width, 36, accuracy: 2)
+            XCTAssertEqual(button.frame.midX, settings.frame.midX - CGFloat(2 - index) * 36, accuracy: 2)
+        }
+        XCTAssertFalse(app.toolbars.buttons["workspace-freshness"].exists)
+        XCTAssertEqual(window.buttons["chat-new"].frame.midX, settings.frame.midX, accuracy: 2)
+        XCTAssertEqual(window.buttons["chat-console"].frame.midX, app.toolbars.buttons["workspace-activity"].frame.midX, accuracy: 2)
+    }
+}
+
+extension MultplxUITests {
+    @MainActor @objc
+    func testNarrowTitleBarButtonsRemainClickableAfterClosingSheets() throws {
+        let app = try launch(demo: false, connectedChat: true, composerGraph: true)
+        let window = app.windows["Multplx"]
+        XCTAssertTrue(window.staticTexts["Previous response"].waitForExistence(timeout: 20))
+        resizeWorkspace(window: window, toWidth: 860)
+        assertCenteredNavigation(in: app)
+        assertWorkspaceActions(in: app)
+        let sheet = window.sheets.firstMatch
+        for identifier in ["workspace-setup", "workspace-activity", "workspace-history", "workspace-setup"] {
+            let button = window.toolbars.buttons[identifier]
+            clickToolbarButton(button)
+            let done = sheet.buttons["Done"]
+            XCTAssertTrue(done.waitForExistence(timeout: 5))
+            done.click()
+            XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+        }
+        assertWorkspaceActions(in: app)
+        capture(window.screenshot(), named: "Chat · narrow toolbar after dismissing sheets")
+
+        window.buttons["workspace-tab-tasks"].click()
+        XCTAssertTrue(window.textFields["task-search"].waitForExistence(timeout: 5))
+        assertCenteredNavigation(in: app)
+        // The default 328-point split crosses the Chat segment at this width.
+        // Sample the empty padding above its text, including the divider pixel.
+        let tab = window.buttons["workspace-tab-chat"].frame
+        let split = window.buttons["task-sidebar-toggle"].frame.midX + 24
+        XCTAssertTrue((tab.minX + 6 ... tab.maxX - 6).contains(split))
+        let screenshot = window.screenshot()
+        capture(screenshot, named: "Tasks · narrow sidebar behind centered navigation")
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: screenshot.pngRepresentation))
+        let scale = CGFloat(bitmap.pixelsWide) / window.frame.width
+        let x = Int((split - window.frame.minX) * scale)
+        let y = Int((tab.minY - window.frame.minY + 2) * scale)
+        let strip = try (x - 4 ... x + 4).map { point in
+            try XCTUnwrap(bitmap.colorAt(x: point, y: y)?.usingColorSpace(.sRGB)).redComponent
+        }
+        XCTAssertLessThan(try XCTUnwrap(strip.max()) - XCTUnwrap(strip.min()), 0.01,
+                          "The task sidebar divider should not show through the Chat tab")
+    }
+
+    @MainActor @objc
+    func testBlankTitleBarZoomAndRestore() throws {
+        let app = try launch(demo: false, connectedChat: true, composerGraph: true,
+                             extraArguments: ["-AppleActionOnDoubleClick", "Maximize"])
+        let window = app.windows["Multplx"]
+        XCTAssertTrue(window.staticTexts["Previous response"].waitForExistence(timeout: 20))
+        resizeWorkspace(window: window, toWidth: 860)
+        let original = window.frame
+        func doubleClickBlankArea() {
+            window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 200, dy: 24)).doubleClick()
+        }
+        doubleClickBlankArea()
+        let larger = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            window.frame.width > original.width + 50
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [larger], timeout: 5), .completed)
+        assertCenteredNavigation(in: app)
+        assertWorkspaceActions(in: app)
+        doubleClickBlankArea()
+        let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            abs(window.frame.width - original.width) < 2 && abs(window.frame.height - original.height) < 2
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 5), .completed)
+        assertCenteredNavigation(in: app)
+        assertWorkspaceActions(in: app)
+    }
+
+    @MainActor @objc
+    func testWorkspaceZoomResizesAllTabsAndKeepsDraft() throws {
+        let app = try launch(demo: false, connectedChat: true, composerGraph: true)
+        let window = app.windows["Multplx"]
+        let response = window.staticTexts["Previous response"]
+        XCTAssertTrue(response.waitForExistence(timeout: 20))
+        let composer = window.descendants(matching: .any).matching(identifier: "chat-composer").firstMatch
+        let toggle = window.buttons["chat-sidebar-toggle"]
+        let originalHeight = response.frame.height
+        let originalWidth = toggle.frame.width
+        let tab = window.buttons["workspace-tab-agents"]
+        let originalTabWidth = tab.frame.width
+        composer.click()
+        composer.typeText("Keep this draft")
+        app.typeKey("=", modifierFlags: .command)
+        XCTAssertGreaterThan(toggle.frame.width, originalWidth)
+        app.typeKey("+", modifierFlags: .command)
+        XCTAssertGreaterThan(toggle.frame.width, originalWidth * 1.15)
+        XCTAssertGreaterThan(response.frame.height, originalHeight)
+        XCTAssertGreaterThan(tab.frame.width, originalTabWidth)
+        // A growing minimum window size must not push either edge behind the Dock
+        // or off the screen, even before returning to Actual Size.
+        XCTAssertTrue(composer.isHittable)
+        clickToolbarButton(window.toolbars.buttons["workspace-setup"])
+        let sheet = window.sheets.firstMatch
+        XCTAssertTrue(sheet.buttons["Done"].waitForExistence(timeout: 5))
+        sheet.buttons["Done"].click()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+        tab.click()
+        XCTAssertTrue(window.staticTexts["Agent hierarchy"].waitForExistence(timeout: 5))
+        app.typeKey("-", modifierFlags: .command)
+        XCTAssertEqual(tab.frame.width, originalTabWidth * 1.1, accuracy: 2)
+        window.buttons["workspace-tab-tasks"].click()
+        XCTAssertTrue(window.textFields["task-search"].waitForExistence(timeout: 5))
+        app.typeKey("0", modifierFlags: .command)
+        XCTAssertEqual(tab.frame.width, originalTabWidth, accuracy: 2)
+        window.buttons["workspace-tab-chat"].click()
+        XCTAssertTrue(response.waitForExistence(timeout: 5))
+        XCTAssertEqual(response.frame.height, originalHeight, accuracy: 1)
+        XCTAssertEqual(composer.value as? String, "Keep this draft")
+        assertWorkspaceActions(in: app)
+    }
+}
+
+extension MultplxUITests {
+    @MainActor @objc
+    func testLargeTaskHistorySearchSelectionAndDelayedArtifactPreview() async throws {
+        _ = try await fixtureResponse("large-history/1", method: "POST")
+        addTeardownBlock { @MainActor in _ = try await self.fixtureResponse("large-history/0", method: "POST") }
+        let app = try launch(demo: false, connectedChat: true, composerGraph: true)
+        let window = app.windows["Multplx"]
+        XCTAssertTrue(window.staticTexts["Previous response"].waitForExistence(timeout: 20))
+        window.buttons["workspace-tab-tasks"].click()
+        let history = window.descendants(matching: .any).matching(identifier: "task-history-heading").firstMatch
+        XCTAssertTrue(history.waitForExistence(timeout: 10))
+        func row(_ suffix: String) -> XCUIElement {
+            window.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@",
+                                                 "task-row-", "#task:" + suffix)).firstMatch
+        }
+        let first = row("history-0000")
+        XCTAssertFalse(first.exists)
+        history.click()
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(first.isSelected)
+        XCTAssertTrue(window.staticTexts["Archived report 0000"].exists)
+        XCTAssertFalse(window.buttons["task-message-agent"].isEnabled)
+        let retired = row("history-0001")
+        XCTAssertTrue(retired.waitForExistence(timeout: 5))
+        retired.click()
+        XCTAssertTrue(window.staticTexts["Archived report 0001"].waitForExistence(timeout: 5))
+        let recorded = window.buttons["task-recorded"]
+        recorded.click()
+        XCTAssertEqual(recorded.value as? String, "Expanded")
+        recorded.click()
+        XCTAssertEqual(recorded.value as? String, "Collapsed")
+        history.click()
+        XCTAssertTrue(first.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(row("coordinator").isSelected)
+
+        window.buttons["task-project-picker"].click()
+        let findProject = app.textFields["task-project-search"]
+        XCTAssertTrue(findProject.waitForExistence(timeout: 5))
+        findProject.click()
+        findProject.typeText("Research documents")
+        app.buttons["task-project-reports"].click()
+        XCTAssertTrue(window.buttons["Open completed work"].waitForExistence(timeout: 5))
+        window.buttons["Open completed work"].click()
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        let search = window.textFields["task-search"]
+        search.click()
+        search.typeText("Archived report 0999")
+        XCTAssertTrue(row("history-0999").waitForExistence(timeout: 5))
+        XCTAssertFalse(first.exists)
+        search.typeText("missing")
+        XCTAssertTrue(window.buttons["Reset search"].waitForExistence(timeout: 5))
+        window.buttons["Reset search"].click()
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(first.isSelected)
+        capture(window.screenshot(), named: "Completed task with a large evidence catalog")
+
+        window.buttons["Browse artifacts"].click()
+        let findArtifact = app.textFields["artifact-search"]
+        XCTAssertTrue(findArtifact.waitForExistence(timeout: 5))
+        findArtifact.click()
+        findArtifact.typeText("missing")
+        XCTAssertTrue(app.staticTexts["No matching files"].waitForExistence(timeout: 5))
+        app.buttons["Clear search"].click()
+        let missing = app.buttons["artifact-result-/artifact/data/report-0001.md"]
+        XCTAssertTrue(missing.waitForExistence(timeout: 5))
+        missing.click()
+        let retry = window.sheets.buttons["Refresh workspace"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 5))
+        retry.click()
+        XCTAssertTrue(retry.waitForExistence(timeout: 5))
+        window.sheets.buttons["Close preview"].click()
+        XCTAssertTrue(window.sheets.firstMatch.waitForNonExistence(timeout: 5))
+        window.buttons["Browse artifacts"].click()
+        XCTAssertTrue(app.buttons["Close artifacts"].waitForExistence(timeout: 5))
+        app.buttons["Close artifacts"].click()
+        XCTAssertTrue(findArtifact.waitForNonExistence(timeout: 5))
+        let document = window.buttons["task-artifact-/artifact/data/report-0000.md"]
+        XCTAssertTrue(document.waitForExistence(timeout: 5))
+        document.click()
+        let progress = window.sheets.descendants(matching: .any).matching(identifier: "workspace-loading").firstMatch
+        XCTAssertTrue(progress.waitForExistence(timeout: 5))
+        XCTAssertEqual(progress.label, "Loading preview…")
+        XCTAssertTrue(window.sheets.buttons["Done"].isHittable)
+        capture(window.screenshot(), named: "Reservoir during a delayed preview")
+        _ = try await fixtureResponse("large-history/preview", method: "POST")
+        XCTAssertTrue(progress.waitForNonExistence(timeout: 5))
+        window.sheets.buttons["View source"].click()
+        window.sheets.buttons["Preview"].click()
+        window.sheets.buttons["Done"].click()
+        XCTAssertTrue(window.sheets.firstMatch.waitForNonExistence(timeout: 5))
+        window.buttons["task-project-picker"].click()
+        app.buttons["task-project-all"].click()
+        XCTAssertTrue(row("coordinator").waitForExistence(timeout: 5))
+    }
+
+    @MainActor @objc
+    func testActivityRoutesToCurrentQuestionAndSendsToFixtureOnly() async throws {
+        _ = try await fixtureResponse("large-history/1", method: "POST")
+        addTeardownBlock { @MainActor in _ = try await self.fixtureResponse("large-history/0", method: "POST") }
+        let app = try launch(demo: false, connectedChat: true, composerGraph: true)
+        let window = app.windows["Multplx"]
+        XCTAssertTrue(window.staticTexts["Previous response"].waitForExistence(timeout: 20))
+        window.buttons["workspace-activity"].click()
+        let activity = window.sheets.firstMatch
+        XCTAssertTrue(activity.buttons["status-tab-completed"].waitForExistence(timeout: 5))
+        activity.buttons["status-tab-completed"].click()
+        XCTAssertTrue(activity.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", "#task:history-0000"))
+            .firstMatch.waitForExistence(timeout: 8))
+        activity.buttons["status-tab-active"].click()
+        activity.buttons["status-tab-attention"].click()
+        let question = activity.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", "#decision:fixture-answer:3")).firstMatch
+        XCTAssertTrue(question.waitForExistence(timeout: 5))
+        question.click()
+        let answer = window.buttons["Answer in conversation"]
+        XCTAssertTrue(answer.waitForExistence(timeout: 5))
+        answer.click()
+        let send = window.sheets.buttons["Send to orchestrator"]
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        XCTAssertFalse(send.isEnabled)
+        window.sheets.buttons["Cancel"].click()
+        XCTAssertTrue(send.waitForNonExistence(timeout: 5))
+        answer.click()
+        let field = window.sheets.descendants(matching: .any).matching(identifier: "task-answer").firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.click()
+        field.typeText("Use the final report")
+        XCTAssertTrue(send.isEnabled)
+        send.click()
+        XCTAssertTrue(send.waitForNonExistence(timeout: 10))
+        let calls = String(decoding: try await fixtureResponse("calls"), as: UTF8.self)
+        XCTAssertTrue(calls.split(separator: "\n").contains { line in
+            line.contains("turn/start") && line.contains("decision fixture-answer") &&
+                line.contains("brief 3") && line.contains("My answer: Use the final report")
+        })
+    }
+}
+
+extension MultplxUITests {
+    @MainActor @objc
+    func testWorkspaceDiagnosticsNotificationsMenuBarAndHistorySearch() throws {
+        // Start enabled with no pending notices and only switch off. Never request
+        // notification permission or submit a notification to the system.
+        let app = try launch(demo: false, connectedChat: true, composerGraph: true, alertsInitiallyEnabled: true)
+        let window = app.windows["Multplx"]
+        XCTAssertTrue(window.staticTexts["Previous response"].waitForExistence(timeout: 20))
+        let settings = window.buttons["workspace-setup"]
+        settings.click()
+        let sheet = window.sheets.firstMatch
+        let checks = sheet.buttons["Run diagnostics"]
+        XCTAssertTrue(checks.waitForExistence(timeout: 5))
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: checks)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
+        checks.click()
+        XCTAssertTrue(sheet.staticTexts["Fixture WARN"].waitForExistence(timeout: 8))
+        sheet.buttons["Back"].click()
+        sheet.buttons["Review upgrade and cleanup…"].click()
+        let cancel = app.buttons["Cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        cancel.click()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
+        sheet.buttons["settings-square-terminal"].click()
+        XCTAssertTrue(sheet.staticTexts["Codex CLI"].exists)
+        sheet.buttons["settings-messages-square"].click()
+        XCTAssertTrue(sheet.buttons["chat-font-size"].exists)
+        sheet.buttons["settings-panels-top-left"].click()
+        XCTAssertTrue(checks.exists)
+        sheet.buttons["settings-bell"].click()
+        let toggle = sheet.descendants(matching: .any).matching(identifier: "notification-preference").firstMatch
+        XCTAssertTrue(toggle.isHittable)
+        guard (toggle.value as? NSNumber)?.boolValue == true || toggle.value as? String == "1" else {
+            return XCTFail("Expected alerts to start enabled in this fixture")
+        }
+        toggle.click()
+        sheet.buttons["Preview menu bar"].click()
+        XCTAssertTrue(sheet.buttons["Enable alerts"].waitForExistence(timeout: 5))
+        sheet.buttons["Quit Multplx"].click()
+        XCTAssertTrue(sheet.staticTexts["Quit Multplx?"].waitForExistence(timeout: 4))
+        sheet.buttons["Cancel"].click()
+        sheet.buttons["Done"].click()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+
+        settings.click()
+        sheet.buttons["settings-panel-top"].click()
+        sheet.buttons["Restore menu bar item"].click()
+        XCTAssertTrue(app.statusItems["Multplx"].firstMatch.waitForExistence(timeout: 5))
+        sheet.buttons["Workspace activity"].click()
+        XCTAssertTrue(sheet.buttons["status-tab-active"].waitForExistence(timeout: 5))
+        sheet.buttons["Done"].click()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+
+        window.buttons["workspace-history"].click()
+        let search = sheet.textFields["history-search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        let current = sheet.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Latest conversation")).firstMatch
+        XCTAssertTrue(current.waitForExistence(timeout: 8))
+        search.click()
+        search.typeText("Unrelated")
+        XCTAssertTrue(sheet.staticTexts["No matching conversations"].waitForExistence(timeout: 5))
+        sheet.buttons["Clear search"].click()
+        XCTAssertTrue(current.waitForExistence(timeout: 5))
+        current.click()
+        XCTAssertTrue(sheet.staticTexts["Saved answer"].waitForExistence(timeout: 5))
+        sheet.buttons["Done"].click()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
     }
 }

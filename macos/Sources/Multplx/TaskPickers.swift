@@ -55,6 +55,7 @@ struct ProjectChooser: View {
                 }
             }
             if !readOnly {
+                if adding { WorkspaceLoading("Adding project…") }
                 if let failure { Text(failure).font(.caption).textSelection(.enabled) }
                 Divider()
                 Button(action: addProject) {

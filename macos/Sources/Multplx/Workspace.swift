@@ -60,6 +60,7 @@ extension PortfolioSnapshot {
     let chat = ChatController()
     let notices = Notices()
     var tab = SectionTab.chat
+    var zoom = WorkspaceZoom()
     var chatSelection = ChatSelection()
     var selected: String?
     var filter = TaskFilter()
@@ -195,6 +196,13 @@ struct MultplxApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("Open Workspace", action: statusMenu.showWorkspace).keyboardShortcut("n")
             }
+            CommandGroup(after: .toolbar) {
+                Button("Zoom In") { workspace.zoom.increase() }
+                    .keyboardShortcut("+").disabled(!workspace.zoom.canIncrease)
+                Button("Zoom Out") { workspace.zoom.decrease() }
+                    .keyboardShortcut("-").disabled(!workspace.zoom.canDecrease)
+                Button("Actual Size") { workspace.zoom.reset() }.keyboardShortcut("0")
+            }
             CommandMenu("Navigate") {
                 ForEach(SectionTab.allCases) { tab in
                     Button(tab.rawValue) { workspace.tab = tab }
@@ -219,12 +227,11 @@ private struct WorkspaceView: View {
     let restoreStatusItem: () -> String
     @Environment(\.openWindow) private var open
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var availableContent: CGSize?
     @State private var hasChatDraft = false
-    @State private var extendsChatTitlebar = true
+    @State private var extendsTitlebar = true
     @State private var sidebarVisible = true
     @State private var taskSidebarVisible = true
-    @State private var showingFreshness = false
-    @State private var refreshingPortfolio = false
     @State private var focusedAgent: String?
     private var hasAnyDraft: Bool { hasChatDraft || workspace.chatSelection.hasWorkerDraft }
     @AppStorage("chatReadingWidth") private var chatReadingWidth = ChatReadingWidth.comfortable
@@ -236,6 +243,7 @@ private struct WorkspaceView: View {
     private var sidebarBinding: Binding<Bool> { showsTasks ? $taskSidebarVisible : $sidebarVisible }
 
     var body: some View {
+        let minimum = workspace.zoom.minimumContentSize(in: availableContent)
         VStack(spacing: 0) {
             if workspace.demo {
                 Text("Sample workspace · Read only").font(.caption).padding(5)
@@ -254,12 +262,12 @@ private struct WorkspaceView: View {
                 if !workspace.demo && workspace.home != nil {
                     let snapshot = workspace.store.snapshot
                     ChatView(controller: workspace.chat,
-                             snapshot: snapshot, sidebarVisible: sidebarVisible, project: $workspace.filter.project,
+                             snapshot: snapshot, sidebarVisible: $sidebarVisible, project: $workspace.filter.project,
                              showAgents: { focusedAgent = $0; workspace.tab = .agents },
                              refresh: { await workspace.store.refresh() },
                              onWorker: workspace.showTask, onHistory: workspace.resumeConversation,
                              onWorkerMessage: workspace.send,
-                             extendsTitlebar: extendsChatTitlebar,
+                             extendsTitlebar: extendsTitlebar,
                              isSelected: workspace.tab == .chat,
                              hasDraft: $hasChatDraft, selection: $workspace.chatSelection)
                     .visibleTab(workspace.tab == .chat)
@@ -274,19 +282,19 @@ private struct WorkspaceView: View {
                         }.astraPanel()
                             .visibleTab(workspace.tab == .chat)
                     }
-                    AgentGraphView(snapshot: snapshot, focusedTask: focusedAgent, isReadOnly: workspace.demo, isStale: workspace.store.isStale, onMessage: workspace.send,
+                    AgentGraphView(snapshot: snapshot, focusedTask: focusedAgent, isReadOnly: workspace.demo, isStale: workspace.store.showsStaleWarning, onMessage: workspace.send,
                                    onAnswer: workspace.answer, onOpenTask: workspace.showTask)
                         .visibleTab(workspace.tab == .agents)
                     TaskBrowser(snapshot: snapshot, store: workspace.store, readOnly: workspace.demo, selected: $workspace.selected,
                                 filter: $workspace.filter, history: $workspace.history,
-                                sidebarVisible: taskSidebarVisible, extendsTitlebar: extendsChatTitlebar,
+                                sidebarVisible: $taskSidebarVisible, extendsTitlebar: extendsTitlebar,
                                 answer: workspace.answer, send: workspace.send,
                                 showAgent: { focusedAgent = $0; workspace.tab = .agents },
                                 showTask: workspace.showTask)
                         .visibleTab(workspace.tab == .tasks)
                 } else if workspace.tab != .chat || workspace.home == nil {
                     if workspace.startupError == nil && workspace.store.error == nil {
-                        ProgressView(workspace.installing ? "Installing Multplx…" : "Opening workspace…")
+                        WorkspaceLoading(workspace.installing ? "Installing Multplx…" : "Opening workspace…")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         ContentUnavailableView {
@@ -299,12 +307,15 @@ private struct WorkspaceView: View {
                 }
             }.animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: workspace.tab)
         }
-        .frame(minWidth: 850, minHeight: 540)
+        .workspaceScale(workspace.zoom.scale)
+        .frame(minWidth: minimum.width, minHeight: minimum.height)
         .environmentObject(workspace.chat)
         .environment(workspace.store)
         .tint(.primary)
+        .background(AstraStyle.base.ignoresSafeArea(.container, edges: extendsTitlebar ? .top : []))
         .background {
-            WorkspaceTitlebar(showsSidebar: (showsChat || showsTasks) && sidebarBinding.wrappedValue) { extendsChatTitlebar = $0 }
+            WorkspaceTitlebar(scale: workspace.zoom.scale, zoomIn: { workspace.zoom.increase() },
+                              onAvailableContent: { availableContent = $0 }) { extendsTitlebar = $0 }
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
@@ -312,10 +323,15 @@ private struct WorkspaceView: View {
             if #available(macOS 26, *) {
                 ToolbarItem(placement: .navigation) { sidebarToggle }.sharedBackgroundVisibility(.hidden)
                 ToolbarItem(placement: .principal) { workspaceNavigation }.sharedBackgroundVisibility(.hidden)
-                ToolbarItem(placement: .primaryAction) { workspaceToolbar }.sharedBackgroundVisibility(.hidden)
+                // A principal item centers itself, but AppKit otherwise packs the actions beside it.
+                ToolbarSpacer(.flexible, placement: .primaryAction)
+                ToolbarItem(placement: .primaryAction) {
+                    workspaceToolbar.padding(.trailing, WorkspaceToolbarLayout.toolbarTrailingPadding)
+                }.sharedBackgroundVisibility(.hidden)
             } else {
                 ToolbarItem(placement: .navigation) { sidebarToggle }
                 ToolbarItem(placement: .principal) { workspaceNavigation }
+                ToolbarItem(placement: .primaryAction) { Spacer() }
                 ToolbarItem(placement: .primaryAction) { workspaceToolbar }
             }
         }
@@ -346,63 +362,19 @@ private struct WorkspaceView: View {
     }
 
     @ViewBuilder private var sidebarToggle: some View {
-        if showsChat || showsTasks {
-            let sidebarVisible = sidebarBinding.wrappedValue
-            WorkspaceToolbarButton(symbol: sidebarVisible ? "panel-left" : "panel-left-open",
-                                   label: sidebarVisible ? "Hide sidebar" : "Show sidebar") {
-                sidebarBinding.wrappedValue.toggle()
-            }
-            .keyboardShortcut("s", modifiers: [.command, .control])
-            .accessibilityIdentifier(showsTasks ? "task-sidebar-toggle" : "chat-sidebar-toggle")
-            .frame(width: sidebarVisible ? 134 : WorkspaceToolbarLayout.actionWidth, alignment: .trailing)
-            // Keep AppKit's titlebar spacing out of the button's accessibility frame.
-            // Otherwise the activation point falls in the blank area left of the icon.
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Sidebar controls")
+        if (showsChat || showsTasks) && !sidebarBinding.wrappedValue {
+            SidebarToggle(scope: showsTasks ? "task" : "chat", visible: sidebarBinding)
+                .workspaceScale(workspace.zoom.scale)
         }
     }
 
     private var workspaceNavigation: some View {
         WorkspaceNavigation(selection: $workspace.tab)
-    }
-
-    private var freshnessDetails: some View {
-        VStack(alignment: .leading, spacing: 13) {
-            Text("Showing the last update").font(.system(size: 16, weight: .semibold))
-            if let error = workspace.store.error {
-                Text(error).lineLimit(5).textSelection(.enabled)
-            } else {
-                Text("The workspace is still refreshing. Some task details may have changed.")
-            }
-            if let date = workspace.store.snapshot?.generatedAt {
-                Text("Last update \(date.formatted(.relative(presentation: .numeric)))")
-                    .foregroundStyle(AstraStyle.muted).help(date.formatted())
-            }
-            HStack {
-                Spacer()
-                Button("Dismiss") { showingFreshness = false }.buttonStyle(AstraButtonStyle())
-                Button(refreshingPortfolio ? "Refreshing…" : "Retry") {
-                    refreshingPortfolio = true
-                    Task {
-                        await workspace.store.refresh()
-                        refreshingPortfolio = false
-                        if !workspace.store.isStale { showingFreshness = false }
-                    }
-                }.buttonStyle(AstraButtonStyle(primary: true)).disabled(refreshingPortfolio)
-            }
-        }
-        .padding(18).frame(width: 360).foregroundStyle(AstraStyle.text).background(AstraStyle.rail)
+            .workspaceScale(workspace.zoom.scale)
     }
 
     private var workspaceToolbar: some View {
         HStack(spacing: 0) {
-            if workspace.store.isStale && !workspace.demo {
-                WorkspaceToolbarButton(symbol: "clock-3", label: "Showing the last available workspace update") {
-                    showingFreshness.toggle()
-                }
-                .accessibilityIdentifier("workspace-freshness")
-                .popover(isPresented: $showingFreshness) { freshnessDetails }
-            }
             if !workspace.demo {
                 WorkspaceToolbarButton(symbol: "history", label: "Conversation history") {
                     workspace.sheet = .conversations(workspace.chat.primaryProvider ?? workspace.chat.suggestedHarness ?? .codex)
@@ -423,12 +395,23 @@ private struct WorkspaceView: View {
             }
         }
         .fixedSize()
+        .workspaceScale(workspace.zoom.scale)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Workspace actions")
     }
-
 }
 
 private struct WorkspaceNavigation: View {
     @Binding var selection: SectionTab
+    @State private var hovered: SectionTab?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private func fillOpacity(for tab: SectionTab) -> Double {
+        let active = selection == tab
+        let opacity = active ? (hovered == tab ? 0.13 : 0.105) : (hovered == tab ? 0.05 : 0)
+        return contrast == .increased ? opacity * 1.6 : opacity
+    }
 
     var body: some View {
         HStack(spacing: 2) {
@@ -437,19 +420,22 @@ private struct WorkspaceNavigation: View {
                     HStack(spacing: 6) {
                         AstraIcon(tab.icon)
                         Text(tab.rawValue)
-                            .font(.system(size: 13, weight: .medium))
+                            .font(.system(size: 13, weight: selection == tab ? .semibold : .medium))
                     }
                     .foregroundStyle(selection == tab ? .primary : .secondary)
                     .frame(width: 90, height: 28)
                     .background {
-                        if selection == tab {
-                            RoundedRectangle(cornerRadius: WorkspaceToolbarLayout.cornerRadius).fill(AstraStyle.card)
-                                .shadow(color: .black.opacity(0.12), radius: 1, y: 1)
-                        }
+                        RoundedRectangle(cornerRadius: WorkspaceToolbarLayout.cornerRadius)
+                            .fill(.primary.opacity(fillOpacity(for: tab)))
+                            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered)
                     }
                     .contentShape(RoundedRectangle(cornerRadius: WorkspaceToolbarLayout.cornerRadius))
                 }
                 .buttonStyle(.plain)
+                .onHover { inside in
+                    if inside { hovered = tab }
+                    else if hovered == tab { hovered = nil }
+                }
                 .accessibilityLabel(tab.rawValue)
                 .accessibilityIdentifier("workspace-tab-\(tab.rawValue.lowercased())")
                 .accessibilityAddTraits(selection == tab ? .isSelected : [])
@@ -457,6 +443,8 @@ private struct WorkspaceNavigation: View {
         }
         .padding(3)
         .background(AstraStyle.hover.opacity(0.55), in: RoundedRectangle(cornerRadius: 11))
+        // At narrow widths the adjustable Tasks split can pass behind the tabs.
+        .background(AstraStyle.base, in: RoundedRectangle(cornerRadius: 11))
         .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(AstraStyle.line).allowsHitTesting(false))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Workspace navigation")

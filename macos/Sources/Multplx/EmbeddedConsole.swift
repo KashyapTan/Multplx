@@ -173,7 +173,7 @@ struct ConsolePane: View {
                 }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                WorkspaceLoading("Opening console…").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }

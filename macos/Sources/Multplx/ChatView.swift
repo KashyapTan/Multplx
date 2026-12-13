@@ -48,7 +48,7 @@ extension View {
 struct ChatView: View {
     @ObservedObject var controller: ChatController
     let snapshot: PortfolioSnapshot?
-    let sidebarVisible: Bool
+    @Binding var sidebarVisible: Bool
     @Binding var project: String?
     let showAgents: (String?) -> Void
     let refresh: () async -> Void
@@ -88,14 +88,9 @@ struct ChatView: View {
         HStack(spacing: 0) {
             if sidebarVisible {
                 workerSidebar
-                Rectangle()
-                    .fill(.primary.opacity(ChatLayout.sidebarRuleOpacity))
-                    .frame(width: 1 / displayScale)
-                    .ignoresSafeArea(.container, edges: extendsTitlebar ? .top : [])
-                    .accessibilityHidden(true)
             }
             VStack(spacing: 0) {
-                headerRow { conversationHeader }
+                conversationHeaderRow
                 ZStack {
                     // Preserve the primary draft and the provider's live terminal when reading a worker.
                     VStack(spacing: 0) {
@@ -116,6 +111,7 @@ struct ChatView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .modifier(ChatSessionPickerHost(active: isSelected && worker == nil))
         .background(AstraStyle.base)
         .foregroundStyle(AstraStyle.text)
         .sheet(item: $console) { panel in
@@ -186,14 +182,12 @@ struct ChatView: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: showActivity)
     }
 
-    private func headerRow<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        VStack(spacing: 0) {
-            Divider().accessibilityHidden(true)
-            content()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: WorkspaceToolbarLayout.chatHeaderHeight)
-            Divider().accessibilityHidden(true)
-        }
+    private var conversationHeaderRow: some View {
+        conversationHeader
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: WorkspaceToolbarLayout.chatHeaderHeight)
+            .padding(.bottom, 1 / displayScale)
+            .background(AstraStyle.card, ignoresSafeAreaEdges: [])
     }
 
     private var conversationHeader: some View {
@@ -466,7 +460,9 @@ struct ChatView: View {
 
     private var workerSidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
-            headerRow { SidebarBrand(scope: "chat").padding(.horizontal, 12) }
+            SidebarHeading(scope: "chat", visible: $sidebarVisible)
+                .frame(height: WorkspaceToolbarLayout.chatHeaderHeight)
+                .padding(.bottom, 1 / displayScale)
             ChatSidebar(snapshot: snapshot, selection: worker?.id, project: $project,
                         select: selectWorker, showTask: onWorker, showAgents: showAgents, refresh: refresh) {
                 newTask = GraphComposeRequest(mode: .task, recipient: .orchestrator, title: "Orchestrator",
@@ -474,6 +470,7 @@ struct ChatView: View {
             }
         }
         .frame(width: ChatLayout.sidebarWidth)
+        .padding(.trailing, 1 / displayScale)
         .background(AstraStyle.rail.ignoresSafeArea(.container, edges: extendsTitlebar ? .top : []))
     }
 

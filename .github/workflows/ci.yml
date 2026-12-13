@@ -15,9 +15,14 @@ concurrency:
 
 jobs:
   mac-app:
-    name: Native Mac app
+    name: Native Mac app (${{ matrix.ui }})
     runs-on: macos-latest
-    # This job includes the release builds, instrumented Swift build, and serial UI suite.
+    # Each runner builds its own signed bundle. UI tests share a desktop only
+    # within a shard, where XCTest runs serially. Run Swift coverage once.
+    strategy:
+      fail-fast: false
+      matrix:
+        ui: [workspace, chat]
     timeout-minutes: 30
     env:
       NATIVE_BUILD_CACHE_PATHS: |
@@ -50,15 +55,17 @@ jobs:
         id: mac_build
         run: ./macos/build.sh
       - name: Save native build dependencies
-        if: ${{ steps.native_cache.outputs.cache-hit != 'true' }}
+        if: ${{ matrix.ui == 'workspace' && steps.native_cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
           path: ${{ env.NATIVE_BUILD_CACHE_PATHS }}
           key: ${{ steps.native_cache.outputs.cache-primary-key }}
       - name: Verify bundle and branding, then run Swift unit and integration tests
+        if: matrix.ui == 'workspace'
         id: swift_tests
         run: ./macos/test-bundle.sh --swift-tests macos/dist/Multplx.app --enable-code-coverage
       - name: Verify the bundled Pi extension
+        if: matrix.ui == 'workspace'
         run: |
           set -euo pipefail
           tar -xOf macos/dist/Multplx.app/Contents/Resources/package.tar.gz \
@@ -96,18 +103,19 @@ jobs:
       - name: Exercise the native app with XCTest
         id: native_ui
         if: ${{ !cancelled() && steps.mac_build.outcome == 'success' }}
-        run: ./macos/test-ui.sh macos/dist/Multplx.app "$RUNNER_TEMP/multplx-native-ui.xcresult"
+        run: ./macos/test-ui.sh --suite "${{ matrix.ui }}" macos/dist/Multplx.app "$RUNNER_TEMP/multplx-native-ui.xcresult"
       - name: Export native UI outcomes and attachments
-        if: ${{ !cancelled() && steps.native_ui.outcome == 'success' }}
+        if: ${{ !cancelled() && (steps.native_ui.outcome == 'success' || steps.native_ui.outcome == 'failure') }}
         run: |
           result="$RUNNER_TEMP/multplx-native-ui.xcresult"
           xcrun xcresulttool get test-results tests --path "$result" > "$RUNNER_TEMP/multplx-native-ui-tests.json"
           xcrun xcresulttool export attachments --path "$result" --output-path "$RUNNER_TEMP/multplx-native-ui-attachments"
+          python3 macos/check-ui-results.py "${{ matrix.ui }}" "$RUNNER_TEMP/multplx-native-ui-tests.json"
       - name: Upload native UI results
         if: ${{ !cancelled() && steps.mac_build.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
-          name: multplx-native-ui
+          name: multplx-native-ui-${{ matrix.ui }}
           path: |
             ${{ runner.temp }}/multplx-native-ui.xcresult
             ${{ runner.temp }}/multplx-native-ui-tests.json

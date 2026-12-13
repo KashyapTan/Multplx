@@ -6,21 +6,21 @@ struct TaskBrowserTests {
     let snapshot = PortfolioSnapshot.preview
 
     @Test func separatesOpenQuestionsAndReviewFromArchivedRecords() throws {
-        let sections = TaskSections(snapshot: snapshot, filter: TaskFilter(), selected: nil, history: false)
-        #expect(sections.current?.taskID == "checkout")
+        let sections = TaskSections(snapshot: snapshot, filter: TaskFilter(), history: false)
+        #expect(sections.current(selected: nil, history: false)?.taskID == "checkout")
         #expect(sections.urgent.map(\.taskID) == ["checkout", "inventory"])
         #expect(sections.urgent.map(TaskSections.icon) == ["circle-question-mark", "git-pull-request"])
         #expect(sections.active.map(\.taskID) == ["commerce", "library", "deploy"])
         #expect(sections.archived.map(\.taskID) == ["docs"])
         let key = try #require(sections.archived.first?.id)
         let project = TaskFilter(project: "studio")
-        let hidden = TaskSections(snapshot: snapshot, filter: project, selected: key, history: false)
-        #expect(hidden.current?.taskID == "library")
+        let hidden = TaskSections(snapshot: snapshot, filter: project, history: false)
+        #expect(hidden.current(selected: key, history: false)?.taskID == "library")
         #expect(hidden.urgent.isEmpty)
-        let visible = TaskSections(snapshot: snapshot, filter: project, selected: key, history: true)
-        #expect(visible.current?.taskID == "docs")
-        let other = TaskSections(snapshot: snapshot, filter: TaskFilter(project: "ops"), selected: key, history: true)
-        #expect(other.current?.taskID == "deploy")
+        let visible = TaskSections(snapshot: snapshot, filter: project, history: true)
+        #expect(visible.current(selected: key, history: true)?.taskID == "docs")
+        let other = TaskSections(snapshot: snapshot, filter: TaskFilter(project: "ops"), history: true)
+        #expect(other.current(selected: key, history: true)?.taskID == "deploy")
         #expect(other.archived.isEmpty)
     }
 
@@ -73,5 +73,76 @@ struct TaskBrowserTests {
         }
         #expect(image.width == 2048)
         #expect(image.height == 16)
+    }
+}
+
+@Test @MainActor func largeTaskHistoryIsDeferredAndPollsStayConditional() async throws {
+    let fixture = try ChatProviderFixture()
+    try fixture.mark("large-history")
+    let server = Process()
+    server.executableURL = fixture.executable
+    server.arguments = ["serve-composer-viz"]
+    server.environment = fixture.environment
+    try server.run()
+    defer { if server.isRunning { server.terminate() } }
+    let address = fixture.root.appendingPathComponent("composer-viz-url")
+    try #require(await chatEventually { FileManager.default.fileExists(atPath: address.path) })
+    let url = try #require(URL(string: String(contentsOf: address, encoding: .utf8)))
+    let client = PortfolioClient(endpoint: url)
+    let initial = try await client.poll()
+    let snapshot = try #require(initial.snapshot)
+    #expect(snapshot.tasks.count == 1002)
+    #expect(snapshot.artifacts.count == 1000)
+    let collapsed = TaskSections(snapshot: snapshot, filter: TaskFilter(), history: false)
+    #expect(collapsed.archived.count == 1)
+    #expect(collapsed.archived.first?.artifacts.count == 1000)
+    #expect(collapsed.urgent.first?.taskID == "coordinator")
+    let sections = await PortfolioWork.run {
+        #expect(!Thread.isMainThread)
+        return TaskSections(snapshot: snapshot, filter: TaskFilter(project: "reports"), history: true)
+    }
+    #expect(sections.archived.count == 1000)
+    #expect(sections.active.isEmpty && sections.urgent.isEmpty)
+    let last = try #require(sections.archived.last)
+    #expect(sections.current(selected: last.id, history: true)?.taskID == "history-0999")
+    #expect(sections.current(selected: last.id, history: false) == nil)
+    let search = TaskFilter(search: "report-0999.md")
+    let matching = TaskSections(snapshot: snapshot, filter: search, history: true)
+    #expect(matching.archived.map(\.taskID) == ["history-0000"])
+    let answer = try snapshot.answerMessage(for: #require(snapshot.attention.first), text: "Use the final report")
+    #expect(answer.contains("decision fixture-answer"))
+    #expect(answer.contains("brief 3"))
+
+    let oversized = try #require(snapshot.artifacts.first { $0.route == "/artifact/data/report-0002.md" })
+    do {
+        _ = try await client.artifactPreview(oversized)
+        Issue.record("Accepted oversized response without Content-Length")
+    } catch PortfolioError.responseTooLarge {}
+
+    let unchanged = try await client.poll()
+    #expect(unchanged.snapshot == nil)
+    try fixture.mark("poll-stale")
+    let stale = try await client.poll()
+    #expect(stale.isStale && stale.revalidating)
+    #expect(stale.snapshot == nil && stale.observationAge == 2.6)
+    var warning = PortfolioFreshnessWarning()
+    let now = ContinuousClock.now
+    let start = warning.update(stale, now: now)
+    #expect(!start)
+    let prolonged = warning.update(stale, now: now + .seconds(4))
+    #expect(prolonged)
+    let recovered = warning.update(unchanged, now: now + .seconds(5))
+    #expect(!recovered)
+    try fixture.mark("poll-failed")
+    let failed = try await client.poll()
+    #expect(failed.error == "Fixture unavailable")
+    let failure = warning.update(failed, now: now + .seconds(6))
+    #expect(failure)
+    try fixture.mark("poll-redirect")
+    do {
+        _ = try await client.poll()
+        Issue.record("Unexpected redirect accepted")
+    } catch PortfolioError.serviceUnavailable(let reason) {
+        #expect(reason.contains("302"))
     }
 }

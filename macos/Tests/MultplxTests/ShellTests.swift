@@ -4,15 +4,49 @@ import SwiftTerm
 import Testing
 @testable import Multplx
 
+@Test func workspaceZoomIsBoundedAndReversible() {
+    var zoom = WorkspaceZoom()
+    #expect(zoom.scale == 1)
+    for _ in 0..<10 { zoom.increase() }
+    #expect(!zoom.canIncrease && zoom.scale == 1.3)
+    for _ in 0..<10 { zoom.decrease() }
+    #expect(!zoom.canDecrease && zoom.scale == 0.8)
+    zoom.reset()
+    #expect(zoom.scale == 1)
+    zoom.increase()
+    zoom.decrease()
+    #expect(zoom.scale == 1)
+}
+
 @Test @MainActor
-func chatSidebarYieldsTheTitlebarDuringFullScreenAndRestoresItOnExit() {
+func workspaceZoomExcludesWindowButtonsAndRespectsDoubleClickPreferences() throws {
+    _ = NSApplication.shared
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 640),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                          backing: .buffered, defer: false)
+    let blank = CGPoint(x: 220, y: window.frame.height - 12)
+    let shouldZoom = WorkspaceTitlebar.WindowAttachment.shouldZoom
+    #expect(shouldZoom(window, blank, nil))
+    #expect(shouldZoom(window, blank, "Maximize"))
+    for preference in ["Fill", "Minimize", "None"] {
+        #expect(!shouldZoom(window, blank, preference))
+    }
+    #expect(!shouldZoom(window, CGPoint(x: 220, y: 50), nil))
+    for type in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+        let button = try #require(window.standardWindowButton(type))
+        let center = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+        #expect(!shouldZoom(window, center, nil))
+    }
+}
+
+@Test @MainActor
+func workspaceYieldsTheTitlebarDuringFullScreenAndRestoresItOnExit() {
     _ = NSApplication.shared
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 640),
                           styleMask: [.titled, .resizable], backing: .buffered, defer: false)
     window.title = "Multplx"
     let attachment = WorkspaceTitlebar.WindowAttachment()
     window.contentView?.addSubview(attachment)
-    attachment.showsSidebar = true
     #expect(window.title == "Multplx")
     #expect(window.titleVisibility == .hidden)
     #expect(window.titlebarAppearsTransparent)
@@ -22,8 +56,7 @@ func chatSidebarYieldsTheTitlebarDuringFullScreenAndRestoresItOnExit() {
     center.post(name: NSWindow.willEnterFullScreenNotification, object: window)
     #expect(!window.titlebarAppearsTransparent)
     #expect(!window.styleMask.contains(.fullSizeContentView))
-    attachment.showsSidebar = false
-    attachment.showsSidebar = true
+    attachment.viewDidMoveToWindow()
     #expect(!window.titlebarAppearsTransparent)
 
     center.post(name: NSWindow.willExitFullScreenNotification, object: window)
@@ -282,4 +315,28 @@ func consoleProcessStartsAtLaidOutSizeAndReceivesPTYResizes() async throws {
     #expect(viewport.terminal.font.pointSize == CGFloat(ConsoleTypography.defaultSize + 2))
     #expect(ConsoleTypography.clamp(Int.max) == ConsoleTypography.maximumSize)
     #expect(ConsoleTypography.clamp(Int.min) == ConsoleTypography.minimumSize)
+}
+
+@Test @MainActor
+func workspaceZoomFitsTheVisibleDisplayWithoutHidingSettingsOrTheComposer() {
+    let fit = WorkspaceTitlebar.WindowAttachment.fittedFrame
+    let display = CGRect(x: 0, y: 62, width: 1024, height: 675)
+    let zoomed = CGRect(x: 54, y: 37, width: 1020, height: 700)
+    let corrected = fit(zoomed, display)
+    #expect(corrected == CGRect(x: 4, y: 62, width: 1020, height: 675))
+    #expect(fit(corrected, display) == corrected)
+
+    let secondary = CGRect(x: -1350, y: -460, width: 1280, height: 800)
+    let shifted = CGRect(x: -1430, y: -240, width: 1060, height: 680)
+    #expect(fit(shifted, secondary) == CGRect(x: -1350, y: -340, width: 1060, height: 680))
+    let placed = CGRect(x: -1300, y: -320, width: 1060, height: 620)
+    #expect(fit(placed, secondary) == placed)
+
+    var zoom = WorkspaceZoom()
+    for _ in 0..<3 { zoom.increase() }
+    #expect(zoom.minimumContentSize(in: secondary.size) == CGSize(width: 1105, height: 702))
+    let content = CGSize(width: display.width, height: display.height - 52)
+    #expect(zoom.minimumContentSize(in: content) == content)
+    zoom.reset()
+    #expect(zoom.minimumContentSize(in: content) == CGSize(width: 850, height: 540))
 }

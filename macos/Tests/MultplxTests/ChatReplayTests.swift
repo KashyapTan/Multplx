@@ -308,3 +308,30 @@ struct ChatReplayDeliveryTests {
         #expect(replacement.messages.map(\.text) == ["Worker request 1000"])
     }
 }
+
+@Test @MainActor func workspaceSendResolvesOnlyTheRootHomeAndPreservesTheRecordedRoute() async throws {
+    let fixture = try ChatProviderFixture()
+    let alias = fixture.root.appendingPathComponent("Linked workspace")
+    try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: fixture.home)
+    let canonical = try ChatRuntime.canonicalSlashHome(fixture.home)
+    let owner = canonical.appendingPathComponent("Coordinator Home")
+    let route = ManagedChatRoute(task: "nested", ownerHome: owner.path, ownerState: owner.appendingPathComponent("state").path,
+                                 attempt: "attempt-nested", generation: 1, revision: 3, backend: "tmux", endpoint: "session:mx-nested")
+    let env = fixture.environment.merging(["MX_TEST_COMPOSER_VIZ": "1"]) { _, value in value }
+    let input = try ChatInput("Check the nested task", attachments: [])
+    try await ChatRuntime.send(input, to: route, home: alias, environment: env)
+    let delivery = try #require(fixture.calls("workspace-send").first)
+    #expect(delivery["home"] as? String == canonical.path)
+    #expect(delivery["env_home"] as? String == canonical.path)
+    let payload = try #require(delivery["payload"] as? ChatObject)
+    let recorded = try #require(payload["route"] as? ChatObject)
+    #expect(recorded["owner_home"] as? String == route.ownerHome)
+    #expect(recorded["owner_state"] as? String == route.ownerState)
+    #expect(recorded["attempt"] as? String == route.attempt)
+
+    try FileManager.default.removeItem(at: alias)
+    await #expect(throws: ChatFailure.self) {
+        try await ChatRuntime.send(input, to: route, home: alias, environment: env)
+    }
+    #expect(fixture.calls("workspace-send").count == 1)
+}

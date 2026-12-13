@@ -56,7 +56,7 @@ struct ChatSidebar: View {
             }
             .foregroundStyle(AstraStyle.muted)
             .padding(.horizontal, 12)
-            .padding(.top, 17)
+            .padding(.top, 13)
             .padding(.bottom, 9)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 1) {
@@ -81,6 +81,7 @@ struct ChatSidebar: View {
                 .font(.system(size: 14, weight: .regular))
                 .padding(.horizontal, 12)
             }
+            Divider().padding(.horizontal, 12).opacity(0.6)
             VStack(spacing: 4) {
                 Button(action: newTask) {
                     HStack(spacing: 10) {
@@ -93,7 +94,6 @@ struct ChatSidebar: View {
                 .disabled(snapshot == nil)
                 .accessibilityIdentifier("chat-new-task")
                 .astraSelection(false)
-                Divider()
                 Button { choosingProject = true } label: {
                     HStack(spacing: 10) {
                         AstraIcon("folder")

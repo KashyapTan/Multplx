@@ -528,6 +528,9 @@ enum ChatRuntime {
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
         let payload = try encoder.encode(Request(route: route, text: input.renderedText(nativeImages: false)))
+        // Use the same filesystem spelling as --workspace-console. The route
+        // belongs to Viz and must reach the runtime unchanged for verification.
+        let home = try canonicalSlashHome(home)
         var env = environment
         for name in ["MX_TASK_ID", "MX_REPORT_STATE_OVERRIDE", "MX_STATE_OVERRIDE", "TMUX", "TMUX_PANE"] {
             env.removeValue(forKey: name)

@@ -11,6 +11,7 @@ import struct
 import subprocess
 import sys
 import time
+import threading
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -472,6 +473,26 @@ def composer_task(owner, identifier, title, role, **binding):
     }
 
 
+def large_task_history(payload):
+    portfolio = payload["snapshot"]["portfolio"]
+    portfolio["tasks"][0]["decisions"] = [
+        {"id": "fixture-answer", "state": "open", "source": "coordination", "brief_revision": 3,
+         "answer": None, "question": "Which report should we use?"}
+    ]
+    documents = [{"label": f"Report {number:04}.md", "source_path": f"/sample/report-{number:04}.md",
+                  "url": f"/artifact/data/report-{number:04}.md"} for number in range(1000)]
+    payload["artifacts"] = documents
+    for number in range(1000):
+        identifier = f"history-{number:04}"
+        row = {"id": identifier, "key": f"{home}#task:{identifier}", "title": f"Archived report {number:04}",
+               "state": "completed" if number % 2 == 0 else "retired",
+               "project": {"id": "reports", "display_name": "Reports", "aliases": ["Research documents"]},
+               "description": "Research findings. " * (1 if number < 2 else 350)}
+        if number == 0:
+            row["brief"] = {"research": [item["source_path"] for item in documents]}
+        portfolio["tasks"].append(row)
+
+
 def serve_composer_viz():
     picker = root / "Picker Files"
     picker.mkdir()
@@ -496,8 +517,34 @@ def serve_composer_viz():
                 if attachment is None or attachment_home not in attachment.parents or not attachment.is_file():
                     return self.send_error(404)
                 return self.send_bytes(attachment.read_bytes())
+            if request.path == "/artifact/data/report-0002.md" and self.server.large_history:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.end_headers()
+                # No Content-Length. Exercise the client's streaming byte limit.
+                self.wfile.write(b"x" * (4 * 1024 * 1024 + 1))
+                return
+            if request.path == "/artifact/data/report-0000.md" and self.server.large_history:
+                if not self.server.release_preview.wait(12):
+                    return self.send_error(408)
+                return self.send_bytes(b"# Archived report\n\nVerified fixture preview.", "text/markdown")
             if request.path != "/api/state":
-                self.send_error(404)
+                return self.send_error(404)
+            if flag("poll-redirect"):
+                self.send_response(302)
+                self.send_header("Location", "/test-fixture/calls")
+                self.end_headers()
+                return
+            if self.server.large_history and self.headers.get("If-None-Match") == '"history"':
+                self.send_response(304)
+                self.send_header("ETag", '"history"')
+                if flag("poll-stale"):
+                    self.send_header("X-Multplx-Cache", "stale")
+                    self.send_header("X-Multplx-Refresh", "in-flight")
+                    self.send_header("X-Multplx-Observation-Age-Ms", "2600")
+                if flag("poll-failed"):
+                    self.send_header("X-Multplx-Refresh-Error", "Fixture unavailable")
+                self.end_headers()
                 return
             coordinator = composer_task(home, "coordinator", "Fixture Coordinator", "coordinator")
             scope = home / "Coordinator Home"
@@ -513,10 +560,27 @@ def serve_composer_viz():
                 "portfolio": {"schema": "mx-portfolio.v1", "freshness": {"status": "fresh"},
                               "tasks": [coordinator, worker], "native_children": {"records": [observed]}},
             }}
-            self.send_bytes(json.dumps(payload).encode("utf-8"), "application/json")
+            if self.server.large_history:
+                large_task_history(payload)
+                data = json.dumps(payload).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("ETag", '"history"')
+                self.end_headers()
+                self.wfile.write(data)
+            else:
+                self.send_bytes(json.dumps(payload).encode("utf-8"), "application/json")
 
         def do_POST(self):
             route, _, stage = self.path.rpartition("/")
+            if route == "/test-fixture/large-history" and stage in ("0", "1", "preview"):
+                if stage == "1":
+                    self.server.release_preview.clear()
+                else:
+                    self.server.release_preview.set()
+                self.server.large_history = stage != "0"
+                return self.send_bytes(b"")
             if route == "/test-fixture/activity" and stage in ("tool", "reply", "approval", "complete"):
                 (root / ("activity-" + stage)).touch()
                 return self.send_bytes(b"")
@@ -537,6 +601,8 @@ def serve_composer_viz():
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Viz) as server:
         server.fixture_generation = 1
+        server.large_history = flag("large-history")
+        server.release_preview = threading.Event()
         (root / "composer-viz-url").write_text(f"http://127.0.0.1:{server.server_port}/", encoding="utf-8")
         server.serve_forever()
 
@@ -550,10 +616,10 @@ elif invoked == "mx" and arguments[0] == "viz" and os.environ.get("MX_TEST_COMPO
 elif invoked == "mx" and arguments[:2] == ["task-session", "inspect"] and (root / "worker-receipt.json").is_file():
     print((root / "worker-receipt.json").read_text(encoding="utf-8"))
 elif (invoked == "mx" and arguments[:2] == ["send", "--workspace-task"] and len(arguments) == 3
-      and Path(arguments[2]).resolve() == home.resolve() and os.environ.get("MX_TEST_COMPOSER_VIZ")):
+      and Path(arguments[2]) == home.resolve() and os.environ.get("MX_TEST_COMPOSER_VIZ")):
     payload = json.load(sys.stdin)
     route = payload["route"]
-    log("workspace-send", payload=payload)
+    log("workspace-send", payload=payload, home=arguments[2], env_home=os.environ["MX_HOME"])
     if flag("worker-send-uncertain"):
         sys.exit("error: message may still be in the selected agent's terminal composer; check it before retrying")
     print(json.dumps({"schema": "mx-workspace-send.v1", "task": route["task"], "attempt": route["attempt"]}))

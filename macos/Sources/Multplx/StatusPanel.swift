@@ -53,6 +53,8 @@ struct StatusPanel: View {
     }
 
     @State private var confirmQuit = false
+    @State private var showingFreshness = false
+    @State private var refreshingPortfolio = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: size.height < 320 ? 5 : 9) {
@@ -61,7 +63,13 @@ struct StatusPanel: View {
                 Spacer()
                 Group {
                     if workspace.demo { Text("Sample workspace") }
-                    else if workspace.store.isStale || workspace.store.error != nil { Text("Last known state") }
+                    else if workspace.store.showsStaleWarning || workspace.store.error != nil {
+                        Button("Last known state") { showingFreshness.toggle() }
+                            .buttonStyle(.link)
+                            .help("Show the last workspace update and retry")
+                            .accessibilityIdentifier("workspace-freshness")
+                            .popover(isPresented: $showingFreshness) { freshnessDetails }
+                    }
                     else if let date = workspace.store.snapshot?.generatedAt {
                         Text(date, style: .relative)
                     }
@@ -90,7 +98,7 @@ struct StatusPanel: View {
                     }
                 }.padding(3).astraCard(radius: 11)
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 1) {
+                    LazyVStack(alignment: .leading, spacing: 1) {
                         if let issue = notices.issue {
                             AstraLabel(issue, icon: "circle-alert").font(.callout).padding(8)
                         }
@@ -117,6 +125,34 @@ struct StatusPanel: View {
         .background(inWorkspace ? AstraStyle.base : AstraStyle.card.opacity(0.82))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("multplx-status-panel")
+    }
+
+    private var freshnessDetails: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            Text("Showing the last update").font(.system(size: 16, weight: .semibold))
+            if let error = workspace.store.error {
+                Text(error).lineLimit(5).textSelection(.enabled)
+            } else {
+                Text("The workspace is still refreshing. Some task details may have changed.")
+            }
+            if let date = workspace.store.snapshot?.generatedAt {
+                Text("Last update \(date.formatted(.relative(presentation: .numeric)))")
+                    .foregroundStyle(AstraStyle.muted).help(date.formatted())
+            }
+            HStack {
+                Spacer()
+                Button("Dismiss") { showingFreshness = false }.buttonStyle(AstraButtonStyle())
+                Button(refreshingPortfolio ? "Refreshing…" : "Retry") {
+                    refreshingPortfolio = true
+                    Task {
+                        await workspace.store.refresh()
+                        refreshingPortfolio = false
+                        if !workspace.store.isStale { showingFreshness = false }
+                    }
+                }.buttonStyle(AstraButtonStyle(primary: true)).disabled(refreshingPortfolio)
+            }
+        }
+        .padding(18).frame(width: 360).foregroundStyle(AstraStyle.text).background(AstraStyle.rail)
     }
 
     private var footer: some View {

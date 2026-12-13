@@ -2,8 +2,19 @@
 # Exercise the signed Multplx application with native macOS XCUITest.
 set -euo pipefail
 directory=$(cd "$(dirname "$0")" && pwd)
+# The default still exercises the entire scheme. Complementary filters keep
+# new XCTest classes in the workspace suite without an allowlist.
+selector=()
+if [[ ${1:-} == --suite ]]; then
+  case ${2:-} in
+    chat) selector=(-only-testing:MultplxUITests/ChatUITests) ;;
+    workspace) selector=(-skip-testing:MultplxUITests/ChatUITests) ;;
+    *) echo "Expected --suite chat or --suite workspace" >&2; exit 2 ;;
+  esac
+  shift 2
+fi
 if [[ ${1:-} == --help || $# -gt 2 ]]; then
-  echo "Usage: $0 [Multplx.app] [result.xcresult]"
+  echo "Usage: $0 [--suite chat|workspace] [Multplx.app] [result.xcresult]"
   [[ $# -le 2 ]]
   exit
 fi
@@ -105,7 +116,7 @@ fixture_port=${fixture_port%/}
 for key in "${!MX_@}"; do unset "$key"; done
 echo "Native UI results: $result"
 status=0
-xcodebuild test \
+xcodebuild test ${selector[@]+"${selector[@]}"} \
   -project "$directory/MultplxUITests.xcodeproj" -scheme MultplxUITests \
   -destination "platform=macOS,arch=$(uname -m)" -parallel-testing-enabled NO \
   -derivedDataPath "$scratch/DerivedData" -resultBundlePath "$result" \

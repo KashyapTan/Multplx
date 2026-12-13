@@ -4,6 +4,11 @@ enum WorkspaceToolbarLayout {
     static let actionWidth: CGFloat = 36
     static let actionHeight: CGFloat = 32
     static let trailingInset: CGFloat = 8
+    // AppKit insets primary actions by 8 pt on macOS 26 and 4 pt on macOS 27.
+    static var toolbarTrailingPadding: CGFloat {
+        if #available(macOS 27, *) { return trailingInset - 4 }
+        return 0
+    }
     static let cornerRadius: CGFloat = 8
     static let chatHeaderHeight: CGFloat = 47
 }
@@ -45,5 +50,87 @@ struct WorkspaceToolbarButton: View {
         .help(help ?? label)
         .accessibilityLabel(label)
         .accessibilityValue(count > 0 ? String(count) : "")
+    }
+}
+
+struct SidebarToggle: View {
+    let scope: String
+    @Binding var visible: Bool
+
+    var body: some View {
+        WorkspaceToolbarButton(symbol: visible ? "panel-left" : "panel-left-open",
+                               label: visible ? "Hide sidebar" : "Show sidebar") {
+            visible.toggle()
+        }
+        .keyboardShortcut("s", modifiers: [.command, .control])
+        .accessibilityIdentifier("\(scope)-sidebar-toggle")
+    }
+}
+
+struct SidebarHeading: View {
+    let scope: String
+    @Binding var visible: Bool
+
+    var body: some View {
+        HStack {
+            SidebarBrand(scope: scope)
+            Spacer()
+            SidebarToggle(scope: scope, visible: $visible)
+                .foregroundStyle(AstraStyle.muted)
+        }
+        .padding(.leading, 12)
+        // Both the toggle and the hierarchy button sit 24 pt from the split.
+        .padding(.trailing, 24 - WorkspaceToolbarLayout.actionWidth / 2)
+    }
+}
+
+struct WorkspaceZoom {
+    private(set) var percent = 100
+    var scale: CGFloat { CGFloat(percent) / 100 }
+    var canIncrease: Bool { percent < 130 }
+    var canDecrease: Bool { percent > 80 }
+
+    func minimumContentSize(in available: CGSize?) -> CGSize {
+        let ideal = CGSize(width: 850 * scale, height: 540 * scale)
+        guard let available else { return ideal }
+        return CGSize(width: min(ideal.width, available.width), height: min(ideal.height, available.height))
+    }
+
+    mutating func increase() { if canIncrease { percent += 10 } }
+    mutating func decrease() { if canDecrease { percent -= 10 } }
+    mutating func reset() { percent = 100 }
+}
+
+extension View {
+    func workspaceScale(_ scale: CGFloat) -> some View {
+        modifier(ZoomedWorkspace(scale: scale))
+    }
+}
+
+private struct ZoomedWorkspace: ViewModifier {
+    @Environment(\.displayScale) private var displayScale
+    let scale: CGFloat
+
+    func body(content: Content) -> some View {
+        WorkspaceScale(scale: scale) {
+            content.environment(\.displayScale, displayScale * scale).scaleEffect(scale)
+        }
+    }
+}
+
+/// Propose a logical viewport before scaling. This keeps the editor, scroll views
+/// and toolbar hit targets inside the window, including when zooming out.
+private struct WorkspaceScale: Layout {
+    let scale: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let size = subviews[0].sizeThatFits(ProposedViewSize(width: proposal.width.map { $0 / scale },
+                                                            height: proposal.height.map { $0 / scale }))
+        return CGSize(width: size.width * scale, height: size.height * scale)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: CGPoint(x: bounds.midX, y: bounds.midY), anchor: .center,
+                          proposal: ProposedViewSize(width: bounds.width / scale, height: bounds.height / scale))
     }
 }
