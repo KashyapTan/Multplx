@@ -164,10 +164,20 @@ struct PrimarySlashPane {
         }
         let command = "/" + name
         try Task.checkCancellation()
+        let changedPrompt = ChatFailure.unavailable("The provider terminal changed while opening the command. Try again from its prompt.")
         let current = try await verify()
-        guard current == cursor, try await screen(y: current.y).rows == initial.rows else {
-            throw ChatFailure.unavailable("The provider terminal changed while opening the command. Try again from its prompt.")
+        guard current == cursor else { throw changedPrompt }
+        let fresh = try await screen(y: cursor.y)
+        if initial.rows != fresh.rows {
+            // Claude rotates an idle hint above the composer. Require the new
+            // frame to settle under the same ownership checks before any write.
+            guard record.harness == .claude, initial.onlyClaudeHintChanged(to: fresh, x: current.x),
+                  try await hasNoTypedContent(y: cursor.y),
+                  try await verify() == cursor, try await screen(y: cursor.y).rows == fresh.rows else {
+                throw changedPrompt
+            }
         }
+        try Task.checkCancellation()
         _ = try await tmuxCommand(["send-keys", "-t", pane, "-l", "--", command])
         if invocation.isBrowser { return }
         // Let the provider resolve aliases, feature flags, user commands and plugins itself.
