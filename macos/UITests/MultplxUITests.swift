@@ -85,6 +85,16 @@ final class MultplxUITests: WorkspaceUITestCase {
         let openDetails = app.buttons["Open task details"]
         XCTAssertTrue(openDetails.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts[checkoutQuestion].exists)
+        // A fitted hierarchy reserves 60 points at the sides. Click the canvas
+        // in that margin, away from any card or disclosure control.
+        let window = app.windows["Multplx"]
+        let graph = window.staticTexts["Agent hierarchy"]
+        let offset = CGVector(dx: 24, dy: graph.frame.maxY - window.frame.minY + 90)
+        window.coordinate(withNormalizedOffset: .zero).withOffset(offset).click()
+        XCTAssertTrue(openDetails.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts[checkoutQuestion].exists)
+        checkout.click()
+        XCTAssertTrue(openDetails.waitForExistence(timeout: 5))
         openDetails.click()
         let search = app.textFields["task-search"]
         XCTAssertTrue(search.waitForExistence(timeout: 5))
