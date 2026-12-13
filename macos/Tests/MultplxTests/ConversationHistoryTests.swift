@@ -159,8 +159,12 @@ extension ChatProviderTests {
         })
 
         try fixture.mark("live")
+        // Wait for the controller to consume a live Codex observation, then
+        // require another poll while the startup owner still lacks the lock.
+        try #require(await chatEventually { controller.primaryProvider == .codex })
+        #expect(controller.status == .starting)
         let observed = fixture.calls("primary-observation").count
-        try #require(await chatEventually { fixture.calls("primary-observation").count >= observed + 2 })
+        try #require(await chatEventually { fixture.calls("primary-observation").count > observed })
         #expect(controller.status == .starting)
 
         try fixture.writeOwnerLock(valid: true)
