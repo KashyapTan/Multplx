@@ -14,10 +14,11 @@ enum SectionTab: String, CaseIterable, Identifiable {
 }
 
 enum WorkspaceSheet: Identifiable {
-    case setup, activity, conversations(ChatHarness)
+    case setup, modelSetup, activity, conversations(ChatHarness)
     var id: String {
         switch self {
         case .setup: "workspace-setup"
+        case .modelSetup: "model-setup"
         case .activity: "workspace-activity"
         case .conversations(let harness): "conversations-\(harness.rawValue)"
         }
@@ -69,6 +70,7 @@ extension PortfolioSnapshot {
     var history = false
     var sheet: WorkspaceSheet?
     private var promptSubscription: AnyCancellable?
+    private var providerSubscription: AnyCancellable?
     private var primarySubscription: AnyCancellable?
     private(set) var prompts: [WorkspaceNotice] = []
     var attentionCount: Int { prompts.count + (store.snapshot?.attention.count ?? 0) }
@@ -97,6 +99,9 @@ extension PortfolioSnapshot {
         notices.navigate = navigate
         guard !started, !demo else { return }
         started = true
+        providerSubscription = providerConnections.$active.dropFirst().sink { [weak self] active in
+            if active == nil { self?.chat.refreshLaunchChoices() }
+        }
         promptSubscription = chat.$pendingPrompts.sink { [weak self] pending in
             guard let self else { return }
             prompts = pending.map { WorkspaceNotice.prompt($0, home: self.home) }
@@ -282,7 +287,10 @@ private struct WorkspaceView: View {
                              onWorkerMessage: workspace.send,
                              extendsTitlebar: extendsTitlebar,
                              isSelected: workspace.tab == .chat,
-                             hasDraft: $hasChatDraft, selection: $workspace.chatSelection)
+                             hasDraft: $hasChatDraft, selection: $workspace.chatSelection,
+                             providerConnections: workspace.providerConnections,
+                             settingsEnvironment: workspace.settingsEnvironment)
+                    .environment(\.openModelSettings, { workspace.sheet = .modelSetup })
                     .visibleTab(workspace.tab == .chat)
                 }
                 if let snapshot = workspace.store.snapshot {
@@ -356,6 +364,8 @@ private struct WorkspaceView: View {
             switch sheet {
             case .setup:
                 RuntimeSetup(workspace: workspace, restoreStatusItem: restoreStatusItem)
+            case .modelSetup:
+                RuntimeSetup(workspace: workspace, restoreStatusItem: restoreStatusItem, section: .models)
             case .activity:
                 StatusPanel(workspace: workspace, notices: workspace.notices, inWorkspace: true) {
                     workspace.sheet = nil

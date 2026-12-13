@@ -3,16 +3,30 @@ import SwiftUI
 enum SetupSection: String, CaseIterable, Identifiable {
     case workspace = "Workspace"
     case projects = "Projects"
+    case models = "Models"
+    case usage = "Usage"
+    case mcp = "MCP"
+    case skills = "Skills"
     case tools = "Local tools"
     case appearance = "Chat appearance"
     case notifications = "Notifications"
     case menuBar = "Menu bar"
 
     var id: Self { self }
+    var identifier: String {
+        switch self {
+        case .models, .usage, .mcp, .skills: "settings-" + rawValue.lowercased()
+        default: "settings-" + icon
+        }
+    }
     var icon: String {
         switch self {
         case .workspace: "panels-top-left"
         case .projects: "folders"
+        case .models: "coding-agent"
+        case .usage: "chart-pie"
+        case .mcp: "network"
+        case .skills: "file-code"
         case .tools: "square-terminal"
         case .appearance: "messages-square"
         case .notifications: "bell"
@@ -25,9 +39,11 @@ struct RuntimeSetup: View {
     let workspace: Workspace
     let restoreStatusItem: () -> String
     @Environment(\.dismiss) private var dismiss
-    @State var section = SetupSection.workspace
-    @State var projects = ProjectSettingsModel()
+    @State private var section: SetupSection
+    @State private var projects: ProjectSettingsModel
+    let displayLimit: CGSize?
     @State private var displaySize: CGSize?
+    @FocusState private var focusedSection: SetupSection?
     @State private var command: ConsoleCommand?
     @State private var commandTitle = ""
     @State private var finished = false
@@ -35,78 +51,64 @@ struct RuntimeSetup: View {
     @State private var diagnostics = false
     @State private var statusItemResult: String?
     @State private var installationError: String?
-    private var environment: [String: String] { PortfolioRuntime.environment }
-    private var installed: URL? { try? ChatRuntime.launcherURL() }
+    private var environment: [String: String] { workspace.settingsEnvironment }
+    private var installed: URL? { try? ChatRuntime.launcherURL(environment: environment) }
     private func tool(_ name: String) -> URL? { ChatRuntime.findExecutable(name, environment: environment) }
 
+    init(workspace: Workspace, restoreStatusItem: @escaping () -> String,
+         section: SetupSection = .workspace, projects: ProjectSettingsModel? = nil, displayLimit: CGSize? = nil) {
+        self.workspace = workspace
+        self.restoreStatusItem = restoreStatusItem
+        self.displayLimit = displayLimit
+        _section = State(initialValue: section)
+        _projects = State(initialValue: projects ?? ProjectSettingsModel(environment: workspace.settingsEnvironment))
+    }
+
     static func size(on display: CGSize?, scale: CGFloat) -> CGSize {
-        let available = ConsoleSheetLayout.size(on: display)
-        return CGSize(width: min(1100, floor(available.width / scale)),
-                      height: min(800, floor(available.height / scale)))
+        let display = display ?? CGSize(width: 1024, height: 672)
+        return CGSize(width: min(1280, floor(display.width * 0.9 / scale)),
+                      height: min(900, floor(display.height * 0.9 / scale)))
     }
 
     var body: some View {
-        let size = Self.size(on: displaySize ?? NSScreen.main?.visibleFrame.size, scale: workspace.zoom.scale)
-        let compact = size.width < 715
-        VStack(alignment: .leading, spacing: 18) {
+        let size = Self.size(on: displayLimit ?? displaySize ?? NSScreen.main?.visibleFrame.size, scale: workspace.zoom.scale)
+        let compact = size.width < 820
+        let inset: CGFloat = compact ? 12 : 24
+        VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Image(nsImage: AppBrand.workspaceMark).renderingMode(.template).resizable()
                     .scaledToFit().frame(width: 31, height: 22).accessibilityHidden(true)
                 Text(command == nil ? "Workspace settings" : commandTitle)
-                    .font(.system(size: 20, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                    .font(.system(size: 19, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
                 if command != nil && finished {
                     Button("Back") { command = nil; finished = false }
                 }
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.cancelAction).disabled(command != nil && !finished)
-            }.buttonStyle(AstraButtonStyle())
+            }
+            .buttonStyle(AstraButtonStyle())
+            .padding(.horizontal, inset)
+            .frame(height: compact ? 50 : 60)
+            Divider()
             if let command {
                 ConsolePane(command: command, onExit: { _ in
                     finished = true
                     Task { await workspace.reconcile(); await workspace.store.refresh(); workspace.chat.reconnect() }
-                })
+                }).padding(inset)
             } else {
                 HStack(alignment: .top, spacing: 0) {
-                    ScrollView { navigation(compact: compact) }.frame(width: compact ? 44 : 170)
-                    Divider().padding(.leading, 12)
-                    Group {
-                        if section == .projects {
-                            ProjectSettings(model: projects, home: workspace.demo ? nil : workspace.home)
-                                .id(workspace.home)
-                        } else {
-                            ScrollView {
-                                VStack(alignment: .leading, spacing: 12) {
-                                    Text(section == .workspace ? (diagnostics ? "Workspace checks" : "Local workspace") : section.rawValue)
-                                        .font(.system(size: 17, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                                    if let installationError { warning(installationError) }
-                                    switch section {
-                                    case .projects: EmptyView()
-                                    case .workspace: workspaceOptions
-                                    case .tools: tools
-                                    case .appearance: ChatAppearanceSettings()
-                                    case .notifications:
-                                        NotificationOptions(notices: workspace.notices)
-                                        activityButton("Preview menu bar", icon: "panel-top")
-                                    case .menuBar:
-                                        AstraSettingRow(title: "Multplx item", detail: "Show activity without opening the workspace.") {
-                                            Button("Restore menu bar item") { statusItemResult = restoreStatusItem() }
-                                        }
-                                        if let statusItemResult { Text(statusItemResult).textSelection(.enabled) }
-                                        Text("Open Workspace Activity with ⇧⌘M.").foregroundStyle(AstraStyle.muted)
-                                        activityButton("Workspace activity", icon: "activity")
-                                    }
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 5)
-                            }
-                        }
-                    }
-                    .id(section)
-                    .buttonStyle(AstraButtonStyle()).padding(.leading, compact ? 12 : 24)
+                    navigation(compact: compact)
+                    Divider()
+                    page
+                        .id(section)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .buttonStyle(AstraButtonStyle())
+                        .padding(.horizontal, inset).padding(.vertical, compact ? 10 : 16)
                 }
             }
         }
-        .padding(compact ? 14 : 24)
+        .font(.system(size: 14))
         .frame(width: size.width, height: size.height)
         .workspaceScale(workspace.zoom.scale)
         .background(ConsoleDisplayReader { displaySize = $0 }.allowsHitTesting(false))
@@ -127,28 +129,102 @@ struct RuntimeSetup: View {
         }
     }
 
-    private func navigation(compact: Bool) -> some View {
-        VStack(spacing: 0) {
-            ForEach(SetupSection.allCases) { item in
-                Button {
-                    section = item
-                    diagnostics = false
-                } label: {
-                    Group {
-                        if compact { AstraIcon(item.icon) }
-                        else { AstraLabel(item.rawValue, icon: item.icon) }
-                    }
-                        .padding(.horizontal, 10).frame(width: compact ? 40 : 166, height: 36, alignment: .leading)
-                        .contentShape(Rectangle())
+    @ViewBuilder private var page: some View {
+        switch section {
+        case .projects:
+            ProjectSettings(model: projects, home: workspace.demo ? nil : workspace.home)
+                .id(workspace.home)
+        case .models: ModelsSettings(workspace: workspace).id(workspace.home)
+        case .usage: UsageSettings(workspace: workspace).id(workspace.home)
+        case .mcp: MCPSettings(workspace: workspace).id(workspace.home)
+        case .skills: SkillsSettings(workspace: workspace).id(workspace.home)
+        case .workspace:
+            options(diagnostics ? "Workspace checks" : "Local workspace") { workspaceOptions }
+        case .tools: options { tools }
+        case .appearance: options { ChatAppearanceSettings() }
+        case .notifications:
+            options {
+                NotificationOptions(notices: workspace.notices)
+                activityButton("Preview menu bar", icon: "panel-top")
+            }
+        case .menuBar:
+            options {
+                AstraSettingRow(title: "Multplx item", detail: "Show activity without opening the workspace.") {
+                    Button("Restore menu bar item") { statusItemResult = restoreStatusItem() }
                 }
-                .buttonStyle(.plain)
-                .astraSelection(section == item)
-                .help(item.rawValue)
-                .accessibilityLabel(item.rawValue)
-                .accessibilityIdentifier("settings-" + item.icon)
-                .accessibilityAddTraits(section == item ? .isSelected : [])
+                if let statusItemResult { Text(statusItemResult).textSelection(.enabled) }
+                Text("Open Workspace Activity with ⇧⌘M.").foregroundStyle(AstraStyle.muted)
+                activityButton("Workspace activity", icon: "activity")
             }
         }
+    }
+
+    private func options(_ title: String? = nil, @ViewBuilder content: () -> some View) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(title ?? section.rawValue)
+                    .font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                if let installationError { warning(installationError) }
+                content()
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func select(_ item: SetupSection) {
+        section = item
+        diagnostics = false
+    }
+
+    private func navigation(compact: Bool) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 2) {
+                    ForEach(Array(SetupSection.allCases.enumerated()), id: \.element) { index, item in
+                        if item == .models || item == .tools {
+                            Divider().padding(.vertical, compact ? 4 : 10).padding(.horizontal, 8)
+                        }
+                        navigationItem(item, index: index, compact: compact)
+                            .id(item)
+                    }
+                }
+                .padding(compact ? 6 : 12)
+            }
+            .frame(width: compact ? 52 : 210)
+            .background(AstraStyle.rail)
+            .accessibilityLabel("Settings sections")
+            .onChange(of: section, initial: true) { _, item in proxy.scrollTo(item) }
+        }
+    }
+
+    private func navigationItem(_ item: SetupSection, index: Int, compact: Bool) -> some View {
+        let key = String((index + 1) % 10)
+        return Button { select(item) } label: {
+            HStack(spacing: 12) {
+                AstraIcon(item.icon, size: 18)
+                if !compact {
+                    Text(item.rawValue).fontWeight(section == item ? .semibold : .medium)
+                }
+            }
+            .padding(.horizontal, compact ? 8 : 12)
+            .frame(maxWidth: .infinity, minHeight: compact ? 35 : 40, alignment: compact ? .center : .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .astraSelection(section == item)
+        .keyboardShortcut(KeyEquivalent(Character(key)), modifiers: [.option, .command])
+        .focused($focusedSection, equals: item)
+        .onMoveCommand { direction in
+            guard direction == .down || direction == .up else { return }
+            let next = index + (direction == .down ? 1 : -1)
+            guard SetupSection.allCases.indices.contains(next) else { return }
+            let destination = SetupSection.allCases[next]
+            select(destination)
+            focusedSection = destination
+        }
+        .help("\(item.rawValue)  ⌥⌘\(key)")
+        .accessibilityLabel(item.rawValue)
+        .accessibilityIdentifier(item.identifier)
+        .accessibilityAddTraits(section == item ? .isSelected : [])
     }
 
     private func activityButton(_ title: String, icon: String) -> some View {
@@ -167,6 +243,7 @@ struct RuntimeSetup: View {
                 WorkspacePathButton(path: installed.path, actionLabel: "Copy launcher path")
             }.padding(14).astraCard()
             VStack(spacing: 0) {
+                OrchestratorModelSetting(workspace: workspace)
                 ConversationSetting(controller: workspace.chat, available: workspace.home != nil)
                 AstraSettingRow(title: "Workspace checks", detail: "Check projects and local services.") {
                     Button("Run diagnostics") {
@@ -194,7 +271,7 @@ struct RuntimeSetup: View {
             }
         } else {
             runtimeInstall
-            Button("Local tools") { section = .tools }
+            Button("Local tools") { select(.tools) }
         }
     }
 
@@ -264,21 +341,8 @@ struct RuntimeSetup: View {
                     }
                 } else if let url = URL(string: "https://brew.sh") { Link("Get Homebrew", destination: url) }
             }
-            let codex = tool("codex")
-            AstraSettingRow(title: "Codex CLI", detail: codex == nil ? "Provider not installed." : "Available") {
-                if codex != nil { AstraIcon("circle-check") }
-                else if let brew = tool("brew") {
-                    Button("Install Codex CLI with Homebrew") {
-                        launch(brew, ["install", "--cask", "codex"], title: "Install Codex CLI")
-                    }
-                } else if let url = URL(string: "https://developers.openai.com/codex/cli/") {
-                    Link("Get Codex CLI", destination: url)
-                }
-            }
-            if let codex {
-                AstraSettingRow(title: "Codex account") {
-                    Button("Sign in to Codex") { launch(codex, ["login"], title: "Sign in to Codex") }
-                }
+            AstraSettingRow(title: "Model providers", detail: "Manage provider tools and accounts in Models.") {
+                Button("Open Models") { select(.models) }
             }
             Text("Installation uses your macOS user account.").foregroundStyle(AstraStyle.muted).padding(.top, 12)
         }

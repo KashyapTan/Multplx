@@ -93,7 +93,7 @@ extension NativeSessionTests {
         let environment = ["HOME": root.path, "MX_MACOS_EXECUTABLE": mx, "MX_ROOT_OVERRIDE": home.path,
                            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
         let model = ProjectSettingsModel(environment: environment)
-        let workspace = Workspace(demo: false)
+        let workspace = Workspace(demo: false, settingsEnvironment: environment)
         workspace.home = home
         let size = RuntimeSetup.size(on: NSScreen.main?.visibleFrame.size, scale: 1)
         let view = HostedView(RuntimeSetup(workspace: workspace, restoreStatusItem: { "" }, projects: model),

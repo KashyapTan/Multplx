@@ -16,7 +16,7 @@ struct ProjectSettings: View {
     private func content(compact: Bool) -> some View {
         VStack(alignment: .leading, spacing: compact ? 8 : 14) {
             HStack {
-                Text("Projects").font(.system(size: 19, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                Text("Projects").font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
                 if model.busy { ProgressView().controlSize(.small) }
                 Button { Task { await model.run(home: home) } } label: { AstraIcon("rotate-cw") }
