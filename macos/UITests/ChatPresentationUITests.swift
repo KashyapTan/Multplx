@@ -1,7 +1,7 @@
 import AppKit
 import XCTest
 
-extension MultplxUITests {
+final class ChatUITests: WorkspaceUITestCase {
     @MainActor @objc
     func testChatActivityIsCenteredAndFollowsTheTurn() async throws {
         let app = try launch(demo: false, connectedChat: true, extraEnvironment: chatAppearance(dark: true))

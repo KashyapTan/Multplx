@@ -1,7 +1,7 @@
 import Foundation
 import XCTest
 
-final class MultplxUITests: XCTestCase {
+final class MultplxUITests: WorkspaceUITestCase {
     private let checkoutTitle = "Add invoice payment to checkout"
     private let checkoutQuestion = "Should customers need approval for invoices over $5,000, or should all invoice payments use the same approval policy?"
 
@@ -214,7 +214,8 @@ final class MultplxUITests: XCTestCase {
         XCTAssertTrue(saved.waitForNonExistence(timeout: 5))
         XCTAssertEqual(composer.value as? String, "Keep this as a draft")
 
-        app.toolbars.buttons["workspace-setup"].click()
+        XCTAssertTrue(app.windows["Multplx"].sheets.firstMatch.waitForNonExistence(timeout: 5))
+        clickToolbarButton(app.toolbars.buttons["workspace-setup"])
         XCTAssertTrue(app.staticTexts["Multplx installed"].waitForExistence(timeout: 10))
         let testBundle = Bundle(for: MultplxUITests.self)
         let fixture = try XCTUnwrap(testBundle.object(forInfoDictionaryKey: "MultplxFixturePath") as? String)
@@ -260,6 +261,13 @@ final class MultplxUITests: XCTestCase {
     }
 
     @MainActor
+    private func checkoutNode(in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", checkoutTitle + ",")).firstMatch
+    }
+}
+
+class WorkspaceUITestCase: XCTestCase {
+    @MainActor
     func assertCenteredNavigation(in app: XCUIApplication) {
         let chat = app.buttons["workspace-tab-chat"]
         let agents = app.buttons["workspace-tab-agents"]
@@ -282,11 +290,6 @@ final class MultplxUITests: XCTestCase {
             XCTAssertEqual(side.width, agents.frame.width, accuracy: 1)
             XCTAssertEqual(side.midY, agents.frame.midY, accuracy: 1)
         }
-    }
-
-    @MainActor
-    private func checkoutNode(in app: XCUIApplication) -> XCUIElement {
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", checkoutTitle + ",")).firstMatch
     }
 
     @MainActor

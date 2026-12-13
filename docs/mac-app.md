@@ -47,8 +47,12 @@ It covers graph navigation, task search and previews, automatic workspace setup,
 It also exercises editing and retrying user messages, including keeping the original transcript, attachments, and any open draft.
 It opens the menu bar from Finder with the workspace window closed, checks each activity view, and verifies that menu actions reopen the workspace.
 It also checks that a fixture provider console fits the display, follows light and dark appearance, and updates the provider's terminal when you change the text size.
-The Mac CI job runs alongside the other Multplx jobs and shares one signed app build across the bundle, packaged-runtime, and UI checks.
-It publishes Swift unit and integration line coverage, XCTest case outcomes, and the XCTest result bundle with screenshots.
+CI runs the chat and workspace UI suites on separate Macs, each with its own signed app and disposable fixtures.
+To run just one suite, put `--suite chat` or `--suite workspace` before the app path.
+The chat suite covers presentation and composer controls, including click delivery to the orchestrator, a coordinator and a nested worker.
+The workspace suite runs the remaining tests, including window resizing, navigation, activity and task history.
+CI checks the XCTest outcomes against the test sources and retains result bundles with screenshots.
+The workspace job also verifies the bundle and packaged runtime and reports Swift unit and integration line coverage.
 
 ## First launch
 

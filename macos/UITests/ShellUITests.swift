@@ -390,7 +390,22 @@ extension MultplxUITests {
     }
 }
 
-extension MultplxUITests {
+extension WorkspaceUITestCase {
+    @MainActor
+    func clickWorkerControl(_ control: XCUIElement, in app: XCUIApplication) {
+        // XCTest attempts to scroll already-visible controls in the nested
+        // transcript and slash menu. Click their measured window positions.
+        let window = app.windows["Multplx"]
+        let bounds = window.frame
+        let frame = control.frame
+        XCTAssertTrue(control.isEnabled)
+        XCTAssertTrue(bounds.contains(frame))
+        XCTAssertFalse(frame.isEmpty)
+        window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: frame.midX - bounds.minX, dy: frame.midY - bounds.minY))
+            .click()
+    }
+
     @MainActor
     func resizeWorkspace(window: XCUIElement, toWidth width: CGFloat) {
         let edge = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.65))
@@ -432,7 +447,9 @@ extension MultplxUITests {
         XCTAssertEqual(window.buttons["chat-new"].frame.midX, settings.frame.midX, accuracy: 2)
         XCTAssertEqual(window.buttons["chat-console"].frame.midX, app.toolbars.buttons["workspace-activity"].frame.midX, accuracy: 2)
     }
+}
 
+extension MultplxUITests {
     @MainActor @objc
     func testNarrowTitleBarButtonsRemainClickableAfterClosingSheets() throws {
         let app = try launch(demo: false, connectedChat: true, composerGraph: true)

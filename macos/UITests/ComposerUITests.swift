@@ -3,7 +3,7 @@ import Foundation
 import ImageIO
 import XCTest
 
-extension MultplxUITests {
+extension ChatUITests {
     @MainActor @objc
     func testSettingsStayAboveComposerAtWindowAndKeyboardZoomSizes() throws {
         let app = try launch(demo: false, connectedChat: true)
@@ -745,21 +745,6 @@ extension MultplxUITests {
     @MainActor
     private func composer(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
         app.descendants(matching: .any).matching(identifier: identifier).firstMatch
-    }
-
-    @MainActor
-    func clickWorkerControl(_ control: XCUIElement, in app: XCUIApplication) {
-        // XCTest attempts to scroll already-visible controls in the nested
-        // transcript and slash menu. Click their measured window positions.
-        let window = app.windows["Multplx"]
-        let bounds = window.frame
-        let frame = control.frame
-        XCTAssertTrue(control.isEnabled)
-        XCTAssertTrue(bounds.contains(frame))
-        XCTAssertFalse(frame.isEmpty)
-        window.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: frame.midX - bounds.minX, dy: frame.midY - bounds.minY))
-            .click()
     }
 
     @MainActor
