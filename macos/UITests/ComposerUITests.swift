@@ -138,6 +138,76 @@ extension ChatUITests {
     }
 
     @MainActor @objc
+    func testTwoTurnsStayWithEachRecipientWhenSwitchingChatAndOpeningGraphHistory() async throws {
+        _ = try await fixtureResponse("replies/start", method: "POST")
+        addTeardownBlock { @MainActor in _ = try await self.fixtureResponse("replies/stop", method: "POST") }
+        let app = try launch(demo: false, connectedChat: true, composerGraph: true,
+                             extraEnvironment: ["MX_TEST_REPLY_THREADS": "1"])
+        try require(app.staticTexts["Previous response"], timeout: 20, message: "No connected chat")
+        let home = try composerFixture().appendingPathComponent("Workspace")
+        let scope = home.appendingPathComponent("Coordinator Home")
+        let recipients = [("Orchestrator", nil as String?, home),
+                          ("Fixture Coordinator", "coordinator", home),
+                          ("Nested Fixture Worker", "nested", scope)]
+        prepareClipboard()
+        for round in 1...2 {
+            for (name, task, owner) in recipients {
+                let editorID = task == nil ? "chat-composer" : "worker-composer"
+                let editor = composer(editorID, in: app)
+                if let task {
+                    let button = workerChatButton(taskKey: owner.path + "#task:" + task, in: app)
+                    try require(button, timeout: 5, message: "Missing agent in sidebar")
+                    button.click()
+                    let send = app.buttons[editorID + "-send"]
+                    let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Send to " + name),
+                                                            object: send)
+                    XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 5), .completed)
+                } else if round == 2 {
+                    app.buttons["chat-orchestrator"].click()
+                }
+                try require(editor, timeout: 5, message: "Missing composer for \(name)")
+                if round == 2 {
+                    try require(app.staticTexts["Reply to \(name) round 1"], timeout: 8,
+                                message: "Reopened the wrong transcript for \(name)")
+                }
+                XCTAssertEqual(editor.value as? String, "")
+                let message = "\(name) round \(round)"
+                if task == nil { editor.click() } else { clickWorkerControl(editor, in: app) }
+                paste(message as NSString, in: app)
+                try await clickSend(in: app, editorID: editorID, message: message, task: task, owner: owner)
+                let reply = app.staticTexts["Reply to " + message]
+                try require(reply, timeout: 12, message: "No visible assistant response to \(message)")
+                XCTAssertTrue(reply.isHittable)
+                XCTAssertEqual(app.staticTexts.matching(identifier: message).count, 1, "Optimistic echo duplicated")
+                for (other, _, _) in recipients where other != name {
+                    for turn in 1...round {
+                        let foreign = "\(other) round \(turn)"
+                        XCTAssertFalse(app.staticTexts[foreign].exists)
+                        XCTAssertFalse(app.staticTexts["Reply to " + foreign].exists)
+                    }
+                }
+                captureComposer(app, named: "Visible reply · \(message)")
+            }
+        }
+
+        app.buttons["workspace-tab-agents"].click()
+        try require(app.staticTexts["Agent hierarchy"], timeout: 6, message: "No graph")
+        chooseGraphNode("Nested Fixture Worker", in: app)
+        app.buttons["graph-agent-message"].click()
+        let preview = app.windows["Multplx"].sheets.firstMatch
+        try require(preview.staticTexts["Reply to Nested Fixture Worker round 2"], timeout: 8,
+                    message: "Missing the worker's latest reply in the graph sheet")
+        XCTAssertFalse(preview.staticTexts["Reply to Fixture Coordinator round 2"].exists)
+        preview.buttons["Conversation history"].click()
+        try require(app.staticTexts["Reply to Nested Fixture Worker round 1"], timeout: 5,
+                    message: "Graph history did not include the first worker turn")
+        app.buttons["Done"].click()
+        try requireDismissal(of: app.buttons["Done"], message: "History remained open")
+        preview.buttons["Cancel"].click()
+        try requireDismissal(of: preview, message: "Graph composer remained open")
+    }
+
+    @MainActor @objc
     func testClickSendFromHierarchyAndOrbitDeliversOnlyToSelectedRecipient() async throws {
         let app = try launch(demo: false, connectedChat: true, composerGraph: true)
         try require(app.staticTexts["Previous response"], timeout: 20, message: "No fixture chat")
