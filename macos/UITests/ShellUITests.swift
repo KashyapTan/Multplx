@@ -469,6 +469,26 @@ extension MultplxUITests {
         }
         assertWorkspaceActions(in: app)
         capture(window.screenshot(), named: "Chat · narrow toolbar after dismissing sheets")
+
+        window.buttons["workspace-tab-tasks"].click()
+        XCTAssertTrue(window.textFields["task-search"].waitForExistence(timeout: 5))
+        assertCenteredNavigation(in: app)
+        // The default 328-point split crosses the Chat segment at this width.
+        // Sample the empty padding above its text, including the divider pixel.
+        let tab = window.buttons["workspace-tab-chat"].frame
+        let split = window.buttons["task-sidebar-toggle"].frame.midX + 24
+        XCTAssertTrue((tab.minX + 6 ... tab.maxX - 6).contains(split))
+        let screenshot = window.screenshot()
+        capture(screenshot, named: "Tasks · narrow sidebar behind centered navigation")
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: screenshot.pngRepresentation))
+        let scale = CGFloat(bitmap.pixelsWide) / window.frame.width
+        let x = Int((split - window.frame.minX) * scale)
+        let y = Int((tab.minY - window.frame.minY + 2) * scale)
+        let strip = try (x - 4 ... x + 4).map { point in
+            try XCTUnwrap(bitmap.colorAt(x: point, y: y)?.usingColorSpace(.sRGB)).redComponent
+        }
+        XCTAssertLessThan(try XCTUnwrap(strip.max()) - XCTUnwrap(strip.min()), 0.01,
+                          "The task sidebar divider should not show through the Chat tab")
     }
 
     @MainActor @objc
