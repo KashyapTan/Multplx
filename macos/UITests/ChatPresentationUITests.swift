@@ -146,13 +146,17 @@ final class ChatUITests: WorkspaceUITestCase {
         let composer = chatElement("chat-composer-container", in: window)
         let header = window.buttons["chat-sidebar-toggle"]
 
-        func assertVisible(_ text: XCUIElement) {
-            let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                guard text.exists else { return false }
-                let frame = text.frame
-                return !frame.isEmpty && frame.minY >= header.frame.maxY && frame.maxY < composer.frame.minY
-            }, object: nil)
-            XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 8), .completed)
+        let transcript = window.scrollViews.containing(.any, identifier: "chat-message-assistant").firstMatch
+
+        func isVisible(_ text: XCUIElement) -> Bool {
+            guard text.exists else { return false }
+            let frame = text.frame
+            return !frame.isEmpty && frame.minY >= header.frame.maxY && frame.maxY < composer.frame.minY
+        }
+
+        func assertVisible(_ text: XCUIElement, line: UInt = #line) {
+            let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in isVisible(text) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 8), .completed, line: line)
         }
 
         func send(_ message: String) {
@@ -167,14 +171,25 @@ final class ChatUITests: WorkspaceUITestCase {
             assertVisible(window.staticTexts["Reply to Orchestrator round \(round)"])
         }
         captureChat(window.screenshot(), name: "Chat · consecutive replies above composer")
-        window.scroll(byDeltaX: 0, deltaY: 1500)
+        // Scrolling the window itself targets the title bar on macOS.
+        XCTAssertTrue(transcript.exists)
+        XCTAssertFalse(isVisible(first))
+        for _ in 0..<5 where !isVisible(first) {
+            transcript.scroll(byDeltaX: 0, deltaY: 500)
+        }
         assertVisible(first)
+        captureChat(window.screenshot(), name: "Chat · reading an earlier reply")
         let readingPosition = first.frame.minY
         send("Orchestrator round 5")
         XCTAssertEqual(editor.value as? String, "")
+        assertVisible(first)
         XCTAssertEqual(first.frame.minY, readingPosition, accuracy: 2)
-        window.scroll(byDeltaX: 0, deltaY: -1500)
-        assertVisible(window.staticTexts["Reply to Orchestrator round 5"])
+        let fifth = window.staticTexts["Reply to Orchestrator round 5"]
+        XCTAssertFalse(isVisible(fifth))
+        for _ in 0..<5 where !isVisible(fifth) {
+            transcript.scroll(byDeltaX: 0, deltaY: -500)
+        }
+        assertVisible(fifth)
         send("Stream a long report")
         assertVisible(window.staticTexts["Report in progress."])
         XCTAssertFalse(window.staticTexts["End of the report."].exists)
