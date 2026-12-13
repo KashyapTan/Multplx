@@ -95,7 +95,7 @@ fn header(path: &Path) -> Result<Header, String> {
         }
     }
     let mut value: Header =
-        serde_yaml_ng::from_str(&yaml).map_err(|_| "Expected YAML with a name and description")?;
+        serde_saphyr::from_str(&yaml).map_err(|_| "Expected YAML with a name and description")?;
     // Name becomes a single directory component on import and projection.
     if value.name.len() > 128
         || !value.name.starts_with(|c: char| c.is_alphanumeric())
