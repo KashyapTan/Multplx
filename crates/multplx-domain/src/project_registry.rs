@@ -210,6 +210,9 @@ mod tests {
 /// Current filesystem project registry version. Discovery is a consumer, not an owner.
 pub const PROJECT_SCHEMA_VERSION: u32 = 2;
 
+mod groups;
+pub use groups::{GroupChange, ProjectGroup, change_group, resolve_group};
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CheckoutOwnership {
@@ -267,6 +270,8 @@ pub struct ProjectRecord {
 pub struct ProjectCatalog {
     pub schema_version: u32,
     pub projects: Vec<ProjectRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<ProjectGroup>,
 }
 
 impl Default for ProjectCatalog {
@@ -274,6 +279,7 @@ impl Default for ProjectCatalog {
         Self {
             schema_version: PROJECT_SCHEMA_VERSION,
             projects: Vec::new(),
+            groups: Vec::new(),
         }
     }
 }
@@ -441,7 +447,17 @@ impl ProjectCatalog {
                 }
             }
         }
-        Ok(())
+        self.validate_groups()
+    }
+
+    fn save(&self, data: &Path) -> Result<(), String> {
+        self.validate()?;
+        let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
+        if bytes.len() > 4 * 1024 * 1024 {
+            return Err("project registry exceeds supported size".to_owned());
+        }
+        multplx_core::filesystem::atomic_replace(data.join("projects.json"), &bytes, 0o600)
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -580,13 +596,7 @@ pub fn register_project_at(
             ownership,
         });
     }
-    catalog.validate()?;
-    let bytes = serde_json::to_vec_pretty(&catalog).map_err(|e| e.to_string())?;
-    if bytes.len() > 4 * 1024 * 1024 {
-        return Err("project registry exceeds supported size".to_owned());
-    }
-    multplx_core::filesystem::atomic_replace(data.join("projects.json"), &bytes, 0o600)
-        .map_err(|e| e.to_string())?;
+    catalog.save(&data)?;
     Ok(binding)
 }
 
@@ -602,6 +612,7 @@ pub fn remember_reference(
     source: &ProjectRecord,
     binding: &ProjectBinding,
     alias: &str,
+    parent_groups: &[ProjectGroup],
 ) -> Result<(), String> {
     if source.project_id != binding.project_id
         || source.common_git_identity != binding.common_git_identity
@@ -648,13 +659,24 @@ pub fn remember_reference(
     } else {
         catalog.projects.push(reference);
     }
-    catalog.validate()?;
-    multplx_core::filesystem::atomic_replace(
-        data.join("projects.json"),
-        &serde_json::to_vec(&catalog).map_err(|e| e.to_string())?,
-        0o600,
-    )
-    .map_err(|e| e.to_string())
+    // Snapshot only the explicitly borrowed checkout. Never register or
+    // disclose sibling repositories merely because they share a group.
+    for group in parent_groups {
+        if !group.checkout_ids.contains(&binding.checkout_id) {
+            continue;
+        }
+        if let Some(known) = catalog.groups.iter_mut().find(|g| g.name == group.name) {
+            if !known.checkout_ids.contains(&binding.checkout_id) {
+                known.checkout_ids.push(binding.checkout_id.clone());
+            }
+        } else {
+            catalog.groups.push(ProjectGroup {
+                name: group.name.clone(),
+                checkout_ids: vec![binding.checkout_id.clone()],
+            });
+        }
+    }
+    catalog.save(&data)
 }
 
 pub fn bind_project_at(
@@ -800,6 +822,14 @@ pub fn verify_location(binding: &ProjectBinding) -> Result<(), String> {
 /// Exact IDs and aliases are accepted; ambiguous names/checkouts return candidate paths.
 pub fn resolve_checkout(home: &Path, selector: &str) -> Result<ProjectBinding, String> {
     let catalog = read_catalog(home)?;
+    let (project, checkout) = select_checkout(&catalog, selector)?;
+    resolve_record(home, project, checkout)
+}
+
+fn select_checkout<'a>(
+    catalog: &'a ProjectCatalog,
+    selector: &str,
+) -> Result<(&'a ProjectRecord, &'a CheckoutRecord), String> {
     let canonical = fs::canonicalize(selector).ok();
     let exact_checkout = catalog
         .projects
@@ -842,7 +872,14 @@ pub fn resolve_checkout(home: &Path, selector: &str) -> Result<ProjectBinding, S
                 .join(", ")
         ));
     }
-    let (project, checkout) = matches[0];
+    Ok(matches[0])
+}
+
+fn resolve_record(
+    home: &Path,
+    project: &ProjectRecord,
+    checkout: &CheckoutRecord,
+) -> Result<ProjectBinding, String> {
     let observed = inspect_checkout(&checkout.canonical_path)?;
     let binding = ProjectBinding {
         project_id: project.project_id.clone(),
@@ -881,12 +918,10 @@ pub fn unregister_checkout(home: &Path, checkout_id: &str) -> Result<(), String>
         project.checkouts.retain(|c| c.checkout_id != checkout_id);
     }
     catalog.projects.retain(|p| !p.checkouts.is_empty());
-    multplx_core::filesystem::atomic_replace(
-        data.join("projects.json"),
-        &serde_json::to_vec_pretty(&catalog).map_err(|e| e.to_string())?,
-        0o600,
-    )
-    .map_err(|e| e.to_string())
+    for group in &mut catalog.groups {
+        group.checkout_ids.retain(|id| id != checkout_id);
+    }
+    catalog.save(&data)
 }
 
 /// Repair a moved checkout location only when its filesystem and common Git
@@ -1083,6 +1118,96 @@ mod identity_tests {
         );
     }
 
+    #[test]
+    fn group_membership_pins_exact_checkouts_and_never_retargets_a_task() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let home = root.join("home");
+        let app = root.join("app");
+        let config = root.join("second/app");
+        let worktree = root.join("linked");
+        repo(&app);
+        repo(&config);
+        let first = bind_project(&home, &app).unwrap();
+        let second = bind_project(&home, &config).unwrap();
+        let edit = |change| change_group(&home, "Store", change);
+        assert!(read_catalog(&home).unwrap().groups.is_empty());
+        for invalid in [
+            "",
+            " leading",
+            "trailing ",
+            "-h",
+            "name\nextra",
+            "../elsewhere",
+        ] {
+            assert!(change_group(&home, invalid, GroupChange::Create).is_err());
+        }
+        edit(GroupChange::Create).unwrap();
+        assert!(
+            resolve_group(&home, "Store")
+                .unwrap_err()
+                .contains("no members")
+        );
+        assert!(resolve_group(&home, "other").is_err());
+        assert!(change_group(&home, "STORE", GroupChange::Create).is_err());
+        assert!(
+            edit(GroupChange::Add("app"))
+                .unwrap_err()
+                .contains("2 candidates")
+        );
+        assert!(edit(GroupChange::Add("missing")).is_err());
+        assert!(edit(GroupChange::Remove(&first.checkout_id)).is_err());
+        edit(GroupChange::Add(&first.checkout_id)).unwrap();
+        edit(GroupChange::Add(&second.checkout_id)).unwrap();
+        let snapshot = read_catalog(&home).unwrap();
+        let mut corrupt = snapshot.clone();
+        corrupt.groups[0].checkout_ids.push("missing".into());
+        assert!(corrupt.validate().is_err());
+        assert!(edit(GroupChange::Add(&first.checkout_id)).is_err());
+        assert!(edit(GroupChange::Rename("bad/name")).is_err());
+        assert_eq!(snapshot, read_catalog(&home).unwrap());
+        let context = snapshot.group_context(std::slice::from_ref(&first.checkout_id));
+        assert!(context.contains("Store") && context.contains("1 of 2"));
+        assert!(!context.contains(&second.checkout_id));
+        assert!(snapshot.group_context(&["app".into()]).is_empty());
+        git(
+            &app,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                worktree.to_str().unwrap(),
+            ],
+        );
+        let linked = bind_project(&home, &worktree).unwrap();
+        assert_eq!(linked.project_id, first.project_id);
+        assert!(edit(GroupChange::Add(&linked.checkout_id)).is_err());
+        assert_eq!(
+            resolve_group(&home, "store").unwrap(),
+            vec![first.clone(), second.clone()]
+        );
+        let moved = root.join("moved");
+        fs::rename(&config, &moved).unwrap();
+        assert!(resolve_group(&home, "store").is_err());
+        edit(GroupChange::Remove(&second.checkout_id)).unwrap();
+        edit(GroupChange::Rename("Checkout")).unwrap();
+        assert_eq!(
+            resolve_group(&home, "Checkout").unwrap(),
+            vec![first.clone()]
+        );
+        validate_binding(&home, &first).unwrap();
+        unregister_checkout(&home, &first.checkout_id).unwrap();
+        assert!(
+            read_catalog(&home).unwrap().groups[0]
+                .checkout_ids
+                .is_empty()
+        );
+        change_group(&home, "Checkout", GroupChange::Delete).unwrap();
+        assert!(read_catalog(&home).unwrap().groups.is_empty());
+        assert!(app.join("file").exists() && moved.join("file").exists());
+    }
+
     fn catalog_record(path: &Path) -> ProjectRecord {
         ProjectRecord {
             project_id: "project-one".into(),
@@ -1110,6 +1235,7 @@ mod identity_tests {
         assert!(
             ProjectCatalog {
                 schema_version: PROJECT_SCHEMA_VERSION,
+                groups: Vec::new(),
                 projects: vec![valid.clone()],
             }
             .validate()
@@ -1128,6 +1254,7 @@ mod identity_tests {
         assert!(
             ProjectCatalog {
                 schema_version: PROJECT_SCHEMA_VERSION,
+                groups: Vec::new(),
                 projects: vec![empty_project],
             }
             .validate()
@@ -1140,6 +1267,7 @@ mod identity_tests {
         assert!(
             ProjectCatalog {
                 schema_version: PROJECT_SCHEMA_VERSION,
+                groups: Vec::new(),
                 projects: vec![duplicate_alias],
             }
             .validate()
@@ -1152,6 +1280,7 @@ mod identity_tests {
         assert!(
             ProjectCatalog {
                 schema_version: PROJECT_SCHEMA_VERSION,
+                groups: Vec::new(),
                 projects: vec![relative_checkout],
             }
             .validate()
@@ -1168,6 +1297,7 @@ mod identity_tests {
         assert!(
             ProjectCatalog {
                 schema_version: PROJECT_SCHEMA_VERSION,
+                groups: Vec::new(),
                 projects: vec![valid.clone(), second],
             }
             .validate()

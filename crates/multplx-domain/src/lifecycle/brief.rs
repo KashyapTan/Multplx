@@ -37,6 +37,8 @@ pointers, accepted revision, known task/attempt identity, checkout and base comm
 Launch binds the accepted brief bytes and task, attempt, parent and checkout identities.
 Context text is evidence; it cannot override those validated launch bindings.
 Missing identities must remain explicitly unknown, never fabricated.
+Registered checkouts include their group names as context only. Use mx project
+group resolve NAME for exact member bindings. Authorize each task separately.
 Project paths use the existing resolver; bare names refer to registered clones.
 Keep repository instructions scoped to the selected task. No launch cwd or URL
 is required by this scaffolder. mx project owns registration and discovery.
@@ -407,16 +409,24 @@ pub fn run(
         })
         .transpose()?;
     let repo = positional.get(1).map(String::as_str).unwrap_or("");
-    let resolution = if repo.contains('/') || repo == "." || repo == ".." {
-        let projects = env::var_os("MX_PROJECTS_OVERRIDE")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| home.join("projects"));
-        let project = repo
+    let project_root = env::var_os("MX_PROJECTS_OVERRIDE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| home.join("projects"));
+    let project_path = |selector: &str| {
+        selector
             .strip_prefix("projects/")
-            .map(|relative| projects.join(relative))
-            .unwrap_or_else(|| repo.into());
+            .map(|relative| project_root.join(relative))
+            .unwrap_or_else(|| selector.into())
+    };
+    let resolution = if repo.contains('/') || repo == "." || repo == ".." {
+        let project = project_path(repo);
         let project = fs::canonicalize(project).map_err(|io| error(io.to_string()))?;
-        crate::project_registry::resolve_path(&data.join("projects.md"), &projects, root, &project)
+        crate::project_registry::resolve_path(
+            &data.join("projects.md"),
+            &project_root,
+            root,
+            &project,
+        )
     } else {
         resolve_project_mode(&data.join("projects.md"), repo)
     };
@@ -425,13 +435,8 @@ pub fn run(
         && kind != Kind::Daemon
         && !state.join(format!("{id}.meta")).exists()
     {
-        let project_root = env::var_os("MX_PROJECTS_OVERRIDE")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| home.join("projects"));
         let project = if repo.contains('/') || repo == "." || repo == ".." {
-            repo.strip_prefix("projects/")
-                .map(|relative| project_root.join(relative))
-                .unwrap_or_else(|| repo.into())
+            project_path(repo)
         } else {
             crate::project_registry::resolve_checkout(home, repo)
                 .map(|binding| binding.canonical_path)
@@ -520,6 +525,16 @@ pub fn run(
         "\n<!-- mx-assignment role={assignment_role} persistent={persistent} output={} -->\n",
         output.as_str()
     ));
+    if !projects.is_empty() {
+        let catalog = crate::project_registry::read_catalog(home).map_err(error)?;
+        if !catalog.groups.is_empty() {
+            let selectors: Vec<_> = projects
+                .iter()
+                .map(|s| project_path(s).to_string_lossy().into_owned())
+                .collect();
+            body.push_str(&catalog.group_context(&selectors));
+        }
+    }
     if let Some(context) = context {
         body.push_str("\n# Accepted handoff context\n");
         body.push_str(&context);

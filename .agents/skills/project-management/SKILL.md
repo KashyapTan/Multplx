@@ -17,6 +17,10 @@ Remote-free repositories can support local tasks.
 
 `mx project --help` and `multplx projects --help` describe local registration, exact resolution, discovery configuration, location repair and metadata-only forgetting.
 `mx project register PATH --alias NAME` remembers a user-owned checkout without changing its files.
+`mx project list` includes [service groups](../../../docs/workspace-entry.md#service-groups), and resolving a member reports matching groups.
+`mx project group resolve NAME` validates every checkout and returns individual project, checkout and starting commit bindings.
+Use one binding per authorized task or repeat `--project CHECKOUT_ID` for the selected members of an explicitly scoped coordinator.
+A group is context only and never grants authority over another repository.
 `bin/mx-project-mode.sh --help` retains the legacy flat-registry compatibility view.
 `bin/mx-brief.sh --help` accepts project references for scaffolding.
 The [sub-agent model](../../../docs/subagent-model.md) owns project/checkout identity and frozen task bindings.

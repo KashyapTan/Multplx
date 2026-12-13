@@ -652,6 +652,62 @@ fn concurrent_three_repository_queue_writers_keep_task_routes_and_bases_immutabl
         3
     );
 
+    // A service is a lookup over these three checkouts. Group edits must not
+    // change the already queued task routes or accepted bases below.
+    let project_command = |args: &[&str]| {
+        let output = command(&home).arg("project").args(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    project_command(&["group", "create", "Store"]);
+    for (_, path) in &tasks {
+        project_command(&["group", "add", "Store", path.to_str().unwrap()]);
+    }
+    let bindings = project_command(&["group", "resolve", "store"]);
+    for (index, (_, path)) in tasks.iter().enumerate() {
+        assert_eq!(bindings[index]["canonical_path"], path.to_str().unwrap());
+        assert_eq!(
+            bindings[index]["starting_revision"],
+            accepted[index].project.as_ref().unwrap().starting_revision
+        );
+    }
+    assert_eq!(
+        project_command(&["group", "list"])[0]["checkout_ids"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(project_command(&["list"])["groups"][0]["name"], "Store");
+    let group_as_checkout = command(&home)
+        .args(["project", "resolve", "Store"])
+        .output()
+        .unwrap();
+    assert!(!group_as_checkout.status.success());
+    assert!(String::from_utf8_lossy(&group_as_checkout.stderr).contains("group resolve"));
+    let path = tasks[0].1.to_str().unwrap();
+    let member = command(&home)
+        .args(["project", "resolve", path])
+        .output()
+        .unwrap();
+    assert!(member.status.success() && String::from_utf8_lossy(&member.stderr).contains("Store"));
+    success(
+        command(&home)
+            .args(["brief", "member-brief", path, "--role", "researcher"])
+            .output()
+            .unwrap(),
+    );
+    let brief = fs::read_to_string(home.join("data/member-brief/brief.md")).unwrap();
+    assert!(brief.contains("Store") && brief.contains("1 of 3"));
+    project_command(&["group", "rename", "Store", "Checkout"]);
+    project_command(&["group", "remove", "Checkout", path]);
+    project_command(&["group", "delete", "Checkout"]);
+    assert_eq!(project_command(&["group", "list"]), serde_json::json!([]));
+
     // Select each display context after advancing its checkout. Existing queued
     // tasks keep their captured starting commit, including an idempotent retry.
     for (index, (id, project)) in tasks.iter().enumerate().rev() {

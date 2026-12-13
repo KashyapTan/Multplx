@@ -775,7 +775,12 @@ extension MultplxUITests {
         sheet.buttons["Done"].click()
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
 
-        settings.click()
+        app.typeKey(",", modifierFlags: .command)
+        let projects = sheet.buttons["settings-folders"]
+        XCTAssertTrue(projects.waitForExistence(timeout: 5))
+        projects.click()
+        XCTAssertTrue(sheet.buttons["New group"].waitForExistence(timeout: 5))
+        XCTAssertTrue(sheet.buttons["Add project"].exists)
         sheet.buttons["settings-panel-top"].click()
         sheet.buttons["Restore menu bar item"].click()
         XCTAssertTrue(app.statusItems["Multplx"].firstMatch.waitForExistence(timeout: 5))

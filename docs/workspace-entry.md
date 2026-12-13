@@ -33,6 +33,48 @@ Implementation uses an isolated allocation from an explicit starting commit thro
 Dirty working files are excluded from that committed base and remain untouched; discuss working changes explicitly rather than assuming they entered the task.
 Remote-free repositories support local work, and unversioned folders do not gain Git, worktree or forge capabilities merely by appearing in discovery.
 
+### Service groups
+
+Open **Workspace settings** from the toolbar or press Command-comma on macOS.
+In **Projects**, add a local Git folder or enter its absolute path.
+The list includes every registered project and its checkouts, even without running tasks.
+Choose **New group**, name the service, then use **Add** beside each checkout.
+Select a group to add or remove members, rename it or delete it.
+Removing a membership or deleting a group leaves the projects, files and accepted tasks intact.
+
+The same catalog is available to every harness in the operational home.
+For example, after registering three repositories with the aliases below, inspect their current bindings together.
+
+```sh
+mx project group create Checkout
+mx project group add Checkout checkout-app
+mx project group add Checkout checkout-config
+mx project group add Checkout checkout-deploy
+mx project group list
+mx project group resolve Checkout
+```
+
+Group names are case-insensitive within their own namespace.
+A checkout can belong to several groups.
+Each group pins one exact checkout per project, so adding a linked worktree later cannot redirect a service.
+Use the checkout ID when an alias or project name is ambiguous.
+A moved checkout keeps its memberships through identity-checked repair, and forgetting a checkout removes its memberships.
+Group resolution fails if any member is unavailable or replaced, or if the group is empty.
+Use `mx project list` to inspect remembered locations and memberships even while a disk is disconnected.
+
+`mx project resolve SELECTOR` keeps the single binding on stdout and reports matching groups on stderr.
+`mx brief` and new coordinator charters include matching group names and only the selected checkout IDs.
+A new private catalog inherits the group names and memberships for its explicitly selected checkouts only.
+These are snapshots of the parent catalog at assignment time.
+Group changes never revise an accepted brief, private home or domain.
+Selecting a group grants no permissions and starts no agents.
+
+For work across the service, resolve the group and use each authorized member's checkout and starting revision for a separate task.
+For example, a Codex worker can update the app while a Claude worker checks deployment configuration in a different repository.
+Keep each repository's instructions and delivery evidence with its own task.
+For an explicitly requested [scoped coordinator](scoped-coordinators.md), pass one `--project CHECKOUT_ID` per selected member to `mx spawn ID --sub-orchestrator` with the accepted `--scope`.
+This keeps the coordinator's project domain explicit even when the group later changes.
+
 ### Codex folder consent before delegation
 
 Registering or selecting a checkout does not grant Codex folder consent.

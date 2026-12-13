@@ -10,7 +10,7 @@ use multplx_domain::{
     project_registry::{self, CheckoutOwnership},
 };
 
-const HELP: &str = "Usage: mx project <register|consent|list|resolve|repair|forget|roots|configure|discover>\n\n  register PATH [--alias NAME] [--managed]\n      Remember an existing Git checkout; default ownership is user-owned.\n      Registration never changes checkout files, branches, index or remotes.\n  consent SELECTOR --harness codex\n      Open native Codex folder review for one registered checkout in your terminal.\n      Only if native review is outstanding in the workers' CODEX_HOME, ask the user\n      to run this in their foreground terminal, then exit the empty Codex prompt.\n      Do not repeat known approval or launch this command from an agent.\n      Registration and process exit do not establish approval.\n      Linked worktrees reuse repository consent unless an exact worktree decision takes precedence.\n      Cancellation grants nothing.\n      No model prompt, permission override, or provider trust write is supplied.\n  list\n      Print remembered projects, including unavailable locations, as JSON.\n  resolve SELECTOR\n      Resolve an exact ID, alias, name or canonical path to a task-ready binding.\n      Ambiguity lists candidate paths and missing/replaced paths fail for repair.\n  repair CHECKOUT_ID PATH\n      Update a moved checkout only when its filesystem and Git identities match.\n  forget CHECKOUT_ID\n      Remove its registry location only; never delete checkout files.\n  roots list\n  roots add PATH [--depth N]\n  roots remove PATH\n      Configure optional scan roots independently of the launch directory.\n  configure [--follow-symlinks|--no-follow-symlinks] [--exclude NAME]...\n      Set symlink traversal and, when supplied, replace excluded directory names.\n  discover [--refresh]\n      Read the persistent discovery cache, or refresh it with bounded traversal.\n      Refresh publishes bounded progress during and after every root. Candidates stay\n      unregistered until explicitly selected. Unversioned candidates are listed\n      honestly and cannot produce task/worktree bindings.\n\nRegistration, repair and resolution preserve stable per-task project/checkout/base\nidentity. Remote-free Git repositories remain task-ready. Linked worktrees keep\ndistinct checkout IDs. Discovery never executes project content or loads instructions.\n";
+const HELP: &str = "Usage: mx project <register|consent|list|group|resolve|repair|forget|roots|configure|discover>\n\n  register PATH [--alias NAME] [--managed]\n      Remember an existing Git checkout; default ownership is user-owned.\n      Registration never changes checkout files, branches, index or remotes.\n  consent SELECTOR --harness codex\n      Open native Codex folder review for one registered checkout in your terminal.\n      Only if native review is outstanding in the workers' CODEX_HOME, ask the user\n      to run this in their foreground terminal, then exit the empty Codex prompt.\n      Do not repeat known approval or launch this command from an agent.\n      Registration and process exit do not establish approval.\n      Linked worktrees reuse repository consent unless an exact worktree decision takes precedence.\n      Cancellation grants nothing.\n      No model prompt, permission override, or provider trust write is supplied.\n  list\n      Print all remembered projects and group memberships, including unavailable locations, as JSON.\n  group list\n  group create NAME\n  group rename NAME NEW_NAME\n  group delete NAME\n  group add NAME SELECTOR\n  group remove NAME SELECTOR\n  group resolve NAME\n      Groups use a separate case-insensitive namespace. Add one exact checkout per project.\n      Resolve validates every member and returns its current binding and starting commit.\n      Pass each selected checkout ID separately to --project for a scoped coordinator.\n      Membership is metadata only. Forgetting a checkout removes its memberships.\n  resolve SELECTOR\n      Resolve an exact ID, alias, name or canonical path to a task-ready binding.\n      Matching groups are reported on stderr without changing the binding JSON.\n      Ambiguity lists candidate paths and missing/replaced paths fail for repair.\n  repair CHECKOUT_ID PATH\n      Update a moved checkout only when its filesystem and Git identities match.\n  forget CHECKOUT_ID\n      Remove its registry location only; never delete checkout files.\n  roots list\n  roots add PATH [--depth N]\n  roots remove PATH\n      Configure optional scan roots independently of the launch directory.\n  configure [--follow-symlinks|--no-follow-symlinks] [--exclude NAME]...\n      Set symlink traversal and, when supplied, replace excluded directory names.\n  discover [--refresh]\n      Read the persistent discovery cache, or refresh it with bounded traversal.\n      Refresh publishes bounded progress during and after every root. Candidates stay\n      unregistered until explicitly selected. Unversioned candidates are listed\n      honestly and cannot produce task/worktree bindings.\n\nRegistration, repair and resolution preserve stable per-task project/checkout/base\nidentity. Remote-free Git repositories remain task-ready. Linked worktrees keep\ndistinct checkout IDs. Discovery never executes project content or loads instructions.\n";
 
 pub fn run(args: &[OsString]) -> i32 {
     if args.is_empty() || args.iter().any(|a| a == "--help" || a == "-h") {
@@ -104,12 +104,33 @@ fn execute(home: &Path, data: &Path, config: &Path, args: &[OsString]) -> Result
             serde_json::to_string_pretty(&project_registry::read_catalog(home)?)
                 .map_err(|e| e.to_string())
         }
+        "group" => group(home, &args[1..]),
         "resolve" if args.len() == 2 => {
-            serde_json::to_string_pretty(&project_registry::resolve_checkout(
-                home,
-                args[1].to_str().ok_or("selector must be UTF-8")?,
-            )?)
-            .map_err(|e| e.to_string())
+            let selector = args[1].to_str().ok_or("selector must be UTF-8")?;
+            let catalog = project_registry::read_catalog(home)?;
+            let binding =
+                project_registry::resolve_checkout(home, selector).map_err(|mut error| {
+                    if catalog
+                        .groups
+                        .iter()
+                        .any(|group| group.name.to_lowercase() == selector.to_lowercase())
+                    {
+                        error
+                            .push_str("; use mx project group resolve NAME to inspect the service");
+                    }
+                    error
+                })?;
+            for group in &catalog.groups {
+                if group.checkout_ids.contains(&binding.checkout_id) {
+                    eprintln!(
+                        "Project group {:?} ({} members). Inspect with mx project group resolve {:?}.",
+                        group.name,
+                        group.checkout_ids.len(),
+                        group.name
+                    );
+                }
+            }
+            serde_json::to_string_pretty(&binding).map_err(|e| e.to_string())
         }
         "forget" if args.len() == 2 => {
             project_registry::unregister_checkout(
@@ -235,4 +256,30 @@ fn execute(home: &Path, data: &Path, config: &Path, args: &[OsString]) -> Result
         }
         _ => Err(HELP.to_owned()),
     }
+}
+
+fn group(home: &Path, args: &[OsString]) -> Result<String, String> {
+    use project_registry::GroupChange;
+    let args = args
+        .iter()
+        .map(|arg| arg.to_str().ok_or("group arguments must be UTF-8"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let (name, change) = match args.as_slice() {
+        ["list"] => {
+            return serde_json::to_string_pretty(&project_registry::read_catalog(home)?.groups)
+                .map_err(|e| e.to_string());
+        }
+        ["resolve", name] => {
+            return serde_json::to_string_pretty(&project_registry::resolve_group(home, name)?)
+                .map_err(|e| e.to_string());
+        }
+        ["create", name] => (name, GroupChange::Create),
+        ["rename", name, new] => (name, GroupChange::Rename(new)),
+        ["delete", name] => (name, GroupChange::Delete),
+        ["add", name, selector] => (name, GroupChange::Add(selector)),
+        ["remove", name, selector] => (name, GroupChange::Remove(selector)),
+        _ => return Err(HELP.into()),
+    };
+    serde_json::to_string_pretty(&project_registry::change_group(home, name, change)?)
+        .map_err(|e| e.to_string())
 }

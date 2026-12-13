@@ -1677,6 +1677,12 @@ fn seed(args: &[OsString], context: &Context) -> Result<String, String> {
         let (summary, scope) = charter_fields(&parent_brief)?;
         injected("brief")?;
 
+        // Preserve an existing private catalog on retries and scope revisions.
+        let parent_groups = if !references.is_empty() && !home.join("data/projects.json").exists() {
+            crate::project_registry::read_catalog(&context.home)?.groups
+        } else {
+            Vec::new()
+        };
         for (alias, binding, record) in &references {
             let local = home.join("projects").join(alias);
             if fs::symlink_metadata(&local).is_ok() && resolved(&local) != binding.canonical_path {
@@ -1685,7 +1691,13 @@ fn seed(args: &[OsString], context: &Context) -> Result<String, String> {
                     local.display()
                 ));
             }
-            crate::project_registry::remember_reference(&home, record, binding, alias)?;
+            crate::project_registry::remember_reference(
+                &home,
+                record,
+                binding,
+                alias,
+                &parent_groups,
+            )?;
         }
         injected("projects")?;
 

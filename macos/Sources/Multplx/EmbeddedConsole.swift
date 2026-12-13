@@ -53,7 +53,7 @@ enum ConsoleSheetLayout {
     }
 }
 
-private struct ConsoleDisplayReader: NSViewRepresentable {
+struct ConsoleDisplayReader: NSViewRepresentable {
     let onChange: (CGSize) -> Void
 
     func makeNSView(context: Context) -> Reader { Reader(onChange: onChange) }

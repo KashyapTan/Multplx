@@ -158,6 +158,7 @@ pub fn provision_coordinator(
     spec: &CoordinatorSpawn,
 ) -> Result<PreparedCoordinator, String> {
     let mut project_ids = Vec::new();
+    let mut checkout_ids = Vec::new();
     for selector in &spec.projects {
         let binding = if Path::new(selector).exists() {
             crate::project_registry::bind_project_at(
@@ -171,6 +172,7 @@ pub fn provision_coordinator(
         };
         crate::project_registry::validate_binding(&context.home, &binding)?;
         project_ids.push(binding.project_id);
+        checkout_ids.push(binding.checkout_id);
     }
     let existing_meta = context.state.join(format!("{}.meta", spec.id));
     if existing_meta.is_file() {
@@ -199,7 +201,7 @@ pub fn provision_coordinator(
             domain: domain.clone(),
         });
     }
-    let charter = super::brief::coordinator_charter(
+    let mut charter = super::brief::coordinator_charter(
         &context.root,
         &context.state,
         &spec.id,
@@ -208,6 +210,11 @@ pub fn provision_coordinator(
         spec.idea_id.as_deref(),
         spec.persistent,
     );
+    if !checkout_ids.is_empty() {
+        charter.push_str(
+            &crate::project_registry::read_catalog(&context.home)?.group_context(&checkout_ids),
+        );
+    }
     let brief_path = context.data.join(&spec.id).join("brief.md");
     fs::create_dir_all(brief_path.parent().expect("brief parent")).map_err(|e| e.to_string())?;
     if brief_path.exists() {
@@ -2701,6 +2708,15 @@ mod tests {
                 .success()
         );
 
+        use crate::project_registry::{GroupChange, bind_project, change_group};
+        let member = bind_project(&spawn_context.home, &project).unwrap();
+        change_group(&spawn_context.home, "Commerce", GroupChange::Create).unwrap();
+        change_group(
+            &spawn_context.home,
+            "Commerce",
+            GroupChange::Add(&member.checkout_id),
+        )
+        .unwrap();
         let spec = CoordinatorSpawn {
             id: "project-coord".into(),
             projects: vec![project.to_string_lossy().into_owned()],
@@ -2710,7 +2726,13 @@ mod tests {
             json: true,
         };
         let prepared = provision_coordinator(&spawn_context, &spec).unwrap();
-        assert_eq!(prepared.domain.projects.len(), 1);
+        let charter =
+            fs::read_to_string(spawn_context.data.join("project-coord/brief.md")).unwrap();
+        assert!(charter.contains("Commerce") && charter.contains(&member.checkout_id));
+        let borrowed = crate::project_registry::resolve_group(&prepared.home, "Commerce").unwrap();
+        assert_eq!(borrowed.len(), 1);
+        assert_eq!(borrowed[0].checkout_id, member.checkout_id);
+        assert_eq!(prepared.domain.projects, vec![member.project_id]);
         assert_eq!(prepared.domain.idea_id, None);
         assert!(
             crate::project_registry::resolve_checkout(&prepared.home, &prepared.domain.projects[0])
