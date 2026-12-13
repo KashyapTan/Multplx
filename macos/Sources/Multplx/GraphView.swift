@@ -7,6 +7,7 @@ let sampleGraphLog = Logger(subsystem: "com.kashyaptan.multplx", category: "Samp
 struct AgentGraphView: View {
     let snapshot: PortfolioSnapshot
     var focusedTask: String? = nil
+    var scale: CGFloat = 1
     var isReadOnly = false
     var isStale = false
     let onMessage: (String, ChatRecipient, [ChatAttachment]) async throws -> Void
@@ -15,6 +16,9 @@ struct AgentGraphView: View {
 
     @State var spatial = false
     @State private var selectedID: String?
+    @State private var opened: GraphAgentSelection?
+    @State private var drafts: [String: GraphAgentSelection] = [:]
+    @State private var size = CGSize.zero
     @State private var focusRequest: GraphFocusRequest?
     @State private var revealedHistory: Set<String> = []
     @State private var collapsed: Set<String> = []
@@ -32,45 +36,49 @@ struct AgentGraphView: View {
         VStack(spacing: 0) {
             heading(model)
             Divider()
-            HStack(spacing: 0) {
-                GraphViewport(
-                    spatial: $spatial, layout: layout, nodes: model.byID, selectedID: selectedID, focus: focusRequest,
-                    footnote: footnote(shown: layout.placements.count, total: model.nodes.count),
-                    revealedHistory: showHistory ? [] : revealedHistory,
-                    onSelect: { selectedID = $0 },
-                    onSetBranchCollapsed: { id, desired in
-                        let changed = GraphLayout.setCollapsed(desired, branch: id, in: &collapsed)
-                        if isReadOnly {
-                            sampleGraphLog.notice("Branch action requested collapsed=\(desired, privacy: .public), changed=\(changed, privacy: .public)")
-                        }
-                        return changed
-                    },
-                    onRevealHistory: { toggle($0, in: &revealedHistory) }
-                )
-                .id(snapshot.home)
-
-                if let selectedID, let node = model.byID[selectedID] {
-                    Divider()
-                    GraphInspector(
-                        node: node, isReadOnly: isReadOnly, submitted: submitted,
-                        onClose: { self.selectedID = nil },
-                        onFocus: { revealAndFocus(selectedID, branches: branches) },
-                        onCompose: { mode in compose(mode, to: node) },
-                        onAnswer: submit,
-                        onOpenTask: onOpenTask
-                    )
-                    .frame(width: 308)
-                    .id(selectedID)
-                }
-            }
+            GraphViewport(
+                spatial: $spatial, layout: layout, nodes: model.byID, selectedID: selectedID, focus: focusRequest,
+                footnote: footnote(shown: layout.placements.count, total: model.nodes.count),
+                revealedHistory: showHistory ? [] : revealedHistory,
+                onSelect: { show($0, in: model) },
+                onSetBranchCollapsed: { id, desired in
+                    let changed = GraphLayout.setCollapsed(desired, branch: id, in: &collapsed)
+                    if isReadOnly {
+                        sampleGraphLog.notice("Branch action requested collapsed=\(desired, privacy: .public), changed=\(changed, privacy: .public)")
+                    }
+                    return changed
+                },
+                onRevealHistory: { toggle($0, in: &revealedHistory) },
+                onNavigate: { selectedID = $0 }
+            )
+            .id(snapshot.home)
+        }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+        .sheet(item: $opened) { selection in
+            let bounds = GraphAgentSelection.size(in: size)
+            AgentModal(selection: selection, current: model.byID[selection.node.id], model: model,
+                       snapshot: snapshot, readOnly: isReadOnly, stale: isStale,
+                       submitted: submitted, send: onMessage, answer: submit,
+                       focus: { revealAndFocus(selection.node.id, branches: branches) },
+                       openTask: onOpenTask)
+                .workspaceScale(scale)
+                .frame(width: bounds.width * scale, height: bounds.height * scale)
         }
         .sheet(item: $composing) { request in
             GraphComposeSheet(request: request, workspaceHome: snapshot.home, onSend: onMessage)
         }
-        .onAppear { revealAndFocus(focusedTask, branches: branches) }
-        .onChange(of: focusedTask) { _, key in revealAndFocus(key, branches: branches) }
+        .onAppear {
+            revealAndFocus(focusedTask, branches: branches)
+            show(focusedTask, in: model)
+        }
+        .onChange(of: focusedTask) { _, key in
+            revealAndFocus(key, branches: branches)
+            show(key, in: model)
+        }
         .onChange(of: snapshot.home) { _, _ in
             selectedID = nil
+            opened = nil
+            drafts.removeAll()
             focusRequest = nil
             revealedHistory.removeAll()
             collapsed.removeAll()
@@ -117,7 +125,7 @@ struct AgentGraphView: View {
             Divider().frame(height: 24).padding(.horizontal, 2)
 
             Button {
-                if let messageNode { compose(.message, to: messageNode) }
+                show(messageNode?.id, in: model)
             } label: {
                 AstraLabel("Message", icon: "message-square")
             }
@@ -139,6 +147,15 @@ struct AgentGraphView: View {
         .padding(.horizontal, 24)
         .padding(.vertical, 12)
         .background(AstraStyle.base)
+    }
+
+    private func show(_ id: String?, in model: GraphModel) {
+        selectedID = id
+        guard let id, let node = model.byID[id] else { opened = nil; return }
+        drafts = drafts.filter { $0.value.hasDraft }
+        let selection = drafts[id] ?? GraphAgentSelection(node: node)
+        drafts[id] = selection
+        opened = selection
     }
 
     private func compose(_ mode: GraphComposeMode, to node: GraphNode) {

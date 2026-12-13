@@ -17,6 +17,7 @@ struct GraphViewport: View {
     let onSelect: (String?) -> Void
     let onSetBranchCollapsed: (_ id: String, _ collapsed: Bool) -> Bool
     let onRevealHistory: (String) -> Void
+    var onNavigate: ((String) -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -141,7 +142,7 @@ struct GraphViewport: View {
         GraphOrbitView(
             controls: orbit, layout: layout, nodes: nodes, selectedID: selectedID, focus: focus,
             onSelect: onSelect,
-            unavailable: { spatial = false; unavailable = true }
+            unavailable: { spatial = false; unavailable = true }, onNavigate: onNavigate
         )
         .accessibilityRepresentation {
             ForEach(layout.placements) { placement in

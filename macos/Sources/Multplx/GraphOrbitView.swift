@@ -16,6 +16,7 @@ struct GraphOrbitView: NSViewRepresentable {
     let focus: GraphFocusRequest?
     let onSelect: (String?) -> Void
     let unavailable: () -> Void
+    var onNavigate: ((String) -> Void)? = nil
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.isEnabled) private var enabled
 
@@ -27,6 +28,7 @@ struct GraphOrbitView: NSViewRepresentable {
 
     func updateNSView(_ view: GraphOrbitSurface, context: Context) {
         view.onSelect = onSelect
+        view.onNavigate = onNavigate
         view.onFailure = unavailable
         view.onZoom = { [weak controls] percent in
             DispatchQueue.main.async {
@@ -62,6 +64,7 @@ final class GraphOrbitSurface: NSView {
     private var lastLayout: GraphLayout?
     private(set) var tree: GraphOrbitLayout!
     var onSelect: ((String?) -> Void)?
+    var onNavigate: ((String) -> Void)?
     var onFailure: (() -> Void)?
     var onZoom: ((Int) -> Void)?
     private var lastZoom = -1
@@ -86,6 +89,8 @@ final class GraphOrbitSurface: NSView {
     private var pixelScale: Double { min(2, window?.backingScaleFactor ?? 2) }
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
+    // Mirror SwiftUI card buttons when a click also activates the workspace.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     private func orientation(_ pitch: Float, _ yaw: Float, _ roll: Float = 0) -> Q {
         Q(angle: roll, axis: V(0, 0, 1)) * Q(angle: pitch, axis: V(1, 0, 0)) * Q(angle: yaw, axis: V(0, 1, 0))
@@ -284,7 +289,8 @@ final class GraphOrbitSurface: NSView {
                 let step = event.keyCode == 123 ? -1 : 1
                 index = min(tree.ids.count - 1, max(0, selected + step))
             }
-            onSelect?(tree.ids[index])
+            if let onNavigate { onNavigate(tree.ids[index]) }
+            else { onSelect?(tree.ids[index]) }
             focus(index)
         default: super.keyDown(with: event)
         }

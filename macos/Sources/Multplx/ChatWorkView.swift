@@ -80,7 +80,7 @@ enum ChatWorkLabel {
 struct ChatWorkView: View {
     let turn: ChatTurnActivity
     @Environment(\.chatTextSize) private var textSize
-    @State private var expanded = false
+    @State var expanded = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {

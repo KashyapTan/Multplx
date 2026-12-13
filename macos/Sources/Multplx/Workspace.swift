@@ -282,7 +282,8 @@ private struct WorkspaceView: View {
                         }.astraPanel()
                             .visibleTab(workspace.tab == .chat)
                     }
-                    AgentGraphView(snapshot: snapshot, focusedTask: focusedAgent, isReadOnly: workspace.demo, isStale: workspace.store.showsStaleWarning, onMessage: workspace.send,
+                    AgentGraphView(snapshot: snapshot, focusedTask: focusedAgent, scale: workspace.zoom.scale,
+                                   isReadOnly: workspace.demo, isStale: workspace.store.showsStaleWarning, onMessage: workspace.send,
                                    onAnswer: workspace.answer, onOpenTask: workspace.showTask)
                         .visibleTab(workspace.tab == .agents)
                     TaskBrowser(snapshot: snapshot, store: workspace.store, readOnly: workspace.demo, selected: $workspace.selected,

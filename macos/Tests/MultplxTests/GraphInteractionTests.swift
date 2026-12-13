@@ -9,14 +9,28 @@ extension NativeSessionTests {
         let sample = PortfolioSnapshot.preview
         let question = try #require(sample.attention.first { $0.kind == .question })
         var answers: [String] = []
-        let graph = AgentGraphView(snapshot: sample, focusedTask: question.taskKey,
-                                   onMessage: { _, _, _ in Issue.record("An answer was sent as a direct message") },
-                                   onAnswer: { item, text in
+        @Bindable var state = GraphAgentSelection(node: try #require(GraphModel(sample).byID[question.taskKey]))
+        let key = GraphQuestionIdentity(question)
+        struct AnswerHost: View {
+            @Bindable var state: GraphAgentSelection
+            let question: PortfolioAttention
+            let send: (PortfolioAttention, String) async throws -> Void
+            @State private var submitted = false
+            var body: some View {
+                let key = GraphQuestionIdentity(question)
+                ScrollView {
+                    GraphInlineAnswer(item: question, isReadOnly: false, submitted: submitted, onAnswer: { item, text in
+                        try await send(item, text)
+                        submitted = true
+                    }, draft: Binding(get: { state.answers[key] ?? "" }, set: { state.answers[key] = $0 })).padding(18)
+                }
+            }
+        }
+        let view = HostedView(AnswerHost(state: state, question: question) { item, text in
             #expect(item.id == question.id)
             answers.append(text)
             if answers.count == 1 { throw WorkspaceFailure("Fixture unavailable") }
-        })
-        let view = HostedView(graph, height: 600)
+        }, width: 308, height: 600)
         defer { view.close() }
         func editor() -> NSTextView? { view.views(NSTextView.self).first { $0.isEditable } }
         try await view.wait(for: "inline editor") { editor() != nil }
@@ -43,6 +57,7 @@ extension NativeSessionTests {
             answers.count == 1 && editor() != nil && errorHeight() > 0
         }
         #expect(field.string == draft)
+        #expect(state.answers[key] == draft)
         try send(shift: errorHeight())
         try await view.wait(for: "submitted question") {
             answers.count == 2 && !view.views(NSTextView.self).contains { $0 === field }

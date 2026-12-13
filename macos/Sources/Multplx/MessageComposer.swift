@@ -17,6 +17,14 @@ enum MessageComposerLayout {
     }
 }
 
+/// Graph sheets are transient. The graph retains unsent content for its exact recipient.
+@Observable final class MessageDraft {
+    var text = ""
+    var attachments: [ChatAttachment] = []
+    var releasedAttachmentIDs: Set<UUID> = []
+    var hasContent: Bool { !text.isEmpty || !attachments.isEmpty }
+}
+
 struct MessageComposer: View {
     @Environment(\.isEnabled) private var isEnabled
     static let draftChangeMessage = "Send or clear your draft, including attachments, before changing conversations."
@@ -35,6 +43,7 @@ struct MessageComposer: View {
     var slash: ComposerSlashContext? = nil
     var layout: MessageComposerLayout = .inline
     var canSend: (String, [ChatAttachment]) -> Bool = { _, _ in true }
+    var retainedDraft: MessageDraft? = nil
     var onBusyChanged: (Bool) -> Void = { _ in }
     var onCancel: (() -> Void)? = nil
     var onSent: (() -> Void)? = nil
@@ -43,9 +52,20 @@ struct MessageComposer: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.chatTextSize) private var textSize
-    @State private var draft = ""
-    @State private var attachments: [ChatAttachment] = []
-    @State private var releasedAttachmentIDs: Set<UUID> = []
+    @State private var localDraft = MessageDraft()
+    private var content: MessageDraft { retainedDraft ?? localDraft }
+    private var draft: String {
+        get { content.text }
+        nonmutating set { content.text = newValue }
+    }
+    private var attachments: [ChatAttachment] {
+        get { content.attachments }
+        nonmutating set { content.attachments = newValue }
+    }
+    private var releasedAttachmentIDs: Set<UUID> {
+        get { content.releasedAttachmentIDs }
+        nonmutating set { content.releasedAttachmentIDs = newValue }
+    }
     @State private var sending = false
     @State private var importing = false
     @State private var queuedImports: [ChatAttachmentSource] = []
@@ -198,7 +218,7 @@ struct MessageComposer: View {
             visible = false
             onDraftStateChanged(false)
             queuedImports.removeAll()
-            if !sending { discardDraftAttachments() }
+            if !sending && retainedDraft == nil { discardDraftAttachments() }
         }
     }
 
@@ -232,7 +252,7 @@ struct MessageComposer: View {
     }
 
     private var editor: some View {
-        ComposerTextInput(text: $draft, placeholder: placeholder, identifier: editorID,
+        ComposerTextInput(text: Binding(get: { draft }, set: { draft = $0 }), placeholder: placeholder, identifier: editorID,
                           focusOnAppear: focusOnAppear, focusRequest: focusRequest, height: editorHeight, textSize: textSize,
                           onSubmit: submit, onAttachments: importAttachments, onCommand: handleCommand)
             .overlay(alignment: .topLeading) {
@@ -389,7 +409,9 @@ struct MessageComposer: View {
                         throw ChatFailure.unavailable("Remove the attachments before running a slash command.")
                     }
                     guard let slash else {
-                        throw ChatFailure.unavailable("Connect to the selected provider before running a slash command.")
+                        throw ChatFailure.unavailable(retainedDraft == nil
+                            ? "Connect to the selected provider before running a slash command."
+                            : "Use Chat to run provider commands.")
                     }
                     let originalDraft = draft
                     let result = try await slash.execute(SlashInvocation(text))
@@ -414,7 +436,7 @@ struct MessageComposer: View {
                     releasedAttachmentIDs.formUnion(pending.map(\.id))
                 }
                 self.error = error.localizedDescription
-                if !visible { discardDraftAttachments() }
+                if !visible && retainedDraft == nil { discardDraftAttachments() }
             }
         }
     }
@@ -453,7 +475,7 @@ struct MessageComposer: View {
                 for result in imported {
                     switch result {
                     case .success(let attachment):
-                        if visible { attachments.append(attachment) } else { store.discard(attachment) }
+                        if visible || retainedDraft != nil { attachments.append(attachment) } else { store.discard(attachment) }
                     case .failure(let error): failures.append(error.localizedDescription)
                     }
                 }

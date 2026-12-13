@@ -117,13 +117,18 @@ Replacing the desktop app itself leaves the installed runtime and live provider 
 
 ## Exploring the agent hierarchy
 
-**Agents** opens in **Flat**. Select a card to inspect an agent, follow its links or send a message where available.
+**Agents** opens in **Flat**.
+Select a card in Flat or Atlas to open the agent’s conversation.
+The sheet opens on **Chat** for every agent, including coordinators, nested workers and observed provider-native children.
+Use **Tasks** for the selected assignment and directly delegated work, including open questions, pull requests and accepted briefs with a Viz preview.
+**Activity** shows public work from the transcript, and **Details** shows the recorded session, model and context window when reported.
+Use **Center this agent** to return to the graph focused on that node.
 Use **Active** or **All**, collapse branches, or reveal folded history to choose which agents appear.
 Choose **3D orbit** in the lower right to explore the same visible agents in depth.
 Atlas arranges agents in a constellation and highlights the path back to the orchestrator.
 At high density, zoom in or move the pointer over an agent to find its name. Select it to see the full details.
 Drag to orbit, Shift-drag to pan, Option-drag to roll and scroll or pinch to zoom around the pointer.
-Double-click an agent to focus it. Use Left and Right to step through agents, Up to select the parent, Down to select the first child and Return to center the selection. Use **Fit hierarchy** (⌥⌘0) to frame the tree or **Reset orbit** to restore the initial angle.
+Use Left and Right to step through agents, Up to select the parent, Down to select the first child and Return to center the selection. Use **Fit hierarchy** (⌥⌘0) to frame the tree or **Reset orbit** to restore the initial angle.
 With Reduce Motion enabled, the camera stops when you release the pointer.
 Choose **Flat** to return. If Metal is unavailable or more than 512 agents are visible, the app explains why it keeps the full hierarchy in Flat.
 
@@ -223,7 +228,7 @@ The ring shows an unavailable state while those measurements are missing.
 
 ### Slash commands
 
-Type `/` in a message composer to see suggestions for its active provider.
+Type `/` in the Chat composer to see suggestions for its active provider.
 Use the arrow keys to highlight a command, Tab to complete its name, or Return to run the selection.
 Choose **Browse all** to open the live provider menu, including commands from configured skills, plugins, and extensions.
 Command availability depends on the provider version, account, and session.
@@ -254,7 +259,7 @@ Cursor’s **Permissions** view can show read-only sandbox, Auto-review, and Run
 Use the provider consoles to review Claude’s permission rules, respond to approvals, or change Cursor’s permission settings.
 When a live menu cannot be identified, use the provider’s terminal directly.
 For supported model and reasoning pickers, Multplx opens the menu in the verified terminal after checking that its composer is empty and recognizes the selected completion.
-Worker chat and Graph use the selected worker's harness and exact task attempt, including workers owned by nested coordinators.
+Worker chat and the task message sheet use the selected worker's harness and exact task attempt, including workers owned by nested coordinators.
 The app embeds tmux panes and Herdr terminals when the running Herdr server exposes direct terminal attachment.
 For cmux workers, **Open cmux** focuses the verified surface so you can enter the displayed command there.
 If the provider is busy or requires input, finish the interaction in its terminal to continue.
@@ -286,7 +291,15 @@ Answering a task question requires a current snapshot so the app can confirm tha
 
 - **Agents** shows the ownership tree.
   Pan and zoom, select a node for details, and unfold completed branches when needed.
-  **Message** opens a draft addressed to the selected orchestrator or managed agent, including managed agents nested under a coordinator.
+  **Message** opens the same conversation as selecting the orchestrator or a managed agent.
+  Send a message, attach files or paste a screenshot without leaving Agents.
+  The conversation stays open when a message is accepted.
+  Unsent text and attachments stay with their original recipient while the workspace is open.
+  If the session changes, copy or clear that draft before reopening the agent.
+  Model, permission and slash-command controls remain in Chat.
+  For a Claude, Cursor or Pi primary, finish sending in the existing provider console.
+  Worker history requires a matching task, owner, attempt, brief and provider session.
+  Older launches or missing provider hooks may leave no verified transcript.
   Managed agents with a verified route can also receive messages in their worker conversation in Chat.
   Direct messages require an updated runtime and a verifiable launch record for the selected agent.
   Herdr direct messages also require the running server to expose process information for the selected pane.

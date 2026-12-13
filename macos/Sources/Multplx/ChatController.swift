@@ -1114,6 +1114,36 @@ final class ChatController: ObservableObject {
         let session: String
     }
 
+    /// Only identity fields, independent of activity updates and the current Pi leaf.
+    var primarySessionID: String? { target?.thread ?? providerActivity?.source.session }
+
+    var providerUsage: ProviderActivitySource.Usage? { providerActivity?.usage }
+
+    var agentConsoleDestination: AgentConsoleDestination? {
+        guard let provider = primaryProvider, provider != .codex else { return nil }
+        return AgentConsoleDestination(connection: replayConnection, provider: provider, session: primarySessionID)
+    }
+
+    func agentConsoleCommand(for destination: AgentConsoleDestination) async throws -> ConsoleCommand {
+        guard let home, destination == agentConsoleDestination else {
+            throw WorkspaceFailure("The agent session changed. Reopen its conversation.")
+        }
+        let command = try await ChatRuntime.existingPrimaryConsole(provider: destination.provider,
+                                                                   home: home, environment: environment)
+        guard self.home == home, destination == agentConsoleDestination else {
+            throw WorkspaceFailure("The agent session changed. Reopen its conversation.")
+        }
+        return command
+    }
+
+    func agentReceipt(_ worker: ChatWorker, workspace: URL) async throws -> ChatRuntime.WorkerReceipt {
+        guard home == workspace else { throw WorkspaceFailure("Connect to this workspace to read its conversations.") }
+        let receipt = try await ChatRuntime.workerReceipt(worker, home: workspace, environment: environment)
+        try Task.checkCancellation()
+        guard home == workspace else { throw WorkspaceFailure("The workspace changed.") }
+        return receipt
+    }
+
     func closeWorkerHistory() {
         workerHistory?.reader.close()
         workerHistory = nil
@@ -1143,14 +1173,25 @@ final class ChatController: ObservableObject {
     func workerConversation(_ worker: ChatWorker, route: ManagedChatRoute?, preview: Bool = false) async throws
         -> (messages: [ChatMessage], replayDestination: WorkerReplayDestination?) {
         guard let home else { throw ChatFailure.unavailable("The Multplx home is still being located.") }
-        let receipt = try await ChatRuntime.workerReceipt(worker, home: home, environment: environment)
+        let receipt = try await agentReceipt(worker, workspace: home)
         guard receipt.transcriptAvailable, let path = receipt.binding.transcriptPath, path.hasPrefix("/") else {
-            throw ChatFailure.unavailable("This worker has no verified Codex transcript.")
+            throw ChatFailure.unavailable("This worker has no verified transcript.")
         }
         let identity = WorkerTranscriptIdentity(home: home, file: URL(fileURLWithPath: path),
                                                 session: receipt.binding.sessionID)
         let messages: [ChatMessage]
-        if preview {
+        if let name = receipt.binding.provider, name != ChatHarness.codex.rawValue {
+            guard let route, receipt.matches(route), let harness = ChatHarness(rawValue: name),
+                  harness != .pi || receipt.binding.leafID != nil else {
+                throw ChatFailure.unavailable("The selected agent’s session changed. Reopen its conversation.")
+            }
+            let source = ProviderActivitySource(provider: harness, session: identity.session, url: identity.file,
+                                                generation: route.attempt, leaf: receipt.binding.leafID)
+            guard let snapshot = await Task.detached(priority: .utility, operation: { source.read(previous: nil) }).value else {
+                throw ChatFailure.unavailable("This worker has no verified transcript.")
+            }
+            messages = snapshot.messages
+        } else if preview {
             // A compose sheet may be open over another worker's live transcript reader.
             guard let route, receipt.matches(route) else {
                 throw ChatFailure.unavailable("The selected agent’s session changed. Reopen its conversation.")
@@ -1607,7 +1648,8 @@ final class ChatController: ObservableObject {
             self.transcript.enrich(snapshot.metadata)
             self.publishMessages(self.transcript.messages)
             if !self.nativeUsesRPCContext, snapshot.telemetry.model == self.sessionTelemetry.model {
-                self.sessionTelemetry.applyUsage(used: snapshot.telemetry.contextUsed, limit: snapshot.telemetry.contextLimit)
+                self.sessionTelemetry.applyUsage(used: snapshot.telemetry.contextUsed, limit: snapshot.telemetry.contextLimit,
+                                                 total: snapshot.telemetry.totalTokens)
             }
         }
     }
@@ -1622,7 +1664,9 @@ final class ChatController: ObservableObject {
         slashEffort = effort
         settingsRevision += 1
         sessionTelemetry.applySettings(model: model, effort: effort)
-        if let firstUsage { sessionTelemetry.applyUsage(used: firstUsage.contextUsed, limit: firstUsage.contextLimit) }
+        if let firstUsage {
+            sessionTelemetry.applyUsage(used: firstUsage.contextUsed, limit: firstUsage.contextLimit, total: firstUsage.totalTokens)
+        }
     }
 
     private func nativeHistoryPage(rpc: ChatRPC, target: ChatTarget, kind: NativeHistoryKind,
@@ -1871,9 +1915,11 @@ final class ChatController: ObservableObject {
                   activeTurn == nil || params["turnId"] as? String == activeTurn,
                   activeTurnModel == nil || activeTurnModel == sessionTelemetry.model else { return }
             let last = usage["last"] as? ChatObject
+            let total = usage["total"] as? ChatObject
             nativeUsesRPCContext = true
             sessionTelemetry.applyUsage(used: ChatSessionTelemetry.tokenCount(last?["totalTokens"]),
-                                        limit: ChatSessionTelemetry.tokenCount(usage["modelContextWindow"], positive: true))
+                                        limit: ChatSessionTelemetry.tokenCount(usage["modelContextWindow"], positive: true),
+                                        total: ChatSessionTelemetry.tokenCount(total?["totalTokens"]))
         case "model/rerouted":
             guard let activeTurn, params["turnId"] as? String == activeTurn,
                   let model = params["toModel"] as? String else { return }
