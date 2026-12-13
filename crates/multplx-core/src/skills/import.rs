@@ -4,7 +4,7 @@ use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Component, Path};
 
 use super::header;
@@ -44,7 +44,7 @@ impl Budget {
                     .map_err(|_| "Cannot import linked or unreadable files")?;
                 self.copy(child.into(), &target.join(name), depth + 1)?;
             }
-        } else if metadata.is_file() {
+        } else if metadata.is_file() && metadata.nlink() == 1 {
             let mut dest = File::create_new(target).map_err(|e| e.to_string())?;
             let copied = std::io::copy(&mut source.take(self.bytes + 1), &mut dest)
                 .map_err(|e| e.to_string())?;
@@ -61,7 +61,7 @@ impl Budget {
                 .and_then(|()| dest.flush())
                 .map_err(|e| e.to_string())?;
         } else {
-            return Err("Only regular files and folders can be imported".into());
+            return Err("Select original files and folders without links or special files".into());
         }
         Ok(())
     }

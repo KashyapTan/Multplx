@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{Catalog, env_path, optional_file};
+use super::{Catalog, Skill, env_path, optional_file};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -34,6 +34,142 @@ struct CodexRule {
     enabled: bool,
 }
 
+fn native_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    if path.is_symlink() {
+        optional_file(&path.canonicalize().map_err(|e| e.to_string())?)
+    } else {
+        optional_file(path)
+    }
+}
+
+fn codex_rules(config: &Path) -> Result<Vec<CodexRule>, String> {
+    let Some(bytes) = native_file(config)? else {
+        return Ok(Vec::new());
+    };
+    let existing: CodexSettings = toml_edit::de::from_str(
+        std::str::from_utf8(&bytes).map_err(|_| "Invalid Codex settings encoding")?,
+    )
+    .map_err(|_| "Cannot preserve existing Codex skill rules")?;
+    Ok(existing.skills.config)
+}
+
+impl Skill {
+    fn restricted(&mut self, provider: &str) {
+        self.enabled = false;
+        self.available = false;
+        self.native_disabled = true;
+        self.providers = &[];
+        self.reason = format!("Disabled in {provider} settings. Enable it there first.");
+    }
+}
+
+impl Catalog {
+    // A native opt-out must not come back through the managed instructions,
+    // an imported plugin or another harness's explicit --skill arguments.
+    pub(super) fn respect_native(
+        &mut self,
+        runtime: &Path,
+        projects: &[PathBuf],
+        origin: Option<&Path>,
+    ) {
+        if let Some(home) = env_path("HOME") {
+            for (provider, key, folder) in [
+                ("Codex", "CODEX_HOME", ".codex"),
+                ("Claude", "CLAUDE_CONFIG_DIR", ".claude"),
+                ("Pi", "PI_CODING_AGENT_DIR", ".pi/agent"),
+            ] {
+                let path = env_path(key).unwrap_or_else(|| home.join(folder));
+                self.apply_native(provider, &path, None, origin);
+            }
+        }
+        for checkout in std::iter::once(runtime).chain(projects.iter().map(PathBuf::as_path)) {
+            let project = (checkout != runtime).then_some(checkout);
+            for (provider, folder) in [("Codex", ".codex"), ("Claude", ".claude"), ("Pi", ".pi")] {
+                self.apply_native(provider, &checkout.join(folder), project, origin);
+            }
+        }
+    }
+
+    pub(super) fn apply_native(
+        &mut self,
+        provider: &str,
+        dir: &Path,
+        project: Option<&Path>,
+        origin: Option<&Path>,
+    ) {
+        let filenames: &[&str] = match provider {
+            "Codex" => &["config.toml"],
+            "Claude" => &["settings.json", "settings.local.json"],
+            _ => &["settings.json"],
+        };
+        for filename in filenames {
+            let path = dir.join(filename);
+            if !path.exists() {
+                continue;
+            }
+            let (rules, settings) = if provider == "Codex" {
+                let Ok(rules) = codex_rules(&path) else {
+                    self.warnings
+                        .push("Cannot verify Codex skill settings".into());
+                    continue;
+                };
+                (rules, serde_json::Value::Null)
+            } else {
+                let Some(settings) = native_file(&path)
+                    .ok()
+                    .flatten()
+                    .and_then(|b| serde_json::from_slice(&b).ok())
+                else {
+                    self.warnings
+                        .push(format!("Cannot verify {provider} skill settings"));
+                    continue;
+                };
+                (Vec::new(), settings)
+            };
+            for row in self.skills.iter_mut().filter(|row| {
+                row.available && (project.is_none() || row.project.as_deref() == project)
+            }) {
+                let path_match =
+                    |target: &str| {
+                        let target = dir.join(target);
+                        std::iter::once(&row.path).chain(&row.aliases).any(|p| {
+                            let matches = |p: &Path| p == target || p.parent() == Some(&target);
+                            matches(p)
+                                || row.project.as_ref().zip(origin).is_some_and(
+                                    |(tree, checkout)| {
+                                        p.strip_prefix(tree)
+                                            .is_ok_and(|r| matches(&checkout.join(r)))
+                                    },
+                                )
+                        })
+                    };
+                let override_value = &settings["skillOverrides"][&row.name];
+                if override_value == "user-invocable-only" {
+                    row.explicit_only = true;
+                }
+                if rules
+                    .iter()
+                    .rev()
+                    .find(|rule| {
+                        rule.name.as_ref() == Some(&row.name)
+                            || rule.path.as_deref().is_some_and(path_match)
+                    })
+                    .is_some_and(|r| !r.enabled)
+                    || override_value == "off"
+                    || settings["skills"].as_array().is_some_and(|paths| {
+                        paths
+                            .iter()
+                            .filter_map(|s| s.as_str()?.strip_prefix('-'))
+                            .any(path_match)
+                    })
+                {
+                    row.restricted(provider);
+                }
+            }
+        }
+    }
+}
+
 fn codex_arguments(
     disabled: BTreeSet<PathBuf>,
     configs: &[PathBuf],
@@ -45,17 +181,11 @@ fn codex_arguments(
     // never copy enable directives from a possibly untrusted checkout.
     let mut rules = BTreeSet::new();
     for config in configs {
-        if let Some(bytes) = optional_file(config)? {
-            let existing: CodexSettings = toml_edit::de::from_str(
-                std::str::from_utf8(&bytes).map_err(|_| "Invalid Codex settings encoding")?,
-            )
-            .map_err(|_| "Cannot preserve existing Codex skill rules")?;
-            for rule in existing.skills.config.into_iter().filter(|r| !r.enabled) {
-                if let Some(path) = rule.path {
-                    rules.insert(format!("{{path={},enabled=false}}", json!(path)));
-                } else if let Some(name) = rule.name {
-                    rules.insert(format!("{{name={},enabled=false}}", json!(name)));
-                }
+        for rule in codex_rules(config)?.into_iter().filter(|r| !r.enabled) {
+            if let Some(path) = rule.path {
+                rules.insert(format!("{{path={},enabled=false}}", json!(path)));
+            } else if let Some(name) = rule.name {
+                rules.insert(format!("{{name={},enabled=false}}", json!(name)));
             }
         }
     }
@@ -110,7 +240,10 @@ impl Catalog {
             claude_overrides: BTreeMap::new(),
             _plugin: None,
         };
-        let off = self.skills.iter().filter(|s| s.available && !s.enabled);
+        let off = self
+            .skills
+            .iter()
+            .filter(|s| (s.available || s.native_disabled) && !s.enabled);
         let on = self.skills.iter().filter(|s| s.enabled);
         match harness {
             "codex" => {

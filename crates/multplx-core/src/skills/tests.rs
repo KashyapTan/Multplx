@@ -50,6 +50,10 @@ fn import_safely_distinguishes_single_files_from_complete_skill_trees() {
             unsafe_path.display()
         );
     }
+    let hardlinked = write(&home, "hardlinked", "Description");
+    fs::hard_link(&copied, hardlinked.join("foreign")).unwrap();
+    assert!(import(&home, &hardlinked).is_err());
+    assert!(!config.join("skills/hardlinked").exists());
     let invalid = write(&home, "invalid", "Test");
     fs::write(
         invalid.join("SKILL.md"),
@@ -185,6 +189,29 @@ fn launch_scopes_preserve_paths_without_mixing_worktree_revisions() {
             assert!(!worker.arguments.iter().any(|s| s.contains("/target/")));
         }
     }
+    let native = home.join("provider");
+    fs::create_dir(&native).unwrap();
+    fs::write(
+        native.join("config.toml"),
+        "[[skills.config]]\nname='global'\nenabled=false\n",
+    )
+    .unwrap();
+    let mut restricted = current();
+    restricted.apply_native("Codex", &native, None, None);
+    assert!(!restricted.context().contains("User library"));
+    assert!(
+        !restricted
+            .project("pi", &tree, Some(&plugins))
+            .unwrap()
+            .arguments
+            .iter()
+            .any(|s| s.contains("/global/"))
+    );
+    fs::write(native.join("config.toml"), "[").unwrap();
+    fs::write(native.join("settings.json"), "{").unwrap();
+    restricted.apply_native("Codex", &native, None, None);
+    restricted.apply_native("Claude", &native, None, None);
+    assert!(restricted.warnings.len() >= 3);
     original.set_enabled(&home, &id, true).unwrap();
     assert!(current().context().contains("actual worktree revision"));
     assert!(catalog.project("invalid", &tree, None).is_err());

@@ -37,6 +37,8 @@ pub struct Skill {
     pub native_providers: BTreeSet<&'static str>,
     pub providers: &'static [&'static str],
     pub explicit_only: bool,
+    #[serde(skip)]
+    native_disabled: bool,
 }
 
 #[derive(Serialize)]
@@ -238,6 +240,7 @@ impl Scan {
                 available,
                 reason,
                 explicit_only,
+                native_disabled: false,
                 native_providers: providers.iter().copied().collect(),
                 providers: if available { PROVIDERS } else { &[] },
                 aliases: (path != canonical).then_some(path).into_iter().collect(),
@@ -336,7 +339,9 @@ impl Catalog {
             }
         }
         globals.push((PathBuf::from("/etc/codex/skills"), "codex", &["codex"]));
-        Self::scan(runtime, home, projects, globals, origin)
+        let mut catalog = Self::scan(runtime, home, projects, globals, origin.clone())?;
+        catalog.respect_native(runtime, projects, origin.as_deref());
+        Ok(catalog)
     }
 
     fn scan(

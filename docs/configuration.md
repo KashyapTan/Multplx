@@ -65,6 +65,46 @@ Harness, worker model/effort, backend and request project remain independent cho
 Ambient tmux, Herdr and cmux identifiers pass through unless explicitly overridden by the launcher's backend option.
 [Launcher verification](verification/launcher.md) records deterministic, terminal and real-provider evidence separately.
 
+## Managed skills
+
+Open Settings > Skills or run `multplx skills list --json` to see the configured home's skill files, source paths, linked aliases and provider discovery roots.
+The same commands work through `mx skills`.
+The list describes files and settings.
+A provider may apply additional checks before loading or invoking a skill.
+It covers the installed runtime, the operational home, `~/.agents/skills`, Codex (including `.system` and `/etc/codex/skills`), Claude, Cursor and Pi skill folders, and registered project checkouts.
+Use `--project PATH` to limit the project part of the list to one checkout.
+Linked folders resolve to one row per canonical file.
+Different files with the same name remain separate and carry a warning.
+The catalog reads direct skill folders and reports a limit at 8192 entries.
+Remote skills, provider plugins, package registries and nonstandard search roots can supply additional native commands.
+
+Use `multplx skills disable ID` or `multplx skills enable ID` with the ID from the list.
+The home stores these choices in `config/skills.json`.
+A project worker reads its assigned worktree using checkout-relative preferences.
+The root home shares its catalog with managed scoped coordinators and nested workers.
+Active sessions can check current choices with `mx skills list --json`.
+Relaunch for native changes and a fresh startup catalog.
+Existing conversations and external provider settings remain untouched.
+A skill switch cannot revoke filesystem access or change mandatory operating rules.
+
+Use Add or `multplx skills add PATH` only for trusted content.
+Selecting a file copies only `SKILL.md`.
+Selecting a directory copies the skill and its resources into the home's `config/skills/<name>`.
+The file must have YAML front matter with a path-safe name and description followed by instructions.
+The importer refuses links, Git metadata, special files, parent traversal and existing destinations.
+Choose the original directory if you normally access it through a link.
+Limits are 1 MiB per SKILL.md, 32 KiB of front matter and 32 MiB across 2048 entries and 16 levels.
+
+Managed launches supply a bounded catalog of enabled descriptions and paths through startup instructions or the worker brief.
+The agent reads a selected skill from its exact path.
+[Codex](https://developers.openai.com/codex/config-reference/) receives per-file disable rules.
+[Claude](https://code.claude.com/docs/en/skills) receives name-based overrides, which can also hide a same-name command.
+[Pi](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/skills.md) receives explicit skill paths and uses an allowlist when filtering, so additional package skills can be absent.
+Claude and [Cursor](https://cursor.com/docs/plugins/building) receive a launch-local plugin for imported skills.
+Cursor's native discovery may still advertise disabled files, so Cursor relies on the managed selection instructions for those files.
+Multplx also respects readable Codex skill rules, Claude skill overrides and Pi exact path exclusions, and reports those exclusions as unavailable.
+Provider trust, sandbox access and plugin support still apply.
+
 ## Pi Calm preference (config/calm)
 
 The Pi Calm extension stores the human's home-local presentation choice in gitignored `config/calm` under the effective Multplx home, resolved from `MX_HOME`, then `MX_ROOT_OVERRIDE`, then the tracked code root derived from the extension path, or under `MX_CONFIG_OVERRIDE` when that test and specialized-setup override is present.

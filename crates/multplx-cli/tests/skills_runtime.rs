@@ -249,3 +249,61 @@ sleep 0.08
     assert_eq!(fs::read_to_string(&config).unwrap(), original);
     assert!(folder.join("resource.txt").is_file());
 }
+
+#[test]
+fn native_disables_survive_catalog_lookup_and_cross_provider_launches() {
+    let temp = fixture();
+    let base = temp.path().canonicalize().unwrap();
+    let path = create(&base, "user/.agents/skills", "hidden");
+    let explicit = create(&base, "user/.agents/skills", "manual");
+    let pi = create(&base, "user/.pi/agent/skills", "pi-hidden");
+    let project = create(&base, "project/.agents/skills", "branch");
+    create(&base, "user/.claude/skills", "claude-hidden");
+    fs::create_dir_all(base.join("user/.codex")).unwrap();
+    fs::write(base.join("user/.codex/config.toml"),
+        format!("[[skills.config]]\npath='{}'\nenabled=false\n[[skills.config]]\npath='{}'\nenabled=false\n",path.join("SKILL.md").display(),project.join("SKILL.md").display())).unwrap();
+    fs::write(
+        base.join("user/.claude/settings.json"),
+        r#"{"skillOverrides":{"claude-hidden":"off","manual":"user-invocable-only"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        base.join("user/.pi/agent/settings.json"),
+        format!(r#"{{"skills":["-{}"]}}"#, pi.display()),
+    )
+    .unwrap();
+    let catalog = list(&base, &["list"]);
+    for name in ["hidden", "claude-hidden", "pi-hidden", "branch"] {
+        assert_eq!(skill(&catalog, name)["available"], false);
+        assert_eq!(skill(&catalog, name)["enabled"], false);
+        assert!(
+            skill(&catalog, name)["reason"]
+                .as_str()
+                .unwrap()
+                .contains("settings")
+        );
+    }
+    assert_eq!(skill(&catalog, "manual")["explicitOnly"], true);
+    assert!(explicit.join("SKILL.md").exists());
+    let worktree = base.join("worker");
+    create(&base, "worker/.agents/skills", "branch");
+    let scope = serde_json::json!([[worktree], base.join("project")]);
+    let child: Value = serde_json::from_str(&success(
+        command(&base)
+            .env("MX_HOME", base.join("child"))
+            .env("MX_ROOT_HOME", base.join("home"))
+            .env("MX_TASK_ID", "worker")
+            .env("MX_SKILL_SCOPE", scope.to_string())
+            .args(["skills", "list", "--json"])
+            .output()
+            .unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(skill(&child, "branch")["enabled"], false);
+    assert!(
+        skill(&child, "branch")["path"]
+            .as_str()
+            .unwrap()
+            .contains("/worker/")
+    );
+}
