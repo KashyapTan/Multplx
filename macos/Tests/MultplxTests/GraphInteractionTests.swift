@@ -4,8 +4,7 @@ import Testing
 import simd
 @testable import Multplx
 
-@Suite(.serialized)
-struct GraphInteractions {
+extension NativeSessionTests {
     @Test @MainActor func graphInlineAnswerRetainsRejectedDraftAndReplacesItOnSuccess() async throws {
         let sample = PortfolioSnapshot.preview
         let question = try #require(sample.attention.first { $0.kind == .question })

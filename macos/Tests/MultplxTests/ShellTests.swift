@@ -341,100 +341,102 @@ func workspaceZoomFitsTheVisibleDisplayWithoutHidingSettingsOrTheComposer() {
     #expect(zoom.minimumContentSize(in: content) == CGSize(width: 850, height: 540))
 }
 
-@Test @MainActor
-func consoleDraftRequiresAnExplicitClickAndRejectsTerminalEscapeSequences() async throws {
-    for (draft, expected) in [("Explain the user's draft", "Explain the user's draft"), ("Unsafe \u{1b}[2J draft", "")] {
-        let fixture = try ChatProviderFixture()
-        var environment = fixture.environment
-        environment["HOME"] = fixture.root.path
-        // Two sentinels distinguish an implicit paste from what the click sent.
-        // A stray newline or second insertion also changes the recorded bytes.
-        let script = #"""
-        set -eu
-        cd "$MX_TEST_CHAT_ROOT"
-        stty raw -echo
-        touch ready
-        IFS= read -r -d '|' before
-        printf '%s' "$before" > before
-        IFS= read -r -d '|' input
-        printf '%s' "$input" > received
-        """#
-        let command: ConsoleCommand = (URL(fileURLWithPath: "/bin/bash"), ["--noprofile", "--norc", "-c", script], environment)
-        var exited = false
-        let view = HostedView(ConsolePane(command: command, draft: draft, onExit: { _ in exited = true }))
+extension NativeSessionTests {
+    @Test @MainActor
+    func consoleDraftRequiresAnExplicitClickAndRejectsTerminalEscapeSequences() async throws {
+        for (draft, expected) in [("Explain the user's draft", "Explain the user's draft"), ("Unsafe \u{1b}[2J draft", "")] {
+            let fixture = try ChatProviderFixture()
+            var environment = fixture.environment
+            environment["HOME"] = fixture.root.path
+            // Two sentinels distinguish an implicit paste from what the click sent.
+            // A stray newline or second insertion also changes the recorded bytes.
+            let script = #"""
+            set -eu
+            cd "$MX_TEST_CHAT_ROOT"
+            stty raw -echo
+            touch ready
+            IFS= read -r -d '|' before
+            printf '%s' "$before" > before
+            IFS= read -r -d '|' input
+            printf '%s' "$input" > received
+            """#
+            let command: ConsoleCommand = (URL(fileURLWithPath: "/bin/bash"), ["--noprofile", "--norc", "-c", script], environment)
+            var exited = false
+            let view = HostedView(ConsolePane(command: command, draft: draft, onExit: { _ in exited = true }))
+            defer { view.close() }
+            let ready = fixture.root.appendingPathComponent("ready")
+            try await view.wait(for: "private terminal") { FileManager.default.fileExists(atPath: ready.path) }
+            let viewport = try #require(view.views(ConsoleViewport.self).first)
+            let frame = viewport.convert(viewport.bounds, to: view.host)
+            let insert = CGPoint(x: frame.maxX - 48, y: frame.minY - 40)
+            func draftVisible() -> Bool {
+                view.views(NSTextField.self).contains { $0.stringValue == draft }
+            }
+            try #require(draftVisible())
+            viewport.terminal.pasteText("|")
+            try view.click(insert)
+            if !expected.isEmpty {
+                try await view.wait(for: "draft row to disappear") { !draftVisible() }
+            } else {
+                #expect(draftVisible())
+            }
+            viewport.terminal.pasteText("|")
+            try await view.wait(for: "private terminal to exit") { exited }
+            let received = try String(contentsOf: fixture.root.appendingPathComponent("received"), encoding: .utf8)
+            #expect(try Data(contentsOf: fixture.root.appendingPathComponent("before")).isEmpty)
+            #expect(received == expected)
+        }
+    }
+
+    @Test @MainActor
+    func settingsShowsMenuBarFailureAndActivityFallbackWithoutChangingTheSystemMenu() async throws {
+        let workspace = Workspace(demo: true)
+        let warning = "The item is hidden. Open Workspace Activity instead."
+        var requests = 0
+        let view = HostedView(RuntimeSetup(workspace: workspace, restoreStatusItem: {
+            requests += 1
+            return warning
+        }, section: .menuBar), width: 764, height: 542)
         defer { view.close() }
-        let ready = fixture.root.appendingPathComponent("ready")
-        try await view.wait(for: "private terminal") { FileManager.default.fileExists(atPath: ready.path) }
-        let viewport = try #require(view.views(ConsoleViewport.self).first)
-        let frame = viewport.convert(viewport.bounds, to: view.host)
-        let insert = CGPoint(x: frame.maxX - 48, y: frame.minY - 40)
-        func draftVisible() -> Bool {
-            view.views(NSTextField.self).contains { $0.stringValue == draft }
-        }
-        try #require(draftVisible())
-        viewport.terminal.pasteText("|")
-        try view.click(insert)
-        if !expected.isEmpty {
-            try await view.wait(for: "draft row to disappear") { !draftVisible() }
-        } else {
-            #expect(draftVisible())
-        }
-        viewport.terminal.pasteText("|")
-        try await view.wait(for: "private terminal to exit") { exited }
-        let received = try String(contentsOf: fixture.root.appendingPathComponent("received"), encoding: .utf8)
-        #expect(try Data(contentsOf: fixture.root.appendingPathComponent("before")).isEmpty)
-        #expect(received == expected)
+        try await view.wait(for: "menu bar settings") { !view.views(NSScrollView.self).isEmpty }
+        let scroll = try #require(view.views(NSScrollView.self).first)
+        let area = scroll.convert(scroll.bounds, to: view.host)
+        view.window.displayIfNeeded()
+        await Task.yield()
+        try view.click(CGPoint(x: area.maxX - 84, y: area.minY + 70))
+        func result() -> NSTextField? { view.views(NSTextField.self).first { $0.stringValue == warning } }
+        try await view.wait(for: "item visibility diagnostic") { result() != nil }
+        #expect(requests == 1)
+        #expect(workspace.sheet == nil)
+        let field = try #require(result())
+        let line = field.convert(field.bounds, to: view.host)
+        // The keyboard shortcut hint sits between the result and the activity button.
+        try view.click(CGPoint(x: line.minX + 85, y: line.maxY + 56))
+        try await view.wait(for: "workspace activity fallback") { workspace.sheet?.id == WorkspaceSheet.activity.id }
+        #expect(requests == 1)
     }
-}
 
-@Test @MainActor
-func settingsShowsMenuBarFailureAndActivityFallbackWithoutChangingTheSystemMenu() async throws {
-    let workspace = Workspace(demo: true)
-    let warning = "The item is hidden. Open Workspace Activity instead."
-    var requests = 0
-    let view = HostedView(RuntimeSetup(workspace: workspace, restoreStatusItem: {
-        requests += 1
-        return warning
-    }, section: .menuBar), width: 764, height: 542)
-    defer { view.close() }
-    try await view.wait(for: "menu bar settings") { !view.views(NSScrollView.self).isEmpty }
-    let scroll = try #require(view.views(NSScrollView.self).first)
-    let area = scroll.convert(scroll.bounds, to: view.host)
-    view.window.displayIfNeeded()
-    await Task.yield()
-    try view.click(CGPoint(x: area.maxX - 84, y: area.minY + 70))
-    func result() -> NSTextField? { view.views(NSTextField.self).first { $0.stringValue == warning } }
-    try await view.wait(for: "item visibility diagnostic") { result() != nil }
-    #expect(requests == 1)
-    #expect(workspace.sheet == nil)
-    let field = try #require(result())
-    let line = field.convert(field.bounds, to: view.host)
-    // The keyboard shortcut hint sits between the result and the activity button.
-    try view.click(CGPoint(x: line.minX + 85, y: line.maxY + 56))
-    try await view.wait(for: "workspace activity fallback") { workspace.sheet?.id == WorkspaceSheet.activity.id }
-    #expect(requests == 1)
-}
-
-@Test @MainActor
-func providerCommandsRejectMissingTerminalRoutesWithoutStartingAnotherSession() async throws {
-    let fixture = try ChatProviderFixture()
-    try fixture.mark("live")
-    try fixture.mark("console-provider")
-    let controller = ChatController(environment: fixture.environment)
-    defer { controller.configure(home: nil) }
-    controller.configure(home: fixture.home)
-    try #require(await chatEventually { controller.primaryProvider == .claude && controller.status.needsTerminal })
-    let view = HostedView(ProviderConsole(controller: controller, provider: .claude), width: 920, height: 540)
-    defer { view.close() }
-    func warnings() -> Int {
-        view.views(NSTextField.self).filter { $0.stringValue.contains("no verified live terminal route") }.count
+    @Test @MainActor
+    func providerCommandsRejectMissingTerminalRoutesWithoutStartingAnotherSession() async throws {
+        let fixture = try ChatProviderFixture()
+        try fixture.mark("live")
+        try fixture.mark("console-provider")
+        let controller = ChatController(environment: fixture.environment)
+        defer { controller.configure(home: nil) }
+        controller.configure(home: fixture.home)
+        try #require(await chatEventually { controller.primaryProvider == .claude && controller.status.needsTerminal })
+        let view = HostedView(ProviderConsole(controller: controller, provider: .claude), width: 920, height: 540)
+        defer { view.close() }
+        func warnings() -> Int {
+            view.views(NSTextField.self).filter { $0.stringValue.contains("no verified live terminal route") }.count
+        }
+        try await view.wait(for: "missing terminal route") { warnings() == 1 }
+        // The Commands action at the top right must recheck ownership independently.
+        try view.click(CGPoint(x: view.host.bounds.maxX - 66, y: 30))
+        try await view.wait(for: "command rejection") { warnings() == 2 }
+        #expect(view.views(ConsoleViewport.self).isEmpty)
+        #expect(fixture.calls("launch").isEmpty)
+        #expect(fixture.calls("new-session").isEmpty)
+        #expect(fixture.calls("send-keys").isEmpty)
     }
-    try await view.wait(for: "missing terminal route") { warnings() == 1 }
-    // The Commands action at the top right must recheck ownership independently.
-    try view.click(CGPoint(x: view.host.bounds.maxX - 66, y: 30))
-    try await view.wait(for: "command rejection") { warnings() == 2 }
-    #expect(view.views(ConsoleViewport.self).isEmpty)
-    #expect(fixture.calls("launch").isEmpty)
-    #expect(fixture.calls("new-session").isEmpty)
-    #expect(fixture.calls("send-keys").isEmpty)
 }

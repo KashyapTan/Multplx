@@ -3,8 +3,8 @@ import SwiftUI
 import Testing
 @testable import Multplx
 
-@Suite(.serialized) @MainActor
-struct TaskInteractionTests {
+@MainActor
+extension NativeSessionTests {
     @Test func failedAnswerKeepsDraftAndBlocksDuplicateSubmission() async throws {
         let question = try #require(PortfolioSnapshot.preview.attention.first { $0.kind == .question })
         var calls = [String]()

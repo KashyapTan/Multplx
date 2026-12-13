@@ -2,8 +2,7 @@ import SwiftUI
 import Testing
 @testable import Multplx
 
-@Suite(.serialized)
-struct SessionControlInteractions {
+extension NativeSessionTests {
     private func fixtureModel(_ name: String, efforts: [String] = ["medium", "high"]) throws -> CodexSlashModel {
         let values: ChatObject = [
             "model": name, "description": "Fixture model", "defaultReasoningEffort": "high",
