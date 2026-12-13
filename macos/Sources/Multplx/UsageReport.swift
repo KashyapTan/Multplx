@@ -179,7 +179,7 @@ struct UsageAmounts {
     }
 
     private var scope: Scope?
-    private var cached: (report: UsageReport, fetched: ContinuousClock.Instant)?
+    private(set) var cached: (report: UsageReport, fetched: ContinuousClock.Instant)?
     private(set) var imported: UsageReport?
 
     func clear() { cached = nil }

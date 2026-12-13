@@ -33,7 +33,7 @@ struct UsageChart: View {
     let series: UsageSeries
     @State private var selectedMetric = UsageMetric.tokens
     @State private var hovered: Int?
-    @State private var pinned: Int?
+    @Binding var pinned: Int?
     @Environment(\.colorSchemeContrast) private var contrast
 
     private var metric: UsageMetric {

@@ -1,12 +1,18 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+@MainActor @Observable final class UsageFilters {
+    var period = 30 { didSet { day = nil } }
+    var day: Int?
+}
+
 struct UsageSettings: View {
     let workspace: Workspace
+    @State var filters = UsageFilters()
 
     var body: some View {
         let home = workspace.demo ? nil : workspace.home
-        UsagePanel(home: home, environment: workspace.settingsEnvironment, cache: workspace.usageCache).id(home)
+        UsagePanel(home: home, environment: workspace.settingsEnvironment, cache: workspace.usageCache, filters: filters).id(home)
     }
 }
 
@@ -14,12 +20,13 @@ private struct UsagePanel: View {
     let home: URL?
     let environment: [String: String]
     let cache: UsageCache
+    @Bindable var filters: UsageFilters
     @State private var report: UsageReport?
     @State private var error: String?
     @State private var refreshing = true
     @State private var refreshID = 0
     @State private var providerID: String?
-    @State private var period = 30
+    private var period: Int { filters.period }
     @State private var cursorCSV: URL?
     @State private var importError: String?
 
@@ -172,7 +179,7 @@ private struct UsagePanel: View {
                 Spacer()
                 HStack(spacing: 2) {
                     ForEach([7, 30, 90], id: \.self) { days in
-                        AstraSegment(title: "\(days) days", selected: days == period) { period = days }
+                        AstraSegment(title: "\(days) days", selected: days == period) { filters.period = days }
                             .accessibilityIdentifier("usage-period-\(days)")
                     }
                 }
@@ -184,7 +191,7 @@ private struct UsagePanel: View {
                     AstraLabel("Partial history · Totals include only available records.", icon: "circle-alert")
                         .foregroundStyle(AstraStyle.muted).font(.system(size: 13))
                 }
-                UsageChart(series: series).id(period)
+                UsageChart(series: series, pinned: $filters.day).id(period)
                 VStack(alignment: .leading, spacing: 4) {
                     if series.totals.unpriced > 0 || (series.totals.estimated != nil && series.totals.reported != nil) {
                         Text("\(period) days  ·  " + series.totals.costDetails)

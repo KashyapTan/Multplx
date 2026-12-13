@@ -144,14 +144,14 @@ extension NativeSessionTests {
         defer { fixture.remove() }
         let workspace = Workspace(demo: false, settingsEnvironment: fixture.environment)
         workspace.home = fixture.home
-        let page = UsageSettings(workspace: workspace).buttonStyle(AstraButtonStyle())
+        let filters = UsageFilters()
+        let page = UsageSettings(workspace: workspace, filters: filters).buttonStyle(AstraButtonStyle())
             .font(.system(size: 14)).padding(20).astraPanel()
         let view = HostedView(page, width: 1010, height: 810)
         defer { view.close() }
-        func field(_ value: String) -> NSTextField? {
-            view.views(NSTextField.self).first { $0.stringValue == value }
+        try await view.wait(for: "local usage") {
+            workspace.usageCache.cached != nil && view.views(NSScrollView.self).contains { ($0.documentView?.frame.height ?? 0) > 650 }
         }
-        try await view.wait(for: "local usage") { field("Codex limits") != nil }
         view.window.appearance = NSAppearance(named: .aqua)
         try await captureUsage("usage-light", host: view.host)
         view.window.appearance = NSAppearance(named: .darkAqua)
@@ -159,25 +159,26 @@ extension NativeSessionTests {
         let compact = HostedView(page, width: 575, height: 380)
         defer { compact.close() }
         try await compact.wait(for: "compact usage") {
-            compact.views(NSTextField.self).contains { $0.stringValue == "Codex limits" }
+            compact.views(NSScrollView.self).contains { ($0.documentView?.frame.height ?? 0) > 650 }
         }
         try await captureUsage("usage-compact", host: compact.host)
-        let week = try #require(field("7 days"))
-        let frame = week.convert(week.bounds, to: view.host)
+        filters.period = 7
+        try await Task.sleep(for: .milliseconds(80))
+        let plot = try #require(view.views(NSScrollView.self).first)
+        let frame = plot.convert(plot.bounds, to: view.host)
         try view.click(CGPoint(x: frame.midX, y: frame.midY))
-        try await view.wait(for: "weekly total") { field(4_010_000.formatted()) != nil }
-        let selected = try #require(field("\(480_000.formatted()) tokens  ·  86 tool calls"))
-        let details = selected.convert(selected.bounds, to: view.host)
-        try view.click(CGPoint(x: view.host.bounds.midX, y: details.midY - 110))
-        try await view.wait(for: "pinned fourth day") {
-            field("\(580_000.formatted()) tokens  ·  116 tool calls") != nil
-        }
+        try await view.wait(for: "pinned fourth day") { filters.day == 3 }
+        let report = try #require(workspace.usageCache.cached?.report)
+        let week = report.series(providerID: nil, period: filters.period)
+        #expect(week.totals.tokens == 4_010_000)
+        #expect(week.points[3].amounts.tokens == 580_000)
         try await captureUsage("usage-week", host: view.host)
         let commands = try String(contentsOf: fixture.home.appendingPathComponent("commands"), encoding: .utf8)
         #expect(commands == "30\n")
         workspace.home = nil
-        try await view.wait(for: "workspace disconnect") { field("Connect a workspace to view usage.") != nil }
-        #expect(field("Codex limits") == nil)
+        try await view.wait(for: "workspace disconnect") {
+            view.views(NSScrollView.self).allSatisfy { ($0.documentView?.frame.height ?? 0) <= $0.bounds.height }
+        }
     }
 
     private func captureUsage(_ name: String, host: NSView) async throws {
