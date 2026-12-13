@@ -30,7 +30,6 @@ enum ChatLayout {
 }
 
 struct WorkspaceTitlebar: NSViewRepresentable {
-    let showsSidebar: Bool
     let zoomIn: () -> Void
     let onExtensionChange: (Bool) -> Void
 
@@ -39,7 +38,7 @@ struct WorkspaceTitlebar: NSViewRepresentable {
     func updateNSView(_ view: WindowAttachment, context: Context) {
         view.onExtensionChange = onExtensionChange
         view.zoomIn = zoomIn
-        view.showsSidebar = showsSidebar
+        view.updateWindow()
     }
 
     static func dismantleNSView(_ view: WindowAttachment, coordinator: ()) {
@@ -47,7 +46,6 @@ struct WorkspaceTitlebar: NSViewRepresentable {
     }
 
     final class WindowAttachment: NSView {
-        var showsSidebar = false { didSet { updateWindow() } }
         var onExtensionChange: ((Bool) -> Void)?
         var zoomIn: (() -> Void)?
         private var eventMonitor: Any?
@@ -139,13 +137,13 @@ struct WorkspaceTitlebar: NSViewRepresentable {
             updateWindow()
         }
 
-        private func updateWindow() {
+        fileprivate func updateWindow() {
             // Keep the visible title bar clear while retaining NSWindow.title for system UI.
             if let window = observedWindow, window.titleVisibility != .hidden {
                 window.titleVisibility = .hidden
             }
             // AppKit moves the toolbar to a separate window while revealing the full-screen menu bar.
-            // Keep Chat's material below that native chrome throughout both transitions.
+            // Keep the workspace below that native chrome throughout both transitions.
             let allowsExtension = !transitioningFullScreen && window?.styleMask.contains(.fullScreen) != true
             if allowsSidebarExtension != allowsExtension {
                 allowsSidebarExtension = allowsExtension
@@ -154,7 +152,8 @@ struct WorkspaceTitlebar: NSViewRepresentable {
                     self.onExtensionChange?(allowsExtension)
                 }
             }
-            guard showsSidebar, allowsExtension, let window else {
+            // Keep one title bar across tabs, including Agents and collapsed sidebars.
+            guard allowsExtension, let window else {
                 restoreWindow()
                 return
             }

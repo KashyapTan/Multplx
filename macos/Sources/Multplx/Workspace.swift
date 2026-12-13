@@ -228,7 +228,7 @@ private struct WorkspaceView: View {
     @Environment(\.openWindow) private var open
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hasChatDraft = false
-    @State private var extendsChatTitlebar = true
+    @State private var extendsTitlebar = true
     @State private var sidebarVisible = true
     @State private var taskSidebarVisible = true
     @State private var focusedAgent: String?
@@ -265,7 +265,7 @@ private struct WorkspaceView: View {
                              refresh: { await workspace.store.refresh() },
                              onWorker: workspace.showTask, onHistory: workspace.resumeConversation,
                              onWorkerMessage: workspace.send,
-                             extendsTitlebar: extendsChatTitlebar,
+                             extendsTitlebar: extendsTitlebar,
                              isSelected: workspace.tab == .chat,
                              hasDraft: $hasChatDraft, selection: $workspace.chatSelection)
                     .visibleTab(workspace.tab == .chat)
@@ -285,7 +285,7 @@ private struct WorkspaceView: View {
                         .visibleTab(workspace.tab == .agents)
                     TaskBrowser(snapshot: snapshot, store: workspace.store, readOnly: workspace.demo, selected: $workspace.selected,
                                 filter: $workspace.filter, history: $workspace.history,
-                                sidebarVisible: $taskSidebarVisible, extendsTitlebar: extendsChatTitlebar,
+                                sidebarVisible: $taskSidebarVisible, extendsTitlebar: extendsTitlebar,
                                 answer: workspace.answer, send: workspace.send,
                                 showAgent: { focusedAgent = $0; workspace.tab = .agents },
                                 showTask: workspace.showTask)
@@ -310,9 +310,9 @@ private struct WorkspaceView: View {
         .environmentObject(workspace.chat)
         .environment(workspace.store)
         .tint(.primary)
+        .background(AstraStyle.base.ignoresSafeArea(.container, edges: extendsTitlebar ? .top : []))
         .background {
-            WorkspaceTitlebar(showsSidebar: (showsChat || showsTasks) && sidebarBinding.wrappedValue,
-                              zoomIn: { workspace.zoom.increase() }) { extendsChatTitlebar = $0 }
+            WorkspaceTitlebar(zoomIn: { workspace.zoom.increase() }) { extendsTitlebar = $0 }
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
