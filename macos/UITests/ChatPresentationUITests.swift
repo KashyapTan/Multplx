@@ -355,8 +355,49 @@ final class ChatUITests: WorkspaceUITestCase {
             XCTAssertEqual(console.frame.midY, newChat.frame.midY, accuracy: 2)
         }
 
+        // Compare the same clear title-bar area between the tabs and the
+        // action buttons, leaving Chat's distinct sidebar background intact.
+        func checkTitleBar(_ state: String) throws {
+            let shot = window.screenshot()
+            captureChat(shot, name: "\(state) · \(appearance) · title bar")
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(data: shot.pngRepresentation))
+            let bounds = window.frame
+            let scale = CGFloat(bitmap.pixelsWide) / bounds.width
+            let tab = window.buttons["workspace-tab-tasks"].frame
+            let history = window.toolbars.buttons["workspace-history"].frame
+            let x = Int(((tab.maxX + history.minX) / 2 - bounds.minX) * scale)
+            let y = Int((tab.midY - bounds.minY) * scale)
+            let color = try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+            for component in [color.redComponent, color.greenComponent, color.blueComponent] {
+                XCTAssertEqual(component, dark ? 23.0 / 255 : 1, accuracy: 0.012, state)
+            }
+        }
+
         checkChatHeader()
-        captureChat(window.screenshot(), name: "Chat · \(appearance) · windowed sidebar brand")
+        try checkTitleBar("Chat")
+        window.buttons["chat-sidebar-toggle"].click()
+        XCTAssertTrue(mark.waitForNonExistence(timeout: 5))
+        try checkTitleBar("Chat with sidebar hidden")
+        window.buttons["chat-sidebar-toggle"].click()
+        XCTAssertTrue(mark.waitForExistence(timeout: 5))
+        window.buttons["workspace-tab-agents"].click()
+        let orbit = window.buttons["graph-orbit-toggle"]
+        XCTAssertTrue(orbit.waitForExistence(timeout: 10))
+        try checkTitleBar("Agents")
+        orbit.click()
+        if app.staticTexts["3D view unavailable"].waitForExistence(timeout: 2) {
+            app.buttons["OK"].click()
+            XCTAssertTrue(orbit.isHittable)
+        } else {
+            XCTAssertTrue(window.buttons["Reset orbit"].waitForExistence(timeout: 5))
+            try checkTitleBar("Agents in 3D")
+            orbit.click()
+        }
+        window.buttons["workspace-tab-tasks"].click()
+        XCTAssertTrue(window.textFields["task-search"].waitForExistence(timeout: 5))
+        try checkTitleBar("Tasks")
+        window.buttons["workspace-tab-chat"].click()
+        checkChatHeader()
         view.click()
         let enterFullScreen = view.menuItems["Enter Full Screen"]
         XCTAssertTrue(enterFullScreen.waitForExistence(timeout: 4))
