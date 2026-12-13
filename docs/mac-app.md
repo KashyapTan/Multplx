@@ -115,7 +115,11 @@ Press Escape or choose **Done** to return to your workspace.
 Choose **Models** to check sign-in status and review installation options for Codex, Claude, Cursor and Pi.
 New model defaults apply to future launches.
 Keep the current chat open to continue using its existing settings.
-If the installed runtime lacks a settings command, save your work and choose **Workspace** then **Review upgrade and cleanup**.
+These four pages require a runtime that supports `mx models`, `mx usage`, `mx mcp` and `mx skills`.
+Check each command with `--help` or use the runtime included with this version of the app.
+An older runtime may report an unrecognized command even when its version number matches.
+If Settings asks you to update, save your work and choose **Workspace** then **Review upgrade and cleanup**.
+If you set `MX_MACOS_EXECUTABLE`, point it to the updated `mx` before reopening the app.
 See [terminal commands](commands.md#configure-models-usage-mcp-and-skills) for the same settings from the command line.
 
 ## First launch
