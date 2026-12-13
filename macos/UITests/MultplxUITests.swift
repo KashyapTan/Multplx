@@ -150,6 +150,57 @@ final class MultplxUITests: WorkspaceUITestCase {
     }
 
     @MainActor
+    func testActivityOpensAnArchivedTaskOutsideTheSelectedProjectAndSearch() throws {
+        let app = try launch(demo: true)
+        let window = app.windows["Multplx"]
+        window.buttons["workspace-tab-tasks"].click()
+        let picker = window.buttons["task-project-picker"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        picker.click()
+        let project = app.buttons["task-project-ops"]
+        XCTAssertTrue(project.waitForExistence(timeout: 5))
+        project.click()
+        let deploy = window.buttons["task-row-/sample/Multplx#task:deploy"]
+        XCTAssertTrue(deploy.waitForExistence(timeout: 5))
+
+        // The artifact catalog obeys project scope, even though another project has two files.
+        window.buttons["Browse artifacts"].click()
+        let searchArtifacts = app.textFields["artifact-search"]
+        XCTAssertTrue(searchArtifacts.waitForExistence(timeout: 5))
+        searchArtifacts.click()
+        searchArtifacts.typeText("brief")
+        let emptyCatalog = app.descendants(matching: .any).matching(identifier: "artifact-list-empty").firstMatch
+        XCTAssertTrue(emptyCatalog.waitForExistence(timeout: 5))
+        XCTAssertTrue(emptyCatalog.label == "No artifacts yet" || emptyCatalog.value as? String == "No artifacts yet")
+        XCTAssertFalse(app.buttons["artifact-result-/artifact/data/checkout/brief.md"].exists)
+        app.buttons["Close artifacts"].click()
+        XCTAssertTrue(searchArtifacts.waitForNonExistence(timeout: 5))
+        let search = window.textFields["task-search"]
+        search.click()
+        search.typeText("rollback")
+        XCTAssertTrue(deploy.isSelected)
+        let archived = window.buttons["task-row-/sample/Multplx#task:docs"]
+        XCTAssertFalse(archived.exists)
+
+        window.buttons["workspace-activity"].click()
+        let activity = window.sheets.firstMatch
+        XCTAssertTrue(activity.buttons["status-tab-completed"].waitForExistence(timeout: 5))
+        activity.buttons["status-tab-completed"].click()
+        let document = activity.buttons["status-task-/sample/Multplx#task:docs"]
+        XCTAssertTrue(document.waitForExistence(timeout: 5))
+        document.click()
+        XCTAssertTrue(activity.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(archived.waitForExistence(timeout: 5))
+        XCTAssertTrue(archived.isSelected)
+        XCTAssertTrue(window.buttons["task-row-/sample/Commerce#task:checkout"].exists)
+        XCTAssertFalse(window.buttons["task-message-agent"].isEnabled)
+        let history = window.descendants(matching: .any).matching(identifier: "task-history-heading").firstMatch
+        history.click()
+        XCTAssertTrue(archived.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(window.buttons["task-row-/sample/Commerce#task:checkout"].isSelected)
+    }
+
+    @MainActor
     func testTaskSidebarAndAgentLinksPreserveTheSelectedTask() throws {
         let app = try launch(demo: false, connectedChat: true, composerGraph: true)
         app.typeKey("3", modifierFlags: .command)

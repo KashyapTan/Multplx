@@ -146,7 +146,9 @@ extension MultplxUITests {
             XCTAssertTrue(choice.exists)
             XCTAssertTrue(choice.isEnabled)
         }
-        app.buttons["chat-harness-pi"].click()
+        let selectedProvider = app.buttons["chat-harness-pi"]
+        selectedProvider.click()
+        XCTAssertTrue(selectedProvider.isSelected)
         XCTAssertTrue(start.isEnabled)
         XCTAssertTrue(app.buttons["Resume Conversation"].isEnabled)
         app.toolbars.buttons["workspace-setup"].click()
@@ -161,6 +163,16 @@ extension MultplxUITests {
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "notification-preference").firstMatch.exists)
         app.buttons["settings-panel-top"].click()
         XCTAssertTrue(app.buttons["Restore menu bar item"].exists)
+        let sheet = app.windows["Multplx"].sheets.firstMatch
+        sheet.buttons["Done"].click()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(selectedProvider.isSelected)
+        XCTAssertTrue(start.isEnabled)
+        let alternative = app.buttons["chat-harness-claude"]
+        alternative.click()
+        XCTAssertTrue(alternative.isSelected)
+        XCTAssertFalse(selectedProvider.isSelected)
+        XCTAssertTrue(app.buttons["Resume Conversation"].isEnabled)
     }
 
     @MainActor @objc
@@ -615,7 +627,9 @@ extension MultplxUITests {
         XCTAssertTrue(findArtifact.waitForExistence(timeout: 5))
         findArtifact.click()
         findArtifact.typeText("missing")
-        XCTAssertTrue(app.staticTexts["No matching files"].waitForExistence(timeout: 5))
+        let noMatches = app.staticTexts["artifact-no-results"]
+        XCTAssertTrue(noMatches.waitForExistence(timeout: 5))
+        XCTAssertTrue(noMatches.label == "No matching files" || noMatches.value as? String == "No matching files")
         app.buttons["Clear search"].click()
         let missing = app.buttons["artifact-result-/artifact/data/report-0001.md"]
         XCTAssertTrue(missing.waitForExistence(timeout: 5))
