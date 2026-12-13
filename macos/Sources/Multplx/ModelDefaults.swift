@@ -119,7 +119,10 @@ struct ModelDefaults: Codable, Equatable, Sendable {
 
     private static func run(_ args: [String], home: URL, environment: [String: String]) async throws -> Self {
         var environment = environment
+        // The Chat launcher reads this exact workspace even if Finder inherited
+        // an override from an unrelated command-line session.
         environment["MX_HOME"] = home.path
+        environment["MX_CONFIG_OVERRIDE"] = home.appendingPathComponent("config").path
         let mx = try PortfolioRuntime.defaultExecutable(environment: environment)
         let result = try await WorkspaceCommand.run(mx, ["models"] + args, environment: environment,
             timeout: .seconds(8), timeoutMessage: "The model settings request timed out. Refresh to check what was saved.")

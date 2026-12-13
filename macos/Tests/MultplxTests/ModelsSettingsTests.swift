@@ -36,6 +36,7 @@ private struct ModelFixture {
         try """
         #!/bin/sh
         [ "$1" = models ] && [ -n "$MX_HOME" ] || exit 1
+        [ "$MX_CONFIG_OVERRIDE" = "$MX_HOME/config" ] || exit 5
         file="$MX_HOME/config/models.json"
         case $2 in
           get) touch "$MX_HOME/opened" ;;
@@ -50,6 +51,7 @@ private struct ModelFixture {
         """.write(to: executable, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
         environment = ["MX_ROOT_OVERRIDE": home.path, "PATH": "/usr/bin:/bin", "HOME": home.path,
+                       "MX_CONFIG_OVERRIDE": home.appendingPathComponent("different").path,
                        "MX_MACOS_EXECUTABLE": mx ?? executable.path]
     }
 

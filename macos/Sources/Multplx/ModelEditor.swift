@@ -119,7 +119,7 @@ struct ModelEditor: View {
                                 .astraField().accessibilityIdentifier("models-custom-id")
                             }
                         }
-                        if !efforts(choice).isEmpty {
+                        if !efforts(choice).isEmpty || choice.effort != "default" {
                             GridRow {
                                 Text("Effort")
                                 selector("Effort", value: ModelChoice.effortName(choice.effort)) {
@@ -150,7 +150,7 @@ struct ModelEditor: View {
                 }
                 Button(saving ? "Saving…" : "Save") { Task { await save() } }
                     .buttonStyle(AstraButtonStyle(primary: true)).keyboardShortcut(.defaultAction)
-                    .disabled(defaults == nil || choice?.validModel == false)
+                    .disabled(defaults == nil || !validChoice)
                     .accessibilityIdentifier("models-save")
             }.disabled(saving)
         }
@@ -191,9 +191,15 @@ struct ModelEditor: View {
         return choice.efforts.filter(supported.contains)
     }
 
+    private var validChoice: Bool {
+        guard let choice else { return true }
+        return choice.validModel && (choice.effort == "default" || efforts(choice).contains(choice.effort))
+    }
+
     private var hint: String {
         guard let choice else { return role.automaticDetail }
         if !choice.validModel { return "Enter one model ID without spaces, up to 512 bytes." }
+        if !validChoice { return "Choose an effort level supported by this model." }
         switch connections.status(choice.harness) {
         case .missing, .signedOut:
             return "Connect \(choice.harness.displayName) in Models before starting a session."
@@ -229,7 +235,7 @@ struct ModelEditor: View {
     }
 
     private func save() async {
-        guard let defaults, !saving, choice?.validModel != false else { return }
+        guard let defaults, !saving, validChoice else { return }
         saving = true
         defer { saving = false }
         do {

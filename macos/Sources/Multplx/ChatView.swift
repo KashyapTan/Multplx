@@ -395,29 +395,33 @@ struct ChatView: View {
                     .frame(maxWidth: 420)
             }
             if controller.status.canStart {
-                providerPicker
                 if controller.detectedHarnesses.isEmpty {
-                    Text("Connect a provider to start your first conversation.").foregroundStyle(AstraStyle.muted)
-                } else if let home = controller.home, let providerConnections {
-                    PrimaryModelButton(controller: controller, home: home, connections: providerConnections,
-                                       selected: selectedHarness, environment: settingsEnvironment, onSelect: { chosenHarness = nil })
-                }
-                HStack(spacing: 10) {
-                    if let onHistory {
-                        Button("Resume Conversation") {
-                            guard let selectedHarness else { return }
-                            // Codex opens a read-only preview first. Its sheet guards the actual resume.
-                            if hasAnyDraft && selectedHarness != .codex {
-                                newChatUnavailable = MessageComposer.draftChangeMessage
-                            } else {
-                                onHistory(selectedHarness)
-                            }
-                        }.buttonStyle(AstraButtonStyle())
+                    Text("Use Codex, Claude, Cursor or Pi to start a conversation.")
+                        .font(.system(size: 13)).foregroundStyle(AstraStyle.muted)
+                } else {
+                    providerPicker
+                    if let home = controller.home, let providerConnections {
+                        PrimaryModelButton(controller: controller, home: home, connections: providerConnections,
+                                           selected: selectedHarness, environment: settingsEnvironment,
+                                           onSelect: { chosenHarness = nil })
                     }
-                    Button("Start Fresh", action: startNewChat).buttonStyle(AstraButtonStyle(primary: true))
+                    HStack(spacing: 10) {
+                        if let onHistory {
+                            Button("Resume Conversation") {
+                                guard let selectedHarness else { return }
+                                // Codex opens a read-only preview first. Its sheet guards the actual resume.
+                                if hasAnyDraft && selectedHarness != .codex {
+                                    newChatUnavailable = MessageComposer.draftChangeMessage
+                                } else {
+                                    onHistory(selectedHarness)
+                                }
+                            }.buttonStyle(AstraButtonStyle())
+                        }
+                        Button("Start Fresh", action: startNewChat).buttonStyle(AstraButtonStyle(primary: true))
+                    }
+                    .disabled(selectedHarness == nil)
+                    .padding(.top, 4)
                 }
-                .disabled(selectedHarness == nil)
-                .padding(.top, 4)
                 if let openModelSettings {
                     Button(controller.detectedHarnesses.isEmpty ? "Connect a provider" : "Manage providers",
                            action: openModelSettings)
