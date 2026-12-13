@@ -270,7 +270,13 @@ extension ChatUITests {
                     sheet.buttons["agent-tab-activity"].click()
                     XCTAssertTrue(sheet.buttons["agent-tab-activity"].isSelected)
                     sheet.buttons["agent-tab-details"].click()
-                    try require(sheet.staticTexts[home.path], timeout: 4, message: "Details did not show the fixture home")
+                    let copyPath = sheet.buttons["copy-path"]
+                    try require(copyPath, timeout: 4, message: "Details did not offer the workspace location")
+                    XCTAssertFalse(sheet.staticTexts[home.path].exists)
+                    prepareClipboard()
+                    copyPath.click()
+                    XCTAssertEqual(NSPasteboard.general.string(forType: .string), home.path)
+                    XCTAssertEqual(copyPath.label, "Path copied")
                     sheet.buttons["agent-tab-chat"].click()
                     try require(editor, timeout: 4, message: "The Chat tab was lost")
                 }

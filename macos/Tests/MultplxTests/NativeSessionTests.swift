@@ -38,7 +38,8 @@ struct NativeSessionTests {
         let pi = try #require(connection)
         let capabilities = try await pi.capabilities()
         #expect(capabilities.commands.map(\.name) == ["effort", "thinking", "model", "todo"])
-        let activity = try await pi.activitySource()
+        let (activity, telemetry) = try await pi.activity()
+        #expect(telemetry.contextLimit == 32768 && telemetry.model == "a" && telemetry.effort == "low")
         #expect(activity?.session == capabilities.sessionID)
         #expect(activity?.leaf == "leaf")
         #expect(activity?.url.path == home.path + "/activity.jsonl")
@@ -68,6 +69,25 @@ struct NativeSessionTests {
         defer { controller.configure(home: nil) }
         controller.configure(home: home)
         try #require(await chatEventually { controller.primaryProvider == .pi })
+        try #require(await chatEventually { controller.agentPrimaryBinding == pi.agentBinding })
+        let destination = try #require(controller.agentPrimaryBinding)
+        try await exercisePrimarySheet(fixture, controller: controller, provider: .pi)
+        let calls = fixture.state.appendingPathComponent("received")
+        let confirmed = try JSONSerialization.jsonObject(with: Data(contentsOf: calls)) as? ChatObject
+        #expect(confirmed?["text"] as? String == "Review the invoice")
+        #expect(confirmed?["sessionID"] as? String == capabilities.sessionID)
+        await #expect(throws: WorkspaceFailure.self) {
+            try await controller.sendAgentPrimary("/model", attachments: [], to: destination, workspace: fixture.home.resolvingSymlinksInPath())
+        }
+        try Data().write(to: marker)
+        do {
+            try await controller.sendAgentPrimary("Do not retry", attachments: [], to: destination, workspace: fixture.home.resolvingSymlinksInPath())
+            Issue.record("An unconfirmed send was silently accepted")
+        } catch let failure as ChatFailure {
+            #expect(failure.isDeliveryUnconfirmed)
+        }
+        #expect(try String(contentsOf: calls, encoding: .utf8).split(separator: "\n").count == 2)
+        try files.removeItem(at: marker)
         let available = try await controller.inlineCommandCapabilities(for: .pi)
         #expect(available?.sessionID == capabilities.sessionID)
         let commands = try #require(controller.primarySlashContext)
@@ -81,6 +101,9 @@ struct NativeSessionTests {
             throw WorkspaceFailure("Missing connected Pi thinking picker")
         }
         controller.configure(home: nil)
+        await #expect(throws: WorkspaceFailure.self) {
+            try await controller.sendAgentPrimary("Stale", attachments: [], to: destination, workspace: fixture.home.resolvingSymlinksInPath())
+        }
         await #expect(throws: ChatFailure.self) { try await pending.apply("low") }
         let unchanged = try await picker("/thinking")
         #expect(unchanged.sections.first?.options.filter(\.isSelected).map(\.id) == ["high"])

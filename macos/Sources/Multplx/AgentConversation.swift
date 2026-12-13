@@ -1,12 +1,6 @@
 import Foundation
 import Observation
 
-struct AgentConsoleDestination: Equatable {
-    let connection: UUID
-    let provider: ChatHarness
-    let session: String?
-}
-
 /// Keep the original route while the sheet is open, including across portfolio refreshes.
 @Observable final class GraphAgentSelection: Identifiable {
     let id = UUID()
@@ -15,6 +9,8 @@ struct AgentConsoleDestination: Equatable {
     var answers: [GraphQuestionIdentity: String] = [:]
     var hasDraft: Bool { draft.hasContent || answers.values.contains { !$0.isEmpty } }
     var session: String?
+    var primaryBinding: AgentPrimaryBinding?
+    var reviewRequired = false
     var provider: ChatHarness?
 
     init(node: GraphNode) {
@@ -45,7 +41,7 @@ struct AgentConsoleDestination: Equatable {
 
 extension ChatRuntime.WorkerReceipt {
     /// Validate retired receipts too. A task ID alone is ambiguous across coordinator homes.
-    func source(for task: PortfolioTask) throws -> ProviderActivitySource {
+    func verifiedProvider(for task: PortfolioTask) -> ChatHarness? {
         let provider = binding.provider ?? "codex"
         let identity = binding.attempt
         guard let harness = ChatHarness(rawValue: provider), task.harness == nil || task.harness == harness,
@@ -54,6 +50,13 @@ extension ChatRuntime.WorkerReceipt {
               identity.revision == task.briefRevision, !binding.sessionID.isEmpty,
               task.chatRoute.map({ matches($0) }) ??
                 (bindingKind == "retained-after-retirement" || bindingKind == "current-task-attempt") else {
+            return nil
+        }
+        return harness
+    }
+
+    func source(for task: PortfolioTask) throws -> ProviderActivitySource {
+        guard let harness = verifiedProvider(for: task), let identity = binding.attempt else {
             throw WorkspaceFailure("The transcript belongs to a different assignment or session.")
         }
         guard transcriptAvailable, let path = binding.transcriptPath, path.hasPrefix("/"),
@@ -88,6 +91,7 @@ extension ChatRuntime.WorkerReceipt {
         while !Task.isCancelled {
             do {
                 let receipt = try await controller.agentReceipt(worker, workspace: home)
+                if receipt.verifiedProvider(for: task) == nil { changed = true }
                 try await read(receipt.source(for: task), for: selection)
             } catch {
                 guard !Task.isCancelled else { return }
@@ -150,7 +154,7 @@ extension ChatRuntime.WorkerReceipt {
 
     /// Managed terminal sends carry the same file manifest as Chat. Decode only
     /// user rows that have already passed the provider's public-text filter.
-    private static func restoreAttachments(_ row: ChatMessage) -> ChatMessage {
+    static func restoreAttachments(_ row: ChatMessage) -> ChatMessage {
         guard row.role == .user, row.attachments.isEmpty else { return row }
         let blocks = [["text": row.text]]
         guard ChatInput.hasAttachmentManifest(in: blocks) else { return row }

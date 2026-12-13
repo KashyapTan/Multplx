@@ -32,7 +32,8 @@ struct AgentModal: View {
     private var changed: Bool {
         if !selection.matches(current) || conversation.changed { return true }
         guard node.isRoot else { return false }
-        return (selection.session != nil && controller.primarySessionID != selection.session)
+        return (selection.primaryBinding != nil && selection.primaryBinding != controller.agentPrimaryBinding)
+            || (selection.session != nil && controller.primarySessionID != selection.session)
             || (selection.provider != nil && controller.primaryProvider != nil && controller.primaryProvider != selection.provider)
     }
 
@@ -51,7 +52,8 @@ struct AgentModal: View {
                       || (primary && (controller.status.canSend || controller.primaryProvider != nil)))
     }
     private var canSend: Bool {
-        guard sameWorkspace, !changed, !stale, !controller.sendingMessage, !controller.changingConversation else { return false }
+        guard sameWorkspace, !changed, !stale, !selection.reviewRequired,
+              !controller.sendingMessage, !controller.changingConversation else { return false }
         if primary { return controller.canSendPrimary || (controller.inlineProvider != nil && controller.primaryProvider != nil) }
         return node.task?.chatRoute != nil
     }
@@ -89,11 +91,16 @@ struct AgentModal: View {
         .sheet(item: $newTask) { request in
             GraphComposeSheet(request: request, workspaceHome: snapshot.home, onSend: send)
         }
-        .sheet(isPresented: $console) { EmbeddedConsole(controller: controller, existingOnly: true) }
+        .sheet(isPresented: $console) {
+            EmbeddedConsole(controller: controller, existingOnly: true, destination: controller.agentConsoleDestination)
+        }
         .task(id: sameWorkspace && !changed) {
             if sameWorkspace && !changed && node.task != nil {
                 await conversation.follow(selection, snapshot: snapshot, controller: controller)
             }
+        }
+        .onChange(of: controller.agentPrimaryBinding, initial: true) { _, binding in
+            if primary && selection.primaryBinding == nil { selection.primaryBinding = binding }
         }
         .onChange(of: controller.primarySessionID, initial: true) { _, session in
             if primary && selection.session == nil {
@@ -190,6 +197,14 @@ struct AgentModal: View {
             } else {
                 empty("Conversation unavailable")
             }
+            if selection.reviewRequired {
+                HStack {
+                    if primary && controller.agentConsoleDestination != nil {
+                        Button("Review in Console") { console = true }
+                    }
+                    Button("I checked the conversation · Enable sending") { selection.reviewRequired = false }
+                }.buttonStyle(AstraButtonStyle()).padding(.bottom, 8)
+            }
             if showComposer, let recipient = selection.node.chatRecipient {
                 MessageComposer(placeholder: "Message \(node.title)", editorID: "graph-composer",
                                 sendLabel: "Send to \(node.title)", focusOnAppear: true,
@@ -214,11 +229,15 @@ struct AgentModal: View {
     @ViewBuilder private var primaryChat: some View {
         if let harness = controller.inlineProvider, controller.primaryProvider == harness {
             if controller.messages.isEmpty {
-                empty("No verified transcript available", detail: "Use the \(harness.displayName) console to check the live session.")
+                empty("No verified transcript available", detail: selection.primaryBinding?.supportsSend == true
+                      ? nil : "Use the \(harness.displayName) console to check the live session.")
             } else {
-                ProviderTranscript(controller: controller, provider: harness).padding(.horizontal, 24)
+                ProviderTranscript(controller: controller, provider: harness, restoreAttachments: true).padding(.horizontal, 24)
             }
-            notice("Finish sending in the \(harness.displayName) console.")
+            let draft = selection.draft
+            if selection.primaryBinding?.requiresConsole(text: draft.text, files: draft.attachments) ?? true {
+                notice("This message needs manual confirmation. Send opens the existing \(harness.displayName) console for review.")
+            }
         } else {
             PrimaryTranscript(controller: controller) {
                 empty(controller.status.canSend ? "No messages yet" : controller.status.label,
@@ -284,6 +303,13 @@ struct AgentModal: View {
                 }
             }
             try await conversation.submit(text, attachments: files) { try await send(text, recipient, files) }
+        } else if let binding = selection.primaryBinding, binding.supportsSend {
+            do {
+                try await controller.sendAgentPrimary(text, attachments: files, to: binding, workspace: home)
+            } catch let failure as ChatFailure where failure.isDeliveryUnconfirmed {
+                selection.reviewRequired = true
+                throw failure
+            }
         } else {
             let destination = controller.agentConsoleDestination
             do {
@@ -349,7 +375,8 @@ struct AgentModal: View {
     }
 
     @ViewBuilder private var details: some View {
-        let telemetry = primary && controller.inlineProvider == nil ? controller.sessionTelemetry : conversation.telemetry
+        let primaryTelemetry = controller.inlineProvider == nil ? controller.sessionTelemetry : controller.providerTelemetry
+        let telemetry = primary ? primaryTelemetry : conversation.telemetry
         let latest = messages.last { $0.model != nil }?.model
         fact("Role", node.role)
         fact("Status", status)
@@ -377,7 +404,10 @@ struct AgentModal: View {
             fact("Last update", task.updatedAt?.formatted())
         }
         fact("Parent attempt", node.native?.attemptID)
-        fact("Workspace", node.task?.ownerHome ?? node.primary?.home ?? snapshot.home)
+        HStack(spacing: 12) {
+            Text("Workspace").foregroundStyle(AstraStyle.muted).frame(width: 122, alignment: .leading)
+            WorkspacePathButton(path: node.task?.ownerHome ?? node.primary?.home ?? snapshot.home)
+        }
         fact("Connection", node.primary?.reason)
     }
 

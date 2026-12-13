@@ -13,17 +13,31 @@ type Request = {
   id?: string;
   expectedModel?: string;
   expectedEffort?: string;
+  requestID?: string;
+  text?: string;
+  leafID?: string;
 };
 
-const limit = 8_192;
+const limit = 512 * 1024;
 
 export default function (pi: ExtensionAPI) {
-  const home = process.env.MX_HOME;
-  if (process.platform !== "darwin" || !home?.startsWith("/") || process.env.MX_TASK_ID) return;
+  const home = process.env.MX_HOME ?? "";
+  if (process.platform !== "darwin" || !home.startsWith("/") || process.env.MX_TASK_ID) return;
   const state = join(home, "state");
   const receipt = join(state, `.pi-native-control.${process.pid}.json`);
   let active: { server: Server; directory: string; token: string } | undefined;
   let applying = false;
+  let pending: { text: string; confirm: () => void } | undefined;
+  const submissions = new Set<string>();
+
+  // sendUserMessage returns void. Only an exact user event acknowledges input.
+  pi.on("message_start", (event) => {
+    if (!pending || event.message.role !== "user") return;
+    const content = event.message.content;
+    const text = typeof content === "string" ? content
+      : content.length === 1 && content[0]?.type === "text" ? content[0].text : undefined;
+    if (text === pending.text) pending.confirm();
+  });
 
   function ownsSession(): boolean {
     try {
@@ -51,7 +65,40 @@ export default function (pi: ExtensionAPI) {
       || ctx.sessionManager.getSessionId() !== sessionID) throw new Error("The Pi session changed. Reopen its controls.");
 
     if (request.method === "activity") {
-      return { sessionID, transcriptPath: ctx.sessionManager.getSessionFile(), leafID: ctx.sessionManager.getLeafId() };
+      return {
+        sessionID, transcriptPath: ctx.sessionManager.getSessionFile(), leafID: ctx.sessionManager.getLeafId(),
+        model: selectedModel(ctx), effort: pi.getThinkingLevel(), contextWindow: ctx.model?.contextWindow,
+      };
+    }
+    if (request.method === "send") {
+      const { requestID, text } = request;
+      if (typeof text !== "string" || !text.trim() || text.trimStart().startsWith("/")
+        || /[\x00-\x08\x0b-\x1f\x7f-\x9f]/u.test(text) || Buffer.byteLength(text) > 256_000
+        || typeof requestID !== "string" || !/^[a-f0-9-]{36}$/.test(requestID) || submissions.has(requestID)) {
+        throw new Error("Pi rejected the message or duplicate request.");
+      }
+      if (applying || !ctx.isIdle() || ctx.hasPendingMessages() || ctx.ui.getEditorText() !== "") {
+        throw new Error("Finish the current Pi turn or draft before sending.");
+      }
+      if ((request.leafID ?? null) !== ctx.sessionManager.getLeafId()) {
+        throw new Error("The Pi conversation changed. Review it before sending.");
+      }
+      submissions.add(requestID);
+      applying = true;
+      try {
+        const confirmed = await new Promise<boolean>((resolve) => {
+          const timeout = setTimeout(() => resolve(false), 4_000);
+          pending = { text, confirm: () => { clearTimeout(timeout); resolve(true); } };
+          try { pi.sendUserMessage(text); }
+          catch { clearTimeout(timeout); resolve(false); }
+        });
+        const same = active?.token === token && ownsSession() && ctx.isProjectTrusted()
+          && ctx.sessionManager.getSessionId() === sessionID;
+        return { sessionID, submitted: confirmed && same ? requestID : null };
+      } finally {
+        pending = undefined;
+        applying = false;
+      }
     }
     const { model, effort, models, efforts } = options(ctx);
     if (request.method === "capabilities") {
@@ -131,7 +178,7 @@ export default function (pi: ExtensionAPI) {
       if (!ownsSession()) return stop();
       const temporary = `${receipt}.${token}.tmp`;
       try {
-        const record = { schema: "mx-pi-native-control.v1", pid: process.pid, home: realpathSync(home), sessionID, token, socketPath };
+        const record = { schema: "mx-pi-native-control.v1", supportsSend: true, pid: process.pid, home: realpathSync(home), sessionID, token, socketPath };
         writeFileSync(temporary, JSON.stringify(record), { flag: "wx", mode: 0o600 });
         renameSync(temporary, receipt);
       } catch {

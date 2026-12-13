@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
 
 
 def wait_for(message, condition):
@@ -127,13 +128,27 @@ def main():
             assert change["result"]["effort"] == "high", change
             current = invoke(receipt, "capabilities")["result"]
             assert current["effort"] == "high" and current["model"] == "fixture/two"
-            tmux("send-keys", "-l", "--", "Fixture prompt")
-            tmux("send-keys", "Enter")
+            assert receipt["supportsSend"]
+            first = invoke(receipt, "activity")["result"]
+            request = dict(requestID=str(uuid.uuid4()), text="Invoice fixture\nOpen the attachment using its local path.",
+                           leafID=first.get("leafID"))
+            assert "error" in invoke(receipt, "send", **dict(request, text="/model"))
+            assert "error" in invoke(receipt, "send", **dict(request, leafID="stale"))
+            assert "error" in invoke(receipt, "send", token="stale", **request)
+            tmux("send-keys", "-l", "--", "draft")
+            wait_for("Pi did not render the draft", lambda: "draft" in tmux("capture-pane", "-p"))
+            assert "error" in invoke(receipt, "send", **request)
+            tmux("send-keys", "C-u")
+            wait_for("Pi did not clear the draft", lambda: "draft" not in tmux("capture-pane", "-p"))
+            result = invoke(receipt, "send", **request)
+            assert result["result"]["submitted"] == request["requestID"], result
+            assert "error" in invoke(receipt, "send", **request)
             wait_for("Pi did not receive the local model response", lambda: "MX_PI_LOOPBACK_REPLY" in tmux("capture-pane", "-p"))
             assert requests == ["two"], requests
             session = wait_for("Pi did not save the fixture conversation", lambda: next((home / "sessions").rglob("*.jsonl"), None))
             activity = invoke(receipt, "activity")["result"]
             assert activity["sessionID"] == receipt["sessionID"] and activity["leafID"]
+            assert activity["model"] == "fixture/two" and activity["effort"] == "high" and activity["contextWindow"] > 0
             assert Path(activity["transcriptPath"]).samefile(session)
             quit_pi()
             continued = launch("--session", str(session))
@@ -145,7 +160,7 @@ def main():
             wait_for("Pi did not restore the CLI history", lambda: "MX_PI_LOOPBACK_REPLY" in tmux("capture-pane", "-p"))
             assert requests == ["two"], requests
             quit_pi()
-            print("Pi commands, model, thinking and exact session resume verified against one loopback model turn.")
+            print("Pi native message confirmation, commands, model, thinking, context and exact session resume verified against one loopback model turn.")
         finally:
             subprocess.run(["tmux", "-S", socket, "kill-server"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
             server.shutdown()

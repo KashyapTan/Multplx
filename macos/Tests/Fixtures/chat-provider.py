@@ -684,6 +684,28 @@ elif invoked == "mx" and arguments[:2] == ["task-session", "inspect"] and os.env
     print(json.dumps(reply_receipt(arguments[2])))
 elif invoked == "mx" and arguments[:2] == ["task-session", "inspect"] and (root / "worker-receipt.json").is_file():
     print((root / "worker-receipt.json").read_text(encoding="utf-8"))
+elif invoked == "mx" and arguments[:2] == ["send", "--workspace-primary"]:
+    assert arguments[2] == str(home.resolve()) == os.environ["MX_HOME"]
+    assert not {"MX_TASK_ID", "MX_REPORT_STATE_OVERRIDE", "MX_STATE_OVERRIDE", "TMUX", "TMUX_PANE"} & os.environ.keys()
+    request = json.load(sys.stdin)
+    provider, session, text = request["provider"], request["session_id"], request["text"]
+    assert request["generation"] == "42:today" and session == "fixture-session"
+    log("primary-send", payload=request)
+    status = "uncertain" if flag("primary-uncertain") else "manual" if flag("primary-manual") else "submitted"
+    if status == "submitted" and not flag("primary-missing-echo"):
+        if provider == "cursor":
+            path = home / "state/.chat-cursor-fixture-session.jsonl"
+            rows = [dict(sessionID=session, turn="new-turn", type=kind, text=body) for kind, body in
+                    [("prompt", text), ("response", "Received " + text)]]
+        else:
+            path = home / "fixture-session.jsonl"
+            rows = [dict(sessionId=session, uuid="new-" + role, type=role, message=dict(role=role, content=body))
+                    for role, body in [("user", text), ("assistant", "Received " + text)]]
+        with path.open("a") as stream:
+            for row in rows:
+                print(json.dumps(row), file=stream)
+    print(json.dumps(dict(schema="mx-workspace-primary-send.v1", provider=provider, session_id=session,
+                          generation=request["generation"], status=status)))
 elif (invoked == "mx" and arguments[:2] == ["send", "--workspace-task"] and len(arguments) == 3
       and Path(arguments[2]) == home.resolve() and os.environ.get("MX_TEST_COMPOSER_VIZ")):
     payload = json.load(sys.stdin)
@@ -720,7 +742,7 @@ elif invoked == "mx" and arguments == ["primitive", "composer-strip-ghost"]:
 elif invoked == "mx" and arguments[0] == "primary-observation":
     log("primary-observation", args=arguments)
     live = flag("live")
-    provider = "claude" if flag("console-provider") else "codex"
+    provider = "cursor" if flag("cursor-provider") else "claude" if flag("console-provider") else "codex"
     print(json.dumps(dict(status="live" if live else "unregistered", reason="Fixture owner",
                           provider=provider, identity_verified=live)))
 elif invoked == "multplx" and arguments == ["paths"]:

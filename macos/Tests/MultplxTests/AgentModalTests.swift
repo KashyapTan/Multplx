@@ -3,12 +3,13 @@ import SwiftUI
 import Testing
 @testable import Multplx
 
-private func agentSnapshot(_ fixture: ChatProviderFixture, provider: ChatHarness = .codex, generation: Int = 1) throws -> PortfolioSnapshot {
+private func agentSnapshot(_ fixture: ChatProviderFixture, provider: ChatHarness = .codex, generation: Int = 1,
+                           primary: ChatHarness = .codex) throws -> PortfolioSnapshot {
     let home = fixture.home.path
     return try PortfolioSnapshot.decode(Data("""
     {"snapshot":{"mx_home":"\(home)","roots":{"state":"\(home)/state"},
       "primary":{"schema":"mx-primary-observation.v1","home":"\(home)","state":"\(home)/state",
-                 "status":"live","provider":"codex","identity_verified":true},
+                 "status":"live","provider":"\(primary.rawValue)","identity_verified":true},
       "portfolio":{"schema":"mx-portfolio.v1","tasks":[
         {"key":"\(home)#task:checkout","id":"checkout","role":"coordinator","title":"Checkout coordinator",
          "freshness":{"status":"fresh"},"observation":{"quality":"current","state":"running"},
@@ -52,7 +53,7 @@ private func writeAgentHistory(_ fixture: ChatProviderFixture, provider: ChatHar
             #"{"type":"session_meta","payload":{"id":"\#(session)"}}"#,
             #"{"type":"turn_context","payload":{"model":"fixture-review","effort":"high"}}"#,
             #"{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}}"#,
-            #"{"type":"response_item","payload":{"id":"request","type":"message","role":"user","content":[{"type":"input_text","text":"Can we ship the invoice payment change?"}]}}"#,
+            #"{"type":"response_item","payload":{"id":"request","type":"message","role":"user","content":[{"type":"input_text","text":"Is the invoice payment change ready?"}]}}"#,
             #"{"type":"response_item","payload":{"id":"tool","type":"function_call","call_id":"suite","name":"exec_command","arguments":"{\"cmd\":\"swift test --filter InvoiceTests\"}"}}"#,
             #"{"type":"response_item","payload":{"type":"function_call_output","call_id":"suite","output":"All 18 tests passed."}}"#,
             #"{"type":"response_item","payload":{"id":"reply","type":"message","role":"assistant","content":[{"type":"output_text","text":"The checkout tests pass. The approval rule still applies to invoices above the configured limit.\n\nI also checked the boundary cases. The form keeps the invoice number when the customer changes payment methods."}]}}"#,
@@ -111,6 +112,17 @@ private func writeAgentHistory(_ fixture: ChatProviderFixture, provider: ChatHar
 }
 
 extension NativeSessionTests {
+    @Test @MainActor func agentModalCopiesTheExactWorkspacePathIntoAnIsolatedPasteboard() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let original = "/private/tmp/Long workspace Café #7/日本語/with spaces/"
+        let view = HostedView(WorkspacePathButton(path: original, pasteboard: board), width: 44, height: 44)
+        defer { view.close() }
+        try await Task.sleep(for: .milliseconds(100))
+        try view.click(CGPoint(x: 22, y: 22))
+        try await view.wait(for: "path copied") { board.string(forType: .string) == original }
+    }
+
     @Test(arguments: ChatHarness.allCases)
     @MainActor func agentModalVerifiesAllProviderReceiptsAndRejectsSessionChanges(provider: ChatHarness) async throws {
         let fixture = try ChatProviderFixture()
@@ -437,5 +449,104 @@ extension NativeSessionTests {
             try await close(sheet)
         }
         try await fixture.stopOwner()
+    }
+}
+
+extension NativeSessionTests {
+    @Test(arguments: [ChatHarness.claude, .cursor])
+    @MainActor func agentModalPrimarySendRequiresSameSessionReceiptAndFreshEcho(provider: ChatHarness) async throws {
+        let fixture = try ChatProviderFixture()
+        try fixture.mark("live")
+        try fixture.mark(provider == .cursor ? "cursor-provider" : "console-provider")
+        let home = try ChatRuntime.canonicalSlashHome(fixture.home)
+        let state = home.appendingPathComponent("state")
+        let owner: ChatObject = ["pid": 42, "started": "today"]
+        let route: ChatObject = ["schema": "mx-workspace-connection.v1", "harness": provider.rawValue,
+                                "owner": owner, "home": home.path, "state": state.path, "backend": "tmux"]
+        let file = provider == .cursor ? state.appendingPathComponent(".chat-cursor-fixture-session.jsonl")
+            : home.appendingPathComponent("fixture-session.jsonl")
+        let receipt: ChatObject = ["schema": "mx-chat-activity.v1", "provider": provider.rawValue, "owner": owner,
+                                  "home": home.path, "sessionID": "fixture-session", "transcriptPath": file.path]
+        let path = state.appendingPathComponent(".chat-activity-\(provider.rawValue).json")
+        try JSONSerialization.data(withJSONObject: route).write(to: state.appendingPathComponent("workspace-connection.json"))
+        try JSONSerialization.data(withJSONObject: receipt).write(to: path)
+        try Data().write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        let controller = ChatController(environment: fixture.environment)
+        controller.configure(home: fixture.home)
+        defer { controller.configure(home: nil) }
+        try #require(await chatEventually { controller.agentPrimaryBinding?.provider == provider })
+        let destination = try #require(controller.agentPrimaryBinding)
+        let workspace = try #require(controller.home)
+        try await exercisePrimarySheet(fixture, controller: controller, provider: provider)
+        #expect(fixture.calls("primary-send").count == 2)
+        #expect(fixture.calls("turn/start").isEmpty && fixture.calls("workspace-send").isEmpty)
+        #expect(destination.requiresConsole(text: "First\nSecond", files: []))
+        #expect(destination.requiresConsole(text: String(repeating: "x", count: 513), files: []))
+        await #expect(throws: ConsoleDraft.self) {
+            try await controller.sendAgentPrimary("First\nSecond", attachments: [], to: destination, workspace: workspace)
+        }
+        #expect(fixture.calls("primary-send").count == 2)
+        try FileManager.default.removeItem(at: fixture.root.appendingPathComponent("primary-uncertain"))
+        try fixture.mark("primary-manual")
+        await #expect(throws: ConsoleDraft.self) {
+            try await controller.sendAgentPrimary("Too wide", attachments: [], to: destination, workspace: workspace)
+        }
+        if provider == .cursor {
+            // A reconnecting Cursor can draw an echo without emitting a new prompt hook.
+            // A previous, identical user message must never acknowledge this request.
+            try FileManager.default.removeItem(at: fixture.root.appendingPathComponent("primary-manual"))
+            try fixture.mark("primary-missing-echo")
+            do {
+                _ = try await destination.submitTerminal("Review the invoice", home: home, environment: fixture.environment)
+                Issue.record("A terminal receipt without a new provider echo was accepted")
+            } catch let failure as ChatFailure {
+                #expect(failure.isDeliveryUnconfirmed)
+            }
+        }
+        try FileManager.default.removeItem(at: path)
+        await #expect(throws: ChatFailure.self) {
+            _ = try await destination.submitTerminal("Stale", home: home, environment: fixture.environment)
+        }
+        #expect(fixture.calls("primary-send").count == (provider == .cursor ? 4 : 3))
+    }
+}
+
+extension NativeSessionTests {
+    @MainActor func exercisePrimarySheet(_ fixture: ChatProviderFixture, controller: ChatController,
+                                         provider: ChatHarness) async throws {
+        let destination = try #require(controller.agentPrimaryBinding)
+        let snapshot = try agentSnapshot(fixture, primary: provider)
+        let model = GraphModel(snapshot)
+        let root = GraphAgentSelection(node: try #require(model.byID[GraphModel.rootID]))
+        let panel = AgentModal(selection: root, current: root.node, model: model,
+                               snapshot: snapshot, readOnly: false, stale: false, submitted: [],
+                               send: { _, _, _ in Issue.record("Wrong transport") },
+                               answer: { _, _ in Issue.record("Unexpected answer") }, focus: {}, openTask: nil)
+            .environmentObject(controller).environment(PortfolioStore(preview: true))
+        let view = HostedView(panel, width: 868, height: 560)
+        defer { view.close() }
+        func editor() -> NSTextView? {
+            view.views(NSTextView.self).first { $0.accessibilityIdentifier() == "graph-composer" && $0.isEditable }
+        }
+        try await view.wait(for: "ready provider editor") { root.primaryBinding == destination && editor() != nil }
+        func send(_ text: String) async throws {
+            let input = try #require(editor())
+            input.insertText(text, replacementRange: NSRange(location: 0, length: input.string.utf16.count))
+            try await Task.sleep(for: .milliseconds(80))
+            view.host.layoutSubtreeIfNeeded()
+            let frame = input.convert(input.bounds, to: view.host)
+            try view.click(CGPoint(x: frame.maxX + 23, y: frame.minY + 17))
+        }
+        try await send("Review the invoice")
+        try await view.wait(for: "new user echo and provider reply") {
+            controller.messages.last?.text == "Received Review the invoice" && !root.hasDraft
+        }
+        if provider == .pi { return }
+        try fixture.mark("primary-uncertain")
+        try await send("Leave this draft")
+        try await view.wait(for: "unconfirmed submission") { root.reviewRequired && !controller.sendingMessage }
+        #expect(root.draft.text == "Leave this draft")
+        #expect(fixture.calls("primary-send").count == 2)
     }
 }

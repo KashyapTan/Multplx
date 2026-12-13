@@ -174,6 +174,8 @@ final class ChatController: ObservableObject {
     private var startupFailure: StartupFailure?
     private var transcript = ChatTranscript()
     private var providerActivity: ProviderActivitySource.Snapshot?
+    @Published private(set) var agentPrimaryBinding: AgentPrimaryBinding?
+    @Published private(set) var providerTelemetry = ChatSessionTelemetry()
     private var rolloutMessages: [ChatMessage] = []
     private var firstVisibleMessageID: String?
     private var nativeHistoryKind: NativeHistoryKind = .items
@@ -1115,13 +1117,47 @@ final class ChatController: ObservableObject {
     }
 
     /// Only identity fields, independent of activity updates and the current Pi leaf.
-    var primarySessionID: String? { target?.thread ?? providerActivity?.source.session }
+    var primarySessionID: String? { target?.thread ?? agentPrimaryBinding?.session ?? providerActivity?.source.session }
 
     var providerUsage: ProviderActivitySource.Usage? { providerActivity?.usage }
 
     var agentConsoleDestination: AgentConsoleDestination? {
         guard let provider = primaryProvider, provider != .codex else { return nil }
-        return AgentConsoleDestination(connection: replayConnection, provider: provider, session: primarySessionID)
+        return AgentConsoleDestination(connection: replayConnection, provider: provider, binding: agentPrimaryBinding)
+    }
+
+    func sendAgentPrimary(_ text: String, attachments: [ChatAttachment], to destination: AgentPrimaryBinding,
+                          workspace: URL) async throws {
+        guard !sendingMessage, !changingConversation, !changingNativeSettings, let home, home == workspace,
+              primaryProvider == destination.provider, agentPrimaryBinding == destination, destination.supportsSend,
+              !SlashInvocation.isCommand(text) else {
+            throw WorkspaceFailure("The agent session changed or is busy. Check the conversation.")
+        }
+        let input = try ChatInput(text, attachments: attachments)
+        let message = try input.renderedText(nativeImages: false)
+        guard !input.isEmpty else { return }
+        sendingMessage = true
+        defer { sendingMessage = false }
+        if destination.provider == .pi {
+            guard let session = try await ProviderNativeSession.connect(provider: .pi, home: home, environment: environment),
+                  self.home == home, agentPrimaryBinding == destination else {
+                throw WorkspaceFailure("The Pi session changed. Reopen the conversation.")
+            }
+            try await session.send(message, to: destination)
+        } else {
+            let expected = agentConsoleDestination
+            let direct = !destination.requiresConsole(text: text, files: attachments)
+            let submitted = direct ? try await destination.submitTerminal(message, home: home, environment: environment) : false
+            if !submitted {
+                guard let expected, self.home == home, agentConsoleDestination == expected else {
+                    throw WorkspaceFailure("The selected console changed. Reopen its conversation.")
+                }
+                throw ConsoleDraft(text: message, destination: expected)
+            }
+        }
+        if self.home == home, agentPrimaryBinding == destination {
+            await observeProviderActivity(destination.provider, home: home)
+        }
     }
 
     func agentConsoleCommand(for destination: AgentConsoleDestination) async throws -> ConsoleCommand {
@@ -1446,7 +1482,11 @@ final class ChatController: ObservableObject {
         }
     }
 
-    private func clearProviderActivity() {
+    private func clearProviderActivity(retainingBinding: Bool = false) {
+        if !retainingBinding, agentPrimaryBinding != nil {
+            agentPrimaryBinding = nil
+            providerTelemetry = ChatSessionTelemetry()
+        }
         guard providerActivity != nil else { return }
         providerActivity = nil
         resetMessageHistory()
@@ -1454,19 +1494,31 @@ final class ChatController: ObservableObject {
 
     private func observeProviderActivity(_ provider: ChatHarness, home: URL) async {
         let source: ProviderActivitySource?
+        let binding: AgentPrimaryBinding?
+        var telemetry = ChatSessionTelemetry()
         if provider == .pi {
             let pi = try? await ProviderNativeSession.connect(provider: provider, home: home, environment: environment)
-            source = try? await pi?.activitySource()
+            let activity = try? await pi?.activity()
+            source = activity?.source
+            if let activity { telemetry = activity.telemetry }
+            binding = pi?.agentBinding
         } else {
             source = ProviderActivitySource.hook(provider, home: home)
+            binding = source.map { AgentPrimaryBinding(provider: provider, session: $0.session,
+                                                       generation: $0.generation, supportsSend: true) }
         }
         guard !Task.isCancelled, self.home == home, primaryProvider == provider else { return }
-        guard let source else { clearProviderActivity(); return }
+        if binding != agentPrimaryBinding {
+            clearProviderActivity()
+            agentPrimaryBinding = binding
+        }
+        if telemetry != providerTelemetry { providerTelemetry = telemetry }
+        guard let source else { clearProviderActivity(retainingBinding: true); return }
         let previous = providerActivity
         let snapshot = await Task.detached(priority: .utility) { source.read(previous: previous) }.value
-        guard !Task.isCancelled, self.home == home, primaryProvider == provider else { return }
+        guard !Task.isCancelled, self.home == home, primaryProvider == provider, binding == agentPrimaryBinding else { return }
         guard let snapshot, provider == .pi || ProviderActivitySource.hook(provider, home: home) == source
-        else { clearProviderActivity(); return }
+        else { clearProviderActivity(retainingBinding: true); return }
         installProviderActivity(snapshot)
     }
 

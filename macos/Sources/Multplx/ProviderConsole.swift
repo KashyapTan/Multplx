@@ -156,6 +156,7 @@ struct ProviderConsole: View {
 struct ProviderTranscript: View {
     @ObservedObject var controller: ChatController
     let provider: ChatHarness
+    var restoreAttachments = false
     @State private var anchor: ChatMessage.ID?
 
     var body: some View {
@@ -164,7 +165,8 @@ struct ProviderTranscript: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 19) {
-                        ChatMessageRows(messages: controller.messages, assistant: provider.displayName)
+                        let rows = restoreAttachments ? controller.messages.map(AgentConversation.restoreAttachments) : controller.messages
+                        ChatMessageRows(messages: rows, assistant: provider.displayName)
                     }
                     .chatConversationColumn(inset: 0)
                     .padding(.vertical, 12)

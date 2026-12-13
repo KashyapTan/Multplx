@@ -297,7 +297,11 @@ Answering a task question requires a current snapshot so the app can confirm tha
   Unsent text and attachments stay with their original recipient while the workspace is open.
   If the session changes, copy or clear that draft before reopening the agent.
   Model, permission and slash-command controls remain in Chat.
-  For a Claude, Cursor or Pi primary, finish sending in the existing provider console.
+  Codex uses the connected Chat session. A supported trusted Pi session confirms a message through its private native control.
+  Claude and Cursor can submit one short line through a verified, empty tmux composer. Multplx checks the staged text and waits for the same session to report your message.
+  Longer messages, attachments for those terminals, older Pi sessions and unsupported terminal states require manual review in the existing console.
+  If submission cannot be confirmed, check the transcript and the provider’s composer before enabling another send.
+  **Copy path** in Details copies the selected workspace folder.
   Worker history requires a matching task, owner, attempt, brief and provider session.
   Older launches or missing provider hooks may leave no verified transcript.
   Managed agents with a verified route can also receive messages in their worker conversation in Chat.
