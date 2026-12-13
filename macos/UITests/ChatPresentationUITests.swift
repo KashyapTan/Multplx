@@ -357,6 +357,7 @@ final class ChatUITests: WorkspaceUITestCase {
 
         // Compare the same clear title-bar area between the tabs and the
         // action buttons, leaving Chat's distinct sidebar background intact.
+        var chatBackground: NSColor?
         func checkTitleBar(_ state: String) throws {
             let shot = window.screenshot()
             captureChat(shot, name: "\(state) · \(appearance) · title bar")
@@ -368,9 +369,16 @@ final class ChatUITests: WorkspaceUITestCase {
             let x = Int(((tab.maxX + history.minX) / 2 - bounds.minX) * scale)
             let y = Int((tab.midY - bounds.minY) * scale)
             let color = try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
-            for component in [color.redComponent, color.greenComponent, color.blueComponent] {
-                XCTAssertEqual(component, dark ? 23.0 / 255 : 1, accuracy: 0.012, state)
+            // Use Chat's empty right margin as the reference to account for
+            // the display profile applied to screenshots on each runner.
+            if chatBackground == nil {
+                let margin = bitmap.pixelsWide - Int(16 * scale)
+                chatBackground = bitmap.colorAt(x: margin, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB)
             }
+            let reference = try XCTUnwrap(chatBackground)
+            XCTAssertEqual(color.redComponent, reference.redComponent, accuracy: 0.008, state)
+            XCTAssertEqual(color.greenComponent, reference.greenComponent, accuracy: 0.008, state)
+            XCTAssertEqual(color.blueComponent, reference.blueComponent, accuracy: 0.008, state)
         }
 
         checkChatHeader()
