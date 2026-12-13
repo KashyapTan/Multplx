@@ -5521,7 +5521,17 @@ fn run_spawn(args: &[OsString]) -> i32 {
         }
         let (skill_projects, origin) = if request.private_home && request.output != "implementation"
         {
-            (skills::registered(&request.home)?, None)
+            // A private catalog can outlive a domain revision. Only expose
+            // projects still bound to this coordinator or standing worker.
+            let binding = request.binding.as_ref();
+            let domain = binding
+                .and_then(|b| b.domain.as_ref())
+                .map(|d| d.projects.as_slice());
+            let projects = match (domain, binding.and_then(|b| b.project.as_ref())) {
+                (None, Some(project)) => vec![project.canonical_path.clone()],
+                (scope, _) => skills::registered(&request.home, scope)?,
+            };
+            (projects, None)
         } else if let Some(project) = request.binding.as_ref().and_then(|b| b.project.as_ref()) {
             (
                 vec![actor_worktree.clone()],

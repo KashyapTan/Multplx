@@ -38,10 +38,11 @@ enum Action {
     Disable { id: String },
 }
 
-pub(super) fn registered(home: &Path) -> Result<Vec<PathBuf>, String> {
+pub(super) fn registered(home: &Path, domain: Option<&[String]>) -> Result<Vec<PathBuf>, String> {
     Ok(multplx_domain::project_registry::read_catalog(home)?
         .projects
         .into_iter()
+        .filter(|p| domain.is_none_or(|ids| ids.contains(&p.project_id)))
         .flat_map(|p| p.checkouts.into_iter().map(|c| c.canonical_path))
         .collect())
 }
@@ -80,7 +81,7 @@ fn execute(options: &Options, runtime: &Path, default_home: &Path) -> Result<Cat
         }
         vec![path.canonicalize().map_err(|e| e.to_string())?]
     } else {
-        registered(home).unwrap_or_else(|_| {
+        registered(home, None).unwrap_or_else(|_| {
             warnings.push("Project registry unavailable. Showing home and global skills.".into());
             vec![]
         })
@@ -155,4 +156,37 @@ pub(crate) fn run(args: &[OsString]) -> i32 {
         println!("{}", catalog.notice);
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coordinator_uses_only_current_domain_references_in_its_private_catalog() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        std::fs::create_dir(home.join("data")).unwrap();
+        let projects = ["stale", "current"].map(|id| {
+            serde_json::json!({
+                "project_id": id, "display_name": id, "aliases": [],
+                "common_git_identity": id, "remote": null, "publication": "local",
+                "checkouts": [{
+                    "checkout_id": id, "canonical_path": home.join(id), "checkout_identity": id,
+                    "common_git_dir": home.join(id).join(".git"), "ownership": "user-owned"
+                }]
+            })
+        });
+        let catalog = serde_json::json!({
+            "schema_version": multplx_domain::project_registry::PROJECT_SCHEMA_VERSION,
+            "projects": projects
+        });
+        std::fs::write(home.join("data/projects.json"), catalog.to_string()).unwrap();
+        assert_eq!(registered(home, None).unwrap().len(), 2);
+        assert_eq!(
+            registered(home, Some(&["current".into()])).unwrap(),
+            [home.join("current")]
+        );
+        assert!(registered(home, Some(&[])).unwrap().is_empty());
+    }
 }

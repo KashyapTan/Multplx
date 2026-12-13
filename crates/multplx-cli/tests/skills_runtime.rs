@@ -432,3 +432,62 @@ fn invalid_worker_scope_and_linked_preferences_do_not_fall_back_to_unscoped_data
     assert_eq!(fs::read_to_string(external).unwrap(), r#"{"disabled":[]}"#);
     assert!(!root.join("home/config/skills").exists());
 }
+
+#[test]
+fn coordinator_preserves_peer_skills_but_inherits_shared_restrictions() {
+    let temp = fixture();
+    let base = temp.path().canonicalize().unwrap();
+    let a = base.join("project");
+    let b = base.join("other");
+    create(&base, "user/.agents/skills", "shared");
+    for root in ["project/.agents/skills", "other/.agents/skills"] {
+        create(&base, root, "local");
+    }
+    fs::create_dir_all(a.join(".claude")).unwrap();
+    fs::write(
+        a.join(".claude/settings.json"),
+        r#"{"skillOverrides":{"shared":"off","local":"off"}}"#,
+    )
+    .unwrap();
+    let lookup = |projects: &[&Path]| -> Value {
+        serde_json::from_str(&success(
+            command(&base)
+                .env("MX_TASK_ID", "coordinator")
+                .env(
+                    "MX_SKILL_SCOPE",
+                    serde_json::json!([projects, null]).to_string(),
+                )
+                .args(["skills", "list", "--json"])
+                .output()
+                .unwrap(),
+        ))
+        .unwrap()
+    };
+    for projects in [[a.as_path(), b.as_path()], [b.as_path(), a.as_path()]] {
+        let catalog = lookup(&projects);
+        assert_eq!(skill(&catalog, "shared")["enabled"], false);
+        let local = catalog["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["name"] == "local")
+            .collect::<Vec<_>>();
+        assert_eq!(local.len(), 2);
+        for row in local {
+            assert_eq!(row["enabled"], row["project"] == serde_json::json!(b));
+        }
+    }
+    let restricted = lookup(&[&a]);
+    assert_eq!(skill(&restricted, "local")["enabled"], false);
+    assert_eq!(skill(&restricted, "shared")["enabled"], false);
+    let independent = lookup(&[&b]);
+    assert_eq!(skill(&independent, "local")["enabled"], true);
+    assert_eq!(skill(&independent, "shared")["enabled"], true);
+    fs::create_dir_all(base.join("runtime/.claude")).unwrap();
+    fs::write(
+        base.join("runtime/.claude/settings.json"),
+        r#"{"skillOverrides":{"local":"off"}}"#,
+    )
+    .unwrap();
+    assert_eq!(skill(&lookup(&[&b]), "local")["enabled"], false);
+}

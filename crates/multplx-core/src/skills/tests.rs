@@ -1,3 +1,4 @@
+use super::launch::RuleScope;
 use super::*;
 use std::os::unix::fs::{PermissionsExt, symlink};
 
@@ -197,7 +198,7 @@ fn launch_scopes_preserve_paths_without_mixing_worktree_revisions() {
     )
     .unwrap();
     let mut restricted = current();
-    restricted.apply_native("Codex", &native, None, None);
+    restricted.apply_native("Codex", &native, RuleScope::Universal, None);
     assert!(!restricted.context().contains("User library"));
     assert!(
         !restricted
@@ -209,8 +210,8 @@ fn launch_scopes_preserve_paths_without_mixing_worktree_revisions() {
     );
     fs::write(native.join("config.toml"), "[").unwrap();
     fs::write(native.join("settings.json"), "{").unwrap();
-    restricted.apply_native("Codex", &native, None, None);
-    restricted.apply_native("Claude", &native, None, None);
+    restricted.apply_native("Codex", &native, RuleScope::Universal, None);
+    restricted.apply_native("Claude", &native, RuleScope::Universal, None);
     assert!(restricted.warnings.len() >= 3);
     original.set_enabled(&home, &id, true).unwrap();
     assert!(current().context().contains("actual worktree revision"));
@@ -283,7 +284,11 @@ fn project_filters_affect_launch_context_and_pi_arguments_only_inside_assignment
         catalog.apply_native(
             "Claude",
             &config,
-            (!assignment).then_some(a.as_path()),
+            if assignment {
+                RuleScope::Assignment(&a)
+            } else {
+                RuleScope::Checkout(&a)
+            },
             None,
         );
         let master = catalog.project("pi", &a, None).unwrap();
@@ -294,7 +299,25 @@ fn project_filters_affect_launch_context_and_pi_arguments_only_inside_assignment
         );
         assert!(master.context.contains("Other capability"));
         assert!(!master.context.contains("Local capability"));
-        assert_eq!(master.context.contains("Different capability"), !assignment);
+        assert!(master.context.contains("Different capability"));
+        let path = |project: &Path| {
+            project
+                .join(".agents/skills/local/SKILL.md")
+                .display()
+                .to_string()
+        };
+        assert!(master.arguments.contains(&path(&b)));
+        assert!(!master.arguments.contains(&path(&a)));
+        let context_row = master
+            .context
+            .lines()
+            .find(|s| s.contains("Different capability"))
+            .unwrap();
+        let item: serde_json::Value = serde_json::from_str(context_row).unwrap();
+        assert_eq!(item["project"], serde_json::json!(b));
+        // Global/runtime rules still take precedence over both projects.
+        catalog.apply_native("Claude", &config, RuleScope::Universal, None);
+        assert!(!catalog.context().contains("Different capability"));
     }
 }
 
@@ -386,7 +409,7 @@ fn linked_native_restrictions_apply_without_mutating_their_source() {
         "Sensitive operations",
     );
     let mut catalog = Catalog::scan(home, home, &[], vec![], None).unwrap();
-    catalog.apply_native("Claude", home, None, None);
+    catalog.apply_native("Claude", home, RuleScope::Universal, None);
     assert!(!catalog.skills[0].available);
     assert!(!catalog.context().contains("Sensitive operations"));
     assert_eq!(fs::read_to_string(file).unwrap(), rules);

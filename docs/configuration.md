@@ -81,6 +81,10 @@ Remote skills, provider plugins, package registries and nonstandard search roots
 Use `multplx skills disable ID` or `multplx skills enable ID` with the ID from the list.
 The home stores these choices in `config/skills.json`.
 A project worker reads its assigned worktree using checkout-relative preferences.
+A coordinator sees project skills from the checkouts in its assigned domain.
+Each checkout's provider restrictions apply to its own skills and to shared skills in that assignment.
+Other checkouts retain their own same-name skills for use by exact path within that checkout.
+Runtime and user-level rules apply across all checkouts.
 The root home shares its catalog with managed scoped coordinators and nested workers.
 Active sessions can check current choices with `mx skills list --json`.
 Relaunch for native changes and a fresh startup catalog.
