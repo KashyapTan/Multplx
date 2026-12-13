@@ -345,7 +345,9 @@ To supply an already parameterized Cursor model, leave effort at `default`.
 - Fresh managed launches use `worker` for implementation, review and scoped coordination.
   Only the `researcher` role uses the research choice, falling back to `worker`.
   The accepted role controls selection even when the output kind is `report`.
-  Without these settings, the existing harness files below still apply.
+  Standing coordinators read current inherited choices through the verified root task record when they delegate fresh work.
+  Clearing a choice restores the next fallback immediately, including each home’s own legacy harness settings.
+  Excluding `models.json` from `MX_INHERITABLE_CONFIG` keeps model preferences local to each home.
 - A user can request a different model in chat for a single assignment.
   The assigning agent supplies the provider and model together to `mx spawn`, for example `--harness claude --model opus --effort high`.
   An explicit harness clears both saved fields for that assignment.

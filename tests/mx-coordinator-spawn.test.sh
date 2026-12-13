@@ -365,6 +365,38 @@ test_stopped_idea_domain_binds_project_and_restarts_new_generation() {
     cat "$worker_mcp"
     fail 'nested worker report MCP crossed its coordinator parent or lost installed runtime identity'
   }
+  # The coordinator remains alive while edits replace and clear the root defaults.
+  # No private home refresh or separate launch is performed between assignments.
+  local name expected
+  printf '%s\n' '{"researcher":{"harness":"pi","model":"stale","effort":"high"}}' > "$private_home/config/models.json"
+  printf '%s\n' 'codex' > "$private_home/config/subagent-harness"
+  run_mx models set '{"researcher":{"harness":"claude","model":"new-choice","effort":"medium"}}' >/dev/null || fail 'update research choice'
+  for name in fresh-research fresh-research cleared-research; do
+    mkdir -p "$private_home/data/$name"
+    printf '%s\n' 'Research the selected project' > "$private_home/data/$name/brief.md"
+    MX_ROOT_OVERRIDE="$RUNTIME" MX_HOME="$private_home" MX_ROOT_HOME="$TMP_ROOT/unrelated" \
+      MX_STATE_OVERRIDE="$private_home/state" MX_DATA_OVERRIDE="$private_home/data" \
+      MX_PROJECTS_OVERRIDE="$private_home/projects" MX_CONFIG_OVERRIDE="$private_home/config" \
+      MX_REPORT_STATE_OVERRIDE="$HOME_DIR/state" MX_TASK_ID=research \
+      MX_ATTEMPT_ID="$attempt_id" MX_ATTEMPT_GENERATION="$attempt_generation" \
+      MX_BRIEF_REVISION="$brief_revision" MX_SPAWN_NO_GUARD=1 MX_FAKE_TMUX_LOG="$TMUX_LOG" \
+      TMPDIR="$TASK_TMP" MX_HEADROOM_API_CAPACITY=0 MX_HEADROOM_SKIP_QUEUE=0 \
+      PATH="$FAKEBIN:$PATH" "$MX_RUST_BIN" spawn "$name" "$selected" \
+        --role researcher --output report --request-id "$name" --backend tmux >/dev/null \
+        || fail 'standing coordinator nested research dispatch failed'
+    expected="$HOME_DIR/state/.dispatch-queue/$name.request"
+    if [ "$name" = fresh-research ]; then
+      assert_grep 'harness=claude' "$expected" 'research default did not refresh or replay correctly'
+      assert_grep 'model=new-choice' "$expected" 'coordinator used a stale research model'
+      run_mx models set '{}' >/dev/null || fail 'clear research choice'
+    else
+      assert_grep 'harness=codex' "$expected" 'cleared root retained a stale provider'
+      assert_grep 'model=default' "$expected" 'cleared root retained a stale model'
+    fi
+  done
+  for name in fresh-research cleared-research; do
+    run_mx headroom --queue-cancel "$name" >/dev/null || fail 'nested research fixture cleanup'
+  done
   pass 'stopped idea domain binds a canonical project and restarts at the revised generation'
 }
 

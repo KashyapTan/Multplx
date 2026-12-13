@@ -181,6 +181,11 @@ fn allowlist() -> Result<Vec<String>, InheritanceError> {
     allowlist_from(&raw)
 }
 
+/// Use the same configured allowlist for direct reads and seeded snapshots.
+pub fn inherits(item: &str) -> Result<bool, InheritanceError> {
+    Ok(allowlist()?.iter().any(|name| name == item))
+}
+
 fn bytes_equal(left: &Path, right: &Path) -> bool {
     fs::read(left)
         .ok()

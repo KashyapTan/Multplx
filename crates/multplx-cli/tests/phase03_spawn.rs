@@ -1722,6 +1722,59 @@ esac
             .env("CODEX_THREAD_ID", "terminal-thread")
             .env("CODEX_SESSION_ID", "terminal-session"),
     );
+    // The parent changes its choices after the standing worker has launched.
+    // Verify read-only discovery, including opt-out and stale ancestry.
+    let nested = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_mx"));
+        let attempt = task.attempt.as_ref().unwrap();
+        cmd.env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("MX_HOME", &f.project)
+            .env("MX_ROOT_OVERRIDE", &f.home)
+            .env("MX_ROOT_HOME", f.fake.join("unrelated"))
+            .env("MX_TASK_ID", "task")
+            .env("MX_REPORT_STATE_OVERRIDE", f.home.join("state"))
+            .env("MX_ATTEMPT_ID", &attempt.id)
+            .env("MX_ATTEMPT_GENERATION", attempt.generation.to_string())
+            .env("MX_BRIEF_REVISION", attempt.brief_revision.to_string())
+            .args(args);
+        cmd
+    };
+    let child = f.project.join("config/models.json");
+    fs::copy(f.home.join("config/models.json"), &child).unwrap();
+    let stale = fs::read(&child).unwrap();
+    fs::write(
+        f.home.join("config/models.json"),
+        r#"{"worker":{"harness":"claude","model":"fresh","effort":"medium"}}"#,
+    )
+    .unwrap();
+    let query = ["models", "get"];
+    let current = success(&mut nested(&query));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&current.stdout).unwrap()["worker"]["model"],
+        "fresh"
+    );
+    assert_eq!(
+        success(&mut nested(&["harness", "subagent"])).stdout,
+        b"claude\n"
+    );
+    assert_eq!(
+        success(nested(&["harness", "subagent"]).env("MX_INHERITABLE_CONFIG", "subagent-harness"))
+            .stdout,
+        b"pi\n"
+    );
+    assert!(
+        !run(nested(&query).env("MX_ATTEMPT_ID", "stale"))
+            .status
+            .success()
+    );
+    fs::write(f.home.join("config/models.json"), "{}").unwrap();
+    fs::write(f.project.join("config/subagent-harness"), "cursor").unwrap();
+    assert_eq!(
+        success(&mut nested(&["harness", "subagent"])).stdout,
+        b"cursor\n"
+    );
+    assert_eq!(fs::read(&child).unwrap(), stale);
     let actual = fs::read_to_string(f.project.join("provider-context")).unwrap();
     let lines = actual.lines().collect::<Vec<_>>();
     assert_eq!(

@@ -3694,6 +3694,7 @@ fn run_spawn(args: &[OsString]) -> i32 {
         let defaults = if explicit.is_none() {
             match models::worker_defaults(
                 &config,
+                None,
                 &settings,
                 "sub-orchestrator",
                 true,
@@ -7383,7 +7384,7 @@ fn run_harness(args: &[OsString]) -> i32 {
     let worker = if args.is_empty() {
         None
     } else {
-        match multplx_core::model_selection::defaults::Defaults::load(&config) {
+        match models::active_defaults(&config, None) {
             Ok(choices) => choices.worker,
             Err(error) => {
                 eprintln!("error: {error}");

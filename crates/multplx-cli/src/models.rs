@@ -1,6 +1,6 @@
 //! The same home-scoped choices serve Settings, the launcher and dispatch.
 use multplx_backend::harness::HarnessConfig;
-use multplx_backend::headroom::QueueRecord;
+use multplx_backend::headroom::{HeadroomPaths, QueueRecord};
 use multplx_core::model_selection::defaults::{Defaults, Selection};
 use multplx_domain::lifecycle::{spawn::Request, subagent_model};
 use std::{ffi::OsString, path::Path};
@@ -34,7 +34,7 @@ pub(crate) fn run(args: &[OsString]) -> i32 {
 fn command(config: &Path, args: &[OsString]) -> Result<Defaults, String> {
     let parse = |value: &OsString| Defaults::parse(value.as_encoded_bytes());
     let (desired, expected) = match args {
-        [get] if get == "get" => return Defaults::load(config),
+        [get] if get == "get" => return active_defaults(config, None),
         [set, json] if set == "set" => (parse(json)?, None),
         [set, json, flag, previous] if set == "set" && flag == "--expected" => {
             (parse(json)?, Some(parse(previous)?))
@@ -45,14 +45,42 @@ fn command(config: &Path, args: &[OsString]) -> Result<Defaults, String> {
     Ok(desired)
 }
 
+/// Standing homes keep a launch-time snapshot. Read a fresh inherited choice
+/// only via the same validated task ancestry used for shared admission.
+/// Never use an ambient MX_ROOT_HOME, or redirect a local settings write.
+pub(crate) fn active_defaults(
+    config: &Path,
+    verified: Option<&HeadroomPaths>,
+) -> Result<Defaults, String> {
+    if std::env::var_os("MX_TASK_ID").is_some_and(|task| !task.is_empty())
+        && multplx_domain::inheritance::inherits("models.json")
+            .map_err(|error| error.to_string())?
+    {
+        let resolved;
+        let paths = match verified {
+            Some(paths) => paths,
+            None => {
+                resolved = super::shared_headroom_paths()?;
+                &resolved
+            }
+        };
+        let home = super::active_paths().1;
+        if std::fs::canonicalize(&home).unwrap_or(home) != paths.root_home {
+            return Defaults::load(&paths.config);
+        }
+    }
+    Defaults::load(config)
+}
+
 pub(crate) fn worker_defaults(
     config: &Path,
+    verified: Option<&HeadroomPaths>,
     settings: &HarnessConfig,
     role: &str,
     private: bool,
     fallback: &str,
 ) -> Result<Selection, String> {
-    if let Some(selected) = Defaults::load(config)?.assignment(role) {
+    if let Some(selected) = active_defaults(config, verified)?.assignment(role) {
         return Ok(selected.clone());
     }
     Ok(Selection {
@@ -143,6 +171,7 @@ pub(crate) fn apply_worker(
             Some(value) => value,
             None => worker_defaults(
                 config,
+                Some(paths),
                 settings,
                 &request.role,
                 request.private_home,
