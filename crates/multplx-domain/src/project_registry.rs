@@ -985,13 +985,7 @@ pub fn repair_checkout(
     checkout.canonical_path.clone_from(&observed.canonical_path);
     checkout.common_git_dir.clone_from(&observed.common_git_dir);
     let ownership = checkout.ownership;
-    catalog.validate()?;
-    multplx_core::filesystem::atomic_replace(
-        data.join("projects.json"),
-        &serde_json::to_vec_pretty(&catalog).map_err(|e| e.to_string())?,
-        0o600,
-    )
-    .map_err(|e| e.to_string())?;
+    catalog.save(&data)?;
     Ok(ProjectBinding {
         ownership,
         ..observed
@@ -1190,6 +1184,14 @@ mod identity_tests {
         let moved = root.join("moved");
         fs::rename(&config, &moved).unwrap();
         assert!(resolve_group(&home, "store").is_err());
+        let repaired = repair_checkout(&home, &second.checkout_id, &moved).unwrap();
+        assert_eq!(repaired.checkout_id, second.checkout_id);
+        assert_eq!(
+            resolve_group(&home, "store").unwrap(),
+            vec![first.clone(), repaired]
+        );
+        // Disconnected locations can still be removed without touching files.
+        fs::rename(&moved, &config).unwrap();
         edit(GroupChange::Remove(&second.checkout_id)).unwrap();
         edit(GroupChange::Rename("Checkout")).unwrap();
         assert_eq!(
@@ -1205,7 +1207,7 @@ mod identity_tests {
         );
         change_group(&home, "Checkout", GroupChange::Delete).unwrap();
         assert!(read_catalog(&home).unwrap().groups.is_empty());
-        assert!(app.join("file").exists() && moved.join("file").exists());
+        assert!(app.join("file").exists() && config.join("file").exists());
     }
 
     fn catalog_record(path: &Path) -> ProjectRecord {
