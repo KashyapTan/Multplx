@@ -136,6 +136,57 @@ final class ChatUITests: WorkspaceUITestCase {
     }
 
     @MainActor @objc
+    func testChatFollowsConsecutiveRepliesUntilScrollingUp() throws {
+        let app = try launch(demo: false, connectedChat: true)
+        let window = app.windows["Multplx"]
+        let first = window.staticTexts["Previous response"]
+        XCTAssertTrue(first.waitForExistence(timeout: 20))
+        resizeWorkspace(window: window, toWidth: 850)
+        let editor = chatElement("chat-composer", in: window)
+        let composer = chatElement("chat-composer-container", in: window)
+        let header = window.buttons["chat-sidebar-toggle"]
+
+        func assertVisible(_ text: XCUIElement) {
+            let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard text.exists else { return false }
+                let frame = text.frame
+                return !frame.isEmpty && frame.minY >= header.frame.maxY && frame.maxY < composer.frame.minY
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 8), .completed)
+        }
+
+        func send(_ message: String) {
+            editor.click()
+            editor.typeText(message)
+            window.buttons["chat-composer-send"].click()
+        }
+
+        // Cross the first overflow and send again without changing recipients.
+        for round in 1...4 {
+            send("Orchestrator round \(round)")
+            assertVisible(window.staticTexts["Reply to Orchestrator round \(round)"])
+        }
+        captureChat(window.screenshot(), name: "Chat · consecutive replies above composer")
+        window.scroll(byDeltaX: 0, deltaY: 1500)
+        assertVisible(first)
+        let readingPosition = first.frame.minY
+        send("Orchestrator round 5")
+        XCTAssertEqual(editor.value as? String, "")
+        XCTAssertEqual(first.frame.minY, readingPosition, accuracy: 2)
+        window.scroll(byDeltaX: 0, deltaY: -1500)
+        assertVisible(window.staticTexts["Reply to Orchestrator round 5"])
+        send("Stream a long report")
+        assertVisible(window.staticTexts["End of the report."])
+        send("Orchestrator round 6")
+        let latest = window.staticTexts["Reply to Orchestrator round 6"]
+        assertVisible(latest)
+        app.buttons["workspace-tab-tasks"].click()
+        app.buttons["workspace-tab-chat"].click()
+        assertVisible(latest)
+        captureChat(window.screenshot(), name: "Chat · short reply after a long stream")
+    }
+
+    @MainActor @objc
     func testChatLoadsEarlierMessagesInOrder() throws {
         let app = try launch(demo: false, connectedChat: true, extraEnvironment: ["MX_TEST_NATIVE_OLDER_PAGE": "1"])
         let window = app.windows["Multplx"]

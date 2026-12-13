@@ -329,6 +329,17 @@ def proxy():
                            token_usage(turn_id, used=41_000),
                            event("turn/completed", turn={"id": turn_id}),
                            respond(request, turn={"id": turn_id, "status": "completed"})]
+            elif message == "Stream a long report":
+                replies = [event("turn/started", turn={"id": turn_id}),
+                           event("item/completed", item=user(turn_id, message))]
+                for section in range(1, 25):
+                    paragraph = f"Section {section}. " + "A line of the streamed report. " * 12
+                    replies.append(event("item/agentMessage/delta", turnId=turn_id,
+                                         itemId=turn_id + "-reply", delta=paragraph + "\n\n"))
+                replies.extend([event("item/agentMessage/delta", turnId=turn_id,
+                                      itemId=turn_id + "-reply", delta="End of the report."),
+                                event("turn/completed", turn={"id": turn_id}),
+                                respond(request, turn={"id": turn_id, "status": "completed"})])
             elif message.startswith("Orchestrator round "):
                 replies = [event("turn/started", turn={"id": turn_id}),
                            event("item/completed", item=user(turn_id, message)),

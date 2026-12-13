@@ -297,13 +297,25 @@ struct ChatMessageGroup: Identifiable {
 struct ChatMessageRows<Actions: View>: View {
     let messages: [ChatMessage]
     var assistant: String = "Multplx"
+    var lazyHistorySpacing: CGFloat?
     @ViewBuilder var actions: (ChatMessage) -> Actions
 
     var body: some View {
-        ForEach(ChatMessageGroup.rows(messages)) { group in
-            ChatMessageView(group: group, assistant: assistant) {
-                actions(group.first)
+        let groups = ChatMessageGroup.rows(messages)
+        // Measure the latest six groups (typically three turns) exactly. Estimating a
+        // multi-screen reply can hide the next turn. Keep older history lazy.
+        let recent = lazyHistorySpacing == nil ? groups[...] : groups.suffix(6)
+        if let lazyHistorySpacing, recent.startIndex > 0 {
+            LazyVStack(alignment: .leading, spacing: lazyHistorySpacing) {
+                ForEach(groups[..<recent.startIndex], content: row)
             }
+        }
+        ForEach(recent, content: row)
+    }
+
+    private func row(_ group: ChatMessageGroup) -> some View {
+        ChatMessageView(group: group, assistant: assistant) {
+            actions(group.first)
         }
     }
 }

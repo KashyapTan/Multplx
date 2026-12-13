@@ -71,7 +71,6 @@ struct ChatView: View {
     @State private var newChatConfirmation: ChatController.ManagedConversation?
     @State private var newChatUnavailable: String?
     @State private var earlierAnchor: ChatMessage.ID?
-    @State private var isReadingEarlier = false
 
     private var selectedHarness: ChatHarness? {
         if let chosenHarness, controller.detectedHarnesses.contains(chosenHarness) { return chosenHarness }
@@ -265,6 +264,7 @@ struct ChatView: View {
 
     private var conversation: some View {
         let displayed = controller.primaryDisplayMessages
+        let rowSpacing: CGFloat = 24
         return GeometryReader { geometry in
             ScrollViewReader { proxy in
                 ScrollView {
@@ -272,7 +272,7 @@ struct ChatView: View {
                         emptyConversation
                             .frame(minHeight: geometry.size.height)
                     } else {
-                        LazyVStack(alignment: .leading, spacing: 24) {
+                        VStack(alignment: .leading, spacing: rowSpacing) {
                             if controller.hasEarlierMessages {
                                 earlierMessagesButton
                             }
@@ -281,7 +281,7 @@ struct ChatView: View {
                                     .font(.callout)
                                     .foregroundStyle(.secondary)
                             }
-                            ChatMessageRows(messages: displayed) { message in
+                            ChatMessageRows(messages: displayed, lazyHistorySpacing: rowSpacing) { message in
                                 let destination = controller.primaryReplayDestination
                                 ChatMessageActions(message: message,
                                                    unavailable: controller.replayAvailability(for: message, destination: destination)) {
@@ -289,23 +289,15 @@ struct ChatView: View {
                                 }
                             }
                             .id(controller.primarySlashContext?.sourceID)
-                            Color.clear.frame(height: 1)
-                                .id("conversation-end")
-                                .onGeometryChange(for: Bool.self) { geometry in
-                                    guard let viewport = geometry.bounds(of: .scrollView) else { return false }
-                                    return geometry.frame(in: .scrollView).maxY <= viewport.maxY + 28
-                                } action: { nearEnd in
-                                    if nearEnd, earlierAnchor == nil, !controller.isLoadingEarlierMessages {
-                                        isReadingEarlier = false
-                                    }
-                                }
                         }
                         .chatConversationColumn()
                         .padding(.top, 30)
-                        .padding(.bottom, 20)
+                        .padding(.bottom, 45)
                         .frame(minHeight: geometry.size.height, alignment: .top)
                     }
                 }
+                // Keep the actual bottom pinned as rows grow. Scrolling to a row above
+                // the bottom padding instead leaves the reader detached on the next reply.
                 .defaultScrollAnchor(.bottom)
                 .onChange(of: controller.messages.first?.id) { _, first in
                     guard let anchor = earlierAnchor, first != anchor else { return }
@@ -314,19 +306,10 @@ struct ChatView: View {
                         group.first.id == anchor || group.continuations.contains { $0.id == anchor }
                     }) {
                         proxy.scrollTo(row.id, anchor: .top)
-                    } else {
-                        isReadingEarlier = false
                     }
-                }
-                .onChange(of: displayed.last?.id) { _, _ in
-                    if !isReadingEarlier { proxy.scrollTo("conversation-end", anchor: .bottom) }
-                }
-                .onChange(of: controller.messages.last?.text.count) { _, _ in
-                    if controller.isWorking, !isReadingEarlier { proxy.scrollTo("conversation-end", anchor: .bottom) }
                 }
                 .onChange(of: controller.primaryReplayDestination) { _, _ in
                     earlierAnchor = nil
-                    isReadingEarlier = false
                 }
             }
         }
@@ -336,12 +319,10 @@ struct ChatView: View {
         Button {
             let anchor = controller.messages.first?.id
             earlierAnchor = anchor
-            isReadingEarlier = anchor != nil
             Task {
                 await controller.loadEarlierMessages()
                 if controller.messages.first?.id == anchor {
                     earlierAnchor = nil
-                    isReadingEarlier = false
                 }
             }
         } label: {
