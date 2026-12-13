@@ -10,6 +10,9 @@ output="$PWD/dist"
 if [[ ${1:-} == --ui-coverage ]]; then
   # Instrument only this disposable UI bundle. Never install it or bottle it.
   swift_args+=(--enable-code-coverage)
+  # SwiftPM also instruments sandboxed build tools such as the SwiftTerm
+  # metadata generator. Only app launches in XCTest need profile files.
+  export LLVM_PROFILE_FILE=/dev/null
   output="$output/coverage"
 fi
 if [[ ${1:-} == --homebrew ]]; then
