@@ -390,3 +390,27 @@ func settingsShowsMenuBarFailureAndActivityFallbackWithoutChangingTheSystemMenu(
     try await view.wait(for: "workspace activity fallback") { workspace.sheet?.id == WorkspaceSheet.activity.id }
     #expect(requests == 1)
 }
+
+@Test @MainActor
+func providerCommandsRejectMissingTerminalRoutesWithoutStartingAnotherSession() async throws {
+    let fixture = try ChatProviderFixture()
+    try fixture.mark("live")
+    try fixture.mark("console-provider")
+    let controller = ChatController(environment: fixture.environment)
+    defer { controller.configure(home: nil) }
+    controller.configure(home: fixture.home)
+    try #require(await chatEventually { controller.primaryProvider == .claude && controller.status.needsTerminal })
+    let view = HostedView(ProviderConsole(controller: controller, provider: .claude), width: 920, height: 540)
+    defer { view.close() }
+    func warnings() -> Int {
+        view.views(NSTextField.self).filter { $0.stringValue.contains("no verified live terminal route") }.count
+    }
+    try await view.wait(for: "missing terminal route") { warnings() == 1 }
+    // The Commands action at the top right must recheck ownership independently.
+    try view.click(CGPoint(x: view.host.bounds.maxX - 66, y: 30))
+    try await view.wait(for: "command rejection") { warnings() == 2 }
+    #expect(view.views(ConsoleViewport.self).isEmpty)
+    #expect(fixture.calls("launch").isEmpty)
+    #expect(fixture.calls("new-session").isEmpty)
+    #expect(fixture.calls("send-keys").isEmpty)
+}
