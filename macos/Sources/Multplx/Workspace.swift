@@ -57,7 +57,9 @@ extension PortfolioSnapshot {
 @Observable final class Workspace {
     let demo: Bool
     let store: PortfolioStore
-    let chat = ChatController()
+    let settingsEnvironment: [String: String]
+    let providerConnections: ProviderConnections
+    let chat: ChatController
     let notices = Notices()
     var tab = SectionTab.chat
     var zoom = WorkspaceZoom()
@@ -80,7 +82,11 @@ extension PortfolioSnapshot {
     var startupError: String?
     var diagnosticsWarning: String?
 
-    init(demo: Bool = CommandLine.arguments.contains("--demo")) {
+    init(demo: Bool = CommandLine.arguments.contains("--demo"),
+         settingsEnvironment: [String: String] = PortfolioRuntime.environment) {
+        self.settingsEnvironment = settingsEnvironment
+        chat = ChatController(environment: settingsEnvironment)
+        providerConnections = ProviderConnections(environment: settingsEnvironment)
         self.demo = demo
         store = PortfolioStore(preview: demo)
         if demo { tab = .agents }
