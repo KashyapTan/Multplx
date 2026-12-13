@@ -247,7 +247,11 @@ fn settings_help_reaches_the_same_command_through_the_launcher() {
         fs::create_dir_all(root.path().join(directory)).unwrap();
     }
     fs::write(root.path().join("AGENTS.md"), "").unwrap();
-    fs::write(root.path().join(".multplx-release"), env!("CARGO_PKG_VERSION")).unwrap();
+    fs::write(
+        root.path().join(".multplx-release"),
+        env!("CARGO_PKG_VERSION"),
+    )
+    .unwrap();
     symlink(true_executable(), root.path().join("bin/mx-launcher.sh")).unwrap();
     let mx = Path::new(env!("CARGO_BIN_EXE_mx"));
     let multplx = root.path().join("bin/multplx");
