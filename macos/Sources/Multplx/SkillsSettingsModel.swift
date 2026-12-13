@@ -12,6 +12,7 @@ struct SkillCatalog: Decodable, Sendable {
         let reason: String
         let providers: [String]
         let nativeProviders: [String]
+        let explicitOnly: Bool?
         let project: String?
         let aliases: [String]
 

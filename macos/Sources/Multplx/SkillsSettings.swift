@@ -82,7 +82,7 @@ struct SkillsSettings: View {
 
     private func scope(_ catalog: SkillCatalog) -> some View {
         HStack(spacing: 6) {
-            Text("Enabled skills are offered to the orchestrator and subagents at launch. Agents decide when to use them.")
+            Text("Enabled skills are available to the orchestrator and subagents on their next launch. Usage varies by task.")
                 .fixedSize(horizontal: false, vertical: true)
             Button { showNotice.toggle() } label: {
                 AstraIcon("circle-info").frame(width: 24, height: 24).contentShape(Rectangle())
@@ -129,7 +129,16 @@ struct SkillsSettings: View {
         if !catalog.warnings.isEmpty {
             DisclosureGroup(catalog.warnings.count == 1 ? "1 discovery warning" : "\(catalog.warnings.count) discovery warnings") {
                 ForEach(catalog.warnings.indices, id: \.self) { index in
-                    Text(verbatim: catalog.warnings[index]).textSelection(.enabled)
+                    let warning = catalog.warnings[index]
+                    if let separator = warning.range(of: " /") {
+                        let path = String(warning[warning.index(after: separator.lowerBound)...])
+                        HStack {
+                            Text(verbatim: String(warning[..<separator.lowerBound]) + " " + WorkspaceLocation.label(path))
+                            WorkspacePathButton(path: path, actionLabel: "Copy affected path", pasteboard: pasteboard)
+                        }
+                    } else {
+                        Text(verbatim: warning).textSelection(.enabled)
+                    }
                 }
             }.padding(14)
             Divider()
@@ -192,6 +201,9 @@ private struct SkillSettingsRow: View {
             if !skill.description.isEmpty {
                 Text(verbatim: skill.description).font(.system(size: 13)).foregroundStyle(AstraStyle.muted)
                     .lineLimit(expanded ? nil : 2)
+            }
+            if skill.explicitOnly == true {
+                Text("Requires an explicit request").font(.system(size: 13, weight: .medium))
             }
             if !skill.reason.isEmpty || !skill.available {
                 AstraLabel(skill.reason.isEmpty ? "Unavailable" : skill.reason, icon: "circle-alert")

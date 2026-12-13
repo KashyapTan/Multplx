@@ -19,7 +19,7 @@ private struct SkillsFixture {
         func item(_ name: String, _ source: String, _ description: String, enabled: Bool = true,
                   reason: String = "") -> [String: Any] {
             ["id": "id-\(name)", "name": name, "source": source, "description": description,
-             "enabled": enabled, "available": reason.isEmpty, "reason": reason,
+             "enabled": enabled, "available": reason.isEmpty, "reason": reason, "explicitOnly": source == "custom",
              "path": source == "global" ? global.path : home.appendingPathComponent("\(name)/SKILL.md").path,
              "providers": ["codex", "claude", "cursor", "pi"], "nativeProviders": source == "global" ? ["codex", "cursor"] : [],
              "project": root.appendingPathComponent("Storefront").path,
@@ -98,6 +98,7 @@ extension NativeSessionTests {
         #expect(model.error?.contains("Connect") == true)
         await model.run(home: fixture.home)
         #expect(model.catalog?.enabledCount == 7)
+        #expect(model.visible.filter { $0.explicitOnly == true }.map(\.name) == ["release-checklist"])
         model.source = "Global"
         #expect(model.visible.map(\.name) == ["accessibility"])
         model.search = "  OTHER-name "
