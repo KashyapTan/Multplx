@@ -111,6 +111,20 @@ final class ChatUITests: WorkspaceUITestCase {
         toggle.click()
         XCTAssertTrue(task.waitForExistence(timeout: 4))
         XCTAssertEqual(editor.value as? String, "Keep this draft")
+        let branch = window.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@", "chat-branch-", "#task:coordinator")).firstMatch
+        let nested = window.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@", "worker-chat-", "#task:nested")).firstMatch
+        XCTAssertTrue(nested.waitForExistence(timeout: 5))
+        branch.click()
+        XCTAssertTrue(nested.waitForNonExistence(timeout: 5))
+        branch.click()
+        XCTAssertTrue(nested.waitForExistence(timeout: 5))
+        window.buttons["chat-hierarchy"].click()
+        XCTAssertTrue(window.staticTexts["Agent hierarchy"].waitForExistence(timeout: 5))
+        window.buttons["workspace-tab-chat"].click()
+        XCTAssertTrue(task.waitForExistence(timeout: 4))
+        XCTAssertEqual(editor.value as? String, "Keep this draft")
         task.click()
         XCTAssertTrue(chatElement("graph-composer", in: app).waitForExistence(timeout: 4))
         app.buttons["Cancel"].click()
@@ -258,6 +272,13 @@ final class ChatUITests: WorkspaceUITestCase {
         let userY = Int((request.frame.midY - window.frame.minY) * scale)
         let assistantY = Int((response.frame.midY - window.frame.minY) * scale)
         XCTAssertGreaterThan(try brightness(x: emptySpaceX, y: userY), try brightness(x: emptySpaceX, y: assistantY) + 0.025)
+
+        // Sample the empty strip between the wordmark and the sidebar toggle,
+        // crossing both edges of the brand row, including single-pixel rules.
+        let railX = Int(150 * scale)
+        let rail = try (Int(28 * scale)...Int(114 * scale)).map { try brightness(x: railX, y: $0) }
+        XCTAssertLessThan(try XCTUnwrap(rail.max()) - XCTUnwrap(rail.min()), 0.008,
+                          "The sidebar should use a single background through the brand and Agents heading")
 
         // The chat split has the same x coordinate within the title bar and the transcript.
         let splitX = Int(247 * scale)

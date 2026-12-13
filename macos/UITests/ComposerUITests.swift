@@ -73,6 +73,10 @@ extension ChatUITests {
             XCTAssertTrue(option.isHittable)
             captureComposer(app, named: "\(size) · \(setting)")
             switch setting {
+            case "model" where size == "Original":
+                let close = panel.buttons["picker-close"]
+                XCTAssertTrue(close.isHittable)
+                close.click()
             case "model": app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
             case "effort": option.click()
             default:
@@ -171,10 +175,12 @@ extension ChatUITests {
                 XCTAssertEqual(label.value as? String ?? label.label, "To " + name)
                 XCTAssertFalse(app.buttons["graph-composer-send"].isEnabled)
                 if task == nil && !orbit {
-                    app.buttons["Conversation history"].click()
+                    let sheet = app.windows["Multplx"].sheets.firstMatch
+                    sheet.buttons["Conversation history"].click()
                     try require(app.buttons["Done"], timeout: 4, message: "Conversation history did not open")
                     app.buttons["Done"].click()
-                    app.buttons["Inspect agent"].click()
+                    try requireDismissal(of: app.buttons["Done"], message: "The expanded transcript did not close")
+                    sheet.buttons["Inspect agent"].click()
                     try require(app.staticTexts[home.path], timeout: 4, message: "Inspector did not show the fixture home")
                     app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
                     XCTAssertTrue(editor.exists)

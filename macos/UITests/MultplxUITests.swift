@@ -14,7 +14,11 @@ final class MultplxUITests: WorkspaceUITestCase {
         XCTAssertTrue(zoom.waitForExistence(timeout: 5))
         let fittedZoom = try XCTUnwrap(zoom.value as? String)
         app.buttons["Zoom in"].click()
-        XCTAssertNotEqual(try XCTUnwrap(zoom.value as? String), fittedZoom)
+        let increased = try XCTUnwrap(zoom.value as? String)
+        XCTAssertNotEqual(increased, fittedZoom)
+        app.buttons["Zoom out"].click()
+        XCTAssertNotEqual(try XCTUnwrap(zoom.value as? String), increased)
+        app.buttons["Zoom in"].click()
         app.buttons["Fit hierarchy"].click()
         XCTAssertEqual(zoom.value as? String, fittedZoom)
 
