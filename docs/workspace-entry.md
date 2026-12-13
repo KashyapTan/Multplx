@@ -38,6 +38,9 @@ Remote-free repositories support local work, and unversioned folders do not gain
 Open **Workspace settings** from the toolbar or press Command-comma on macOS.
 In **Projects**, add a local Git folder or enter its absolute path.
 The list includes every registered project and its checkouts, even without running tasks.
+Use the small copy button beside a project name to copy its full checkout path.
+A short identifier distinguishes repositories with the same display name and linked checkouts.
+Search still matches full paths and aliases.
 Choose **New group**, name the service, then use **Add** beside each checkout.
 Select a group to add or remove members, rename it or delete it.
 Removing a membership or deleting a group leaves the projects, files and accepted tasks intact.

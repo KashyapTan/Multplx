@@ -3,6 +3,7 @@ import SwiftUI
 struct ProjectSettings: View {
     @Bindable var model: ProjectSettingsModel
     let home: URL?
+    var pasteboard: NSPasteboard = .general
 
     var body: some View {
         GeometryReader { bounds in
@@ -106,47 +107,46 @@ struct ProjectSettings: View {
     }
 
     private func row(_ project: RegisteredProjects.Project) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
+        ForEach(project.checkouts) { checkout in
+            let name = model.checkoutName(project, checkout)
             HStack {
-                AstraLabel(project.displayName, icon: "folder").fontWeight(.semibold).lineLimit(1)
-                if !project.aliases.isEmpty {
-                    Text(verbatim: project.aliases.joined(separator: ", ")).foregroundStyle(AstraStyle.muted).lineLimit(1)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        AstraLabel(name, icon: "folder").fontWeight(.semibold).lineLimit(1).help(name)
+                        WorkspacePathButton(path: checkout.canonicalPath, pasteboard: pasteboard)
+                        let aliases = WorkspaceLocation.aliases(project.aliases)
+                        if !aliases.isEmpty {
+                            Text(verbatim: aliases).foregroundStyle(AstraStyle.muted).lineLimit(1)
+                        }
+                    }
+                    let labels = model.groups.filter { $0.checkoutIds.contains(checkout.id) }.map(\.name)
+                    if !labels.isEmpty {
+                        AstraLabel(labels.joined(separator: "  ·  "), icon: "folders").font(.system(size: 12))
+                            .padding(.leading, 24).foregroundStyle(AstraStyle.muted)
+                    }
                 }
-            }
-            ForEach(project.checkouts) { checkout in
-                HStack {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(verbatim: model.displayPath(checkout.canonicalPath))
-                            .lineLimit(1).truncationMode(.middle).help(checkout.canonicalPath)
-                            .foregroundStyle(AstraStyle.muted).textSelection(.enabled)
-                        let labels = model.groups.filter { $0.checkoutIds.contains(checkout.id) }.map(\.name)
-                        if !labels.isEmpty {
-                            AstraLabel(labels.joined(separator: "  ·  "), icon: "folders").font(.system(size: 12))
+                Spacer()
+                if let group = model.selected {
+                    if group.checkoutIds.contains(checkout.id) {
+                        Button("Remove from group…") { model.begin(.remove(group.name, checkout.id, name)) }
+                            .accessibilityLabel("Remove \(name) from \(group.name)")
+                    } else {
+                        Button("Add") {
+                            Task { await model.run(home: home, arguments: ["group", "add", group.name, checkout.id]) }
                         }
+                        .disabled(project.checkouts.contains { group.checkoutIds.contains($0.id) })
+                        .accessibilityLabel("Add \(name) to \(group.name)")
                     }
-                    Spacer()
-                    if let group = model.selected {
-                        if group.checkoutIds.contains(checkout.id) {
-                            Button("Remove from group…") { model.begin(.remove(group.name, checkout.id, checkout.canonicalPath)) }
-                                .accessibilityLabel("Remove \(project.displayName) from \(group.name)")
-                        } else {
-                            Button("Add") {
-                                Task { await model.run(home: home, arguments: ["group", "add", group.name, checkout.id]) }
-                            }
-                            .disabled(project.checkouts.contains { group.checkoutIds.contains($0.id) })
-                            .accessibilityLabel("Add \(project.displayName) to \(group.name)")
-                        }
-                    }
-                }.padding(.leading, 24)
-            }
-        }.padding(.vertical, 14).padding(.trailing, 6)
+                }
+            }.padding(.vertical, 14).padding(.trailing, 6)
+        }
     }
 
     private func editor(_ edit: ProjectSettingsModel.Edit) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             switch edit {
-            case .remove(let name, _, let path):
-                Text("Remove \(model.displayPath(path)) from \(name)?").lineLimit(3).truncationMode(.middle).help(path)
+            case .remove(let name, _, let project):
+                Text("Remove \(project) from \(name)?")
                 Text("The project stays registered. Files and tasks stay in place.").foregroundStyle(AstraStyle.muted)
             case .delete(let name):
                 Text("Delete the group “\(name)”?")

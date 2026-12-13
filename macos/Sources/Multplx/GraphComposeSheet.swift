@@ -127,12 +127,18 @@ struct GraphComposeSheet: View {
                             Text(role).foregroundStyle(AstraStyle.muted)
                             Divider()
                             if let task {
-                                AstraLabel(task.project.name, icon: "folder")
+                                HStack(spacing: 6) {
+                                    AstraLabel(task.project.name, icon: "folder")
+                                    if let path = task.project.path { WorkspacePathButton(path: path) }
+                                }
                                 Text(verbatim: task.taskID).textSelection(.enabled)
                                 AstraLabel(task.statusLabel, icon: TaskSections.icon(task))
                                 if let summary = task.summary { Text(verbatim: summary).lineLimit(8).textSelection(.enabled) }
                             } else {
-                                Text(verbatim: workspaceHome).textSelection(.enabled)
+                                HStack(spacing: 6) {
+                                    AstraLabel("Workspace", icon: "folder")
+                                    WorkspacePathButton(path: workspaceHome)
+                                }
                             }
                         }.padding(18).frame(width: 310, alignment: .leading).astraPanel()
                     }

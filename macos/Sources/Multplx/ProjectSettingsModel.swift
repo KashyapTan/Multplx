@@ -83,9 +83,16 @@ struct RegisteredProjects: Decodable, Sendable {
         }
     }
 
-    func displayPath(_ path: String) -> String {
-        guard let home = environment["HOME"], home.hasPrefix("/"), path.hasPrefix(home + "/") else { return path }
-        return "~" + path.dropFirst(home.count)
+    func checkoutName(_ project: RegisteredProjects.Project, _ checkout: RegisteredProjects.Project.Checkout) -> String {
+        let duplicate = catalog?.projects.contains {
+            $0.id != project.id && $0.displayName == project.displayName
+        } == true
+        let name = WorkspaceLocation.label(project.displayName)
+        if project.checkouts.count > 1 {
+            let leaf = WorkspaceLocation.label(checkout.canonicalPath)
+            return WorkspaceLocation.distinguish(leaf == name ? name : name + " · " + leaf, id: checkout.id)
+        }
+        return duplicate ? WorkspaceLocation.distinguish(name, id: project.id) : name
     }
 
     func begin(_ edit: Edit?) {

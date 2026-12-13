@@ -9,6 +9,8 @@ extension PortfolioSnapshot {
 }
 
 extension PortfolioArtifact {
+    var displayTitle: String { WorkspaceLocation.label(title) }
+
     var fileExtension: String {
         ((sourcePath ?? route ?? title) as NSString).pathExtension.lowercased()
     }
@@ -49,7 +51,7 @@ struct TaskArtifactRow: View {
         Button(action: action) {
             HStack(spacing: 10) {
                 AstraIcon(file.format.icon)
-                Text(file.title).lineLimit(2).multilineTextAlignment(.leading)
+                Text(verbatim: file.displayTitle).lineLimit(2).multilineTextAlignment(.leading)
                 Spacer()
                 Text(file.format.name).font(.system(size: 12)).foregroundStyle(AstraStyle.muted)
                 AstraIcon("chevron-right", size: 13)
@@ -57,7 +59,7 @@ struct TaskArtifactRow: View {
             .font(.system(size: 14)).padding(.horizontal, 6).frame(minHeight: 41).contentShape(Rectangle())
         }
         .buttonStyle(.plain).astraSelection(false)
-        .help(file.sourcePath ?? file.title)
+        .help(file.displayTitle)
     }
 }
 
@@ -124,17 +126,14 @@ struct ArtifactReader: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 9) {
                 AstraIcon(artifact.format.icon, size: 19)
-                Text(artifact.title).font(.system(size: 18, weight: .semibold)).lineLimit(1)
+                Text(verbatim: artifact.displayTitle).font(.system(size: 18, weight: .semibold)).lineLimit(1)
+                if let path = artifact.sourcePath { WorkspacePathButton(path: path) }
                 Spacer()
                 if case .text(let text) = preview, canRenderMarkdown(text) {
                     Button(source ? "Preview" : "View source") { source.toggle() }
                         .buttonStyle(AstraButtonStyle())
                 }
                 WorkspaceToolbarButton(symbol: "x", label: "Close preview") { dismiss() }
-            }
-            if let path = artifact.sourcePath {
-                Text(path).font(.system(size: 13)).foregroundStyle(AstraStyle.muted)
-                    .lineLimit(1).truncationMode(.middle).help(path).textSelection(.enabled)
             }
             Divider()
             Group {
@@ -154,7 +153,7 @@ struct ArtifactReader: View {
                     }
                 case .image(let image):
                     Image(decorative: image, scale: 1).resizable().scaledToFit()
-                        .accessibilityLabel(artifact.title)
+                        .accessibilityLabel(artifact.displayTitle)
                 case nil:
                     if let failure {
                         VStack(spacing: 12) {

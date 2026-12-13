@@ -109,7 +109,7 @@ private func portfolioProject(_ row: Row) -> PortfolioProject {
     let checkouts = row.rows("checkouts").compactMap { $0.text("canonical_path") }
     let id = row.text("id") ?? path ?? "unassigned"
     let label = row.text("display_name") ?? path ?? (id == "unassigned" ? "Unassigned" : id)
-    let name = label.hasPrefix("/") ? (label as NSString).lastPathComponent : label
+    let name = WorkspaceLocation.label(label)
     return PortfolioProject(
         id: id, name: name, path: path ?? checkouts.first, aliases: row["aliases"] as? [String] ?? [],
         checkouts: checkouts, registered: row.boolean("registered")

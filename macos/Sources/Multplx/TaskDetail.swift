@@ -55,7 +55,9 @@ struct TaskDetail: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
                 AstraIcon("folder")
-                Text(task.project.name).lineLimit(1).truncationMode(.middle).help(task.project.name)
+                let projectName = task.project.label(in: snapshot.projects)
+                Text(verbatim: projectName).lineLimit(1).truncationMode(.middle).help(projectName)
+                if let path = task.project.path { WorkspacePathButton(path: path) }
                 Text("/").foregroundStyle(AstraStyle.muted)
                 Text(task.taskID).foregroundStyle(AstraStyle.muted).lineLimit(1)
                     .truncationMode(.middle).help(task.taskID).textSelection(.enabled)
@@ -132,8 +134,9 @@ struct TaskDetail: View {
                 DisclosureGroup("Evidence without a preview") {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(task.unavailableEvidence) { file in
-                            LabeledContent(file.title) {
-                                Text(verbatim: file.sourcePath ?? file.title).textSelection(.enabled)
+                            HStack {
+                                Text(verbatim: file.displayTitle)
+                                if let path = file.sourcePath { WorkspacePathButton(path: path) }
                             }
                         }
                     }.padding(10)
@@ -158,7 +161,6 @@ struct TaskDetail: View {
                 VStack(alignment: .leading, spacing: 9) {
                     fact("Task", task.taskID)
                     fact("State", task.state)
-                    fact("Project", task.project.path)
                     fact("Provider", task.provider)
                     fact("Commit", task.deliveryCommit)
                     let workflow = [task.workflowName, task.workflowStage].compactMap { $0 }.joined(separator: " · ")

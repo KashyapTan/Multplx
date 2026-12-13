@@ -164,9 +164,7 @@ struct RuntimeSetup: View {
             HStack {
                 AstraLabel("Multplx installed", icon: "circle-check").fixedSize()
                 Spacer()
-                Text(verbatim: installed.path).lineLimit(1).truncationMode(.middle)
-                    .font(.system(size: 12)).foregroundStyle(AstraStyle.muted)
-                    .help(installed.path).textSelection(.enabled)
+                WorkspacePathButton(path: installed.path)
             }.padding(14).astraCard()
             VStack(spacing: 0) {
                 ConversationSetting(controller: workspace.chat, available: workspace.home != nil)
@@ -191,13 +189,20 @@ struct RuntimeSetup: View {
             }
             Text("Allow folder access if macOS asks to include registered projects in diagnostics.")
                 .foregroundStyle(AstraStyle.muted)
-            if let path = workspace.store.snapshot?.home {
-                Text(verbatim: path).font(.caption).textSelection(.enabled).foregroundStyle(AstraStyle.muted)
+            if let path = workspace.store.snapshot?.home ?? workspace.home?.path {
+                workspaceLocation(path)
             }
         } else {
             runtimeInstall
             Button("Local tools") { section = .tools }
         }
+    }
+
+    private func workspaceLocation(_ path: String) -> some View {
+        HStack(spacing: 6) {
+            AstraLabel("Workspace folder", icon: "folder")
+            WorkspacePathButton(path: path)
+        }.foregroundStyle(AstraStyle.muted)
     }
 
     @ViewBuilder private var diagnosticsReport: some View {
@@ -209,7 +214,7 @@ struct RuntimeSetup: View {
                        icon: report.problems.isEmpty ? "circle-check" : "circle-alert")
                 .frame(maxWidth: .infinity, alignment: .leading).padding(14).astraCard()
             if let snapshot = workspace.store.snapshot {
-                Text(verbatim: snapshot.home).textSelection(.enabled)
+                workspaceLocation(snapshot.home)
                 Text("Registered projects · \(snapshot.projects.filter(\.registered).count)")
                     .foregroundStyle(AstraStyle.muted)
             }
