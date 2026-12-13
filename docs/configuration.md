@@ -615,3 +615,42 @@ The identity does not prove model acceptance, completion or resumability.
 It distinguishes current attempt binding from historical or retired identity and never asserts a live session.
 Inspection rechecks a current transcript reference and reports `transcript_available: false` if the file has vanished or its header differs.
 These provider references are not a self-contained transcript backup.
+
+## MCP servers in Settings
+
+Settings lists the user profiles visible to the Multplx process.
+Reading this list never starts a server, contacts an endpoint or probes a provider account.
+A configured entry only establishes that the provider has a server definition.
+A running session may report a connection, an authentication or approval requirement, and the tools it actually exposes.
+A static tool allowlist alone does not establish availability.
+
+Add a trusted server and select the profiles to receive it.
+Review the executable and each argument or the HTTP endpoint before confirming.
+**These are user-wide changes, including sessions outside Multplx.**
+The main orchestrator, nested coordinators and workers use the selected provider profiles automatically on their next load.
+Separate profiles, provider policies and trusted project overrides can change what a session sees.
+Running sessions that do not support reload may need to reconnect or restart.
+Multplx does not approve tools, grant project trust, sign in or enable disabled servers.
+
+| Profile | User file | Activation |
+| --- | --- | --- |
+| [Codex](https://developers.openai.com/codex/config-reference/) | `$CODEX_HOME/config.toml`, default `~/.codex/config.toml` | Reload MCP configuration or start a new session. |
+| [Claude Code](https://code.claude.com/docs/en/mcp) | `~/.claude.json`, or `$CLAUDE_CONFIG_DIR/.claude.json` when set | Reconnect in `/mcp` or start a new session. |
+| [Cursor](https://cursor.com/docs/context/mcp) | `~/.cursor/mcp.json` | Review any pending native approval in Cursor. |
+| [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md) | `$PI_CODING_AGENT_DIR/mcp.json`, default `~/.pi/agent/mcp.json` | Use `/reload` or restart a Pi version with built-in MCP. |
+
+Use `mx mcp list --json` for the same passive configuration inventory.
+See `mx mcp --help` for add and remove request bodies supplied on stdin.
+Choose a distinct name of up to 64 ASCII letters, digits, underscores or hyphens.
+For stdio, supply one executable and up to 64 literal arguments separately.
+For Streamable HTTP, use HTTPS or loopback HTTP without embedded credentials, query parameters or fragments.
+Keep secrets out of commands, arguments and URLs because the provider stores those values in its configuration.
+Use the provider's own authentication flow.
+
+Removal checks the revision returned by the inventory and the installed entry in each target.
+Multplx stores revisions and fingerprints in `${XDG_CONFIG_HOME:-$HOME/.config}/multplx/mcp.json`.
+An unrelated provider edit is preserved.
+If the profile or installed entry has changed, return to the original profile and review the affected server before retrying.
+Edits are staged together and published by atomic file replacements with rollback on a detected failure.
+A crash during publication or a conflicting external write during rollback can require manual review of the listed profiles.
+Project-local, plugin and organization configurations are outside this editor's scope.

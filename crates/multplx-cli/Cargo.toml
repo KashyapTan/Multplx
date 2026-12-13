@@ -17,7 +17,7 @@ multplx-core = { path = "../multplx-core" }
 multplx-domain = { path = "../multplx-domain" }
 multplx-services = { path = "../multplx-services" }
 tempfile.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 serde.workspace = true
 sha2.workspace = true
 rustix.workspace = true
@@ -26,6 +26,9 @@ regex.workspace = true
 ratatui.workspace = true
 signal-hook.workspace = true
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+toml_edit = { version = "0.25", features = ["serde"] }
+http = "1.5"
+getrandom = "0.4"
 
 [dev-dependencies]
 tempfile.workspace = true
