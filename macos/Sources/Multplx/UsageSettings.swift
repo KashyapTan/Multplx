@@ -1,0 +1,208 @@
+import SwiftUI
+
+struct UsageSettings: View {
+    let workspace: Workspace
+
+    var body: some View {
+        let home = workspace.demo ? nil : workspace.home
+        UsagePanel(home: home, environment: workspace.settingsEnvironment).id(home)
+    }
+}
+
+private struct UsagePanel: View {
+    let home: URL?
+    let environment: [String: String]
+    @State private var report: UsageReport?
+    @State private var error: String?
+    @State private var refreshing = true
+    @State private var refreshID = 0
+    @State private var providerID: String?
+    @State private var period = 30
+
+    var body: some View {
+        VStack(spacing: 16) {
+            HStack(spacing: 12) {
+                Text("Usage").font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                Spacer()
+                if let report {
+                    Picker("Provider", selection: $providerID) {
+                        Text("All providers").tag(String?.none)
+                        ForEach(report.providers) { provider in
+                            Text(provider.name).tag(Optional(provider.id))
+                        }
+                    }
+                    .labelsHidden().fixedSize().accessibilityIdentifier("usage-provider")
+                }
+                if home != nil {
+                    Button { refreshID += 1 } label: { AstraIcon("rotate-cw") }
+                        .accessibilityLabel("Refresh usage").help("Refresh usage")
+                        .disabled(refreshing)
+                }
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if home == nil {
+                        AstraLabel("Connect a workspace to view usage.", icon: "network")
+                    } else if refreshing {
+                        HStack {
+                            ProgressView().controlSize(.small)
+                            Text("Reading local usage…")
+                        }.foregroundStyle(AstraStyle.muted)
+                    }
+                    if let error {
+                        AstraLabel(error, icon: "circle-alert").textSelection(.enabled)
+                    }
+                    if let report {
+                        let series = report.series(providerID: providerID, period: period)
+                        limits(series.sources)
+                        activity(series)
+                        sources(series.sources, generatedAt: report.generatedAt)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .task(id: refreshID) {
+            guard let home else { return }
+            refreshing = true
+            error = nil
+            do {
+                let result = try await UsageReport.load(home: home, environment: environment)
+                guard !Task.isCancelled else { return }
+                report = result
+                if !result.providers.contains(where: { $0.id == providerID }) { providerID = nil }
+            } catch {
+                guard !Task.isCancelled else { return }
+                report = nil
+                self.error = error.localizedDescription
+            }
+            refreshing = false
+        }
+    }
+
+    @ViewBuilder private func limits(_ providers: [UsageReport.Provider]) -> some View {
+        let observed = providers.filter { !$0.limits.isEmpty }
+        if observed.isEmpty {
+            AstraLabel("No subscription limits reported for this selection.", icon: "circle-info")
+                .foregroundStyle(AstraStyle.muted).font(.system(size: 13))
+        }
+        ForEach(observed) { provider in
+            let times = Set(provider.limits.map(\.observedAt))
+            let columns = Array(repeating: GridItem(.flexible(), spacing: 28), count: min(2, provider.limits.count))
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    AstraLabel("\(provider.name) limits", icon: "activity")
+                        .font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                    if let plan = provider.plan, !plan.isEmpty {
+                        Text(verbatim: plan.capitalized)
+                            .font(.system(size: 12, weight: .medium))
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(AstraStyle.selection, in: Capsule())
+                    }
+                    if times.count == 1, let date = times.first {
+                        Spacer()
+                        Text("Reported \(date.formatted(date: .abbreviated, time: .shortened))")
+                            .foregroundStyle(AstraStyle.muted).font(.system(size: 13))
+                    }
+                }
+                TimelineView(.everyMinute) { context in
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
+                        ForEach(provider.limits.indices, id: \.self) { index in
+                            limit(provider.limits[index], now: context.date, showObservation: times.count > 1)
+                        }
+                    }
+                }
+            }
+            .padding(16).astraCard()
+        }
+    }
+
+    private func limit(_ limit: UsageReport.Limit, now: Date, showObservation: Bool) -> some View {
+        let expired = limit.resetsAt.map { $0 <= now } ?? false
+        let percent = limit.usedPercent.formatted(.number.precision(.fractionLength(0...1)))
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text("\(limit.window) window").fontWeight(.medium)
+                Spacer()
+                Text(expired ? "\(percent)% before reset" : "\(percent)% used")
+                    .monospacedDigit().fontWeight(.semibold)
+            }
+            if !expired {
+                Capsule().fill(AstraStyle.selection)
+                    .overlay(alignment: .leading) {
+                        GeometryReader { size in
+                            Capsule().fill(AstraStyle.text)
+                                .frame(width: size.size.width * min(1, max(0, limit.usedPercent / 100)))
+                        }
+                    }
+                    .frame(height: 6).accessibilityHidden(true)
+            }
+            if let reset = limit.resetsAt {
+                Text("\(expired ? "Reset" : "Resets") \(reset.formatted(date: .abbreviated, time: .shortened))")
+                    .foregroundStyle(AstraStyle.muted)
+            }
+            if showObservation {
+                Text("Reported \(limit.observedAt.formatted(date: .abbreviated, time: .shortened))")
+                    .foregroundStyle(AstraStyle.muted)
+            }
+        }
+        .font(.system(size: 13))
+        .accessibilityElement(children: .combine)
+    }
+
+    private func activity(_ series: UsageSeries) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Text("Daily activity").font(.system(size: 16, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                Text("UTC").font(.system(size: 12)).foregroundStyle(AstraStyle.muted)
+                Spacer()
+                HStack(spacing: 2) {
+                    ForEach([7, 30, 90], id: \.self) { days in
+                        AstraSegment(title: "\(days) days", selected: days == period) { period = days }
+                            .accessibilityIdentifier("usage-period-\(days)")
+                    }
+                }
+            }
+            if series.totals.tokens != nil || series.totals.tools != nil || series.totals.cost != nil {
+                UsageChart(series: series).id(period)
+                VStack(alignment: .leading, spacing: 4) {
+                    if !series.totals.costDetails.isEmpty {
+                        Text(series.totals.costDetails)
+                    }
+                    Text("Local history can include other workspaces. USD estimates use API rates. Check your provider for actual charges.")
+                }
+                .foregroundStyle(AstraStyle.muted).font(.system(size: 13))
+            } else {
+                Text("No activity recorded in the last \(period) days.")
+                    .foregroundStyle(AstraStyle.muted)
+                    .frame(maxWidth: .infinity, minHeight: 96).astraCard()
+            }
+        }
+    }
+
+    private func sources(_ providers: [UsageReport.Provider], generatedAt: Date) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Sources").font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Text("Updated \(generatedAt.formatted(date: .abbreviated, time: .shortened))")
+                    .foregroundStyle(AstraStyle.muted)
+            }
+            ForEach(providers) { provider in
+                Divider()
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(provider.source).fontWeight(.medium)
+                        if !provider.note.isEmpty {
+                            Text(provider.note).foregroundStyle(AstraStyle.muted)
+                        }
+                    }
+                    Spacer()
+                    Text(provider.status.capitalized).fontWeight(.medium)
+                }.accessibilityElement(children: .combine)
+            }
+        }
+        .font(.system(size: 13))
+    }
+}
