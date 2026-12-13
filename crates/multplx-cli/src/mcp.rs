@@ -225,6 +225,7 @@ fn execute(action: &str, input: impl Read) -> Result<Value> {
         .ok_or("Missing user home.")?;
     let user = |env: &str, default: &str| {
         std::env::var_os(env)
+            .filter(|value| !value.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(default))
     };
@@ -237,6 +238,7 @@ fn execute(action: &str, input: impl Read) -> Result<Value> {
         (
             Provider::Claude,
             std::env::var_os("CLAUDE_CONFIG_DIR")
+                .filter(|value| !value.is_empty())
                 .map(PathBuf::from)
                 .unwrap_or_else(|| home.clone())
                 .join(".claude.json"),
@@ -362,6 +364,27 @@ fn decode(bytes: Option<&[u8]>) -> Result<Registry> {
     Ok(records)
 }
 
+// Existing provider settings may include native auth and expansion fields
+// that Add deliberately excludes. Validate the transport's basic shape only.
+fn transport(provider: Provider, entry: &Value) -> &'static str {
+    let present = |key: &str| entry[key].as_str().is_some_and(|s| !s.trim().is_empty());
+    let valid_args = entry
+        .get("args")
+        .is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(Value::is_string)));
+    let kind = match entry.get("type") {
+        Some(Value::String(kind)) => kind.as_str(),
+        None if entry.get("url").is_some() && provider != Provider::Claude => "http",
+        None => "stdio",
+        _ => return "unknown",
+    };
+    match kind {
+        "stdio" if present("command") && entry.get("url").is_none() && valid_args => "stdio",
+        "http" | "streamable-http" if present("url") && entry.get("command").is_none() => "http",
+        "sse" if present("url") && entry.get("command").is_none() => "sse",
+        _ => "unknown",
+    }
+}
+
 fn inventory(receipt: &Path, paths: &BTreeMap<Provider, PathBuf>) -> Result<Value> {
     let registry = decode(read(receipt)?.as_deref())?;
     let mut warnings = Vec::new();
@@ -408,14 +431,7 @@ fn inventory(receipt: &Path, paths: &BTreeMap<Provider, PathBuf>) -> Result<Valu
                 ));
                 continue;
             }
-            let transport = match entry["type"].as_str() {
-                Some("http" | "streamable-http") => "http",
-                Some("sse") => "sse",
-                Some("stdio") => "stdio",
-                None if entry["url"].is_string() && provider != Provider::Claude => "http",
-                None if entry["command"].is_string() => "stdio",
-                _ => "unknown",
-            };
+            let transport = transport(provider, &entry);
             let (status, detail) = if entry["enabled"] == false || entry["disabled"] == true {
                 ("disabled", "Disabled in this profile.")
             } else if transport == "unknown" {

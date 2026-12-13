@@ -198,7 +198,7 @@ fn malformed_profiles_and_unsafe_paths_fail_closed() {
         assert!(home.call("remove", removal(&result)).is_err());
         assert_eq!(home.read(Provider::Pi), bad);
     }
-    home.write(Provider::Pi,r#"{"mcpServers":{"x":{"type":"sse"},"y":{"type":"stdio"},"z":{"other":1},"a":{"type":"streamable-http"},"bad/name":{"command":"/path/to/secret"}}}"#);
+    home.write(Provider::Pi,r#"{"mcpServers":{"x":{"type":"sse","url":"https://example.org/sse"},"y":{"type":"stdio"},"z":{"other":1},"a":{"type":"streamable-http"},"bad/name":{"command":"/path/to/secret"}}}"#);
     let listed = home.list();
     assert!(listed.to_string().contains("sse"));
     assert!(listed.to_string().contains("unknown"));
@@ -302,4 +302,26 @@ fn busy_registry_and_mid_commit_edit_leave_previous_values() {
     assert_eq!(home.read(Provider::Claude), "original");
     assert!(!home.paths[&Provider::Cursor].exists());
     assert_eq!(home.read(Provider::Pi), "other");
+}
+
+#[test]
+fn transport_requires_the_provider_fields() {
+    for item in [
+        json!({"type":"stdio"}),
+        json!({"type":"http"}),
+        json!({"type":true}),
+        json!({"command":"server","args":[42]}),
+        json!({"command":"server","url":"https://example.org"}),
+        json!({"url":"https://example.org"}),
+        json!({"type":"sse","url":"  "}),
+    ] {
+        assert_eq!(transport(Provider::Claude, &item), "unknown");
+    }
+    assert_eq!(
+        transport(
+            Provider::Pi,
+            &json!({"type":"streamable-http","url":"https://example.org"})
+        ),
+        "http"
+    );
 }
