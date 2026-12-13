@@ -99,7 +99,7 @@ impl Prepared {
     }
 
     fn swap(&self, rollback: bool) -> Result<()> {
-        let path = &self.change.path;
+        let path = self.change.path.as_path();
         let tmp = self.temp.path();
         let (from, to) = if rollback { (path, tmp) } else { (tmp, path) };
         let flags = if self.change.before.is_some() {
