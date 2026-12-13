@@ -155,8 +155,13 @@ final class ChatUITests: WorkspaceUITestCase {
         }
 
         func assertVisible(_ text: XCUIElement, line: UInt = #line) {
-            let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in isVisible(text) }, object: nil)
-            XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 8), .completed, line: line)
+            // A response may appear before the provider acknowledges the send.
+            // The composer retains the draft until that acknowledgement.
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                isVisible(text) && editor.value as? String == ""
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 8), .completed,
+                           "Expected a visible reply and an empty composer", line: line)
         }
 
         func send(_ message: String) {
@@ -181,18 +186,17 @@ final class ChatUITests: WorkspaceUITestCase {
         captureChat(window.screenshot(), name: "Chat · reading an earlier reply")
         let readingPosition = first.frame.minY
         send("Orchestrator round 5")
-        XCTAssertEqual(editor.value as? String, "")
         assertVisible(first)
         XCTAssertEqual(first.frame.minY, readingPosition, accuracy: 2)
         let fifth = window.staticTexts["Reply to Orchestrator round 5"]
         XCTAssertFalse(isVisible(fifth))
-        for _ in 0..<5 where !isVisible(fifth) {
-            transcript.scroll(byDeltaX: 0, deltaY: -500)
-        }
+        // Scroll to the actual bottom, past the fifth reply's attribution and padding.
+        transcript.scroll(byDeltaX: 0, deltaY: -1500)
         assertVisible(fifth)
         send("Stream a long report")
         assertVisible(window.staticTexts["Report in progress."])
         XCTAssertFalse(window.staticTexts["End of the report."].exists)
+        captureChat(window.screenshot(), name: "Chat · intermediate stream above composer")
         _ = try await fixtureResponse("activity/report", method: "POST")
         assertVisible(window.staticTexts["End of the report."])
         send("Orchestrator round 6")
