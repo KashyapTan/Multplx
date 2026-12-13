@@ -318,6 +318,30 @@ func consoleProcessStartsAtLaidOutSizeAndReceivesPTYResizes() async throws {
 }
 
 @Test @MainActor
+func workspaceZoomFitsTheVisibleDisplayWithoutHidingSettingsOrTheComposer() {
+    let fit = WorkspaceTitlebar.WindowAttachment.fittedFrame
+    let display = CGRect(x: 0, y: 62, width: 1024, height: 675)
+    let zoomed = CGRect(x: 54, y: 37, width: 1020, height: 700)
+    let corrected = fit(zoomed, display)
+    #expect(corrected == CGRect(x: 4, y: 62, width: 1020, height: 675))
+    #expect(fit(corrected, display) == corrected)
+
+    let secondary = CGRect(x: -1350, y: -460, width: 1280, height: 800)
+    let shifted = CGRect(x: -1430, y: -240, width: 1060, height: 680)
+    #expect(fit(shifted, secondary) == CGRect(x: -1350, y: -340, width: 1060, height: 680))
+    let placed = CGRect(x: -1300, y: -320, width: 1060, height: 620)
+    #expect(fit(placed, secondary) == placed)
+
+    var zoom = WorkspaceZoom()
+    for _ in 0..<3 { zoom.increase() }
+    #expect(zoom.minimumContentSize(in: secondary.size) == CGSize(width: 1105, height: 702))
+    let content = CGSize(width: display.width, height: display.height - 52)
+    #expect(zoom.minimumContentSize(in: content) == content)
+    zoom.reset()
+    #expect(zoom.minimumContentSize(in: content) == CGSize(width: 850, height: 540))
+}
+
+@Test @MainActor
 func consoleDraftRequiresAnExplicitClickAndRejectsTerminalEscapeSequences() async throws {
     for (draft, expected) in [("Explain the user's draft", "Explain the user's draft"), ("Unsafe \u{1b}[2J draft", "")] {
         let fixture = try ChatProviderFixture()

@@ -227,6 +227,7 @@ private struct WorkspaceView: View {
     let restoreStatusItem: () -> String
     @Environment(\.openWindow) private var open
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var availableContent: CGSize?
     @State private var hasChatDraft = false
     @State private var extendsTitlebar = true
     @State private var sidebarVisible = true
@@ -242,6 +243,7 @@ private struct WorkspaceView: View {
     private var sidebarBinding: Binding<Bool> { showsTasks ? $taskSidebarVisible : $sidebarVisible }
 
     var body: some View {
+        let minimum = workspace.zoom.minimumContentSize(in: availableContent)
         VStack(spacing: 0) {
             if workspace.demo {
                 Text("Sample workspace · Read only").font(.caption).padding(5)
@@ -305,14 +307,15 @@ private struct WorkspaceView: View {
                 }
             }.animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: workspace.tab)
         }
-        .frame(minWidth: 850, minHeight: 540)
         .workspaceScale(workspace.zoom.scale)
+        .frame(minWidth: minimum.width, minHeight: minimum.height)
         .environmentObject(workspace.chat)
         .environment(workspace.store)
         .tint(.primary)
         .background(AstraStyle.base.ignoresSafeArea(.container, edges: extendsTitlebar ? .top : []))
         .background {
-            WorkspaceTitlebar(zoomIn: { workspace.zoom.increase() }) { extendsTitlebar = $0 }
+            WorkspaceTitlebar(scale: workspace.zoom.scale, zoomIn: { workspace.zoom.increase() },
+                              onAvailableContent: { availableContent = $0 }) { extendsTitlebar = $0 }
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }

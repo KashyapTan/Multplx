@@ -90,6 +90,12 @@ struct WorkspaceZoom {
     var canIncrease: Bool { percent < 130 }
     var canDecrease: Bool { percent > 80 }
 
+    func minimumContentSize(in available: CGSize?) -> CGSize {
+        let ideal = CGSize(width: 850 * scale, height: 540 * scale)
+        guard let available else { return ideal }
+        return CGSize(width: min(ideal.width, available.width), height: min(ideal.height, available.height))
+    }
+
     mutating func increase() { if canIncrease { percent += 10 } }
     mutating func decrease() { if canDecrease { percent -= 10 } }
     mutating func reset() { percent = 100 }

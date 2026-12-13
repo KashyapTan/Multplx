@@ -550,6 +550,14 @@ extension MultplxUITests {
         XCTAssertGreaterThan(toggle.frame.width, originalWidth * 1.15)
         XCTAssertGreaterThan(response.frame.height, originalHeight)
         XCTAssertGreaterThan(tab.frame.width, originalTabWidth)
+        // A growing minimum window size must not push either edge behind the Dock
+        // or off the screen, even before returning to Actual Size.
+        XCTAssertTrue(composer.isHittable)
+        clickToolbarButton(window.toolbars.buttons["workspace-setup"])
+        let sheet = window.sheets.firstMatch
+        XCTAssertTrue(sheet.buttons["Done"].waitForExistence(timeout: 5))
+        sheet.buttons["Done"].click()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
         tab.click()
         XCTAssertTrue(window.staticTexts["Agent hierarchy"].waitForExistence(timeout: 5))
         app.typeKey("-", modifierFlags: .command)
