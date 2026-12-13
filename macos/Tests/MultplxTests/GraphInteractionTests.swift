@@ -17,26 +17,34 @@ struct GraphInteractions {
             answers.append(text)
             if answers.count == 1 { throw WorkspaceFailure("Fixture unavailable") }
         })
-        let view = HostedView(graph)
+        let view = HostedView(graph, height: 600)
         defer { view.close() }
         func editor() -> NSTextView? { view.views(NSTextView.self).first { $0.isEditable } }
         try await view.wait(for: "inline editor") { editor() != nil }
         let field = try #require(editor())
         let draft = "   Use the smaller change.   "
         field.insertText(draft, replacementRange: NSRange(location: 0, length: 0))
-        func send() throws {
-            // The send button is right-aligned under the text editor. A rejected
-            // submission inserts an error label before it, moving it down one line.
-            view.host.layoutSubtreeIfNeeded()
+        let pane = try #require(field.enclosingScrollView?.superview?.enclosingScrollView?.documentView)
+        func send(shift: CGFloat) throws {
             let area = field.convert(field.bounds, to: view.host)
-            let errorOffset: CGFloat = answers.isEmpty ? 0 : 24
-            try view.click(CGPoint(x: area.maxX - 48, y: area.maxY + 27 + errorOffset))
+            let edge = pane.convert(pane.bounds, to: view.host).maxX
+            try view.click(CGPoint(x: edge - 78, y: area.maxY + 27 + shift))
         }
         try await Task.sleep(for: .milliseconds(60))
-        try send()
-        try await view.wait(for: "rejected answer") { answers.count == 1 && editor() != nil }
+        view.host.layoutSubtreeIfNeeded()
+        let initialHeight = pane.frame.height
+        let initialPosition = field.convert(field.bounds, to: pane).minY
+        try send(shift: 0)
+        // Scrollbars can also reflow the question above the editor. Only the
+        // extra height below the draft belongs to the provider rejection.
+        func errorHeight() -> CGFloat {
+            pane.frame.height - initialHeight - (field.convert(field.bounds, to: pane).minY - initialPosition)
+        }
+        try await view.wait(for: "rejected answer") {
+            answers.count == 1 && editor() != nil && errorHeight() > 0
+        }
         #expect(field.string == draft)
-        try send()
+        try send(shift: errorHeight())
         try await view.wait(for: "submitted question") {
             answers.count == 2 && !view.views(NSTextView.self).contains { $0 === field }
         }
