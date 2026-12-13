@@ -99,3 +99,93 @@ import Testing
     try files.removeItem(at: lock)
     await #expect(throws: ChatFailure.self) { _ = try await pi.capabilities() }
 }
+
+@Test(.enabled(if: ChatRuntime.findExecutable("tmux", environment: PortfolioRuntime.environment) != nil))
+@MainActor func verifiedPanePreservesDraftsBacksOutOfOwnedPickersAndRejectsChangedRoutes() async throws {
+    let fixture = try ChatProviderFixture()
+    try fixture.mark("live")
+    let home = try ChatRuntime.canonicalSlashHome(fixture.home)
+    let tmux = try #require(ChatRuntime.findExecutable("tmux", environment: PortfolioRuntime.environment))
+    let directory = URL(fileURLWithPath: "/tmp/mxslash-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                             attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let socket = directory.appendingPathComponent("s").path
+    var environment = fixture.environment
+    environment["HOME"] = home.path
+    environment["PATH"] = tmux.deletingLastPathComponent().path + ":/usr/bin:/bin"
+    environment["LC_ALL"] = "en_US.UTF-8"
+    func run(_ args: [String]) async throws -> String {
+        let data = try await ChatRuntime.command(tmux, ["-S", socket, "-f", "/dev/null"] + args, environment: environment)
+        return String(decoding: data, as: UTF8.self)
+    }
+    func wait(_ text: String) async throws {
+        for _ in 0..<60 {
+            if try await run(["capture-pane", "-p"]).contains(text) { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        throw ChatFailure.unavailable("The private tmux pane did not display " + text)
+    }
+    // Run a local terminal transcript, with a real foreground PID, cursor and key stream.
+    // Any extra input (including an Escape sent to a user's draft) fails the transcript.
+    let script = #"""
+    set -eu
+    stty raw -echo
+    read_keys() { [[ "$(dd bs=1 count="${#1}" 2>/dev/null)" == "$1" ]]; }
+    prompt() { printf '\033[2J\033[H%s\r\n──────────\r\n› %s\r\n──────────\033[3;3H' "$1" "$2"; }
+    prompt Initial 'Existing draft'
+    read_keys x
+    prompt Ready ''
+    read_keys /model
+    prompt '› /model  Open picker' /model
+    read_keys $'\r'
+    printf '\033[2J\033[HSelect Reasoning Level for Test\r\n› 1. Low\r\nenter default · s session · esc back'
+    read_keys $'\033'
+    printf '\033[2J\033[HSelect Model and Effort\r\n› 1. Test\r\nenter select · esc back'
+    read_keys $'\033'
+    prompt Returned ''
+    read_keys /
+    prompt Browser /
+    read_keys z
+    prompt Finished ''
+    sleep 30
+    """#
+    do {
+        let answer = try await run(["new-session", "-d", "-P", "-F", "#{pane_id} #{pane_pid}", "-c", home.path,
+                                    "/bin/bash", "--noprofile", "--norc", "-c", script])
+        let fields = answer.split(whereSeparator: \.isWhitespace)
+        try #require(fields.count == 2)
+        let record = fixture.state.appendingPathComponent("workspace-connection.json")
+        let receipt: ChatObject = ["schema": "mx-workspace-connection.v1", "home": home.path,
+                                   "state": home.appendingPathComponent("state").path, "harness": "codex",
+                                   "backend": "tmux", "pane": String(fields[0]), "tmux_socket": socket,
+                                   "owner": ["pid": try #require(UInt32(fields[1])), "started": "fixture"]]
+        try JSONSerialization.data(withJSONObject: receipt).write(to: record)
+        try await wait("Existing draft")
+        let route = try await ChatRuntime.primarySlashConsole(provider: .codex, home: home, environment: environment)
+        let activate = try #require(route.activate)
+        let close = try #require(route.closeOwnedPicker)
+        await #expect(throws: ChatFailure.self) { try await activate(SlashInvocation("/model")) }
+        await close()
+        _ = try await run(["send-keys", "x"])
+        try await wait("Ready")
+        await #expect(throws: ChatFailure.self) { try await activate(SlashInvocation("/effort high")) }
+        try await activate(SlashInvocation("/effort"))
+        try await wait("Select Reasoning Level")
+        await close()
+        try await wait("Returned")
+        try await activate(SlashInvocation("/"))
+        try await wait("Browser")
+        await close()
+        var changed = receipt
+        changed["owner"] = ["pid": 123, "started": "replacement"]
+        try JSONSerialization.data(withJSONObject: changed).write(to: record)
+        await #expect(throws: ChatFailure.self) { try await activate(SlashInvocation("/model")) }
+        _ = try await run(["send-keys", "z"])
+        try await wait("Finished")
+        _ = try await run(["kill-server"])
+    } catch {
+        _ = try? await run(["kill-server"])
+        throw error
+    }
+}
