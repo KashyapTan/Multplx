@@ -137,16 +137,53 @@ enum ChatRuntime {
             return (executable, ["chat", "codex"] + resume + [ChatRuntime.startupPrompt], environment)
         }
 
-        var detachedArguments: [String] {
-            var flags = [
-                "-L", ChatRuntime.socketName(home), "new-session", "-d", "-s", "orchestrator",
-                "-x", "120", "-y", "36", "-c", home.path, "-e", "MX_HOME=\(home.path)"
-            ]
-            if arguments.dropFirst().first == "codex", let codexHome = environment["CODEX_HOME"] {
-                flags += ["-e", "CODEX_HOME=\(codexHome)"]
+        // Terminal and a reused tmux server may have a different environment
+        // from Settings. A primary can dispatch to any of these providers.
+        // Never serialize arbitrary environment values (in particular tokens).
+        private var transportArguments: [String] {
+            var clear: [String] = []
+            var paths = ["MX_HOME=" + home.path, "MX_CONFIG_OVERRIDE=" + home.appendingPathComponent("config").path]
+            for key in ChatRuntime.profileDirectories {
+                if let value = environment[key], value.hasPrefix("/") {
+                    paths.append(key + "=" + value)
+                } else {
+                    clear += ["-u", key]
+                }
             }
-            return flags + [executable.path] + arguments
+            return ["/usr/bin/env"] + clear + paths + [executable.path] + arguments
         }
+
+        var terminalInvocation: String {
+            let path = environment["PATH"] ?? "/usr/bin:/bin"
+            return "PATH=\(ChatRuntime.quote(path)) exec " + transportArguments.map(ChatRuntime.quote).joined(separator: " ")
+        }
+
+        var detachedArguments: [String] {
+            [
+                "-L", ChatRuntime.socketName(home), "new-session", "-d", "-s", "orchestrator",
+                "-x", "120", "-y", "36", "-c", home.path
+            ] + transportArguments
+        }
+    }
+
+    private static let profileDirectories = ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR"]
+
+    private static func launchEnvironment(home: URL, environment: [String: String]) throws -> [String: String] {
+        var environment = environment
+        environment.removeValue(forKey: "TMUX")
+        environment.removeValue(forKey: "TMUX_PANE")
+        environment["MX_HOME"] = home.path
+        environment["MX_CONFIG_OVERRIDE"] = home.appendingPathComponent("config").path
+        for key in profileDirectories {
+            guard let value = environment[key], !value.isEmpty else {
+                environment.removeValue(forKey: key)
+                continue
+            }
+            guard value.hasPrefix("/") else {
+                throw ChatFailure.unavailable("Use an absolute directory for \(key) before starting Chat.")
+            }
+        }
+        return environment
     }
 
     enum StartupTransport {
@@ -306,10 +343,8 @@ enum ChatRuntime {
             providerArguments = resumePicker ? ["--resume"] : (threadID.map { ["resume", $0] } ?? []) + [startupPrompt]
         }
         var environment = environment
-        environment.removeValue(forKey: "TMUX")
-        environment.removeValue(forKey: "TMUX_PANE")
-        environment["MX_HOME"] = home.path
         if provider == .codex, let codexHome { environment["CODEX_HOME"] = codexHome.path }
+        environment = try launchEnvironment(home: home, environment: environment)
         guard harnessExecutable(provider, environment: environment) != nil else {
             throw ChatFailure.unavailable("The \(provider.displayName) CLI is missing from the app’s PATH.")
         }
@@ -346,7 +381,8 @@ enum ChatRuntime {
         if let command = await ownedConsoleCommand(home: home, environment: environment) {
             return command
         }
-        return (try launcherURL(environment: environment), ["chat", provider?.rawValue ?? rememberedHarness(in: home)], environment)
+        return (try launcherURL(environment: environment), ["chat", provider?.rawValue ?? rememberedHarness(in: home)],
+                try launchEnvironment(home: home, environment: environment))
     }
 
     static func managedConsoleCommand(home: URL, environment: [String: String]) async throws -> ConsoleCommand? {
@@ -429,13 +465,10 @@ enum ChatRuntime {
     @MainActor
     static func openTerminal(home: URL, attach: Bool, launch: Launch? = nil,
                              environment: [String: String] = PortfolioRuntime.environment) throws {
-        let launcher = try launch?.executable ?? launcherURL(environment: environment)
-        let arguments = launch?.arguments ?? ["chat", rememberedHarness(in: home)]
-        let environment = launch?.environment ?? environment
-        let inheritedPath = environment["PATH"] ?? "/usr/bin:/bin"
-        let codexEnvironment = environment["CODEX_HOME"].map { " CODEX_HOME=\(quote($0))" } ?? ""
-        let invocation = ([launcher.path] + arguments).map(quote).joined(separator: " ")
-        let start = "exec /usr/bin/env PATH=\(quote(inheritedPath)) MX_HOME=\(quote(home.path))\(codexEnvironment) \(invocation)"
+        let command = try launch ?? Launch(home: home, executable: launcherURL(environment: environment),
+            arguments: ["chat", rememberedHarness(in: home)], environment: launchEnvironment(home: home, environment: environment))
+        let environment = command.environment
+        let start = command.terminalInvocation
         let line: String
         if attach, let tmux = findExecutable("tmux", environment: environment) {
             let socket = quote(socketName(home))

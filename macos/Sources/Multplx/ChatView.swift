@@ -71,7 +71,7 @@ struct ChatView: View {
     private var worker: WorkerChatTarget? { selection.selectedWorker }
     private var hasAnyDraft: Bool { hasDraft || selection.hasWorkerDraft }
     @State private var chosenHarness: ChatHarness?
-    @State private var newChatConfirmation: ChatController.ManagedConversation?
+    @State private var newChatConfirmation: ChatController.NewChatConfirmation?
     @State private var newChatUnavailable: String?
     @State private var earlierAnchor: ChatMessage.ID?
 
@@ -133,14 +133,15 @@ struct ChatView: View {
             Text(MessageComposer.draftChangeMessage)
         }
         .alert("Start a new chat?", isPresented: Binding(presenting: $newChatConfirmation),
-               presenting: newChatConfirmation) { current in
+               presenting: newChatConfirmation) { request in
             Button("Start New Chat") {
                 guard !hasAnyDraft else { newChatUnavailable = MessageComposer.draftChangeMessage; return }
-                controller.start(provider: nextProvider, replacing: current)
+                controller.confirmNewChat(request)
             }
             Button("Cancel", role: .cancel) { }
-        } message: { _ in
-            Text("The current Codex conversation is saved in history. Multplx will end its idle session and start a new chat with \(nextProvider.displayName).")
+        } message: { request in
+            let destination = request.preferred?.description ?? request.provider.displayName
+            Text("The current Codex conversation is saved in history. Multplx will end its idle session and start a new chat with \(destination).")
         }
         .alert("New Chat", isPresented: Binding(presenting: $newChatUnavailable),
                presenting: newChatUnavailable) { _ in
@@ -261,8 +262,8 @@ struct ChatView: View {
             newChatUnavailable = MessageComposer.draftChangeMessage
         } else if let reason = controller.conversationChangeUnavailable {
             newChatUnavailable = reason
-        } else if let current = controller.managedConversation {
-            newChatConfirmation = current
+        } else if let request = controller.prepareNewChat() {
+            newChatConfirmation = request
         } else if let selectedHarness {
             controller.start(provider: selectedHarness)
         }

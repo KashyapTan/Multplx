@@ -105,8 +105,14 @@ extension ChatProviderTests {
         #expect(models.map(\.id) == ["fixture-primary", "fixture-alternate"])
         #expect(provider.calls("thread/settings/update").isEmpty)
         let choice = ModelChoice(harness: .claude, model: "sonnet")
+        let old = try #require(chat.prepareNewChat())
         _ = try await fixture.save(ModelDefaults(), .primary, choice)
-        chat.refreshLaunchChoices()
+        let request = try #require(chat.prepareNewChat())
+        #expect(request.current == session)
+        #expect(request.provider == .claude)
+        #expect(request.preferred == choice)
+        chat.confirmNewChat(old)
+        #expect(chat.error?.contains("default model changed") == true)
         #expect(chat.preferredModel == choice)
         #expect(chat.suggestedHarness == .claude)
         #expect(chat.managedConversation == session)
@@ -167,6 +173,48 @@ extension NativeSessionTests {
                 view.window.endSheet(sheet)
                 try FileManager.default.removeItem(at: home.appendingPathComponent("opened"))
             }
+        }
+    }
+}
+
+@Test func modelsChangeOnlyFutureLaunchesWithScopedTransport() async throws {
+    let fixture = try ChatProviderFixture()
+    try """
+    #!/bin/sh
+    printf '%s\\n' "$MX_HOME" "$MX_CONFIG_OVERRIDE" "$CODEX_HOME" "$CLAUDE_CONFIG_DIR" "$PI_CODING_AGENT_DIR"
+
+    """.write(to: fixture.launcher, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fixture.launcher.path)
+    let profiles = ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR"]
+    let stale = Dictionary(uniqueKeysWithValues: (profiles + ["MX_HOME", "MX_CONFIG_OVERRIDE"]).map { ($0, "/stale") })
+    let home = fixture.home.path
+    for custom in [true, false] {
+        var environment = fixture.environment
+        environment["MX_CONFIG_OVERRIDE"] = "/wrong"
+        environment["ANTHROPIC_API_KEY"] = "test-secret"
+        for key in profiles {
+            environment[key] = custom ? "\(home)/\(key) Kyle's $(whoami)" : nil
+        }
+        if !custom { environment["PI_CODING_AGENT_DIR"] = "" }
+        let launch = try ChatRuntime.launchCommand(home: fixture.home, provider: "claude", environment: environment)
+        #expect(launch.environment["MX_CONFIG_OVERRIDE"] == home + "/config")
+        #expect(!launch.terminalInvocation.contains("test-secret"))
+        #expect(!launch.detachedArguments.contains { $0.contains("test-secret") })
+        let command = launch.detachedArguments
+        let index = try #require(command.firstIndex(of: "/usr/bin/env"))
+        let detached = try await ChatRuntime.command(URL(fileURLWithPath: command[index]),
+                                                      Array(command.dropFirst(index + 1)), environment: stale)
+        let terminal = try await ChatRuntime.command(URL(fileURLWithPath: "/bin/sh"),
+                                                      ["-c", launch.terminalInvocation], environment: stale)
+        let expected = [home, home + "/config"] + profiles.map { environment[$0] ?? "" }
+        #expect(String(decoding: detached, as: UTF8.self) == expected.joined(separator: "\n") + "\n")
+        #expect(detached == terminal)
+    }
+    for key in profiles {
+        var invalid = fixture.environment
+        invalid[key] = "relative/path"
+        #expect(throws: ChatFailure.self) {
+            try ChatRuntime.launchCommand(home: fixture.home, provider: "pi", environment: invalid)
         }
     }
 }

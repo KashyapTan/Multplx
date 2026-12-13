@@ -133,7 +133,8 @@ func chatLaunchCommandUsesManagedProviderArguments(provider: String) throws {
     #expect(launch.arguments == ["chat", provider, ChatRuntime.startupPrompt])
     #expect(launch.environment["TMUX"] == nil)
     #expect(launch.environment["TMUX_PANE"] == nil)
-    #expect(launch.detachedArguments.contains("CODEX_HOME=\(fixture.codexHome.path)") == (provider == "codex"))
+    // Every primary can launch a Codex worker, even on an existing tmux server.
+    #expect(launch.detachedArguments.contains("CODEX_HOME=\(fixture.codexHome.path)"))
 }
 
 @Test func harnessDetectionExcludesLaunchShimsAndFindsCursorAlias() throws {

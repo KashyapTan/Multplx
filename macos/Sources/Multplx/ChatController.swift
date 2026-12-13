@@ -493,6 +493,27 @@ final class ChatController: ObservableObject {
         fileprivate let home: URL
     }
 
+    struct NewChatConfirmation {
+        let current: ManagedConversation
+        let preferred: ModelChoice?
+
+        var provider: ChatHarness { preferred?.harness ?? .codex }
+    }
+
+    func prepareNewChat() -> NewChatConfirmation? {
+        refreshLaunchChoices()
+        return managedConversation.map { NewChatConfirmation(current: $0, preferred: preferredModel) }
+    }
+
+    func confirmNewChat(_ request: NewChatConfirmation) {
+        refreshLaunchChoices()
+        guard preferredModel == request.preferred else {
+            error = "The default model changed. Choose New Chat again to review it."
+            return
+        }
+        start(provider: request.provider, replacing: request.current)
+    }
+
     var managedConversation: ManagedConversation? {
         guard let target, let home, target.socket != nil, rpc != nil, status.canSend else { return nil }
         return ManagedConversation(connection: replayConnection, target: target, home: home)
