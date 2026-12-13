@@ -100,6 +100,15 @@ fn record(
     {
         return None;
     }
+    append_cursor(
+        &state.join(format!(".chat-cursor-{session}.jsonl")),
+        session,
+        event,
+        value,
+    )
+}
+
+pub(super) fn append_cursor(path: &Path, session: &str, event: &str, value: &Value) -> Option<()> {
     // Cursor's exported JSONL joins thoughts with response text. Consume only
     // public response hooks, never afterAgentThought or the combined export.
     let mut row = cursor_event(event, value)?;
@@ -117,7 +126,7 @@ fn record(
         .create(true)
         .mode(0o600)
         .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
-        .open(state.join(format!(".chat-cursor-{session}.jsonl")))
+        .open(path)
         .ok()?;
     let meta = file.metadata().ok()?;
     if !meta.is_file()
@@ -247,6 +256,36 @@ mod tests {
                 arguments: String::new(),
             })
         }
+    }
+
+    #[test]
+    fn cursor_projection_bounds_public_output_and_never_appends_to_aliases() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("activity.jsonl");
+        for (turn, content) in [("", "message"), ("turn", "")] {
+            assert!(
+                append_cursor(
+                    &path,
+                    "s",
+                    "response",
+                    &json!({"generation_id": turn, "text": content})
+                )
+                .is_none()
+            );
+        }
+        assert!(!path.exists());
+        let response =
+            json!({"generation_id":"turn", "text":"x".repeat(9000), "thinking":"hidden"});
+        append_cursor(&path, "s", "response", &response).unwrap();
+        let original = fs::read_to_string(&path).unwrap();
+        assert!(original.contains('…') && !original.contains("hidden"));
+        let alias = root.path().join("copy");
+        fs::hard_link(&path, &alias).unwrap();
+        assert!(append_cursor(&path, "s", "response", &response).is_none());
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&alias, &path).unwrap();
+        assert!(append_cursor(&path, "s", "response", &response).is_none());
+        assert_eq!(original, fs::read_to_string(alias).unwrap());
     }
 
     #[test]

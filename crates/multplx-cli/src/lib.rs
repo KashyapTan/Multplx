@@ -1209,6 +1209,15 @@ fn run_supervision(entry: &str, args: &[OsString]) -> i32 {
             // native child lifecycle observer or change its acceptance status.
             eprintln!("warning: task SessionStart identity unavailable: {error}");
         }
+        if let [flag, provider, mode, event] = values.as_slice()
+            && flag == "--provider"
+            && mode == "--event"
+            && event == "activity"
+            && matches!(provider.as_str(), "pi" | "cursor")
+        {
+            // Optional projection only. Never reconcile or alter child lifecycle.
+            return 0;
+        }
         let result = multplx_domain::supervision::native_observe(&values, &payload, &root);
         print!("{}", result.stdout);
         eprint!("{}", result.stderr);
@@ -5449,9 +5458,23 @@ fn run_spawn(args: &[OsString]) -> i32 {
                 0o600,
             )
             .map_err(|error_value| error_value.to_string())?;
+            let activity = serde_json::json!({
+                "command": r#""${CURSOR_PLUGIN_ROOT}/hooks/observe.sh" activity"#,
+                "failClosed": false
+            });
+            let hooks = serde_json::json!({"version":1, "hooks":{
+                "sessionStart":[{"command":r#""${CURSOR_PLUGIN_ROOT}/hooks/observe.sh" reconcile"#, "failClosed":false}],
+                "preToolUse":[{"command":r#""${CURSOR_PLUGIN_ROOT}/hooks/merge-guard.sh""#, "failClosed":true}, activity],
+                "subagentStart":[{"command":r#""${CURSOR_PLUGIN_ROOT}/hooks/observe.sh" start"#, "failClosed":false}],
+                "beforeSubmitPrompt":[activity],
+                "afterAgentResponse":[activity],
+                "postToolUse":[activity],
+                "postToolUseFailure":[activity],
+                "stop":[{"command":r#""${CURSOR_PLUGIN_ROOT}/hooks/stop.sh""#, "loop_limit":1}, activity]
+            }});
             multplx_core::filesystem::atomic_replace(
                 cursor_plugin.join("hooks/hooks.json"),
-                br#"{"version":1,"hooks":{"sessionStart":[{"command":"\"${CURSOR_PLUGIN_ROOT}/hooks/observe.sh\" reconcile","failClosed":false}],"preToolUse":[{"command":"\"${CURSOR_PLUGIN_ROOT}/hooks/merge-guard.sh\"","failClosed":true}],"subagentStart":[{"command":"\"${CURSOR_PLUGIN_ROOT}/hooks/observe.sh\" start","failClosed":false}],"stop":[{"command":"\"${CURSOR_PLUGIN_ROOT}/hooks/stop.sh\"","loop_limit":1}]}}"#,
+                &serde_json::to_vec(&hooks).map_err(|error| error.to_string())?,
                 0o600,
             )
             .map_err(|error_value| error_value.to_string())?;
@@ -5465,7 +5488,7 @@ fn run_spawn(args: &[OsString]) -> i32 {
                 0o700,
             )
             .map_err(|error_value| error_value.to_string())?;
-            let observe = "#!/usr/bin/env bash\nset -u\nevent=${1:-}\ncase \"$event\" in start|reconcile) ;; *) cat >/dev/null; exit 0 ;; esac\n\"$MX_RUST_SOURCE_ROOT/bin/mx-native-observe.sh\" --provider cursor --event \"$event\" || true\n";
+            let observe = "#!/usr/bin/env bash\nset -u\nevent=${1:-}\ncase \"$event\" in start|reconcile|activity) ;; *) cat >/dev/null; exit 0 ;; esac\n\"$MX_RUST_SOURCE_ROOT/bin/mx-native-observe.sh\" --provider cursor --event \"$event\" || true\n";
             multplx_core::filesystem::atomic_replace(
                 cursor_plugin.join("hooks/observe.sh"),
                 observe.as_bytes(),

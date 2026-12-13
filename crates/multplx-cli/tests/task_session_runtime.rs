@@ -145,3 +145,191 @@ e=dict(os.environ,NESTED='1'); subprocess.run([sys.executable,__file__,mx,str(ro
     assert!(help.status.success());
     assert!(String::from_utf8_lossy(&help.stdout).contains("multplx task-session"));
 }
+
+#[test]
+fn nested_worker_activity_is_private_current_and_provider_bound() {
+    use serde_json::{Value, json};
+    for (harness, executable) in [("claude", "claude"), ("pi", "pi"), ("cursor", "agent")] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let owner = root.join("nested");
+        let state = owner.join("state");
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir(root.join("state")).unwrap();
+        let root_id = format!("root-home:{}", root.display());
+        let mut parent = TaskRecord::new(
+            "coordinator".into(),
+            AssignmentRole::SubOrchestrator,
+            ArtifactKind::Report,
+            true,
+            root_id.clone(),
+            root_id.clone(),
+            root.display().to_string(),
+        );
+        parent.persistent_home = Some(owner.display().to_string());
+        fs::write(
+            root.join("state/coordinator.meta"),
+            write_meta("", &parent).unwrap(),
+        )
+        .unwrap();
+        let mut task = TaskRecord::new(
+            "worker".into(),
+            AssignmentRole::Researcher,
+            ArtifactKind::Report,
+            false,
+            parent.task_id,
+            root_id,
+            owner.display().to_string(),
+        );
+        task.parent_home = parent.owner_home;
+        task.parent_state = parent.owner_state;
+        task.runtime.provider = "tmux".into();
+        task.runtime.endpoint = Some("fixture:worker".into());
+        let meta = format!("harness={harness}\nworktree={}\n", owner.display());
+        fs::write(state.join("worker.meta"), write_meta(&meta, &task).unwrap()).unwrap();
+        let tmp = task_temp_path_for_record(&task).unwrap();
+        fs::create_dir_all(&tmp).unwrap();
+        let identity = json!({"task":"worker", "attempt":task.attempt, "endpoint":task.runtime.endpoint, "brief_revision":1});
+        let script = root.join(executable);
+        fs::write(&script, r#"import json,os,pathlib,subprocess,sys
+mx,provider,identity,tmp = sys.argv[1:]
+home=pathlib.Path.cwd()
+session='12345678-1234-1234-1234-123456789abc'
+path=home/(session+'.jsonl')
+def inspect():
+ return json.loads(subprocess.check_output([mx,'task-session','inspect','worker']))
+def hook(event, data, reject=False):
+ cmd=[mx,'supervision','mx-native-observe.sh','--provider',provider,'--event',event]
+ result=subprocess.run(cmd, input=json.dumps(data),capture_output=True,text=True,check=True)
+ assert ('identity unavailable' in result.stderr)==reject,(provider,event,result.stderr)
+(pathlib.Path(tmp)/'launch-started').write_text(identity+'\n'+str(os.getpid())+'\n')
+payload=dict(session_id=session, cwd=str(home), transcript_path=str(path))
+if provider=='cursor':
+ payload=dict(workspace_roots=[str(home)],conversation_id=session,generation_id='turn',transcript_path=str(path))
+assert inspect()['provider_session'] is None
+if provider!='claude': hook('activity',payload,True)
+if provider!='cursor': hook('reconcile',dict(payload,transcript_path='relative'),True)
+hook('reconcile',dict(payload,parent_tool_call_id='nested'),True)
+hook('reconcile',dict(payload,is_background_agent=True),True)
+hook('reconcile',payload)
+assert not inspect()['transcript_available']
+if provider=='claude':
+ hook('reconcile',dict(payload,transcript_path='/tmp/wrong.jsonl'),True)
+ hook('reconcile',dict(payload,transcript_path=str(home/'other'/path.name)),True)
+ path.write_text(json.dumps(dict(type='queue-operation',sessionId=session))+'\n')
+ assert not inspect()['transcript_available']
+ path.write_text(json.dumps(dict(sessionId='foreign',cwd=str(home)))+'\n')
+ assert not inspect()['transcript_available']
+ path.write_text(json.dumps(dict(type='queue-operation',sessionId=session))+'\n'+json.dumps(dict(sessionId=session,cwd=str(home)))+'\n')
+elif provider=='pi':
+ path.write_text(json.dumps(dict(type='session',id=session,cwd=str(home)))+'\n')
+ assert not inspect()['transcript_available']
+ for leaf in ('first','second'):
+  with path.open('a') as f: print(json.dumps(dict(type='message',id=leaf)),file=f)
+  hook('activity',dict(payload,leaf_id=leaf))
+  assert inspect()['provider_session']['leaf_id']==leaf
+else:
+ hook('activity',dict(payload,conversation_id='22345678-1234-1234-1234-123456789abc'),True)
+ hook('activity',dict(payload,hook_event_name='beforeSubmitPrompt',prompt='MULTPLX_OP: do not display'))
+ for name in ['beforeSubmitPrompt','preToolUse','postToolUse','postToolUseFailure','afterAgentThought','afterAgentResponse','stop']:
+  hook('activity',dict(payload,hook_event_name=name,tool_name='Shell',tool_input={'command':'pwd'},tool_output='api_key=hidden',tool_use_id='a',prompt='Hello',text='private' if name=='afterAgentThought' else 'Done',thinking='private'))
+ assert not path.exists()
+ log=pathlib.Path(inspect()['provider_session']['transcript_path'])
+ assert log.parent==home/'state' and log.stat().st_mode & 0o077 == 0
+ text=log.read_text()
+ assert len(text.splitlines())==6 and 'private' not in text and 'api_key' not in text and 'Done' in text
+ log.chmod(0o644)
+ hook('activity',dict(payload,hook_event_name='afterAgentResponse',text='tamper'))
+ assert log.read_text()==text and not inspect()['transcript_available']
+ log.chmod(0o600)
+assert inspect()['transcript_available']
+"#).unwrap();
+        let attempt = task.attempt.as_ref().unwrap();
+        let binary = env!("CARGO_BIN_EXE_mx");
+        let mut command = Command::new("python3");
+        let result = command
+            .arg(&script)
+            .args([
+                binary,
+                harness,
+                &identity.to_string(),
+                tmp.to_str().unwrap(),
+            ])
+            .current_dir(&owner)
+            .env("MX_HOME", &owner)
+            .env("MX_ROOT_OVERRIDE", &owner)
+            .env("MX_STATE_OVERRIDE", &state)
+            .env("MX_REPORT_STATE_OVERRIDE", &state)
+            .env("MX_MULTICALL_EXPLICIT", "1")
+            .env("MX_TASK_ID", "worker")
+            .env("MX_ATTEMPT_ID", &attempt.id)
+            .env("MX_ATTEMPT_GENERATION", "1")
+            .env("MX_BRIEF_REVISION", "1")
+            .output()
+            .unwrap();
+        fs::remove_dir_all(&tmp).unwrap();
+        assert!(
+            result.status.success(),
+            "{harness}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let inspect = || {
+            let mut cmd = Command::new(binary);
+            cmd.args(["task-session", "inspect", "worker"])
+                .env("MX_MULTICALL_EXPLICIT", "1")
+                .env_remove("MX_TASK_ID")
+                .env("MX_HOME", &root)
+                .env("MX_STATE_OVERRIDE", &state);
+            cmd
+        };
+        let actual = inspect().output().unwrap();
+        assert!(
+            actual.status.success(),
+            "{}",
+            String::from_utf8_lossy(&actual.stderr)
+        );
+        let value: Value = serde_json::from_slice(&actual.stdout).unwrap();
+        assert_eq!(value["binding"], "current-task-attempt");
+        assert_eq!(value["provider_session"]["provider"], harness);
+        assert_eq!(value["provider_session"]["endpoint"], "fixture:worker");
+        assert_eq!(value["transcript_available"], true);
+        for (id, reported) in [("sibling", &state), ("worker", &root), ("worker", &state)] {
+            let denied = inspect()
+                .env("MX_TASK_ID", id)
+                .env("MX_REPORT_STATE_OVERRIDE", reported)
+                .env("MX_ATTEMPT_ID", "stale")
+                .output()
+                .unwrap();
+            assert!(!denied.status.success() && denied.stdout.is_empty());
+        }
+        assert!(
+            !inspect()
+                .env("MX_HOME", &state)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        let path = std::path::Path::new(
+            value["provider_session"]["transcript_path"]
+                .as_str()
+                .unwrap(),
+        );
+        let alias = owner.join("alias");
+        fs::rename(path, &alias).unwrap();
+        std::os::unix::fs::symlink(&alias, path).unwrap();
+        let unavailable: Value =
+            serde_json::from_slice(&inspect().output().unwrap().stdout).unwrap();
+        assert_eq!(unavailable["transcript_available"], false);
+        let retained = std::path::Path::new(value["retained_receipt"].as_str().unwrap());
+        let saved = fs::read(retained).unwrap();
+        let mut wrong = value["provider_session"].clone();
+        wrong["owner_state"] = json!(root);
+        fs::write(retained, wrong.to_string()).unwrap();
+        assert!(!inspect().output().unwrap().status.success());
+        fs::write(retained, saved).unwrap();
+        task.runtime.endpoint = Some("other".into());
+        fs::write(state.join("worker.meta"), write_meta(&meta, &task).unwrap()).unwrap();
+        assert!(!inspect().output().unwrap().status.success());
+    }
+}

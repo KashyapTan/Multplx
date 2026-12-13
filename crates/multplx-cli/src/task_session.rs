@@ -1,4 +1,5 @@
-//! Exact managed Codex SessionStart identity, without transcript discovery scans.
+//! Exact managed SessionStart identity, without transcript discovery scans.
+use super::workspace_message::{read_launch, read_owned};
 use multplx_core::process::{ProcessProbe, SystemProcessProbe};
 use multplx_domain::lifecycle::subagent_model::{Attempt, TaskRecord};
 use serde::{Deserialize, Serialize};
@@ -10,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-const HELP: &str = "Usage: multplx task-session inspect TASK\n       multplx task-session history TASK\nRead the exact current managed Codex SessionStart receipt. UUID is hook verified; transcript is available only when the hook supplied a validated path. This does not prove assignment acceptance or authorize resume. Other harnesses and old launches may have no receipt. The multplx command selects the configured operational home from any cwd. Low-level mx task-session uses MX_STATE_OVERRIDE, MX_HOME, then the current home. History lists retained identities without asserting live execution and reports invalid individual receipts with retained paths. Receipts preserve full process identity under a shared 1 MiB writer/read bound.\n";
+const HELP: &str = "Usage: multplx task-session inspect TASK\n       multplx task-session history TASK\nRead the current managed Codex, Claude, Pi or Cursor session receipt. Transcript availability requires an exact task-bound file or a private Cursor public-event log. This does not prove assignment acceptance or authorize resume. Old launches and disabled hooks may have no receipt. Managed workers can inspect only their own current attempt. The multplx command selects the configured operational home from any cwd. Low-level mx task-session uses MX_STATE_OVERRIDE, MX_HOME, then the current home. History lists retained identities without asserting live execution and reports invalid individual receipts with retained paths. Receipts preserve full process identity under a shared 1 MiB writer/read bound.\n";
 // Full process markers can include provider argv and must remain exact.
 const MAX_RECEIPT_BYTES: usize = 1024 * 1024;
 #[derive(Serialize, Deserialize)]
@@ -23,7 +24,24 @@ struct Receipt {
     provider_owner: multplx_core::process::ProcessIdentity,
     session_id: String,
     transcript_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    leaf_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    endpoint: Option<String>,
 }
+impl Receipt {
+    fn matches_runtime(&self, task: &TaskRecord) -> bool {
+        // Older Codex receipts predate the endpoint field.
+        task.runtime.provider == self.backend
+            && (self.endpoint == task.runtime.endpoint
+                || self.provider == "codex" && self.endpoint.is_none())
+    }
+}
+
+fn read_receipt(path: &Path) -> Result<Receipt, String> {
+    serde_json::from_str(&read_owned(path, MAX_RECEIPT_BYTES)?).map_err(|e| e.to_string())
+}
+
 fn receipt_bytes(receipt: &Receipt) -> Result<Vec<u8>, String> {
     let bytes = serde_json::to_vec(receipt).map_err(|e| e.to_string())?;
     if bytes.len() > MAX_RECEIPT_BYTES {
@@ -33,25 +51,17 @@ fn receipt_bytes(receipt: &Receipt) -> Result<Vec<u8>, String> {
     }
     Ok(bytes)
 }
-fn record(state: &Path, id: &str) -> Result<TaskRecord, String> {
+// All task fields used to select a transcript must come from one metadata read.
+fn record(state: &Path, id: &str) -> Result<(TaskRecord, String), String> {
     multplx_core::identifiers::TaskId::parse(id).map_err(|e| e.to_string())?;
-    let bytes = multplx_core::filesystem::read_bounded_regular(
-        state.join(format!("{id}.meta")),
+    let text = read_owned(
+        &state.join(format!("{id}.meta")),
         multplx_domain::lifecycle::subagent_model::MAX_TASK_METADATA_BYTES,
-    )
-    .map_err(|e| e.to_string())?;
-    multplx_domain::lifecycle::subagent_model::read_meta(
-        id,
-        std::str::from_utf8(&bytes).map_err(|e| e.to_string())?,
-    )
+    )?;
+    let task = multplx_domain::lifecycle::subagent_model::read_meta(id, &text)?;
+    Ok((task, text))
 }
-fn checkout(state: &Path, id: &str) -> Result<PathBuf, String> {
-    let bytes = multplx_core::filesystem::read_bounded_regular(
-        state.join(format!("{id}.meta")),
-        multplx_domain::lifecycle::subagent_model::MAX_TASK_METADATA_BYTES,
-    )
-    .map_err(|e| e.to_string())?;
-    let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
+fn checkout(text: &str) -> Result<PathBuf, String> {
     let mut paths = text
         .lines()
         .filter_map(|line| line.strip_prefix("worktree="));
@@ -61,13 +71,7 @@ fn checkout(state: &Path, id: &str) -> Result<PathBuf, String> {
     }
     Ok(path)
 }
-fn harness(state: &Path, id: &str) -> Result<String, String> {
-    let bytes = multplx_core::filesystem::read_bounded_regular(
-        state.join(format!("{id}.meta")),
-        multplx_domain::lifecycle::subagent_model::MAX_TASK_METADATA_BYTES,
-    )
-    .map_err(|e| e.to_string())?;
-    let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
+fn harness(text: &str) -> Result<&str, String> {
     let mut values = text
         .lines()
         .filter_map(|line| line.strip_prefix("harness="));
@@ -75,7 +79,7 @@ fn harness(state: &Path, id: &str) -> Result<String, String> {
     if values.next().is_some() {
         return Err("task harness ambiguous".into());
     }
-    Ok(value.into())
+    Ok(value)
 }
 fn receipt_path(state: &Path, id: &str, attempt: &Attempt) -> PathBuf {
     let identity = serde_json::to_string(attempt).expect("attempt identity");
@@ -91,12 +95,11 @@ pub(super) fn current_provider_owner(
 ) -> Option<multplx_core::process::ProcessIdentity> {
     let attempt = task.attempt.as_ref()?;
     let path = receipt_path(state, &task.task_id, attempt);
-    let bytes = multplx_core::filesystem::read_bounded_regular(path, MAX_RECEIPT_BYTES).ok()?;
-    let receipt: Receipt = serde_json::from_slice(&bytes).ok()?;
+    let receipt = read_receipt(&path).ok()?;
     (receipt.task_id == task.task_id
         && receipt.attempt == *attempt
         && receipt.owner_state == state
-        && receipt.backend == task.runtime.provider
+        && receipt.matches_runtime(task)
         && receipt.provider == "codex")
         .then_some(receipt.provider_owner)
 }
@@ -110,7 +113,7 @@ fn uuid(value: &str) -> bool {
             }
         })
 }
-fn transcript(path: &Path, session: &str, cwd: &Path) -> Result<PathBuf, String> {
+fn owned_file(path: &Path) -> Result<fs::File, String> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     if !path.is_absolute() {
         return Err("transcript_path must be absolute".into());
@@ -124,6 +127,11 @@ fn transcript(path: &Path, session: &str, cwd: &Path) -> Result<PathBuf, String>
     if !meta.is_file() || meta.uid() != rustix::process::geteuid().as_raw() {
         return Err("transcript_path must be an owned regular file".into());
     }
+    Ok(file)
+}
+
+fn transcript(path: &Path, session: &str, cwd: &Path) -> Result<PathBuf, String> {
+    let file = owned_file(path)?;
     let mut first = Vec::new();
     use std::io::Read;
     BufReader::new(file)
@@ -147,12 +155,75 @@ fn transcript(path: &Path, session: &str, cwd: &Path) -> Result<PathBuf, String>
     }
     Ok(path.to_owned())
 }
+// SessionStart may run before Claude or Pi creates its JSONL. Never scan
+// provider storage. Recheck the exact native file on each read.
+fn available(receipt: &Receipt, cwd: &Path, destination: &Path) -> Option<()> {
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+    let path = receipt.transcript_path.as_deref()?;
+    let session = &receipt.session_id;
+    if receipt.provider == "codex" {
+        return transcript(path, session, cwd).ok().map(|_| ());
+    }
+    let file = owned_file(path).ok()?;
+    let meta = file.metadata().ok()?;
+    let mut lines = BufReader::new(file.take(1024 * 1024)).split(b'\n');
+    let mut first =
+        || -> Option<serde_json::Value> { serde_json::from_slice(&lines.next()?.ok()?).ok() };
+    match receipt.provider.as_str() {
+        "cursor" => (path == destination.with_extension("cursor.jsonl")
+            && meta.nlink() == 1
+            && meta.mode() & 0o077 == 0
+            && first()?["sessionID"] == *session)
+            .then_some(()),
+        "pi" => {
+            let header = first()?;
+            receipt.leaf_id.as_deref().filter(|id| valid_leaf(id))?;
+            (header["type"] == "session"
+                && header["id"] == *session
+                && same_checkout(&header["cwd"], cwd))
+            .then_some(())
+        }
+        "claude" if path.file_name()? == format!("{session}.jsonl").as_str() => {
+            // Queue and file-history records can precede the first cwd.
+            for line in lines.take(64) {
+                let row: serde_json::Value = serde_json::from_slice(&line.ok()?).ok()?;
+                if !row["sessionId"].is_null() && row["sessionId"] != *session {
+                    return None;
+                }
+                if row["sessionId"] == *session && !row["cwd"].is_null() {
+                    return same_checkout(&row["cwd"], cwd).then_some(());
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn valid_leaf(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn same_checkout(value: &serde_json::Value, cwd: &Path) -> bool {
+    value.as_str().map(Path::new).is_some_and(|path| {
+        path.is_absolute()
+            && fs::canonicalize(path)
+                .is_ok_and(|actual| fs::canonicalize(cwd).is_ok_and(|expected| actual == expected))
+    })
+}
+
 fn register(
     state: &Path,
     id: &str,
     payload: &serde_json::Value,
     expected: (&str, u64, u64),
     provider_pid: u32,
+    (provider, event): (&str, &str),
 ) -> Result<(), String> {
     let _lock = multplx_core::locks::DirectoryLock::acquire_wait(
         state.join(format!(".{id}.identity.lock")),
@@ -160,9 +231,14 @@ fn register(
         Duration::from_secs(2),
     )
     .map_err(|e| e.to_string())?;
-    let current = record(state, id)?;
-    if harness(state, id)? != "codex" {
-        return Err("task runtime provider is not Codex".into());
+    let (current, meta) = record(state, id)?;
+    if harness(&meta)? != provider
+        || provider != "codex"
+            && (!payload["parent_tool_call_id"].is_null()
+                || payload["is_background_agent"] == true
+                || !payload["agent_id"].is_null())
+    {
+        return Err("native session is not the task provider".into());
     }
     let attempt = current.attempt.as_ref().ok_or("task attempt missing")?;
     if attempt.id != expected.0
@@ -178,53 +254,85 @@ fn register(
     {
         return Err("SessionStart owner state differs".into());
     }
-    let session = payload["session_id"]
-        .as_str()
-        .filter(|s| uuid(s))
-        .ok_or("native SessionStart session_id must be an exact UUID")?;
-    let checkout = checkout(state, id)?;
-    let hook_cwd = payload["cwd"]
-        .as_str()
-        .ok_or("native SessionStart cwd missing")?;
-    if fs::canonicalize(hook_cwd).map_err(|e| e.to_string())?
-        != fs::canonicalize(&checkout).map_err(|e| e.to_string())?
-    {
+    let cursor = provider == "cursor";
+    let session = payload[if cursor {
+        "conversation_id"
+    } else {
+        "session_id"
+    }]
+    .as_str()
+    .filter(|s| uuid(s))
+    .ok_or("native SessionStart session ID must be an exact UUID")?;
+    let checkout = checkout(&meta)?;
+    let cwd = if cursor {
+        &payload["workspace_roots"][0]
+    } else {
+        &payload["cwd"]
+    };
+    if !same_checkout(cwd, &checkout) {
         return Err("native SessionStart cwd differs from task checkout".into());
     }
-    if payload
-        .get("transcript_path")
-        .is_some_and(|value| !value.is_null() && !value.is_string())
-    {
-        return Err("native SessionStart transcript_path must be a string or null".into());
-    }
-    let path = payload
-        .get("transcript_path")
-        .and_then(serde_json::Value::as_str)
-        .map(|path| transcript(Path::new(path), session, &checkout))
-        .transpose()?;
+    let destination = receipt_path(state, id, attempt);
+    let mut leaf_id = None;
+    let path = if cursor {
+        Some(destination.with_extension("cursor.jsonl"))
+    } else if payload["transcript_path"].is_null() {
+        None
+    } else {
+        let path = Path::new(
+            payload["transcript_path"]
+                .as_str()
+                .ok_or("native SessionStart transcript_path must be a string or null")?,
+        );
+        if !path.is_absolute() {
+            return Err("relative native transcript path".into());
+        }
+        Some(match provider {
+            "codex" => transcript(path, session, &checkout)?,
+            "claude"
+                if path
+                    .file_name()
+                    .is_some_and(|name| name == format!("{session}.jsonl").as_str()) =>
+            {
+                path.to_owned()
+            }
+            "pi" => {
+                leaf_id = payload["leaf_id"]
+                    .as_str()
+                    .filter(|v| valid_leaf(v))
+                    .map(str::to_owned);
+                path.to_owned()
+            }
+            _ => return Err("invalid native transcript name".into()),
+        })
+    };
+    let probe = SystemProcessProbe::default();
     let mut receipt = Receipt {
         task_id: id.into(),
         owner_state: fs::canonicalize(state).map_err(|e| e.to_string())?,
         attempt: attempt.clone(),
-        provider: "codex".into(),
+        provider: provider.into(),
         backend: current.runtime.provider.clone(),
-        provider_owner: SystemProcessProbe::default()
-            .identity(provider_pid)
-            .map_err(|e| e.to_string())?,
+        provider_owner: if provider == "codex" {
+            probe.identity(provider_pid)
+        } else {
+            probe.launch_identity(provider_pid)
+        }
+        .map_err(|e| e.to_string())?,
+        leaf_id,
+        endpoint: current.runtime.endpoint.clone(),
         session_id: session.into(),
         transcript_path: path,
     };
-    let destination = receipt_path(state, id, attempt);
     if destination.exists() {
-        let bytes = multplx_core::filesystem::read_bounded_regular(&destination, MAX_RECEIPT_BYTES)
-            .map_err(|e| e.to_string())?;
-        let old: Receipt = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        let old = read_receipt(&destination)?;
         if old.task_id != receipt.task_id
             || old.owner_state != receipt.owner_state
             || old.provider != receipt.provider
             || old.backend != receipt.backend
             || old.attempt != receipt.attempt
             || old.provider_owner != receipt.provider_owner
+            || old.endpoint.is_some() && old.endpoint != receipt.endpoint
             || old.session_id != receipt.session_id
         {
             return Err("conflicting provider receipt already binds this exact task attempt; reconcile before replacing".into());
@@ -239,13 +347,44 @@ fn register(
             }
             receipt.transcript_path = Some(previous);
         }
+        if cursor && event == "activity" {
+            // Only the task-local plugin supplies activity. Ignore the raw
+            // transcript path and exclude every non-public event by default.
+            let event = match payload["hook_event_name"].as_str() {
+                Some("beforeSubmitPrompt") => "prompt",
+                Some("afterAgentResponse") => "response",
+                Some("preToolUse") => "pre-tool",
+                Some("postToolUse") => "result",
+                Some("postToolUseFailure") => "failure",
+                Some("stop") => "stop",
+                _ => return Ok(()),
+            };
+            let _ = super::chat_activity::append_cursor(
+                &destination.with_extension("cursor.jsonl"),
+                session,
+                event,
+                payload,
+            );
+            return Ok(());
+        }
+    } else if event != "reconcile" {
+        return Err("no matching native SessionStart receipt".into());
     }
     multplx_core::filesystem::atomic_replace(destination, &receipt_bytes(&receipt)?, 0o600)
         .map_err(|e| e.to_string())
 }
-/// Called only by the existing managed native SessionStart observer.
+/// Bind a managed provider hook to the exact process that received the task.
 pub(super) fn observe(args: &[String], payload: &str) -> Result<(), String> {
-    if args != ["--provider", "codex", "--event", "reconcile"] {
+    let [flag, provider, mode, event] = args else {
+        return Ok(());
+    };
+    if flag != "--provider"
+        || mode != "--event"
+        || !matches!(
+            (provider.as_str(), event.as_str()),
+            ("codex" | "claude" | "pi" | "cursor", "reconcile") | ("pi" | "cursor", "activity")
+        )
+    {
         return Ok(());
     }
     let Ok(id) = std::env::var("MX_TASK_ID") else {
@@ -272,8 +411,8 @@ pub(super) fn observe(args: &[String], payload: &str) -> Result<(), String> {
         let row = probe.ancestry_row(pid).map_err(|e| e.to_string())?;
         if super::harness_process_row_matches(
             &row,
-            "codex",
-            super::harness_executable("codex").as_deref(),
+            provider,
+            super::harness_executable(provider).as_deref(),
         ) {
             owned = true;
             break;
@@ -284,20 +423,16 @@ pub(super) fn observe(args: &[String], payload: &str) -> Result<(), String> {
         pid = row.parent_pid;
     }
     if !owned {
-        return Err("SessionStart has no owning native Codex process".into());
+        return Err(format!(
+            "SessionStart has no owning native {provider} process"
+        ));
     }
-    let current = record(&state, &id)?;
+    let (current, _) = record(&state, &id)?;
     let tmp = multplx_domain::lifecycle::spawn::task_temp_path_for_record(&current)?;
-    let bytes =
-        multplx_core::filesystem::read_bounded_regular(tmp.join("launch-started"), 16 * 1024)
-            .map_err(|e| e.to_string())?;
-    let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
-    let mut lines = text.lines();
-    let launch: serde_json::Value =
-        serde_json::from_str(lines.next().ok_or("launch receipt missing")?)
-            .map_err(|e| e.to_string())?;
-    if lines.next().and_then(|text| text.parse::<u32>().ok()) != Some(pid)
-        || lines.next().is_some()
+    let (identity, launched_pid) = read_launch(&tmp)?;
+    let launch: serde_json::Value = serde_json::from_str(&identity).map_err(|e| e.to_string())?;
+    if launched_pid != pid
+        || current.runtime.endpoint.is_none()
         || launch["task"].as_str() != Some(&id)
         || launch["attempt"] != serde_json::to_value(&current.attempt).map_err(|e| e.to_string())?
         || launch["endpoint"].as_str() != current.runtime.endpoint.as_deref()
@@ -314,6 +449,7 @@ pub(super) fn observe(args: &[String], payload: &str) -> Result<(), String> {
         &serde_json::from_str(payload).map_err(|e| e.to_string())?,
         (&attempt, generation, revision),
         pid,
+        (provider, event),
     )
 }
 fn history(state: &Path, id: &str) -> Result<serde_json::Value, String> {
@@ -330,9 +466,7 @@ fn history(state: &Path, id: &str) -> Result<serde_json::Value, String> {
             continue;
         }
         let loaded = (|| -> Result<Receipt, String> {
-            let bytes = multplx_core::filesystem::read_bounded_regular(&path, MAX_RECEIPT_BYTES)
-                .map_err(|e| e.to_string())?;
-            let receipt: Receipt = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            let receipt = read_receipt(&path)?;
             if receipt.task_id != id
                 || receipt.owner_state != owner
                 || receipt_path(state, id, &receipt.attempt) != path
@@ -348,10 +482,11 @@ fn history(state: &Path, id: &str) -> Result<serde_json::Value, String> {
                 continue;
             }
         };
-        let bound = current.as_ref().is_some_and(|task| {
+        let bound = current.as_ref().is_some_and(|(task, meta)| {
             task.attempt.as_ref() == Some(&receipt.attempt)
                 && task.runtime.endpoint.is_some()
-                && task.runtime.provider == receipt.backend
+                && harness(meta).ok() == Some(receipt.provider.as_str())
+                && receipt.matches_runtime(task)
         });
         receipts.push(serde_json::json!({"provider_session":receipt,"current_attempt_bound":bound,"binding":if bound {"current-task-attempt"} else {"retained-historical-or-retired"},"live_execution_proven":false,"resumability_proven":false}));
     }
@@ -370,6 +505,19 @@ pub(super) fn run(args: &[OsString], state: &Path) -> i32 {
         return 0;
     }
     let outcome = (|| -> Result<serde_json::Value, String> {
+        let worker = std::env::var_os("MX_TASK_ID");
+        if let Some(worker) = worker.as_ref() {
+            let owner = std::env::var_os("MX_REPORT_STATE_OVERRIDE")
+                .ok_or("worker report state missing")?;
+            if args.len() != 2
+                || args[0] != "inspect"
+                || &args[1] != worker
+                || fs::canonicalize(owner).map_err(|e| e.to_string())?
+                    != fs::canonicalize(state).map_err(|e| e.to_string())?
+            {
+                return Err("managed workers may inspect only their own current task".into());
+            }
+        }
         if args.len() == 2 && args[0] == "history" {
             let id = args[1].to_str().ok_or("task id is not UTF-8")?;
             multplx_core::identifiers::TaskId::parse(id).map_err(|e| e.to_string())?;
@@ -379,19 +527,32 @@ pub(super) fn run(args: &[OsString], state: &Path) -> i32 {
             return Err(HELP.into());
         }
         let id = args[1].to_str().ok_or("task id is not UTF-8")?;
-        let current = record(state, id)?;
+        let (current, meta) = record(state, id)?;
         let Some(attempt) = current.attempt.as_ref() else {
             return Err("task attempt missing".into());
         };
+        if worker.is_some() {
+            if std::env::var("MX_ATTEMPT_ID").as_deref() != Ok(attempt.id.as_str())
+                || std::env::var("MX_ATTEMPT_GENERATION").ok()
+                    != Some(attempt.generation.to_string())
+                || std::env::var("MX_BRIEF_REVISION").ok()
+                    != Some(attempt.brief_revision.to_string())
+            {
+                return Err("worker attempt was superseded".into());
+            }
+        } else if let Some(home) = std::env::var_os("MX_HOME") {
+            let root = fs::canonicalize(home).map_err(|e| e.to_string())?;
+            if root.join("state") != fs::canonicalize(state).map_err(|e| e.to_string())? {
+                super::workspace_message::workspace_ancestry(&root, &current)?;
+            }
+        }
         let path = receipt_path(state, id, attempt);
         if !path.exists() {
             return Ok(
                 serde_json::json!({"task_id":id,"provider_session":null,"reason":"no exact managed SessionStart receipt"}),
             );
         }
-        let bytes = multplx_core::filesystem::read_bounded_regular(&path, MAX_RECEIPT_BYTES)
-            .map_err(|e| e.to_string())?;
-        let receipt: Receipt = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        let receipt = read_receipt(&path)?;
         if receipt.task_id != id
             || current.attempt.as_ref() != Some(&receipt.attempt)
             || receipt.owner_state != fs::canonicalize(state).map_err(|e| e.to_string())?
@@ -400,9 +561,17 @@ pub(super) fn run(args: &[OsString], state: &Path) -> i32 {
                 "provider session receipt belongs to a superseded task attempt or owner".into(),
             );
         }
-        let available = receipt.transcript_path.as_ref().is_some_and(|path| {
-            checkout(state, id).is_ok_and(|cwd| transcript(path, &receipt.session_id, &cwd).is_ok())
-        });
+        if !uuid(&receipt.session_id)
+            || harness(&meta)? != receipt.provider
+            || current.accepted_brief_revision != Some(attempt.brief_revision)
+            || fs::canonicalize(current.owner_state.as_deref().ok_or("task owner missing")?)
+                .map_err(|e| e.to_string())?
+                != receipt.owner_state
+            || current.runtime.endpoint.is_some() && !receipt.matches_runtime(&current)
+        {
+            return Err("provider session no longer matches the selected task".into());
+        }
+        let available = checkout(&meta).is_ok_and(|cwd| available(&receipt, &cwd, &path).is_some());
         Ok(
             serde_json::json!({"task_id":id,"provider_session":receipt,"transcript_available":available,"model_acceptance_proven":false,"resumability_proven":false,"binding":if current.runtime.endpoint.is_some() && current.runtime.provider == receipt.backend {"current-task-attempt"} else {"retained-after-retirement"},"retained_receipt":path}),
         )
@@ -486,6 +655,7 @@ mod tests {
             &serde_json::json!({"cwd":root.path(),"session_id":SESSION}),
             (&attempt.id, attempt.generation, attempt.brief_revision),
             child.id(),
+            ("codex", "reconcile"),
         )
         .unwrap();
         let path = receipt_path(&state, "worker", attempt);
@@ -494,6 +664,10 @@ mod tests {
         assert!(bytes.len() > 16 * 1024);
         let receipt: Receipt = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(receipt.provider_owner, identity);
+        assert_eq!(
+            current_provider_owner(&fs::canonicalize(&state).unwrap(), &task),
+            Some(identity)
+        );
         assert_eq!(history(&state, "worker").unwrap()["complete"], true);
         // OwnedChild reaps only this synthetic process, including on failures.
     }
@@ -508,6 +682,7 @@ mod tests {
             &serde_json::json!({"cwd":root.path(),"session_id":SESSION}),
             (&attempt.id, attempt.generation, attempt.brief_revision),
             std::process::id(),
+            ("codex", "reconcile"),
         )
         .unwrap();
         let path = receipt_path(&state, "worker", attempt);
@@ -577,7 +752,15 @@ mod tests {
             attempt.brief_revision,
         );
         let payload = serde_json::json!({"cwd":root.path(),"session_id":SESSION});
-        register(&state, "worker", &payload, expected, std::process::id()).unwrap();
+        register(
+            &state,
+            "worker",
+            &payload,
+            expected,
+            std::process::id(),
+            ("codex", "reconcile"),
+        )
+        .unwrap();
         let original = receipt_path(&state, "worker", &attempt);
         assert!(original.exists());
         assert!(
@@ -586,7 +769,8 @@ mod tests {
                 "worker",
                 &payload,
                 ("old-attempt", 1, 1),
-                std::process::id()
+                std::process::id(),
+                ("codex", "reconcile")
             )
             .is_err()
         );
@@ -595,7 +779,7 @@ mod tests {
                 &state,
                 "worker",
                 &serde_json::json!({"cwd":root.path(),"session_id":"22345678-1234-1234-1234-123456789abc"}),
-                expected, std::process::id()
+                expected, std::process::id(), ("codex","reconcile")
             )
             .is_err()
         );
@@ -605,7 +789,8 @@ mod tests {
                 "worker",
                 &serde_json::json!({"cwd":state,"session_id":SESSION}),
                 expected,
-                std::process::id()
+                std::process::id(),
+                ("codex", "reconcile")
             )
             .is_err()
         );
@@ -617,7 +802,17 @@ mod tests {
         )
         .unwrap();
         fs::write(state.join("worker.meta"), meta).unwrap();
-        assert!(register(&state, "worker", &payload, expected, std::process::id()).is_err());
+        assert!(
+            register(
+                &state,
+                "worker",
+                &payload,
+                expected,
+                std::process::id(),
+                ("codex", "reconcile")
+            )
+            .is_err()
+        );
         let next = task.attempt.as_ref().unwrap();
         register(
             &state,
@@ -625,6 +820,7 @@ mod tests {
             &payload,
             (&next.id, next.generation, next.brief_revision),
             std::process::id(),
+            ("codex", "reconcile"),
         )
         .unwrap();
         assert_eq!(fs::read(original).unwrap(), before);
@@ -654,6 +850,7 @@ mod tests {
             &serde_json::json!({"cwd":root.path(),"session_id":SESSION,"transcript_path":path}),
             (&attempt.id, attempt.generation, attempt.brief_revision),
             std::process::id(),
+            ("codex", "reconcile"),
         )
         .unwrap();
         register(
@@ -662,6 +859,7 @@ mod tests {
             &serde_json::json!({"cwd":root.path(),"session_id":SESSION}),
             (&attempt.id, attempt.generation, attempt.brief_revision),
             std::process::id(),
+            ("codex", "reconcile"),
         )
         .unwrap();
         let retained: Receipt =
@@ -674,7 +872,8 @@ mod tests {
                 "worker",
                 &serde_json::json!({"cwd":root.path(),"session_id":SESSION,"transcript_path":7}),
                 (&attempt.id, attempt.generation, attempt.brief_revision),
-                std::process::id()
+                std::process::id(),
+                ("codex", "reconcile")
             )
             .is_err()
         );

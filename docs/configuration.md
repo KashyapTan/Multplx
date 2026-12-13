@@ -600,15 +600,28 @@ Existing Herdr and cmux containers are adopted only through the exact historical
 
 Read-only summary commands advertise `mx-system-snapshot.sh --standing-agent-home-summary` and `mx-status-snapshot.sh --all-agents`; the historical flags remain input aliases. Their version 1 JSON schemas and existing `MX_SNAPSHOT_DAEMON*` projection-bound variables remain wire compatibility surfaces.
 
-### Exact managed Codex session inspection
+### Exact managed session inspection
 
-`multplx task-session inspect TASK` selects the configured operational home from any directory and reads the current task attempt's native SessionStart receipt.
-For an explicitly selected owner use `MX_STATE_OVERRIDE=/absolute/owner/state mx task-session inspect TASK`; low-level `mx task-session` otherwise uses `MX_HOME`, then the current home, like other owner-scoped low-level commands.
+`multplx task-session inspect TASK` selects the configured operational home from any directory and reads the current task attempt's native session receipt.
+For an explicitly selected owner use `MX_STATE_OVERRIDE=/absolute/owner/state mx task-session inspect TASK`.
+When `MX_HOME` selects a different home, inspection checks the recorded parent chain back to that workspace.
+Managed workers can inspect only their own current attempt through this command.
 
-Managed Codex launches register the exact provider UUID only when the native Codex process, checkout, task, owner state, attempt, generation and accepted brief match the exact launched PID receipt.
-An optional hook-supplied `transcript_path` is exposed only after an owned regular file is opened without following its final symlink and its first session metadata record matches both UUID and exact task checkout.
-No newest-cwd lookup or provider store scan runs.
-A missing hook path means transcript unavailable; old launches, disabled hooks, other harnesses and unverified Desktop delivery may have no receipt.
+Managed Codex, Claude, Pi and Cursor launches bind the session to the provider process, checkout, task, owner state, endpoint, attempt, generation and accepted brief.
+Check `binding` and `transcript_available` before using any path.
+Inspection requires an owned regular file and rejects final symlinks.
+The providers expose different evidence.
+
+- Codex supplies a session UUID and an optional rollout path whose first session metadata record must match the UUID and checkout.
+- Claude can report its path before creating the file.
+  Inspection checks the session filename and the first matching checkout record within the first 64 lines and 1 MiB.
+- Pi supplies a session file and the active branch's `leaf_id` through the trusted worker extension.
+  The file header must identify that session and checkout.
+- Cursor uses a private, per-attempt log of filtered public prompt, response, tool and stop events.
+  It ignores the combined export and thought events.
+
+Older launches, disabled hooks and sessions without matching evidence may have no transcript.
+Inspection never scans provider stores or picks a conversation by recency.
 The identity does not prove model acceptance, completion or resumability.
 
 `multplx task-session history TASK` reads this owner's retained per-attempt receipt files, including after task metadata is retired.

@@ -701,3 +701,13 @@ It exercises native controls on Pi 1.9.0 and verifies a trusted Pi 0.81.1 sessio
 The separate Mac app CI job checks that its bundle contains those exact extension bytes.
 The Pi fixture supplies the primary process lock and leaves existing Multplx wake and approval behavior to their established tests.
 Provider probes used disposable homes and synthetic credentials and did not request paid inference.
+
+### Managed task transcript checks, 2026-12-13
+
+Disposable homes on macOS used synthetic launch receipts and the real provider processes with isolated configuration.
+Claude Code 2.1.332 supplied a SessionStart path before a successful response was available.
+Inspection verified the resulting JSONL session and checkout with the model endpoint pointed at a closed loopback port.
+Pi 0.81.1 and 1.9.0 ran the worker extension against a local model fixture and advanced the active leaf across two turns in each session.
+Cursor Agent 2026.10.01-e373342 supplied its exact conversation and workspace root through a task plugin using the [startup fixture](../../macos/Tests/Fixtures/cursor-loopback.py).
+That fixture does not stream model responses.
+[CLI tests](../../crates/multplx-cli/tests/task_session_runtime.rs) use inert providers to verify Cursor public-event projection, thought exclusion, nested ownership and stale or mismatched receipts.
