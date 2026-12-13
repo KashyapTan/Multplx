@@ -63,7 +63,9 @@ jobs:
       - name: Verify bundle and branding, then run Swift unit and integration tests
         if: matrix.ui == 'workspace'
         id: swift_tests
-        run: ./macos/test-bundle.sh --swift-tests macos/dist/coverage/Multplx.app --enable-code-coverage
+        run: |
+          ./macos/test-bundle.sh --swift-tests macos/dist/coverage/Multplx.app \
+            --enable-code-coverage --xunit-output "$RUNNER_TEMP/swift.xml"
       - name: Lint Swift safety rules
         if: matrix.ui == 'workspace'
         run: ./macos/lint.sh
@@ -75,32 +77,7 @@ jobs:
             package/runtime/.pi/extensions/mx-native-chat.ts | cmp .pi/extensions/mx-native-chat.ts -
       - name: Report Swift line coverage
         if: ${{ !cancelled() && steps.swift_tests.outcome == 'success' }}
-        run: |
-          set -eu
-          coverage=$(swift test --package-path macos --show-codecov-path)
-          cp "$coverage" "$RUNNER_TEMP/multplx-swift-coverage.json"
-          debug=$(dirname "$(dirname "$coverage")")
-          python3 macos/swift_coverage.py collect unit \
-            "$debug/MultplxPackageTests.xctest/Contents/MacOS/MultplxPackageTests" \
-            "$(dirname "$coverage")/default.profdata" "$RUNNER_TEMP/multplx-swift-unit.json"
-          python3 - "$coverage" >>"$GITHUB_STEP_SUMMARY" <<'PY'
-          import json, pathlib, sys
-
-          report = json.loads(pathlib.Path(sys.argv[1]).read_text())
-          source = pathlib.Path("macos/Sources/Multplx").resolve()
-          files = [
-              row["summary"]["lines"]
-              for unit in report["data"] for row in unit["files"]
-              if pathlib.Path(row["filename"]).is_relative_to(source)
-          ]
-          covered = sum(row["covered"] for row in files)
-          measured = sum(row["count"] for row in files)
-          if not measured:
-              raise SystemExit("Swift report contains no Multplx source coverage")
-          print("### SwiftPM unit and integration coverage (LLVM mapped lines)")
-          print(f"{covered:,} / {measured:,} measured Multplx source lines ({covered / measured:.1%}).")
-          print("Nested closures can count a line multiple times here. The combined gate counts each executable source line once.")
-          PY
+        run: python3 macos/swift_coverage.py unit "$RUNNER_TEMP" >>"$GITHUB_STEP_SUMMARY"
       - name: Upload Swift coverage report
         if: ${{ !cancelled() && steps.swift_tests.outcome == 'success' }}
         uses: actions/upload-artifact@v4

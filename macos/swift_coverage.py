@@ -4,8 +4,10 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parent
 SOURCES = ROOT / "Sources"
@@ -82,6 +84,38 @@ def collect(suite, binary, profile, destination):
     destination.write_text(json.dumps(report) + "\n")
 
 
+def verify_swift_tests(discovered, results):
+    # A GUI test can exit the test process before Swift Testing emits a failure.
+    # Require the complete xUnit result and an actual packaged-runtime test.
+    expected = sorted(line.replace("/", ".") for line in discovered.splitlines() if line.startswith("MultplxTests."))
+    cases = list(ET.parse(results).iter("testcase"))
+    actual = sorted(f'{case.attrib["classname"]}.{case.attrib["name"]}' for case in cases)
+    if actual != expected or any(case.find("failure") is not None or case.find("error") is not None for case in cases):
+        raise ValueError(f"Swift test results failed or incomplete. Expected {len(expected)}, found {len(cases)}.")
+    passed = [case.attrib["name"] for case in cases if case.find("skipped") is None]
+    if "packagedRuntimeFeedsPortfolioAndRecoversVizConnection()" not in passed:
+        raise ValueError("Packaged runtime test did not run")
+    print(f"Swift Testing passed {len(passed)} tests and skipped {len(cases) - len(passed)} of {len(cases)} discovered.\n")
+
+
+def unit(directory):
+    print("### SwiftPM unit and integration coverage")
+    discovered = subprocess.check_output([ROOT / "test.sh", "--skip-build", "list"], text=True)
+    verify_swift_tests(discovered, directory / "swift.xml")
+    path = Path(subprocess.check_output(["swift", "test", "--package-path", ROOT, "--show-codecov-path"],
+                                        text=True).strip())
+    shutil.copyfile(path, directory / "multplx-swift-coverage.json")
+    binary = path.parent.parent / "MultplxPackageTests.xctest/Contents/MacOS/MultplxPackageTests"
+    collect("unit", binary, path.parent / "default.profdata", directory / "multplx-swift-unit.json")
+    summaries = [f["summary"] for unit in json.loads(path.read_text())["data"] for f in unit["files"]
+                 if Path(f["filename"]).is_relative_to(SOURCES)]
+    for key, label in [("lines", "mapped lines"), ("functions", "functions")]:
+        hits = sum(s[key]["covered"] for s in summaries)
+        total = sum(s[key]["count"] for s in summaries)
+        print(f"- LLVM {label} covered {hits:,} / {total:,} ({hits/total:.2%})")
+    print("\nNested closures can count a line multiple times here. The combined gate counts each executable line once.")
+
+
 def union(reports, digest, sizes):
     for suite in SUITES:
         validate(reports[suite], suite, digest, sizes)
@@ -124,13 +158,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     export = commands.add_parser("collect")
-    export.add_argument("suite", choices=SUITES)
+    export.add_argument("suite", choices=("chat", "workspace"))
     export.add_argument("binary", type=Path)
     export.add_argument("profile", type=Path)
     export.add_argument("destination", type=Path)
+    commands.add_parser("unit").add_argument("directory", type=Path)
     commands.add_parser("check").add_argument("directory", type=Path)
     args = parser.parse_args()
     if args.command == "collect":
         collect(args.suite, args.binary, args.profile, args.destination)
+    elif args.command == "unit":
+        unit(args.directory)
     else:
         check(args.directory)

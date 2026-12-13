@@ -47,6 +47,18 @@ class CoverageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             coverage.lines_from_lcov("SF:/tmp/Tests.swift\nDA:1,1\nend_of_record\n")
 
+    def test_an_early_exit_or_skipped_runtime_cannot_pass(self):
+        runtime = "packagedRuntimeFeedsPortfolioAndRecoversVizConnection()"
+        discovery = f"MultplxTests.{runtime}\nMultplxTests.Suite/viewTest()"
+        result = f'<testsuite><testcase classname="MultplxTests" name="{runtime}">{{}}</testcase>'
+        partial = result.format("") + "</testsuite>"
+        complete = result + '<testcase classname="MultplxTests.Suite" name="viewTest()"/></testsuite>'
+        with redirect_stdout(io.StringIO()):
+            coverage.verify_swift_tests(discovery, io.StringIO(complete.format("")))
+        for invalid in (partial, complete.format("<skipped/>"), complete.format("<failure/>")):
+            with self.assertRaises(ValueError):
+                coverage.verify_swift_tests(discovery, io.StringIO(invalid))
+
     def test_requires_all_suites_and_does_not_round_up_to_threshold(self):
         with TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()), patch.object(
             coverage, "inventory", return_value=("revision", {"View.swift": 30_000})
