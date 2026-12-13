@@ -115,7 +115,14 @@ Press Escape or choose **Done** to return to your workspace.
 Choose **Models** to check sign-in status and review installation options for Codex, Claude, Cursor and Pi.
 New model defaults apply to future launches.
 Keep the current chat open to continue using its existing settings.
-These four pages require a runtime that supports `mx models`, `mx usage`, `mx mcp` and `mx skills`.
+
+**Usage** starts with local records and shows when limits were observed.
+When your selection includes Codex, choose **Refresh** to request current limits through an already connected native Codex chat.
+The app shows personal spend in dollars or credits when Codex reports it.
+If that session cannot provide limits, the latest available local observation stays labeled with its time.
+This action does not start a provider, sign you in or poll in the background.
+
+**Models**, **Usage**, **MCP** and **Skills** require a runtime that supports `mx models`, `mx usage`, `mx mcp` and `mx skills`.
 Check each command with `--help` or use the runtime included with this version of the app.
 An older runtime may report an unrecognized command even when its version number matches.
 If Settings asks you to update, save your work and choose **Workspace** then **Review upgrade and cleanup**.
