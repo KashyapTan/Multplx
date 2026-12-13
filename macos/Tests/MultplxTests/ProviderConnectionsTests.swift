@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 @testable import Multplx
@@ -19,14 +20,6 @@ private final class ConnectionFixture {
     var calls: [String] {
         let log = try? String(contentsOf: directory.appendingPathComponent("calls"), encoding: .utf8)
         return (log ?? "").split(separator: "\n").map(String.init)
-    }
-}
-
-@MainActor private func waitForConnection(_ condition: () -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(6)
-    while !condition() {
-        try #require(ContinuousClock.now < deadline)
-        try await Task.sleep(for: .milliseconds(20))
     }
 }
 
@@ -132,12 +125,12 @@ func providerConnectionsInstallThenSignInIsTwoExplicitActions(provider: ChatHarn
     #expect(ProviderConnections.installDescription(provider).contains(package))
     connections.install(provider)
     connections.install(provider)
-    try await waitForConnection { connections.active == nil }
+    try #require(await chatEventually { connections.active == nil })
     #expect(connections.status(provider) == .signedOut)
     #expect(cli.calls.first == "brew install " + package)
     #expect(cli.calls.count == 2)
     connections.signIn(provider, piProvider: .google)
-    try await waitForConnection { connections.active == nil }
+    try #require(await chatEventually { connections.active == nil })
     #expect(connections.status(provider) == .connected)
     #expect(connections.message(provider) == nil)
     #expect(cli.calls.filter { $0 == "uninstalled " + login }.count == 1)
@@ -146,22 +139,66 @@ func providerConnectionsInstallThenSignInIsTwoExplicitActions(provider: ChatHarn
 @MainActor @Test func providerConnectionsCancelTimeoutAndRetry() async throws {
     let cli = try ConnectionFixture()
     try cli.command("codex", script: #"""
-        if test "$*" = "login"; then /bin/sleep 15; fi
+        if test "$*" = "login"; then
+            echo "https://untrusted.invalid/login?token=secret" >&2
+            /bin/sleep 15 &
+            echo "$$ $!" >> "$HOME/pids"
+            wait
+        fi
         echo "Not logged in" >&2; exit 1
         """#)
-    let connections = ProviderConnections(environment: cli.environment, loginTimeout: .milliseconds(400))
+    func loginProcesses() -> [Int32] {
+        let ids = try? String(contentsOf: cli.directory.appendingPathComponent("pids"), encoding: .utf8)
+        return (ids ?? "").split(whereSeparator: \.isWhitespace).compactMap { Int32($0) }
+    }
+    func exited(_ pid: Int32) -> Bool { kill(pid, 0) == -1 && errno == ESRCH }
+    let connections = ProviderConnections(environment: cli.environment, loginTimeout: .seconds(1))
     await connections.refresh()
     connections.signIn(.codex)
-    try await waitForConnection { cli.calls.contains("codex login") }
+    try #require(await chatEventually { loginProcesses().count == 2 })
+    #expect(connections.message(.codex)?.contains("secret") == false)
     connections.cancel()
-    try await waitForConnection { connections.active == nil }
+    try #require(await chatEventually { connections.active == nil })
     #expect(connections.message(.codex)?.contains("Cancelled") == true)
+    try #require(await chatEventually { loginProcesses().allSatisfy(exited) })
     connections.signIn(.codex)
-    try await waitForConnection { connections.active == nil }
+    try #require(await chatEventually { connections.active == nil })
     #expect(connections.message(.codex)?.contains("expired") == true)
+    #expect(loginProcesses().count == 4)
+    try #require(await chatEventually { loginProcesses().allSatisfy(exited) })
     try cli.command("codex", script: "echo 'https://example.invalid/?token=secret'; exit 12")
     connections.signIn(.codex)
-    try await waitForConnection { connections.active == nil }
+    try #require(await chatEventually { connections.active == nil })
     #expect(connections.message(.codex)?.contains("secret") == false)
     #expect(connections.status(.codex) == .unknown)
+}
+
+@MainActor @Test func providerConnectionsRejectStaleAndUnconfirmedOperations() async throws {
+    let cli = try ConnectionFixture()
+    try cli.command("brew", script: "echo 'https://example.invalid/?token=secret' >&2; exit 1")
+    let connections = ProviderConnections(environment: cli.environment)
+    // Both actions require a finished inventory and an appropriate state.
+    connections.install(.claude)
+    connections.signIn(.codex)
+    #expect(connections.active == nil)
+    await connections.refresh()
+    connections.signIn(.claude)
+    #expect(connections.active == nil)
+    connections.install(.claude)
+    try #require(await chatEventually { connections.active == nil })
+    #expect(connections.status(.claude) == .missing)
+    #expect(connections.message(.claude)?.contains("secret") == false)
+    try cli.command("claude", script: #"""
+        if test "$*" = "auth login"; then exit 0; fi
+        echo '{"loggedIn":false}'
+        exit 1
+        """#)
+    connections.install(.claude)
+    try #require(await chatEventually { connections.active == nil })
+    #expect(cli.calls.filter { $0.hasPrefix("brew ") }.count == 1)
+    #expect(connections.status(.claude) == .signedOut)
+    connections.signIn(.claude)
+    try #require(await chatEventually { connections.active == nil })
+    #expect(connections.status(.claude) == .signedOut)
+    #expect(connections.message(.claude)?.contains("still reports") == true)
 }
