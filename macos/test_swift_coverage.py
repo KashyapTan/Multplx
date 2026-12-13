@@ -55,7 +55,12 @@ class CoverageTests(unittest.TestCase):
         complete = result + '<testcase classname="MultplxTests.Suite" name="viewTest()"/></testsuite>'
         with redirect_stdout(io.StringIO()):
             coverage.verify_swift_tests(discovery, io.StringIO(complete.format("")))
-        for invalid in (partial, complete.format("<skipped/>"), complete.format("<failure/>")):
+        skipped = partial.replace("</testsuite>", '<testcase classname="MultplxTests" name="installedCodexHistory()">'
+                                                  '<skipped/></testcase></testsuite>')
+        with redirect_stdout(io.StringIO()):
+            coverage.verify_swift_tests(discovery.replace("Suite/viewTest", "installedCodexHistory"), io.StringIO(skipped))
+        unplanned = complete.format("").replace('name="viewTest()"/>', 'name="viewTest()"><skipped/></testcase>')
+        for invalid in (partial, unplanned, complete.format("<skipped/>"), complete.format("<failure/>")):
             with self.assertRaises(ValueError):
                 coverage.verify_swift_tests(discovery, io.StringIO(invalid))
 

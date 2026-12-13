@@ -60,7 +60,8 @@ The app target uses complete concurrency checking and treats compiler warnings a
 Run `./macos/lint.sh` for the focused swift-format checks on forced unwraps, forced try, ambiguous trailing closure overloads and assignment inside expressions.
 These checks use the selected Swift toolchain and leave the source files untouched.
 
-CI checks SwiftPM discovery against its xUnit results, reports skipped tests separately and requires the packaged runtime test.
+CI checks SwiftPM discovery against its xUnit results and requires the packaged runtime test.
+Only the named live provider checks can be skipped. CI reports those skips separately from passes.
 The original SwiftPM JSON and summary remain available for comparing LLVM mapped lines and functions over time.
 LLVM can count a line repeatedly when SwiftUI closures overlap.
 The 85 percent release check uses the individual source line records in LLVM's LCOV export.

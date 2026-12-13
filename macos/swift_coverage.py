@@ -13,6 +13,18 @@ ROOT = Path(__file__).resolve().parent
 SOURCES = ROOT / "Sources"
 SUITES = ("unit", "workspace", "chat")
 MINIMUM = 85
+# These opt-in checks require an installed provider, private session or account.
+# A missing fixture or dependency in any other test must fail CI.
+LIVE_TESTS = {
+    "MultplxTests.ProviderNativeControlsTests.claudeControlsKeepTheLiveDraftAndApplyOnlyInTheCurrentSession()",
+    "MultplxTests.ProviderNativeControlsTests.cursorReadsItsLiveCommandsAndOpensItsProviderModelPicker()",
+    "MultplxTests.installedCodexHistory()",
+    "MultplxTests.installedCodexConnectsChatToThePackagedLauncher()",
+    "MultplxTests.SlashCommandTests.isolatedCodexTerminalDiscoveriesComeFromTheInstalledCLI()",
+    "MultplxTests.SlashCommandTests.isolatedCodexAppServerReportsProviderOptionsAndEffectiveSettings()",
+    "MultplxTests.SlashCommandTests.workerSlashUsesTheRealHerdrEmbeddedTerminalAndCodexPicker()",
+    "MultplxTests.SlashCommandTests.detachedCodexUsesTheRealPickerWithoutTouchingAProviderDraft()",
+}
 
 
 def inventory():
@@ -89,11 +101,15 @@ def verify_swift_tests(discovered, results):
     # Require the complete xUnit result and an actual packaged-runtime test.
     expected = sorted(line.replace("/", ".") for line in discovered.splitlines() if line.startswith("MultplxTests."))
     cases = list(ET.parse(results).iter("testcase"))
-    actual = sorted(f'{case.attrib["classname"]}.{case.attrib["name"]}' for case in cases)
+    names = [f'{case.attrib["classname"]}.{case.attrib["name"]}' for case in cases]
+    actual = sorted(names)
     if actual != expected or any(case.find("failure") is not None or case.find("error") is not None for case in cases):
         raise ValueError(f"Swift test results failed or incomplete. Expected {len(expected)}, found {len(cases)}.")
-    passed = [case.attrib["name"] for case in cases if case.find("skipped") is None]
-    if "packagedRuntimeFeedsPortfolioAndRecoversVizConnection()" not in passed:
+    skipped = {name for name, case in zip(names, cases) if case.find("skipped") is not None}
+    if skipped - LIVE_TESTS:
+        raise ValueError(f"Unexpected skipped tests: {sorted(skipped - LIVE_TESTS)}")
+    passed = set(names) - skipped
+    if "MultplxTests.packagedRuntimeFeedsPortfolioAndRecoversVizConnection()" not in passed:
         raise ValueError("Packaged runtime test did not run")
     print(f"Swift Testing passed {len(passed)} tests and skipped {len(cases) - len(passed)} of {len(cases)} discovered.\n")
 
