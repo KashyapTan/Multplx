@@ -27,7 +27,7 @@ struct GraphOrbitLayout {
         self.initialPitch = pitch
         let center = (points.reduce(points[0], simd_min) + points.reduce(points[0], simd_max)) / 2
         self.positions = points.map { $0 - center }
-        self.radius = positions.map { length($0) }.max()! + 140
+        self.radius = positions.reduce(Float.zero) { max($0, length($1)) } + 140
     }
 }
 

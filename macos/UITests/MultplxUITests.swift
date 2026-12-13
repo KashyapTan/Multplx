@@ -85,6 +85,16 @@ final class MultplxUITests: WorkspaceUITestCase {
         let openDetails = app.buttons["Open task details"]
         XCTAssertTrue(openDetails.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts[checkoutQuestion].exists)
+        // A fitted hierarchy reserves 60 points at the sides. Click the canvas
+        // in that margin, away from any card or disclosure control.
+        let window = app.windows["Multplx"]
+        let graph = window.staticTexts["Agent hierarchy"]
+        let offset = CGVector(dx: 24, dy: graph.frame.maxY - window.frame.minY + 90)
+        window.coordinate(withNormalizedOffset: .zero).withOffset(offset).click()
+        XCTAssertTrue(openDetails.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts[checkoutQuestion].exists)
+        checkout.click()
+        XCTAssertTrue(openDetails.waitForExistence(timeout: 5))
         openDetails.click()
         let search = app.textFields["task-search"]
         XCTAssertTrue(search.waitForExistence(timeout: 5))
@@ -147,6 +157,57 @@ final class MultplxUITests: WorkspaceUITestCase {
         XCTAssertTrue(archived.waitForExistence(timeout: 5))
         archived.click()
         XCTAssertTrue(app.staticTexts["Document local setup"].exists)
+    }
+
+    @MainActor
+    func testActivityOpensAnArchivedTaskOutsideTheSelectedProjectAndSearch() throws {
+        let app = try launch(demo: true)
+        let window = app.windows["Multplx"]
+        window.buttons["workspace-tab-tasks"].click()
+        let picker = window.buttons["task-project-picker"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        picker.click()
+        let project = app.buttons["task-project-ops"]
+        XCTAssertTrue(project.waitForExistence(timeout: 5))
+        project.click()
+        let deploy = window.buttons["task-row-/sample/Multplx#task:deploy"]
+        XCTAssertTrue(deploy.waitForExistence(timeout: 5))
+
+        // The artifact catalog obeys project scope, even though another project has two files.
+        window.buttons["Browse artifacts"].click()
+        let searchArtifacts = app.textFields["artifact-search"]
+        XCTAssertTrue(searchArtifacts.waitForExistence(timeout: 5))
+        searchArtifacts.click()
+        searchArtifacts.typeText("brief")
+        let emptyCatalog = app.descendants(matching: .any).matching(identifier: "artifact-list-empty").firstMatch
+        XCTAssertTrue(emptyCatalog.waitForExistence(timeout: 5))
+        XCTAssertTrue(emptyCatalog.label == "No artifacts yet" || emptyCatalog.value as? String == "No artifacts yet")
+        XCTAssertFalse(app.buttons["artifact-result-/artifact/data/checkout/brief.md"].exists)
+        app.buttons["Close artifacts"].click()
+        XCTAssertTrue(searchArtifacts.waitForNonExistence(timeout: 5))
+        let search = window.textFields["task-search"]
+        search.click()
+        search.typeText("rollback")
+        XCTAssertTrue(deploy.isSelected)
+        let archived = window.buttons["task-row-/sample/Multplx#task:docs"]
+        XCTAssertFalse(archived.exists)
+
+        window.buttons["workspace-activity"].click()
+        let activity = window.sheets.firstMatch
+        XCTAssertTrue(activity.buttons["status-tab-completed"].waitForExistence(timeout: 5))
+        activity.buttons["status-tab-completed"].click()
+        let document = activity.buttons["status-task-/sample/Multplx#task:docs"]
+        XCTAssertTrue(document.waitForExistence(timeout: 5))
+        document.click()
+        XCTAssertTrue(activity.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(archived.waitForExistence(timeout: 5))
+        XCTAssertTrue(archived.isSelected)
+        XCTAssertTrue(window.buttons["task-row-/sample/Commerce#task:checkout"].exists)
+        XCTAssertFalse(window.buttons["task-message-agent"].isEnabled)
+        let history = window.descendants(matching: .any).matching(identifier: "task-history-heading").firstMatch
+        history.click()
+        XCTAssertTrue(archived.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(window.buttons["task-row-/sample/Commerce#task:checkout"].isSelected)
     }
 
     @MainActor
@@ -322,6 +383,10 @@ class WorkspaceUITestCase: XCTestCase {
             "MX_VIZ_IDLE_SECS": "30",
             "PATH": fixture + "/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         ]
+        if FileManager.default.fileExists(atPath: fixture + "/profiles") {
+            // Darwin continuous mode writes counters even when XCTest terminates the app.
+            environment["LLVM_PROFILE_FILE"] = fixture + "/profiles/app-%p-%c.profraw"
+        }
         if connectedChat || managedChat {
             let root = fixture + (managedChat ? "/transition-chat" : "/chat")
             environment.merge([

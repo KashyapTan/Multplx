@@ -138,6 +138,82 @@ extension ChatUITests {
     }
 
     @MainActor @objc
+    func testTwoTurnsStayWithEachRecipientWhenSwitchingChatAndOpeningGraphHistory() async throws {
+        let app = try launch(demo: false, connectedChat: true, composerGraph: true,
+                             extraEnvironment: ["MX_TEST_REPLY_THREADS": "1"])
+        try require(app.staticTexts["Previous response"], timeout: 20, message: "No connected chat")
+        let home = try composerFixture().appendingPathComponent("Workspace")
+        let scope = home.appendingPathComponent("Coordinator Home")
+        let recipients = [("Orchestrator", nil as String?, home),
+                          ("Fixture Coordinator", "coordinator", home),
+                          ("Nested Fixture Worker", "nested", scope)]
+        prepareClipboard()
+        for round in 1...2 {
+            for (name, task, owner) in recipients {
+                let editorID = task == nil ? "chat-composer" : "worker-composer"
+                let editor = composer(editorID, in: app)
+                if let task {
+                    let button = workerChatButton(taskKey: owner.path + "#task:" + task, in: app)
+                    try require(button, timeout: 5, message: "Missing agent in sidebar")
+                    button.click()
+                    let send = app.buttons[editorID + "-send"]
+                    let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Send to " + name),
+                                                            object: send)
+                    XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 5), .completed)
+                } else if round == 2 {
+                    app.buttons["chat-orchestrator"].click()
+                }
+                try require(editor, timeout: 5, message: "Missing composer for \(name)")
+                if round == 2 {
+                    try require(app.staticTexts["Reply to \(name) round 1"], timeout: 8,
+                                message: "Reopened the wrong transcript for \(name)")
+                }
+                XCTAssertEqual(editor.value as? String, "")
+                let message = "\(name) round \(round)"
+                if task == nil { editor.click() } else { clickWorkerControl(editor, in: app) }
+                paste(message as NSString, in: app)
+                try await clickSend(in: app, editorID: editorID, message: message, task: task, owner: owner)
+                let reply = app.staticTexts["Reply to " + message]
+                try require(reply, timeout: 12, message: "No visible assistant response to \(message)")
+                // Plain transcript text is not an interactive control. Verify its
+                // full line is between the conversation header and editor.
+                let window = app.windows["Multplx"]
+                let header = window.buttons["chat-sidebar-toggle"]
+                let frame = reply.frame
+                XCTAssertFalse(frame.isEmpty)
+                XCTAssertTrue(window.frame.contains(frame))
+                XCTAssertGreaterThanOrEqual(frame.minY, header.frame.maxY)
+                XCTAssertLessThan(frame.maxY, editor.frame.minY)
+                XCTAssertEqual(app.staticTexts.matching(identifier: message).count, 1, "Optimistic echo duplicated")
+                for (other, _, _) in recipients where other != name {
+                    for turn in 1...round {
+                        let foreign = "\(other) round \(turn)"
+                        XCTAssertFalse(app.staticTexts[foreign].exists)
+                        XCTAssertFalse(app.staticTexts["Reply to " + foreign].exists)
+                    }
+                }
+                captureComposer(app, named: "Visible reply · \(message)")
+            }
+        }
+
+        app.buttons["workspace-tab-agents"].click()
+        try require(app.staticTexts["Agent hierarchy"], timeout: 6, message: "No graph")
+        chooseGraphNode("Nested Fixture Worker", in: app)
+        app.buttons["graph-agent-message"].click()
+        let preview = app.windows["Multplx"].sheets.firstMatch
+        try require(preview.staticTexts["Reply to Nested Fixture Worker round 2"], timeout: 8,
+                    message: "Missing the worker's latest reply in the graph sheet")
+        XCTAssertFalse(preview.staticTexts["Reply to Fixture Coordinator round 2"].exists)
+        preview.buttons["Conversation history"].click()
+        try require(app.staticTexts["Reply to Nested Fixture Worker round 1"], timeout: 5,
+                    message: "Graph history did not include the first worker turn")
+        app.buttons["Done"].click()
+        try requireDismissal(of: app.buttons["Done"], message: "History remained open")
+        preview.buttons["Cancel"].click()
+        try requireDismissal(of: preview, message: "Graph composer remained open")
+    }
+
+    @MainActor @objc
     func testClickSendFromHierarchyAndOrbitDeliversOnlyToSelectedRecipient() async throws {
         let app = try launch(demo: false, connectedChat: true, composerGraph: true)
         try require(app.staticTexts["Previous response"], timeout: 20, message: "No fixture chat")
@@ -696,6 +772,106 @@ extension ChatUITests {
         try requireDismissal(of: workerEdit, message: "The worker editor did not close after delivery")
         try require(userMessage(edited, in: app), timeout: 5, message: "The edited worker message did not appear")
         try require(userMessage(request, in: app), timeout: 5, message: "The original worker message disappeared")
+    }
+
+    @MainActor @objc
+    func testDeclineAndAnswerWithoutSendingAnotherChatTurn() async throws {
+        let app = try launch(demo: false, connectedChat: true)
+        let window = app.windows["Multplx"]
+        try require(window.staticTexts["Previous response"], timeout: 20, message: "Missing connected chat")
+        let before = try await composerCalls().count
+        let editor = composer("chat-composer", in: app)
+        editor.click()
+        editor.typeText("Review fixture prompts")
+        window.buttons["chat-composer-send"].click()
+        let decline = window.buttons["Decline"]
+        try require(decline, timeout: 8, message: "Missing command approval")
+        XCTAssertTrue(window.buttons["Approve Once"].isHittable)
+        decline.click()
+        let submit = window.buttons["Send Answers"]
+        try require(submit, timeout: 8, message: "Missing provider question")
+        XCTAssertFalse(submit.isEnabled)
+        let choice = window.buttons["Use report"]
+        try require(choice, timeout: 5, message: "Missing provider choice")
+        choice.click()
+        XCTAssertTrue(submit.isEnabled)
+        captureComposer(app, named: "Provider question · selected answer")
+        submit.click()
+        try requireDismissal(of: submit, message: "Answered prompt did not close")
+        let calls = try await composerCalls().dropFirst(before)
+        let replies = calls.compactMap { entry -> [String: Any]? in
+            guard entry["method"] as? String == "reply" else { return nil }
+            return entry["request"] as? [String: Any]
+        }
+        XCTAssertEqual(replies.count, 2)
+        XCTAssertEqual(replies.first?["id"] as? Int, 19)
+        let first = try XCTUnwrap(replies.first?["result"] as? [String: Any])
+        XCTAssertEqual(first["decision"] as? String, "decline")
+        XCTAssertEqual(replies.last?["id"] as? Int, 20)
+        let second = try XCTUnwrap(replies.last?["result"] as? [String: Any])
+        let answers = try XCTUnwrap(second["answers"] as? [String: [String: [String]]])
+        XCTAssertEqual(answers["answer"]?["answers"], ["Use report"])
+        XCTAssertEqual(calls.filter { $0["method"] as? String == "turn/start" }.count, 1)
+    }
+
+    @MainActor @objc
+    func testGraphAnswerRoutesToPrimaryAndReviewRestoresTheAgentDraft() async throws {
+        _ = try await fixtureResponse("large-history/1", method: "POST")
+        addTeardownBlock { @MainActor in _ = try await self.fixtureResponse("large-history/0", method: "POST") }
+        let app = try launch(demo: false, connectedChat: true, composerGraph: true)
+        let window = app.windows["Multplx"]
+        try require(window.staticTexts["Previous response"], timeout: 20, message: "Missing connected chat")
+        let home = try composerFixture().appendingPathComponent("Workspace")
+        let before = try await composerCalls().count
+        window.buttons["workspace-tab-agents"].click()
+        try require(window.staticTexts["Agent hierarchy"], timeout: 8, message: "Missing graph")
+        chooseGraphNode("Fixture Coordinator", in: app)
+        let answer = window.buttons["Send answer"]
+        try require(answer, timeout: 6, message: "No inline question")
+        XCTAssertFalse(answer.isEnabled)
+        let field = window.textViews.firstMatch
+        field.click()
+        field.typeText("Use the signed report")
+        XCTAssertTrue(answer.isEnabled)
+        answer.click()
+        try requireDismissal(of: answer, message: "Question was not marked submitted")
+        let calls = try await composerCalls().dropFirst(before).filter {
+            ["turn/start", "workspace-send"].contains($0["method"] as? String ?? "")
+        }
+        XCTAssertEqual(calls.count, 1)
+        let request = try XCTUnwrap(calls.first?["request"] as? [String: Any])
+        let params = try XCTUnwrap(request["params"] as? [String: Any])
+        let inputs = try XCTUnwrap(params["input"] as? [[String: Any]])
+        let text = try XCTUnwrap(inputs.first?["text"] as? String)
+        XCTAssertTrue(text.contains("Task coordinator, owning home \(home.path), decision fixture-answer, brief 3"))
+        XCTAssertTrue(text.contains("My answer: Use the signed report"))
+        captureComposer(app, named: "Graph · answer forwarded to orchestrator")
+
+        // The fixture raises a primary approval request while the user is working
+        // with a coordinator. Reviewing it must not send or discard that draft.
+        window.buttons["workspace-tab-chat"].click()
+        let coordinator = workerChatButton(taskKey: home.path + "#task:coordinator", in: app)
+        try require(coordinator, timeout: 5, message: "Missing coordinator")
+        coordinator.click()
+        let editor = composer("worker-composer", in: app)
+        try require(editor, timeout: 5, message: "Missing coordinator editor")
+        clickWorkerControl(editor, in: app)
+        let draft = "Keep for the coordinator"
+        app.typeText(draft)
+        let review = window.buttons["Review orchestrator"]
+        try require(review, timeout: 5, message: "Missing pending approval link")
+        review.click()
+        let resume = window.buttons["Return to agent draft"]
+        try require(resume, timeout: 5, message: "No route back to the draft")
+        XCTAssertFalse(editor.exists)
+        resume.click()
+        try require(editor, timeout: 5, message: "Did not restore coordinator editor")
+        XCTAssertEqual(editor.value as? String, draft)
+        XCTAssertEqual(window.buttons["worker-composer-send"].label, "Send to Fixture Coordinator")
+        window.buttons["Done"].click()
+        try require(resume, timeout: 5, message: "Done discarded the draft")
+        let delivery = try await composerCall(method: "workspace-send", containing: draft)
+        XCTAssertNil(delivery)
     }
 
     @MainActor @objc

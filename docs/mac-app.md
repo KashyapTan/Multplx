@@ -52,7 +52,45 @@ To run just one suite, put `--suite chat` or `--suite workspace` before the app 
 The chat suite covers presentation and composer controls, including click delivery to the orchestrator, a coordinator and a nested worker.
 The workspace suite runs the remaining tests, including window resizing, navigation, activity and task history.
 CI checks the XCTest outcomes against the test sources and retains result bundles with screenshots.
-The workspace job also verifies the bundle and packaged runtime and reports Swift unit and integration line coverage.
+The workspace job also verifies the bundle and packaged runtime.
+
+### Swift quality checks
+
+The app target uses complete concurrency checking and treats compiler warnings as errors in the debug build used by SwiftPM tests.
+Run `./macos/lint.sh` for the focused swift-format checks on forced unwraps, forced try, ambiguous trailing closure overloads and assignment inside expressions.
+These checks use the selected Swift toolchain and leave the source files untouched.
+
+CI checks SwiftPM discovery against its xUnit results and requires the packaged runtime test.
+Only the named live provider checks can be skipped. CI reports those skips separately from passes.
+The original SwiftPM JSON and summary remain available for comparing LLVM mapped lines and functions over time.
+LLVM can count a line repeatedly when SwiftUI closures overlap.
+The 85 percent release check uses the individual source line records in LLVM's LCOV export.
+It counts each executable file and line once across the debug SwiftPM test binary and both optimized UI runs.
+A line missed by every suite stays in the denominator, including debug-only lines removed by optimization.
+Only app code under `macos/Sources` participates.
+The embedded Metal shader string has no Swift execution counters.
+The checker rejects unreported Swift files, incomplete suites, mismatched sources and different toolchains.
+The per-file table lists the most missed lines first.
+
+Run the complete check with Xcode in one checkout. The subshell stops on any failed suite before combining results.
+The separate signed UI bundle stays in `macos/dist/coverage` and is never used for installation or Homebrew packaging.
+
+```sh
+(
+  set -e
+  report=$(mktemp -d)
+  ./macos/build.sh --ui-coverage
+  app=macos/dist/coverage/Multplx.app
+  ./macos/test-bundle.sh --swift-tests "$app" --enable-code-coverage --xunit-output "$report/swift.xml"
+  python3 macos/swift_coverage.py unit "$report"
+  for suite in workspace chat; do
+    MULTPLX_COVERAGE_DIR="$report" ./macos/test-ui.sh --suite "$suite" "$app" "$report/$suite.xcresult"
+    xcrun xcresulttool get test-results tests --path "$report/$suite.xcresult" > "$report/$suite.json"
+    python3 macos/check-ui-results.py "$suite" "$report/$suite.json"
+  done
+  python3 macos/swift_coverage.py check "$report"
+)
+```
 
 ## First launch
 

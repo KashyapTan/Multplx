@@ -6,7 +6,8 @@ directory=$(cd "$(dirname "$0")" && pwd)
 # new XCTest classes in the workspace suite without an allowlist.
 selector=()
 if [[ ${1:-} == --suite ]]; then
-  case ${2:-} in
+  suite=${2:-}
+  case "$suite" in
     chat) selector=(-only-testing:MultplxUITests/ChatUITests) ;;
     workspace) selector=(-skip-testing:MultplxUITests/ChatUITests) ;;
     *) echo "Expected --suite chat or --suite workspace" >&2; exit 2 ;;
@@ -36,6 +37,10 @@ result="$(cd "$(dirname "$result")" && pwd)/$(basename "$result")"
 
 scratch=$(realpath "$(mktemp -d "${TMPDIR:-/tmp}/multplx-ui.XXXXXXXX")")
 fixture="$scratch/workspace"
+if [[ -n ${MULTPLX_COVERAGE_DIR:-} ]]; then
+  : "${suite:?UI profiling requires --suite}"
+  mkdir -p "$fixture/profiles" "$MULTPLX_COVERAGE_DIR"
+fi
 connected="$fixture/chat"
 transition="$fixture/transition-chat"
 first_run="$fixture/first-run"
@@ -130,5 +135,11 @@ if (( status )); then
       tail -50 "$log"
     fi
   done
+fi
+# Preserve partial data for diagnosis, but return the original test failure.
+if [[ -n ${MULTPLX_COVERAGE_DIR:-} ]]; then
+  xcrun llvm-profdata merge -sparse "$fixture"/profiles/*.profraw -o "$scratch/ui.profdata"
+  python3 "$directory/swift_coverage.py" collect "$suite" "$app/Contents/MacOS/Multplx" \
+    "$scratch/ui.profdata" "$MULTPLX_COVERAGE_DIR/multplx-swift-$suite.json"
 fi
 exit "$status"

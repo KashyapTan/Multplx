@@ -146,7 +146,9 @@ extension MultplxUITests {
             XCTAssertTrue(choice.exists)
             XCTAssertTrue(choice.isEnabled)
         }
-        app.buttons["chat-harness-pi"].click()
+        let selectedProvider = app.buttons["chat-harness-pi"]
+        selectedProvider.click()
+        XCTAssertTrue(selectedProvider.isSelected)
         XCTAssertTrue(start.isEnabled)
         XCTAssertTrue(app.buttons["Resume Conversation"].isEnabled)
         app.toolbars.buttons["workspace-setup"].click()
@@ -161,6 +163,16 @@ extension MultplxUITests {
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "notification-preference").firstMatch.exists)
         app.buttons["settings-panel-top"].click()
         XCTAssertTrue(app.buttons["Restore menu bar item"].exists)
+        let sheet = app.windows["Multplx"].sheets.firstMatch
+        sheet.buttons["Done"].click()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(selectedProvider.isSelected)
+        XCTAssertTrue(start.isEnabled)
+        let alternative = app.buttons["chat-harness-claude"]
+        alternative.click()
+        XCTAssertTrue(alternative.isSelected)
+        XCTAssertFalse(selectedProvider.isSelected)
+        XCTAssertTrue(app.buttons["Resume Conversation"].isEnabled)
     }
 
     @MainActor @objc
@@ -623,7 +635,9 @@ extension MultplxUITests {
         XCTAssertTrue(findArtifact.waitForExistence(timeout: 5))
         findArtifact.click()
         findArtifact.typeText("missing")
-        XCTAssertTrue(app.staticTexts["No matching files"].waitForExistence(timeout: 5))
+        let noMatches = app.staticTexts["artifact-no-results"]
+        XCTAssertTrue(noMatches.waitForExistence(timeout: 5))
+        XCTAssertTrue(noMatches.label == "No matching files" || noMatches.value as? String == "No matching files")
         app.buttons["Clear search"].click()
         let missing = app.buttons["artifact-result-/artifact/data/report-0001.md"]
         XCTAssertTrue(missing.waitForExistence(timeout: 5))
@@ -668,8 +682,26 @@ extension MultplxUITests {
         let activity = window.sheets.firstMatch
         XCTAssertTrue(activity.buttons["status-tab-completed"].waitForExistence(timeout: 5))
         activity.buttons["status-tab-completed"].click()
-        XCTAssertTrue(activity.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", "#task:history-0000"))
-            .firstMatch.waitForExistence(timeout: 8))
+        let archived = activity.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", "#task:history-0000"))
+            .firstMatch
+        XCTAssertTrue(archived.waitForExistence(timeout: 8))
+
+        // A failed revalidation must retain the archive, including during retry.
+        _ = try await fixtureResponse("large-history/failed", method: "POST")
+        let warning = activity.links["workspace-freshness"]
+        XCTAssertTrue(warning.waitForExistence(timeout: 10))
+        XCTAssertTrue(archived.exists)
+        warning.click()
+        XCTAssertTrue(app.staticTexts["Showing the last update"].waitForExistence(timeout: 5))
+        app.buttons["status-refresh-retry"].click()
+        let dismiss = app.buttons["Dismiss"]
+        XCTAssertTrue(dismiss.waitForExistence(timeout: 5))
+        dismiss.click()
+        XCTAssertTrue(warning.exists)
+        XCTAssertTrue(archived.exists)
+        _ = try await fixtureResponse("large-history/1", method: "POST")
+        XCTAssertTrue(warning.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(archived.exists)
         activity.buttons["status-tab-active"].click()
         activity.buttons["status-tab-attention"].click()
         let question = activity.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", "#decision:fixture-answer:3")).firstMatch

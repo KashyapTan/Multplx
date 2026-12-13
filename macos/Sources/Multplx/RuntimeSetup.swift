@@ -231,7 +231,7 @@ struct RuntimeSetup: View {
                     Button("Install missing tools with Homebrew") {
                         launch(brew, ["install"] + missing, title: "Install local tools")
                     }
-                } else { Link("Get Homebrew", destination: URL(string: "https://brew.sh")!) }
+                } else if let url = URL(string: "https://brew.sh") { Link("Get Homebrew", destination: url) }
             }
             let codex = tool("codex")
             AstraSettingRow(title: "Codex CLI", detail: codex == nil ? "Provider not installed." : "Available") {
@@ -240,7 +240,9 @@ struct RuntimeSetup: View {
                     Button("Install Codex CLI with Homebrew") {
                         launch(brew, ["install", "--cask", "codex"], title: "Install Codex CLI")
                     }
-                } else { Link("Get Codex CLI", destination: URL(string: "https://developers.openai.com/codex/cli/")!) }
+                } else if let url = URL(string: "https://developers.openai.com/codex/cli/") {
+                    Link("Get Codex CLI", destination: url)
+                }
             }
             if let codex {
                 AstraSettingRow(title: "Codex account") {

@@ -150,3 +150,37 @@ import Testing
     } catch { #expect(error is CancellationError) }
     try #require(await chatEventually { cancelled.allSatisfy { kill($0, 0) == -1 && errno == ESRCH } })
 }
+
+@Test func firstLaunchBootstrapSurfacesFailuresAndRequiresAnAbsoluteWorkspacePath() async throws {
+    let fixture = try ChatProviderFixture()
+    // A disposable script exercises both first-run commands without installing anything.
+    let stub = fixture.root.appendingPathComponent("bootstrap stub")
+    try #"""
+    #!/bin/sh
+    case "$1" in
+      install) [ -z "$FAIL" ] || { echo 'Fixture installer failed' >&2; exit 7; } ;;
+      paths) printf 'root=/ignored\nhome=%s\n' "$MX_HOME"; [ -z "$FAIL" ] ;;
+      *) exit 1 ;;
+    esac
+    """#.write(to: stub, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stub.path)
+    var environment = fixture.environment
+    environment["FAIL"] = "yes"
+    do {
+        try await WorkspaceBootstrap.install(script: stub, environment: environment)
+        Issue.record("A failed bootstrap must surface the installer diagnostic")
+    } catch {
+        #expect(error.localizedDescription == "Fixture installer failed")
+    }
+    await #expect(throws: WorkspaceFailure.self) {
+        _ = try await WorkspaceBootstrap.locate(launcher: stub, environment: environment)
+    }
+    environment["FAIL"] = nil
+    try await WorkspaceBootstrap.install(script: stub, environment: environment)
+    let resolved = try await WorkspaceBootstrap.locate(launcher: stub, environment: environment)
+    #expect(resolved.path == fixture.home.resolvingSymlinksInPath().path)
+    environment["MX_HOME"] = "relative/workspace"
+    await #expect(throws: WorkspaceFailure.self) {
+        _ = try await WorkspaceBootstrap.locate(launcher: stub, environment: environment)
+    }
+}

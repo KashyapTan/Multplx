@@ -22,9 +22,9 @@ struct ChatMarkdownBlock: Identifiable {
         var blocks: [Self] = []
         var previousItem: Int?
         var previousTable: Int?
-        for (intent, range) in document.runs[\.presentationIntent] {
+        for (intent, range) in document.runs[AttributeScopes.FoundationAttributes.PresentationIntentAttribute.self] {
             var content = AttributedString(document[range])
-            content.presentationIntent = nil
+            content[AttributeScopes.FoundationAttributes.PresentationIntentAttribute.self] = nil
             var block = Self(id: blocks.count, text: content)
             var item: (id: Int, ordinal: Int)?
             var tableCell: (row: Int, column: Int)?

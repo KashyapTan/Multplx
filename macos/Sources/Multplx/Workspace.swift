@@ -204,9 +204,9 @@ struct MultplxApp: App {
                 Button("Actual Size") { workspace.zoom.reset() }.keyboardShortcut("0")
             }
             CommandMenu("Navigate") {
-                ForEach(SectionTab.allCases) { tab in
+                ForEach(Array(SectionTab.allCases.enumerated()), id: \.element) { index, tab in
                     Button(tab.rawValue) { workspace.tab = tab }
-                        .keyboardShortcut(KeyEquivalent(Character(String(SectionTab.allCases.firstIndex(of: tab)! + 1))))
+                        .keyboardShortcut(KeyEquivalent(Character(String(index + 1))))
                 }
                 Divider()
                 Button("Workspace Activity", action: statusMenu.showWorkspaceActivity)

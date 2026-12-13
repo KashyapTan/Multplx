@@ -17,14 +17,14 @@ extension ChatRuntime {
         try await PrimarySlashPane.connect(provider: provider, home: home, environment: environment).command
     }
 
-    static func primarySlashConsole(provider: ChatHarness, home: URL,
+    @MainActor static func primarySlashConsole(provider: ChatHarness, home: URL,
                                     environment: [String: String]) async throws -> SlashConsoleSession {
         let route = try await PrimarySlashPane.connect(provider: provider, home: home, environment: environment)
         if provider == .codex {
-            let picker = await PrimaryCodexPicker(pane: route)
+            let picker = PrimaryCodexPicker(pane: route)
             return SlashConsoleSession(command: route.command, activate: picker.activate, closeOwnedPicker: picker.close)
         }
-        if let cursor = await CursorTerminalCommands(pane: route) {
+        if let cursor = CursorTerminalCommands(pane: route) {
             return SlashConsoleSession(command: route.command, activate: cursor.activate)
         }
         return SlashConsoleSession(command: route.command, activate: route.activate)
@@ -241,6 +241,24 @@ struct PrimarySlashPane {
     private var changed: ChatFailure {
         .unavailable("The recorded \(record.harness.displayName) terminal changed or is no longer in the foreground. Reopen its command menu.")
     }
+}
+
+/// Provider menus use one verified session throughout a read or update.
+/// Every new screen and every key still goes through the pane's identity checks.
+@MainActor
+protocol SlashMenuPane {
+    var home: URL { get }
+    var pane: String { get }
+    var sessionID: String { get }
+    func verify(forInput: Bool) async throws -> (x: Int, y: Int)
+    func screen(y: Int) async throws -> SlashTerminalScreen
+    func hasNoTypedContent(y: Int) async throws -> Bool
+    func activate(_ invocation: SlashInvocation) async throws
+    func tmuxCommand(_ arguments: [String]) async throws -> String
+}
+
+extension PrimarySlashPane: SlashMenuPane {
+    var sessionID: String { "tmux:\(record.owner.pid):\(record.owner.started)" }
 }
 
 struct SlashTerminalScreen {

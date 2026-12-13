@@ -49,7 +49,7 @@ struct ManagedSlashPane {
         return Self(route: route, provider: provider, home: home, environment: env, receipt: receipt)
     }
 
-    func session() async throws -> SlashConsoleSession {
+    @MainActor func session() async throws -> SlashConsoleSession {
         try await verify()
         let binding = receipt.binding
         switch route.backend {

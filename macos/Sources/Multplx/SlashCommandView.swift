@@ -302,8 +302,8 @@ struct NativeSettingView: View {
                     .padding(.vertical, 11)
                 }
             }
-            .onGeometryChange(for: CGFloat.self) { geometry in
-                min(geometry.size.height, Self.maximumOptionsHeight)
+            .onGeometryChange(for: CGFloat.self) { [limit = Self.maximumOptionsHeight] geometry in
+                min(geometry.size.height, limit)
             } action: { optionsHeight = $0 }
         }
         .scrollBounceBehavior(.basedOnSize)

@@ -274,7 +274,11 @@ final class ChatRPC {
     private let stdio: Bool
     private let requestTimeout: Duration
     private var partialLine = Data()
-    private var waiting: [Int: CheckedContinuation<ChatObject, Error>] = [:]
+    // Decoded Foundation values stay on the main actor across the continuation.
+    @MainActor private struct Reply {
+        let result: ChatObject
+    }
+    private var waiting: [Int: CheckedContinuation<Reply, Error>] = [:]
     private var nextID = 0
     private var ready: CheckedContinuation<Void, Error>?
     private var closed = false
@@ -303,12 +307,12 @@ final class ChatRPC {
         _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         output.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
-            DispatchQueue.main.async { self?.read(data) }
+            DispatchQueue.main.async { [weak self] in self?.read(data) }
         }
         diagnostic.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
             if data.isEmpty { handle.readabilityHandler = nil }
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
                 guard let self, self.diagnosticText.utf8.count < 12_000 else { return }
                 self.diagnosticText += String(decoding: data.prefix(4_000), as: UTF8.self)
             }
@@ -331,7 +335,7 @@ final class ChatRPC {
         nextID += 1
         let id = nextID
         let frame = try encode(["id": id, "method": method, "params": params])
-        return try await withCheckedThrowingContinuation { continuation in
+        let reply: Reply = try await withCheckedThrowingContinuation { continuation in
             waiting[id] = continuation
             write(frame)
             Task { [weak self, requestTimeout] in
@@ -339,6 +343,7 @@ final class ChatRPC {
                 self?.waiting.removeValue(forKey: id)?.resume(throwing: ChatFailure.uncertain)
             }
         }
+        return reply.result
     }
 
     func notify(_ method: String) throws {
@@ -425,7 +430,7 @@ final class ChatRPC {
                                 message: error["message"] as? String ?? "Codex rejected the request."
                             ))
                         } else {
-                            request.resume(returning: message["result"] as? ChatObject ?? [:])
+                            request.resume(returning: Reply(result: message["result"] as? ChatObject ?? [:]))
                         }
                     }
                 }

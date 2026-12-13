@@ -86,6 +86,7 @@ struct ArtifactList: View {
                         if result.files.isEmpty {
                             Text(result.empty ? "No artifacts yet" : "No matching files")
                                 .foregroundStyle(AstraStyle.muted).padding(7)
+                                .accessibilityIdentifier(result.empty ? "artifact-list-empty" : "artifact-no-results")
                         }
                         ForEach(result.files) { file in
                             TaskArtifactRow(file: file) { select(file) }
