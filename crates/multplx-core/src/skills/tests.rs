@@ -252,3 +252,48 @@ fn linked_skills_merge_provenance_and_large_catalogs_preserve_lookup() {
     assert!(catalog.context().len() <= 13 * 1024);
     assert!(catalog.context().contains("More enabled"));
 }
+
+#[test]
+fn project_filters_affect_launch_context_and_pi_arguments_only_inside_assignment() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let a = root.join("a");
+    let b = root.join("b");
+    let globals = root.join("personal");
+    write(&globals, "global-review", "Shared review");
+    write(&globals, "global-other", "Other capability");
+    write(&a.join(".agents/skills"), "local", "Local capability");
+    write(&b.join(".agents/skills"), "local", "Different capability");
+    let config = a.join(".claude");
+    fs::create_dir(&config).unwrap();
+    fs::write(
+        config.join("settings.json"),
+        r#"{"skillOverrides":{"global-review":"off","local":"off"}}"#,
+    )
+    .unwrap();
+    for assignment in [false, true] {
+        let mut catalog = Catalog::scan(
+            &root,
+            &root,
+            &[a.clone(), b.clone()],
+            vec![(globals.clone(), "global", &["codex"])],
+            None,
+        )
+        .unwrap();
+        catalog.apply_native(
+            "Claude",
+            &config,
+            (!assignment).then_some(a.as_path()),
+            None,
+        );
+        let master = catalog.project("pi", &a, None).unwrap();
+        assert_eq!(master.context.contains("Shared review"), !assignment);
+        assert_eq!(
+            master.arguments.iter().any(|s| s.contains("global-review")),
+            !assignment
+        );
+        assert!(master.context.contains("Other capability"));
+        assert!(!master.context.contains("Local capability"));
+        assert_eq!(master.context.contains("Different capability"), !assignment);
+    }
+}

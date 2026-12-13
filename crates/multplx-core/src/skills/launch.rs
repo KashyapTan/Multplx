@@ -71,6 +71,7 @@ impl Catalog {
         runtime: &Path,
         projects: &[PathBuf],
         origin: Option<&Path>,
+        assignment: bool,
     ) {
         if let Some(home) = env_path("HOME") {
             for (provider, key, folder) in [
@@ -83,7 +84,9 @@ impl Catalog {
             }
         }
         for checkout in std::iter::once(runtime).chain(projects.iter().map(PathBuf::as_path)) {
-            let project = (checkout != runtime).then_some(checkout);
+            // Settings scans every checkout side by side. Only an actual
+            // assignment applies its project filters to shared rows too.
+            let project = (!assignment && checkout != runtime).then_some(checkout);
             for (provider, folder) in [("Codex", ".codex"), ("Claude", ".claude"), ("Pi", ".pi")] {
                 self.apply_native(provider, &checkout.join(folder), project, origin);
             }

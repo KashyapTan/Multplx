@@ -65,12 +65,13 @@ fn execute(options: &Options, runtime: &Path, default_home: &Path) -> Result<Cat
             .map_err(|e| e.to_string())?,
         )
     };
-    if options.home.is_none()
-        && options.project.is_none()
-        && matches!(action, Action::List)
-        && let Some(catalog) = Catalog::worker(runtime, home)?
-    {
-        return Ok(catalog);
+    if options.home.is_none() && options.project.is_none() && matches!(action, Action::List) {
+        if let Some(catalog) = Catalog::worker(runtime, home)? {
+            return Ok(catalog);
+        }
+        if std::env::var_os("MX_WORKSPACE_PROJECT_PATH").is_some() {
+            return Catalog::primary(runtime, home);
+        }
     }
     let mut warnings = Vec::new();
     let projects = if let Some(path) = &options.project {
@@ -84,12 +85,19 @@ fn execute(options: &Options, runtime: &Path, default_home: &Path) -> Result<Cat
             vec![]
         })
     };
-    let mut catalog = Catalog::discover(runtime, home, &projects)?;
+    let load = || {
+        if options.project.is_some() {
+            Catalog::scoped(runtime, home, &projects, None)
+        } else {
+            Catalog::discover(runtime, home, &projects)
+        }
+    };
+    let mut catalog = load()?;
     match action {
         Action::List => {}
         Action::Add { path } => {
             multplx_core::skills::import(home, path)?;
-            catalog = Catalog::discover(runtime, home, &projects)?;
+            catalog = load()?;
         }
         Action::Enable { id } | Action::Disable { id } => {
             catalog.set_enabled(home, id, matches!(action, Action::Enable { .. }))?;

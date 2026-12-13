@@ -283,7 +283,7 @@ impl Catalog {
         let projects = env_path("MX_WORKSPACE_PROJECT_PATH")
             .into_iter()
             .collect::<Vec<_>>();
-        Self::discover(runtime, home, &projects)
+        Self::scoped(runtime, home, &projects, None)
     }
 
     pub fn worker(runtime: &Path, home: &Path) -> Result<Option<Self>, String> {
@@ -301,7 +301,7 @@ impl Catalog {
 
     /// The root home owns preferences even for nested workers with private homes.
     pub fn discover(runtime: &Path, home: &Path, projects: &[PathBuf]) -> Result<Self, String> {
-        Self::scoped(runtime, home, projects, None)
+        Self::load(runtime, home, projects, None, false)
     }
 
     pub fn scoped(
@@ -309,6 +309,16 @@ impl Catalog {
         home: &Path,
         projects: &[PathBuf],
         origin: Option<PathBuf>,
+    ) -> Result<Self, String> {
+        Self::load(runtime, home, projects, origin, true)
+    }
+
+    fn load(
+        runtime: &Path,
+        home: &Path,
+        projects: &[PathBuf],
+        origin: Option<PathBuf>,
+        assignment: bool,
     ) -> Result<Self, String> {
         let user = env_path("HOME");
         let mut globals = Vec::new();
@@ -340,7 +350,7 @@ impl Catalog {
         }
         globals.push((PathBuf::from("/etc/codex/skills"), "codex", &["codex"]));
         let mut catalog = Self::scan(runtime, home, projects, globals, origin.clone())?;
-        catalog.respect_native(runtime, projects, origin.as_deref());
+        catalog.respect_native(runtime, projects, origin.as_deref(), assignment);
         Ok(catalog)
     }
 

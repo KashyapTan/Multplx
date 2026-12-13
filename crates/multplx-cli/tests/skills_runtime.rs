@@ -307,3 +307,47 @@ fn native_disables_survive_catalog_lookup_and_cross_provider_launches() {
             .contains("/worker/")
     );
 }
+
+#[test]
+fn only_the_bound_project_controls_shared_skill_discovery() {
+    let tmp = fixture();
+    let root = tmp.path().canonicalize().unwrap();
+    let global = create(&root, "user/.agents/skills", "shared");
+    create(&root, "user/.agents/skills", "global-review");
+    let a = root.join("project");
+    let b = root.join("other");
+    fs::create_dir_all(a.join(".claude")).unwrap();
+    fs::create_dir_all(a.join(".codex")).unwrap();
+    fs::create_dir(&b).unwrap();
+    fs::write(
+        a.join(".claude/settings.json"),
+        r#"{"skillOverrides":{"global-review":"off"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        a.join(".codex/config.toml"),
+        format!(
+            "[[skills.config]]\npath='{}'\nenabled=false\n",
+            global.join("SKILL.md").display()
+        ),
+    )
+    .unwrap();
+    let lookup = |cmd: &mut Command| -> Value {
+        serde_json::from_str(&success(
+            cmd.args(["skills", "list", "--json"]).output().unwrap(),
+        ))
+        .unwrap()
+    };
+    assert_eq!(skill(&list(&root, &["list"]), "shared")["enabled"], false);
+    for (checkout, enabled) in [(&a, false), (&b, true)] {
+        let primary = lookup(command(&root).env("MX_WORKSPACE_PROJECT_PATH", checkout));
+        let worker = lookup(command(&root).env("MX_TASK_ID", "worker").env(
+            "MX_SKILL_SCOPE",
+            serde_json::json!([[checkout], checkout]).to_string(),
+        ));
+        for name in ["global-review", "shared"] {
+            assert_eq!(skill(&primary, name)["enabled"], enabled);
+            assert_eq!(skill(&worker, name)["enabled"], enabled);
+        }
+    }
+}
