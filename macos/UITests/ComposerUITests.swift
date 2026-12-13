@@ -139,8 +139,6 @@ extension ChatUITests {
 
     @MainActor @objc
     func testTwoTurnsStayWithEachRecipientWhenSwitchingChatAndOpeningGraphHistory() async throws {
-        _ = try await fixtureResponse("replies/start", method: "POST")
-        addTeardownBlock { @MainActor in _ = try await self.fixtureResponse("replies/stop", method: "POST") }
         let app = try launch(demo: false, connectedChat: true, composerGraph: true,
                              extraEnvironment: ["MX_TEST_REPLY_THREADS": "1"])
         try require(app.staticTexts["Previous response"], timeout: 20, message: "No connected chat")
@@ -177,7 +175,15 @@ extension ChatUITests {
                 try await clickSend(in: app, editorID: editorID, message: message, task: task, owner: owner)
                 let reply = app.staticTexts["Reply to " + message]
                 try require(reply, timeout: 12, message: "No visible assistant response to \(message)")
-                XCTAssertTrue(reply.isHittable)
+                // Plain transcript text is not an interactive control. Verify its
+                // full line is between the conversation header and editor.
+                let window = app.windows["Multplx"]
+                let header = window.buttons["chat-sidebar-toggle"]
+                let frame = reply.frame
+                XCTAssertFalse(frame.isEmpty)
+                XCTAssertTrue(window.frame.contains(frame))
+                XCTAssertGreaterThanOrEqual(frame.minY, header.frame.maxY)
+                XCTAssertLessThan(frame.maxY, editor.frame.minY)
                 XCTAssertEqual(app.staticTexts.matching(identifier: message).count, 1, "Optimistic echo duplicated")
                 for (other, _, _) in recipients where other != name {
                     for turn in 1...round {

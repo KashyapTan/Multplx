@@ -612,13 +612,6 @@ def serve_composer_viz():
 
         def do_POST(self):
             route, _, stage = self.path.rpartition("/")
-            if route == "/test-fixture/replies" and stage in ("start", "stop"):
-                self.server.reply_threads = stage == "start"
-                if self.server.reply_threads:
-                    for task, session in reply_sessions.items():
-                        header = {"type": "session_meta", "payload": {"id": session}}
-                        reply_path(task).write_text(json.dumps(header) + "\n", encoding="utf-8")
-                return self.send_bytes(b"")
             if route == "/test-fixture/large-history" and stage in ("0", "1", "preview", "failed"):
                 self.server.history_failure = stage == "failed"
                 if stage == "1":
@@ -645,14 +638,22 @@ def serve_composer_viz():
         def log_message(self, format, *args):
             pass
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Viz) as server:
-        server.fixture_generation = 1
-        server.reply_threads = False
-        server.large_history = flag("large-history")
-        server.history_failure = False
-        server.release_preview = threading.Event()
-        (root / "composer-viz-url").write_text(f"http://127.0.0.1:{server.server_port}/", encoding="utf-8")
-        server.serve_forever()
+    # Give the two-turn test its own endpoint. A failed or interrupted run
+    # must never change another process's nested worker from Claude to Codex.
+    with ThreadingHTTPServer(("127.0.0.1", 0), Viz) as replies, ThreadingHTTPServer(("127.0.0.1", 0), Viz) as default:
+        for server in (default, replies):
+            server.fixture_generation = 1
+            server.reply_threads = server is replies
+            server.large_history = flag("large-history")
+            server.history_failure = False
+            server.release_preview = threading.Event()
+        for task, session in reply_sessions.items():
+            header = {"type": "session_meta", "payload": {"id": session}}
+            reply_path(task).write_text(json.dumps(header) + "\n", encoding="utf-8")
+        threading.Thread(target=replies.serve_forever, daemon=True).start()
+        (root / "replies-viz-url").write_text(f"http://127.0.0.1:{replies.server_port}/", encoding="utf-8")
+        (root / "composer-viz-url").write_text(f"http://127.0.0.1:{default.server_port}/", encoding="utf-8")
+        default.serve_forever()
 
 
 if invoked == "codex" and arguments[0] == "prepare-native-ui":
@@ -660,7 +661,8 @@ if invoked == "codex" and arguments[0] == "prepare-native-ui":
 elif invoked == "codex" and arguments[0] == "serve-composer-viz":
     serve_composer_viz()
 elif invoked == "mx" and arguments[0] == "viz" and os.environ.get("MX_TEST_COMPOSER_VIZ"):
-    print((root / "composer-viz-url").read_text(encoding="utf-8"))
+    endpoint = "replies-viz-url" if os.environ.get("MX_TEST_REPLY_THREADS") else "composer-viz-url"
+    print((root / endpoint).read_text(encoding="utf-8"))
 elif invoked == "mx" and arguments[:2] == ["task-session", "inspect"] and os.environ.get("MX_TEST_REPLY_THREADS"):
     print(json.dumps(reply_receipt(arguments[2])))
 elif invoked == "mx" and arguments[:2] == ["task-session", "inspect"] and (root / "worker-receipt.json").is_file():
