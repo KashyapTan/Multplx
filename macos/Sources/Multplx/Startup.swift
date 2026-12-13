@@ -31,24 +31,7 @@ enum WorkspaceCommand {
             }
             process.standardOutput = output
             process.standardError = diagnostic
-            try process.run()
-
-            let pid = process.processIdentifier
-            let ownsProcessGroup = pid > 1 && getpgid(pid) == pid
-            defer {
-                if process.isRunning {
-                    // A blocked Git probe can outlive the doctor. Signal only this process's group.
-                    if ownsProcessGroup, getpgid(pid) == pid { _ = Darwin.kill(-pid, SIGKILL) }
-                    else { process.terminate() }
-                }
-            }
-            let clock = ContinuousClock()
-            let deadline = clock.now.advanced(by: timeout)
-            while process.isRunning {
-                if clock.now >= deadline { throw WorkspaceFailure(timeoutMessage) }
-                try await Task.sleep(for: .milliseconds(100))
-            }
-            try Task.checkCancellation()
+            try await execute(process, timeout: timeout, timeoutMessage: timeoutMessage)
 
             try output.seek(toOffset: 0)
             try diagnostic.seek(toOffset: 0)
@@ -69,11 +52,69 @@ enum WorkspaceCommand {
         }
     }
 
+    // Pi requires a TTY for its browser callback. Never feed an answer, record a
+    // transcript, parse a CLI-provided URL, or display a credential in Settings.
+    static func browserLogin(_ executable: URL, _ arguments: [String], environment: [String: String],
+                             timeout: Duration) async throws -> Int32 {
+        var master: Int32 = -1
+        var slave: Int32 = -1
+        guard openpty(&master, &slave, nil, nil, nil) == 0 else {
+            throw WorkspaceFailure("Unable to start browser sign-in.")
+        }
+        defer { Darwin.close(master) }
+        let terminal = FileHandle(fileDescriptor: slave, closeOnDealloc: true)
+        guard fcntl(master, F_SETFL, O_NONBLOCK) == 0, fcntl(master, F_SETFD, FD_CLOEXEC) == 0,
+              fcntl(slave, F_SETFD, FD_CLOEXEC) == 0 else {
+            throw WorkspaceFailure("Unable to prepare browser sign-in.")
+        }
+
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = arguments
+        process.currentDirectoryURL = FileManager.default.temporaryDirectory
+        process.environment = environment
+        process.standardInput = terminal
+        process.standardOutput = terminal
+        process.standardError = terminal
+        try await execute(process, timeout: timeout, timeoutMessage: "Sign-in expired. Try again.", discard: master)
+        return process.terminationStatus
+    }
+
+    private static func execute(_ process: Process, timeout: Duration, timeoutMessage: String,
+                                discard: Int32? = nil) async throws {
+        try Task.checkCancellation()
+        try process.run()
+        let pid = process.processIdentifier
+        let ownsProcessGroup = pid > 1 && getpgid(pid) == pid
+        defer {
+            if process.isRunning {
+                // Signal only this process's group, including blocked descendants.
+                if ownsProcessGroup, getpgid(pid) == pid { _ = Darwin.kill(-pid, SIGKILL) }
+                else { process.terminate() }
+            }
+        }
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: timeout)
+        while process.isRunning {
+            if clock.now >= deadline { throw WorkspaceFailure(timeoutMessage) }
+            if let discard {
+                withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 16_384) { bytes in
+                    _ = Darwin.read(discard, bytes.baseAddress, bytes.count)
+                }
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        try Task.checkCancellation()
+    }
+
     private static func captureFile() throws -> FileHandle {
         let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
         let descriptor = Darwin.open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else { throw WorkspaceFailure("Could not capture the workspace command output.") }
-        _ = Darwin.unlink(path)
+        guard Darwin.unlink(path) == 0 else {
+            Darwin.close(descriptor)
+            throw WorkspaceFailure("Could not secure the workspace command output.")
+        }
         return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
     }
 }

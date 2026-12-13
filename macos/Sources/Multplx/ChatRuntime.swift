@@ -264,7 +264,7 @@ enum ChatRuntime {
         Set(ChatHarness.allCases.filter { harnessExecutable($0, environment: environment) != nil })
     }
 
-    private static func harnessExecutable(_ harness: ChatHarness, environment: [String: String]) -> URL? {
+    static func harnessExecutable(_ harness: ChatHarness, environment: [String: String]) -> URL? {
         let shim = environment["MX_SHIM_DIR"].map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
         func isProvider(_ url: URL) -> Bool {
             let directory = url.deletingLastPathComponent().resolvingSymlinksInPath().path
