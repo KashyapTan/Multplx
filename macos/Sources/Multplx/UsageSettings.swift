@@ -5,13 +5,14 @@ struct UsageSettings: View {
 
     var body: some View {
         let home = workspace.demo ? nil : workspace.home
-        UsagePanel(home: home, environment: workspace.settingsEnvironment).id(home)
+        UsagePanel(home: home, environment: workspace.settingsEnvironment, cache: workspace.usageCache).id(home)
     }
 }
 
 private struct UsagePanel: View {
     let home: URL?
     let environment: [String: String]
+    let cache: UsageCache
     @State private var report: UsageReport?
     @State private var error: String?
     @State private var refreshing = true
@@ -34,7 +35,7 @@ private struct UsagePanel: View {
                     .labelsHidden().fixedSize().accessibilityIdentifier("usage-provider")
                 }
                 if home != nil {
-                    Button { refreshID += 1 } label: { AstraIcon("rotate-cw") }
+                    Button { cache.clear(); refreshID += 1 } label: { AstraIcon("rotate-cw") }
                         .accessibilityLabel("Refresh usage").help("Refresh usage")
                         .disabled(refreshing)
                 }
@@ -55,7 +56,7 @@ private struct UsagePanel: View {
                     if let report {
                         let series = report.series(providerID: providerID, period: period)
                         limits(series.sources)
-                        activity(series)
+                        activity(series, ready: report.days >= period)
                         sources(series.sources, generatedAt: report.generatedAt)
                     }
                 }
@@ -63,18 +64,17 @@ private struct UsagePanel: View {
             }
             .scrollBounceBehavior(.basedOnSize)
         }
-        .task(id: refreshID) {
+        .task(id: [refreshID, max(period, 30)]) {
             guard let home else { return }
             refreshing = true
             error = nil
             do {
-                let result = try await UsageReport.load(home: home, environment: environment)
+                let result = try await cache.load(home: home, period: period, environment: environment)
                 guard !Task.isCancelled else { return }
                 report = result
                 if !result.providers.contains(where: { $0.id == providerID }) { providerID = nil }
             } catch {
                 guard !Task.isCancelled else { return }
-                report = nil
                 self.error = error.localizedDescription
             }
             refreshing = false
@@ -151,7 +151,7 @@ private struct UsagePanel: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func activity(_ series: UsageSeries) -> some View {
+    private func activity(_ series: UsageSeries, ready: Bool) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Text("Daily activity").font(.system(size: 16, weight: .semibold)).accessibilityAddTraits(.isHeader)
@@ -164,7 +164,13 @@ private struct UsagePanel: View {
                     }
                 }
             }
-            if series.totals.tokens != nil || series.totals.tools != nil || series.totals.cost != nil {
+            if !ready {
+                if error != nil { Text("Select a shorter period or refresh to try again.") }
+            } else if series.totals.tokens != nil || series.totals.tools != nil || series.totals.cost != nil {
+                if series.sources.contains(where: { $0.status == "partial" }) {
+                    AstraLabel("Partial history · Totals include only available records.", icon: "circle-alert")
+                        .foregroundStyle(AstraStyle.muted).font(.system(size: 13))
+                }
                 UsageChart(series: series).id(period)
                 VStack(alignment: .leading, spacing: 4) {
                     if !series.totals.costDetails.isEmpty {

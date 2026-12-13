@@ -46,11 +46,11 @@ struct UsageReport: Decodable, Sendable {
     let days: Int
     let providers: [Provider]
 
-    static func load(home: URL, environment: [String: String]) async throws -> Self {
+    static func load(home: URL, days: Int, environment: [String: String]) async throws -> Self {
         var environment = environment
         environment["MX_HOME"] = home.path
         let executable = try PortfolioRuntime.defaultExecutable(environment: environment)
-        let result = try await WorkspaceCommand.run(executable, ["usage", "--json", "--days", "90"],
+        let result = try await WorkspaceCommand.run(executable, ["usage", "--json", "--days", String(days)],
             environment: environment, timeout: .seconds(30),
             timeoutMessage: "Reading usage timed out. Refresh to try again.")
         guard result.status == 0 else {
@@ -59,7 +59,7 @@ struct UsageReport: Decodable, Sendable {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         decoder.dateDecodingStrategy = .secondsSince1970
-        guard let report = try? decoder.decode(Self.self, from: result.output) else {
+        guard let report = try? decoder.decode(Self.self, from: result.output), report.days == days else {
             throw WorkspaceFailure("Couldn’t read the usage report. Check the installed Multplx CLI.")
         }
         return report
@@ -152,5 +152,26 @@ struct UsageAmounts {
     static func usd(_ value: Double) -> String {
         if value > 0 && value < 0.01 { return "<$0.01" }
         return value.formatted(.currency(code: "USD").locale(Locale(identifier: "en_US")))
+    }
+}
+
+/// One workspace, one current snapshot. Keep it only in memory across Settings
+/// visits. Wider snapshots answer shorter periods without rescanning logs.
+@MainActor final class UsageCache {
+    private var cached: (home: URL, report: UsageReport, fetched: ContinuousClock.Instant)?
+
+    func clear() { cached = nil }
+
+    func load(home: URL, period: Int, environment: [String: String]) async throws -> UsageReport {
+        let days = max(30, period)
+        if let cached, cached.home == home, cached.report.days >= days,
+           cached.fetched.duration(to: .now) < .seconds(300),
+           floor(cached.report.generatedAt.timeIntervalSince1970 / 86_400) == floor(Date.now.timeIntervalSince1970 / 86_400) {
+            return cached.report
+        }
+        let report = try await UsageReport.load(home: home, days: days, environment: environment)
+        try Task.checkCancellation()
+        cached = (home, report, .now)
+        return report
     }
 }
