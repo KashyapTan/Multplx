@@ -150,6 +150,7 @@ struct StatusPanel: View {
                         if !workspace.store.isStale { showingFreshness = false }
                     }
                 }.buttonStyle(AstraButtonStyle(primary: true)).disabled(refreshingPortfolio)
+                    .accessibilityIdentifier("status-refresh-retry")
             }
         }
         .padding(18).frame(width: 360).foregroundStyle(AstraStyle.text).background(AstraStyle.rail)

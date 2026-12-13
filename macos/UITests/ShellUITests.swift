@@ -688,12 +688,12 @@ extension MultplxUITests {
 
         // A failed revalidation must retain the archive, including during retry.
         _ = try await fixtureResponse("large-history/failed", method: "POST")
-        let warning = activity.buttons["workspace-freshness"]
+        let warning = activity.links["workspace-freshness"]
         XCTAssertTrue(warning.waitForExistence(timeout: 10))
         XCTAssertTrue(archived.exists)
         warning.click()
-        XCTAssertTrue(app.staticTexts["Fixture unavailable"].waitForExistence(timeout: 5))
-        app.buttons["Retry"].click()
+        XCTAssertTrue(app.staticTexts["Showing the last update"].waitForExistence(timeout: 5))
+        app.buttons["status-refresh-retry"].click()
         let dismiss = app.buttons["Dismiss"]
         XCTAssertTrue(dismiss.waitForExistence(timeout: 5))
         dismiss.click()
