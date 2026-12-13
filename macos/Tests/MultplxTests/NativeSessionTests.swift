@@ -96,6 +96,28 @@ import Testing
     try await current.apply("high")
     let refreshed = try await picker("/thinking")
     #expect(refreshed.sections.first?.options.filter(\.isSelected).map(\.id) == ["high"])
+    // The provider can still be live while the app switches workspaces. An old
+    // settings popover must not be able to apply its choice after that switch.
+    let controller = ChatController(environment: environment)
+    defer { controller.configure(home: nil) }
+    controller.configure(home: home)
+    try #require(await chatEventually { controller.primaryProvider == .pi })
+    let available = try await controller.inlineCommandCapabilities(for: .pi)
+    #expect(available?.sessionID == capabilities.sessionID)
+    let commands = try #require(controller.primarySlashContext)
+    guard case .setting(let connected) = try await commands.execute(SlashInvocation("/model")) else {
+        throw WorkspaceFailure("Missing connected Pi model picker")
+    }
+    try await connected.apply("a")
+    let updated = try await picker("/model")
+    #expect(updated.sections.first?.options.filter(\.isSelected).map(\.id) == ["a"])
+    guard case .setting(let pending) = try await commands.execute(SlashInvocation("/thinking")) else {
+        throw WorkspaceFailure("Missing connected Pi thinking picker")
+    }
+    controller.configure(home: nil)
+    await #expect(throws: ChatFailure.self) { try await pending.apply("low") }
+    let unchanged = try await picker("/thinking")
+    #expect(unchanged.sections.first?.options.filter(\.isSelected).map(\.id) == ["high"])
     try files.removeItem(at: lock)
     await #expect(throws: ChatFailure.self) { _ = try await pi.capabilities() }
 }
