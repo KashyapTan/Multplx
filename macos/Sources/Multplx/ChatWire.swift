@@ -303,15 +303,23 @@ final class ChatRPC {
         process.standardError = diagnostic
     }
 
+    nonisolated static func observePipe(_ reader: FileHandle, deliver: @escaping @Sendable (Data) -> Void) {
+        reader.readabilityHandler = { handle in
+            let data = handle.availableData
+            // EOF stays readable. Stop the source here, before a busy main actor
+            // can accumulate repeat EOF callbacks ahead of the next connection.
+            if data.isEmpty { handle.readabilityHandler = nil }
+            deliver(data)
+        }
+    }
+
     func connect() async throws {
         _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
-        output.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
+        Self.observePipe(output.fileHandleForReading) { [weak self] data in
             DispatchQueue.main.async { [weak self] in self?.read(data) }
         }
-        diagnostic.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            if data.isEmpty { handle.readabilityHandler = nil }
+        Self.observePipe(diagnostic.fileHandleForReading) { [weak self] data in
+            guard !data.isEmpty else { return }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.diagnosticText.utf8.count < 12_000 else { return }
                 self.diagnosticText += String(decoding: data.prefix(4_000), as: UTF8.self)

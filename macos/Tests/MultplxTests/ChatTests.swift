@@ -3,6 +3,26 @@ import Foundation
 import Testing
 @testable import Multplx
 
+@Test func chatRPCDisarmsPipeOnEOFAheadOfMainActorTeardown() throws {
+    let pipe = Pipe()
+    let reader = pipe.fileHandleForReading
+    defer { reader.readabilityHandler = nil }
+    let message = DispatchSemaphore(value: 0)
+    let eof = DispatchSemaphore(value: 0)
+    ChatRPC.observePipe(reader) { data in
+        if data == Data([42]) { message.signal() }
+        if data.isEmpty { eof.signal() }
+    }
+
+    try pipe.fileHandleForWriting.write(contentsOf: Data([42]))
+    try #require(message.wait(timeout: .now() + 2) == .success)
+    #expect(reader.readabilityHandler != nil)
+    try pipe.fileHandleForWriting.close()
+    try #require(eof.wait(timeout: .now() + 2) == .success)
+    // No main actor cleanup has run. The EOF source itself must already be silent.
+    #expect(reader.readabilityHandler == nil)
+}
+
 @Test func chatFrameKeepsFragmentsAndPingSeparate() throws {
     var wire = ChatWebSocket()
     let raw = Data((wire.key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8)

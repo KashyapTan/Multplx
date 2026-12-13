@@ -1,18 +1,12 @@
 #!/usr/bin/python3
 """Isolated stand-in for the commands used by the native conversation client."""
 
-import base64
-import hashlib
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import struct
-import subprocess
 import sys
 import time
-import threading
-from urllib.parse import parse_qs, urlsplit
 
 
 root = Path(os.environ["MX_TEST_CHAT_ROOT"])
@@ -109,6 +103,9 @@ def read_exact(stream, count):
 
 
 def websocket_messages():
+    import base64
+    import hashlib
+
     stream = sys.stdin.buffer
     headers = {}
     assert stream.readline().startswith(b"GET / HTTP/1.1")
@@ -497,6 +494,8 @@ def stdio():
 
 
 def prepare_native_ui(pid):
+    import subprocess
+
     state = home / "state"
     state.mkdir(parents=True)
     control = Path(codex_home) / "app-server-control"
@@ -576,6 +575,12 @@ def record_reply(task, text):
 
 
 def serve_composer_viz():
+    # Only the UI fixture serves HTTP. A Chat reconnect starts a fresh
+    # observation process and proxy, neither of which needs this stack.
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    from urllib.parse import parse_qs, urlsplit
+
     picker = root / "Picker Files"
     picker.mkdir()
     (picker / "Picked Report.txt").write_bytes(b"Picked attachment bytes.\n")
