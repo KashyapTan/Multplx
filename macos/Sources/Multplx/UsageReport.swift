@@ -22,6 +22,7 @@ struct UsageReport: Decodable, Sendable {
         let usedPercent: Double
         let resetsAt: Date?
         let observedAt: Date
+        var bucket: String? = nil
 
         var window: String {
             if windowMinutes.isMultiple(of: 1_440) { return "\(windowMinutes / 1_440)-day" }

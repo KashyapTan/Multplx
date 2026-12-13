@@ -136,7 +136,7 @@ private struct UsagePanel: View {
         let percent = limit.usedPercent.formatted(.number.precision(.fractionLength(0...1)))
         return VStack(alignment: .leading, spacing: 7) {
             HStack {
-                Text("\(limit.window) window").fontWeight(.medium)
+                Text((limit.bucket.map { $0 + " · " } ?? "") + limit.window + " window").fontWeight(.medium)
                 Spacer()
                 Text(expired ? "\(percent)% before reset" : "\(percent)% used")
                     .monospacedDigit().fontWeight(.semibold)
