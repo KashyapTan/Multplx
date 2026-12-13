@@ -259,6 +259,8 @@ fn settings_help_reaches_the_same_command_through_the_launcher() {
     let help = |executable: &Path, args: &[&str]| {
         let output = Command::new(executable)
             .env_clear()
+            // Preserve coverage collection for the child without inheriting the caller’s profile.
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|value| ("LLVM_PROFILE_FILE", value)))
             .env("HOME", root.path())
             .env("PATH", "/bin:/usr/bin")
             .env("MX_ROOT_OVERRIDE", root.path())

@@ -12,6 +12,8 @@ fn invoke(home: &Path, action: &str, request: Value, success: bool) -> Value {
     let mut child = Command::new(env!("CARGO_BIN_EXE_mx"))
         .args(["mcp", action, "--json"])
         .env_clear()
+        // Preserve coverage collection for the child without inheriting the caller’s profile.
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|value| ("LLVM_PROFILE_FILE", value)))
         .env("HOME", home)
         .env("CODEX_HOME", home.join("codex-data"))
         .env("CLAUDE_CONFIG_DIR", home.join("claude-data"))
