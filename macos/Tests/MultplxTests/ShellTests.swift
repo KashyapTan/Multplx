@@ -362,3 +362,31 @@ func consoleDraftRequiresAnExplicitClickAndRejectsTerminalEscapeSequences() asyn
         #expect(received == expected)
     }
 }
+
+@Test @MainActor
+func settingsShowsMenuBarFailureAndActivityFallbackWithoutChangingTheSystemMenu() async throws {
+    let workspace = Workspace(demo: true)
+    let warning = "The item is hidden. Open Workspace Activity instead."
+    var requests = 0
+    let view = HostedView(RuntimeSetup(workspace: workspace, restoreStatusItem: {
+        requests += 1
+        return warning
+    }, section: .menuBar), width: 764, height: 542)
+    defer { view.close() }
+    try await view.wait(for: "menu bar settings") { !view.views(NSScrollView.self).isEmpty }
+    let scroll = try #require(view.views(NSScrollView.self).first)
+    let area = scroll.convert(scroll.bounds, to: view.host)
+    view.window.displayIfNeeded()
+    await Task.yield()
+    try view.click(CGPoint(x: area.maxX - 84, y: area.minY + 70))
+    func result() -> NSTextField? { view.views(NSTextField.self).first { $0.stringValue == warning } }
+    try await view.wait(for: "item visibility diagnostic") { result() != nil }
+    #expect(requests == 1)
+    #expect(workspace.sheet == nil)
+    let field = try #require(result())
+    let line = field.convert(field.bounds, to: view.host)
+    // The keyboard shortcut hint sits between the result and the activity button.
+    try view.click(CGPoint(x: line.minX + 85, y: line.maxY + 56))
+    try await view.wait(for: "workspace activity fallback") { workspace.sheet?.id == WorkspaceSheet.activity.id }
+    #expect(requests == 1)
+}
