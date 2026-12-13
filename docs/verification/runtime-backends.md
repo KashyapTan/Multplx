@@ -676,32 +676,6 @@ The evidence retains exact native item IDs, canonical event IDs, command results
 No private operational state, historical lab queue, provider credentials, or global runtime was changed.
 Native notification text now labels its sequence/revision keys as internal and directs callers to `mx wake list --unfinished` for stable `event_id` arguments, preserving the legacy drain row format.
 
-## macOS native provider controls - 2026-12-09
-
-The installed Claude Code 2.1.332, Cursor Agent 2026.10.01-e373342, and Pi 1.9.0 executed version checks with a Finder-equivalent PATH.
-Pi ran from the local user executable directory through Homebrew Node.
-Claude Code's real isolated terminal exposed its completion menu and verified a session-only model and effort change by reopening its model picker.
-A separate Claude Agent SDK probe returned the installed provider's command and model inventory and acknowledged `setModel` under a disposable configuration with a loopback-only endpoint.
-The Mac app uses the verified live terminal for Claude settings on the tested version.
-
-The real Cursor CLI reached the normal composer with synthetic file-based credentials, a loopback-only fixture service, and native consent in a disposable workspace.
-Its completion menu listed live commands and correctly returned to an empty composer when the owned slash was erased.
-The styled tmux capture distinguished the ghost cursor text from an identical user-entered draft.
-The real ACP route created a fixture session and advertised Agent, Plan and Ask modes plus an available command update.
-The ACP fixture returned no selectable models or reasoning levels, and full authenticated ACP settings and saved-session adoption remain unverified.
-The real Cursor terminal accepted a selection from a separate two-model loopback catalog, showed the change in its footer, and identified the effective selection in a freshly opened picker.
-The Mac app uses that terminal-side feedback to confirm model changes and leaves reasoning parameters in Cursor’s own picker.
-Sandbox, Auto-review, and Run Everything status came from Cursor's exact command completions without submitting any of the commands.
-Claude’s permissions command exposed rule categories and editable rules, so permission changes stay in Claude’s console.
-
-The [Pi fixture](../../macos/Tests/Fixtures/pi-native-controls.py) verified native command discovery, stale selection refusal, effective model and thinking changes, one loopback model turn, and exact CLI resume with retained history and settings and a fresh control identity.
-Verified package installation and upgrade included the same extension bytes, and Pi loaded those bytes by project discovery only when trusted in the fixture.
-The Pi CI job pins Pi 0.81.1 and 1.9.0 for Calm checks.
-It exercises native controls on Pi 1.9.0 and verifies a trusted Pi 0.81.1 session can load the extension and continue using its terminal.
-The separate Mac app CI job checks that its bundle contains those exact extension bytes.
-The Pi fixture supplies the primary process lock and leaves existing Multplx wake and approval behavior to their established tests.
-Provider probes used disposable homes and synthetic credentials and did not request paid inference.
-
 ## macOS MCP session evidence - 2026-12-13
 
 The Mac app distinguishes saved provider configuration, tool registration and a provider-confirmed connection.
@@ -745,3 +719,29 @@ The installed Claude Code and Cursor Agent MCP command help exposed standalone i
 A standalone probe can establish an independent connection and cannot establish the state of a running terminal session.
 MCP Settings issues no such probes and sends no terminal keystrokes.
 Managed worker and coordinator terminals without a verified provider control channel may need to be reopened before changes take effect.
+
+## macOS native provider controls - 2026-12-09
+
+The installed Claude Code 2.1.332, Cursor Agent 2026.10.01-e373342, and Pi 1.9.0 executed version checks with a Finder-equivalent PATH.
+Pi ran from the local user executable directory through Homebrew Node.
+Claude Code's real isolated terminal exposed its completion menu and verified a session-only model and effort change by reopening its model picker.
+A separate Claude Agent SDK probe returned the installed provider's command and model inventory and acknowledged `setModel` under a disposable configuration with a loopback-only endpoint.
+The Mac app uses the verified live terminal for Claude settings on the tested version.
+
+The real Cursor CLI reached the normal composer with synthetic file-based credentials, a loopback-only fixture service, and native consent in a disposable workspace.
+Its completion menu listed live commands and correctly returned to an empty composer when the owned slash was erased.
+The styled tmux capture distinguished the ghost cursor text from an identical user-entered draft.
+The real ACP route created a fixture session and advertised Agent, Plan and Ask modes plus an available command update.
+The ACP fixture returned no selectable models or reasoning levels, and full authenticated ACP settings and saved-session adoption remain unverified.
+The real Cursor terminal accepted a selection from a separate two-model loopback catalog, showed the change in its footer, and identified the effective selection in a freshly opened picker.
+The Mac app uses that terminal-side feedback to confirm model changes and leaves reasoning parameters in Cursor’s own picker.
+Sandbox, Auto-review, and Run Everything status came from Cursor's exact command completions without submitting any of the commands.
+Claude’s permissions command exposed rule categories and editable rules, so permission changes stay in Claude’s console.
+
+The [Pi fixture](../../macos/Tests/Fixtures/pi-native-controls.py) verified native command discovery, stale selection refusal, effective model and thinking changes, one loopback model turn, and exact CLI resume with retained history and settings and a fresh control identity.
+Verified package installation and upgrade included the same extension bytes, and Pi loaded those bytes by project discovery only when trusted in the fixture.
+The Pi CI job pins Pi 0.81.1 and 1.9.0 for Calm checks.
+It exercises native controls on Pi 1.9.0 and verifies a trusted Pi 0.81.1 session can load the extension and continue using its terminal.
+The separate Mac app CI job checks that its bundle contains those exact extension bytes.
+The Pi fixture supplies the primary process lock and leaves existing Multplx wake and approval behavior to their established tests.
+Provider probes used disposable homes and synthetic credentials and did not request paid inference.

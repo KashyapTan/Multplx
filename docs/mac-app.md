@@ -106,7 +106,7 @@ Press Escape or choose **Done** to return to your workspace.
 | 3 | Models | Connect provider CLIs and set [defaults](configuration.md#model-defaults-for-new-conversations-and-assignments) for the orchestrator, workers and researchers. |
 | 4 | Usage | Compare [recorded usage](workspace-entry.md#provider-usage) and available quota reports across providers. |
 | 5 | MCP | Inspect [MCP servers](configuration.md#mcp-servers-in-settings) and manage entries in selected provider profiles. |
-| 6 | Skills | Find skills by source, change which ones are offered and import local skills. |
+| 6 | Skills | Find [skills](configuration.md#managed-skills) by source, change which ones are offered and import local skills. |
 | 7 | Local tools | Check runtime dependencies and install missing tools with Homebrew. |
 | 8 | Chat appearance | Set reading width and text size. |
 | 9 | Notifications | Control alerts and preview menu bar activity. |
