@@ -13,7 +13,7 @@ final class ChatRolloutObserver: @unchecked Sendable {
     private let includeMessages: Bool
 
     // Mutable reader state is confined to the transcript queue.
-    private var receive: (@MainActor (ChatTranscript.Rollout?) -> Void)?
+    private var receive: (@MainActor @Sendable (ChatTranscript.Rollout?) -> Void)?
     private var refreshScheduled = false
     private var offset: UInt64 = 0
     private var framing = LineBuffer()
@@ -88,7 +88,7 @@ final class ChatRolloutObserver: @unchecked Sendable {
     }
 
     @MainActor
-    func start(_ receive: @escaping @MainActor (ChatTranscript.Rollout?) -> Void) {
+    func start(_ receive: @escaping @MainActor @Sendable (ChatTranscript.Rollout?) -> Void) {
         queue.async { [weak self] in
             guard let self else { return }
             self.receive = receive
@@ -110,7 +110,7 @@ final class ChatRolloutObserver: @unchecked Sendable {
         }
     }
 
-    private func scheduleRefresh(_ receive: @escaping @MainActor (ChatTranscript.Rollout?) -> Void) {
+    private func scheduleRefresh(_ receive: @escaping @MainActor @Sendable (ChatTranscript.Rollout?) -> Void) {
         guard !refreshScheduled else { return }
         refreshScheduled = true
         queue.asyncAfter(deadline: .now() + .milliseconds(130)) { [weak self] in
@@ -120,7 +120,7 @@ final class ChatRolloutObserver: @unchecked Sendable {
         }
     }
 
-    private func refresh(_ receive: @escaping @MainActor (ChatTranscript.Rollout?) -> Void) {
+    private func refresh(_ receive: @escaping @MainActor @Sendable (ChatTranscript.Rollout?) -> Void) {
         guard !source.isCancelled else { return }
         do {
             guard try readNewRecords() else { return }

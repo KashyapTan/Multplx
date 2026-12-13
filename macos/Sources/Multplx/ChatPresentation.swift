@@ -214,7 +214,7 @@ private struct ChatConversationColumn: ViewModifier {
 }
 
 extension Binding where Value == Bool {
-    init<Selection>(presenting selection: Binding<Selection?>) {
+    init<Selection: Sendable>(presenting selection: Binding<Selection?>) {
         self.init(get: { selection.wrappedValue != nil }, set: { presented in
             if !presented { selection.wrappedValue = nil }
         })

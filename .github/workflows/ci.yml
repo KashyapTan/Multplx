@@ -64,6 +64,9 @@ jobs:
         if: matrix.ui == 'workspace'
         id: swift_tests
         run: ./macos/test-bundle.sh --swift-tests macos/dist/coverage/Multplx.app --enable-code-coverage
+      - name: Lint Swift safety rules
+        if: matrix.ui == 'workspace'
+        run: ./macos/lint.sh
       - name: Verify the bundled Pi extension
         if: matrix.ui == 'workspace'
         run: |

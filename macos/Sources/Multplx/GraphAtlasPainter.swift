@@ -25,7 +25,7 @@ final class GraphAtlasPainter {
             let d = MTLRenderPipelineDescriptor()
             d.vertexFunction = library.makeFunction(name: vertex)
             d.fragmentFunction = library.makeFunction(name: fragment)
-            let color = d.colorAttachments[0]!
+            guard let color = d.colorAttachments[0] else { throw Failure.allocation }
             color.pixelFormat = .bgra8Unorm
             if blend {
                 color.isBlendingEnabled = true
@@ -159,7 +159,9 @@ final class GraphAtlasPainter {
             throw Failure.allocation
         }
         bufferIndex = 1 - bufferIndex
-        _ = scene.items.withUnsafeBytes { src in memcpy(batch.contents(), src.baseAddress!, src.count) }
+        scene.items.withUnsafeBytes { src in
+            if let address = src.baseAddress { memcpy(batch.contents(), address, src.count) }
+        }
         var data = camera
         encoder.setVertexBytes(&data, length: MemoryLayout<GraphUniforms>.stride, index: 0)
         encoder.setFragmentBytes(&data, length: MemoryLayout<GraphUniforms>.stride, index: 0)

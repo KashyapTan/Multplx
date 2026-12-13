@@ -162,7 +162,7 @@ private struct SessionPickerAnchor: PreferenceKey {
     let slash: ComposerSlashContext
     let onPickerClosing: (Bool) -> Void
 
-    static let defaultValue: SessionPickerAnchor? = nil
+    static var defaultValue: SessionPickerAnchor? { nil }
     static func reduce(value: inout SessionPickerAnchor?, nextValue: () -> SessionPickerAnchor?) {
         if let next = nextValue() { value = next }
     }
