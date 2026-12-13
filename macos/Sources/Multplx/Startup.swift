@@ -54,9 +54,13 @@ enum WorkspaceCommand {
             try diagnostic.seek(toOffset: 0)
             let data = try output.read(upToCount: 8 * 1024 * 1024) ?? Data()
             let detail = try diagnostic.read(upToCount: 2_000) ?? Data()
-            return WorkspaceCommandResult(output: data,
-                diagnostic: String(decoding: detail, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines),
-                status: process.terminationStatus)
+            let message = String(decoding: detail, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            if process.terminationStatus == 2, let command = arguments.first,
+               ["models", "usage", "mcp", "skills"].contains(command),
+               message.contains("unrecognized subcommand '\(command)'") {
+                throw WorkspaceFailure("Update the installed Multplx runtime for this feature. Open Workspace in Settings and choose Review upgrade and cleanup.")
+            }
+            return WorkspaceCommandResult(output: data, diagnostic: message, status: process.terminationStatus)
         }
         return try await withTaskCancellationHandler {
             try await operation.value
