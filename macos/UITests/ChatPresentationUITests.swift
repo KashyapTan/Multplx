@@ -189,7 +189,7 @@ extension MultplxUITests {
         let fitWindow = chatAppearanceChoice("Fit Window", in: app)
         let compact = chatAppearanceChoice("Compact", in: app)
 
-        appearance.click()
+        clickToolbarButton(appearance)
         app.buttons["settings-messages-square"].click()
         XCTAssertTrue(reset.waitForExistence(timeout: 4))
         XCTAssertTrue(fitWindow.exists)
@@ -207,7 +207,7 @@ extension MultplxUITests {
         XCTAssertEqual(NSPasteboard.general.string(forType: .string), "Previous response")
         captureChat(window.screenshot(), name: "Chat · light · fit window · 16 pt")
 
-        appearance.click()
+        clickToolbarButton(appearance)
         app.buttons["settings-messages-square"].click()
         XCTAssertTrue(compact.waitForExistence(timeout: 4))
         compact.click()
@@ -224,7 +224,7 @@ extension MultplxUITests {
         XCTAssertTrue(response.waitForExistence(timeout: 20))
         XCTAssertEqual(composer.frame.width, min(window.frame.width - 295, 600), accuracy: 4)
         XCTAssertGreaterThan(response.frame.height, defaultTextHeight)
-        appearance.click()
+        clickToolbarButton(appearance)
         app.buttons["settings-messages-square"].click()
         XCTAssertTrue(reset.waitForExistence(timeout: 4))
         XCTAssertEqual(reset.value as? String, "19 points")
@@ -305,6 +305,12 @@ extension MultplxUITests {
             XCTAssertEqual(mark.frame.minX - window.frame.minX, 12, accuracy: 2)
             XCTAssertEqual(mark.frame.height, 22, accuracy: 1)
             XCTAssertEqual(mark.frame.midY, console.frame.midY, accuracy: 1)
+            let toggle = window.buttons["chat-sidebar-toggle"]
+            XCTAssertEqual(toggle.frame.midY, mark.frame.midY, accuracy: 1)
+            XCTAssertEqual(toggle.frame.midX, window.buttons["chat-hierarchy"].frame.midX, accuracy: 1)
+            XCTAssertGreaterThan(toggle.frame.minX, title.frame.maxX)
+            XCTAssertTrue(toggle.isHittable)
+            assertWorkspaceActions(in: app)
             XCTAssertEqual(title.frame.midY, newChat.frame.midY, accuracy: 1)
             XCTAssertGreaterThanOrEqual(agents.frame.minY - mark.frame.midY, 32)
             XCTAssertEqual(mark.frame.width, mark.frame.height * 579 / 400, accuracy: 2)
@@ -364,7 +370,8 @@ extension MultplxUITests {
     @MainActor
     private func dismissChatAppearance(in app: XCUIApplication) {
         app.sheets.firstMatch.buttons["Done"].click()
-        XCTAssertTrue(app.buttons["chat-font-size"].waitForNonExistence(timeout: 4))
+        XCTAssertTrue(app.sheets.firstMatch.waitForNonExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["chat-font-size"].exists)
     }
 
     @MainActor

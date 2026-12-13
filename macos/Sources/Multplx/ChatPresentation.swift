@@ -32,12 +32,14 @@ enum ChatLayout {
 
 struct WorkspaceTitlebar: NSViewRepresentable {
     let showsSidebar: Bool
+    let zoomIn: () -> Void
     let onExtensionChange: (Bool) -> Void
 
     func makeNSView(context: Context) -> WindowAttachment { WindowAttachment() }
 
     func updateNSView(_ view: WindowAttachment, context: Context) {
         view.onExtensionChange = onExtensionChange
+        view.zoomIn = zoomIn
         view.showsSidebar = showsSidebar
     }
 
@@ -48,6 +50,8 @@ struct WorkspaceTitlebar: NSViewRepresentable {
     final class WindowAttachment: NSView {
         var showsSidebar = false { didSet { updateWindow() } }
         var onExtensionChange: ((Bool) -> Void)?
+        var zoomIn: (() -> Void)?
+        private var eventMonitor: Any?
         private weak var observedWindow: NSWindow?
         private weak var configuredWindow: NSWindow?
         private var originalTitleVisibility: NSWindow.TitleVisibility = .visible
@@ -68,11 +72,29 @@ struct WorkspaceTitlebar: NSViewRepresentable {
         func detach() {
             stopObserving()
             onExtensionChange = nil
+            zoomIn = nil
         }
 
         private func observe(_ window: NSWindow) {
             observedWindow = window
             originalTitleVisibility = window.titleVisibility
+            eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown]) { [weak self] event in
+                guard let self, let window = self.observedWindow, event.window === window,
+                      window.attachedSheet == nil else { return event }
+                // Command-plus has a native menu equivalent. Support the unshifted key too.
+                if event.type == .keyDown {
+                    guard event.modifierFlags.intersection([.command, .shift, .control, .option]) == .command,
+                          event.charactersIgnoringModifiers == "=" else { return event }
+                    self.zoomIn?()
+                    return nil
+                }
+                guard event.clickCount == 2, !self.transitioningFullScreen,
+                      Self.shouldZoom(window, at: event.locationInWindow,
+                                      preference: UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick"))
+                else { return event }
+                window.performZoom(nil)
+                return nil
+            }
             let center = NotificationCenter.default
             for name in [NSWindow.willEnterFullScreenNotification, NSWindow.willExitFullScreenNotification] {
                 center.addObserver(self, selector: #selector(willChangeFullScreen(_:)), name: name, object: window)
@@ -82,7 +104,25 @@ struct WorkspaceTitlebar: NSViewRepresentable {
             }
         }
 
+        // Unified title bars can treat a double-click on flexible space as another drag.
+        // Leave other system preferences (Fill, Minimize, None) and all controls to AppKit.
+        static func shouldZoom(_ window: NSWindow, at point: NSPoint, preference: String?) -> Bool {
+            guard preference == nil || preference == "Maximize",
+                  window.styleMask.contains(.resizable), !window.styleMask.contains(.fullScreen),
+                  point.y >= window.contentLayoutRect.maxY else { return false }
+            let controls: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+            let buttons = controls.compactMap { window.standardWindowButton($0) }
+            let items = window.toolbar?.items.compactMap(\.view) ?? []
+            return !(buttons + items).contains { view in
+                view.convert(view.bounds, to: nil).insetBy(dx: -3, dy: -3).contains(point)
+            }
+        }
+
         private func stopObserving() {
+            if let eventMonitor {
+                NSEvent.removeMonitor(eventMonitor)
+                self.eventMonitor = nil
+            }
             NotificationCenter.default.removeObserver(self)
             observedWindow?.titleVisibility = originalTitleVisibility
             observedWindow = nil

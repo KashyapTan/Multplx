@@ -4,6 +4,41 @@ import SwiftTerm
 import Testing
 @testable import Multplx
 
+@Test func workspaceZoomIsBoundedAndReversible() {
+    var zoom = WorkspaceZoom()
+    #expect(zoom.scale == 1)
+    for _ in 0..<10 { zoom.increase() }
+    #expect(!zoom.canIncrease && zoom.scale == 1.3)
+    for _ in 0..<10 { zoom.decrease() }
+    #expect(!zoom.canDecrease && zoom.scale == 0.8)
+    zoom.reset()
+    #expect(zoom.scale == 1)
+    zoom.increase()
+    zoom.decrease()
+    #expect(zoom.scale == 1)
+}
+
+@Test @MainActor
+func workspaceZoomExcludesWindowButtonsAndRespectsDoubleClickPreferences() throws {
+    _ = NSApplication.shared
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 640),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                          backing: .buffered, defer: false)
+    let blank = CGPoint(x: 220, y: window.frame.height - 12)
+    let shouldZoom = WorkspaceTitlebar.WindowAttachment.shouldZoom
+    #expect(shouldZoom(window, blank, nil))
+    #expect(shouldZoom(window, blank, "Maximize"))
+    for preference in ["Fill", "Minimize", "None"] {
+        #expect(!shouldZoom(window, blank, preference))
+    }
+    #expect(!shouldZoom(window, CGPoint(x: 220, y: 50), nil))
+    for type in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+        let button = try #require(window.standardWindowButton(type))
+        let center = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+        #expect(!shouldZoom(window, center, nil))
+    }
+}
+
 @Test @MainActor
 func chatSidebarYieldsTheTitlebarDuringFullScreenAndRestoresItOnExit() {
     _ = NSApplication.shared

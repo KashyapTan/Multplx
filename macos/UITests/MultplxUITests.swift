@@ -291,13 +291,15 @@ final class MultplxUITests: XCTestCase {
 
     @MainActor
     func launch(demo: Bool, connectedChat: Bool = false, composerGraph: Bool = false, freshWorkspace: Bool = false,
-                managedChat: Bool = false, extraEnvironment: [String: String] = [:]) throws -> XCUIApplication {
+                managedChat: Bool = false, extraEnvironment: [String: String] = [:],
+                extraArguments: [String] = [], alertsInitiallyEnabled: Bool = false) throws -> XCUIApplication {
         continueAfterFailure = false
         let testBundle = Bundle(for: MultplxUITests.self)
         let path = try XCTUnwrap(testBundle.object(forInfoDictionaryKey: "MultplxApplicationPath") as? String)
         let fixture = try XCTUnwrap(testBundle.object(forInfoDictionaryKey: "MultplxFixturePath") as? String)
         let app = XCUIApplication(url: URL(fileURLWithPath: path, isDirectory: true))
-        app.launchArguments = ["-ApplePersistenceIgnoreState", "YES", "-alertsEnabled", "NO"]
+        app.launchArguments = ["-ApplePersistenceIgnoreState", "YES", "-alertsEnabled",
+                               alertsInitiallyEnabled ? "YES" : "NO"] + extraArguments
         if demo { app.launchArguments.append("--demo") }
         var environment = [
             "HOME": fixture + "/user",

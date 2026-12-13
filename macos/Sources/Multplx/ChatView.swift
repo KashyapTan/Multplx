@@ -48,7 +48,7 @@ extension View {
 struct ChatView: View {
     @ObservedObject var controller: ChatController
     let snapshot: PortfolioSnapshot?
-    let sidebarVisible: Bool
+    @Binding var sidebarVisible: Bool
     @Binding var project: String?
     let showAgents: (String?) -> Void
     let refresh: () async -> Void
@@ -188,11 +188,12 @@ struct ChatView: View {
 
     private func headerRow<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         VStack(spacing: 0) {
-            Divider().accessibilityHidden(true)
             content()
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .frame(height: WorkspaceToolbarLayout.chatHeaderHeight)
-            Divider().accessibilityHidden(true)
+                .background(AstraStyle.card, ignoresSafeAreaEdges: [])
+            Rectangle().fill(AstraStyle.line.opacity(0.7))
+                .frame(height: 1 / displayScale).accessibilityHidden(true)
         }
     }
 
@@ -466,7 +467,7 @@ struct ChatView: View {
 
     private var workerSidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
-            headerRow { SidebarBrand(scope: "chat").padding(.horizontal, 12) }
+            headerRow { SidebarHeading(scope: "chat", visible: $sidebarVisible) }
             ChatSidebar(snapshot: snapshot, selection: worker?.id, project: $project,
                         select: selectWorker, showTask: onWorker, showAgents: showAgents, refresh: refresh) {
                 newTask = GraphComposeRequest(mode: .task, recipient: .orchestrator, title: "Orchestrator",

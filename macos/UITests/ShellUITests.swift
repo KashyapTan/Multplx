@@ -210,7 +210,7 @@ extension MultplxUITests {
         XCTAssertTrue(window.sheets.firstMatch.waitForNonExistence(timeout: 5))
         XCTAssertEqual(composer.value as? String, "Keep this draft")
 
-        history.click()
+        clickToolbarButton(history)
         let historySheet = window.sheets.firstMatch
         XCTAssertTrue(historySheet.waitForExistence(timeout: 5))
         let older = historySheet.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Orchestrator conversation")).firstMatch
@@ -233,7 +233,7 @@ extension MultplxUITests {
         clickWorkerControl(worker, in: app)
         app.typeText("Worker draft")
         XCTAssertEqual(worker.value as? String, "Worker draft")
-        history.click()
+        clickToolbarButton(history)
         let current = historySheet.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Latest conversation")).firstMatch
         XCTAssertTrue(current.waitForExistence(timeout: 10))
         current.click()
@@ -251,7 +251,7 @@ extension MultplxUITests {
         app.typeKey("a", modifierFlags: .command)
         app.typeKey(XCUIKeyboardKey.delete.rawValue, modifierFlags: [])
 
-        history.click()
+        clickToolbarButton(history)
         XCTAssertTrue(historySheet.waitForExistence(timeout: 5))
         XCTAssertTrue(older.waitForExistence(timeout: 10))
         older.click()
@@ -385,5 +385,132 @@ extension MultplxUITests {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+}
+
+extension MultplxUITests {
+    @MainActor
+    func resizeWorkspace(window: XCUIElement, toWidth width: CGFloat) {
+        let edge = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.65))
+            .withOffset(CGVector(dx: -1, dy: 0))
+        edge.click(forDuration: 0.2, thenDragTo: edge.withOffset(CGVector(dx: width - window.frame.width, dy: 0)))
+        let resized = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            abs(window.frame.width - width) < 6
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [resized], timeout: 5), .completed)
+    }
+
+    @MainActor
+    func clickToolbarButton(_ button: XCUIElement) {
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: button)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
+        button.click()
+    }
+
+    @MainActor
+    func assertWorkspaceActions(in app: XCUIApplication) {
+        let window = app.windows["Multplx"]
+        let actions = [("workspace-history", "Conversation history"),
+                       ("workspace-activity", "Workspace activity"),
+                       ("workspace-setup", "Workspace settings")]
+        let settings = app.toolbars.buttons["workspace-setup"]
+        // The native toolbar can move between AX windows during a full-screen transition.
+        let aligned = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            settings.exists && abs(settings.frame.maxX - window.frame.maxX + 8) <= 2
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [aligned], timeout: 5), .completed)
+        for (index, action) in actions.enumerated() {
+            let button = app.toolbars.buttons[action.0]
+            XCTAssertEqual(button.label, action.1)
+            XCTAssertTrue(button.isHittable)
+            XCTAssertEqual(button.frame.width, 36, accuracy: 2)
+            XCTAssertEqual(button.frame.midX, settings.frame.midX - CGFloat(2 - index) * 36, accuracy: 2)
+        }
+        XCTAssertFalse(app.toolbars.buttons["workspace-freshness"].exists)
+        XCTAssertEqual(window.buttons["chat-new"].frame.midX, settings.frame.midX, accuracy: 2)
+        XCTAssertEqual(window.buttons["chat-console"].frame.midX, app.toolbars.buttons["workspace-activity"].frame.midX, accuracy: 2)
+    }
+
+    @MainActor @objc
+    func testNarrowTitleBarButtonsRemainClickableAfterClosingSheets() throws {
+        let app = try launch(demo: false, connectedChat: true, composerGraph: true)
+        let window = app.windows["Multplx"]
+        XCTAssertTrue(window.staticTexts["Previous response"].waitForExistence(timeout: 20))
+        resizeWorkspace(window: window, toWidth: 860)
+        assertCenteredNavigation(in: app)
+        assertWorkspaceActions(in: app)
+        let sheet = window.sheets.firstMatch
+        for identifier in ["workspace-setup", "workspace-activity", "workspace-history", "workspace-setup"] {
+            let button = window.toolbars.buttons[identifier]
+            clickToolbarButton(button)
+            let done = sheet.buttons["Done"]
+            XCTAssertTrue(done.waitForExistence(timeout: 5))
+            done.click()
+            XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+        }
+        assertWorkspaceActions(in: app)
+        capture(window.screenshot(), named: "Chat · narrow toolbar after dismissing sheets")
+    }
+
+    @MainActor @objc
+    func testBlankTitleBarZoomAndRestore() throws {
+        let app = try launch(demo: false, connectedChat: true, composerGraph: true,
+                             extraArguments: ["-AppleActionOnDoubleClick", "Maximize"])
+        let window = app.windows["Multplx"]
+        XCTAssertTrue(window.staticTexts["Previous response"].waitForExistence(timeout: 20))
+        resizeWorkspace(window: window, toWidth: 860)
+        let original = window.frame
+        func doubleClickBlankArea() {
+            window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 200, dy: 24)).doubleClick()
+        }
+        doubleClickBlankArea()
+        let larger = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            window.frame.width > original.width + 50
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [larger], timeout: 5), .completed)
+        assertCenteredNavigation(in: app)
+        assertWorkspaceActions(in: app)
+        doubleClickBlankArea()
+        let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            abs(window.frame.width - original.width) < 2 && abs(window.frame.height - original.height) < 2
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 5), .completed)
+        assertCenteredNavigation(in: app)
+        assertWorkspaceActions(in: app)
+    }
+
+    @MainActor @objc
+    func testWorkspaceZoomResizesAllTabsAndKeepsDraft() throws {
+        let app = try launch(demo: false, connectedChat: true, composerGraph: true)
+        let window = app.windows["Multplx"]
+        let response = window.staticTexts["Previous response"]
+        XCTAssertTrue(response.waitForExistence(timeout: 20))
+        let composer = window.descendants(matching: .any).matching(identifier: "chat-composer").firstMatch
+        let toggle = window.buttons["chat-sidebar-toggle"]
+        let originalHeight = response.frame.height
+        let originalWidth = toggle.frame.width
+        let tab = window.buttons["workspace-tab-agents"]
+        let originalTabWidth = tab.frame.width
+        composer.click()
+        composer.typeText("Keep this draft")
+        app.typeKey("=", modifierFlags: .command)
+        XCTAssertGreaterThan(toggle.frame.width, originalWidth)
+        app.typeKey("+", modifierFlags: .command)
+        XCTAssertGreaterThan(toggle.frame.width, originalWidth * 1.15)
+        XCTAssertGreaterThan(response.frame.height, originalHeight)
+        XCTAssertGreaterThan(tab.frame.width, originalTabWidth)
+        tab.click()
+        XCTAssertTrue(window.staticTexts["Agent hierarchy"].waitForExistence(timeout: 5))
+        app.typeKey("-", modifierFlags: .command)
+        XCTAssertEqual(tab.frame.width, originalTabWidth * 1.1, accuracy: 2)
+        window.buttons["workspace-tab-tasks"].click()
+        XCTAssertTrue(window.textFields["task-search"].waitForExistence(timeout: 5))
+        app.typeKey("0", modifierFlags: .command)
+        XCTAssertEqual(tab.frame.width, originalTabWidth, accuracy: 2)
+        window.buttons["workspace-tab-chat"].click()
+        XCTAssertTrue(response.waitForExistence(timeout: 5))
+        XCTAssertEqual(response.frame.height, originalHeight, accuracy: 1)
+        XCTAssertEqual(composer.value as? String, "Keep this draft")
+        assertWorkspaceActions(in: app)
     }
 }

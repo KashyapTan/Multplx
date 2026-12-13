@@ -81,7 +81,7 @@ Choose **3D orbit** in the lower right to explore the same visible agents in dep
 Atlas arranges agents in a constellation and highlights the path back to the orchestrator.
 At high density, zoom in or move the pointer over an agent to find its name. Select it to see the full details.
 Drag to orbit, Shift-drag to pan, Option-drag to roll and scroll or pinch to zoom around the pointer.
-Double-click an agent to focus it. Use Left and Right to step through agents, Up to select the parent, Down to select the first child and Return to center the selection. Use **Fit hierarchy** (⌘0) to frame the tree or **Reset orbit** to restore the initial angle.
+Double-click an agent to focus it. Use Left and Right to step through agents, Up to select the parent, Down to select the first child and Return to center the selection. Use **Fit hierarchy** (⌥⌘0) to frame the tree or **Reset orbit** to restore the initial angle.
 With Reduce Motion enabled, the camera stops when you release the pointer.
 Choose **Flat** to return. If Metal is unavailable or more than 512 agents are visible, the app explains why it keeps the full hierarchy in Flat.
 
@@ -91,7 +91,8 @@ When there is no live primary, Chat shows which of the Codex, Claude, Cursor, an
 Select a provider and click **Start Fresh** to open a new conversation.
 Use **Resume Conversation** to pick up saved work.
 The Chat sidebar shows the Multplx Orbit mark and **Multplx** above the **Agents** heading.
-Use the sidebar button to give the conversation more room without losing a draft.
+Use the button beside **Multplx** to hide the sidebar without losing a draft.
+Reopen it from the left of the toolbar or press Control-Command-S.
 Expand a branch to see its child agents, or hover over a shortened task name to read its title and status.
 Choose an agent to open its verified conversation when available, or its task details or hierarchy when no conversation is available.
 Select **Orchestrator** to return to the main conversation.
@@ -99,6 +100,10 @@ The project picker filters Chat and Tasks.
 Use **New task** to send a new request to the orchestrator.
 The workspace toolbar centers **Chat**, **Agents**, and **Tasks**.
 On the right it places **Conversation history**, **Workspace activity**, and **Workspace settings** from left to right.
+In **View**, choose **Zoom In** (⌘+ or ⌘=), **Zoom Out** (⌘−), or **Actual Size** (⌘0) to resize the workspace interface.
+Add Option to ⌘= or ⌘− to zoom just the agent graph.
+Double-click an empty part of the title bar to zoom or restore the window, subject to your macOS title bar preference.
+If a refresh stalls, open **Workspace activity** and select **Last known state** to check the last update and retry.
 For Codex, **Conversation history** lets you search, read, and select saved conversations associated with the Multplx runtime or home, including while Chat is connected.
 Claude, Cursor, and Pi open their own saved-conversation picker in the interactive provider terminal.
 Tasks and worktrees belong to the workspace and persist across conversations.

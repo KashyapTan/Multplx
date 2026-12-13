@@ -51,7 +51,7 @@ struct TaskBrowser: View {
     @Binding var selected: String?
     @Binding var filter: TaskFilter
     @Binding var history: Bool
-    let sidebarVisible: Bool
+    @Binding var sidebarVisible: Bool
     let extendsTitlebar: Bool
     let answer: (PortfolioAttention, String) async throws -> Void
     let send: (String, ChatRecipient, [ChatAttachment]) async throws -> Void
@@ -123,7 +123,7 @@ struct TaskBrowser: View {
 
     private func sidebar(_ sections: TaskSections) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            SidebarBrand(scope: "task").padding(.horizontal, 21).frame(height: 56)
+            SidebarHeading(scope: "task", visible: $sidebarVisible).frame(height: 56)
             Divider()
             VStack(alignment: .leading, spacing: 8) {
                 Button { picking = true } label: {
