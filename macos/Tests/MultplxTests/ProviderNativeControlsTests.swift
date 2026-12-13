@@ -20,6 +20,30 @@ struct ProviderNativeControlsTests {
         #expect(SlashTerminalScreen(live.rows.joined(separator: "\n"), y: 4).claudeBrowserCommands == nil)
     }
 
+    @Test func claudeHintExpiryOnlyAdmitsRecognizedIdleTransitions() {
+        let undo = "ctrl+y to paste deleted text"
+        let focus = "tmux focus-events off · add 'set -g focus-events on' to ~/.tmux.conf and reattach for focus tracking"
+        let effort = "◐ medium · /effort"
+        func frame(_ hint: String, draft: String = "", y: Int = 3, heading: String = "Claude") -> SlashTerminalScreen {
+            SlashTerminalScreen("\(heading)\n\(hint)\n────────────\n❯ \(draft)\n────────────\nauto mode", y: y)
+        }
+        let initial = frame(undo)
+        #expect(initial.onlyClaudeHintChanged(to: frame(focus), x: 2))
+        #expect(initial.onlyClaudeHintChanged(to: frame(effort), x: 2))
+        #expect(initial.onlyClaudeHintChanged(to: frame(""), x: 2))
+        #expect(frame(focus).onlyClaudeHintChanged(to: frame(""), x: 2))
+        #expect(frame(effort).onlyClaudeHintChanged(to: frame(""), x: 2))
+        #expect(!initial.onlyClaudeHintChanged(to: frame("Run this command?"), x: 2))
+        #expect(!initial.onlyClaudeHintChanged(to: frame(focus + " changed"), x: 2))
+        #expect(!initial.onlyClaudeHintChanged(to: frame(effort, draft: "Preserve this draft"), x: 2))
+        #expect(!initial.onlyClaudeHintChanged(to: frame(effort, y: 2), x: 2))
+        #expect(!initial.onlyClaudeHintChanged(to: frame(effort), x: 3))
+        #expect(!initial.onlyClaudeHintChanged(to: frame(effort, heading: "Another session"), x: 2))
+        #expect(!frame(effort).onlyClaudeHintChanged(to: frame("○ low · /effort"), x: 2))
+        #expect(!frame("User text").onlyClaudeHintChanged(to: frame(""), x: 2))
+        #expect(!initial.onlyClaudeHintChanged(to: SlashTerminalScreen("❯", y: 0), x: 2))
+    }
+
     @Test func claudePickerRequiresSessionOnlyFooterAndCursorOnTheSelectedRow() throws {
         let menu = """
             ▔▔▔▔▔▔▔▔▔▔▔

@@ -237,6 +237,22 @@ struct ClaudeModelMenu: Equatable {
 }
 
 extension SlashTerminalScreen {
+    /// In Claude 2.1.332 the transient undo hint occupies the row immediately
+    /// above the upper rule. Never ignore arbitrary text or changes to other rows.
+    func onlyClaudeHintChanged(to next: Self, x: Int) -> Bool {
+        guard cursorRow >= 2, cursorRow == next.cursorRow, isEmptyPrompt(provider: .claude, x: x) else { return false }
+        let hint = cursorRow - 2
+        guard rows.count == next.rows.count,
+              rows[hint] != next.rows[hint],
+              rows.indices.allSatisfy({ $0 == hint || rows[$0] == next.rows[$0] }) else { return false }
+        let undo = "ctrl+y to paste deleted text"
+        let focus = "tmux focus-events off · add 'set -g focus-events on' to ~/.tmux.conf and reattach for focus tracking"
+        let effort = ["○ low · /effort", "◐ medium · /effort", "● high · /effort", "◉ xhigh · /effort", "◈ max · /effort"]
+        let before = rows[hint], after = next.rows[hint]
+        if before == undo { return after.isEmpty || after == focus || effort.contains(after) }
+        return after.isEmpty && (before == focus || effort.contains(before))
+    }
+
     var claudeBrowserCommands: [SlashSuggestion]? {
         guard cursorRow > 2, rows.indices.contains(cursorRow + 1),
               hasDraft("/", provider: .claude), Self.claudeRule(rows[cursorRow - 1]), Self.claudeRule(rows[cursorRow + 1]) else { return nil }
