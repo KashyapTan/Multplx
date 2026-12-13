@@ -71,7 +71,8 @@ struct RuntimeSetup: View {
     }
 
     var body: some View {
-        let size = Self.size(on: displayLimit ?? displaySize ?? NSScreen.main?.visibleFrame.size, scale: workspace.zoom.scale)
+        let size = Self.size(on: displayLimit ?? displaySize ?? NSScreen.main?.visibleFrame.size,
+                             scale: workspace.zoom.scale)
         let compact = size.width < 820
         let inset: CGFloat = compact ? 12 : 24
         VStack(spacing: 0) {

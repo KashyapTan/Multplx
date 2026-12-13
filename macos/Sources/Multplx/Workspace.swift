@@ -247,6 +247,7 @@ private struct WorkspaceView: View {
     @Environment(\.openWindow) private var open
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var availableContent: CGSize?
+    @State private var settingsViewport: CGSize?
     @State private var hasChatDraft = false
     @State private var extendsTitlebar = true
     @State private var sidebarVisible = true
@@ -331,6 +332,9 @@ private struct WorkspaceView: View {
         }
         .workspaceScale(workspace.zoom.scale)
         .frame(minWidth: minimum.width, minHeight: minimum.height)
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+            if size.width > 0, size.height > 0 { settingsViewport = size }
+        }
         .environmentObject(workspace.chat)
         .environment(workspace.store)
         .tint(.primary)
@@ -364,9 +368,11 @@ private struct WorkspaceView: View {
         .sheet(item: $workspace.sheet) { sheet in
             switch sheet {
             case .setup:
-                RuntimeSetup(workspace: workspace, restoreStatusItem: restoreStatusItem)
+                RuntimeSetup(workspace: workspace, restoreStatusItem: restoreStatusItem,
+                             displayLimit: settingsViewport)
             case .modelSetup:
-                RuntimeSetup(workspace: workspace, restoreStatusItem: restoreStatusItem, section: .models)
+                RuntimeSetup(workspace: workspace, restoreStatusItem: restoreStatusItem,
+                             section: .models, displayLimit: settingsViewport)
             case .activity:
                 StatusPanel(workspace: workspace, notices: workspace.notices, inWorkspace: true) {
                     workspace.sheet = nil
