@@ -170,13 +170,17 @@ extension NativeSessionTests {
         }
         try await captureUsage("usage-compact", host: compact.host)
         filters.period = 7
-        try await Task.sleep(for: .milliseconds(80))
-        let plot = try #require(view.views(NSScrollView.self).first)
-        let frame = plot.convert(plot.bounds, to: view.host)
-        try view.click(CGPoint(x: frame.midX, y: frame.midY))
-        try await view.wait(for: "pinned fourth day") { filters.day == 3 }
         let report = try #require(workspace.usageCache.cached?.report)
         let week = report.series(providerID: nil, period: filters.period)
+        // Host the plot directly so its click target is independent of limit
+        // card height, locale, and whether the Sources list is scrolled.
+        let selection = Binding(get: { filters.day }, set: { filters.day = $0 })
+        let chart = HostedView(UsageChart(series: week, pinned: selection), width: 760, height: 390)
+        defer { chart.close() }
+        chart.window.displayIfNeeded()
+        await Task.yield()
+        try chart.click(CGPoint(x: chart.host.bounds.midX, y: chart.host.bounds.midY))
+        try await chart.wait(for: "pinned fourth day") { filters.day == 3 }
         #expect(week.totals.tokens == 4_010_000)
         #expect(week.points[3].amounts.tokens == 580_000)
         try await captureUsage("usage-week", host: view.host)

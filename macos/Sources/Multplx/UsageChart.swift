@@ -130,26 +130,27 @@ struct UsageChart: View {
             GeometryReader { geometry in
                 if let frame = proxy.plotFrame {
                     let rect = geometry[frame]
-                    Rectangle().fill(.clear).contentShape(Rectangle())
-                        .frame(width: rect.width, height: rect.height)
-                        .onContinuousHover { phase in
-                            switch phase {
-                            case .active(let point): hovered = hit(point.x, width: rect.width)
-                            case .ended: hovered = nil
+                    HStack(spacing: 0) {
+                        ForEach(series.points) { point in
+                            Button { pinned = point.index } label: {
+                                Color.clear
+                                    .frame(width: rect.width / CGFloat(count), height: rect.height)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).focusable(false)
+                            .accessibilityLabel(point.label)
+                            .accessibilityValue(metric.formatted(point.amounts))
+                            .onHover { inside in
+                                if inside { hovered = point.index }
+                                else if hovered == point.index { hovered = nil }
                             }
                         }
-                        .onTapGesture { location in
-                            pinned = hit(location.x, width: rect.width)
-                        }
-                        .offset(x: rect.minX, y: rect.minY)
+                    }
+                    .offset(x: rect.minX, y: rect.minY)
                 }
             }
         }
         .accessibilityLabel("Daily \(metric.title(series.totals).lowercased()) in UTC")
-    }
-
-    private func hit(_ x: CGFloat, width: CGFloat) -> Int {
-        min(series.points.count - 1, max(0, Int(x / max(width, 1) * CGFloat(series.points.count))))
     }
 
     private func dayDetails(_ point: UsagePoint) -> some View {
