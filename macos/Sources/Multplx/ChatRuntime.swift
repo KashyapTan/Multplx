@@ -255,6 +255,7 @@ enum ChatRuntime {
     }
 
     static func preferredHarness(in home: URL) -> ChatHarness? {
+        if let primary = ModelDefaults.primary(in: home) { return primary.harness }
         let data = readRegular(home.appendingPathComponent("config/primary-harness"), limit: 32) ?? Data()
         let name = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         return ChatHarness(rawValue: name)

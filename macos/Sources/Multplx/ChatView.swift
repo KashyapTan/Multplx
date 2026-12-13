@@ -59,6 +59,9 @@ struct ChatView: View {
     let isSelected: Bool
     @Binding var hasDraft: Bool
     @Binding var selection: ChatSelection
+    var providerConnections: ProviderConnections?
+    var settingsEnvironment = PortfolioRuntime.environment
+    @Environment(\.openModelSettings) private var openModelSettings
     @State private var newTask: GraphComposeRequest?
     @State private var blockedSwitch = false
 
@@ -76,6 +79,8 @@ struct ChatView: View {
         if let chosenHarness, controller.detectedHarnesses.contains(chosenHarness) { return chosenHarness }
         return controller.suggestedHarness
     }
+
+    private var nextProvider: ChatHarness { controller.preferredModel?.harness ?? .codex }
 
     private struct ConsolePresentation: Identifiable {
         let id = UUID()
@@ -110,6 +115,7 @@ struct ChatView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .onChange(of: controller.preferredModel) { _, _ in chosenHarness = nil }
         .modifier(ChatSessionPickerHost(active: isSelected && worker == nil))
         .background(AstraStyle.base)
         .foregroundStyle(AstraStyle.text)
@@ -130,11 +136,11 @@ struct ChatView: View {
                presenting: newChatConfirmation) { current in
             Button("Start New Chat") {
                 guard !hasAnyDraft else { newChatUnavailable = MessageComposer.draftChangeMessage; return }
-                controller.start(provider: .codex, replacing: current)
+                controller.start(provider: nextProvider, replacing: current)
             }
             Button("Cancel", role: .cancel) { }
         } message: { _ in
-            Text("The current Codex conversation is saved in history. Multplx will end its idle session and start a new chat.")
+            Text("The current Codex conversation is saved in history. Multplx will end its idle session and start a new chat with \(nextProvider.displayName).")
         }
         .alert("New Chat", isPresented: Binding(presenting: $newChatUnavailable),
                presenting: newChatUnavailable) { _ in
@@ -391,10 +397,10 @@ struct ChatView: View {
             if controller.status.canStart {
                 providerPicker
                 if controller.detectedHarnesses.isEmpty {
-                    Text("Install a supported provider CLI, then reconnect.").foregroundStyle(AstraStyle.muted)
-                } else {
-                    Text("Start a conversation or return to a saved session.")
-                        .font(.system(size: 13)).foregroundStyle(AstraStyle.muted)
+                    Text("Connect a provider to start your first conversation.").foregroundStyle(AstraStyle.muted)
+                } else if let home = controller.home, let providerConnections {
+                    PrimaryModelButton(controller: controller, home: home, connections: providerConnections,
+                                       selected: selectedHarness, environment: settingsEnvironment, onSelect: { chosenHarness = nil })
                 }
                 HStack(spacing: 10) {
                     if let onHistory {
@@ -412,6 +418,12 @@ struct ChatView: View {
                 }
                 .disabled(selectedHarness == nil)
                 .padding(.top, 4)
+                if let openModelSettings {
+                    Button(controller.detectedHarnesses.isEmpty ? "Connect a provider" : "Manage providers",
+                           action: openModelSettings)
+                        .buttonStyle(AstraButtonStyle(primary: controller.detectedHarnesses.isEmpty))
+                        .accessibilityIdentifier("chat-model-settings")
+                }
             }
             HStack {
                 if controller.status.hasConsoleRetry || (!controller.status.canStart && controller.status.needsTerminal) {

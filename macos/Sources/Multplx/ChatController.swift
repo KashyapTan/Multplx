@@ -160,6 +160,7 @@ final class ChatController: ObservableObject {
     @Published private(set) var error: String?
     @Published private(set) var primaryProvider: ChatHarness?
     @Published private(set) var detectedHarnesses: Set<ChatHarness> = []
+    @Published private(set) var preferredModel: ModelChoice?
 
     private(set) var home: URL?
     private let environment: [String: String]
@@ -289,13 +290,20 @@ final class ChatController: ObservableObject {
         if messages != visible { messages = visible }
     }
 
+    /// Update launch choices without disconnecting the active conversation.
+    func refreshLaunchChoices() {
+        let currentHarnesses = ChatRuntime.detectedHarnesses(environment: environment)
+        if currentHarnesses != detectedHarnesses { detectedHarnesses = currentHarnesses }
+        let preferred = home.flatMap(ModelDefaults.primary(in:))
+        if preferred != preferredModel { preferredModel = preferred }
+    }
+
     func reconnect() {
         observer?.cancel()
         disconnect()
         error = nil
         primaryProvider = nil
-        let currentHarnesses = ChatRuntime.detectedHarnesses(environment: environment)
-        if currentHarnesses != detectedHarnesses { detectedHarnesses = currentHarnesses }
+        refreshLaunchChoices()
         guard let home else {
             status = .locating
             return
@@ -789,6 +797,21 @@ final class ChatController: ObservableObject {
                     return manual ? SlashConsoleSession(command: session.command, openExternal: session.openExternal) : session
                 })
             }
+        }
+    }
+
+    /// Read the verified account's catalog without probing or changing thread settings.
+    func modelsForSettings(home: URL) async -> [CodexSlashModel] {
+        guard self.home == home, primaryProvider == .codex, let rpc, let target else { return [] }
+        let scope = NativeCodexScope(rpc: rpc, target: target, home: home)
+        let revision = slashInventoryRevision
+        do {
+            try await verifySlashThread(scope)
+            let models = try await CodexChatCommands(rpc: rpc).models(provider: slashModelProvider)
+            try await verifySlashThread(scope)
+            return revision == slashInventoryRevision ? models : []
+        } catch {
+            return []
         }
     }
 
