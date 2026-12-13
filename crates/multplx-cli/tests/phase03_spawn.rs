@@ -7,6 +7,33 @@ use std::process::{Command, Output};
 
 use multplx_domain::lifecycle::subagent_model::{TaskRecord, read_meta};
 
+// Keep isolated subprocesses in the same instrumentation run. No other
+// environment from the launching account is needed by these settings probes.
+fn isolated_mx(home: &std::path::Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mx"));
+    command
+        .env_clear()
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|value| ("LLVM_PROFILE_FILE", value)))
+        .current_dir(home)
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", home)
+        .env("MX_HOME", home)
+        .env("MX_ROOT_OVERRIDE", home);
+    command
+}
+
+fn task_mx(home: &std::path::Path, owner: &std::path::Path, task: &TaskRecord) -> Command {
+    let mut cmd = isolated_mx(home);
+    let attempt = task.attempt.as_ref().unwrap();
+    cmd.env("MX_ROOT_OVERRIDE", owner)
+        .env("MX_TASK_ID", "task")
+        .env("MX_REPORT_STATE_OVERRIDE", owner.join("state"))
+        .env("MX_ATTEMPT_ID", &attempt.id)
+        .env("MX_ATTEMPT_GENERATION", attempt.generation.to_string())
+        .env("MX_BRIEF_REVISION", attempt.brief_revision.to_string());
+    cmd
+}
+
 fn run(command: &mut Command) -> Output {
     command.output().expect("run command")
 }
@@ -1725,19 +1752,8 @@ esac
     // The parent changes its choices after the standing worker has launched.
     // Verify read-only discovery, including opt-out and stale ancestry.
     let nested = |args: &[&str]| {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_mx"));
-        let attempt = task.attempt.as_ref().unwrap();
-        cmd.env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("MX_HOME", &f.project)
-            .env("MX_ROOT_OVERRIDE", &f.home)
-            .env("MX_ROOT_HOME", f.fake.join("unrelated"))
-            .env("MX_TASK_ID", "task")
-            .env("MX_REPORT_STATE_OVERRIDE", f.home.join("state"))
-            .env("MX_ATTEMPT_ID", &attempt.id)
-            .env("MX_ATTEMPT_GENERATION", attempt.generation.to_string())
-            .env("MX_BRIEF_REVISION", attempt.brief_revision.to_string())
-            .args(args);
+        let mut cmd = task_mx(&f.project, &f.home, &task);
+        cmd.env("MX_ROOT_HOME", f.fake.join("unrelated")).args(args);
         cmd
     };
     let child = f.project.join("config/models.json");
@@ -1768,6 +1784,9 @@ esac
             .status
             .success()
     );
+    let invalid = run(nested(&query).env("MX_INHERITABLE_CONFIG", "../escape"));
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("invalid inheritable config item"));
     fs::write(f.home.join("config/models.json"), "{}").unwrap();
     fs::write(f.project.join("config/subagent-harness"), "cursor").unwrap();
     assert_eq!(
@@ -1857,13 +1876,8 @@ fn model_defaults_cli_round_trip_overrides_and_frozen_queue() {
     use multplx_backend::headroom::{HeadroomPaths, queued_request};
     let f = Fixture::new();
     let models = |args: &[&str]| {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_mx"));
-        cmd.env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("MX_HOME", &f.home)
-            .env("MX_ROOT_OVERRIDE", &f.home)
-            .arg("models")
-            .args(args);
+        let mut cmd = isolated_mx(&f.home);
+        cmd.arg("models").args(args);
         cmd
     };
     let empty = success(&mut models(&["get"]));
@@ -1897,6 +1911,18 @@ fn model_defaults_cli_round_trip_overrides_and_frozen_queue() {
     );
     success(&mut models(&["set", "{}"]));
     assert_eq!(queue().model, "vendor/research");
+
+    // A malformed frozen task must not fall through to the new provider.
+    let path = f.home.join("state/.dispatch-queue/stable.request");
+    let previous = fs::read_to_string(&path).unwrap();
+    let (prefix, _) = previous.split_once("canonical_model=").unwrap();
+    let corrupt = format!("{prefix}canonical_model={{\n");
+    fs::write(&path, &corrupt).unwrap();
+    let refused = run(cmux_spawn(&f, "task", Some("stable"), &cmux)
+        .env("HOME", &f.home)
+        .env("MX_HEADROOM_IN_USE", "8"));
+    f.refused(refused, "malformed canonical task");
+    assert_eq!(fs::read_to_string(path).unwrap(), corrupt);
 }
 
 #[test]
@@ -1917,6 +1943,19 @@ fn model_defaults_apply_to_reviewers_and_explicit_provider_switches_start_clean(
             "off",
         ),
         (vec!["--role", "researcher"], "cursor", "composer", "medium"),
+        (
+            vec![
+                "--role",
+                "researcher",
+                "--model",
+                "custom[fast=true]",
+                "--effort",
+                "default",
+            ],
+            "cursor",
+            "custom[fast=true]",
+            "default",
+        ),
     ] {
         let f = Fixture::new();
         fs::write(f.home.join("config/models.json"),r#"{"worker":{"harness":"claude","model":"sonnet","effort":"high"},"researcher":{"harness":"cursor","model":"composer","effort":"medium"}}"#).unwrap();
@@ -1937,7 +1976,7 @@ printf '%s\n' "${CLAUDE_CONFIG_DIR:-unset}" "${PI_CODING_AGENT_DIR:-unset}" "${C
                 .env("PI_CODING_AGENT_DIR", "/tmp/pi home")
                 .env("CODEX_HOME", "/tmp/nested");
         }
-        success(cmd.args(&args));
+        success(cmd.env("HOME", &f.home).args(&args));
         let meta = fs::read_to_string(f.home.join("state/task.meta")).unwrap();
         for field in [
             format!("harness={harness}"),
@@ -1969,6 +2008,9 @@ printf '%s\n' "${CLAUDE_CONFIG_DIR:-unset}" "${PI_CODING_AGENT_DIR:-unset}" "${C
             "codex" => assert!(!script.contains("--model ")),
             "claude" => assert!(script.contains(&format!("--model '{model}' --effort '{effort}'"))),
             "pi" => assert!(script.contains("--model 'vendor/id' --thinking 'off'")),
+            "cursor" if effort == "default" => {
+                assert!(script.contains("--model 'custom[fast=true]'"))
+            }
             "cursor" => assert!(script.contains("--model 'composer[effort=medium]'")),
             _ => unreachable!(),
         }
@@ -1999,4 +2041,185 @@ fn model_defaults_after_interruption_keep_original_admission() {
     let meta = fs::read_to_string(f.home.join("state/task.meta")).unwrap();
     assert!(meta.contains("harness=codex\n"));
     assert!(meta.contains("model=original\neffort=high\n"));
+
+    // The recovered attempt keeps its original identity. A fresh query from
+    // the same task in the shared home sees the current defaults.
+    let task = read_meta("task", &meta).unwrap();
+    let current = success(task_mx(&f.home, &f.home, &task).args(["models", "get"]));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&current.stdout).unwrap()["worker"]["model"],
+        "sonnet"
+    );
+}
+
+#[test]
+fn model_defaults_reject_invalid_or_conflicting_edits_without_mutation() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("separate config");
+    let settings = config.join("models.json");
+    let invoke = |args: &[&str]| {
+        run(isolated_mx(home.path())
+            .env("MX_CONFIG_OVERRIDE", &config)
+            .arg("models")
+            .args(args))
+    };
+    for flag in ["--help", "-h"] {
+        let help = invoke(&[flag]);
+        assert!(help.status.success());
+        assert!(
+            String::from_utf8_lossy(&help.stdout).contains("mx models set JSON [--expected JSON]")
+        );
+    }
+    assert!(invoke(&["get"]).status.success());
+    assert!(!config.exists());
+    let initial = r#"{"worker":{"harness":"claude","model":"sonnet","effort":"high"}}"#;
+    assert!(
+        invoke(&["set", initial, "--expected", "{}"])
+            .status
+            .success()
+    );
+    let original = fs::read(&settings).unwrap();
+    for (args, message) in [
+        (vec!["get", "extra"], "Usage:"),
+        (vec!["set", "{}", "--expected"], "Usage:"),
+        (vec!["set", "{}", "--expected", "{"], "invalid models.json"),
+        (vec!["set", "{}", "--expected", "{}"], "changed elsewhere"),
+        (vec!["set", r#"{"research":null}"#], "unknown field"),
+        (
+            vec![
+                "set",
+                r#"{"primary":{"harness":"codex","model":"GPT Label","effort":"low"}}"#,
+            ],
+            "canonical model ID",
+        ),
+        (
+            vec![
+                "set",
+                r#"{"researcher":{"harness":"codex","model":"default","effort":"max"}}"#,
+            ],
+            "unsupported codex effort",
+        ),
+        (
+            vec![
+                "set",
+                r#"{"worker":{"harness":"cursor","model":"default","effort":"high"}}"#,
+            ],
+            "Cursor effort requires",
+        ),
+    ] {
+        let output = invoke(&args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(message),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(fs::read(&settings).unwrap(), original);
+        assert_eq!(fs::read_dir(&config).unwrap().count(), 1);
+    }
+    assert!(!home.path().join("config").exists());
+    fs::write(&settings, "corrupt").unwrap();
+    for args in [vec!["get"], vec!["set", "{}", "--expected", initial]] {
+        let output = invoke(&args);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("invalid models.json"));
+        assert_eq!(fs::read(&settings).unwrap(), b"corrupt");
+    }
+}
+
+#[test]
+fn model_defaults_harness_reports_worker_overrides_and_restores_local_fallbacks() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config");
+    fs::create_dir(&config).unwrap();
+    fs::write(
+        config.join("standing-agent-harness"),
+        "pi local/profile low\n",
+    )
+    .unwrap();
+    let set = |settings: &str| success(isolated_mx(home.path()).args(["models", "set", settings]));
+    let read = |name: &str| success(isolated_mx(home.path()).args(["harness", name])).stdout;
+    set(
+        r#"{"worker":{"harness":"codex","model":"custom","effort":"high"},"researcher":{"harness":"claude","model":"opus","effort":"max"}}"#,
+    );
+    assert_eq!(read("standing-agent"), b"codex\n");
+    assert_eq!(read("standing-agent-model"), b"custom\n");
+    assert_eq!(read("standing-agent-effort"), b"high\n");
+    set(r#"{"worker":{"harness":"codex","model":"default","effort":"default"}}"#);
+    assert!(read("standing-agent-model").is_empty());
+    assert!(read("standing-agent-effort").is_empty());
+    set("{}");
+    assert_eq!(read("standing-agent"), b"pi\n");
+    assert_eq!(read("standing-agent-model"), b"local/profile\n");
+    assert_eq!(read("standing-agent-effort"), b"low\n");
+    let unsupported = run(isolated_mx(home.path()).args(["harness", "unrecognized"]));
+    assert_eq!(unsupported.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&unsupported.stderr).contains("unknown harness arguments"));
+    fs::write(config.join("models.json"), "invalid").unwrap();
+    let failed = run(isolated_mx(home.path()).args(["harness", "subagent"]));
+    assert!(!failed.status.success());
+    assert!(failed.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("invalid models.json"));
+}
+
+#[test]
+fn model_defaults_replay_prefers_pending_replacement_and_fails_closed_on_damage() {
+    let f = Fixture::new();
+    let state = f.home.join("state");
+    let operation = state.join(".spawn-task.operation");
+    let metadata = state.join("task.meta");
+    let legacy = b"kind=scout\nmode=local-only\nyolo=off\nharness=cursor\n";
+    fs::write(&metadata, legacy).unwrap();
+    let reject = |message: &str| {
+        let output = run(f
+            .spawn(&["--role", "researcher", "--effort", "high"])
+            .env("HOME", &f.home));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains(message), "{stderr}");
+        assert_eq!(fs::read(&metadata).unwrap(), legacy);
+        assert!(!f.home.join("sentinel.log").exists());
+        assert!(!state.join(".spawn-task.intent").exists());
+    };
+    // Legacy metadata has no model, so an effort-only Cursor retry is unsafe.
+    reject("Cursor effort requires an explicit model");
+    // Pending replacements win over both that metadata and the current defaults.
+    for (bytes, message) in [
+        (
+            r#"{"harness":"codex","model":"invalid label","effort":"high"}"#,
+            "invalid codex model selection",
+        ),
+        (
+            r#"{"harness":"codex","model":"gpt"}"#,
+            "missing replacement provider identity",
+        ),
+        ("{", "EOF while parsing"),
+    ] {
+        fs::write(&operation, bytes).unwrap();
+        reject(message);
+        assert_eq!(fs::read_to_string(&operation).unwrap(), bytes);
+    }
+    fs::remove_file(&operation).unwrap();
+    std::os::unix::fs::symlink(&metadata, &operation).unwrap();
+    reject("no-follow");
+    assert!(operation.is_symlink());
+}
+
+#[test]
+fn model_defaults_fresh_launch_retains_corrupt_settings_and_admission() {
+    let f = Fixture::new();
+    let settings = f.home.join("config/models.json");
+    let receipt = f.home.join("state/.admissions/task.json");
+    fs::create_dir_all(receipt.parent().unwrap()).unwrap();
+    let spawn = || run(f.spawn(&[]).env("HOME", &f.home));
+    fs::write(&settings, "incomplete").unwrap();
+    f.refused(spawn(), "invalid models.json");
+    assert_eq!(fs::read_to_string(&settings).unwrap(), "incomplete");
+    assert!(!receipt.exists());
+    fs::remove_file(settings).unwrap();
+    fs::write(&receipt, "incomplete").unwrap();
+    f.refused(spawn(), "admission receipt is corrupt");
+    assert_eq!(fs::read_to_string(receipt).unwrap(), "incomplete");
+    assert!(!f.home.join("state/.spawn-task.intent").exists());
 }
