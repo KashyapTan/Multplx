@@ -674,8 +674,26 @@ extension MultplxUITests {
         let activity = window.sheets.firstMatch
         XCTAssertTrue(activity.buttons["status-tab-completed"].waitForExistence(timeout: 5))
         activity.buttons["status-tab-completed"].click()
-        XCTAssertTrue(activity.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", "#task:history-0000"))
-            .firstMatch.waitForExistence(timeout: 8))
+        let archived = activity.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", "#task:history-0000"))
+            .firstMatch
+        XCTAssertTrue(archived.waitForExistence(timeout: 8))
+
+        // A failed revalidation must retain the archive, including during retry.
+        _ = try await fixtureResponse("large-history/failed", method: "POST")
+        let warning = activity.buttons["workspace-freshness"]
+        XCTAssertTrue(warning.waitForExistence(timeout: 10))
+        XCTAssertTrue(archived.exists)
+        warning.click()
+        XCTAssertTrue(app.staticTexts["Fixture unavailable"].waitForExistence(timeout: 5))
+        app.buttons["Retry"].click()
+        let dismiss = app.buttons["Dismiss"]
+        XCTAssertTrue(dismiss.waitForExistence(timeout: 5))
+        dismiss.click()
+        XCTAssertTrue(warning.exists)
+        XCTAssertTrue(archived.exists)
+        _ = try await fixtureResponse("large-history/1", method: "POST")
+        XCTAssertTrue(warning.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(archived.exists)
         activity.buttons["status-tab-active"].click()
         activity.buttons["status-tab-attention"].click()
         let question = activity.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", "#decision:fixture-answer:3")).firstMatch

@@ -574,11 +574,11 @@ def serve_composer_viz():
             if self.server.large_history and self.headers.get("If-None-Match") == '"history"':
                 self.send_response(304)
                 self.send_header("ETag", '"history"')
-                if flag("poll-stale"):
+                if flag("poll-stale") or self.server.history_failure:
                     self.send_header("X-Multplx-Cache", "stale")
                     self.send_header("X-Multplx-Refresh", "in-flight")
                     self.send_header("X-Multplx-Observation-Age-Ms", "2600")
-                if flag("poll-failed"):
+                if self.server.history_failure:
                     self.send_header("X-Multplx-Refresh-Error", "Fixture unavailable")
                 self.end_headers()
                 return
@@ -619,7 +619,8 @@ def serve_composer_viz():
                         header = {"type": "session_meta", "payload": {"id": session}}
                         reply_path(task).write_text(json.dumps(header) + "\n", encoding="utf-8")
                 return self.send_bytes(b"")
-            if route == "/test-fixture/large-history" and stage in ("0", "1", "preview"):
+            if route == "/test-fixture/large-history" and stage in ("0", "1", "preview", "failed"):
+                self.server.history_failure = stage == "failed"
                 if stage == "1":
                     self.server.release_preview.clear()
                 else:
@@ -648,6 +649,7 @@ def serve_composer_viz():
         server.fixture_generation = 1
         server.reply_threads = False
         server.large_history = flag("large-history")
+        server.history_failure = False
         server.release_preview = threading.Event()
         (root / "composer-viz-url").write_text(f"http://127.0.0.1:{server.server_port}/", encoding="utf-8")
         server.serve_forever()
