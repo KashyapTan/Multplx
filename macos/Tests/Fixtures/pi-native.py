@@ -27,6 +27,8 @@ def respond(call):
             return {"error": "Stale picker"}
         if not (state / "unconfirmed").exists():
             snapshot[call["method"]] = call["id"]
+    elif call["method"] == "mcp":
+        return {"result": dict(sessionID=session, mcpTools={"docs": ["search", "/private/fixture"]})}
     elif call["method"] not in ("capabilities", "activity"):
         return {"error": "Unknown operation"}
     return {"result": snapshot}

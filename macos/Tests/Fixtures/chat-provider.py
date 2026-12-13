@@ -195,6 +195,20 @@ def proxy():
             goal = {"threadId": other if flag("wrong-goal-thread") else thread, "status": "active",
                     "objective": "Finish the fixture objective", "tokensUsed": 20, "tokenBudget": 100}
             replies = [respond(request, goal=goal if flag("codex-thread-goal") else None)]
+        elif method == "config/mcpServer/reload":
+            replies = [reject(request, -32601, "fixture-secret") if flag("reject-mcp") else respond(request)]
+        elif method == "mcpServerStatus/list":
+            assert params["threadId"] == thread and params["detail"] == "toolsAndAuthOnly"
+            if params.get("cursor") == "next":
+                replies = [respond(request, data=[{"name": "private", "runtimeStatus": "authenticationRequired"}])]
+                if flag("mcp-event"):
+                    (root / "mcp-event").unlink()
+                    replies += [event("mcpServer/startupStatus/updated", threadId=other, status="ready", name="foreign"),
+                                event("mcpServer/startupStatus/updated", name="docs", status="ready")]
+            else:
+                replies = [respond(request, data=[{"name": "docs", "runtimeStatus": "connected",
+                                                   "tools": {"query": {"name": "query", "description": "fixture-secret"}}}],
+                                   nextCursor="next")]
         elif method == "thread/name/set":
             name = params["name"]
             replies = [respond(request), event("thread/name/updated", threadName=name)]

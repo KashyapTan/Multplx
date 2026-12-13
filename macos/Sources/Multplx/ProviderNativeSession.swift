@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -53,6 +54,10 @@ struct ProviderNativeSession {
         let commands: [Command]?
         let transcriptPath: String?
         let leafID: String?
+        let mcpTools: [String: [String]]?
+        let profileDigest: String?
+        let canRegister: Bool?
+        let accepted: Bool?
     }
 
     private struct Response: Decodable {
@@ -71,6 +76,31 @@ struct ProviderNativeSession {
         let session = Self(receipt: receipt, home: home, environment: environment)
         try await session.verify()
         return session
+    }
+
+    var isCurrent: Bool { Self.readReceipt(home: home) == receipt && receipt.hasPrivateSocket }
+
+    func mcpInventory(add: [String: String]?, remove: [String: String]?) async throws -> (MCPLiveSnapshot, Bool) {
+        let response = try await request("mcp", add: add, remove: remove)
+        guard let tools = response.mcpTools else {
+            throw ChatFailure.unavailable("Pi did not provide an MCP inventory.")
+        }
+        var inventory = MCPLiveSnapshot.pi(tools)
+        let defaultProfile = (environment["HOME"] ?? NSHomeDirectory()) + "/.pi/agent"
+        let path = URL(fileURLWithPath: environment["PI_CODING_AGENT_DIR"] ?? defaultProfile)
+            .appendingPathComponent("mcp.json").path
+        let digest = SHA256.hash(data: Data(path.utf8)).map { String(format: "%02x", $0) }.joined()
+        inventory.matchesProfile = response.profileDigest == digest
+        if !inventory.matchesProfile {
+            inventory.detail = "The Pi session uses a different or unverified profile. New sessions load saved changes."
+        } else if add != nil || remove != nil {
+            if response.accepted == true {
+                inventory.detail = "Pi accepted the registration change. Refresh to check advertised tools."
+            } else {
+                inventory.detail = "Change saved. Run /reload in Pi when idle to update this session."
+            }
+        }
+        return (inventory, inventory.matchesProfile && response.canRegister == true)
     }
 
     func activitySource() async throws -> ProviderActivitySource? {
@@ -132,9 +162,12 @@ struct ProviderNativeSession {
         try Task.checkCancellation()
     }
 
-    private func request(_ method: String, option: String? = nil, expected: Snapshot? = nil) async throws -> Snapshot {
+    private func request(_ method: String, option: String? = nil, expected: Snapshot? = nil,
+                         add: [String: String]? = nil, remove: [String: String]? = nil) async throws -> Snapshot {
         try await verify()
         var payload: ChatObject = ["token": receipt.token.uuidString.lowercased(), "sessionID": receipt.sessionID, "method": method]
+        payload["add"] = add
+        payload["remove"] = remove
         payload["id"] = option
         payload["expectedModel"] = expected?.model
         payload["expectedEffort"] = expected?.effort

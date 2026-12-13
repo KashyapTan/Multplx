@@ -158,7 +158,14 @@ final class ChatController: ObservableObject {
     @Published private(set) var needsNativeInput = false
     @Published private(set) var queuedCount = 0
     @Published private(set) var error: String?
-    @Published private(set) var primaryProvider: ChatHarness?
+    @Published private(set) var liveMCP = MCPLiveSnapshot()
+    private var mcpRequest = UUID()
+    private var mcpUpdates: Task<Void, Never>?
+    @Published private(set) var canReloadPiMCP = false
+    private var mcpPiSession: ProviderNativeSession?
+    @Published private(set) var primaryProvider: ChatHarness? {
+        didSet { if oldValue != primaryProvider { resetMCP() } }
+    }
     @Published private(set) var detectedHarnesses: Set<ChatHarness> = []
     @Published private(set) var preferredModel: ModelChoice?
 
@@ -1437,6 +1444,7 @@ final class ChatController: ObservableObject {
     private func observeProviderActivity(_ provider: ChatHarness, home: URL) async {
         let source: ProviderActivitySource?
         if provider == .pi {
+            if let mcpPiSession, !mcpPiSession.isCurrent { resetMCP() }
             let pi = try? await ProviderNativeSession.connect(provider: provider, home: home, environment: environment)
             source = try? await pi?.activitySource()
         } else {
@@ -1711,6 +1719,7 @@ final class ChatController: ObservableObject {
     }
 
     private func disconnect() {
+        resetMCP()
         clearProviderActivity()
         replayConnection = UUID()
         let previous = rpc
@@ -1818,6 +1827,8 @@ final class ChatController: ObservableObject {
             return
         }
         switch method {
+        case "mcpServer/startupStatus/updated", "mcpServer/oauthLogin/completed":
+            receiveMCP(method, params)
         case "item/reasoning/summaryPartAdded":
             guard let index = params["summaryIndex"] as? Int, index > 0 else { return }
             var next = params
@@ -1934,5 +1945,103 @@ final class ChatController: ObservableObject {
         guard activeTurn == nil || (params["turnId"] as? String).map({ $0 == activeTurn }) ?? true else { return }
         sessionTelemetry.contextUsed = nil
         nativeUsesRPCContext = true
+    }
+}
+
+extension ChatController {
+    var canReloadMCP: Bool {
+        guard primaryProvider == .codex, status.canSend, rpc != nil, let target,
+              MCPLiveSnapshot.supportsThreadScope(slashVersion) else { return false }
+        let defaultHome = environment["HOME"].map { $0 + "/.codex" } ?? NSHomeDirectory() + "/.codex"
+        return sameChatDirectory(environment["CODEX_HOME"] ?? defaultHome, target.codexHome)
+    }
+
+    private func resetMCP() {
+        mcpRequest = UUID()
+        mcpUpdates?.cancel()
+        mcpUpdates = nil
+        mcpPiSession = nil
+        canReloadPiMCP = false
+        liveMCP = MCPLiveSnapshot()
+    }
+
+    func refreshMCP(home: URL, reload: Bool = false,
+                    piAdd: [String: String]? = nil, piRemove: [String: String]? = nil) async {
+        guard let current = self.home, sameChatDirectory(home.path, current.path) else { return }
+        let request = UUID()
+        mcpRequest = request
+        var snapshot: MCPLiveSnapshot
+        do {
+            switch primaryProvider {
+            case .codex:
+                guard let rpc, let target, status.canSend,
+                      MCPLiveSnapshot.supportsThreadScope(slashVersion) else {
+                    liveMCP = MCPLiveSnapshot(detail: "Live MCP status requires a recent Codex app server. Reopen Codex to load changes.")
+                    return
+                }
+                let scope = NativeCodexScope(rpc: rpc, target: target, home: current)
+                _ = try await verifiedCodexThread(scope)
+                guard mcpRequest == request else { return }
+                var message = ""
+                if !canReloadMCP {
+                    message = " This conversation uses a different Codex home. Changes here apply to new launches."
+                } else if reload {
+                    // Codex queues the refresh for loaded threads. No turn,
+                    // approval or terminal input is required.
+                    do {
+                        _ = try await rpc.request("config/mcpServer/reload")
+                        message = " Codex accepted the reload request."
+                    } catch {
+                        message = " Reload unconfirmed. Check Codex or reopen it to apply changes."
+                    }
+                }
+                snapshot = try await MCPLiveSnapshot.codex(thread: target.thread) { params in
+                    try await self.verifySlashThread(scope)
+                    guard self.mcpRequest == request else { throw CancellationError() }
+                    return try await rpc.request("mcpServerStatus/list", params)
+                }
+                try await verifySlashThread(scope)
+                snapshot.matchesProfile = canReloadMCP
+                snapshot.detail += message
+            case .pi:
+                guard let session = try await ProviderNativeSession.connect(provider: .pi, home: current, environment: environment) else {
+                    throw ChatFailure.unavailable("Pi native controls unavailable.")
+                }
+                guard mcpRequest == request else { return }
+                let (inventory, canRegister) = try await session.mcpInventory(add: piAdd, remove: piRemove)
+                guard mcpRequest == request else { return }
+                snapshot = inventory
+                mcpPiSession = session
+                canReloadPiMCP = canRegister
+            case .claude, .cursor:
+                snapshot = MCPLiveSnapshot(detail: "This console session does not report live connections. Check /mcp there or reopen it to load changes.")
+            case nil:
+                snapshot = MCPLiveSnapshot(detail: "No verified primary session. New sessions load saved servers.")
+            }
+        } catch {
+            snapshot = MCPLiveSnapshot(detail: "Could not verify live MCP status. Refresh or reopen the session to check changes.")
+        }
+        guard mcpRequest == request, !Task.isCancelled else { return }
+        liveMCP = snapshot
+    }
+
+    // receive() already checks the RPC identity and thread. Coalesce startup
+    // notifications before reading the new tool catalog, with no polling.
+    private func receiveMCP(_ method: String, _ params: ChatObject) {
+        guard let home, status.canSend, MCPLiveSnapshot.supportsThreadScope(slashVersion),
+              params["environmentId"] == nil || params["environmentId"] is NSNull,
+              let server = MCPLiveServer.codex(params, startup: true) else { return }
+        if method == "mcpServer/startupStatus/updated" {
+            liveMCP.matchesProfile = canReloadMCP
+            liveMCP.servers.removeAll { $0.name == server.name }
+            liveMCP.servers.append(server)
+            liveMCP.servers.sort { $0.name < $1.name }
+            guard server.status == "connected" else { return }
+        }
+        mcpUpdates?.cancel()
+        mcpUpdates = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            await self?.refreshMCP(home: home)
+        }
     }
 }

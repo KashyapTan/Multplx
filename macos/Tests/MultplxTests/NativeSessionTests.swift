@@ -68,6 +68,10 @@ struct NativeSessionTests {
         defer { controller.configure(home: nil) }
         controller.configure(home: home)
         try #require(await chatEventually { controller.primaryProvider == .pi })
+        await controller.refreshMCP(home: home)
+        #expect(controller.liveMCP.servers.first?.tools == ["search"])
+        #expect(controller.liveMCP.servers.first?.status == "unknown")
+        #expect(!controller.canReloadMCP)
         let available = try await controller.inlineCommandCapabilities(for: .pi)
         #expect(available?.sessionID == capabilities.sessionID)
         let commands = try #require(controller.primarySlashContext)
@@ -81,6 +85,7 @@ struct NativeSessionTests {
             throw WorkspaceFailure("Missing connected Pi thinking picker")
         }
         controller.configure(home: nil)
+        #expect(controller.liveMCP.servers.isEmpty)
         await #expect(throws: ChatFailure.self) { try await pending.apply("low") }
         let unchanged = try await picker("/thinking")
         #expect(unchanged.sections.first?.options.filter(\.isSelected).map(\.id) == ["high"])
