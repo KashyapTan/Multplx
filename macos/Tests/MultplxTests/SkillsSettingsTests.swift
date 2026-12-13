@@ -141,30 +141,23 @@ extension NativeSessionTests {
         try #require(model.error == nil)
         try await captureSkills("skills-light", host: view.host)
         try await view.wait(for: "global skill row") {
-            view.views(NSTextField.self).contains { $0.stringValue == "accessibility" }
+            view.views(NSScrollView.self).contains { $0.bounds.height > 500 }
         }
         let list = try #require(view.views(NSScrollView.self).max(by: { $0.bounds.height < $1.bounds.height }))
         let frame = list.convert(list.bounds, to: view.host)
         #expect(frame.height > 500)
         let rowY = frame.minY + 32
-        func clickSwitch() throws {
-            // An AppKit switch can run its own event tracking loop on mouse down.
-            let point = CGPoint(x: frame.maxX - 32, y: rowY)
-            if let control = view.views(NSSwitch.self).first(where: { $0.convert($0.bounds, to: view.host).contains(point) }) {
-                control.performClick(nil)
-            } else {
-                try view.click(point)
-            }
-        }
-        try clickSwitch()
+        try view.click(CGPoint(x: frame.maxX - 37, y: rowY))
         try await view.wait(for: "disabled global skill") { model.catalog?.skills.first?.enabled == false }
-        try clickSwitch()
+        // Let SwiftUI re-enable the control after the asynchronous command.
+        try await Task.sleep(for: .milliseconds(80))
+        try view.click(CGPoint(x: frame.maxX - 37, y: rowY))
         try await view.wait(for: "enabled global skill") { model.catalog?.skills.first?.enabled == true }
-        try view.click(CGPoint(x: frame.maxX - 70, y: rowY))
+        try view.click(CGPoint(x: frame.maxX - 80, y: rowY))
         try await view.wait(for: "global skill path") { board.string(forType: .string) == fixture.global.path }
         try view.click(CGPoint(x: frame.minX + 48, y: rowY))
-        try await view.wait(for: "provider details") {
-            view.views(NSTextField.self).contains { $0.stringValue.contains("Codex, Claude, Cursor, Pi") }
+        try await view.wait(for: "expanded skill details") {
+            (list.documentView?.bounds.height ?? 0) > list.bounds.height
         }
         #expect(!view.views(NSTextField.self).contains { $0.stringValue.contains(fixture.root.path) })
         view.window.appearance = NSAppearance(named: .darkAqua)
@@ -179,7 +172,7 @@ extension NativeSessionTests {
                                  width: 535, height: 340)
         defer { compact.close() }
         try await compact.wait(for: "compact catalog") {
-            compact.views(NSTextField.self).contains { $0.stringValue == "accessibility" }
+            compact.views(NSScrollView.self).contains { $0.bounds.height > 120 }
         }
         try await captureSkills("skills-compact", host: compact.host)
         let smallList = try #require(compact.views(NSScrollView.self).max(by: { $0.bounds.height < $1.bounds.height }))

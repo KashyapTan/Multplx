@@ -187,7 +187,7 @@ private struct SkillSettingsRow: View {
                 .accessibilityHint(expanded ? "Hide skill details" : "Show skill details")
                 WorkspacePathButton(path: skill.path, actionLabel: "Copy \(skill.name) path", pasteboard: pasteboard)
                 Toggle("Enable \(skill.name)", isOn: Binding(get: { skill.enabled && skill.available }, set: { setEnabled($0) }))
-                    .labelsHidden().toggleStyle(.switch).controlSize(.small).disabled(!skill.available || busy)
+                    .labelsHidden().toggleStyle(SkillSwitchStyle()).disabled(!skill.available || busy)
                     .accessibilityLabel("Enable \(skill.name) from \(skill.sourceLabel)")
                     .help(skill.available ? "Offer \(skill.name) on managed launches" : skill.reason)
             }
@@ -241,5 +241,30 @@ private struct SkillSettingsRow: View {
                 }
             }
         }.font(.system(size: 13)).foregroundStyle(AstraStyle.muted)
+    }
+}
+
+private struct SkillSwitchStyle: ToggleStyle {
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        Button { configuration.isOn.toggle() } label: {
+            Capsule()
+                .fill(configuration.isOn ? AstraStyle.text : AstraStyle.selection)
+                .overlay(Capsule().strokeBorder(AstraStyle.line))
+                .overlay(alignment: configuration.isOn ? .trailing : .leading) {
+                    Circle()
+                        .fill(configuration.isOn ? AstraStyle.base : AstraStyle.muted)
+                        .padding(3)
+                }
+                .frame(width: 42, height: 23)
+                .frame(height: 30)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(enabled ? 1 : 0.45)
+        .accessibilityRepresentation {
+            Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.switch)
+        }
     }
 }
