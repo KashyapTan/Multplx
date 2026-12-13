@@ -183,14 +183,11 @@ struct ChatView: View {
     }
 
     private var conversationHeaderRow: some View {
-        VStack(spacing: 0) {
-            conversationHeader
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: WorkspaceToolbarLayout.chatHeaderHeight)
-                .background(AstraStyle.card, ignoresSafeAreaEdges: [])
-            Rectangle().fill(AstraStyle.line.opacity(0.7))
-                .frame(height: 1 / displayScale).accessibilityHidden(true)
-        }
+        conversationHeader
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: WorkspaceToolbarLayout.chatHeaderHeight)
+            .padding(.bottom, 1 / displayScale)
+            .background(AstraStyle.card, ignoresSafeAreaEdges: [])
     }
 
     private var conversationHeader: some View {

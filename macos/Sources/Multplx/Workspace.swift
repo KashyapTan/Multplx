@@ -400,6 +400,15 @@ private struct WorkspaceView: View {
 
 private struct WorkspaceNavigation: View {
     @Binding var selection: SectionTab
+    @State private var hovered: SectionTab?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private func fillOpacity(for tab: SectionTab) -> Double {
+        let active = selection == tab
+        let opacity = active ? (hovered == tab ? 0.13 : 0.105) : (hovered == tab ? 0.05 : 0)
+        return contrast == .increased ? opacity * 1.6 : opacity
+    }
 
     var body: some View {
         HStack(spacing: 2) {
@@ -408,19 +417,22 @@ private struct WorkspaceNavigation: View {
                     HStack(spacing: 6) {
                         AstraIcon(tab.icon)
                         Text(tab.rawValue)
-                            .font(.system(size: 13, weight: .medium))
+                            .font(.system(size: 13, weight: selection == tab ? .semibold : .medium))
                     }
                     .foregroundStyle(selection == tab ? .primary : .secondary)
                     .frame(width: 90, height: 28)
                     .background {
-                        if selection == tab {
-                            RoundedRectangle(cornerRadius: WorkspaceToolbarLayout.cornerRadius).fill(AstraStyle.card)
-                                .shadow(color: .black.opacity(0.12), radius: 1, y: 1)
-                        }
+                        RoundedRectangle(cornerRadius: WorkspaceToolbarLayout.cornerRadius)
+                            .fill(.primary.opacity(fillOpacity(for: tab)))
+                            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered)
                     }
                     .contentShape(RoundedRectangle(cornerRadius: WorkspaceToolbarLayout.cornerRadius))
                 }
                 .buttonStyle(.plain)
+                .onHover { inside in
+                    if inside { hovered = tab }
+                    else if hovered == tab { hovered = nil }
+                }
                 .accessibilityLabel(tab.rawValue)
                 .accessibilityIdentifier("workspace-tab-\(tab.rawValue.lowercased())")
                 .accessibilityAddTraits(selection == tab ? .isSelected : [])
