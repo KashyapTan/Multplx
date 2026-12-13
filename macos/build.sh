@@ -2,10 +2,16 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 case "${1:-}" in
-  ""|--install|--homebrew) ;;
-  *) echo "Usage: ./macos/build.sh [--install|--homebrew]" >&2; exit 2 ;;
+  ""|--install|--homebrew|--ui-coverage) ;;
+  *) echo "Usage: ./macos/build.sh [--install|--homebrew|--ui-coverage]" >&2; exit 2 ;;
 esac
 swift_args=(-c release)
+output="$PWD/dist"
+if [[ ${1:-} == --ui-coverage ]]; then
+  # Instrument only this disposable UI bundle. Never install it or bottle it.
+  swift_args+=(--enable-code-coverage)
+  output="$output/coverage"
+fi
 if [[ ${1:-} == --homebrew ]]; then
   # Homebrew already sandboxes this build. macOS rejects nested sandboxes.
   swift_args+=(--force-resolved-versions --disable-sandbox)
@@ -14,7 +20,6 @@ swift build "${swift_args[@]}"
 bin=$(swift build "${swift_args[@]}" --show-bin-path)
 root=$(git rev-parse --show-toplevel)
 cargo build --manifest-path "$root/Cargo.toml" --release --workspace --locked --target-dir "$root/target"
-output="$PWD/dist"
 if [[ ${1:-} == --install ]]; then
   output="$HOME/Applications"
   if pgrep -x Multplx >/dev/null; then

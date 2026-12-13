@@ -1,0 +1,136 @@
+"""Collect LLVM executable source lines on each Mac and check their union in CI."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parent
+SOURCES = ROOT / "Sources"
+SUITES = ("unit", "workspace", "chat")
+MINIMUM = 85
+
+
+def inventory():
+    digest = hashlib.sha256()
+    sizes = {}
+    for path in sorted(SOURCES.rglob("*.swift")):
+        name = path.relative_to(SOURCES).as_posix()
+        text = path.read_text()
+        digest.update(name.encode() + b"\0" + text.encode() + b"\0")
+        # The embedded Metal source is a string literal with no Swift counters.
+        # Any executable Swift added here must participate in coverage.
+        if name == "Multplx/GraphAtlasShader.swift" and re.fullmatch(
+            r'(?://[^\n]*\n)*enum GraphAtlasShader\s*\{\s*static let source = """'
+            r'(?:(?!""").)*"""\s*\}\s*', text, re.S
+        ) and "\\(" not in text:
+            continue
+        sizes[name] = len(text.splitlines())
+    return digest.hexdigest(), sizes
+
+
+def lines_from_lcov(lcov):
+    # LLVM's LF/LH and JSON summaries can count a line once per nested closure.
+    # Use the source coordinates LLVM emits in its DA records instead.
+    files = {}
+    current = None
+    for row in lcov.splitlines():
+        if row.startswith("SF:"):
+            name = Path(row[3:]).relative_to(SOURCES).as_posix()
+            if current is not None or name in files:
+                raise ValueError(f"Duplicate or incomplete LCOV record for {name}")
+            current = files[name] = {"hit": [], "miss": []}
+        elif row.startswith("DA:"):
+            line, count = map(int, row[3:].split(","))
+            if current is None or count < 0:
+                raise ValueError(f"Invalid LCOV row: {row}")
+            current["hit" if count else "miss"].append(line)
+        elif row == "end_of_record":
+            current = None
+    if current is not None:
+        raise ValueError("Truncated LCOV")
+    return files
+
+
+def validate(report, suite, digest, sizes):
+    if report["suite"] != suite or report["sources"] != digest:
+        raise ValueError(f"{suite}: wrong suite or Swift source revision")
+    files = report["files"]
+    if set(files) != set(sizes):
+        raise ValueError(f"{suite}: missing or unexpected Swift files: {sorted(set(files) ^ set(sizes))}")
+    for name, data in files.items():
+        lines = data["hit"] + data["miss"]
+        if (not lines or len(lines) != len(set(lines))
+                or any(type(n) is not int or not 1 <= n <= sizes[name] for n in lines)):
+            raise ValueError(f"{suite}: invalid or empty executable line map for {name}")
+    if not any(data["hit"] for data in files.values()):
+        raise ValueError(f"{suite}: no Swift code exercised")
+
+
+def collect(suite, binary, profile, destination):
+    digest, sizes = inventory()
+    lcov = subprocess.check_output([
+        "xcrun", "llvm-cov", "export", "-format=lcov", "-instr-profile", profile, binary, SOURCES
+    ], text=True)
+    report = {
+        "suite": suite, "sources": digest, "files": lines_from_lcov(lcov),
+        "toolchain": subprocess.check_output(["xcrun", "swiftc", "--version"], text=True).splitlines()[0],
+    }
+    validate(report, suite, digest, sizes)
+    destination.write_text(json.dumps(report) + "\n")
+
+
+def union(reports, digest, sizes):
+    for suite in SUITES:
+        validate(reports[suite], suite, digest, sizes)
+    if len({reports[s]["toolchain"] for s in SUITES}) != 1:
+        raise ValueError("Swift toolchains differ between suites")
+    rows = {}
+    for name in sizes:
+        measured, hit = set(), set()
+        for suite in SUITES:
+            data = reports[suite]["files"][name]
+            measured.update(data["miss"])
+            hit.update(data["hit"])
+        # Never discard debug-only lines optimized away in release or vice versa.
+        rows[name] = (len(hit), len(measured | hit))
+    return rows
+
+
+def check(directory):
+    reports = {suite: json.loads((directory / f"multplx-swift-{suite}.json").read_text()) for suite in SUITES}
+    rows = union(reports, *inventory())
+    print("### Swift executable line coverage")
+    print(reports["unit"]["toolchain"], "\n")
+    for suite, report in reports.items():
+        files = list(report["files"].values())
+        hits = sum(len(f["hit"]) for f in files)
+        total = hits + sum(len(f["miss"]) for f in files)
+        print(f"- {suite} covered {hits:,} / {total:,} lines ({hits/total:.2%})")
+    hits = sum(h for h, _ in rows.values())
+    total = sum(t for _, t in rows.values())
+    print(f"\n**Combined {hits:,} / {total:,} ({hits/total:.2%}). Required {MINIMUM}%.**")
+    print("Each executable source line counts once across SwiftPM and both XCUITest suites.\n")
+    print("| Source | Covered | Measured | Missed | Coverage |\n| --- | ---: | ---: | ---: | ---: |")
+    for name, (h, t) in sorted(rows.items(), key=lambda item: item[1][0] - item[1][1]):
+        print(f"| {name} | {h} | {t} | {t-h} | {h/t:.2%} |")
+    if hits * 100 < total * MINIMUM:
+        sys.exit(f"Swift line coverage below {MINIMUM}% ({hits}/{total})")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    export = commands.add_parser("collect")
+    export.add_argument("suite", choices=SUITES)
+    export.add_argument("binary", type=Path)
+    export.add_argument("profile", type=Path)
+    export.add_argument("destination", type=Path)
+    commands.add_parser("check").add_argument("directory", type=Path)
+    args = parser.parse_args()
+    if args.command == "collect":
+        collect(args.suite, args.binary, args.profile, args.destination)
+    else:
+        check(args.directory)

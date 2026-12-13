@@ -322,6 +322,10 @@ class WorkspaceUITestCase: XCTestCase {
             "MX_VIZ_IDLE_SECS": "30",
             "PATH": fixture + "/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         ]
+        if FileManager.default.fileExists(atPath: fixture + "/profiles") {
+            // Darwin continuous mode writes counters even when XCTest terminates the app.
+            environment["LLVM_PROFILE_FILE"] = fixture + "/profiles/app-%p-%c.profraw"
+        }
         if connectedChat || managedChat {
             let root = fixture + (managedChat ? "/transition-chat" : "/chat")
             environment.merge([

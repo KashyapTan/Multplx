@@ -18,7 +18,7 @@ jobs:
     name: Native Mac app (${{ matrix.ui }})
     runs-on: macos-latest
     # Each runner builds its own signed bundle. UI tests share a desktop only
-    # within a shard, where XCTest runs serially. Run Swift coverage once.
+    # within a shard, where XCTest runs serially. Run SwiftPM tests once.
     strategy:
       fail-fast: false
       matrix:
@@ -53,7 +53,7 @@ jobs:
           key: multplx-native-deps-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.native_tools.outputs.fingerprint }}-${{ hashFiles('Cargo.lock', 'macos/Package.resolved') }}
       - name: Build signed application bundle
         id: mac_build
-        run: ./macos/build.sh
+        run: ./macos/build.sh --ui-coverage
       - name: Save native build dependencies
         if: ${{ matrix.ui == 'workspace' && steps.native_cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
@@ -63,12 +63,12 @@ jobs:
       - name: Verify bundle and branding, then run Swift unit and integration tests
         if: matrix.ui == 'workspace'
         id: swift_tests
-        run: ./macos/test-bundle.sh --swift-tests macos/dist/Multplx.app --enable-code-coverage
+        run: ./macos/test-bundle.sh --swift-tests macos/dist/coverage/Multplx.app --enable-code-coverage
       - name: Verify the bundled Pi extension
         if: matrix.ui == 'workspace'
         run: |
           set -euo pipefail
-          tar -xOf macos/dist/Multplx.app/Contents/Resources/package.tar.gz \
+          tar -xOf macos/dist/coverage/Multplx.app/Contents/Resources/package.tar.gz \
             package/runtime/.pi/extensions/mx-native-chat.ts | cmp .pi/extensions/mx-native-chat.ts -
       - name: Report Swift line coverage
         if: ${{ !cancelled() && steps.swift_tests.outcome == 'success' }}
@@ -76,6 +76,10 @@ jobs:
           set -eu
           coverage=$(swift test --package-path macos --show-codecov-path)
           cp "$coverage" "$RUNNER_TEMP/multplx-swift-coverage.json"
+          debug=$(dirname "$(dirname "$coverage")")
+          python3 macos/swift_coverage.py collect unit \
+            "$debug/MultplxPackageTests.xctest/Contents/MacOS/MultplxPackageTests" \
+            "$(dirname "$coverage")/default.profdata" "$RUNNER_TEMP/multplx-swift-unit.json"
           python3 - "$coverage" >>"$GITHUB_STEP_SUMMARY" <<'PY'
           import json, pathlib, sys
 
@@ -90,20 +94,32 @@ jobs:
           measured = sum(row["count"] for row in files)
           if not measured:
               raise SystemExit("Swift report contains no Multplx source coverage")
-          print("### Swift unit and integration line coverage")
+          print("### SwiftPM unit and integration coverage (LLVM mapped lines)")
           print(f"{covered:,} / {measured:,} measured Multplx source lines ({covered / measured:.1%}).")
+          print("Nested closures can count a line multiple times here. The combined gate counts each executable source line once.")
           PY
       - name: Upload Swift coverage report
         if: ${{ !cancelled() && steps.swift_tests.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: multplx-swift-coverage
-          path: ${{ runner.temp }}/multplx-swift-coverage.json
+          path: |
+            ${{ runner.temp }}/multplx-swift-coverage.json
+            ${{ runner.temp }}/multplx-swift-unit.json
           if-no-files-found: error
       - name: Exercise the native app with XCTest
         id: native_ui
+        env:
+          MULTPLX_COVERAGE_DIR: ${{ runner.temp }}
         if: ${{ !cancelled() && steps.mac_build.outcome == 'success' }}
-        run: ./macos/test-ui.sh --suite "${{ matrix.ui }}" macos/dist/Multplx.app "$RUNNER_TEMP/multplx-native-ui.xcresult"
+        run: ./macos/test-ui.sh --suite "${{ matrix.ui }}" macos/dist/coverage/Multplx.app "$RUNNER_TEMP/multplx-native-ui.xcresult"
+      - name: Upload UI executable lines
+        if: ${{ !cancelled() && (steps.native_ui.outcome == 'success' || steps.native_ui.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: multplx-swift-${{ matrix.ui }}
+          path: ${{ runner.temp }}/multplx-swift-${{ matrix.ui }}.json
+          if-no-files-found: error
       - name: Export native UI outcomes and attachments
         if: ${{ !cancelled() && (steps.native_ui.outcome == 'success' || steps.native_ui.outcome == 'failure') }}
         run: |
@@ -121,6 +137,24 @@ jobs:
             ${{ runner.temp }}/multplx-native-ui-tests.json
             ${{ runner.temp }}/multplx-native-ui-attachments
           if-no-files-found: warn
+
+  swift-coverage:
+    name: Swift executable line coverage
+    needs: mac-app
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: multplx-swift-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/coverage
+      - name: Verify the coverage checker
+        run: python3 -B -m unittest discover -s macos -p 'test_swift_coverage.py'
+      - name: Require 85 percent of Swift executable lines
+        run: python3 macos/swift_coverage.py check "$RUNNER_TEMP/coverage" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
 
   mac-pi:
     name: Pi CLI compatibility on macOS
@@ -652,6 +686,7 @@ jobs:
     if: &green_main success() && !cancelled() && github.event_name == 'push' && github.repository == 'KashyapTan/Multplx' && github.ref == 'refs/heads/main'
     needs:
       - mac-app
+      - swift-coverage
       - mac-pi
       - rust
       - rust-advisories
