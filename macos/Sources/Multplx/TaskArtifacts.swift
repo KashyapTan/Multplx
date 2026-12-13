@@ -119,6 +119,12 @@ struct ArtifactReader: View {
     @State private var failure: String?
     @State private var source = false
     @State private var retry = 0
+    @State private var htmlFailed = false
+
+    private struct Request: Hashable {
+        let artifact: PortfolioArtifact
+        let retry: Int
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -126,7 +132,7 @@ struct ArtifactReader: View {
                 AstraIcon(artifact.format.icon, size: 19)
                 Text(artifact.title).font(.system(size: 18, weight: .semibold)).lineLimit(1)
                 Spacer()
-                if case .text(let text) = preview, isHTML || canRenderMarkdown(text) {
+                if case .text(let text) = preview, (isHTML && !htmlFailed) || canRenderMarkdown(text) {
                     Button(source ? "Preview" : "View source") { source.toggle() }
                         .buttonStyle(AstraButtonStyle())
                 }
@@ -140,7 +146,7 @@ struct ArtifactReader: View {
             Group {
                 switch preview {
                 case .text(let text) where isHTML && !source:
-                    ArtifactHTML(source: text) { source = true }
+                    ArtifactHTML(source: text) { htmlFailed = true; source = true }
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                         .accessibilityLabel("Static HTML preview")
                 case .text(let text):
@@ -176,17 +182,28 @@ struct ArtifactReader: View {
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
             HStack {
+                if case .text = preview, isHTML && (!source || htmlFailed) {
+                    Text(htmlFailed ? "Preview unavailable. Showing HTML source." : "Static preview · Scripts and external resources are disabled.")
+                        .font(.callout).foregroundStyle(AstraStyle.muted)
+                }
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(AstraButtonStyle(primary: true))
             }
         }
         .padding(22).readerFrame()
         .foregroundStyle(AstraStyle.text).background(AstraStyle.base)
-        .task(id: retry) {
+        .task(id: Request(artifact: artifact, retry: retry)) {
+            preview = nil
             failure = nil
+            source = false
+            htmlFailed = false
             if retry > 0 { await store.refresh() }
-            do { preview = try await store.artifactPreview(artifact) }
-            catch { failure = error.localizedDescription }
+            do {
+                let loaded = try await store.artifactPreview(artifact)
+                if !Task.isCancelled { preview = loaded }
+            } catch {
+                if !Task.isCancelled { failure = error.localizedDescription }
+            }
         }
     }
 

@@ -2,25 +2,13 @@ import SwiftUI
 import WebKit
 
 /// Render only the UTF-8 content already obtained from the artifact catalog.
-/// The empty sandbox disables forms, popups, downloads and scripts. Its opaque
-/// origin has no base on disk, and inherits the enclosing page's resource policy.
+/// An ephemeral in-memory origin serves exactly one document. Its response
+/// applies the sandbox before any embedded resources can be requested.
 struct ArtifactHTML: NSViewRepresentable {
     let source: String
     let onFailure: () -> Void
 
-    static func document(_ source: String) -> String {
-        let escaped = source.replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "\"", with: "&quot;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-        return """
-        <!doctype html><meta charset="utf-8">
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; \
-        style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
-        <meta http-equiv="x-dns-prefetch-control" content="off">
-        <style>html, body, iframe { width: 100%; height: 100%; margin: 0; border: 0; display: block }</style>
-        <iframe title="Static HTML preview" sandbox srcdoc="\(escaped)"></iframe>
-        """
-    }
+    private static let scheme = "mx-artifact"
 
     func makeCoordinator() -> Coordinator { Coordinator(onFailure: onFailure) }
 
@@ -28,36 +16,70 @@ struct ArtifactHTML: NSViewRepresentable {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+        configuration.setURLSchemeHandler(context.coordinator, forURLScheme: Self.scheme)
         let view = Preview(frame: .zero, configuration: configuration)
         view.allowsLinkPreview = false
         view.navigationDelegate = context.coordinator
-        view.loadHTMLString(Self.document(source), baseURL: nil)
         return view
     }
 
-    func updateNSView(_ view: WKWebView, context: Context) {}
+    func updateNSView(_ view: WKWebView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.onFailure = onFailure
+        guard source != coordinator.source else { return }
+        coordinator.source = source
+        guard let url = URL(string: "\(Self.scheme)://preview/\(UUID().uuidString)") else { return }
+        coordinator.address = url
+        coordinator.navigation = view.load(URLRequest(url: url))
+    }
 
     private final class Preview: WKWebView {
         // Link menus can dispatch outside WebKit's navigation delegate.
         override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) { menu.removeAllItems() }
     }
 
-    @MainActor final class Coordinator: NSObject, WKNavigationDelegate {
-        let onFailure: () -> Void
+    @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKURLSchemeHandler {
+        var address: URL?
+        var onFailure: () -> Void
+        var source: String?
+        var navigation: WKNavigation?
 
         init(onFailure: @escaping () -> Void) { self.onFailure = onFailure }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-            guard action.navigationType == .other, !action.shouldPerformDownload,
-                  let frame = action.targetFrame,
-                  action.request.url?.absoluteString == (frame.isMainFrame ? "about:blank" : "about:srcdoc")
+            guard let address, action.navigationType == .other, !action.shouldPerformDownload,
+                  action.targetFrame?.isMainFrame == true, action.request.url == address
             else { return .cancel }
             return .allow
         }
 
-        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { onFailure() }
+        func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
+            guard let source, let address, urlSchemeTask.request.url == address,
+                  let response = HTTPURLResponse(url: address, statusCode: 200, httpVersion: nil, headerFields: [
+                      "Content-Type": "text/html; charset=utf-8",
+                      "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'; "
+                          + "img-src data:; base-uri 'none'; form-action 'none'",
+                      "X-DNS-Prefetch-Control": "off",
+                      "Cache-Control": "no-store"
+                  ]) else {
+                urlSchemeTask.didFailWithError(URLError(.unsupportedURL))
+                return
+            }
+            self.address = nil
+            urlSchemeTask.didReceive(response)
+            urlSchemeTask.didReceive(Data(source.utf8))
+            urlSchemeTask.didFinish()
+        }
+
+        func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {}
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            if navigation === self.navigation { onFailure() }
+        }
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
-                     withError error: Error) { onFailure() }
+                     withError error: Error) {
+            if navigation === self.navigation { onFailure() }
+        }
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { onFailure() }
     }
 }

@@ -44,6 +44,27 @@ extension NativeSessionTests {
         }
     }
 
+    @Test func readerUpdatesRetainedHTMLOnlyWhenItsContentChanges() async throws {
+        let first = "<h1>First version</h1>"
+        let next = "<h1>Second version</h1>"
+        let view = HostedView(ArtifactHTML(source: first) { Issue.record("Load failed") })
+        defer { view.close() }
+        try await view.wait(for: "initial document") { !view.views(WKWebView.self).isEmpty }
+        let web = try #require(view.views(WKWebView.self).first)
+        let delegate = try #require(web.navigationDelegate as? ArtifactHTML.Coordinator)
+        let original = try #require(delegate.navigation)
+        view.window.setContentSize(CGSize(width: 840, height: 620))
+        view.host.rootView = ArtifactHTML(source: first) { Issue.record("Load failed") }
+        view.host.layoutSubtreeIfNeeded()
+        #expect(delegate.navigation === original)
+
+        view.host.rootView = ArtifactHTML(source: next) { Issue.record("Replacement failed") }
+        try await view.wait(for: "new document in existing view") {
+            delegate.source == next && delegate.navigation !== original && !web.isLoading
+        }
+        #expect(view.views(WKWebView.self).first === web)
+    }
+
     @Test func readerShowsStaticHTMLAndPreservesSource() async throws {
         let fixture = try ChatProviderFixture()
         let server = Process()
@@ -75,6 +96,8 @@ extension NativeSessionTests {
         let web = try #require(view.views(WKWebView.self).first)
         #expect(!web.configuration.websiteDataStore.isPersistent)
         #expect(!web.configuration.defaultWebpagePreferences.allowsContentJavaScript)
+        let heading = try await web.find("Checkout")
+        #expect(heading.matchFound)
         let snapshot = try await web.takeSnapshot(configuration: nil)
         let image = try #require(snapshot.tiffRepresentation)
         let bitmap = try #require(NSBitmapImageRep(data: image))
@@ -86,5 +109,13 @@ extension NativeSessionTests {
             view.views(NSTextField.self).contains { $0.stringValue == source }
         }
         #expect(view.views(WKWebView.self).isEmpty)
+        try view.click(CGPoint(x: view.host.bounds.maxX - 115, y: 38))
+        try await view.wait(for: "restored HTML") { !view.views(WKWebView.self).isEmpty }
+        let restored = try #require(view.views(WKWebView.self).first)
+        let delegate = try #require(restored.navigationDelegate as? ArtifactHTML.Coordinator)
+        delegate.webViewWebContentProcessDidTerminate(restored)
+        try await view.wait(for: "source after unavailable preview") {
+            view.views(NSTextField.self).contains { $0.stringValue == source }
+        }
     }
 }
