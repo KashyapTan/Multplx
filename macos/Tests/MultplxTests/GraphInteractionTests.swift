@@ -202,4 +202,121 @@ struct GraphInteractions {
             try await workspace.answer(question, "Never deliver a demo answer.")
         }
     }
+
+    @Test @MainActor func graphOrbitPointerGesturesPreserveFocusAndStopWhenDisabled() async throws {
+        let model = GraphModel(.preview)
+        let layout = GraphLayout(rootID: GraphModel.rootID, branches: model.nodes.map(\.branch))
+        let controls = GraphOrbitControls()
+        let selected = try #require(layout.placements.last?.id)
+        var fallback = false
+        var selections: [String?] = []
+        let orbit = GraphOrbitView(
+            controls: controls, layout: layout, nodes: model.byID, selectedID: selected,
+            focus: GraphFocusRequest(nodeID: selected, sequence: 1),
+            onSelect: { selections.append($0) }, unavailable: { fallback = true }
+        )
+        let view = HostedView(orbit.disabled(false), width: 820, height: 540)
+        defer { view.close() }
+        try await view.wait(for: "Orbit renderer or Flat fallback") {
+            fallback || (controls.surface?.renderer != nil && controls.surface?.tree != nil)
+        }
+        let surface = try #require(controls.surface)
+        guard MTLCreateSystemDefaultDevice() != nil else {
+            #expect(fallback && surface.renderer == nil)
+            return
+        }
+        let tree = try #require(surface.tree)
+        let index = try #require(tree.ids.firstIndex(of: selected))
+        try await view.wait(for: "focused zoom") { controls.percent == 145 }
+        #expect(length(surface.projected(tree.positions[index]) - surface.center) < 0.01)
+
+        func event(_ type: NSEvent.EventType, _ point: CGPoint, _ time: Double,
+                   flags: NSEvent.ModifierFlags = [], count: Int = 1) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(
+                with: type, location: surface.convert(point, to: nil), modifierFlags: flags, timestamp: time,
+                windowNumber: view.window.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: 1
+            ))
+        }
+        let start = CGPoint(x: 220, y: 180)
+        let end = CGPoint(x: 268, y: 205)
+        func drag(_ flags: NSEvent.ModifierFlags) throws {
+            let down = try event(.leftMouseDown, start, 1, flags: flags)
+            let move = try event(.leftMouseDragged, end, 1.1, flags: flags)
+            let up = try event(.leftMouseUp, end, 1.3, flags: flags)
+            surface.mouseDown(with: down)
+            surface.mouseDragged(with: move)
+            surface.mouseUp(with: up)
+        }
+        let pan = surface.pan
+        let rotation = surface.rotation
+        try drag(.shift)
+        #expect(surface.pan == pan + SIMD2(48, -25))
+        #expect(surface.rotation == rotation)
+        try drag(.option)
+        #expect(surface.rotation != rotation)
+        #expect(surface.velocity.x == 0 && surface.velocity.y == 0 && surface.velocity.z != 0)
+        try drag([])
+        #expect(surface.velocity.x != 0 || surface.velocity.y != 0)
+        #expect(selections.isEmpty)
+        let outside = CGPoint(x: 3, y: 3)
+        surface.mouseDown(with: try event(.leftMouseDown, outside, 2, count: 2))
+        surface.mouseUp(with: try event(.leftMouseUp, outside, 2.1, count: 2))
+        #expect(selections == [nil])
+        #expect(surface.scale == surface.fitScale)
+        view.host.rootView = orbit.disabled(true)
+        try await view.wait(for: "suspended Orbit") {
+            view.host.layoutSubtreeIfNeeded()
+            return surface.renderer == nil
+        }
+        #expect(surface.velocity == .zero && surface.link == nil)
+    }
+
+    @Test @MainActor func graphViewportSeparatesHistoryClicksFromSelectionAndCentersTheRequestedNode() async throws {
+        let model = GraphModel(.preview)
+        let active = try #require(model.nodes.first { !$0.isRoot && !$0.isHistorical })
+        let archived = try #require(model.nodes.first { $0.isHistorical })
+        let root = GraphModel.rootID
+        let layout = GraphLayout(rootID: root, branches: [
+            .init(id: root, parentID: nil, isHistorical: false),
+            .init(id: active.id, parentID: root, isHistorical: false),
+            .init(id: archived.id, parentID: root, isHistorical: true)
+        ])
+        var selections: [String?] = []
+        var requestedHistory: [String] = []
+        func viewport(_ focus: GraphFocusRequest? = nil) -> GraphViewport {
+            GraphViewport(spatial: .constant(false), layout: layout, nodes: model.byID, selectedID: nil, focus: focus,
+                          footnote: nil, revealedHistory: [], onSelect: { selections.append($0) },
+                          onSetBranchCollapsed: { _, _ in Issue.record("Unrequested branch toggle"); return false },
+                          onRevealHistory: { requestedHistory.append($0) })
+        }
+        let view = HostedView(viewport(), width: 900, height: 640)
+        defer { view.close() }
+        func disclosure() -> CGRect? {
+            let button = view.views(NSButton.self).first { $0.accessibilityIdentifier() == "agent-branch-" + root }
+            return button.map { $0.convert($0.bounds, to: view.host) }
+        }
+        let size = view.host.bounds.size
+        let camera = GraphCamera.fit(layout.bounds, in: size)
+        let frame = try #require(layout[root]?.frame)
+        let card = camera.viewportPoint(frame.origin)
+        try await view.wait(for: "fitted root") {
+            guard let rect = disclosure() else { return false }
+            return abs(rect.minY - card.y) < 2
+        }
+        try view.click(camera.viewportPoint(CGPoint(x: frame.maxX - 36, y: frame.maxY - 19)))
+        try await view.wait(for: "history disclosure") { requestedHistory == [root] }
+        #expect(selections.isEmpty)
+        try view.click(camera.viewportPoint(CGPoint(x: frame.midX, y: frame.midY)))
+        try await view.wait(for: "selected root") { selections == [root] }
+
+        view.host.rootView = viewport(GraphFocusRequest(nodeID: active.id, sequence: 1))
+        let child = try #require(layout[active.id]?.frame)
+        let expected = size.height / 2 - (child.midY - frame.minY)
+        try await view.wait(for: "recentered hierarchy") {
+            guard let rect = disclosure() else { return false }
+            return abs(rect.minY - expected) < 2
+        }
+        try view.click(CGPoint(x: size.width / 2, y: size.height / 2))
+        try await view.wait(for: "focused agent at center") { selections == [root, active.id] }
+    }
 }
