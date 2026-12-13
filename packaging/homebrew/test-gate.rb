@@ -8,6 +8,13 @@ tests = jobs.keys - publication - ["homebrew-pr"]
 main = jobs.fetch("homebrew")
 abort "Every CI job must gate the bottle upload" unless main.fetch("needs").sort == tests.sort
 abort "Missing Swift or Rust checks" unless (%w[mac-app rust invariants] - tests).empty?
+# A matrix is a single dependency in needs. Require both native test suites.
+native = jobs.fetch("mac-app")
+abort "Incomplete native UI gate" unless native.dig("strategy", "matrix") == { "ui" => %w[workspace chat] } &&
+  !native["continue-on-error"] && native.fetch("steps").any? { |step|
+    step["id"] == "native_ui" && !step["continue-on-error"] &&
+      step["run"].to_s.start_with?('./macos/test-ui.sh --suite "${{ matrix.ui }}" ')
+  }
 abort "Missing gate test" unless jobs.fetch("invariants").fetch("steps").any? { |step| step["run"] == "ruby packaging/homebrew/test-gate.rb" }
 
 gate = "success() && !cancelled() && github.event_name == 'push' && github.repository == 'KashyapTan/Multplx' && github.ref == 'refs/heads/main'"
