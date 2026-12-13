@@ -41,6 +41,16 @@ export default function (pi: ExtensionAPI) {
   const receipt = join(state, `.pi-native-control.${process.pid}.json`);
   let active: { server: Server; directory: string; token: string } | undefined;
   let applying = false;
+
+  function ownsSession(): boolean {
+    try {
+      const lock = join(state, ".lock");
+      const stat = lstatSync(lock);
+      return stat.isFile() && stat.uid === process.getuid?.() && stat.size <= 32
+        && readFileSync(lock, "utf8").trim() === String(process.pid);
+    } catch { return false; }
+  }
+
   const registered = new Map<string, string>();
   const profile = join(process.env.PI_CODING_AGENT_DIR ?? join(process.env.HOME ?? "", ".pi/agent"), "mcp.json");
 
@@ -48,7 +58,7 @@ export default function (pi: ExtensionAPI) {
   // literal entry just written by mx mcp add to this exact Pi profile.
   function updateMcp({ add, remove }: Request, ctx: ExtensionContext) {
     const edit = add ?? remove;
-    if (!edit || !process.env.HOME || (add && remove) || !ctx.isIdle() || ctx.hasPendingMessages()
+    if (!edit || applying || !process.env.HOME || (add && remove) || !ctx.isIdle() || ctx.hasPendingMessages()
       || !/^[A-Za-z0-9_-]{1,64}$/.test(edit.name) || !/^[a-f0-9]{32}$/.test(edit.revision)) return false;
     const { name, revision } = edit;
     const config = process.env.XDG_CONFIG_HOME ?? join(process.env.HOME, ".config");
@@ -69,15 +79,6 @@ export default function (pi: ExtensionAPI) {
     pi.registerMcpServer(name, entry);
     registered.set(name, revision);
     return true;
-  }
-
-  function ownsSession(): boolean {
-    try {
-      const lock = join(state, ".lock");
-      const stat = lstatSync(lock);
-      return stat.isFile() && stat.uid === process.getuid?.() && stat.size <= 32
-        && readFileSync(lock, "utf8").trim() === String(process.pid);
-    } catch { return false; }
   }
 
   function selectedModel(ctx: ExtensionContext) {
