@@ -299,6 +299,75 @@ final class MultplxUITests: WorkspaceUITestCase {
     }
 
     @MainActor
+    func testSettingsSectionsKeepTheConversationDraftAndDiscardUnsubmittedChanges() throws {
+        let fixture = try XCTUnwrap(Bundle(for: MultplxUITests.self)
+            .object(forInfoDictionaryKey: "MultplxFixturePath") as? String)
+        let user = fixture + "/settings-user"
+        try FileManager.default.createDirectory(atPath: user + "/.codex", withIntermediateDirectories: true)
+        let config = URL(fileURLWithPath: user + "/.codex/config.toml")
+        let server = "[mcp_servers.documents]\nurl = \"https://example.invalid/mcp\"\n"
+        try server.write(to: config, atomically: true, encoding: .utf8)
+        let app = try launch(demo: false, extraEnvironment: [
+            "HOME": user, "CFFIXED_USER_HOME": user, "CODEX_HOME": user + "/.codex",
+            "PATH": fixture + "/first-run/provider tools:" + fixture + "/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        ])
+        let window = app.windows["Multplx"]
+        let composer = window.descendants(matching: .any).matching(identifier: "chat-composer").firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 20))
+        composer.click()
+        composer.typeText("Keep this draft")
+        app.typeKey(",", modifierFlags: .command)
+        let sheet = window.sheets.firstMatch
+        let models = sheet.buttons["settings-models"]
+        XCTAssertTrue(models.waitForExistence(timeout: 5))
+        models.click()
+        for role in ["worker", "researcher"] {
+            let edit = sheet.buttons["models-edit-" + role]
+            XCTAssertTrue(edit.waitForExistence(timeout: 10))
+            let previous = try XCTUnwrap(edit.value as? String)
+            edit.click()
+            let cancel = app.buttons["models-cancel"]
+            XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+            cancel.click()
+            XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
+            XCTAssertEqual(edit.value as? String, previous)
+        }
+
+        app.typeKey("4", modifierFlags: [.option, .command])
+        let week = sheet.buttons["usage-period-7"]
+        XCTAssertTrue(week.waitForExistence(timeout: 10))
+        week.click()
+        XCTAssertTrue(sheet.staticTexts["No activity recorded in the last 7 days."].waitForExistence(timeout: 5))
+
+        sheet.buttons["settings-mcp"].click()
+        let add = sheet.buttons["mcp-add"]
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        let documents = sheet.buttons["mcp-server-documents"]
+        XCTAssertTrue(documents.waitForExistence(timeout: 10))
+        documents.click()
+        XCTAssertEqual(documents.value as? String, "Expanded")
+        add.click()
+        let name = sheet.textFields["mcp-name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.click()
+        name.typeText("sample-server")
+        sheet.buttons["Cancel"].click()
+        XCTAssertTrue(name.waitForNonExistence(timeout: 5))
+        add.click()
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertNotEqual(name.value as? String, "sample-server")
+        sheet.buttons["Cancel"].click()
+
+        sheet.buttons["settings-skills"].click()
+        XCTAssertTrue(sheet.buttons["skills-add"].waitForExistence(timeout: 10))
+        XCTAssertTrue(sheet.textFields["skills-search"].waitForExistence(timeout: 10))
+        sheet.buttons["Done"].click()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(composer.value as? String, "Keep this draft")
+        XCTAssertEqual(try String(contentsOf: config, encoding: .utf8), server)
+    }
+
+    @MainActor
     func testSendMessageAndReadStreamedReply() throws {
         let app = try launch(demo: false, connectedChat: true)
         app.typeKey("2", modifierFlags: .command)
