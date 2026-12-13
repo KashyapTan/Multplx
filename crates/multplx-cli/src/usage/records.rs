@@ -202,11 +202,8 @@ impl Scan {
 
     fn snapshot(&mut self, at: OffsetDateTime, v: &Value) {
         if !v.is_object()
-            || short(&v["limit_id"]).is_some_and(|s| s != "codex")
-            || self
-                .limits
-                .first()
-                .is_some_and(|l| l.observed_at > at.unix_timestamp())
+            || !(v["limit_id"].is_null() || v["limit_id"] == "codex")
+            || self.latest_limit.is_some_and(|old| old > at)
         {
             return;
         }
@@ -234,6 +231,7 @@ impl Scan {
             return;
         }
         self.observe(at);
+        self.latest_limit = Some(at);
         self.limits = limits;
         // Match the public protocol's display names. Do not echo unknown strings.
         self.plan = short(&v["plan_type"]).and_then(|kind| {
@@ -330,9 +328,6 @@ impl Scan {
     ) -> Option<()> {
         let get = |name: &str| r.get(h.iter().position(|col| col == name)?).map(str::trim);
         let at = timestamp(get("Date")?)?;
-        if at < self.start || at > self.now {
-            return Some(());
-        }
         let number = |s: &str| {
             s.replace(',', "")
                 .parse::<u64>()
@@ -349,6 +344,9 @@ impl Scan {
             && number(total) != Some(tokens.total())
         {
             return None;
+        }
+        if at < self.start || at > self.now {
+            return Some(());
         }
         let reported = get("Cost")
             .and_then(|v| v.trim_start_matches('$').parse::<f64>().ok())

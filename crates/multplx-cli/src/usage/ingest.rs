@@ -197,13 +197,38 @@ impl Scan {
         Ok(())
     }
 
+    pub(super) fn selected_cursor(&mut self, path: &Path) -> io::Result<()> {
+        if !path.is_absolute()
+            || !path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("csv"))
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.csv(regular(path)?)
+    }
+
     fn csv(&mut self, file: File) -> io::Result<()> {
-        // One export only. Overlapping exports have no shared event ID.
-        if file.metadata()?.len() > 16 * 1024 * 1024 {
+        // A single export avoids overlapping date ranges without event IDs.
+        const CAP: u64 = 16 * 1024 * 1024;
+        if file.metadata()?.len() > CAP {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        let mut reader = csv::Reader::from_reader(file.take(16 * 1024 * 1024));
+        let mut bytes = Vec::new();
+        file.take(CAP + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > CAP
+            || bytes
+                .split(|b| *b == b'\n')
+                .any(|line| line.len() > 64 * 1024)
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let mut reader = csv::Reader::from_reader(bytes.as_slice());
         let header = reader.headers()?.clone();
+        if header.len() > 100 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let mut valid = false;
         for (index, row) in reader.records().enumerate() {
             if index >= MAX_EVENTS {
                 self.partial = true;
@@ -212,11 +237,17 @@ impl Scan {
             if row
                 .ok()
                 .and_then(|r| self.cursor(&header, &r, index))
-                .is_none()
+                .is_some()
             {
+                valid = true;
+            } else {
                 self.partial = true;
             }
         }
+        if !valid {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        self.valid_export = true;
         Ok(())
     }
 }

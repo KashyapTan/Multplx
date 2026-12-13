@@ -292,3 +292,39 @@ fn resumed_log_snapshot_at_different_time_belongs_to_original_day() {
     );
     assert!(fixture(h).providers[0].daily.is_empty());
 }
+
+#[test]
+fn selected_cursor_csv_is_read_once_in_isolation_and_never_copied() {
+    let tmp = tempdir().unwrap();
+    let home = tmp.path();
+    let file = home.join("Private name.CSV");
+    let command = || {
+        run_with(
+            &["--cursor-only".into(), "--json".into()],
+            |name| match name {
+                "HOME" => Some(home.to_owned()),
+                "MX_USAGE_CURSOR_CSV" => Some(file.clone()),
+                _ => panic!("unrelated provider read"),
+            },
+        )
+    };
+    assert_eq!(command(), 1);
+    fs::write(&file, "Date,Model\n2025-01-01T00:00:00Z,secret").unwrap();
+    assert_eq!(command(), 1);
+    let data = "Date,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output,Cost\n2025-01-01T00:00:00Z,1,2,3,4,0.01";
+    fs::write(&file, data).unwrap();
+    assert_eq!(command(), 0);
+    assert_eq!(fs::read_to_string(&file).unwrap(), data);
+    assert_eq!(fs::read_dir(home).unwrap().count(), 1);
+    fs::rename(&file, home.join("original.csv")).unwrap();
+    symlink(home.join("original.csv"), &file).unwrap();
+    assert_eq!(command(), 1);
+    assert_eq!(
+        run_with(&["--cursor-only".into()], |name| if name == "HOME" {
+            Some(home.to_owned())
+        } else {
+            Some("relative.csv".into())
+        }),
+        1
+    );
+}

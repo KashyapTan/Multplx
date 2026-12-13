@@ -34,6 +34,9 @@ struct Options {
     /// Emit the aggregate report as JSON.
     #[arg(long)]
     json: bool,
+    /// Read only the export selected via MX_USAGE_CURSOR_CSV (absolute path).
+    #[arg(long)]
+    cursor_only: bool,
 }
 
 pub(crate) fn run(args: &[OsString]) -> i32 {
@@ -53,11 +56,25 @@ fn run_with(args: &[OsString], path: impl Fn(&str) -> Option<PathBuf>) -> i32 {
         eprintln!("usage requires an absolute HOME");
         return 1;
     };
-    let report = report(opts.days, OffsetDateTime::now_utc(), |name, default| {
-        path(name)
-            .filter(|p| p.is_absolute())
-            .unwrap_or_else(|| home.join(default))
-    });
+    let now = OffsetDateTime::now_utc();
+    let report = if opts.cursor_only {
+        let mut scan = Scan::new("cursor", opts.days, now);
+        if !path("MX_USAGE_CURSOR_CSV").is_some_and(|file| scan.selected_cursor(&file).is_ok()) {
+            eprintln!("Choose a readable Cursor usage CSV with dated token rows, up to 16 MiB.");
+            return 1;
+        }
+        Report {
+            generated_at: now.unix_timestamp(),
+            days: opts.days,
+            providers: vec![scan.finish("Cursor usage export")],
+        }
+    } else {
+        report(opts.days, now, |name, default| {
+            path(name)
+                .filter(|p| p.is_absolute())
+                .unwrap_or_else(|| home.join(default))
+        })
+    };
     if opts.json {
         println!(
             "{}",
@@ -199,6 +216,8 @@ struct Scan {
     start: OffsetDateTime,
     now: OffsetDateTime,
     partial: bool,
+    latest_limit: Option<OffsetDateTime>,
+    valid_export: bool,
     observed_at: Option<i64>,
     plan: Option<&'static str>,
     limits: Vec<Limit>,
@@ -237,6 +256,8 @@ impl Scan {
                 .assume_utc(),
             now,
             partial: false,
+            latest_limit: None,
+            valid_export: false,
             observed_at: None,
             plan: None,
             limits: vec![],
@@ -275,9 +296,10 @@ impl Scan {
         let has_tokens = daily.values().any(|d| d.total_tokens > 0);
         let has_tools = self.id != "cursor" && !daily.is_empty();
         let mut note = match self.id {
-            "cursor" if daily.is_empty() => {
-                "Save a dashboard usage export as ~/.cursor/usage.csv to see Cursor activity."
+            "cursor" if daily.is_empty() && self.valid_export => {
+                "No exported events in this period."
             }
+            "cursor" if daily.is_empty() => "Import a dashboard usage CSV to see Cursor activity.",
             "cursor" => "Only exported events are included. Cursor exports omit tool calls.",
             _ if self.observed_at.is_none() => "No recorded usage in this period.",
             "codex" if !self.limits.is_empty() => {

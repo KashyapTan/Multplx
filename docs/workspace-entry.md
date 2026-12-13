@@ -22,7 +22,10 @@ A day with no records is omitted.
   Repeated cumulative events are skipped and cached input and reasoning are counted once.
 - Claude Code reads `projects` under `CLAUDE_CONFIG_DIR` (default `~/.claude`) and combines streamed blocks by assistant message ID.
 - Pi reads `sessions` under `PI_CODING_AGENT_DIR` (default `~/.pi/agent`), including assistant messages and separate usage, compaction and branch summary entries.
-- For Cursor, save one CSV export from the [usage dashboard](https://cursor.com/dashboard/usage) to `~/.cursor/usage.csv` (or `usage.csv` in `CURSOR_CONFIG_DIR`).
+- For Cursor, choose a CSV export from the [usage dashboard](https://cursor.com/dashboard/usage) in the Mac app’s Usage pane.
+  The app keeps the selected export’s aggregates in memory.
+  To inspect one file from the command line, use `MX_USAGE_CURSOR_CSV=/absolute/path/to/export.csv mx usage --cursor-only --json`.
+  For automatic inclusion in command-line reports, save one export to `~/.cursor/usage.csv` (or `usage.csv` in `CURSOR_CONFIG_DIR`).
   Replace the file when refreshing so overlapping exports are counted once.
   The export needs a timestamped Date, Input (w/ Cache Write), Input (w/o Cache Write), Cache Read and Output Tokens columns.
   The optional Cost column supplies reported dollars.
