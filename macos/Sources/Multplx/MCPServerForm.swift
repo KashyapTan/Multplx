@@ -46,8 +46,8 @@ struct MCPServerForm: View {
     @ViewBuilder private var command: some View {
         Text("Executable").fontWeight(.medium)
         HStack {
-            TextField("Command name or absolute path", text: $draft.command).astraField()
-                .accessibilityLabel("Executable").accessibilityIdentifier("mcp-command")
+            MCPLiteralInput(title: "Executable", prompt: "Command name or absolute path", value: $draft.command)
+                .accessibilityIdentifier("mcp-command")
             Button("Choose…") {
                 let panel = NSOpenPanel()
                 panel.canChooseDirectories = false
@@ -57,12 +57,38 @@ struct MCPServerForm: View {
         }
         ForEach(draft.arguments.indices, id: \.self) { index in
             HStack {
-                TextField("Argument \(index + 1)", text: $draft.arguments[index]).astraField()
+                let label = "Argument \(index + 1)"
+                MCPLiteralInput(title: label, prompt: label, value: Binding(
+                    get: { draft.arguments.indices.contains(index) ? draft.arguments[index] : "" },
+                    set: { if draft.arguments.indices.contains(index) { draft.arguments[index] = $0 } }
+                ))
                 Button { draft.arguments.remove(at: index) } label: { AstraIcon("minus") }
                     .accessibilityLabel("Remove argument \(index + 1)")
             }
         }
         Button { draft.arguments.append("") } label: { AstraLabel("Add argument", icon: "plus") }
             .disabled(draft.arguments.count >= 64)
+    }
+}
+
+/// Keep full path values in the user's editor, never in passive labels or tooltips.
+private struct MCPLiteralInput: View {
+    let title: String
+    let prompt: String
+    @Binding var value: String
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        if !focused && (value.hasPrefix("/") || value.contains("=/")) {
+            HStack {
+                Text(verbatim: (value as NSString).lastPathComponent).lineLimit(1)
+                WorkspacePathButton(path: value, actionLabel: "Copy \(title.lowercased())")
+                Spacer()
+                Button { value = "" } label: { AstraIcon("circle-x") }
+                    .buttonStyle(.plain).accessibilityLabel("Clear \(title.lowercased())")
+            }.padding(.horizontal, 10).frame(height: 38).astraCard(radius: 9)
+        } else {
+            TextField(prompt, text: $value).focused($focused).astraField().accessibilityLabel(title)
+        }
     }
 }

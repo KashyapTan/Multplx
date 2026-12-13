@@ -32,11 +32,19 @@ private let liveFixture = MCPLiveSnapshot(servers: [
     #expect(rows[1].summary == "Configured")
     #expect(rows[2].summary == "Sign-in required")
     #expect(rows[3].server == nil)
+    live.matchesProfile = false
+    #expect(inventory.rows(live: live).allSatisfy { $0.server == nil || $0.live.isEmpty })
+    let pi = MCPLiveServer(harness: .pi, name: "design", status: "unknown", detail: "", tools: ["search"])
+    #expect(MCPServerRow(server: nil, live: [pi]).summary == "Registered · Pi")
     let ambiguous = MCPInventory(servers: inventory.servers + inventory.servers, warnings: [])
     #expect(ambiguous.rows(live: liveFixture).allSatisfy { $0.server == nil || $0.live.isEmpty })
 }
 
 @Test func mcpSettingsValidateAndSeparateTransportInputs() throws {
+    func payload(_ value: MCPDraft) throws -> [String: Any] {
+        let decoded = try JSONSerialization.jsonObject(with: value.request(existing: []))
+        return try #require(decoded as? [String: Any])
+    }
     var draft = MCPDraft(name: "team-docs", address: "https://example.invalid/mcp", command: "/opt/local tool",
                          arguments: ["--arg", "a b"])
     #expect(throws: WorkspaceFailure.self) { try draft.request(existing: ["Team_Docs"]) }
@@ -46,12 +54,12 @@ private let liveFixture = MCPLiveSnapshot(servers: [
         #expect(throws: WorkspaceFailure.self) { try draft.request(existing: []) }
     }
     draft.address = "http://localhost:8080/mcp"
-    let http = try #require(JSONSerialization.jsonObject(with: draft.request(existing: [])) as? [String: Any])
+    let http = try payload(draft)
     #expect(http["command"] == nil && http["args"] == nil)
     #expect(http["targets"] as? [String] == ["codex", "claude", "cursor", "pi"])
     draft.remote = false
     draft.targets = [.pi]
-    let local = try #require(JSONSerialization.jsonObject(with: draft.request(existing: [])) as? [String: Any])
+    let local = try payload(draft)
     #expect(local["url"] == nil)
     #expect(local["command"] as? String == draft.command)
     #expect(local["args"] as? [String] == draft.arguments)
@@ -92,16 +100,22 @@ private let liveFixture = MCPLiveSnapshot(servers: [
         [ "$1" = mcp ] && [ "$3" = --json ] && [ "$#" = 3 ] && [ "$HOME" = "$MX_HOME" ] || exit 2
         if [ -f "$HOME/failure" ]; then echo '/secret/path' >&2; exit 1; fi
         if [ "$2" != list ]; then /bin/cat > "$HOME/$2"; fi
-        echo '\(inventoryFixture)'
+        if [ "$2" = add ]; then
+            echo '\(inventoryFixture.replacingOccurrences(of: "team-docs", with: "calendar"))'
+        else
+            echo '\(inventoryFixture)'
+        fi
         """
         try script.write(to: mx, atomically: true, encoding: .utf8)
         try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: mx.path)
         let environment = ["HOME": root.path, "MX_MACOS_EXECUTABLE": mx.path]
         let model = MCPSettingsModel(environment: environment)
         var reloads = [Bool]()
+        var pendingPi: [String: String]?
         func pane(_ model: MCPSettingsModel) -> some View {
             MCPSettingsPane(model: model, home: root, live: liveFixture, canReload: true, canReloadPi: false) {
                 reloads.append($0.reloadCodex)
+                pendingPi = $0.piAdd
             }
                 .buttonStyle(AstraButtonStyle()).font(.system(size: 14)).padding(24).astraPanel()
         }
@@ -111,6 +125,7 @@ private let liveFixture = MCPLiveSnapshot(servers: [
         try await view.wait(for: "MCP list") { model.inventory != nil || model.error != nil }
         try #require(model.error == nil)
         #expect(reloads == [false])
+        try await view.wait(for: "search field") { view.views(NSTextField.self).contains { $0.isEditable } }
         try await captureMCP("light", view.host)
         try view.click(CGPoint(x: 90, y: 188))
         try await view.wait(for: "expanded tools") { model.expanded == 0 }
@@ -136,15 +151,21 @@ private let liveFixture = MCPLiveSnapshot(servers: [
         try await Task.sleep(for: .milliseconds(60))
         try view.click(submit)
         try await view.wait(for: "add and live reload") { reloads == [false, true] }
-        let request = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: add)) as? [String: Any])
+        let dataSent = try JSONSerialization.jsonObject(with: Data(contentsOf: add))
+        let request = try #require(dataSent as? [String: Any])
+        #expect(pendingPi == ["name": "calendar", "revision": "r1"])
         #expect(request["name"] as? String == "calendar")
         let server = try #require(model.inventory?.servers.first)
         model.show(.remove(server))
-        await model.submit(home: root.appendingPathComponent("other"), live: liveFixture) { _ in Issue.record() }
+        await model.submit(home: root.appendingPathComponent("other"), live: liveFixture) { _ in Issue.record("Reloaded the wrong workspace") }
         #expect(model.error?.contains("changed") == true)
-        await model.submit(home: root, live: liveFixture) { reloads.append($0.reloadCodex) }
+        await model.submit(home: root, live: liveFixture) { change in
+            #expect(change.piRemove == pendingPi)
+            reloads.append(change.reloadCodex)
+        }
         let data = try Data(contentsOf: root.appendingPathComponent("remove"))
-        #expect(try JSONDecoder().decode([String: String].self, from: data) == ["name": "team-docs", "revision": "r1"])
+        let removed = try JSONDecoder().decode([String: String].self, from: data)
+        #expect(removed == ["name": "calendar", "revision": "r1"])
         #expect(reloads.last == true)
 
         let small = MCPSettingsModel(environment: environment)
@@ -153,6 +174,14 @@ private let liveFixture = MCPLiveSnapshot(servers: [
         try await compact.wait(for: "compact server list") { small.inventory != nil }
         try await captureMCP("compact", compact.host)
         #expect(compact.host.bounds.width <= 565)
+        small.show(.add)
+        small.draft = MCPDraft(name: "local-docs", remote: false, command: "/private/test/server",
+                               arguments: ["--root", "/private/docs"])
+        try await compact.wait(for: "local server form") {
+            compact.views(NSTextField.self).contains { $0.stringValue == "local-docs" }
+        }
+        #expect(!compact.views(NSTextField.self).contains { $0.stringValue.contains("/private/") })
+        try await captureMCP("local", compact.host)
         try Data().write(to: root.appendingPathComponent("failure"))
         model.show(.list)
         await model.submit(home: root, live: liveFixture) { _ in }

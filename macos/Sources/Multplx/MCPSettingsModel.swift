@@ -74,7 +74,12 @@ struct MCPServerRow {
         if let connected = live.first(where: { $0.status == "connected" }) {
             return "Connected · " + connected.harness.displayName
         }
-        if let provider = live.first { return Self.status(provider.status) }
+        if let provider = live.first {
+            if provider.harness == .pi, provider.status == "unknown", !provider.tools.isEmpty {
+                return "Registered · Pi"
+            }
+            return Self.status(provider.status)
+        }
         let states = server?.harnesses.map(\.status) ?? []
         if states.contains("conflict") || states.contains("missing") { return "Needs attention" }
         if states.contains("configured") { return "Configured" }

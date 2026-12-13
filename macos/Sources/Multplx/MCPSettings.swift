@@ -159,6 +159,18 @@ struct MCPSettingsPane: View {
                             WorkspacePathButton(path: model.draft.command, actionLabel: "Copy executable path")
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(16).astraCard()
+                    DisclosureGroup(model.draft.remote ? "Review URL" : "Review command and arguments") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            if model.draft.remote {
+                                literal("URL", model.draft.address)
+                            } else {
+                                literal("Executable", model.draft.command)
+                                ForEach(model.draft.arguments.indices, id: \.self) { index in
+                                    literal("Argument \(index + 1)", model.draft.arguments[index])
+                                }
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
+                    }
                     let names = model.draft.providers.map(\.displayName).formatted()
                     Text("Add to \(names) for your user account?").fontWeight(.medium)
                     Text("This includes the main agent, coordinators, workers and future sessions, even outside Multplx.")
@@ -190,13 +202,26 @@ struct MCPSettingsPane: View {
         }
     }
 
+    private func literal(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(label).foregroundStyle(AstraStyle.muted).frame(width: 95, alignment: .leading)
+            if value.hasPrefix("/") || value.contains("=/") {
+                Text(verbatim: (value as NSString).lastPathComponent)
+                WorkspacePathButton(path: value, actionLabel: "Copy \(label.lowercased())")
+            } else {
+                Text(verbatim: value.debugDescription).textSelection(.enabled)
+            }
+        }.font(.system(size: 13, design: .monospaced))
+    }
+
     private func reloadNote(_ targets: [String]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            if canReload && targets.contains("codex") {
-                note("Multplx will reload MCP settings for all threads on the connected Codex app server.")
+            if targets.contains("codex") {
+                note("When available, Codex reloads MCP settings for all threads on the connected app server. This can start other commands or contact remote servers.")
             }
-            if canReloadPi && targets.contains("pi") {
-                note("Pi can apply servers added in this session. Use /reload in Pi for older entries.")
+            if targets.contains("pi") {
+                note(canReloadPi ? "Pi can apply servers added in this session. Use /reload in Pi for older entries."
+                    : "Compatible Pi sessions can apply new servers. Otherwise, use /reload in Pi.")
             }
             note("Running sessions may require a restart or provider approval.")
         }
