@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import XCTest
 
@@ -247,6 +248,9 @@ final class MultplxUITests: WorkspaceUITestCase {
         XCTAssertTrue(app.staticTexts["Open Multplx normally to connect your conversation."].waitForExistence(timeout: 5))
 
         app.typeKey(",", modifierFlags: .command)
+        let preferences = app.buttons["settings-bell"]
+        XCTAssertTrue(preferences.waitForExistence(timeout: 5))
+        preferences.click()
         let notifications = app.descendants(matching: .any).matching(identifier: "notification-preference").firstMatch
         XCTAssertTrue(notifications.waitForExistence(timeout: 5))
         XCTAssertTrue(notifications.isEnabled)
@@ -284,7 +288,7 @@ final class MultplxUITests: WorkspaceUITestCase {
         XCTAssertTrue(app.staticTexts["Multplx installed"].waitForExistence(timeout: 10))
         let testBundle = Bundle(for: MultplxUITests.self)
         let fixture = try XCTUnwrap(testBundle.object(forInfoDictionaryKey: "MultplxFixturePath") as? String)
-        XCTAssertTrue(app.staticTexts[fixture + "/bin/multplx"].exists)
+        assertInstallerCopyAction(in: app, path: fixture + "/bin/multplx")
         app.buttons["Done"].click()
 
         app.typeKey("3", modifierFlags: .command)
@@ -332,6 +336,34 @@ final class MultplxUITests: WorkspaceUITestCase {
 }
 
 class WorkspaceUITestCase: XCTestCase {
+    @MainActor
+    func prepareClipboard() {
+        let board = NSPasteboard.general
+        let original = (board.pasteboardItems ?? []).map { item in
+            item.types.compactMap { type in item.data(forType: type).map { (type.rawValue, $0) } }
+        }
+        addTeardownBlock { @MainActor in
+            board.clearContents()
+            board.writeObjects(original.map { representations in
+                let item = NSPasteboardItem()
+                for (type, data) in representations { item.setData(data, forType: .init(type)) }
+                return item
+            })
+        }
+    }
+
+    @MainActor
+    func assertInstallerCopyAction(in app: XCUIApplication, path: String) {
+        prepareClipboard()
+        let sheet = app.windows["Multplx"].sheets.firstMatch
+        XCTAssertFalse(sheet.staticTexts[path].exists)
+        let copy = sheet.buttons.matching(identifier: "copy-path").firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        XCTAssertEqual(copy.label, "Copy path")
+        copy.click()
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), path)
+    }
+
     @MainActor
     func assertCenteredNavigation(in app: XCUIApplication) {
         let chat = app.buttons["workspace-tab-chat"]

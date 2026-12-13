@@ -155,7 +155,7 @@ extension MultplxUITests {
         XCTAssertTrue(app.staticTexts["Multplx installed"].waitForExistence(timeout: 10))
         let fixture = try XCTUnwrap(Bundle(for: MultplxUITests.self)
             .object(forInfoDictionaryKey: "MultplxFixturePath") as? String)
-        XCTAssertTrue(app.staticTexts[fixture + "/first-run/bin/multplx"].exists)
+        assertInstallerCopyAction(in: app, path: fixture + "/first-run/bin/multplx")
         XCTAssertTrue(app.buttons["Run diagnostics"].exists)
         app.buttons["settings-square-terminal"].click()
         XCTAssertTrue(app.staticTexts["Codex CLI"].exists)
