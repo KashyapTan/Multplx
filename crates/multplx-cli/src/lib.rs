@@ -8,11 +8,14 @@ mod deep_review;
 mod doctor;
 mod domain;
 mod launcher;
+mod mcp;
 mod migration;
+mod models;
 mod project;
 mod retired_intent;
 mod review;
 mod session_start;
+mod skills;
 mod status_snapshot;
 mod supervision;
 mod system_snapshot;
@@ -21,6 +24,7 @@ mod task_session;
 mod task_transfer;
 mod tooling;
 mod upgrade_cleanup;
+mod usage;
 mod workflow_runtime;
 mod workspace_message;
 mod workspace_tui;
@@ -73,6 +77,30 @@ enum Command {
     /// Register and inspect stable local project and checkout identities.
     #[command(disable_help_flag = true)]
     Project {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<OsString>,
+    },
+    /// Inspect or configure model preferences.
+    #[command(disable_help_flag = true)]
+    Models {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<OsString>,
+    },
+    /// Summarize locally recorded provider usage.
+    #[command(disable_help_flag = true)]
+    Usage {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<OsString>,
+    },
+    /// Inspect and configure Model Context Protocol servers.
+    #[command(disable_help_flag = true)]
+    Mcp {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<OsString>,
+    },
+    /// Inspect and manage installed skills.
+    #[command(disable_help_flag = true)]
+    Skills {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<OsString>,
     },
@@ -791,6 +819,10 @@ impl Cli {
                 }
             }
             Command::Project { args } => project::run(&args),
+            Command::Models { args } => models::run(&args),
+            Command::Usage { args } => usage::run(&args),
+            Command::Mcp { args } => mcp::run(&args),
+            Command::Skills { args } => skills::run(&args),
             Command::Task { args } => task::run(&args),
             Command::Migrate { args } => migration::run(&args),
             Command::HomeSeed { args } => run_home_seed(&args),

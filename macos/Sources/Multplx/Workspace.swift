@@ -59,6 +59,7 @@ extension PortfolioSnapshot {
     let demo: Bool
     let store: PortfolioStore
     let settingsEnvironment: [String: String]
+    let usageCache = UsageCache()
     let providerConnections: ProviderConnections
     let chat: ChatController
     let notices = Notices()
