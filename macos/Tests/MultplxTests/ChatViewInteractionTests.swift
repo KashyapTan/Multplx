@@ -126,4 +126,26 @@ extension NativeSessionTests {
         #expect(answers?["answer"]?["answers"] == ["Use report"])
         #expect(controller.pendingPrompts.isEmpty)
     }
+
+    @Test @MainActor func reportGrowthPreservesTheSameReplyAndCompletesOnce() async throws {
+        let fixture = try ChatProviderFixture()
+        try await fixture.bind(webSocket: true)
+        let controller = ChatController(environment: fixture.environment)
+        defer { controller.configure(home: nil) }
+        controller.configure(home: fixture.home)
+        try #require(await chatEventually { controller.status == .ready })
+        try await controller.send("Stream a long report")
+        try #require(await chatEventually { controller.messages.last?.text.contains("Report in progress.") == true })
+        let partial = try #require(controller.messages.last)
+        #expect(controller.isWorking)
+        #expect(partial.text.contains("Section 12."))
+        #expect(!partial.text.contains("Section 13."))
+        try fixture.mark("activity-report")
+        try #require(await chatEventually { !controller.isWorking && controller.messages.last?.text.hasSuffix("End of the report.") == true })
+        let complete = try #require(controller.messages.last)
+        #expect(complete.id == partial.id)
+        #expect(complete.text.hasPrefix(partial.text))
+        #expect(complete.text.components(separatedBy: "Section ").count == 25)
+        #expect(controller.messages.filter { $0.text.contains("Report in progress.") }.count == 1)
+    }
 }

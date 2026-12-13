@@ -330,16 +330,22 @@ def proxy():
                            event("turn/completed", turn={"id": turn_id}),
                            respond(request, turn={"id": turn_id, "status": "completed"})]
             elif message == "Stream a long report":
-                replies = [event("turn/started", turn={"id": turn_id}),
+                replies = [respond(request, turn={"id": turn_id, "status": "inProgress"}),
+                           event("turn/started", turn={"id": turn_id, "status": "inProgress"}),
                            event("item/completed", item=user(turn_id, message))]
                 for section in range(1, 25):
                     paragraph = f"Section {section}. " + "A line of the streamed report. " * 12
                     replies.append(event("item/agentMessage/delta", turnId=turn_id,
                                          itemId=turn_id + "-reply", delta=paragraph + "\n\n"))
+                    if section == 12:
+                        replies.append(event("item/agentMessage/delta", turnId=turn_id,
+                                             itemId=turn_id + "-reply", delta="Report in progress.\n\n"))
+                        send_messages(replies)
+                        activity_gate("report")
+                        replies = []
                 replies.extend([event("item/agentMessage/delta", turnId=turn_id,
                                       itemId=turn_id + "-reply", delta="End of the report."),
-                                event("turn/completed", turn={"id": turn_id}),
-                                respond(request, turn={"id": turn_id, "status": "completed"})])
+                                event("turn/completed", turn={"id": turn_id})])
             elif message.startswith("Orchestrator round "):
                 replies = [event("turn/started", turn={"id": turn_id}),
                            event("item/completed", item=user(turn_id, message)),
@@ -631,7 +637,7 @@ def serve_composer_viz():
                     self.server.release_preview.set()
                 self.server.large_history = stage != "0"
                 return self.send_bytes(b"")
-            if route == "/test-fixture/activity" and stage in ("tool", "reply", "approval", "complete"):
+            if route == "/test-fixture/activity" and stage in ("tool", "reply", "approval", "complete", "report"):
                 (root / ("activity-" + stage)).touch()
                 return self.send_bytes(b"")
             if self.path not in ("/test-fixture/attempt/1", "/test-fixture/attempt/2"):

@@ -136,7 +136,7 @@ final class ChatUITests: WorkspaceUITestCase {
     }
 
     @MainActor @objc
-    func testChatFollowsConsecutiveRepliesUntilScrollingUp() throws {
+    func testChatFollowsConsecutiveRepliesUntilScrollingUp() async throws {
         let app = try launch(demo: false, connectedChat: true)
         let window = app.windows["Multplx"]
         let first = window.staticTexts["Previous response"]
@@ -176,6 +176,9 @@ final class ChatUITests: WorkspaceUITestCase {
         window.scroll(byDeltaX: 0, deltaY: -1500)
         assertVisible(window.staticTexts["Reply to Orchestrator round 5"])
         send("Stream a long report")
+        assertVisible(window.staticTexts["Report in progress."])
+        XCTAssertFalse(window.staticTexts["End of the report."].exists)
+        _ = try await fixtureResponse("activity/report", method: "POST")
         assertVisible(window.staticTexts["End of the report."])
         send("Orchestrator round 6")
         let latest = window.staticTexts["Reply to Orchestrator round 6"]
