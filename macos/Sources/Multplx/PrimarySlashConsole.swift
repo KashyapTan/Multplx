@@ -243,6 +243,24 @@ struct PrimarySlashPane {
     }
 }
 
+/// Provider menus use one verified session throughout a read or update.
+/// Every new screen and every key still goes through the pane's identity checks.
+@MainActor
+protocol SlashMenuPane {
+    var home: URL { get }
+    var pane: String { get }
+    var sessionID: String { get }
+    func verify(forInput: Bool) async throws -> (x: Int, y: Int)
+    func screen(y: Int) async throws -> SlashTerminalScreen
+    func hasNoTypedContent(y: Int) async throws -> Bool
+    func activate(_ invocation: SlashInvocation) async throws
+    func tmuxCommand(_ arguments: [String]) async throws -> String
+}
+
+extension PrimarySlashPane: SlashMenuPane {
+    var sessionID: String { "tmux:\(record.owner.pid):\(record.owner.started)" }
+}
+
 struct SlashTerminalScreen {
     enum CodexPicker: Int {
         case model, effort, advanced
