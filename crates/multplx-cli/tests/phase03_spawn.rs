@@ -1506,6 +1506,11 @@ fn primary_public_launcher_and_worker_package_fallback_share_exact_hook_argument
     fs::set_permissions(&fake_provider, fs::Permissions::from_mode(0o755)).unwrap();
     let provider_home = f.home.join("Codex's isolated home");
     fs::create_dir(&provider_home).unwrap();
+    fs::write(
+        f.home.join("config/models.json"),
+        r#"{"primary":{"harness":"codex","model":"primary-model","effort":"high"}}"#,
+    )
+    .unwrap();
     let mut primary = Command::new(&public);
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("MX_") {
@@ -1523,6 +1528,8 @@ fn primary_public_launcher_and_worker_package_fallback_share_exact_hook_argument
             .env("CODEX_HOME", &provider_home),
     );
     let primary_args = fs::read_to_string(f.home.join("primary-args")).unwrap();
+    assert!(primary_args.contains("model=\"primary-model\""));
+    assert!(primary_args.contains("model_reasoning_effort=\"high\""));
     let cmux = install_fake_cmux(&f);
     let template = f.spawn(&["--backend", "cmux", "--model", "custom-provider-model"]);
     let mut worker = Command::new(&packaged);
@@ -1639,6 +1646,7 @@ fn standing_report_worker_retains_explicit_codex_home_in_a_separate_terminal_she
         "Write a bounded fixture report.\n",
     )
     .unwrap();
+    fs::write(f.home.join("config/models.json"),r#"{"worker":{"harness":"pi","model":"worker","effort":"low"},"researcher":{"harness":"codex","model":"research","effort":"xhigh"}}"#).unwrap();
     let provider_home = f.home.join("isolated codex home");
     fs::create_dir(&provider_home).unwrap();
     let provider = f.fake.join("provider");
@@ -1694,6 +1702,7 @@ esac
         .env("CODEX_SESSION_ID", "parent-session"),
     );
     let metadata = fs::read_to_string(f.home.join("state/task.meta")).unwrap();
+    assert!(metadata.contains("model=research\neffort=xhigh\n"));
     let task = read_meta("task", &metadata).unwrap();
     assert!(task.persistent && task.private_home);
     assert_eq!(
@@ -1788,4 +1797,98 @@ fn queued_relative_codex_home_refused_before_task_mutation() {
         .args(["--harness", "codex"])
         .env("CODEX_HOME", "relative");
     f.refused(run(&mut command), "CODEX_HOME must be absolute");
+}
+
+#[test]
+fn model_defaults_cli_round_trip_overrides_and_frozen_queue() {
+    use multplx_backend::headroom::{HeadroomPaths, queued_request};
+    let f = Fixture::new();
+    let models = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_mx"));
+        cmd.env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("MX_HOME", &f.home)
+            .env("MX_ROOT_OVERRIDE", &f.home)
+            .arg("models")
+            .args(args);
+        cmd
+    };
+    let empty = success(&mut models(&["get"]));
+    let defaults = r#"{"worker":{"harness":"claude","model":"sonnet","effort":"high"},"researcher":{"harness":"pi","model":"vendor/research","effort":"minimal"}}"#;
+    let saved = success(&mut models(&[
+        "set",
+        defaults,
+        "--expected",
+        std::str::from_utf8(&empty.stdout).unwrap(),
+    ]));
+    assert_eq!(saved.stdout, success(&mut models(&["get"])).stdout);
+    assert!(
+        !run(&mut models(&["set", "{}", "--expected", "{}"]))
+            .status
+            .success()
+    );
+    assert!(!run(&mut models(&["set", "{"])).status.success());
+    assert_eq!(saved.stdout, success(&mut models(&["get"])).stdout);
+    let cmux = install_fake_cmux(&f);
+    fs::write(f.home.join("data/task/brief.md"),"<!-- mx-assignment role=researcher persistent=false output=report -->\nInspect the fixture.\n").unwrap();
+    let queue = || {
+        success(cmux_spawn(&f, "task", Some("stable"), &cmux).env("MX_HEADROOM_IN_USE", "8"));
+        queued_request(&HeadroomPaths::for_root(&f.home), "stable")
+            .unwrap()
+            .unwrap()
+    };
+    let frozen = queue();
+    assert_eq!(
+        (&*frozen.harness, &*frozen.model, &*frozen.effort),
+        ("pi", "vendor/research", "minimal")
+    );
+    success(&mut models(&["set", "{}"]));
+    assert_eq!(queue().model, "vendor/research");
+}
+
+#[test]
+fn model_defaults_apply_to_reviewers_and_explicit_provider_switches_start_clean() {
+    for (args, harness, model, effort) in [
+        (vec!["--role", "reviewer"], "claude", "sonnet", "high"),
+        (
+            vec!["--model", "opus", "--effort", "max"],
+            "claude",
+            "opus",
+            "max",
+        ),
+        (vec!["--harness", "codex"], "codex", "default", "default"),
+        (
+            vec!["--harness", "pi", "--model", "vendor/id", "--effort", "off"],
+            "pi",
+            "vendor/id",
+            "off",
+        ),
+        (vec!["--role", "researcher"], "cursor", "composer", "medium"),
+    ] {
+        let f = Fixture::new();
+        fs::write(f.home.join("config/models.json"),r#"{"worker":{"harness":"claude","model":"sonnet","effort":"high"},"researcher":{"harness":"cursor","model":"composer","effort":"medium"}}"#).unwrap();
+        for provider in ["codex", "agent", "pi", "claude"] {
+            let path = f.fake.join(provider);
+            fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let cmux = install_fake_cmux(&f);
+        success(cmux_spawn(&f, "task", None, &cmux).args(&args));
+        let meta = fs::read_to_string(f.home.join("state/task.meta")).unwrap();
+        for field in [
+            format!("harness={harness}"),
+            format!("model={model}"),
+            format!("effort={effort}"),
+        ] {
+            assert!(meta.lines().any(|line| line == field), "{field} {args:?}");
+        }
+        let script = fs::read_to_string(f.fake.join("launch-script")).unwrap();
+        match harness {
+            "codex" => assert!(!script.contains("--model ")),
+            "claude" => assert!(script.contains(&format!("--model '{model}' --effort '{effort}'"))),
+            "pi" => assert!(script.contains("--model 'vendor/id' --thinking 'off'")),
+            "cursor" => assert!(script.contains("--model 'composer[effort=medium]'")),
+            _ => unreachable!(),
+        }
+    }
 }

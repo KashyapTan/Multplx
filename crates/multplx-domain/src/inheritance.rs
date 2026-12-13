@@ -16,7 +16,8 @@ use multplx_core::process::SystemProcessProbe;
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 
-pub const DEFAULT_ALLOWLIST: [&str; 9] = [
+pub const DEFAULT_ALLOWLIST: [&str; 10] = [
+    "models.json",
     "subagent-dispatch.json",
     "subagent-harness",
     "standing-agent-harness",

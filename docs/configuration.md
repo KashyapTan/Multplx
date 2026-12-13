@@ -274,6 +274,46 @@ Cursor primary launches retain native workspace consent; worker `--trust` is its
 A shell endpoint or successful transport does not establish assignment acceptance, a model response or hook readiness.
 
 An unsupported Codex queue CLI produces a visible compatibility warning and retains the explicit bounded foreground checkpoint fallback.
+
+## Model defaults for new conversations and assignments
+
+Use Settings or `mx models get` to inspect `config/models.json` in the active home.
+The equivalent `multplx models` commands use the selected operational home.
+To replace the complete document while detecting another writer's edits, first save the output of `get`.
+
+```sh
+before=$(mx models get)
+mx models set '{
+  "primary": {"harness":"codex", "model":"default", "effort":"high"},
+  "worker": {"harness":"claude", "model":"sonnet", "effort":"default"},
+  "researcher": {"harness":"pi", "model":"default", "effort":"medium"}
+}' --expected "$before"
+```
+
+An omitted or null role clears its saved choice.
+Each choice names one harness (`codex`, `claude`, `cursor` or `pi`), its canonical model ID and effort.
+Use `default` for either field to let the provider choose.
+Model IDs must be single tokens of at most 512 UTF-8 bytes with no control characters or leading dash.
+Available models and efforts depend on the installed provider and account.
+Cursor requires a named model without bracket parameters for separate effort controls.
+To supply an already parameterized Cursor model, leave effort at `default`.
+
+- New main conversations use `primary`, falling back to the remembered harness when unset.
+  Explicit provider arguments override the matching defaults, and a different provider starts without the saved model and effort.
+  Existing connections and resumed conversations keep their own settings.
+- Fresh managed launches use `worker` for implementation, review and scoped coordination.
+  Only the `researcher` role uses the research choice, falling back to `worker`.
+  The accepted role controls selection even when the output kind is `report`.
+  Without these settings, the existing harness files below still apply.
+- A user can request a different model in chat for a single assignment.
+  The assigning agent supplies the provider and model together to `mx spawn`, for example `--harness claude --model opus --effort high`.
+  An explicit harness clears both saved fields for that assignment.
+  On the selected provider, `--model` or `--effort` alone overrides just that field.
+  Queued work and previously launched tasks retain their recorded choices across Settings changes.
+  A deliberate provider change for an existing task requires a new process through the replacement owner.
+
+### Legacy harness settings
+
 `config/subagent-harness` is a local, gitignored file containing one adapter name for ordinary sub-agent launches; `config/actor-harness` remains its legacy alias.
 When it is absent or contains `default`, sub-agents mirror their parent's harness.
 `config/standing-agent-harness` selects the harness for persistent launches, optionally followed by model and effort tokens; `config/persistent-subagent-harness` and `config/daemon-harness` remain explicit legacy aliases.
@@ -575,7 +615,7 @@ The shared staleness proof lives in `multplx-core`; the Rust teardown and system
 ## Persistent-home inheritance
 
 The [inheritance module](../crates/multplx-domain/src/inheritance.rs) owns the allowlist, byte validation, per-home lock and generation publication.
-The current allowlist contains `config/subagent-dispatch.json`, `config/subagent-harness`, `config/standing-agent-harness`, `config/persistent-subagent-harness`, the legacy `config/actor-dispatch.json` and `config/actor-harness` aliases, `config/backlog-backend`, `config/herdr-presentation-spaces`, `config/herdr-workspace-layout` and `data/maintainer-shared.md`.
+The current allowlist contains `config/models.json`, `config/subagent-dispatch.json`, `config/subagent-harness`, `config/standing-agent-harness`, `config/persistent-subagent-harness`, the legacy `config/actor-dispatch.json` and `config/actor-harness` aliases, `config/backlog-backend`, `config/herdr-presentation-spaces`, `config/herdr-workspace-layout` and `data/maintainer-shared.md`.
 `config/daemon-harness` and `data/learnings.md` remain home-local.
 An inherited literal `default` harness resolves against the child's own harness, not the parent's effective choice.
 Shared preference copies are read-only in children; divergent bytes are quarantined before replacement and are never copied back to the parent.

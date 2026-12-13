@@ -20,8 +20,18 @@ pub struct Context {
     pub projects: PathBuf,
 }
 
+/// Preserve explicit defaults (including "--model default") independently of
+/// the effective values stored in queue and task records.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LaunchOverrides {
+    pub harness: bool,
+    pub model: bool,
+    pub effort: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct Request {
+    pub overrides: LaunchOverrides,
     pub id: String,
     pub home: PathBuf,
     pub project: PathBuf,
@@ -534,6 +544,7 @@ pub fn parse(
     let mut starting_revision: Option<String> = None;
     let mut backend = "tmux".to_owned();
     let mut harness = None;
+    let mut overrides = LaunchOverrides::default();
     let mut model = "default".to_owned();
     let mut effort = "default".to_owned();
     let mut index = 0;
@@ -601,8 +612,14 @@ pub fn parse(
                         })
                     }
                     "--harness" => harness = Some(next),
-                    "--model" => model = next,
-                    "--effort" => effort = next,
+                    "--model" => {
+                        overrides.model = true;
+                        model = next;
+                    }
+                    "--effort" => {
+                        overrides.effort = true;
+                        effort = next;
+                    }
                     _ => backend = next,
                 }
                 index += 1;
@@ -841,6 +858,10 @@ pub fn parse(
             domain: None,
             binding: None,
             backend,
+            overrides: LaunchOverrides {
+                harness: harness.is_some(),
+                ..overrides
+            },
             harness: harness.unwrap_or_else(|| default_harness.to_owned()),
             model,
             effort,
@@ -978,6 +999,10 @@ pub fn parse(
         mode: "daemon".to_owned(),
         yolo: false,
         backend,
+        overrides: LaunchOverrides {
+            harness: harness.is_some(),
+            ..overrides
+        },
         harness: harness.unwrap_or_else(|| default_harness.to_owned()),
         model,
         effort,
@@ -2853,6 +2878,7 @@ mod tests {
         binding.owner_state = Some(context.state.to_string_lossy().into_owned());
         binding.parent_state = binding.owner_state.clone();
         Request {
+            overrides: Default::default(),
             id: "task".into(),
             project: context.root.clone(),
             starting_revision: None,
@@ -4027,6 +4053,7 @@ mod tests {
         );
 
         let request = Request {
+            overrides: Default::default(),
             id: "task".into(),
             home: context.home.clone(),
             project: context.root.clone(),
@@ -4122,6 +4149,7 @@ mod tests {
 
         let temp = tempfile::tempdir().expect("tempdir");
         let mut request = Request {
+            overrides: Default::default(),
             id: "task".into(),
             home: temp.path().join("home"),
             project: temp.path().join("project"),

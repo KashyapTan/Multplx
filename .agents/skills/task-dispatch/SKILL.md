@@ -42,7 +42,11 @@ Select `implementer` with `implementation` for project changes, or `reviewer` wi
 For a standing implementer, use those values in brief/spawn and add `--project PROJECT_PATH --base FULL_ACCEPTED_COMMIT` to spawn; it acquires the exact project worktree before launch.
 The handoff file preserves original context verbatim; it does not override validated launch identities.
 Role and output are independent metadata; a requested planning artifact can be a researcher report.
-Honor explicit user model and effort choices using supported `--model` and `--effort` values, and resolve configured dispatch choices as described in [configuration](../../../docs/configuration.md).
+For a user-requested provider or model in chat, pass the corresponding `--harness H --model M` and any requested `--effort E` to `mx spawn` for that assignment only.
+Specify the harness when switching providers because model IDs can overlap.
+An explicit harness clears saved model and effort, while an effort-only request can use `--effort E` alone.
+Otherwise let the accepted role select the saved [model defaults](../../../docs/configuration.md#model-defaults-for-new-conversations-and-assignments) unless a configured dispatch rule requires an explicit profile.
+Read `mx models get` when needed and leave saved choices unchanged for one-off requests.
 Reconcile an uncertain dispatch by repeating its stable identity rather than launching a duplicate.
 Acceptance, capacity admission, endpoint launch and actual execution are separate facts.
 

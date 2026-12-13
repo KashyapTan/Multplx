@@ -868,6 +868,10 @@ impl QueueRecord {
 
 /// Read the frozen task binding for idempotent queue submission.
 pub fn queued_model(paths: &HeadroomPaths, id: &str) -> Result<Option<String>> {
+    Ok(queued_request(paths, id)?.and_then(|record| record.canonical_model))
+}
+
+pub fn queued_request(paths: &HeadroomPaths, id: &str) -> Result<Option<QueueRecord>> {
     if !valid_id(id) {
         return Err(message("invalid queue task id"));
     }
@@ -875,7 +879,7 @@ pub fn queued_model(paths: &HeadroomPaths, id: &str) -> Result<Option<String>> {
     if !path.exists() {
         return Ok(None);
     }
-    QueueRecord::parse(&path, id).map(|record| record.canonical_model)
+    QueueRecord::parse(&path, id).map(Some)
 }
 
 fn acquire(paths: &HeadroomPaths) -> Result<DirectoryLock> {

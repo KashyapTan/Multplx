@@ -2743,23 +2743,33 @@ fn queue_spawn(
     let config = std::env::var_os("MX_CONFIG_OVERRIDE")
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join("config"));
-    let settings = multplx_backend::harness::HarnessConfig::new(config);
+    let settings = multplx_backend::harness::HarnessConfig::new(config.clone());
     settings.validate_aliases()?;
-    let mut request = multplx_domain::lifecycle::spawn::parse(
-        args,
-        &context,
-        &settings.actor(multplx_backend::harness::detect()),
-    )?;
-    codex_launch_environment(&request.harness, std::env::var_os("CODEX_HOME").as_deref())?;
+    let default_harness = if args
+        .iter()
+        .any(|arg| arg == "--persistent" || arg == "--daemon")
+    {
+        settings.daemon(multplx_backend::harness::detect())
+    } else {
+        settings.actor(multplx_backend::harness::detect())
+    };
+    let mut request = multplx_domain::lifecycle::spawn::parse(args, &context, &default_harness)?;
     let explicit_request_id = admission_request_id
         .map(str::to_owned)
         .or_else(|| std::env::var("MX_ADMISSION_REQUEST_ID").ok());
     let provisional_paths = shared_headroom_paths()?;
     let queued_request_id = explicit_request_id.as_deref().unwrap_or(id);
-    if let Some(prior) =
-        multplx_backend::headroom::queued_model(&provisional_paths, queued_request_id)
-            .map_err(|error| error.to_string())?
-    {
+    let queued = multplx_backend::headroom::queued_request(&provisional_paths, queued_request_id)
+        .map_err(|error| error.to_string())?;
+    models::apply_worker(
+        &mut request,
+        &config,
+        &settings,
+        &context.state,
+        queued.as_ref(),
+    )?;
+    codex_launch_environment(&request.harness, std::env::var_os("CODEX_HOME").as_deref())?;
+    if let Some(prior) = queued.and_then(|record| record.canonical_model) {
         request.binding = Some(multplx_domain::lifecycle::subagent_model::read_meta(
             id,
             &format!("schema_version=2\ncanonical_model={prior}\n"),
@@ -3360,7 +3370,7 @@ fn run_spawn(args: &[OsString]) -> i32 {
     use multplx_backend::facade::{BackendName, KillOutcome, RuntimeBackend, TaskSpec};
     if args.len() == 1 && matches!(args[0].to_str(), Some("--help" | "-h")) {
         println!(
-            "Usage: mx spawn <id> <project-path> [--role researcher|implementer|reviewer] [--output report|implementation] [--backend tmux|herdr|cmux] [--harness H] [--model M] [--effort E] [--request-id STABLE_ID] [--resource NAME=UNITS]... [--replace-attempt CURRENT_ID] [--authority-state ABSOLUTE_PATH]\n       mx spawn <id> --persistent --role implementer --output implementation --project PROJECT --base COMMIT [common options]\n       mx spawn <id> --persistent --role researcher|reviewer --output report [common options]\n       mx spawn <id> --sub-orchestrator (--project PROJECT)... --scope TEXT [--persistent] [--json] [common options]\n       mx spawn <id> --sub-orchestrator --idea IDEA --scope TEXT [--persistent] [--json] [common options]\nPersistent workers require a filled brief and a seeded home. Persistent implementation requires one project already referenced in that home and an explicit accepted base; spawn acquires its separate project worktree and binds exact delivery identity. Omission of --persistent remains task-scoped for low-level compatibility. The named coordinator form transactionally provisions a private home and canonical parent/domain binding before endpoint launch. --project is repeatable; --idea starts repository-free research and requires an explicit later project binding before implementation. --persistent makes the domain a standing assignment; private-home ownership is independent. --request-id makes creation repeat-safe for the same frozen identity. --json emits one unambiguous result envelope on stdout. --authority-state resumes a transferred task from its retained canonical owner only after validating the caller's current coordinator route. --resource requests positive root-scoped capacity units. Roles describe assignments and do not restrict delegation. Herdr fresh Git tasks share a repository workspace across worktrees and private homes; config/herdr-workspace-layout=home explicitly selects legacy home placement. Repository layout takes precedence over the old presentation-spaces flag for fresh Git tasks. Legacy --scout, --daemon, --mode and --yolo aliases remain bounded readers; yolo never grants merge authority. Existing task identity and accepted brief are preserved; --replace-attempt checks the current identity, isolates its endpoint and creates a new generation."
+            "Usage: mx spawn <id> <project-path> [--role researcher|implementer|reviewer] [--output report|implementation] [--backend tmux|herdr|cmux] [--harness H] [--model M] [--effort E] [--request-id STABLE_ID] [--resource NAME=UNITS]... [--replace-attempt CURRENT_ID] [--authority-state ABSOLUTE_PATH]\n       mx spawn <id> --persistent --role implementer --output implementation --project PROJECT --base COMMIT [common options]\n       mx spawn <id> --persistent --role researcher|reviewer --output report [common options]\n       mx spawn <id> --sub-orchestrator (--project PROJECT)... --scope TEXT [--persistent] [--json] [common options]\n       mx spawn <id> --sub-orchestrator --idea IDEA --scope TEXT [--persistent] [--json] [common options]\nPersistent workers require a filled brief and a seeded home. Persistent implementation requires one project already referenced in that home and an explicit accepted base; spawn acquires its separate project worktree and binds exact delivery identity. Omission of --persistent remains task-scoped for low-level compatibility. The named coordinator form transactionally provisions a private home and canonical parent/domain binding before endpoint launch. --project is repeatable; --idea starts repository-free research and requires an explicit later project binding before implementation. --persistent makes the domain a standing assignment; private-home ownership is independent. --request-id makes creation repeat-safe for the same frozen identity. --json emits one unambiguous result envelope on stdout. --authority-state resumes a transferred task from its retained canonical owner only after validating the caller's current coordinator route. --resource requests positive root-scoped capacity units. Roles describe assignments and do not restrict delegation. New launches use mx models defaults for worker or researcher. Use --harness to select a provider with clean model and effort, or override either field separately with --model or --effort. Herdr fresh Git tasks share a repository workspace across worktrees and private homes; config/herdr-workspace-layout=home explicitly selects legacy home placement. Repository layout takes precedence over the old presentation-spaces flag for fresh Git tasks. Legacy --scout, --daemon, --mode and --yolo aliases remain bounded readers; yolo never grants merge authority. Existing task identity and accepted brief are preserved; --replace-attempt checks the current identity, isolates its endpoint and creates a new generation."
         );
         return 0;
     }
@@ -3631,8 +3641,26 @@ fn run_spawn(args: &[OsString]) -> i32 {
             })
         };
         let backend = option_value("--backend").unwrap_or_else(|| "tmux".into());
-        let harness = option_value("--harness")
-            .unwrap_or_else(|| settings.daemon(multplx_backend::harness::detect()));
+        let explicit = option_value("--harness");
+        let defaults = if explicit.is_none() {
+            match models::worker_defaults(
+                &config,
+                &settings,
+                "sub-orchestrator",
+                true,
+                &settings.daemon(multplx_backend::harness::detect()),
+            ) {
+                Ok(selected) => Some(selected),
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    return 1;
+                }
+            }
+        } else {
+            None
+        };
+        let harness =
+            explicit.unwrap_or_else(|| defaults.as_ref().expect("resolved").harness.clone());
         if !matches!(backend.as_str(), "tmux" | "herdr") {
             eprintln!("error: backend={backend} does not support private coordinator homes");
             return 1;
@@ -3642,7 +3670,7 @@ fn run_spawn(args: &[OsString]) -> i32 {
             return 1;
         }
         let selected_model = option_value("--model")
-            .or_else(|| settings.daemon_model())
+            .or_else(|| defaults.as_ref().map(|value| value.model.clone()))
             .unwrap_or_else(|| "default".into());
         if let Err(error) = multplx_core::model_selection::validate(&harness, &selected_model) {
             eprintln!("error: {error}");
@@ -3684,23 +3712,16 @@ fn run_spawn(args: &[OsString]) -> i32 {
         ];
         coordinator_args.push(OsString::from("--harness"));
         coordinator_args.push(OsString::from(&harness));
-        for name in ["--backend", "--model", "--effort"] {
-            if let Some(value) = option_value(name) {
-                coordinator_args.push(OsString::from(name));
-                coordinator_args.push(OsString::from(value));
-            }
-        }
-        if option_value("--model").is_none()
-            && let Some(model) = settings.daemon_model()
+        coordinator_args.extend([
+            "--backend".into(),
+            backend.into(),
+            "--model".into(),
+            selected_model.into(),
+        ]);
+        if let Some(effort) =
+            option_value("--effort").or_else(|| defaults.map(|value| value.effort))
         {
-            coordinator_args.push(OsString::from("--model"));
-            coordinator_args.push(OsString::from(model));
-        }
-        if option_value("--effort").is_none()
-            && let Some(effort) = settings.daemon_effort()
-        {
-            coordinator_args.push(OsString::from("--effort"));
-            coordinator_args.push(OsString::from(effort));
+            coordinator_args.extend(["--effort".into(), effort.into()]);
         }
         parse_args = coordinator_args;
         prepared_coordinator = Some(prepared);
@@ -3725,15 +3746,6 @@ fn run_spawn(args: &[OsString]) -> i32 {
         }
     };
     let mut request = request;
-    let provider_environment =
-        match codex_launch_environment(&request.harness, std::env::var_os("CODEX_HOME").as_deref())
-        {
-            Ok(environment) => environment,
-            Err(error) => {
-                eprintln!("error: {error}");
-                return 1;
-            }
-        };
     if let (Some(spec), Some(prepared)) = (coordinator_spec.as_ref(), prepared_coordinator.as_ref())
     {
         request.persistent = spec.persistent;
@@ -3782,8 +3794,19 @@ fn run_spawn(args: &[OsString]) -> i32 {
         }
     };
     let mut loaded_queued_binding = false;
-    match multplx_backend::headroom::queued_model(&queued_paths, &queued_request_id) {
-        Ok(Some(model)) => match multplx_domain::lifecycle::subagent_model::read_meta(
+    let queued = match multplx_backend::headroom::queued_request(&queued_paths, &queued_request_id)
+    {
+        Ok(record) => record,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return 1;
+        }
+    };
+    if let Some(model) = queued
+        .as_ref()
+        .and_then(|record| record.canonical_model.as_ref())
+    {
+        match multplx_domain::lifecycle::subagent_model::read_meta(
             &request.id,
             &format!("schema_version=2\ncanonical_model={model}\n"),
         ) {
@@ -3795,11 +3818,6 @@ fn run_spawn(args: &[OsString]) -> i32 {
                 eprintln!("error: {error}");
                 return 1;
             }
-        },
-        Ok(None) => {}
-        Err(error) => {
-            eprintln!("error: {error}");
-            return 1;
         }
     }
     if let Some(expected_domain) = request.domain.as_ref() {
@@ -3866,49 +3884,28 @@ fn run_spawn(args: &[OsString]) -> i32 {
         eprintln!("error: --single-checkout is supported only for one delivery task");
         return 1;
     }
-    let mut spawn_positionals = 0_usize;
-    let mut explicit_harness = false;
-    let mut explicit_model = false;
-    let mut explicit_effort = false;
-    let mut skip_value = false;
-    for argument in &parse_args {
-        if skip_value {
-            skip_value = false;
-            continue;
-        }
-        let Some(argument) = argument.to_str() else {
-            eprintln!("error: spawn argument is not valid UTF-8");
+    let explicit_harness = match models::apply_worker(
+        &mut request,
+        &config,
+        &settings,
+        &context.state,
+        queued.as_ref(),
+    ) {
+        Ok(explicit) => explicit,
+        Err(error) => {
+            eprintln!("error: {error}");
             return 1;
+        }
+    };
+    let provider_environment =
+        match codex_launch_environment(&request.harness, std::env::var_os("CODEX_HOME").as_deref())
+        {
+            Ok(environment) => environment,
+            Err(error) => {
+                eprintln!("error: {error}");
+                return 1;
+            }
         };
-        match argument {
-            "--harness" => {
-                explicit_harness = true;
-                skip_value = true;
-            }
-            "--model" => {
-                explicit_model = true;
-                skip_value = true;
-            }
-            "--effort" => {
-                explicit_effort = true;
-                skip_value = true;
-            }
-            "--backend" | "--mode" | "--yolo" | "--role" | "--output" | "--project" | "--base" => {
-                skip_value = true
-            }
-            value if value.starts_with("--") => {}
-            _ => spawn_positionals += 1,
-        }
-    }
-    explicit_harness |= spawn_positionals >= 3;
-    if request.private_home && !explicit_harness {
-        if !explicit_model && let Some(model) = settings.daemon_model() {
-            request.model = model;
-        }
-        if !explicit_effort && let Some(effort) = settings.daemon_effort() {
-            request.effort = effort;
-        }
-    }
     if !matches!(
         request.harness.as_str(),
         "codex" | "claude" | "pi" | "cursor"
@@ -7294,6 +7291,17 @@ fn run_harness(args: &[OsString]) -> i32 {
     let config = std::env::var_os("MX_CONFIG_OVERRIDE")
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join("config"));
+    let worker = if args.is_empty() {
+        None
+    } else {
+        match multplx_core::model_selection::defaults::Defaults::load(&config) {
+            Ok(choices) => choices.worker,
+            Err(error) => {
+                eprintln!("error: {error}");
+                return 1;
+            }
+        }
+    };
     let settings = multplx_backend::harness::HarnessConfig::new(config);
     let own = multplx_backend::harness::detect();
     let value = match args
@@ -7301,14 +7309,20 @@ fn run_harness(args: &[OsString]) -> i32 {
         .and_then(|value| value.to_str())
         .unwrap_or_default()
     {
-        "subagent" | "actor" => Some(settings.actor(own)),
-        "standing-agent" | "persistent-subagent" | "daemon" => Some(settings.daemon(own)),
-        "standing-agent-model" | "persistent-subagent-model" | "daemon-model" => {
-            settings.daemon_model()
+        "subagent" | "actor" => Some(worker.map_or_else(|| settings.actor(own), |w| w.harness)),
+        "standing-agent" | "persistent-subagent" | "daemon" => {
+            Some(worker.map_or_else(|| settings.daemon(own), |w| w.harness))
         }
-        "standing-agent-effort" | "persistent-subagent-effort" | "daemon-effort" => {
-            settings.daemon_effort()
-        }
+        "standing-agent-model" | "persistent-subagent-model" | "daemon-model" => worker
+            .map_or_else(
+                || settings.daemon_model(),
+                |w| (w.model != "default").then_some(w.model),
+            ),
+        "standing-agent-effort" | "persistent-subagent-effort" | "daemon-effort" => worker
+            .map_or_else(
+                || settings.daemon_effort(),
+                |w| (w.effort != "default").then_some(w.effort),
+            ),
         _ => Some(own.to_string()),
     };
     if let Some(value) = value {
