@@ -158,7 +158,7 @@ private struct SkillSettingsRow: View {
     let skill: SkillCatalog.Skill
     let pasteboard: NSPasteboard
     let busy: Bool
-    let setEnabled: (Bool) -> Void
+    let setEnabled: @MainActor @Sendable (Bool) -> Void
     @State private var expanded = false
 
     var body: some View {
@@ -177,7 +177,7 @@ private struct SkillSettingsRow: View {
                 .multilineTextAlignment(.leading)
                 .accessibilityHint(expanded ? "Hide skill details" : "Show skill details")
                 WorkspacePathButton(path: skill.path, actionLabel: "Copy \(skill.name) path", pasteboard: pasteboard)
-                Toggle("Enable \(skill.name)", isOn: Binding(get: { skill.enabled && skill.available }, set: setEnabled))
+                Toggle("Enable \(skill.name)", isOn: Binding(get: { skill.enabled && skill.available }, set: { setEnabled($0) }))
                     .labelsHidden().toggleStyle(.switch).controlSize(.small).disabled(!skill.available || busy)
                     .accessibilityLabel("Enable \(skill.name) from \(skill.sourceLabel)")
                     .help(skill.available ? "Offer \(skill.name) on managed launches" : skill.reason)
