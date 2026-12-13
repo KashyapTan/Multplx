@@ -164,15 +164,12 @@ struct ModelEditor: View {
     private func selector<Content: View>(_ title: String, value: String,
                                         @ViewBuilder content: () -> Content) -> some View {
         Menu(content: content) {
-            HStack {
-                Text(verbatim: value).lineLimit(1).truncationMode(.middle)
-                Spacer()
-                AstraIcon("chevrons-up-down", size: 14)
-            }
-            .padding(.horizontal, 10).frame(height: 34)
-            .astraCard(radius: 9).contentShape(Rectangle())
+            Text(verbatim: value).lineLimit(1).truncationMode(.middle)
         }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden)
+        .menuStyle(.borderlessButton)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10).frame(height: 34)
+        .astraCard(radius: 9)
         .accessibilityLabel(title).accessibilityValue(value).help(value)
         .accessibilityIdentifier("models-" + title.lowercased())
     }

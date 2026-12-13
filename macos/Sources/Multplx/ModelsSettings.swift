@@ -46,6 +46,8 @@ struct ModelsPane: View {
     @State private var refreshing = false
     @State private var editing: ModelRole?
     @State private var install: ChatHarness?
+    @State private var piLogin = false
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -65,9 +67,15 @@ struct ModelsPane: View {
                     Text("Multplx checks for existing sign-ins on this Mac. Choose a provider to install it or sign in.")
                         .font(.system(size: 13)).foregroundStyle(AstraStyle.muted)
                         .fixedSize(horizontal: false, vertical: true)
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 12)], spacing: 12) {
-                        ForEach(ChatHarness.allCases) { provider in
-                            connection(provider)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 12) {
+                            ForEach(ChatHarness.allCases) { provider in
+                                connection(provider).frame(minWidth: 215)
+                            }
+                        }
+                        VStack(spacing: 12) {
+                            HStack(spacing: 12) { connection(.codex); connection(.claude) }
+                            HStack(spacing: 12) { connection(.cursor); connection(.pi) }
                         }
                     }
                     ForEach(ChatHarness.allCases) { provider in
@@ -168,15 +176,20 @@ struct ModelsPane: View {
                     .accessibilityElement(children: .combine)
             } else if status == .missing && connections.needsHomebrew(provider),
                       let brew = URL(string: "https://brew.sh/") {
-                Link(destination: brew) { providerContent(provider, status: status, action: "Get Homebrew") }
+                Button { openURL(brew) } label: {
+                    providerContent(provider, status: status, action: "Get Homebrew")
+                }
+                .accessibilityLabel("Get Homebrew to install " + title)
             } else if provider == .pi && status != .missing {
-                Menu {
+                Button { piLogin = true } label: {
+                    providerContent(provider, status: status, action: "Sign in")
+                }
+                .accessibilityLabel("Sign in to Pi").accessibilityValue(status.label)
+                .confirmationDialog("Sign in to Pi", isPresented: $piLogin, titleVisibility: .visible) {
                     Button("Sign in with ChatGPT") { connections.signIn(.pi, piProvider: .chatGPT) }
                     Button("Sign in with Google AI Ultra") { connections.signIn(.pi, piProvider: .google) }
-                } label: {
-                    providerContent(provider, status: status, action: "Sign in")
-                }.menuStyle(.borderlessButton).menuIndicator(.hidden)
-                    .accessibilityLabel("Sign in to Pi").accessibilityValue(status.label)
+                    Button("Cancel", role: .cancel) {}
+                }
             } else {
                 let missing = status == .missing
                 Button {
