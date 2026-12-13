@@ -20,6 +20,27 @@ struct ChatActivityIndicator: View {
     }
 }
 
+/// A named loading state that remains visible to VoiceOver and with Reduce Motion.
+struct WorkspaceLoading: View {
+    let label: String
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(_ label: String) { self.label = label }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ReservoirView(theme: colorScheme == .dark ? .dark : .light, still: reduceMotion)
+                .frame(width: ReservoirArtwork.pointSize.width, height: ReservoirArtwork.pointSize.height)
+            Text(label).font(.system(size: 13)).foregroundStyle(AstraStyle.muted)
+        }
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier("workspace-loading")
+    }
+}
+
 enum ReservoirArtwork {
     enum Theme: String, CaseIterable { case dark, light }
 
@@ -125,11 +146,12 @@ final class ReservoirPlayback {
 
 private struct ReservoirView: NSViewRepresentable {
     let theme: ReservoirArtwork.Theme
+    var still = false
 
     func makeNSView(context: Context) -> ReservoirHostView { ReservoirHostView() }
 
     func updateNSView(_ view: ReservoirHostView, context: Context) {
-        view.configure(theme: theme)
+        view.configure(theme: theme, still: still)
     }
 
     static func dismantleNSView(_ view: ReservoirHostView, coordinator: ()) {
@@ -141,6 +163,7 @@ private final class ReservoirHostView: NSView {
     private let playback = ReservoirPlayback()
     private var theme: ReservoirArtwork.Theme = .light
     private var configured = false
+    private var still = false
 
     init() {
         super.init(frame: .zero)
@@ -151,7 +174,8 @@ private final class ReservoirHostView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("Use init()") }
 
-    func configure(theme: ReservoirArtwork.Theme) {
+    func configure(theme: ReservoirArtwork.Theme, still: Bool) {
+        self.still = still
         self.theme = theme
         configured = true
         updatePlayback()
@@ -209,6 +233,6 @@ private final class ReservoirHostView: NSView {
             playback.show(.hidden)
             return
         }
-        playback.show(.animated(theme))
+        playback.show(still ? .still(theme) : .animated(theme))
     }
 }

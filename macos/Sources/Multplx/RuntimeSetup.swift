@@ -150,7 +150,7 @@ struct RuntimeSetup: View {
                         Task { await workspace.checkWorkspace(full: true) }
                     }.disabled(workspace.checking || workspace.home == nil)
                 }
-                if workspace.checking { ProgressView("Running workspace checks…").controlSize(.small) }
+                if workspace.checking { WorkspaceLoading("Running workspace checks…") }
                 if let count = workspace.report?.problems.count, count > 0 {
                     Button("Startup checks · \(count) to review") { diagnostics = true }
                         .padding(.bottom, 12)
@@ -176,7 +176,7 @@ struct RuntimeSetup: View {
 
     @ViewBuilder private var diagnosticsReport: some View {
         if workspace.checking {
-            ProgressView("Running workspace checks…").controlSize(.small)
+            WorkspaceLoading("Running workspace checks…")
             Text("Allow folder access if macOS asks to include registered projects in diagnostics.")
         } else if let report = workspace.report, workspace.diagnosticsWarning == nil {
             AstraLabel(report.problems.isEmpty ? "Workspace checks passed" : "\(report.problems.count) to review",
@@ -253,7 +253,7 @@ struct RuntimeSetup: View {
 
     private var runtimeInstall: some View {
         AstraSettingRow(title: "Multplx runtime", detail: "Create a shared workspace for the app and CLI.") {
-            if workspace.installing { ProgressView("Installing Multplx…").controlSize(.small) }
+            if workspace.installing { WorkspaceLoading("Installing Multplx…") }
             else { Button("Install Multplx") { install("install") }.buttonStyle(AstraButtonStyle(primary: true)) }
         }
     }

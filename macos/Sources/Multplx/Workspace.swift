@@ -280,7 +280,7 @@ private struct WorkspaceView: View {
                         }.astraPanel()
                             .visibleTab(workspace.tab == .chat)
                     }
-                    AgentGraphView(snapshot: snapshot, focusedTask: focusedAgent, isReadOnly: workspace.demo, isStale: workspace.store.isStale, onMessage: workspace.send,
+                    AgentGraphView(snapshot: snapshot, focusedTask: focusedAgent, isReadOnly: workspace.demo, isStale: workspace.store.showsStaleWarning, onMessage: workspace.send,
                                    onAnswer: workspace.answer, onOpenTask: workspace.showTask)
                         .visibleTab(workspace.tab == .agents)
                     TaskBrowser(snapshot: snapshot, store: workspace.store, readOnly: workspace.demo, selected: $workspace.selected,
@@ -292,7 +292,7 @@ private struct WorkspaceView: View {
                         .visibleTab(workspace.tab == .tasks)
                 } else if workspace.tab != .chat || workspace.home == nil {
                     if workspace.startupError == nil && workspace.store.error == nil {
-                        ProgressView(workspace.installing ? "Installing Multplx…" : "Opening workspace…")
+                        WorkspaceLoading(workspace.installing ? "Installing Multplx…" : "Opening workspace…")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         ContentUnavailableView {

@@ -1,12 +1,32 @@
 import Foundation
 import Observation
 
+// Viz normally serves the previous cache entry while it collects the next
+// snapshot. Keep stale data ineligible for sends immediately, but avoid a
+// warning flash during a healthy revalidation. Never defer a failed refresh.
+struct PortfolioFreshnessWarning {
+    private var started: ContinuousClock.Instant?
+
+    mutating func update(_ poll: PortfolioPoll, now: ContinuousClock.Instant = .now) -> Bool {
+        guard poll.isStale else {
+            started = nil
+            return poll.error != nil
+        }
+        guard poll.error == nil, poll.revalidating, let age = poll.observationAge, age < 10 else { return true }
+        let since = started ?? now
+        started = since
+        return since.duration(to: now) >= .seconds(4)
+    }
+}
+
 @MainActor
 @Observable final class PortfolioStore {
     private(set) var snapshot: PortfolioSnapshot?
     private(set) var isLoading = false
     private(set) var error: String?
     private(set) var isStale = false
+    private(set) var showsStaleWarning = false
+    @ObservationIgnored private var freshnessWarning = PortfolioFreshnessWarning()
     private(set) var observationAge: TimeInterval?
     @ObservationIgnored var onSnapshot: ((PortfolioSnapshot) -> Void)?
     @ObservationIgnored private var inFlight: Task<Void, Never>?
@@ -76,6 +96,8 @@ import Observation
                 let result = try await client.poll()
                 guard !Task.isCancelled else { return }
                 error = result.error
+                let warning = freshnessWarning.update(result)
+                showsStaleWarning = warning || (result.isStale && (showsStaleWarning || snapshot == nil))
                 isStale = result.isStale
                 observationAge = result.observationAge
                 if let updated = result.snapshot {
@@ -87,6 +109,7 @@ import Observation
             } catch {
                 self.error = error.localizedDescription
                 isStale = snapshot != nil
+                showsStaleWarning = isStale
             }
         }
         inFlight = task

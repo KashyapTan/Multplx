@@ -63,7 +63,7 @@ struct StatusPanel: View {
                 Spacer()
                 Group {
                     if workspace.demo { Text("Sample workspace") }
-                    else if workspace.store.isStale || workspace.store.error != nil {
+                    else if workspace.store.showsStaleWarning || workspace.store.error != nil {
                         Button("Last known state") { showingFreshness.toggle() }
                             .buttonStyle(.link)
                             .help("Show the last workspace update and retry")
@@ -98,7 +98,7 @@ struct StatusPanel: View {
                     }
                 }.padding(3).astraCard(radius: 11)
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 1) {
+                    LazyVStack(alignment: .leading, spacing: 1) {
                         if let issue = notices.issue {
                             AstraLabel(issue, icon: "circle-alert").font(.callout).padding(8)
                         }

@@ -14,7 +14,7 @@ struct TaskDetail: View {
     var body: some View {
         let attention = snapshot.attention.filter { $0.taskKey == task.id }
         ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
+            LazyVStack(alignment: .leading, spacing: 26) {
                 header
                 ForEach(attention) { notice($0) }
                 if let summary = task.summary, summary != task.title, summary != task.latestChange, !summary.isEmpty {
@@ -116,7 +116,7 @@ struct TaskDetail: View {
     }
 
     private var artifacts: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        LazyVStack(alignment: .leading, spacing: 0) {
             sectionTitle("Artifacts").padding(.bottom, 12)
             Divider()
             if task.artifacts.isEmpty {
@@ -125,6 +125,7 @@ struct TaskDetail: View {
             }
             ForEach(task.artifacts) { file in
                 TaskArtifactRow(file: file) { open(file) }
+                    .accessibilityIdentifier("task-artifact-\(file.id)")
             }
             Divider()
             if !task.unavailableEvidence.isEmpty {
@@ -208,6 +209,7 @@ struct ReplySheet: View {
             if let failure { Text(failure).foregroundStyle(AstraStyle.muted).textSelection(.enabled) }
             HStack {
                 Spacer()
+                if sending { WorkspaceLoading("Sending answer…") }
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(sending)
                     .buttonStyle(AstraButtonStyle())
                 Button("Send to orchestrator") {

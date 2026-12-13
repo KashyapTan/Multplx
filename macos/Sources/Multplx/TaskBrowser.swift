@@ -1,35 +1,67 @@
 import SwiftUI
 
-struct TaskFilter {
+struct TaskFilter: Equatable, Sendable {
     var project: String?
     var search = ""
     var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     func matches(_ task: PortfolioTask) -> Bool {
+        matches(task, term: query)
+    }
+
+    fileprivate func matches(_ task: PortfolioTask, term: String) -> Bool {
         guard project == nil || task.project.id == project else { return false }
-        let term = query
         guard !term.isEmpty else { return true }
         let fields = [task.title, task.taskID, task.project.name, task.role, task.statusLabel,
                       task.summary ?? "", task.latestChange ?? ""]
         return fields.contains { $0.localizedCaseInsensitiveContains(term) }
-            || (task.artifacts + task.unavailableEvidence).contains { $0.matches(term) }
+            || task.artifacts.contains { $0.matches(term) }
+            || task.unavailableEvidence.contains { $0.matches(term) }
     }
 }
 
-struct TaskSections {
-    let urgent: [PortfolioTask]
-    let active: [PortfolioTask]
-    let archived: [PortfolioTask]
-    let current: PortfolioTask?
+enum PortfolioWork {
+    static func run<Value: Sendable>(_ work: @escaping @Sendable () -> Value) async -> Value {
+        let worker = Task.detached(priority: .userInitiated, operation: work)
+        return await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+    }
+}
 
-    init(snapshot: PortfolioSnapshot, filter: TaskFilter, selected: String?, history: Bool) {
+struct TaskQuery: Equatable, Sendable {
+    let revision: UUID
+    let filter: TaskFilter
+    let history: Bool
+}
+
+struct TaskSections: Sendable {
+    private(set) var urgent: [PortfolioTask] = []
+    private(set) var active: [PortfolioTask] = []
+    private(set) var archived: [PortfolioTask] = []
+
+    init() {}
+
+    init(snapshot: PortfolioSnapshot, filter: TaskFilter, history: Bool) {
         let pending = Set(snapshot.attention.map(\.taskKey))
-        let matches = snapshot.tasks.filter(filter.matches)
-        urgent = matches.filter { pending.contains($0.id) }
-        active = matches.filter { !$0.isHistory && !pending.contains($0.id) }
-        archived = matches.filter { $0.isHistory && !pending.contains($0.id) }
-        let visible = urgent + active + (history ? archived : [])
-        current = visible.first { $0.id == selected } ?? visible.first
+        let term = filter.query
+        for task in snapshot.tasks {
+            if Task.isCancelled { return }
+            let needsAttention = pending.contains(task.id)
+            // One match supplies both the collapsed heading and its selection.
+            if !history && !archived.isEmpty && task.isHistory && !needsAttention { continue }
+            guard filter.matches(task, term: term) else { continue }
+            if needsAttention { urgent.append(task) }
+            else if task.isHistory { archived.append(task) }
+            else { active.append(task) }
+        }
+    }
+
+    func current(selected: String?, history: Bool) -> PortfolioTask? {
+        if let selected {
+            if let task = urgent.first(where: { $0.id == selected }) { return task }
+            if let task = active.first(where: { $0.id == selected }) { return task }
+            if history, let task = archived.first(where: { $0.id == selected }) { return task }
+        }
+        return urgent.first ?? active.first ?? (history ? archived.first : nil)
     }
 
     static func icon(_ task: PortfolioTask) -> String {
@@ -58,6 +90,7 @@ struct TaskBrowser: View {
     let showAgent: (String) -> Void
     let showTask: (String) -> Void
 
+    @State private var loaded: (query: TaskQuery, sections: TaskSections)?
     @State private var picking = false
     @State private var artifact: PortfolioArtifact?
     @State private var replying: PortfolioAttention?
@@ -77,14 +110,23 @@ struct TaskBrowser: View {
     }
 
     var body: some View {
-        let sections = TaskSections(snapshot: snapshot, filter: filter, selected: selected, history: history)
+        let query = TaskQuery(revision: snapshot.revision, filter: filter, history: history)
+        // A background poll keeps the existing selection on screen until its
+        // replacement is ready. Never show another search or project's rows.
+        let previous = loaded?.query.filter == filter ? loaded : nil
+        let sections = previous?.sections ?? TaskSections()
+        let loading = previous == nil || (history && previous?.query.history == false)
+        let current = loading ? nil : sections.current(selected: selected, history: history)
         HStack(spacing: 0) {
             if sidebarVisible {
-                sidebar(sections).frame(width: boundedWidth(sidebarWidth + dragWidth))
+                sidebar(sections, current: current, loading: loading)
+                    .frame(width: boundedWidth(sidebarWidth + dragWidth))
                 resizer
             }
             Group {
-                if let task = sections.current {
+                if loading {
+                    WorkspaceLoading(history ? "Loading completed tasks…" : "Loading tasks…")
+                } else if let task = current {
                     TaskDetail(task: task, snapshot: snapshot, readOnly: readOnly,
                                reply: { replying = $0 }, open: { artifact = $0 },
                                message: { composing = $0 }, showAgent: showAgent, showTask: showTask)
@@ -116,12 +158,19 @@ struct TaskBrowser: View {
         }
         .background(AstraStyle.base)
         .foregroundStyle(AstraStyle.text)
+        .task(id: query) {
+            let sections = await PortfolioWork.run { [snapshot] in
+                TaskSections(snapshot: snapshot, filter: query.filter, history: query.history)
+            }
+            guard !Task.isCancelled else { return }
+            loaded = (query, sections)
+        }
         .sheet(item: $artifact) { ArtifactReader(artifact: $0, store: store) }
         .sheet(item: $replying) { ReplySheet(item: $0, answer: answer) }
         .sheet(item: $composing) { GraphComposeSheet(request: $0, workspaceHome: snapshot.home, onSend: send) }
     }
 
-    private func sidebar(_ sections: TaskSections) -> some View {
+    private func sidebar(_ sections: TaskSections, current: PortfolioTask?, loading: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             SidebarHeading(scope: "task", visible: $sidebarVisible).frame(height: 56)
             Divider()
@@ -146,7 +195,7 @@ struct TaskBrowser: View {
                     WorkspaceToolbarButton(symbol: "files", label: "Browse artifacts") { browsing = true }
                         .foregroundStyle(AstraStyle.muted)
                         .popover(isPresented: $browsing) {
-                            ArtifactList(files: snapshot.artifacts(in: filter.project), project: projectName) { file in
+                            ArtifactList(snapshot: snapshot, projectID: filter.project, project: projectName) { file in
                                 browsing = false
                                 artifact = file
                             }
@@ -156,9 +205,9 @@ struct TaskBrowser: View {
             ScrollViewReader { reader in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 1) {
-                        group("Needs you", sections.urgent, sections.current)
-                        group("In progress", sections.active, sections.current)
-                        if sections.active.isEmpty && sections.urgent.isEmpty {
+                        group("Needs you", sections.urgent, current)
+                        group("In progress", sections.active, current)
+                        if !loading && sections.active.isEmpty && sections.urgent.isEmpty {
                             Text(filter.query.isEmpty ? "No active tasks" : "No matching active tasks")
                                 .foregroundStyle(AstraStyle.muted).padding(12)
                         }
@@ -175,12 +224,17 @@ struct TaskBrowser: View {
                             .astraSelection(false)
                             .accessibilityIdentifier("task-history-heading")
                             .accessibilityValue(history ? "Expanded" : "Collapsed")
-                            if history { rows(sections.archived, sections.current) }
+                            if history && !loading { rows(sections.archived, current) }
                         }
                     }.padding(.horizontal, 15).padding(.bottom, 16)
                 }
-                .onChange(of: sections.current?.id, initial: true) { _, id in
-                    if let id { reader.scrollTo(id) }
+                .task(id: current?.id) {
+                    // Expand the lazy stack before asking SwiftUI to find a row
+                    // that did not exist in the preceding layout transaction.
+                    guard let id = current?.id else { return }
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    reader.scrollTo(id)
                 }
             }
         }

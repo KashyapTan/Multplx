@@ -224,7 +224,7 @@ struct ConversationHistory: View {
                 Divider()
                 preview.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            if library.loading { ProgressView().controlSize(.small) }
+            if library.loading { WorkspaceLoading(selected == nil ? "Loading conversations…" : "Loading conversation…") }
             if let error = library.error {
                 HStack {
                     AstraLabel(error, icon: "circle-alert").textSelection(.enabled)

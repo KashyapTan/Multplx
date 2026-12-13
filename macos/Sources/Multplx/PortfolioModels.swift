@@ -1,6 +1,8 @@
 import Foundation
 
 struct PortfolioSnapshot: Sendable {
+    // Identifies this immutable decode across asynchronous view projections.
+    let revision = UUID()
     let home: String
     let statePath: String?
     let generatedAt: Date?
