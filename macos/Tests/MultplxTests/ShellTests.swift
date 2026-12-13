@@ -316,3 +316,49 @@ func consoleProcessStartsAtLaidOutSizeAndReceivesPTYResizes() async throws {
     #expect(ConsoleTypography.clamp(Int.max) == ConsoleTypography.maximumSize)
     #expect(ConsoleTypography.clamp(Int.min) == ConsoleTypography.minimumSize)
 }
+
+@Test @MainActor
+func consoleDraftRequiresAnExplicitClickAndRejectsTerminalEscapeSequences() async throws {
+    for (draft, expected) in [("Explain the user's draft", "Explain the user's draft"), ("Unsafe \u{1b}[2J draft", "")] {
+        let fixture = try ChatProviderFixture()
+        var environment = fixture.environment
+        environment["HOME"] = fixture.root.path
+        // Two sentinels distinguish an implicit paste from what the click sent.
+        // A stray newline or second insertion also changes the recorded bytes.
+        let script = #"""
+        set -eu
+        cd "$MX_TEST_CHAT_ROOT"
+        stty raw -echo
+        touch ready
+        IFS= read -r -d '|' before
+        printf '%s' "$before" > before
+        IFS= read -r -d '|' input
+        printf '%s' "$input" > received
+        """#
+        let command: ConsoleCommand = (URL(fileURLWithPath: "/bin/bash"), ["--noprofile", "--norc", "-c", script], environment)
+        var exited = false
+        let view = HostedView(ConsolePane(command: command, draft: draft, onExit: { _ in exited = true }))
+        defer { view.close() }
+        let ready = fixture.root.appendingPathComponent("ready")
+        try await view.wait(for: "private terminal") { FileManager.default.fileExists(atPath: ready.path) }
+        let viewport = try #require(view.views(ConsoleViewport.self).first)
+        let frame = viewport.convert(viewport.bounds, to: view.host)
+        let insert = CGPoint(x: frame.maxX - 48, y: frame.minY - 40)
+        func draftVisible() -> Bool {
+            view.views(NSTextField.self).contains { $0.stringValue == draft }
+        }
+        try #require(draftVisible())
+        viewport.terminal.pasteText("|")
+        try view.click(insert)
+        if !expected.isEmpty {
+            try await view.wait(for: "draft row to disappear") { !draftVisible() }
+        } else {
+            #expect(draftVisible())
+        }
+        viewport.terminal.pasteText("|")
+        try await view.wait(for: "private terminal to exit") { exited }
+        let received = try String(contentsOf: fixture.root.appendingPathComponent("received"), encoding: .utf8)
+        #expect(try Data(contentsOf: fixture.root.appendingPathComponent("before")).isEmpty)
+        #expect(received == expected)
+    }
+}
