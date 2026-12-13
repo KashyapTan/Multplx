@@ -4,12 +4,12 @@ import Testing
 
 private struct SkillsFixture {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    var home: URL { root.appendingPathComponent("Workspace café") }
+    var home: URL { root.appendingPathComponent("Workspace with spaces") }
     var file: URL { root.appendingPathComponent("Local tools/SKILL.md") }
     var global: URL { root.appendingPathComponent(".agents/skills/accessibility/SKILL.md") }
     var environment: [String: String] {
         ["HOME": root.path, "MX_MACOS_EXECUTABLE": root.appendingPathComponent("mx").path,
-         "PATH": "/bin:/usr/bin", "FIXTURE_FILE": file.path]
+         "PATH": "/bin:/usr/bin", "FIXTURE_FILE": file.path, "FIXTURE_HOME": home.path]
     }
 
     init() throws {
@@ -52,7 +52,7 @@ private struct SkillsFixture {
         #!/bin/sh
         set -eu
         test "$1" = skills
-        test "$MX_HOME" = "$HOME/Workspace café"
+        test "$MX_HOME" = "$FIXTURE_HOME"
         action=$2
         shift 2
         case "$action" in
@@ -97,6 +97,7 @@ extension NativeSessionTests {
         await model.run(home: nil)
         #expect(model.error?.contains("Connect") == true)
         await model.run(home: fixture.home)
+        try #require(model.error == nil)
         #expect(model.catalog?.enabledCount == 7)
         #expect(model.visible.filter { $0.explicitOnly == true }.map(\.name) == ["release-checklist"])
         model.source = "Global"
@@ -136,7 +137,8 @@ extension NativeSessionTests {
             .buttonStyle(AstraButtonStyle()).astraPanel().font(.system(size: 14)), width: 970, height: 770)
         defer { view.close() }
         view.window.appearance = NSAppearance(named: .aqua)
-        try await view.wait(for: "skill catalog") { model.catalog != nil }
+        try await view.wait(for: "skill catalog") { model.catalog != nil || model.error != nil }
+        try #require(model.error == nil)
         try await captureSkills("skills-light", host: view.host)
         try await view.wait(for: "global skill row") {
             view.views(NSTextField.self).contains { $0.stringValue == "accessibility" }
