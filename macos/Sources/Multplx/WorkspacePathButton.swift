@@ -3,10 +3,11 @@ import SwiftUI
 /// Keep long folder names out of workspace layouts and copy their original spelling.
 struct WorkspacePathButton: View {
     let path: String
+    var actionLabel = "Copy path"
     var pasteboard: NSPasteboard = .general
     @State private var copied: UUID?
 
-    private var label: String { copied == nil ? "Copy path" : "Path copied" }
+    private var label: String { copied == nil ? actionLabel : "Path copied" }
 
     var body: some View {
         Button {
