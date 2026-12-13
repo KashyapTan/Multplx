@@ -616,10 +616,10 @@ elif invoked == "mx" and arguments[0] == "viz" and os.environ.get("MX_TEST_COMPO
 elif invoked == "mx" and arguments[:2] == ["task-session", "inspect"] and (root / "worker-receipt.json").is_file():
     print((root / "worker-receipt.json").read_text(encoding="utf-8"))
 elif (invoked == "mx" and arguments[:2] == ["send", "--workspace-task"] and len(arguments) == 3
-      and Path(arguments[2]).resolve() == home.resolve() and os.environ.get("MX_TEST_COMPOSER_VIZ")):
+      and Path(arguments[2]) == home.resolve() and os.environ.get("MX_TEST_COMPOSER_VIZ")):
     payload = json.load(sys.stdin)
     route = payload["route"]
-    log("workspace-send", payload=payload)
+    log("workspace-send", payload=payload, home=arguments[2], env_home=os.environ["MX_HOME"])
     if flag("worker-send-uncertain"):
         sys.exit("error: message may still be in the selected agent's terminal composer; check it before retrying")
     print(json.dumps({"schema": "mx-workspace-send.v1", "task": route["task"], "attempt": route["attempt"]}))
