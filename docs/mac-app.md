@@ -72,21 +72,24 @@ The embedded Metal shader string has no Swift execution counters.
 The checker rejects unreported Swift files, incomplete suites, mismatched sources and different toolchains.
 The per-file table lists the most missed lines first.
 
-To reproduce the complete check with Xcode, use the following commands in one checkout.
+Run the complete check with Xcode in one checkout. The subshell stops on any failed suite before combining results.
 The separate signed UI bundle stays in `macos/dist/coverage` and is never used for installation or Homebrew packaging.
 
 ```sh
-report=$(mktemp -d)
-./macos/build.sh --ui-coverage
-app=macos/dist/coverage/Multplx.app
-./macos/test-bundle.sh --swift-tests "$app" --enable-code-coverage --xunit-output "$report/swift.xml"
-python3 macos/swift_coverage.py unit "$report"
-for suite in workspace chat; do
-  MULTPLX_COVERAGE_DIR="$report" ./macos/test-ui.sh --suite "$suite" "$app" "$report/$suite.xcresult"
-  xcrun xcresulttool get test-results tests --path "$report/$suite.xcresult" > "$report/$suite.json"
-  python3 macos/check-ui-results.py "$suite" "$report/$suite.json"
-done
-python3 macos/swift_coverage.py check "$report"
+(
+  set -e
+  report=$(mktemp -d)
+  ./macos/build.sh --ui-coverage
+  app=macos/dist/coverage/Multplx.app
+  ./macos/test-bundle.sh --swift-tests "$app" --enable-code-coverage --xunit-output "$report/swift.xml"
+  python3 macos/swift_coverage.py unit "$report"
+  for suite in workspace chat; do
+    MULTPLX_COVERAGE_DIR="$report" ./macos/test-ui.sh --suite "$suite" "$app" "$report/$suite.xcresult"
+    xcrun xcresulttool get test-results tests --path "$report/$suite.xcresult" > "$report/$suite.json"
+    python3 macos/check-ui-results.py "$suite" "$report/$suite.json"
+  done
+  python3 macos/swift_coverage.py check "$report"
+)
 ```
 
 ## First launch
