@@ -25,6 +25,7 @@ pub mod primary_scope;
 pub mod probe;
 pub mod process;
 pub mod session_lock;
+pub mod skills;
 pub mod supervision;
 pub mod supervisor_target;
 pub mod tangle;

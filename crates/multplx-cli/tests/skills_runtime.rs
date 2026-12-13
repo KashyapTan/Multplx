@@ -1,0 +1,251 @@
+//! Exercise actual CLI boundaries and argv through isolated fake providers.
+use serde_json::Value;
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn fixture() -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    for path in [
+        "runtime/bin",
+        "user/.agents/skills",
+        "home/config",
+        "home/state",
+        "home/data",
+        "home/projects",
+        "child/config",
+        "project",
+    ] {
+        fs::create_dir_all(root.path().join(path)).unwrap();
+    }
+    root
+}
+fn command(base: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mx"));
+    command
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("HOME", base.join("user"))
+        .env("MX_HOME", base.join("home"))
+        .env("MX_ROOT_OVERRIDE", base.join("runtime"))
+        .current_dir(base);
+    command
+}
+fn success(output: Output) -> String {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+fn list(base: &Path, args: &[&str]) -> Value {
+    serde_json::from_str(&success(
+        command(base)
+            .arg("skills")
+            .args(args)
+            .args(["--json", "--home", "home", "--project", "project"])
+            .output()
+            .unwrap(),
+    ))
+    .unwrap()
+}
+fn create(base: &Path, root: &str, name: &str) -> PathBuf {
+    let folder = base.join(root).join(name);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("SKILL.md"),
+        format!(
+            "---\nname: {name}\ndescription: >-\n  Test {name}\n  skills.\n---\nPrivate body\n"
+        ),
+    )
+    .unwrap();
+    folder
+}
+fn skill<'a>(catalog: &'a Value, name: &str) -> &'a Value {
+    catalog["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == name)
+        .unwrap()
+}
+
+#[test]
+fn lists_locations_aliases_and_propagates_preferences_to_nested_homes() {
+    let temp = fixture();
+    let base = temp.path();
+    let shared = create(base, "library", "linked");
+    symlink(&shared, base.join("user/.agents/skills/shared")).unwrap();
+    fs::create_dir_all(base.join("user/.claude/skills")).unwrap();
+    symlink(&shared, base.join("user/.claude/skills/also")).unwrap();
+    for (path, name) in [
+        ("runtime/.agents/skills", "builtin"),
+        ("home/.agents/skills", "home"),
+        ("user/.codex/skills/.system", "codex"),
+        ("user/.claude/skills", "claude"),
+        ("user/.cursor/skills", "cursor"),
+        ("user/.pi/agent/skills", "pi"),
+        ("project/.agents/skills", "project"),
+    ] {
+        create(base, path, name);
+    }
+    let catalog = list(base, &["list"]);
+    let linked = skill(&catalog, "linked");
+    assert_eq!(linked["aliases"].as_array().unwrap().len(), 2);
+    assert_eq!(linked["nativeProviders"].as_array().unwrap().len(), 4);
+    assert_eq!(linked["description"], "Test linked skills.");
+    assert_eq!(linked["source"], "global");
+    assert_eq!(catalog["skills"].as_array().unwrap().len(), 8);
+    for name in [
+        "builtin", "home", "codex", "claude", "cursor", "pi", "project",
+    ] {
+        assert_eq!(skill(&catalog, name)["source"], name);
+    }
+    assert_eq!(
+        skill(&catalog, "project")["project"],
+        base.join("project")
+            .canonicalize()
+            .unwrap()
+            .to_str()
+            .unwrap()
+    );
+    assert!(catalog["warnings"].as_array().unwrap().is_empty());
+    let id = linked["id"].as_str().unwrap();
+    assert_eq!(
+        skill(&list(base, &["disable", id]), "linked")["enabled"],
+        false
+    );
+    for (home, role) in [
+        ("home", "orchestrator"),
+        ("child", "sub-orchestrator"),
+        ("child", "implementer"),
+    ] {
+        let value: Value = serde_json::from_str(&success(
+            command(base)
+                .env("MX_HOME", base.join(home))
+                .env("MX_ROOT_HOME", base.join("home"))
+                .env("MX_TASK_ID", role)
+                .args(["skills", "list", "--json"])
+                .output()
+                .unwrap(),
+        ))
+        .unwrap();
+        assert_eq!(skill(&value, "linked")["enabled"], false);
+        assert!(!value.to_string().contains("Private body"));
+    }
+    assert_eq!(
+        skill(&list(base, &["enable", id]), "linked")["enabled"],
+        true
+    );
+    assert!(!base.join("child/config/skills.json").exists());
+    assert!(shared.join("SKILL.md").is_file());
+    assert!(success(command(base).args(["skills", "list"]).output().unwrap()).contains("enabled"));
+    assert!(
+        success(command(base).args(["skills", "--help"]).output().unwrap()).contains("disable")
+    );
+    for args in [
+        vec!["--bad"],
+        vec!["enable", "unknown"],
+        vec!["list", "--project", "missing"],
+    ] {
+        assert!(
+            !command(base)
+                .arg("skills")
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+}
+
+#[test]
+fn managed_provider_argv_and_imports_are_scoped_to_the_selected_home() {
+    let temp = fixture();
+    let base = temp.path();
+    let folder = create(base, "downloads", "travel");
+    fs::write(folder.join("resource.txt"), "companion").unwrap();
+    let source = create(base, "user/.agents/skills", "old");
+    let catalog = list(base, &["add", "downloads/travel"]);
+    assert_eq!(skill(&catalog, "travel")["source"], "custom");
+    let id = skill(&catalog, "old")["id"].as_str().unwrap();
+    list(base, &["disable", id]);
+    let runtime = base.join("runtime");
+    fs::write(runtime.join("AGENTS.md"), "fixture\n").unwrap();
+    for script in [
+        "mx-lock.sh",
+        "mx-native-observe.sh",
+        "mx-subagent-pretool-check.sh",
+        "mx-codex-idle.sh",
+        "mx-turnend-guard.sh",
+    ] {
+        let path = runtime.join("bin").join(script);
+        fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let real = base.join("provider");
+    fs::write(
+        &real,
+        r#"#!/bin/sh
+printf '%s\n' "$@" > "$MX_HOME/argv"
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--plugin-dir" ]; then
+      cat "$2/skills/travel/resource.txt" > "$MX_HOME/resource" || exit 1
+  fi
+  shift
+done
+sleep 0.08
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::create_dir_all(base.join("user/.codex")).unwrap();
+    let config = base.join("user/.codex/config.toml");
+    let original = "[[skills.config]]\nname='hidden'\nenabled=false\n[[skills.config]]\npath='/other/SKILL.md'\nenabled=false\n";
+    fs::write(&config, original).unwrap();
+    for (provider, key) in [
+        ("codex", "MX_REAL_CODEX"),
+        ("claude", "MX_REAL_CLAUDE"),
+        ("cursor", "MX_REAL_CURSOR_AGENT"),
+        ("pi", "MX_REAL_PI"),
+    ] {
+        success(
+            command(base)
+                .args(["launch-harness", provider])
+                .env(key, &real)
+                .env("MX_LAUNCH_VALIDATED", "1")
+                .output()
+                .unwrap(),
+        );
+        let argv = fs::read_to_string(base.join("home/argv")).unwrap();
+        match provider {
+            "codex" => {
+                assert!(argv.contains("skills.config=[") && argv.contains("/old/SKILL.md"));
+                assert!(argv.contains("hidden") && argv.contains("/other/SKILL.md"));
+            }
+            "pi" => assert!(
+                argv.contains("--no-skills")
+                    && argv.contains("--skill")
+                    && argv.contains("travel")
+                    && !argv.contains("/old/")
+            ),
+            _ => {
+                assert!(argv.contains("--plugin-dir"));
+                assert_eq!(
+                    fs::read_to_string(base.join("home/resource")).unwrap(),
+                    "companion"
+                );
+                fs::remove_file(base.join("home/resource")).unwrap();
+                if provider == "claude" {
+                    assert!(argv.contains("skillOverrides") && argv.contains("\"old\":\"off\""));
+                }
+            }
+        }
+    }
+    assert!(source.join("SKILL.md").is_file());
+    assert_eq!(fs::read_to_string(&config).unwrap(), original);
+    assert!(folder.join("resource.txt").is_file());
+}

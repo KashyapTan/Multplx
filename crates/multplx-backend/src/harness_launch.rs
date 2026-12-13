@@ -1388,6 +1388,16 @@ pub fn run(harness: &str, args: &[OsString]) -> i32 {
     }
     command.args(primary_args);
     command.args(&codex_bundle);
+    let skills = match multplx_core::skills::Catalog::primary(&root, &home)
+        .and_then(|catalog| catalog.project(harness, &root, None))
+    {
+        Ok(skills) => skills,
+        Err(message) => {
+            error(format_args!("cannot prepare managed skills: {message}"));
+            return 2;
+        }
+    };
+    command.args(&skills.arguments);
     if let Some(launch) = &managed {
         if let Err(message) = launch.configure(&mut command) {
             error(message);

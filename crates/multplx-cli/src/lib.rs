@@ -5476,6 +5476,26 @@ fn run_spawn(args: &[OsString]) -> i32 {
             )
             .map_err(|error_value| error_value.to_string())?;
         }
+        let (skill_projects, origin) = if request.private_home && request.output != "implementation"
+        {
+            (skills::registered(&request.home)?, None)
+        } else if let Some(project) = request.binding.as_ref().and_then(|b| b.project.as_ref()) {
+            (
+                vec![actor_worktree.clone()],
+                Some(project.canonical_path.clone()),
+            )
+        } else {
+            (Vec::new(), None)
+        };
+        let skill_scope =
+            serde_json::to_string(&(&skill_projects, &origin)).map_err(|e| e.to_string())?;
+        let projection = multplx_core::skills::Catalog::scoped(
+            &source_root,
+            &admission_record.root_home,
+            &skill_projects,
+            origin,
+        )?
+        .project(&request.harness, &actor_worktree, Some(&task_tmp))?;
         let claude_observer_settings = task_tmp.join("native-observer-claude.json");
         if request.harness == "claude" {
             let command = |event: &str| {
@@ -5484,12 +5504,15 @@ fn run_spawn(args: &[OsString]) -> i32 {
                     native_observer_word, event
                 )
             };
-            let settings = serde_json::json!({"hooks":{
+            let mut settings = serde_json::json!({"hooks":{
                 "SessionStart":[{"matcher":"startup|resume|clear","hooks":[{"type":"command","command":command("reconcile"),"timeout":5}]}],
                 "PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":format!("{merge_guard_word} --claude"),"timeout":10}]}],
                 "SubagentStart":[{"matcher":".*","hooks":[{"type":"command","command":command("start"),"async":true,"timeout":5}]}],
                 "SubagentStop":[{"matcher":".*","hooks":[{"type":"command","command":command("result"),"async":true,"timeout":5}]}]
             }});
+            if !projection.claude_overrides.is_empty() {
+                settings["skillOverrides"] = serde_json::json!(projection.claude_overrides);
+            }
             multplx_core::filesystem::atomic_replace(
                 &claude_observer_settings,
                 serde_json::to_string(&settings)
@@ -5543,10 +5566,20 @@ fn run_spawn(args: &[OsString]) -> i32 {
         })
         .collect::<Vec<_>>()
         .join(" ");
-        let brief_command = format!(
+        // Keep the accepted brief untouched and deliver runtime metadata in
+        // the same positional argument, never as a second queued message.
+        let mut brief_command = projection
+            .arguments
+            .iter()
+            .map(|argument| format!("{} ", launch_shell_word(argument)))
+            .collect::<String>();
+        brief_command.push_str(&format!(
             "\"$(MX_MULTICALL_EXPLICIT=1 {runtime_binary_word} operational-input encode launch-brief < {})\"",
             launch_path_word(&brief)?
-        );
+        ));
+        if !projection.context.is_empty() {
+            brief_command.push_str(&launch_shell_word(&projection.context));
+        }
         let launch_path = std::env::var_os("PATH");
         let mut common_environment = format!(
             "{} {} {} {} {} {} {} {} {} {} {}",
@@ -5562,6 +5595,8 @@ fn run_spawn(args: &[OsString]) -> i32 {
             launch_environment("MX_MULTICALL_EXPLICIT", "1"),
             worker_bridge_environment
         );
+        common_environment.push(' ');
+        common_environment.push_str(&launch_environment("MX_SKILL_SCOPE", &skill_scope));
         if request.private_home {
             common_environment.push(' ');
             common_environment.push_str(&private_home_environment(&request.home, &source_root)?);
