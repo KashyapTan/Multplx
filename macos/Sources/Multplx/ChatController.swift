@@ -1119,6 +1119,7 @@ final class ChatController: ObservableObject {
     /// Only identity fields, independent of activity updates and the current Pi leaf.
     var primarySessionID: String? { target?.thread ?? agentPrimaryBinding?.session ?? providerActivity?.source.session }
 
+    var primaryWorkingDirectory: String? { status.canSend ? target?.cwd : nil }
     var providerUsage: ProviderActivitySource.Usage? { providerActivity?.usage }
 
     var agentConsoleDestination: AgentConsoleDestination? {

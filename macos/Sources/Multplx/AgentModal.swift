@@ -14,6 +14,7 @@ struct AgentModal: View {
     let answer: (PortfolioAttention, String) async throws -> Void
     let focus: () -> Void
     let openTask: ((String) -> Void)?
+    var pathPasteboard: NSPasteboard = .general
 
     @EnvironmentObject private var controller: ChatController
     @Environment(PortfolioStore.self) private var store
@@ -345,8 +346,14 @@ struct AgentModal: View {
         ForEach(rows) { task in
             VStack(alignment: .leading, spacing: 12) {
                 Text(task.title).font(.system(size: 17, weight: .semibold)).textSelection(.enabled)
-                Text([task.project.name, task.statusLabel, task.briefRevision.map { "Brief revision \($0)" }]
-                    .compactMap { $0 }.joined(separator: " · ")).foregroundStyle(AstraStyle.muted)
+                HStack(spacing: 4) {
+                    Text(task.project.name)
+                    if let path = projectPath(task.project) {
+                        WorkspacePathButton(path: path, actionLabel: "Copy project path", pasteboard: pathPasteboard)
+                    }
+                    Text(["·", task.statusLabel, task.briefRevision.map { "· Brief revision \($0)" }]
+                        .compactMap { $0 }.joined(separator: " "))
+                }.foregroundStyle(AstraStyle.muted)
                 if let summary = task.summary, summary != task.title { Text(summary).textSelection(.enabled) }
                 if let scope = task.scope, scope != task.summary { Text(scope).textSelection(.enabled) }
                 ForEach(changed ? [] : model.byID[task.id]?.attention ?? []) { item in
@@ -393,8 +400,14 @@ struct AgentModal: View {
         Divider()
         if let parent = node.parentID.flatMap({ model.byID[$0] }) { fact("Parent", parent.title) }
         fact("Session", selection.session ?? node.native?.childID)
+        let context = model.taskContext(for: node)
+        if let project = context?.project {
+            folder(node.native == nil ? "Project" : "Parent project", name: project.name, path: projectPath(project))
+        } else if primary, let cwd = controller.primaryWorkingDirectory,
+                  let project = snapshot.projects.first(where: { $0.path == cwd || $0.checkouts.contains(cwd) }) {
+            folder("Project", name: project.name, path: cwd)
+        }
         if let task = node.task {
-            fact("Project", task.project.name)
             fact("Task", task.taskID)
             fact("Attempt", task.attemptID)
             fact("Workflow", task.workflowName)
@@ -404,11 +417,25 @@ struct AgentModal: View {
             fact("Last update", task.updatedAt?.formatted())
         }
         fact("Parent attempt", node.native?.attemptID)
-        HStack(spacing: 12) {
-            Text("Workspace").foregroundStyle(AstraStyle.muted).frame(width: 122, alignment: .leading)
-            WorkspacePathButton(path: node.task?.ownerHome ?? node.primary?.home ?? snapshot.home)
-        }
+        folder("Workspace", path: context?.ownerHome ?? node.primary?.home ?? snapshot.home)
         fact("Connection", node.primary?.reason)
+    }
+
+    private func projectPath(_ project: PortfolioProject) -> String? {
+        if let path = project.path { return path }
+        return snapshot.projects.first { $0.registered && $0.id == project.id && $0.checkouts.count <= 1 }?.path
+    }
+
+    private func folder(_ label: String, name: String? = nil, path: String?) -> some View {
+        HStack(spacing: 12) {
+            Text(label).foregroundStyle(AstraStyle.muted).frame(width: 122, alignment: .leading)
+            HStack(spacing: 4) {
+                if let name { Text(verbatim: name).textSelection(.enabled) }
+                if let path {
+                    WorkspacePathButton(path: path, actionLabel: "Copy \(label.lowercased()) path", pasteboard: pathPasteboard)
+                }
+            }
+        }
     }
 
     @ViewBuilder private func fact(_ label: String, _ value: String?) -> some View {
@@ -441,6 +468,14 @@ struct AgentModal: View {
 }
 
 extension GraphModel {
+    /// An observed child may reference the project of its recorded parent assignment.
+    func taskContext(for node: GraphNode) -> PortfolioTask? {
+        if let task = node.task { return task }
+        guard let child = node.native, let parent = byID[child.parentTaskKey]?.task,
+              child.attemptID == nil || child.attemptID == parent.attemptID else { return nil }
+        return parent
+    }
+
     /// A managed node owns its assignment and delegates its direct children.
     /// An observed native child has no task of its own.
     func assignments(for node: GraphNode) -> [PortfolioTask] {

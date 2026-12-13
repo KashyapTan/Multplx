@@ -13,14 +13,14 @@ private func agentSnapshot(_ fixture: ChatProviderFixture, provider: ChatHarness
       "portfolio":{"schema":"mx-portfolio.v1","tasks":[
         {"key":"\(home)#task:checkout","id":"checkout","role":"coordinator","title":"Checkout coordinator",
          "freshness":{"status":"fresh"},"observation":{"quality":"current","state":"running"},
-         "project":{"id":"shop","display_name":"Storefront"},"harness":"codex","state":"running",
+         "project":{"id":"shop","display_name":"Storefront","path":"/fixture/Apps/Storefront #7"},"harness":"codex","state":"running",
          "owner":{"home":"\(home)","state":"\(home)/state"},"brief":{"revision":1},
          "description":"Coordinate checkout validation and review the launch checklist.",
          "attempt":{"id":"coordinator","generation":1},
          "sessions":[{"provider":"tmux","endpoint":"%41","current":true,"attempt_id":"coordinator"}]},
         {"key":"\(home)/nested#task:review","id":"review","role":"reviewer","title":"Review checkout changes",
          "freshness":{"status":"fresh"},"observation":{"quality":"current","state":"running"},
-         "project":{"id":"shop","display_name":"Storefront"},"harness":"\(provider.rawValue)","state":"running",
+         "project":{"id":"shop","display_name":"Storefront","path":"/fixture/Apps/Storefront #7"},"harness":"\(provider.rawValue)","state":"running",
          "description":"Check that the new invoice payment option preserves the existing approval rules.",
          "owner":{"home":"\(home)/nested","state":"\(home)/nested/state","parent_id":"checkout","parent_home":"\(home)"},
          "brief":{"revision":2,"path":"/sample/brief.md"},"attempt":{"id":"review-session","generation":\(generation)},
@@ -93,6 +93,11 @@ private func writeAgentHistory(_ fixture: ChatProviderFixture, provider: ChatHar
     #expect(graph.assignments(for: coordinator).map(\.taskID) == ["checkout", "review"])
     #expect(graph.assignments(for: worker).map(\.taskID) == ["review"])
     #expect(graph.assignments(for: native).isEmpty)
+    #expect(graph.taskContext(for: root) == nil)
+    for node in [coordinator, worker, native] {
+        #expect(graph.taskContext(for: node)?.project.path == "/fixture/Apps/Storefront #7")
+    }
+    #expect(graph.taskContext(for: native)?.ownerHome == fixture.home.path + "/nested")
     #expect(native.chatRecipient == nil)
     #expect(worker.task?.artifacts.first?.title == "Accepted brief")
     let original = GraphAgentSelection(node: worker)
@@ -214,6 +219,43 @@ extension NativeSessionTests {
 }
 
 extension NativeSessionTests {
+    @Test @MainActor func agentModalCopiesExactProjectAndWorkspaceToSeparateActions() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let fixture = try ChatProviderFixture()
+        try await fixture.bind(webSocket: true)
+        let snapshot = try agentSnapshot(fixture)
+        let model = GraphModel(snapshot)
+        let worker = GraphAgentSelection(node: try #require(model.nodes.first { $0.role == "Reviewer" }))
+        let task = try #require(worker.node.task)
+        try writeAgentHistory(fixture, provider: .codex)
+        _ = try agentReceipt(fixture, task: task)
+        let controller = ChatController(environment: fixture.environment)
+        let store = PortfolioStore(preview: true)
+        controller.configure(home: fixture.home)
+        defer { controller.configure(home: nil) }
+        try #require(await chatEventually { controller.status == .ready })
+        let panel = AgentModal(selection: worker, current: worker.node, model: model, snapshot: snapshot,
+                               readOnly: false, stale: false, submitted: [], send: { _, _, _ in },
+                               answer: { _, _ in }, focus: {}, openTask: { _ in }, pathPasteboard: board)
+            .environmentObject(controller).environment(store)
+        let view = HostedView(panel, width: 868, height: 560)
+        defer { view.close() }
+        try await view.wait(for: "worker transcript") { worker.session != nil && !view.views(NSTextView.self).isEmpty }
+        try view.click(CGPoint(x: 710, y: 31))
+        try await view.wait(for: "details") { view.views(NSTextView.self).allSatisfy { !$0.isEditable } }
+        try await Task.sleep(for: .milliseconds(200))
+        try view.click(CGPoint(x: 266, y: 425))
+        try await view.wait(for: "project folder copied") {
+            board.string(forType: .string) == "/fixture/Apps/Storefront #7"
+        }
+        try view.click(CGPoint(x: 200, y: 535))
+        try await view.wait(for: "workspace copied") {
+            board.string(forType: .string) == fixture.home.path + "/nested"
+        }
+        try await fixture.stopOwner()
+    }
+
     @Test @MainActor func agentModalClicksDeliverToOriginalSessionAndRestoreUnsentContent() async throws {
         let fixture = try ChatProviderFixture()
         try await fixture.bind(webSocket: true)

@@ -272,6 +272,7 @@ extension ChatUITests {
                     sheet.buttons["agent-tab-details"].click()
                     let copyPath = sheet.buttons["copy-path"]
                     try require(copyPath, timeout: 4, message: "Details did not offer the workspace location")
+                    XCTAssertEqual(copyPath.label, "Copy workspace path")
                     XCTAssertFalse(sheet.staticTexts[home.path].exists)
                     prepareClipboard()
                     copyPath.click()

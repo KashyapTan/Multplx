@@ -87,6 +87,15 @@ final class MultplxUITests: WorkspaceUITestCase {
         assertCenteredNavigation(in: app)
         checkout.click()
 
+        let details = app.buttons["agent-tab-details"]
+        XCTAssertTrue(details.waitForExistence(timeout: 5))
+        details.click()
+        for label in ["Copy project path", "Copy workspace path"] {
+            let copy = app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
+            XCTAssertTrue(copy.waitForExistence(timeout: 3))
+        }
+        XCTAssertFalse(app.staticTexts["/sample/Projects/Commerce"].exists)
+        XCTAssertFalse(app.staticTexts["/sample/Multplx"].exists)
         let taskTab = app.buttons["agent-tab-tasks"]
         XCTAssertTrue(taskTab.waitForExistence(timeout: 5))
         taskTab.click()
