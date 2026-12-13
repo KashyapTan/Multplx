@@ -9,7 +9,7 @@ struct WorkspaceCommandResult {
 
 enum WorkspaceCommand {
     static func run(_ executable: URL, _ arguments: [String], environment: [String: String],
-                    timeout: Duration, timeoutMessage: String) async throws -> WorkspaceCommandResult {
+                    timeout: Duration, timeoutMessage: String, input: Data? = nil) async throws -> WorkspaceCommandResult {
         let operation = Task.detached(priority: .utility) {
             try Task.checkCancellation()
             // A descendant retaining a descriptor cannot delay reading an exited command's report.
@@ -20,7 +20,15 @@ enum WorkspaceCommand {
             process.arguments = arguments
             process.currentDirectoryURL = FileManager.default.temporaryDirectory
             process.environment = environment
-            process.standardInput = FileHandle.nullDevice
+            if let input {
+                // Stage stdin privately so writes cannot block on a full pipe or expose request data in argv.
+                let request = try captureFile()
+                try request.write(contentsOf: input)
+                try request.seek(toOffset: 0)
+                process.standardInput = request
+            } else {
+                process.standardInput = FileHandle.nullDevice
+            }
             process.standardOutput = output
             process.standardError = diagnostic
             try process.run()
