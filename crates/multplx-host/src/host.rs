@@ -23,6 +23,7 @@ use std::{
 
 mod actions;
 mod inspection;
+mod lifecycle;
 mod provider;
 mod setup;
 mod transport;
@@ -631,6 +632,9 @@ impl Host {
                 }
                 agent.provider = provider.clone();
                 agent.requested_model = Some(model.clone());
+            }
+            Command::EndSession { .. } | Command::Transfer { .. } => {
+                control = self.lifecycle(&mut next, req)?;
             }
             Command::Settings { action, .. } if main && action.is_read() => {
                 return self.inspect(req, target);
