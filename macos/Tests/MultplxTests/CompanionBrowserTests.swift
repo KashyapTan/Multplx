@@ -145,8 +145,13 @@ struct CompanionBrowserTests {
         page.visit()
         other.input = origin + "/two"
         other.visit()
-        try await host.wait(for: "both pages") { !page.loading && !other.loading }
+        // WKWebView can publish its title after the navigation delegate has
+        // received didFinish. Observe both signals on each independent tab.
+        try await host.wait(for: "both preview titles") {
+            !page.loading && !other.loading && page.view?.title == "First" && other.view?.title == "Second"
+        }
         #expect(page.error == nil)
+        #expect(other.error == nil)
         let view = try #require(page.view)
         let store = view.configuration.websiteDataStore
         let second = try #require(other.view)
@@ -170,7 +175,7 @@ struct CompanionBrowserTests {
         for address in [try await server.origin("localhost"), try await ipv6.origin("[::1]")] {
             page.input = address + "/two"
             page.visit()
-            try await host.wait(for: address) { !page.loading }
+            try await host.wait(for: address) { !page.loading && page.view?.title == "Second" }
             #expect(page.error == nil)
             #expect(page.view?.title == "Second")
         }
@@ -190,7 +195,9 @@ struct CompanionBrowserTests {
         defer { page.discard() }
         page.input = origin + "/attacks"
         page.visit()
-        try await host.wait(for: "same-origin reload handshake") { server.requests.contains("/live") && !page.loading }
+        try await host.wait(for: "same-origin reload handshake and page title") {
+            server.requests.contains("/live") && !page.loading && page.view?.title == "Isolated"
+        }
         #expect(page.view?.title == "Isolated")
         #expect(!server.requests.contains("/popup"))
         for path in ["/redirect", "/download", "/auth"] {
