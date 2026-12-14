@@ -1,0 +1,132 @@
+import SwiftUI
+
+/// The host verifies the lease and supplies the path, branch, base, HEAD and
+/// bounded tracked diff together. A project registration path is never used.
+struct ProjectWorkSnapshot {
+    private struct Artifact: Decodable, Sendable {
+        let evidenceID: String
+        let text: String
+        let truncated: Bool
+        enum CodingKeys: String, CodingKey {
+            case evidenceID = "evidence_id", text, truncated
+        }
+    }
+
+    let directory: URL
+    let summary: String
+    let truncated: Bool
+
+    @MainActor static func current(_ target: NativeTarget, host: NativeHostStore) -> Bool {
+        host.isReady && target.ownerID == host.snapshot?.ownerID && target.taskID != "main"
+            && host.snapshot?.agents.contains { $0.target == target && !$0.archived && $0.projectID != nil } == true
+    }
+
+    @MainActor static func read(_ target: NativeTarget, host: NativeHostStore) async throws -> Self {
+        guard current(target, host: host) else { throw NativeHostError.stale }
+        let reply: Artifact = try await host.request("read_work", NativeTargetPayload(target: target))
+        try Task.checkCancellation()
+        guard current(target, host: host) else { throw NativeHostError.stale }
+        let parts = reply.text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+        guard reply.evidenceID == "work", parts.count == 2, parts[1].hasPrefix("Branch "),
+              parts[0].hasPrefix("/"), parts[0].count > 1,
+              !parts[0].contains(where: { $0.isNewline }) else { throw NativeHostError.invalidFrame }
+        let directory = URL(filePath: String(parts[0]), directoryHint: .isDirectory)
+        guard directory.standardizedFileURL.path == parts[0] else { throw NativeHostError.invalidFrame }
+        return Self(directory: directory, summary: String(parts[1]), truncated: reply.truncated)
+    }
+
+    @MainActor static func reviewCleanup(_ target: NativeTarget, host: NativeHostStore) async throws -> String {
+        guard current(target, host: host) else { throw NativeHostError.stale }
+        let reply: NativeReceipt = try await host.request("cleanup", NativeTargetPayload(target: target))
+        guard current(target, host: host) else { throw NativeHostError.stale }
+        guard reply.status == "saved" else { throw WorkspaceFailure(reply.message) }
+        return reply.message
+    }
+}
+
+struct ProjectWorkReview: View {
+    @Environment(NativeHostStore.self) private var host
+    let target: NativeTarget
+    @State private var selected: NativeTarget?
+
+    var body: some View {
+        Button("Review work") { selected = target }
+            .disabled(!ProjectWorkSnapshot.current(target, host: host))
+            .sheet(isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } })) {
+                if let selected {
+                    ProjectWorkSheet(target: selected, host: host)
+                }
+            }
+    }
+}
+
+private struct ProjectWorkSheet: View {
+    let target: NativeTarget
+    let host: NativeHostStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var work: ProjectWorkSnapshot?
+    @State private var message: String?
+    @State private var busy = false
+
+    var body: some View {
+        let current = ProjectWorkSnapshot.current(target, host: host)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Review work").font(.headline)
+                Spacer()
+                if busy { ProgressView().controlSize(.small) }
+                Button("Refresh") { Task { await load() } }.disabled(!current || busy)
+                Button("Keep") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+            if !current {
+                Text("This assignment changed. Close the review and check the current agent.")
+            } else {
+                if let work {
+                    HStack {
+                        Text(work.directory.lastPathComponent).lineLimit(1)
+                        WorkspacePathButton(path: work.directory.path)
+                        Spacer()
+                        Button("Reveal work") { Task { await load(reveal: true) } }
+                        Button("Review cleanup") { Task { await cleanup() } }
+                    }.disabled(busy)
+                    Text("Cleanup review keeps all files. The diff excludes submodules and the contents of untracked files.")
+                        .foregroundStyle(AstraStyle.muted)
+                    if work.truncated { Text("Only part of the diff fits here. Reveal the folder to inspect the full changes.") }
+                    ScrollView([.horizontal, .vertical]) {
+                        Text(verbatim: work.summary).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                            .fixedSize().padding(12)
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity).astraCard()
+                }
+                if let message { Text(verbatim: message).textSelection(.enabled) }
+            }
+        }
+        .padding(20).frame(minWidth: 490, idealWidth: 700, minHeight: 280, idealHeight: 500)
+        .astraPanel().task { await load() }
+    }
+
+    private func load(reveal: Bool = false) async {
+        guard !busy else { return }
+        busy = true
+        message = nil
+        defer { busy = false }
+        do {
+            let fresh = try await ProjectWorkSnapshot.read(target, host: host)
+            if reveal {
+                guard fresh.directory == work?.directory else { throw NativeHostError.stale }
+                NSWorkspace.shared.activateFileViewerSelecting([fresh.directory])
+            }
+            work = fresh
+        } catch {
+            work = nil
+            message = error.localizedDescription
+        }
+    }
+
+    private func cleanup() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do { message = try await ProjectWorkSnapshot.reviewCleanup(target, host: host) }
+        catch { message = error.localizedDescription }
+    }
+}

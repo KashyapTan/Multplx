@@ -14,15 +14,26 @@ struct UsageReport: Decodable, Sendable {
         let hasTokens: Bool
         let hasTools: Bool
         let daily: [Day]
+        enum CodingKeys: String, CodingKey {
+            case id, source, status, note, plan, limits, daily
+            case hasTokens = "has_tokens", hasTools = "has_tools"
+        }
+
         var name: String { ChatHarness(rawValue: id)?.displayName ?? id }
     }
 
     struct Limit: Decodable, Sendable {
         let windowMinutes: Int
         let usedPercent: Double
-        let resetsAt: Date?
-        let observedAt: Date
-        var bucket: String? = nil
+        private let resetSeconds: Int64?
+        private let observedSeconds: Int64
+        var resetsAt: Date? { resetSeconds.map { Date(timeIntervalSince1970: Double($0)) } }
+        var observedAt: Date { Date(timeIntervalSince1970: Double(observedSeconds)) }
+
+        enum CodingKeys: String, CodingKey {
+            case windowMinutes = "window_minutes", usedPercent = "used_percent"
+            case resetSeconds = "resets_at", observedSeconds = "observed_at"
+        }
 
         var window: String {
             if windowMinutes.isMultiple(of: 1_440) { return "\(windowMinutes / 1_440)-day" }
@@ -42,33 +53,45 @@ struct UsageReport: Decodable, Sendable {
         let estimatedUsd: Double?
         let reportedUsd: Double?
         let tools: Int
+
+        enum CodingKeys: String, CodingKey {
+            case date, tools
+            case inputTokens = "input_tokens", outputTokens = "output_tokens"
+            case cacheReadTokens = "cache_read_tokens", cacheWriteTokens = "cache_write_tokens"
+            case totalTokens = "total_tokens", unpricedTokens = "unpriced_tokens"
+            case estimatedUsd = "estimated_usd", reportedUsd = "reported_usd"
+        }
+
+        // Leave headroom for the sum across all sources in a bounded host frame.
+        var valid: Bool {
+            [inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, totalTokens, unpricedTokens, tools]
+                .allSatisfy { (0...Int.max / 10_000).contains($0) }
+                && [estimatedUsd, reportedUsd].compactMap { $0 }.allSatisfy { (0...1e15).contains($0) }
+        }
     }
 
-    let generatedAt: Date
+    enum CodingKeys: String, CodingKey {
+        case generatedSeconds = "generated_at", days, providers
+    }
+
+    private let generatedSeconds: Int64
+    var generatedAt: Date { Date(timeIntervalSince1970: Double(generatedSeconds)) }
     let days: Int
     let providers: [Provider]
 
-    static func load(home: URL, days: Int, environment: [String: String], cursorCSV: URL? = nil) async throws -> Self {
-        var environment = environment
-        environment["MX_HOME"] = home.path
-        let executable = try PortfolioRuntime.defaultExecutable(environment: environment)
-        // An imported filename belongs only to the short-lived validation process.
-        environment["MX_USAGE_CURSOR_CSV"] = cursorCSV?.path
-        var arguments = ["usage", "--json", "--days", String(days)]
-        if cursorCSV != nil { arguments.append("--cursor-only") }
-        let result = try await WorkspaceCommand.run(executable, arguments,
-            environment: environment, timeout: .seconds(30),
-            timeoutMessage: "Reading usage timed out. Refresh to try again.")
-        guard result.status == 0 else {
-            throw WorkspaceFailure(result.diagnostic.isEmpty ? "Couldn’t read usage. Check the installed Multplx CLI." : result.diagnostic)
+    func validate(days requested: Int) throws {
+        guard days == requested, (1...365).contains(days),
+              (0...253_402_300_799).contains(generatedSeconds),
+              Set(providers.map(\.id)).count == providers.count,
+              providers.allSatisfy({ provider in
+                  ["codex", "claude", "cursor"].contains(provider.id)
+                      && provider.daily.count <= days
+                      && Set(provider.daily.map(\.date)).count == provider.daily.count
+                      && provider.daily.allSatisfy(\.valid)
+                      && provider.limits.allSatisfy { $0.windowMinutes > 0 && (0...100).contains($0.usedPercent) }
+              }) else {
+            throw WorkspaceFailure("The usage report was incomplete or invalid. Refresh to try again.")
         }
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        decoder.dateDecodingStrategy = .secondsSince1970
-        guard let report = try? decoder.decode(Self.self, from: result.output), report.days == days else {
-            throw WorkspaceFailure("Couldn’t read the usage report. Check the installed Multplx CLI.")
-        }
-        return report
     }
 
     func series(providerID: String?, period: Int, cursor: Provider? = nil) -> UsageSeries {
@@ -165,17 +188,35 @@ struct UsageAmounts {
 /// Keep the snapshot in memory across Settings visits. A wider query can
 /// answer shorter periods. Only aggregates survive an explicit CSV import.
 @MainActor @Observable final class UsageCache {
-    private struct Scope: Equatable {
+    struct Scope: Hashable {
         let home: URL
-        let paths: [String?]
+        let target: NativeTarget
+        let accounts: [[String?]]
         let utcDay: Int
 
-        init(home: URL, environment: [String: String]) {
-            self.home = home
-            paths = ["HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "CURSOR_CONFIG_DIR",
-                     "PI_CODING_AGENT_DIR", "MX_MACOS_EXECUTABLE"].map { environment[$0] }
+        @MainActor init?(host: NativeHostStore, home: URL?) {
+            guard home?.path == host.home.path, host.isReady, let snapshot = host.snapshot,
+                  let main = snapshot.main, !main.archived else { return nil }
+            self.home = host.home
+            target = main.target
+            accounts = snapshot.providers.map { [$0.id, $0.state, $0.account] }
             utcDay = Int(Date.now.timeIntervalSince1970 / 86_400)
         }
+    }
+
+    private struct Query: Encodable, Sendable {
+        struct Action: Encodable, Sendable {
+            let kind = "usage"
+            let days: Int
+            let cursorCSV: String?
+        }
+        let target: NativeTarget
+        let action: Action
+    }
+
+    private struct Reply: Decodable, Sendable {
+        let type: String
+        let value: UsageReport
     }
 
     private var scope: Scope?
@@ -185,8 +226,21 @@ struct UsageAmounts {
     func clear() { cached = nil }
     func clearImport() { imported = nil }
 
-    func load(home: URL, period: Int, environment: [String: String]) async throws -> UsageReport {
-        let current = Scope(home: home, environment: environment)
+    private func read(_ days: Int, host: NativeHostStore, scope expected: Scope, csv: URL? = nil) async throws -> UsageReport {
+        guard expected == Scope(host: host, home: expected.home), (1...365).contains(days) else {
+            throw NativeHostError.stale
+        }
+        let action = Query.Action(days: days, cursorCSV: csv?.path)
+        let reply: Reply = try await host.request("settings", Query(target: expected.target, action: action))
+        try Task.checkCancellation()
+        guard expected == scope, expected == Scope(host: host, home: expected.home) else { throw NativeHostError.stale }
+        guard reply.type == "settings" else { throw NativeHostError.invalidFrame }
+        try reply.value.validate(days: days)
+        return reply.value
+    }
+
+    func load(host: NativeHostStore, scope current: Scope, period: Int) async throws -> UsageReport {
+        guard current == Scope(host: host, home: current.home) else { throw NativeHostError.stale }
         if current != scope {
             clear()
             clearImport()
@@ -196,19 +250,16 @@ struct UsageAmounts {
         if let cached, cached.report.days >= days, cached.fetched.duration(to: .now) < .seconds(300) {
             return cached.report
         }
-        let report = try await UsageReport.load(home: home, days: days, environment: environment)
-        try Task.checkCancellation()
-        guard scope == current else { throw CancellationError() }
+        let report = try await read(days, host: host, scope: current)
         cached = (report, .now)
         return report
     }
 
-    func importCursor(_ csv: URL, home: URL, environment: [String: String]) async throws {
-        let current = Scope(home: home, environment: environment)
-        guard scope == current else { throw WorkspaceFailure("Refresh usage before importing.") }
-        let report = try await UsageReport.load(home: home, days: 90, environment: environment, cursorCSV: csv)
-        try Task.checkCancellation()
-        guard scope == current else { throw CancellationError() }
+    func importCursor(_ csv: URL, host: NativeHostStore, scope current: Scope) async throws {
+        guard current == scope, csv.isFileURL, csv.path.hasPrefix("/") else {
+            throw WorkspaceFailure("Refresh usage before importing a local file.")
+        }
+        let report = try await read(90, host: host, scope: current, csv: csv)
         guard report.providers.count == 1, let cursor = report.providers.first,
               cursor.id == "cursor", !cursor.daily.isEmpty else {
             throw WorkspaceFailure("No Cursor activity found in the last 90 days.")
