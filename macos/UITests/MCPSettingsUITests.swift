@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import XCTest
 
@@ -127,10 +128,17 @@ extension MultplxUITests {
         // The form can still be focused in the full path editor after choosing a file.
         // Check the reviewed executable independently from the persisted provider files.
         XCTAssertTrue(sheet.staticTexts["inert-server · Local command"].waitForExistence(timeout: 5))
-        let disclosure = sheet.descendants(matching: .any)
-            .matching(identifier: "Review command and arguments").firstMatch
+        let title = "Review command and arguments"
+        let disclosure = sheet.disclosureTriangles[title]
         XCTAssertTrue(disclosure.waitForExistence(timeout: 5))
-        disclosure.click()
+        // AppKit reports a frame that includes the title and extends outside the
+        // scroll view. Only the chevron at the visible leading edge toggles it.
+        let review = sheet.scrollViews.containing(.button, identifier: "copy-path").firstMatch
+        let visible = review.frame.intersection(disclosure.frame)
+        XCTAssertFalse(visible.isEmpty)
+        review.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+            dx: visible.minX - review.frame.minX + 5, dy: visible.midY - review.frame.minY
+        )).click()
         XCTAssertTrue(sheet.staticTexts["Argument 1"].waitForExistence(timeout: 5))
         XCTAssertFalse(sheet.staticTexts["Argument 2"].exists)
         // Saving used to clear the array while SwiftUI was still rendering these rows.

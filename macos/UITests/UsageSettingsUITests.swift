@@ -46,6 +46,7 @@ extension MultplxUITests {
         let quarter = sheet.buttons["usage-period-90"]
         reveal(quarter)
         quarter.click()
+        XCTAssertTrue(quarter.isSelected)
         expectTokens(120_000)
         sheet.buttons["Refresh usage"].click()
         let localOnly = sheet.staticTexts["Live Codex limits unavailable. Only local records are shown."]

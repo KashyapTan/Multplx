@@ -492,12 +492,14 @@ class WorkspaceUITestCase: XCTestCase {
     func revealSettingsControl(_ button: XCUIElement, in sheet: XCUIElement, paneAnchor: String,
                                file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(button.waitForExistence(timeout: 5), file: file, line: line)
-        guard !button.isHittable else { return }
+        // A clipped button under a fixed header can still report isHittable.
+        // Never click it through a different control in that header.
         let pane = sheet.scrollViews.containing(.button, identifier: paneAnchor).firstMatch
         XCTAssertTrue(pane.exists, file: file, line: line)
-        for _ in 0..<6 where !button.isHittable {
+        for _ in 0..<6 where !pane.frame.contains(button.frame) {
             pane.scroll(byDeltaX: 0, deltaY: button.frame.midY < pane.frame.midY ? 170 : -170)
         }
+        XCTAssertTrue(pane.frame.contains(button.frame), file: file, line: line)
         XCTAssertTrue(button.isHittable, file: file, line: line)
     }
 
