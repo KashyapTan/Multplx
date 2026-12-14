@@ -25,6 +25,7 @@ mod actions;
 mod inspection;
 mod lifecycle;
 mod provider;
+mod recovery;
 mod setup;
 mod transport;
 mod updates;
@@ -61,6 +62,8 @@ struct Chat {
     agent: Agent,
     queue: QueueState,
     execution: Option<provider::Dispatch>,
+    #[serde(default)]
+    recovery: Vec<recovery::Orphan>,
     permissions: Vec<Question>,
     #[serde(default)]
     routed: std::collections::BTreeSet<String>,
@@ -137,6 +140,7 @@ impl State {
                     agent,
                     queue: QueueState::new(MAIN),
                     execution: None,
+                    recovery: vec![],
                     permissions: vec![],
                     routed: Default::default(),
                     account: None,
@@ -320,6 +324,9 @@ impl Host {
             }
             for chat in state.chats.values_mut() {
                 let previous = chat.agent.target.clone();
+                if let Some(execution) = chat.execution.as_mut() {
+                    execution.lost.get_or_insert_with(|| previous.clone());
+                }
                 chat.agent.target.owner_id.clone_from(&lease.owner_id);
                 chat.agent.target.epoch = lease.epoch;
                 chat.queue.recover();
@@ -632,6 +639,9 @@ impl Host {
                 }
                 agent.provider = provider.clone();
                 agent.requested_model = Some(model.clone());
+            }
+            Command::Reconcile { .. } => {
+                message = self.reconcile(&mut next, req)?;
             }
             Command::EndSession { .. } | Command::Transfer { .. } => {
                 control = self.lifecycle(&mut next, req)?;
