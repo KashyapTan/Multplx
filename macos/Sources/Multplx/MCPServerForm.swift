@@ -55,18 +55,22 @@ struct MCPServerForm: View {
                 if panel.runModal() == .OK, let url = panel.url { draft.command = url.path }
             }
         }
-        ForEach(draft.arguments.indices, id: \.self) { index in
+        ForEach(Array(draft.arguments.enumerated()), id: \.element.id) { index, argument in
             HStack {
                 let label = "Argument \(index + 1)"
                 MCPLiteralInput(title: label, prompt: label, value: Binding(
-                    get: { draft.arguments.indices.contains(index) ? draft.arguments[index] : "" },
-                    set: { if draft.arguments.indices.contains(index) { draft.arguments[index] = $0 } }
-                ))
-                Button { draft.arguments.remove(at: index) } label: { AstraIcon("minus") }
+                    get: { draft.arguments.first { $0.id == argument.id }?.value ?? "" },
+                    set: { value in
+                        if let current = draft.arguments.firstIndex(where: { $0.id == argument.id }) {
+                            draft.arguments[current].value = value
+                        }
+                    }
+                )).accessibilityIdentifier("mcp-argument-\(index + 1)")
+                Button { draft.arguments.removeAll { $0.id == argument.id } } label: { AstraIcon("minus") }
                     .accessibilityLabel("Remove argument \(index + 1)")
             }
         }
-        Button { draft.arguments.append("") } label: { AstraLabel("Add argument", icon: "plus") }
+        Button { draft.arguments.append(.init()) } label: { AstraLabel("Add argument", icon: "plus") }
             .disabled(draft.arguments.count >= 64)
     }
 }

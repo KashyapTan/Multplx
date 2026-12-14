@@ -141,43 +141,45 @@ struct MCPSettingsPane: View {
             title("Add MCP server")
             ScrollView { MCPServerForm(draft: $model.draft) }
             controls("Review")
-        case .confirmAdd:
+        case .confirmAdd(let draft):
+            // SwiftUI may still render disclosure rows after the editable draft has been cleared.
+            // Render and submit the same immutable snapshot, including repeated argument values.
             title("Review server")
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     HStack {
-                        AstraIcon(model.draft.remote ? "network" : "square-terminal", size: 22)
+                        AstraIcon(draft.remote ? "network" : "square-terminal", size: 22)
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(model.draft.name).fontWeight(.semibold)
-                            if model.draft.remote {
-                                note(URLComponents(string: model.draft.address)?.host ?? "Remote server")
+                            Text(draft.name).fontWeight(.semibold)
+                            if draft.remote {
+                                note(URLComponents(string: draft.address)?.host ?? "Remote server")
                             } else {
-                                note((model.draft.command as NSString).lastPathComponent + " · Local command")
+                                note((draft.command as NSString).lastPathComponent + " · Local command")
                             }
                         }
-                        if !model.draft.remote, model.draft.command.hasPrefix("/") {
-                            WorkspacePathButton(path: model.draft.command, actionLabel: "Copy executable path")
+                        if !draft.remote, draft.command.hasPrefix("/") {
+                            WorkspacePathButton(path: draft.command, actionLabel: "Copy executable path")
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(16).astraCard()
-                    DisclosureGroup(model.draft.remote ? "Review URL" : "Review command and arguments") {
+                    DisclosureGroup(draft.remote ? "Review URL" : "Review command and arguments") {
                         VStack(alignment: .leading, spacing: 8) {
-                            if model.draft.remote {
-                                literal("URL", model.draft.address)
+                            if draft.remote {
+                                literal("URL", draft.address)
                             } else {
-                                literal("Executable", model.draft.command)
-                                ForEach(model.draft.arguments.indices, id: \.self) { index in
-                                    literal("Argument \(index + 1)", model.draft.arguments[index])
+                                literal("Executable", draft.command)
+                                ForEach(Array(draft.arguments.enumerated()), id: \.element.id) { index, argument in
+                                    literal("Argument \(index + 1)", argument.value)
                                 }
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
                     }
-                    let names = model.draft.providers.map(\.displayName).formatted()
+                    let names = draft.providers.map(\.displayName).formatted()
                     Text("Add to \(names) for your user account?").fontWeight(.medium)
                     Text("This includes the main agent, coordinators, workers and future sessions, even outside Multplx.")
-                    Text(model.draft.remote
+                    Text(draft.remote
                          ? "Only add servers you trust. The server receives data your agents send when using its tools."
                          : "Only add commands you trust. Providers can run this command with your account’s access.")
-                    reloadNote(model.draft.providers.map(\.rawValue))
+                    reloadNote(draft.providers.map(\.rawValue))
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             controls("Add server", back: true)

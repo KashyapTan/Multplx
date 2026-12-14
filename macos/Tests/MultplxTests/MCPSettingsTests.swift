@@ -46,7 +46,7 @@ private let liveFixture = MCPLiveSnapshot(servers: [
         return try #require(decoded as? [String: Any])
     }
     var draft = MCPDraft(name: "team-docs", address: "https://example.invalid/mcp", command: "/opt/local tool",
-                         arguments: ["--arg", "a b"])
+                         arguments: [.init("--arg"), .init("a b")])
     #expect(throws: WorkspaceFailure.self) { try draft.request(existing: ["Team_Docs"]) }
     for address in ["http://example.invalid", "https://user:password@example.invalid",
                     "https://example.invalid?secret", "https://example.invalid/#fragment"] {
@@ -62,7 +62,7 @@ private let liveFixture = MCPLiveSnapshot(servers: [
     let local = try payload(draft)
     #expect(local["url"] == nil)
     #expect(local["command"] as? String == draft.command)
-    #expect(local["args"] as? [String] == draft.arguments)
+    #expect(local["args"] as? [String] == draft.arguments.map(\.value))
     #expect(local["targets"] as? [String] == ["pi"])
     draft.targets = []
     #expect(throws: WorkspaceFailure.self) { try draft.request(existing: []) }
@@ -176,7 +176,7 @@ private let liveFixture = MCPLiveSnapshot(servers: [
         #expect(compact.host.bounds.width <= 565)
         small.show(.add)
         small.draft = MCPDraft(name: "local-docs", remote: false, command: "/private/test/server",
-                               arguments: ["--root", "/private/docs"])
+                               arguments: [.init("--root"), .init("/private/docs")])
         try await compact.wait(for: "local server form") {
             compact.views(NSTextField.self).contains { $0.stringValue == "local-docs" }
         }

@@ -102,11 +102,17 @@ struct MCPServerRow {
 }
 
 struct MCPDraft {
+    struct Argument: Identifiable {
+        let id = UUID()
+        var value: String
+        init(_ value: String = "") { self.value = value }
+    }
+
     var name = ""
     var remote = true
     var address = ""
     var command = ""
-    var arguments: [String] = []
+    var arguments: [Argument] = []
     var targets = Set(ChatHarness.allCases)
 
     var providers: [ChatHarness] { ChatHarness.allCases.filter { targets.contains($0) } }
@@ -127,6 +133,7 @@ struct MCPDraft {
             throw WorkspaceFailure("A server already uses this name. Choose a different one.")
         }
         guard !targets.isEmpty else { throw WorkspaceFailure("Choose at least one provider.") }
+        let args = arguments.map(\.value)
         if remote {
             guard address.utf8.count <= 2048, let url = URLComponents(string: address, encodingInvalidCharacters: false),
                   let host = url.host?.lowercased(), !host.isEmpty, url.user == nil, url.password == nil,
@@ -139,7 +146,7 @@ struct MCPDraft {
                   command.hasPrefix("/") || command.wholeMatch(of: #/[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}/#) != nil else {
                 throw WorkspaceFailure("Enter an executable name or an absolute path. Add each argument separately.")
             }
-            guard arguments.count <= 64, ([command] + arguments).allSatisfy({ value in
+            guard args.count <= 64, ([command] + args).allSatisfy({ value in
                 !value.isEmpty && value.utf8.count <= 4096 && value.rangeOfCharacter(from: .controlCharacters) == nil
                     && !value.hasPrefix("~/") && !value.contains("$") && !value.contains("`")
             }) else {
@@ -148,7 +155,7 @@ struct MCPDraft {
         }
         let data = try JSONEncoder().encode(Add(name: name, transport: remote ? "http" : "stdio",
             targets: providers.map(\.rawValue), url: remote ? address : nil,
-            command: remote ? nil : command, args: remote ? nil : arguments))
+            command: remote ? nil : command, args: remote ? nil : args))
         guard data.count <= 65_536 else { throw WorkspaceFailure("Shorten the server arguments and try again.") }
         return data
     }
@@ -162,7 +169,7 @@ struct MCPRefresh {
 
 @MainActor @Observable final class MCPSettingsModel {
     enum Screen {
-        case list, add, confirmAdd, remove(MCPInventory.Server), reload
+        case list, add, confirmAdd(MCPDraft), remove(MCPInventory.Server), reload
     }
     private let environment: [String: String]
     private var loadedHome: URL?
@@ -185,7 +192,7 @@ struct MCPRefresh {
         if case .list = screen { draft = MCPDraft() }
     }
 
-    private func addRequest(_ live: MCPLiveSnapshot) throws -> Data {
+    private func addRequest(_ draft: MCPDraft, live: MCPLiveSnapshot) throws -> Data {
         let targets = Set(draft.providers.map(\.rawValue))
         let configured = inventory?.servers.filter { server in
             server.managed || server.harnesses.contains { targets.contains($0.harness) }
@@ -206,15 +213,17 @@ struct MCPRefresh {
             var input: Data?
             var change = MCPRefresh()
             var notice: String?
+            var addedName: String?
             switch screen {
             case .list: verb = "list"
             case .add:
-                _ = try addRequest(live)
-                screen = .confirmAdd
+                _ = try addRequest(draft, live: live)
+                screen = .confirmAdd(draft)
                 return
-            case .confirmAdd:
+            case .confirmAdd(let draft):
                 verb = "add"
-                input = try addRequest(live)
+                input = try addRequest(draft, live: live)
+                addedName = draft.name
                 change.reloadCodex = draft.targets.contains(.codex)
                 notice = "Added \(draft.name)."
             case .remove(let server):
@@ -236,7 +245,7 @@ struct MCPRefresh {
             inventory = try await MCPInventory.run(verb, input: input, home: home, environment: environment)
             loadedHome = home
             if input != nil { search = "" }
-            expanded = verb == "add" ? inventory?.servers.firstIndex { $0.managed && $0.name == draft.name } : nil
+            expanded = inventory?.servers.firstIndex { $0.managed && $0.name == addedName }
             if let expanded, let server = inventory?.servers[expanded], let revision = server.revision,
                server.harnesses.contains(where: { $0.harness == "pi" && $0.status == "configured" }) {
                 change.piAdd = ["name": server.name, "revision": revision]
