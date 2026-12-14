@@ -21,7 +21,7 @@ final class CompanionGitHubReader {
     private let defaults: UserDefaults
     private var api: GitHubAPI?
     private var pendingTokens: GitHubTokens?
-    private var operation: Task<Void, Never>?
+    private(set) var operation: Task<Void, Never>?
     private var epoch = UUID()
     private var cache: [GitHubSnapshot.Key: GitHubSnapshot] = [:]
     private var watches: [GitHubPull: Watch] = [:]
