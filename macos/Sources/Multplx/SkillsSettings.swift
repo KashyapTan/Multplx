@@ -39,7 +39,8 @@ struct SkillsSettings: View {
                 if let message = model.error {
                     AstraLabel(message, icon: "circle-alert")
                         .font(.system(size: 13)).lineLimit(3).textSelection(.enabled)
-                        .accessibilityIdentifier("skills-error")
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel(message).accessibilityIdentifier("skills-error")
                         .help(message).padding(12).astraCard()
                 }
                 if let catalog = model.catalog {
@@ -189,6 +190,7 @@ private struct SkillSettingsRow: View {
                 .buttonStyle(.plain).astraSelection(false)
                 .multilineTextAlignment(.leading)
                 .accessibilityIdentifier("skills-row-" + skill.controlID)
+                .accessibilityLabel("\(title) from \(skill.sourceLabel). \(skill.description) \(skill.reason)")
                 .accessibilityValue(expanded ? "Expanded" : "Collapsed")
                 .accessibilityHint(expanded ? "Hide skill details" : "Show skill details")
                 WorkspacePathButton(path: skill.path, actionLabel: "Copy \(title) path", pasteboard: pasteboard)
@@ -222,8 +224,7 @@ private struct SkillSettingsRow: View {
     private var details: some View {
         VStack(alignment: .leading, spacing: 6) {
             if skill.available && !skill.providers.isEmpty {
-                AstraLabel((skill.enabled ? "Eligible providers · " : "Eligible providers if enabled · ") + skill.providerNames,
-                           icon: "network")
+                AstraLabel("Supported providers · " + skill.providerNames, icon: "network")
             }
             if !skill.nativeProviders.isEmpty {
                 Text("May also be discovered independently by \(skill.nativeProviderNames).")
