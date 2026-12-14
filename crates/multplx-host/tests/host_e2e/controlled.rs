@@ -79,8 +79,22 @@ impl Lab {
             .unwrap()
             .write_all(b"wrong digest")
             .unwrap();
-        host.reject(json!({"op":"adopt_provider","provider":"codex","path":bad,"target":target}));
-        host.accept(json!({"op":"adopt_provider","provider":"codex","path":peer,"target":target}));
+        for (id, path, expected) in [
+            ("mismatch", bad, "error"),
+            ("adopt", PathBuf::from(peer), "receipt"),
+        ] {
+            let request = json!({"id":id,"op":"adopt_provider","provider":"codex","path":path,"target":target});
+            let start = Instant::now();
+            loop {
+                let frame = host.ask(request.clone());
+                if frame["status"] != "pending" {
+                    assert_eq!(frame["type"], expected, "{frame}");
+                    break;
+                }
+                assert!(start.elapsed() < LIMIT, "adoption did not settle");
+                thread::sleep(STEP);
+            }
+        }
         assert_ne!(codex(&host.read("snapshot"))["state"], "connected");
         assert!(self.events().is_empty(), "adoption started a provider");
         host
@@ -598,4 +612,81 @@ fn external_provider_loss_during_a_held_edit_fences_recovery_without_replay() {
     assert_eq!(agent(&fresh, "main")["queue"][0]["text"], "keep this edit");
     assert_eq!(lab.inputs(), ["wait"]);
     next.quit();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn unread_provider_queue_page_prevents_even_loading_the_saved_thread() {
+    let lab = Lab::new();
+    let mut host = lab.connected();
+    host.queue("first");
+    host.idle();
+    let before = lab
+        .events()
+        .iter()
+        .filter(|e| e["event"] == "thread/queue/list")
+        .count();
+    lab.mark("foreign-queue");
+    host.queue("do not replay");
+    let blocked = host.until(|s| agent(s, "main")["paused"] == true);
+    let row = agent(&blocked, "main");
+    assert_eq!(row["queue"][0]["text"], "do not replay");
+    assert!(row["reason"].is_string());
+    let trace = lab.events();
+    assert!(
+        trace
+            .iter()
+            .filter(|e| e["event"] == "thread/queue/list")
+            .count()
+            > before
+    );
+    assert!(!trace.iter().any(|e| e["event"] == "thread/resume"));
+    assert_eq!(lab.inputs(), ["first"]);
+    host.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn restart_keeps_a_question_and_routes_one_correlated_answer() {
+    let lab = Lab::new();
+    let mut host = lab.connected();
+    host.main(batch("question"));
+    let pending = host.until(|s| {
+        s["questions"][0]["status"] == "pending" && agent(s, "leaf")["target"]["turn_id"].is_null()
+    });
+    let question = &pending["questions"][0];
+    assert_eq!(question["kind"], "question");
+    host.quit();
+    lab.no_children();
+    let mut next = lab.launch();
+    let hello = next.read("hello");
+    let latest = &hello["questions"][0];
+    assert_eq!(latest["id"], question["id"]);
+    assert_eq!(latest["status"], "pending");
+    assert_ne!(latest["target"]["owner_id"], question["target"]["owner_id"]);
+    for wrong in [&question["target"], main_target(&hello)] {
+        next.reject(
+            json!({"op":"answer","target":wrong,"question_id":question["id"],"text":"stale"}),
+        );
+    }
+    let answer = json!({"op":"answer","id":"answer-once","target":latest["target"],
+        "question_id":latest["id"],"text":"Monday"});
+    let accepted = next.accept(answer.clone());
+    let replied = next.until(|s| {
+        s["questions"][0]["status"] == "answered" && agent(s, "leaf")["target"]["turn_id"].is_null()
+    });
+    assert_eq!(next.accept(answer), accepted);
+    next.reject(
+        json!({"op":"answer","target":agent(&replied,"leaf")["target"],
+        "question_id":latest["id"],"text":"another answer"}),
+    );
+    assert_eq!(lab.inputs().len(), 2);
+    assert!(lab.inputs()[1].ends_with("Monday"));
+    let events = lab.events();
+    let sent: Vec<_> = events.iter().filter(|e| e["event"] == "input").collect();
+    assert_eq!(sent[0]["session"], sent[1]["session"]);
+    assert_ne!(sent[0]["turn"], sent[1]["turn"]);
+    next.quit();
+    lab.no_children();
 }

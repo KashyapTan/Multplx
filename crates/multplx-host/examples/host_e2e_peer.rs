@@ -25,6 +25,7 @@ fn notify(method: &str, params: Value) {
 
 struct Peer {
     controls: PathBuf,
+    cwd: PathBuf,
     writable: bool,
     loaded: bool,
     session: String,
@@ -57,7 +58,7 @@ impl Peer {
     fn thread(&self) -> Value {
         let status = if self.loaded { "idle" } else { "notLoaded" };
         json!({"id":self.session,"status":{"type":status},"modelProvider":"openai",
-            "cwd":env::current_dir().unwrap(),"turns":[]})
+            "cwd":self.cwd,"turns":[]})
     }
 
     fn history_path(&self) -> PathBuf {
@@ -74,7 +75,6 @@ impl Peer {
     fn handle(&mut self, request: Value) {
         let id = &request["id"];
         let p = &request["params"];
-        let cwd = env::current_dir().unwrap();
         let method = request["method"].as_str().unwrap_or("result");
         self.record(method, Value::Null);
         let result = match method {
@@ -82,13 +82,15 @@ impl Peer {
                 "codexHome":env::var("CODEX_HOME").unwrap()}),
             "initialized" => return,
             "config/read" => {
+                self.cwd = PathBuf::from(p["cwd"].as_str().unwrap());
+                assert!(self.cwd.is_absolute());
                 let mode = if self.writable {
                     "workspace-write"
                 } else {
                     "read-only"
                 };
                 json!({"config":{"agents":{"enabled":false},
-                    "projects":{(cwd.to_str().unwrap()):{"trust_level":"untrusted"}},
+                    "projects":{(self.cwd.to_str().unwrap()):{"trust_level":"untrusted"}},
                     "features":{"hooks":false,"apps":false,"plugins":false,"goals":false,
                         "multi_agent":false,"multi_agent_v2":false},
                     "model_provider":"openai","forced_login_method":"chatgpt",
@@ -119,13 +121,12 @@ impl Peer {
                 json!({"data":[],"nextCursor":null})
             }
             "thread/queue/list" => {
-                let queued = self.controls.join("foreign-queue").exists();
-                let data = if queued {
-                    json!([{"id":"foreign"}])
-                } else {
-                    json!([])
-                };
-                json!({"data":data,"nextCursor":null})
+                let cursor = self
+                    .controls
+                    .join("foreign-queue")
+                    .exists()
+                    .then_some("unseen-page");
+                json!({"data":[],"nextCursor":cursor})
             }
             "thread/turns/list" => json!({"data":self.history,"nextCursor":null}),
             "thread/read" => {
@@ -150,7 +151,7 @@ impl Peer {
                     json!({"type":"readOnly","networkAccess":false})
                 };
                 json!({"thread":self.thread(),"model":"fixture","modelProvider":"openai",
-                    "cwd":cwd,"runtimeWorkspaceRoots":[cwd],"instructionSources":[],
+                    "cwd":self.cwd,"runtimeWorkspaceRoots":[self.cwd],"instructionSources":[],
                     "approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":sandbox})
             }
             "turn/start" => return self.start(id, p),
@@ -183,6 +184,12 @@ impl Peer {
         reply(id, json!({"turn":turn}));
         notify("turn/started", json!({"threadId":self.session,"turn":turn}));
         match self.text.as_str() {
+            text if text.starts_with("Decision for ") => self.tool(
+                "mx_reply",
+                json!({
+                    "answer_message_id":p["clientUserMessageId"], "text":"Decision understood"
+                }),
+            ),
             "wait" => self.waiting = Some("finish-wait"),
             "fail" => self.finish("failed"),
             "ignore-stop" => (),
@@ -196,7 +203,7 @@ impl Peer {
                     "{}",
                     json!({"id":"approval","method":"item/commandExecution/requestApproval",
                     "params":{"threadId":self.session,"turnId":self.turn,"itemId":"cmd1",
-                    "command":"echo fixture","kind":"command","cwd":env::current_dir().unwrap(),
+                    "command":"echo fixture","kind":"command","cwd":self.cwd,
                     "availableDecisions":["accept","decline"]}})
                 );
             }
@@ -349,6 +356,7 @@ fn main() {
     let lease = File::create_new(controls.join(format!("live-{pid}"))).unwrap();
     lease.lock().unwrap();
     let mut peer = Peer {
+        cwd: PathBuf::new(),
         controls,
         writable: env::args().any(|arg| arg.contains("workspace-write")),
         loaded: false,
