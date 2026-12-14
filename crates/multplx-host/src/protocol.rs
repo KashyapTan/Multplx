@@ -121,6 +121,15 @@ pub enum Command {
         target: Target,
         provider: String,
     },
+    CancelLogin {
+        target: Target,
+        provider: String,
+        connect_id: String,
+    },
+    Settings {
+        target: Target,
+        action: SettingsAction,
+    },
     SetModel {
         target: Target,
         provider: String,
@@ -137,6 +146,45 @@ pub enum Command {
         target: Target,
         evidence_id: String,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SettingsAction {
+    Models,
+    SaveModels {
+        defaults: serde_json::Value,
+        expected: serde_json::Value,
+    },
+    Skills,
+    ImportSkill {
+        path: String,
+    },
+    SetSkill {
+        skill_id: String,
+        enabled: bool,
+    },
+    Mcp,
+    AddMcp {
+        server: serde_json::Value,
+    },
+    RemoveMcp {
+        name: String,
+        revision: String,
+    },
+    Usage {
+        days: u16,
+        cursor_csv: Option<String>,
+    },
+}
+
+impl SettingsAction {
+    pub fn is_read(&self) -> bool {
+        matches!(
+            self,
+            Self::Models | Self::Skills | Self::Mcp | Self::Usage { .. }
+        )
+    }
 }
 
 impl Command {
@@ -163,6 +211,8 @@ impl Command {
             | Self::AddProject { target, .. }
             | Self::SelectProject { target, .. }
             | Self::Connect { target, .. }
+            | Self::CancelLogin { target, .. }
+            | Self::Settings { target, .. }
             | Self::SetModel { target, .. }
             | Self::Batch { target, .. }
             | Self::Quit { target }
@@ -181,6 +231,10 @@ pub struct Frame {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Reply {
+    Settings {
+        id: String,
+        value: serde_json::Value,
+    },
     Snapshot {
         id: String,
         snapshot: Snapshot,
@@ -358,8 +412,17 @@ pub struct Evidence {
     pub target: Option<Target>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderInfo {
+    /// Ephemeral. Send only on the active connection. Never persist this URL.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub login_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connect_id: Option<String>,
     pub id: String,
     pub state: String,
     #[serde(default)]
@@ -373,6 +436,16 @@ pub struct Project {
     pub id: String,
     pub name: String,
     pub path: String,
+}
+
+impl std::fmt::Debug for ProviderInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderInfo")
+            .field("id", &self.id)
+            .field("state", &self.state)
+            .field("version", &self.version)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Request {

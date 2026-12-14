@@ -6,6 +6,9 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+host-fixtures = []
+
 [dependencies]
 multplx-domain = { path = "../multplx-domain" }
 rustix = { workspace = true, features = ["rand", "event"] }
