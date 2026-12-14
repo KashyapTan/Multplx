@@ -811,7 +811,7 @@ mod tests {
             );
         }
         assert!(
-            observe_endpoint("herdr", "default:w:p", None, true)
+            super::observe_endpoint("herdr", "default:w:p", None, true)
                 .unwrap_err()
                 .to_string()
                 .contains("unsupported")
