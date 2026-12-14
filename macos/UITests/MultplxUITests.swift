@@ -486,6 +486,21 @@ class WorkspaceUITestCase: XCTestCase {
         return app
     }
 
+    // Settings uses a separate scroll view for navigation. Scroll only the pane
+    // containing this control, and check the actual hit target on a compact display.
+    @MainActor
+    func revealSettingsControl(_ button: XCUIElement, in sheet: XCUIElement, paneAnchor: String,
+                               file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(button.waitForExistence(timeout: 5), file: file, line: line)
+        guard !button.isHittable else { return }
+        let pane = sheet.scrollViews.containing(.button, identifier: paneAnchor).firstMatch
+        XCTAssertTrue(pane.exists, file: file, line: line)
+        for _ in 0..<6 where !button.isHittable {
+            pane.scroll(byDeltaX: 0, deltaY: button.frame.midY < pane.frame.midY ? 170 : -170)
+        }
+        XCTAssertTrue(button.isHittable, file: file, line: line)
+    }
+
     @MainActor
     func chooseSettingsItem(_ name: String, in directory: String, app: XCUIApplication) {
         let open = app.buttons.matching(identifier: "OKButton").firstMatch

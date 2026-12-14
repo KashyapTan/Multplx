@@ -112,7 +112,6 @@ extension MultplxUITests {
         sheet.buttons["Add argument"].click()
         sheet.buttons["Choose…"].click()
         chooseSettingsItem("inert-server", in: root + "/commands", app: app)
-        XCTAssertTrue(sheet.staticTexts["inert-server"].waitForExistence(timeout: 5))
         let first = sheet.textFields["mcp-argument-1"]
         first.click()
         first.typeText("--verbose")
@@ -125,7 +124,11 @@ extension MultplxUITests {
 
         let submit = sheet.buttons["mcp-submit"]
         submit.click()
-        let disclosure = sheet.disclosureTriangles["Review command and arguments"]
+        // The form can still be focused in the full path editor after choosing a file.
+        // Check the reviewed executable independently from the persisted provider files.
+        XCTAssertTrue(sheet.staticTexts["inert-server · Local command"].waitForExistence(timeout: 5))
+        let disclosure = sheet.descendants(matching: .any)
+            .matching(identifier: "Review command and arguments").firstMatch
         XCTAssertTrue(disclosure.waitForExistence(timeout: 5))
         disclosure.click()
         XCTAssertTrue(sheet.staticTexts["Argument 1"].waitForExistence(timeout: 5))

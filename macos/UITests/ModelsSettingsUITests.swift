@@ -43,7 +43,8 @@ extension MultplxUITests {
         XCTAssertEqual(cursor.value as? String, "Signed out")
 
         sheet.buttons["models-provider-pi"].click()
-        let login = app.buttons["Sign in with ChatGPT"]
+        // The Touch Bar also mirrors this alert action.
+        let login = window.buttons["Sign in with ChatGPT"]
         XCTAssertTrue(login.waitForExistence(timeout: 5))
         login.click()
         let failed = feedback("Sign-in didn’t finish. Check your browser or update Pi, then try again.")
@@ -66,10 +67,11 @@ extension MultplxUITests {
             (role: "worker", provider: "Claude", model: "sonnet", effort: "Medium"),
             (role: "researcher", provider: "Codex", model: "gpt-5.4-mini", effort: "Low")
         ]
-        let cancel = app.buttons["models-cancel"]
-        let save = app.buttons["models-save"]
+        let cancel = window.buttons["models-cancel"]
+        let save = window.buttons["models-save"]
         for selection in selections {
             let row = sheet.buttons["models-edit-" + selection.role]
+            revealSettingsControl(row, in: sheet, paneAnchor: "models-edit-primary")
             row.click()
             choose("provider", selection.provider)
             if selection.role == "researcher" {
@@ -93,7 +95,9 @@ extension MultplxUITests {
         }
 
         // Discard an actual change, then force a new read from the workspace.
-        sheet.buttons["models-edit-primary"].click()
+        let primary = sheet.buttons["models-edit-primary"]
+        revealSettingsControl(primary, in: sheet, paneAnchor: "models-edit-primary")
+        primary.click()
         choose("effort", "Low")
         cancel.click()
         XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))

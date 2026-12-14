@@ -47,7 +47,11 @@ extension MultplxUITests {
         click("Register")
         XCTAssertTrue(sheet.staticTexts["1 registered"].waitForExistence(timeout: 10))
         XCTAssertFalse(error.exists)
-        XCTAssertFalse(sheet.staticTexts[path].exists)
+        // Dynamic fixture roots can exceed XCTest’s 128-character identifier limit.
+        let exposed = sheet.staticTexts.matching(NSPredicate(
+            format: "value == %@ OR label == %@", path, path
+        ))
+        XCTAssertEqual(exposed.count, 0)
         let copy = sheet.buttons.matching(NSPredicate(format: "label == %@", "Copy store-web path")).firstMatch
         XCTAssertTrue(copy.waitForExistence(timeout: 5))
         copy.click()
