@@ -6,24 +6,47 @@ struct WorkerChatTarget: Identifiable {
     var id: String { task.id }
 }
 
-/// Drafts belong to the controller's per-assignment shelf. Changing the
-/// displayed conversation neither submits a draft nor changes its recipient.
+/// A primary notice hides the worker immediately. The interrupted recipient
+/// stays separate from the visible composer and never authorizes a send.
 struct ChatSelection {
     private(set) var worker: WorkerChatTarget?
-    private(set) var showingWorker = false
+    private(set) var interruptedWorker: WorkerChatTarget?
+    private(set) var routeID = UUID()
     var hasWorkerDraft = false
-    var selectedWorker: WorkerChatTarget? { showingWorker ? worker : nil }
+    var selectedWorker: WorkerChatTarget? { worker }
 
     mutating func showPrimary() {
-        showingWorker = false
-        worker = nil
+        guard let worker else { return }
+        interruptedWorker = hasWorkerDraft ? worker : nil
+        self.worker = nil
+        routeID = UUID()
     }
 
-    @discardableResult
-    mutating func select(_ target: WorkerChatTarget) -> Bool {
-        guard target.task.nativeTarget != nil else { return false }
-        worker = target
-        showingWorker = true
+    /// SwiftUI can report disappearance after the next composer has mounted,
+    /// including a quick return to the same assignment.
+    mutating func reportDraft(_ present: Bool, route: UUID, primary: (Bool) -> Void) {
+        guard route == routeID else { return }
+        if worker != nil { hasWorkerDraft = present }
+        else { primary(present) }
+    }
+
+    @MainActor @discardableResult
+    mutating func select(_ target: WorkerChatTarget, in chat: ChatController? = nil) -> Bool {
+        guard let requested = target.task.nativeTarget, requested.taskID != "main" else { return false }
+        if let chat, chat.agent(for: requested)?.target != requested { return false }
+        let previous = worker ?? interruptedWorker
+        let original = previous?.task.nativeTarget
+        let returning = original?.belongsToAssignment(requested) == true
+        if hasWorkerDraft && !returning {
+            guard let original, let chat else { return false }
+            // A confirmed recovery can rotate the attempt and migrate its shelf.
+            let retained = chat.displayedAgent(for: original)?.target ?? original
+            guard chat.drafts.canLeave(retained) else { return false }
+        }
+        if worker == nil || !returning { routeID = UUID() }
+        worker = returning && hasWorkerDraft ? previous : target
+        interruptedWorker = nil
+        if !returning { hasWorkerDraft = chat?.drafts.hasInput(for: requested) == true }
         return true
     }
 }
@@ -47,6 +70,7 @@ struct ChatView: View {
     @Environment(\.openModelSettings) private var openModelSettings
     @Environment(\.displayScale) private var displayScale
     @State private var newTask = false
+    @State private var switchFailed = false
 
     private var worker: WorkerChatTarget? { selection.selectedWorker }
 
@@ -64,12 +88,12 @@ struct ChatView: View {
                     ContentUnavailableView("Assignment changed", systemImage: "person.crop.circle.badge.exclamationmark",
                                            description: Text("Select the current assignment in Agents to continue."))
                 } else {
+                    let route = selection.routeID
                     NativeChatConversation(controller: controller, agent: selected, writable: true,
                                            connections: providerConnections) { changed in
-                        if worker == nil { hasDraft = changed }
-                        else { selection.hasWorkerDraft = changed }
+                        selection.reportDraft(changed, route: route) { hasDraft = $0 }
                     }
-                    .id(selected?.id ?? "main")
+                    .id(route)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -77,6 +101,11 @@ struct ChatView: View {
         .background(AstraStyle.base)
         .foregroundStyle(AstraStyle.text)
         .sheet(isPresented: $newTask) { TaskCreationSheet() }
+        .alert("Couldn’t open this conversation", isPresented: $switchFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Check the latest assignment and make sure the previous draft is saved.")
+        }
     }
 
     private var header: some View {
@@ -123,7 +152,7 @@ struct ChatView: View {
                 .padding(.bottom, 1 / displayScale)
             ChatSidebar(snapshot: snapshot, selection: worker?.id, project: $project,
                         select: { target in
-                            if let target { selection.select(target) }
+                            if let target { switchFailed = !selection.select(target, in: controller) }
                             else { selection.showPrimary() }
                         }, showTask: onWorker, showAgents: showAgents, refresh: refresh) {
                 newTask = true

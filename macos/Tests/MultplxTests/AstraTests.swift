@@ -80,7 +80,9 @@ import Testing
 
 @Test @MainActor func primaryChatRoutesResetOnlyExplicitRecipientChanges() throws {
     let workspace = Workspace(demo: true)
-    let task = try #require(PortfolioSnapshot.preview.tasks.first)
+    let preview = try #require(PortfolioSnapshot.preview.tasks.first)
+    #expect(!workspace.chatSelection.select(WorkerChatTarget(task: preview, statePath: nil)))
+    let task = try #require(AgentFixture.portfolio().tasks.first)
     let target = WorkerChatTarget(task: task, statePath: nil)
     let selected = workspace.chatSelection.select(target)
     #expect(selected)
@@ -104,7 +106,7 @@ import Testing
 
 @Test @MainActor func primaryPromptPreservesWorkerDraftAndOriginalRecipient() throws {
     let workspace = Workspace(demo: true)
-    let tasks = PortfolioSnapshot.preview.tasks
+    let tasks = try AgentFixture.portfolio().tasks
     let first = WorkerChatTarget(task: try #require(tasks.first), statePath: "/original")
     let other = WorkerChatTarget(task: try #require(tasks.dropFirst().first), statePath: nil)
     let selected = workspace.chatSelection.select(first)
@@ -112,7 +114,10 @@ import Testing
     workspace.chatSelection.hasWorkerDraft = true
     workspace.openNotice(task: nil)
     #expect(workspace.chatSelection.selectedWorker == nil)
-    #expect(workspace.chatSelection.worker?.id == first.id)
+    #expect(workspace.chatSelection.worker == nil)
+    #expect(workspace.chatSelection.interruptedWorker?.id == first.id)
+    #expect(workspace.chatSelection.interruptedWorker?.task.nativeTarget == first.task.nativeTarget)
+    #expect(workspace.chatSelection.interruptedWorker?.statePath == "/original")
     #expect(workspace.chatSelection.hasWorkerDraft)
     let switched = workspace.chatSelection.select(other)
     #expect(!switched)
@@ -120,6 +125,7 @@ import Testing
     let returned = workspace.chatSelection.select(WorkerChatTarget(task: first.task, statePath: "/changed"))
     #expect(returned)
     #expect(workspace.chatSelection.selectedWorker?.statePath == "/original")
+    #expect(workspace.chatSelection.interruptedWorker == nil)
     workspace.chatSelection.hasWorkerDraft = false
     let switchedAfterClearingDraft = workspace.chatSelection.select(other)
     #expect(switchedAfterClearingDraft)

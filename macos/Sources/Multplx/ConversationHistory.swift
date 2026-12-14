@@ -6,8 +6,7 @@ struct ConversationHistory: View {
     let home: URL
     @ObservedObject var controller: ChatController
     let hasDraft: Bool
-    let revealChat: () -> Void
-    var select: (WorkerChatTarget?) -> Void = { _ in }
+    let select: (WorkerChatTarget?) -> Bool
     @Environment(\.dismiss) private var dismiss
     @State private var selection: String?
     @State private var search = ""
@@ -97,9 +96,11 @@ struct ConversationHistory: View {
             }
             worker = WorkerChatTarget(task: task, statePath: portfolio.statePath)
         }
+        guard select(worker) else {
+            error = "Check the latest assignment and make sure the previous draft is saved."
+            return
+        }
         dismiss()
-        revealChat()
-        select(worker)
     }
 }
 

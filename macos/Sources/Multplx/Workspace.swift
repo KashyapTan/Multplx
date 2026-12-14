@@ -123,9 +123,15 @@ extension PortfolioSnapshot {
         tab = .chat
     }
 
-    func showConversation(_ worker: WorkerChatTarget?) {
-        guard let worker else { return showPrimaryChat() }
-        if chatSelection.select(worker) { tab = .chat }
+    @discardableResult
+    func showConversation(_ worker: WorkerChatTarget?) -> Bool {
+        guard let worker else {
+            showPrimaryChat()
+            return true
+        }
+        guard chatSelection.select(worker, in: chat) else { return false }
+        tab = .chat
+        return true
     }
 
     func openNotice(task key: String?) {
@@ -353,7 +359,7 @@ private struct WorkspaceView: View {
             case .conversations:
                 if let home = workspace.home {
                     ConversationHistory(home: home, controller: workspace.chat, hasDraft: hasAnyDraft,
-                                        revealChat: workspace.showPrimaryChat, select: workspace.showConversation)
+                                        select: workspace.showConversation)
                 }
             }
         }

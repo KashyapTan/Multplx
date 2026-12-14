@@ -36,6 +36,17 @@ import Observation
         chats[old] = nil
     }
 
+    func hasInput(for target: NativeTarget) -> Bool {
+        chats[ChatDraftKey(target)]?.hasSavedInput == true
+    }
+
+    /// Only consult the shelf that already owns this assignment. Creating a
+    /// new empty draft here would conceal a missing or unbound recipient.
+    func canLeave(_ target: NativeTarget) -> Bool {
+        let key = ChatDraftKey(target)
+        return chats[key]?.canLeave(key) == true
+    }
+
     func drafts(for target: NativeTarget?) -> ChatDrafts {
         guard let target else { return startup }
         let key = ChatDraftKey(target)
@@ -161,6 +172,14 @@ private struct ChatDraftKey: Codable, Hashable {
 
     fileprivate var hasSavedInput: Bool {
         draft.hasContent || draft.unconfirmed || edit != nil || !alternates.isEmpty
+    }
+
+    fileprivate func canLeave(_ key: ChatDraftKey) -> Bool {
+        guard let storage, storage.key == key, storageProblem == nil else { return false }
+        // A send can finish while the worker is hidden and remove its draft.
+        guard hasSavedInput else { return !current.busy && !managing }
+        return Self.isPrivate(storage.file.deletingLastPathComponent(), type: S_IFDIR)
+            && Self.isPrivate(storage.file, type: S_IFREG)
     }
 
     fileprivate func move(to key: ChatDraftKey, directory: URL) throws {
