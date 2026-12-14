@@ -1,6 +1,9 @@
 //! Scripted app-server for the private-host integration tests. No provider,
 //! network, shell, credentials or application-state access. Only runs after
 //! adoption under a disposable workspace with a private sibling control dir.
+//! For a delayed nested handoff, mark omit-defaults, hold-leaf-after-done
+//! and deliver-leaf, then release finish-scope before finish-leaf. After the
+//! leaf-held record, settle-leaf lets the terminal event reach the host.
 
 use serde_json::{Value, json};
 use std::{
@@ -102,7 +105,12 @@ impl Peer {
                 json!({"account":null,"requiresOpenaiAuth":true})
             }
             "account/read" => json!({"account":{"type":"chatgpt","email":"user@example.invalid",
-                "planType":"plus"},"userId":"u1","requiresOpenaiAuth":true}),
+                "planType":"plus","workspaceName":"Personal"},"userId":"u1","requiresOpenaiAuth":true,
+                 "workspaceRouting":{"chatgptAccountId":"personal-1"}}),
+            "account/logout" => {
+                File::create(self.controls.join("signed-out")).unwrap();
+                json!({})
+            }
             "account/login/start" => {
                 self.login = true;
                 json!({"type":"chatgpt","loginId":"login1",
@@ -113,9 +121,10 @@ impl Peer {
                 json!({"status":"canceled"})
             }
             "model/list" => json!({"data":[{"model":"fixture","hidden":false,"isDefault":true,
+                "inputModalities":["text","image"],
                 "supportedReasoningEfforts":[{"reasoningEffort":"medium"}]}],"nextCursor":null}),
             "account/rateLimits/read" => {
-                json!({"ordinaryUsageAllowed":true,"rateLimits":{"primary":{"usedPercent":10}}})
+                json!({"ordinaryUsageAllowed":true,"accountId":"personal-1","rateLimits":{"primary":{"usedPercent":10}}})
             }
             "thread/loaded/list" | "thread/backgroundTerminals/list" => {
                 json!({"data":[],"nextCursor":null})
@@ -177,13 +186,31 @@ impl Peer {
         assert_eq!(p["threadId"], self.session);
         self.text = p["input"][0]["text"].as_str().unwrap().to_owned();
         self.record("input", json!(self.text));
+        for attachment in p["input"].as_array().unwrap().iter().skip(1) {
+            let observed = match attachment["type"].as_str() {
+                Some("text") => attachment["text"].clone(),
+                Some("image") => attachment["url"].clone(),
+                _ => panic!("unexpected input type"),
+            };
+            self.record("attachment", observed);
+        }
         if self.text == "no-ack" {
             return;
         }
         let turn = json!({"id":self.turn,"status":"inProgress"});
         reply(id, json!({"turn":turn}));
         notify("turn/started", json!({"threadId":self.session,"turn":turn}));
+        notify(
+            "thread/tokenUsage/updated",
+            json!({"threadId":self.session, "turnId":self.turn,
+            "tokenUsage":{"total":{"inputTokens":12,"outputTokens":3}}}),
+        );
         match self.text.as_str() {
+            text if self.controls.join("deliver-leaf").exists()
+                && text.contains("Research complete") =>
+            {
+                self.tool("mx_inspect", json!({}))
+            }
             text if text.starts_with("Decision for ") => self.tool(
                 "mx_reply",
                 json!({
@@ -220,11 +247,13 @@ impl Peer {
     }
 
     fn delegate(&mut self, id: &str, role: &str, text: &str) {
-        self.tool(
-            "mx_delegate",
-            json!({"items":[{"id":id,"name":id,"role":role,
-            "text":text,"provider":"codex","model":"fixture"}]}),
-        );
+        let mut item = json!({"id":id,"name":id,"role":role,"text":text});
+        if !self.controls.join("omit-defaults").exists() {
+            item["provider"] = json!("codex");
+            item["model"] = json!("fixture");
+        }
+        self.record("delegate", item.clone());
+        self.tool("mx_delegate", json!({"items":[item]}));
     }
 
     fn tool(&mut self, name: &str, arguments: Value) {
@@ -260,8 +289,32 @@ impl Peer {
         let call = self.call.take().unwrap();
         assert_eq!(id, &call);
         self.record("tool-result", result.clone());
+        if call.ends_with("mx_deliver") {
+            // One attempt per incoming notice. Never poll or resend on failure.
+            self.record("delivery", result["success"].clone());
+            self.finish("completed");
+            return;
+        }
         assert_eq!(result["success"], true);
-        if call.ends_with("mx_delegate") {
+        if call.ends_with("mx_inspect") {
+            let payload: Value =
+                serde_json::from_str(result["contentItems"][0]["text"].as_str().unwrap()).unwrap();
+            let leaf = payload["agents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|agent| agent["task"] == "leaf" && agent["binding"].is_string())
+                .unwrap();
+            self.tool(
+                "mx_deliver",
+                json!({"binding":leaf["binding"],"text":"Accepted leaf research"}),
+            );
+        } else if call.ends_with("mx_report_status")
+            && self.controls.join("hold-leaf-after-done").exists()
+        {
+            self.record("leaf-held", Value::Null);
+            self.waiting = Some("settle-leaf");
+        } else if call.ends_with("mx_delegate") {
             self.waiting = Some(if self.text == "delegate" {
                 "finish-main"
             } else {
