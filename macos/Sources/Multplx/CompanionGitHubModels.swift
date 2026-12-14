@@ -2,7 +2,7 @@ import Foundation
 
 enum GitHubError: Error, Equatable, LocalizedError {
     case configuration, device, expired, denied, signIn, keychain, server, missing, sso
-    case privileges, installation, invalid, offline, moved, rate(Date), busy
+    case privileges, installation, invalid, offline, moved, rate(Date)
 
     var errorDescription: String? {
         switch self {
@@ -21,7 +21,6 @@ enum GitHubError: Error, Equatable, LocalizedError {
         case .offline: "Couldn’t reach GitHub. Check the network, VPN and certificate trust."
         case .moved: "The PR head changed during refresh. Refresh again for the new commit."
         case .rate(let time): "GitHub rate limited requests. Retry after \(time.formatted())."
-        case .busy: "Another GitHub request is in progress. Try again shortly."
         }
     }
 }
@@ -117,7 +116,12 @@ struct GitHubPull: Hashable, Sendable {
         pattern: #"(?i)(?<![a-z0-9_./@:-])(?:https://[a-z0-9.-]+/[a-z0-9-]+/[\w.-]+/pull/|[a-z0-9-]+/[\w.-]+#)[1-9][0-9]*(?![\w-])"#
     )
 
+    static func ambiguous(in text: String) -> Bool {
+        text.contains("#") && text.range(of: #"(?i)(?:^|\s)(?:PR\s*)?#[1-9][0-9]*\b"#, options: .regularExpression) != nil
+    }
+
     static func links(in text: String, site: GitHubSite?) -> [Self] {
+        guard text.contains("#") || text.contains("/pull/") else { return [] }
         let snippet = String(text.suffix(16_384))
         let matches = pattern?.matches(in: snippet, range: NSRange(snippet.startIndex..., in: snippet)) ?? []
         return matches.suffix(30).compactMap { match in

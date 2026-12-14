@@ -50,7 +50,7 @@ struct CompanionGitHubView: View {
             identity(connected)
             Button("Disconnect", role: .destructive) { reader.disconnect() }
             Link("Review or revoke on GitHub", destination: connected.account.registration.site.origin
-                .appending(path: "settings/installations"))
+                .appending(path: "settings/apps/authorizations"))
         } else if reader.removal != nil {
             Text("Local credentials still need removal.")
             Button("Retry Keychain removal") { reader.disconnect() }.disabled(reader.busy)
@@ -142,6 +142,10 @@ struct CompanionGitHubCards: View {
                     GitHubCard(workspace: workspace, pull: item.id, target: item.target)
                 }
             }.accessibilityIdentifier("github-pull-requests")
+        } else if !summary, let message = agent?.messages.last, GitHubPull.ambiguous(in: message.text) {
+            Button("Which repository? Enter owner/repo#number in GitHub…") {
+                workspace.showGitHubPanel()
+            }.buttonStyle(.link)
         }
     }
 }

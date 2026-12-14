@@ -101,6 +101,8 @@ struct CompanionGitHubTests {
         #expect(Set(refs).count == 3)
         #expect(refs.first?.url.absoluteString == "https://github.com/team/project/pull/23")
         #expect(GitHubPull("#23", site: cloud.site) == nil)
+        #expect(GitHubPull.ambiguous(in: "Review PR #23"))
+        #expect(!GitHubPull.ambiguous(in: "repo/project#23"))
         #expect(GitHubPull("team/..#23", site: cloud.site) == nil)
         #expect(GitHubPull("https://x@github.com/team/project/pull/23") == nil)
         #expect(GitHubPull("https://github.com/team/%2e%2e/pull/23") == nil)
@@ -289,13 +291,13 @@ struct CompanionGitHubTests {
         #expect(reader.issue == .moved)
         #expect(reader.snapshot(pull) == nil)
         #expect(removed == delivered)
-        await peer.append(reading() + [response("",401)])
+        await peer.append(reading() + [response("",403, ["x-github-sso": "required"])])
         reader.refresh(pull)
         await reader.operation?.value
         #expect(reader.snapshot(pull) != nil && !reader.stale.contains(pull))
         reader.refresh(pull)
         await reader.operation?.value
-        #expect(reader.issue == .signIn)
+        #expect(reader.issue == .sso)
         #expect(reader.snapshot(pull) == nil && !reader.watching(pull))
 
         let gate = AsyncStream<Void>.makeStream()
@@ -303,7 +305,12 @@ struct CompanionGitHubTests {
         await peer.suspendNext(gate.continuation)
         reader.refresh(pull)
         let inflight = reader.operation
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(5))
+            gate.continuation.finish()
+        }
         for await _ in gate.stream { break }
+        timeout.cancel()
         reader.disconnect()
         await reader.operation?.value
         await peer.release()
@@ -323,12 +330,65 @@ struct CompanionGitHubTests {
         await peer.suspendNext(gate.continuation)
         reader.signIn(try registration())
         let inflight = reader.operation
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(5))
+            gate.continuation.finish()
+        }
         for await _ in gate.stream { break }
+        timeout.cancel()
         reader.cancel()
         await peer.release()
         await inflight?.value
         #expect(reader.device == nil && reader.candidate == nil && !reader.busy)
         #expect(await vault.entries.isEmpty)
         #expect(await peer.requests.count == 1)
+    }
+
+    @Test @MainActor func savedAccountsDoNotShareDetailsAfterRevocation() async throws {
+        let suite = "Multplx.Reader.Test." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let vault = Vault()
+        let peer = Peer([])
+        let reader = CompanionGitHubReader(vault: vault, transport: peer, defaults: defaults)
+        var keys = Set<GitHubSnapshot.Key>()
+        for (host, id) in [("github.com",74), ("github.com",75), ("team.ghe.com",74)] {
+            let registration = try registration(host)
+            let account = GitHubAccount(registration: registration, id: UInt64(id))
+            let (pr, _, _) = try sample(registration)
+            let profile = response(user.replacingOccurrences(of: "74", with: String(id)))
+            let access = "ghu_fixture_\(id)"
+            defaults.set(String(id), forKey: "GitHubReader.\(host)/\(registration.client)")
+            await vault.replace(.init(access: access), for: account)
+            var rows = reading()
+            rows[0] = profile
+            await peer.append([profile, response(permissions)] + rows + [response("",401)])
+            reader.signIn(registration, resume: true)
+            await reader.operation?.value
+            #expect(reader.candidate?.account == account)
+            reader.confirm()
+            await reader.operation?.value
+            #expect(reader.snapshot(pr) == nil)
+            reader.refresh(pr)
+            await reader.operation?.value
+            let snapshot = try #require(reader.snapshot(pr))
+            #expect(snapshot.key.account == account)
+            keys.insert(snapshot.key)
+            reader.refresh(pr)
+            await reader.operation?.value
+            #expect(reader.connection == nil && reader.snapshot(pr) == nil && reader.saved(registration) == nil)
+            #expect(reader.issue == .signIn)
+            #expect(await vault.entries.isEmpty)
+        }
+        #expect(keys.count == 3)
+    }
+
+    @Test func invalidRefreshNeverRequestsMoreAccess() async throws {
+        let peer = Peer([response(#"{"error":"bad_refresh_token"}"#)])
+        let api = GitHubAPI(try registration(), transport: peer)
+        let pair = GitHubTokens(access: "ghu_fixture", refresh:"ghr_test", refreshExpires: Date().addingTimeInterval(60))
+        await #expect(throws: GitHubError.signIn) { try await api.renew(pair) }
+        let requests = await peer.requests
+        #expect(requests.count == 1 && requests.first?.url?.path == "/login/oauth/access_token")
     }
 }

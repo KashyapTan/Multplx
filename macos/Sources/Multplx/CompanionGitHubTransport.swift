@@ -111,7 +111,7 @@ actor GitHubAPI {
             || (reply.code == 403 && String(decoding: reply.payload.prefix(512), as: UTF8.self)
                 .localizedCaseInsensitiveContains("rate limit")) {
             let reset = headers["x-ratelimit-remaining"] == "0" ? Double(headers["x-ratelimit-reset"] ?? "") : nil
-            let interval = Double(headers["retry-after"] ?? "") ?? reset.map { $0 - now().timeIntervalSince1970 } ?? 60
+            let interval = max(Double(headers["retry-after"] ?? "") ?? 0, (reset ?? 0) - now().timeIntervalSince1970)
             let date = now().addingTimeInterval(interval.isFinite && interval > 0 ? interval : 60)
             until = date
             if reply.code >= 400 { throw GitHubError.rate(date) }
@@ -221,7 +221,8 @@ actor GitHubAPI {
     func renew(_ pair: GitHubTokens) async throws -> GitHubTokens {
         guard let token = pair.refresh, let expiry = pair.refreshExpires, expiry > now() else { throw GitHubError.signIn }
         let refreshed = try await authorize(["refresh_token": token, "grant_type": "refresh_token"])
-        guard refreshed.refreshToken != nil, refreshed.refreshToken != token else { throw GitHubError.signIn }
+        guard refreshed.error == nil, refreshed.refreshToken != nil, refreshed.refreshToken != token,
+              refreshed.expiresIn != nil else { throw GitHubError.signIn }
         return try self.pair(refreshed)
     }
 }

@@ -71,6 +71,14 @@ final class CompanionGitHubReader {
                 let failure = error as? GitHubError ?? .invalid
                 issue = failure
                 switch failure {
+                case .signIn, .privileges:
+                    clearDetails()
+                    if let account = connection?.account {
+                        connection = nil
+                        api = nil
+                        do { try await forget(account) }
+                        catch { issue = .keychain }
+                    }
                 case .offline, .rate:
                     stale.formUnion(cache.keys.map(\.pull))
                 case .moved:
@@ -163,12 +171,15 @@ final class CompanionGitHubReader {
         clearDetails()
         api = nil
         selected = nil
-        start { [self] in
-            try await vault.remove(account)
-            try Task.checkCancellation()
-            defaults.removeObject(forKey: index(account.registration))
-            removal = nil
-        }
+        start { [self] in try await forget(account) }
+    }
+
+    private func forget(_ account: GitHubAccount) async throws {
+        removal = account
+        try await vault.remove(account)
+        try Task.checkCancellation()
+        defaults.removeObject(forKey: index(account.registration))
+        removal = nil
     }
 
     private func discard(_ pull: GitHubPull) {
@@ -232,7 +243,8 @@ final class CompanionGitHubReader {
               let head = watch.head, cache[head] != nil, connection?.account == head.account,
               workspace.host.snapshot?.agents.contains(where: {
                   let target = $0.target
-                  return target.homeID == watch.target.homeID && target.conversationID == watch.target.conversationID
+                  return target.generation == watch.target.generation
+                      && target.homeID == watch.target.homeID && target.conversationID == watch.target.conversationID
                       && target.taskID == watch.target.taskID && target.attemptID == watch.target.attemptID
                       && target.revision == watch.target.revision
               }) == true else { return true }
