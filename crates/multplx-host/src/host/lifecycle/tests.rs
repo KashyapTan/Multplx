@@ -327,7 +327,7 @@ fn cancellation_recovery_only_moves_proven_internal_unsent_items_once() {
         let host = open(&tmp);
         let state = host.store.state();
         let chat = &state.chats[&target.conversation_id];
-        assert_eq!(chat.queue.items(), [held.clone()]);
+        assert_eq!(chat.queue.items().as_slice(), std::slice::from_ref(&held));
         assert!(state.idle(&chat.agent.target).is_err());
         assert_eq!(chat.agent.messages.len(), 1);
         assert_eq!(chat.agent.messages[0].status, "cancelled");
