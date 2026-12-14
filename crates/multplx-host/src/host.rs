@@ -26,6 +26,7 @@ mod inspection;
 mod lifecycle;
 mod provider;
 mod recovery;
+mod servers;
 mod setup;
 mod skills;
 mod transport;

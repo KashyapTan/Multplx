@@ -12,6 +12,8 @@ use std::{collections::BTreeSet, thread};
 
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub(super) struct Dispatch {
+    #[serde(default)]
+    pub(super) servers: servers::Servers,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) actual_model: Option<String>,
     #[serde(default)]
@@ -41,7 +43,7 @@ pub(super) enum Update {
     Observed(String, Observation),
     Prepared(Box<(Target, Result<Projects, String>)>),
     Setup(setup::Finished),
-    Inspection(String, Result<Reply, String>),
+    Inspection(String, bool, Result<Reply, String>),
 }
 
 impl Chat {
@@ -203,7 +205,7 @@ impl Host {
     pub(super) fn launch(
         &mut self,
         target: Target,
-        config: Config,
+        mut config: Config,
         worktree: Option<crate::projects::Checkout>,
         probe: Option<setup::Probe>,
     ) -> Result<(), String> {
@@ -211,6 +213,18 @@ impl Host {
         self.recheck().map_err(|e| e.1)?;
         if let Some(reason) = self.store.state().upgrades.blocked(&config.provider) {
             return Err(reason);
+        }
+        let purpose = if probe.is_some() {
+            servers::Purpose::Verification
+        } else {
+            servers::Purpose::Turn
+        };
+        servers::prepare(&self.home, &mut config, purpose)?;
+        if !config.mcp_servers.is_empty() {
+            let approved = servers::Servers::approved(&config.mcp_servers)?;
+            let mut next = self.store.state().clone();
+            next.chat(&target)?.record()?.servers = approved;
+            self.store.commit(next).map_err(|e| e.to_string())?;
         }
         let lease = self
             .store
@@ -493,6 +507,16 @@ impl Host {
                 remove = true;
             }
             Observation::Event(event) => match event {
+                Event::McpStatus(status) => {
+                    if run.provider == "codex"
+                        && run.seen_account.is_some()
+                        && state.providers.get(&run.provider).is_some_and(|account| {
+                            Some(&account.identity) == run.seen_account.as_ref()
+                        })
+                    {
+                        state.chat(&target)?.record()?.servers.observe(status);
+                    }
+                }
                 event @ Event::AccountUsage { .. } => state.record_usage(&run.provider, &event)?,
                 Event::Account(account) => {
                     self.runs.get_mut(id).unwrap().seen_account = Some(account);
@@ -508,7 +532,9 @@ impl Host {
                         .message
                         .clone();
                     let attachments = state.turn_attachments(&self.home, &target, &message);
+                    let servers_ready = chat.execution.as_ref().is_some_and(|d| d.servers.ready());
                     if self.quitting
+                        || !servers_ready
                         || attachments.is_err()
                         || chat.queue.state() == "stopping"
                         || run.seen_account.as_ref() != Some(&account.identity)
@@ -534,7 +560,13 @@ impl Host {
                         let _ = run.execution.send(&transport_target, Control::Shutdown);
                         state.chat(&target)?.record()?.failure =
                             Some(attachments.err().unwrap_or_else(|| {
-                                "Provider continuity or admission changed before submission.".into()
+                                if !servers_ready {
+                                    "Review changed or unavailable MCP servers before resuming."
+                                        .into()
+                                } else {
+                                    "Provider continuity or admission changed before submission."
+                                        .into()
+                                }
                             }));
                     } else {
                         state
@@ -683,7 +715,14 @@ impl Host {
                     chat.observe(TurnEvent::Terminal { outcome })?;
                     chat.record()?.terminal = Some(outcome);
                 }
-                Event::Blocked(e) => state.chat(&target)?.record()?.failure = Some(e.to_string()),
+                Event::Blocked(e) => {
+                    let dispatch = state.chat(&target)?.record()?;
+                    dispatch.failure = Some(if dispatch.servers.ready() {
+                        e.to_string()
+                    } else {
+                        "Review unavailable or changed MCP servers before resuming.".into()
+                    });
+                }
                 Event::SignedOut => {
                     state.chat(&target)?.record()?.failure = Some("Sign in to continue".into())
                 }
@@ -730,7 +769,7 @@ impl Host {
                 }
             }
             Update::Setup(done) => self.setup_done(done)?,
-            Update::Inspection(id, result) => self.finish_inspection(id, result)?,
+            Update::Inspection(id, mcp, result) => self.finish_inspection(id, mcp, result)?,
         }
         Ok(())
     }

@@ -189,6 +189,7 @@ impl Host {
             return Err(UNSAFE.to_owned().into());
         }
         config.account = chat.account.clone();
+        servers::prepare(&self.home, &mut config, servers::Purpose::Verification)?;
         let id = target.execution_id.clone();
         if self.runs.contains_key(&id) {
             return Err(UNSAFE.to_owned().into());

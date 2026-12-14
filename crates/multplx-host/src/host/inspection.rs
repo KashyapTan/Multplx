@@ -78,12 +78,19 @@ impl Host {
             }
             _ => return Err(Fault("unsupported", "Unsupported inspection.".into())),
         };
+        let mcp = matches!(
+            &req.command,
+            Command::Settings {
+                action: SettingsAction::Mcp,
+                ..
+            }
+        );
         let tx = self.updates.clone();
         let id = req.id.clone();
         std::thread::Builder::new()
             .name("host-inspection".into())
             .spawn(move || {
-                let _ = tx.send(Update::Inspection(id, read()));
+                let _ = tx.send(Update::Inspection(id, mcp, read()));
             })
             .map_err(|_| Fault("busy", "Could not start inspection.".into()))?;
         self.readers.insert(req.id.clone(), target.clone());
@@ -101,13 +108,14 @@ impl Host {
     pub(super) fn finish_inspection(
         &mut self,
         id: String,
+        mcp: bool,
         result: Result<Reply, String>,
     ) -> Result<(), Fault> {
         self.store.verify()?;
         let Some(target) = self.readers.remove(&id) else {
             return Ok(());
         };
-        let reply = self
+        let mut reply = self
             .store
             .state()
             .check(&target)
@@ -118,6 +126,9 @@ impl Host {
                 message,
                 retryable: code == "stale_target",
             });
+        if mcp && let Reply::Settings { value, .. } = &mut reply {
+            settings::apply_mcp_status(value, &self.live_servers());
+        }
         self.results.push(reply);
         Ok(())
     }

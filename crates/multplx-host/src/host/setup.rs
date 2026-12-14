@@ -207,6 +207,11 @@ impl Host {
                 return Ok(());
             }
             Command::Settings {
+                action:
+                    SettingsAction::SetMcpEnabled { name, .. } | SettingsAction::RemoveMcp { name, .. },
+                ..
+            } => state.check_mcp_change(name)?,
+            Command::Settings {
                 action: SettingsAction::ImportLegacy { .. } | SettingsAction::RollbackLegacy { .. },
                 ..
             } if !self.deferred.is_empty() => {
