@@ -44,6 +44,9 @@ impl Lab {
     fn launch(&self) -> Host {
         let mut child = Command::new(env!("CARGO_BIN_EXE_multplx-host"))
             .env_clear()
+            // Preserve the instrumented child's profile when its disposable
+            // home is removed. Do not inherit provider or account settings.
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
             .env("HOME", self.path.join("home"))
             .env("PATH", self.path.join("no-global-tools"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
