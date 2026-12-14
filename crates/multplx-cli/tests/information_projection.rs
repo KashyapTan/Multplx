@@ -326,14 +326,19 @@ fn accepted_information_preserves_actor_and_viz_state_without_hiding_real_work()
         "working-answer",
     ]);
     assert_projection("working");
-    let checkpoint = || {
+    let checkpoint = |seconds: &str| {
         let output = mx()
             .env("MX_POLL", "0.05")
             .env("MX_SIGNAL_GRACE", "0")
             .env("MX_CHECK_INTERVAL", "999999")
             .env("MX_HEARTBEAT", "999999")
             .env("MX_PAUSE_RESURFACE_SECS", "10")
-            .args(["supervision", "mx-watch-checkpoint.sh", "--seconds", "1"])
+            .args([
+                "supervision",
+                "mx-watch-checkpoint.sh",
+                "--seconds",
+                seconds,
+            ])
             .output()
             .unwrap();
         assert!(
@@ -402,7 +407,7 @@ fn accepted_information_preserves_actor_and_viz_state_without_hiding_real_work()
     let resurface_marker = state.join(".paused-resurfaced-broker_mx-worker");
     let mut pause_observations = Vec::new();
     for _ in 0..4 {
-        let output = checkpoint();
+        let output = checkpoint("1");
         pause_observations.push(format!(
             "status={:?}, stdout={:?}, stderr={:?}",
             output.status.code(),
@@ -477,7 +482,7 @@ fn accepted_information_preserves_actor_and_viz_state_without_hiding_real_work()
     let mut resurfaced = false;
     let mut resurface_observations = Vec::new();
     for _ in 0..4 {
-        let output = checkpoint();
+        let output = checkpoint("1");
         resurface_observations.push(format!(
             "status={:?} stdout={} stderr={}",
             output.status.code(),
@@ -532,7 +537,7 @@ fn accepted_information_preserves_actor_and_viz_state_without_hiding_real_work()
         "fresh-pause-answer",
     ]);
     for _ in 0..4 {
-        let output = checkpoint();
+        let output = checkpoint("1");
         assert!(
             !String::from_utf8_lossy(&output.stdout)
                 .contains("declared pause, rechecked on a long cadence"),
@@ -552,15 +557,14 @@ fn accepted_information_preserves_actor_and_viz_state_without_hiding_real_work()
         old_pause
     );
     report(&["--state", "working", "--message", "release arrived"]);
-    for _ in 0..4 {
-        checkpoint();
-        if !pause_marker.exists() {
-            break;
-        }
-    }
+    assert_projection("working");
+    // Routine progress clears the pause during the stale scan, after queue
+    // maintenance. Give one watcher the existing four-second budget so a
+    // restart cannot repeatedly cancel that scan before it runs.
+    let resumed = checkpoint("4");
     assert!(
         !pause_marker.exists(),
-        "ordinary work still clears pause tracking"
+        "ordinary work must clear pause tracking: {resumed:?}"
     );
     assert!(!recheck_marker.exists());
     assert!(!resurface_marker.exists());
