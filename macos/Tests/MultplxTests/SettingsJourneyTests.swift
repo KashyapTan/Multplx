@@ -1,121 +1,145 @@
-import SwiftUI
+import Foundation
 import Testing
 @testable import Multplx
 
-/// Exercise the same CLI and profile across Settings panes without contacting a provider.
-@MainActor
-extension NativeSessionTests {
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["MX_MACOS_EXECUTABLE"] != nil))
-    func settingsUseTheWorkspaceAndLocalProviderProfile() async throws {
-        let files = FileManager.default
-        let root = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("Settings \(UUID())")
-        defer { try? files.removeItem(at: root) }
-        let home = root.appendingPathComponent("workspace")
-        let user = root.appendingPathComponent("user")
-        let profile = user.appendingPathComponent(".codex")
-        let runtime = root.appendingPathComponent("runtime")
-        let source = root.appendingPathComponent("Downloads/audit")
-        for directory in [home.appendingPathComponent("config"), home.appendingPathComponent("data"),
-                          home.appendingPathComponent("state"), home.appendingPathComponent("projects"),
-                          runtime.appendingPathComponent("bin"), source, profile.appendingPathComponent("sessions")] {
-            try files.createDirectory(at: directory, withIntermediateDirectories: true)
-        }
-        let mx = try #require(ProcessInfo.processInfo.environment["MX_MACOS_EXECUTABLE"])
-        let environment = ["MX_HOME": home.path, "MX_ROOT_OVERRIDE": runtime.path, "MX_MACOS_EXECUTABLE": mx,
-                           "HOME": user.path, "CODEX_HOME": profile.path, "PATH": root.path + ":/usr/bin:/bin"]
-        let cli = root.appendingPathComponent("codex")
-        try """
-            #!/bin/sh
-            case "$*" in
-              "login status") echo "Not logged in" >&2; exit 1 ;;
-              login) touch "$HOME/requested"; exec /bin/sleep 15 ;;
-              *) exit 64 ;;
-            esac
-            """.write(to: cli, atomically: true, encoding: .utf8)
-        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
-        let config = profile.appendingPathComponent("config.toml")
-        let server = "[mcp_servers.documents]\nurl = \"https://example.invalid/mcp\"\n"
-        try server.write(to: config, atomically: true, encoding: .utf8)
-        let now = Date().ISO8601Format()
-        try """
-            {"timestamp":"\(now)","type":"turn_context","payload":{"model":"gpt-5.4"}}
-            {"timestamp":"\(now)","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100000,"cached_input_tokens":50000,"output_tokens":10000,"total_tokens":110000}}}}
-            {"timestamp":"\(now)","type":"response_item","payload":{"type":"function_call","call_id":"one"}}
+/// Controlled peer on the same typed wire as the workspace. No provider,
+/// browser, real home or download participates.
+actor SettingsPeer: NativeHostTransport {
+    private var cursor = 1
+    private var state: String
+    private let loginURL: String?
+    private var binding = "private-account"
+    private var connectID: String?
+    private var requested = "base"
+    private var defaults: [String: Any] = [:]
+    private(set) var changes: [String] = []
+    private var revision = 1
 
-            """.write(to: profile.appendingPathComponent("sessions/test.jsonl"), atomically: true, encoding: .utf8)
-        let original = source.appendingPathComponent("SKILL.md")
-        let instructions = "---\nname: audit\ndescription: Check onboarding documents.\n---\nCheck the document.\n"
-        try instructions.write(to: original, atomically: true, encoding: .utf8)
-
-        let defaults = try await ModelDefaults.load(home: home, environment: environment)
-        let worker = ModelChoice(harness: .codex, model: "gpt-5.4", effort: "high")
-        let researcher = ModelChoice(harness: .claude, model: "sonnet", effort: "medium")
-        let workers = try await defaults.saving(worker, for: .worker, home: home, environment: environment)
-        _ = try await workers.saving(researcher, for: .researcher, home: home, environment: environment)
-
-        let catalog = try await SkillCatalog.load(home: home, action: .add(source), environment: environment)
-        let imported = try #require(catalog.skills.first { $0.name == "audit" })
-        #expect(imported.source == "custom" && imported.enabled)
-
-        let workspace = Workspace(demo: false, settingsEnvironment: environment)
-        workspace.home = home
-        let display = CGSize(width: 1440, height: 1000)
-        let size = RuntimeSetup.size(on: display, scale: 1)
-        let view = HostedView(RuntimeSetup(workspace: workspace, restoreStatusItem: { "" }, displayLimit: display),
-                              width: size.width, height: size.height)
-        defer { workspace.providerConnections.cancel(); view.close() }
-        func pane() -> NSScrollView? {
-            view.views(NSScrollView.self).first { $0.bounds.width > size.width / 2 }
-        }
-        try await view.wait(for: "settings navigation") { pane() != nil }
-        // The wide rail places these four consecutive sections below the Projects divider.
-        view.window.displayIfNeeded()
-        try view.click(CGPoint(x: 70, y: 199))
-        try await view.wait(for: "disconnected Codex fixture") { workspace.providerConnections.status(.codex) == .signedOut }
-        view.window.displayIfNeeded()
-        await Task.yield()
-        let providers = try #require(pane())
-        let area = providers.convert(providers.bounds, to: view.host)
-        let signIn = CGPoint(x: area.minX + 70, y: area.minY + 112)
-        try view.click(signIn)
-        try await view.wait(for: "local login command") { files.fileExists(atPath: user.appendingPathComponent("requested").path) }
-        #expect(workspace.providerConnections.active == .codex)
-        try view.click(signIn)
-        try await view.wait(for: "login cancellation") { workspace.providerConnections.active == nil }
-        #expect(workspace.providerConnections.status(.codex) == .signedOut)
-
-        try view.click(CGPoint(x: 70, y: 241))
-        try await view.wait(for: "usage chart") {
-            guard let chart = pane(), chart !== providers else { return false }
-            return (chart.documentView?.bounds.height ?? 0) > 250
-        }
-        let report = try await workspace.usageCache.load(home: home, period: 7, environment: environment)
-        let totals = report.series(providerID: "codex", period: 7).totals
-        #expect(totals.tokens == 110_000)
-        #expect(totals.cacheRead == 50_000)
-        #expect(totals.tools == 1)
-
-        try view.click(CGPoint(x: 70, y: 283))
-        let inventory = try await MCPInventory.run("list", input: nil, home: home, environment: environment)
-        #expect(inventory.servers.map(\.name) == ["documents"])
-        try await view.wait(for: "MCP search") { view.views(NSTextField.self).contains { $0.isEditable } }
-
-        try view.click(CGPoint(x: 70, y: 325))
-        try await view.wait(for: "imported skill") {
-            guard let list = pane() else { return false }
-            return view.views(NSTextField.self).contains { $0.isEditable } && list.convert(list.bounds, to: view.host).minY > 160
-        }
-        let list = try #require(pane())
-        let frame = list.convert(list.bounds, to: view.host)
-        try view.click(CGPoint(x: frame.maxX - 38, y: frame.minY + 31))
-        try await view.wait(for: "saved skill preference") {
-            files.fileExists(atPath: home.appendingPathComponent("config/skills.json").path)
-        }
-        let refreshed = try await SkillCatalog.load(home: home, action: .list, environment: environment)
-        #expect(refreshed.skills.first { $0.id == imported.id }?.enabled == false)
-        #expect(try String(contentsOf: original, encoding: .utf8) == instructions)
-        #expect(try String(contentsOf: config, encoding: .utf8) == server)
-        let saved = try await ModelDefaults.load(home: home, environment: environment)
-        #expect(saved.worker == worker && saved.researcher == researcher && saved.primary == nil)
+    init(_ state: String = "installed", loginURL: String? = nil) {
+        self.state = state
+        self.loginURL = loginURL
     }
+
+    func changeAccount() { binding = "new-account"; cursor += 1 }
+    func revise() { revision += 1; cursor += 1 }
+    func finish() { state = "connected"; cursor += 1 }
+
+    func exchange(_ request: Data, id: String, observe: @escaping @Sendable (NativeHostChange) -> Void) async throws -> Data {
+        let body = try #require(JSONSerialization.jsonObject(with: request) as? [String: Any])
+        let operation = try #require(body["op"] as? String)
+        let target: [String: Any] = [
+            "home_id": "home", "owner_id": "owner", "epoch": 1, "conversation_id": "main",
+            "task_id": "main", "attempt_id": "a", "generation": 1, "revision": revision, "execution_id": "e"
+        ]
+        func reply(_ type: String, _ content: [String: Any]) throws -> Data {
+            var frame = content
+            frame["id"] = id
+            frame["v"] = 1
+            frame["type"] = type
+            return try JSONSerialization.data(withJSONObject: frame)
+        }
+        if ["hello", "snapshot"].contains(operation) {
+            var provider: [String: Any] = ["id": "codex", "state": state]
+            if state != "missing" { provider["version"] = "1.2.3" }
+            if state == "connected" {
+                provider["models"] = ["base", "base", "custom/v2", "--invalid"]
+                provider["efforts"] = ["base": ["low", "high"]]
+                provider["account"] = binding
+            } else if state == "connecting" {
+                provider["login_url"] = loginURL
+                provider["connect_id"] = connectID
+            }
+            let main: [String: Any] = [
+                "name": "Sensitive task", "target": target, "state": "idle", "provider": "codex",
+                "role": "orchestrator", "requested_model": requested
+            ]
+            let snapshot: [String: Any] = [
+                "owner_id": "owner", "home_id": "home", "cursor": cursor, "observed_at_ms": 1,
+                "read_only": false, "service": "foreground", "agents": [main], "providers": [provider]
+            ]
+            return try reply("snapshot", ["snapshot": snapshot])
+        }
+        guard let supplied = body["target"] as? NSDictionary, supplied.isEqual(to: target) else {
+            throw NativeHostError.stale
+        }
+        switch operation {
+        case "connect":
+            connectID = id
+            state = loginURL == nil ? "connected" : "connecting"
+        case "adopt_provider":
+            #expect(body["path"] as? String == "/fixture/codex")
+            state = "installed"
+        case "cancel_login":
+            #expect(body["connect_id"] as? String == connectID)
+            state = "signed_out"
+        case "settings":
+            let action = try #require(body["action"] as? [String: Any])
+            if action["kind"] as? String == "models" { return try reply("settings", ["value": defaults]) }
+            guard let expected = action["expected"] as? NSDictionary, expected.isEqual(to: defaults) else {
+                return try reply("error", ["code": "conflict", "message": "Settings changed."])
+            }
+            defaults = try #require(action["defaults"] as? [String: Any])
+        case "set_model": requested = try #require(body["model"] as? String)
+        default: throw NativeHostError.invalidFrame
+        }
+        changes.append(operation)
+        cursor += 1
+        return try reply("receipt", ["cursor": cursor, "status": "saved", "message": "Saved"])
+    }
+}
+
+@MainActor func settingsHost(_ peer: SettingsPeer) async -> NativeHostStore {
+    let host = NativeHostStore(home: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
+                               transport: peer)
+    await host.refresh()
+    return host
+}
+
+@MainActor func waitForSettings(_ condition: () -> Bool) async throws {
+    for _ in 0..<100 {
+        if condition() { return }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    try #require(condition())
+}
+
+@MainActor @Test func settingsJourneyBindsConsentToAccountAndBuild() async throws {
+    let peer = SettingsPeer("missing", loginURL: "https://auth.openai.com/authorize?private=secret")
+    let host = await settingsHost(peer)
+    var opened = 0
+    let connections = ProviderConnections(consent: { _, acquire in
+        #expect(acquire)
+        return .existing(URL(fileURLWithPath: "/fixture/codex"))
+    }, open: { _ in opened += 1; return true })
+    connections.bind(host: host)
+    #expect(connections.status(.codex) == .missing)
+    #expect(await peer.changes.isEmpty)
+    connections.connect(.codex)
+    connections.connect(.codex)
+    try await waitForSettings { opened == 1 }
+    await connections.refresh()
+    #expect(opened == 1)
+    #expect(connections.status(.codex) == .connecting)
+    #expect(connections.models(.codex).isEmpty)
+    let exported = try RuntimeSetup.diagnostics(snapshot: host.snapshot, ready: true)
+    let diagnostic = String(decoding: exported, as: UTF8.self)
+    #expect(!diagnostic.contains("secret"))
+    #expect(!diagnostic.contains("Sensitive task"))
+    await peer.finish()
+    await connections.refresh()
+    #expect(connections.status(.codex) == .connected)
+    #expect(connections.models(.codex) == ["base", "custom/v2"])
+    #expect(connections.active == nil)
+    #expect(await peer.changes == ["adopt_provider", "connect"])
+    let connected = try RuntimeSetup.diagnostics(snapshot: host.snapshot, ready: true)
+    #expect(!String(decoding: connected, as: UTF8.self).contains("private-account"))
+}
+
+@Test func updatesBindOnlyEligibleControlsToTheObservedVersion() throws {
+    let component = try JSONDecoder().decode(UpdateComponent.self, from: Data("""
+    {"component":"codex","expected":"observed","version":"1","candidate":"2","state":"blocked",
+     "can_defer":true,"can_recover":false,"can_rollback":true}
+    """.utf8))
+    #expect(component.actions.map(\.kind) == ["defer", "rollback"])
+    #expect(component.actions.allSatisfy { $0.expected == "observed" && $0.component == "codex" })
 }
