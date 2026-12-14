@@ -194,8 +194,14 @@ import Testing
         second.selection = group.id
         #expect(second.selected == full)
         try await captureProjectView("compact", host: compact.host)
+        try await compact.wait(for: "compact checkout list") {
+            compact.views(NSScrollView.self).contains { $0.bounds.height > 100 }
+        }
+        try compact.click(CGPoint(x: 140, y: 175))
+        try await compact.wait(for: "exact checkout path") { board.string(forType: .string) == member.path }
         second.begin(.delete(full))
-        await model.membership(full, member, member: false, target: target)
+        model.begin(.remove(full, member))
+        await model.submit()
         #expect(second.needsReview)
         await second.submit()
         #expect(second.error?.contains("workspace changed") == true)

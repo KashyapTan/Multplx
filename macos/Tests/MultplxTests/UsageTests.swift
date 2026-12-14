@@ -5,6 +5,7 @@ import Testing
 actor UsageFixture: NativeHostTransport {
     private let today = Date()
     private var account = "test"
+    private var turn = "turn"
     private var recovery = false
     private var waiting: CheckedContinuation<Void, Never>?
     private var held = false
@@ -12,6 +13,7 @@ actor UsageFixture: NativeHostTransport {
     private(set) var queries: [Int] = []
     private(set) var imports: [String] = []
 
+    func nextTurn() { turn = "next" }
     func changeAccount() { account = "other" }
     func disconnect() { recovery = true }
     func hold() { held = true }
@@ -31,7 +33,7 @@ actor UsageFixture: NativeHostTransport {
         let body = try #require(JSONSerialization.jsonObject(with: request) as? [String: Any])
         let target: [String: Any] = ["home_id": "home", "owner_id": "owner", "epoch": 1,
             "task_id": "main", "conversation_id": "main", "execution_id": "execution",
-            "attempt_id": "first", "generation": 1, "revision": 2, "session_id": "verified", "turn_id": "turn"]
+            "attempt_id": "first", "generation": 1, "revision": 2, "session_id": "verified", "turn_id": turn]
         let operation = try #require(body["op"] as? String)
         if operation == "hello" || operation == "snapshot" {
             let snapshot: [String: Any] = [
@@ -127,12 +129,17 @@ actor UsageFixture: NativeHostTransport {
         #expect(series.totals.tokens == 90_000)
         #expect(series.totals.reported == 0.4)
         #expect(series.totals.tools == nil)
+        await fixture.nextTurn()
+        await host.refresh()
+        let next = try #require(UsageCache.Scope(host: host, home: host.home))
+        _ = try await cache.load(host: host, scope: next, period: 30)
+        #expect(cache.imported != nil)
         await fixture.changeAccount()
         await host.refresh()
         let current = try #require(UsageCache.Scope(host: host, home: host.home))
         _ = try await cache.load(host: host, scope: current, period: 30)
         #expect(cache.imported == nil)
-        #expect(await fixture.queries == [30, 30])
+        #expect(await fixture.queries == [30, 30, 30])
     }
 
     @Test func sparseUTCWindowsAndDistinctCosts() async throws {

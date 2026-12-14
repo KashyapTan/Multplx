@@ -35,8 +35,16 @@ struct ProjectWorkSnapshot {
         return Self(directory: directory, summary: String(parts[1]), truncated: reply.truncated)
     }
 
+    @MainActor static func canReviewCleanup(_ target: NativeTarget, host: NativeHostStore) -> Bool {
+        guard current(target, host: host), let snapshot = host.snapshot,
+              let agent = snapshot.agents.first(where: { $0.target == target }) else { return false }
+        return target.turnID == nil && agent.queue.isEmpty
+            && ["idle", "completed", "failed", "cancelled", "interrupted"].contains(agent.state)
+            && !snapshot.questions.contains { $0.target == target && $0.status == "pending" }
+    }
+
     @MainActor static func reviewCleanup(_ target: NativeTarget, host: NativeHostStore) async throws -> String {
-        guard current(target, host: host) else { throw NativeHostError.stale }
+        guard canReviewCleanup(target, host: host) else { throw NativeHostError.stale }
         let reply: NativeReceipt = try await host.request("cleanup", NativeTargetPayload(target: target))
         guard current(target, host: host) else { throw NativeHostError.stale }
         guard reply.status == "saved" else { throw WorkspaceFailure(reply.message) }
@@ -88,6 +96,8 @@ private struct ProjectWorkSheet: View {
                         Spacer()
                         Button("Reveal work") { Task { await load(reveal: true) } }
                         Button("Review cleanup") { Task { await cleanup() } }
+                            .disabled(!ProjectWorkSnapshot.canReviewCleanup(target, host: host))
+                            .help("Finish pending work before reviewing cleanup.")
                     }.disabled(busy)
                     Text("Cleanup review keeps all files. The diff excludes submodules and the contents of untracked files.")
                         .foregroundStyle(AstraStyle.muted)

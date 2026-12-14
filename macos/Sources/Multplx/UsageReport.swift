@@ -194,6 +194,15 @@ struct UsageAmounts {
         let accounts: [[String?]]
         let utcDay: Int
 
+        // A new turn invalidates a pending read, but cannot invalidate an
+        // already imported daily aggregate for the same connected account.
+        func sharesImport(with previous: Scope?) -> Bool {
+            guard let previous else { return false }
+            return home == previous.home && target.homeID == previous.target.homeID
+                && target.ownerID == previous.target.ownerID && target.epoch == previous.target.epoch
+                && accounts == previous.accounts && utcDay == previous.utcDay
+        }
+
         @MainActor init?(host: NativeHostStore, home: URL?) {
             guard home?.path == host.home.path, host.isReady, let snapshot = host.snapshot,
                   let main = snapshot.main, !main.archived else { return nil }
@@ -243,7 +252,7 @@ struct UsageAmounts {
         guard current == Scope(host: host, home: current.home) else { throw NativeHostError.stale }
         if current != scope {
             clear()
-            clearImport()
+            if !current.sharesImport(with: scope) { clearImport() }
             scope = current
         }
         let days = max(30, period)

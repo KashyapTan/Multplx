@@ -204,7 +204,8 @@ struct ProjectRegistration: Encodable, Sendable {
     }
 
     func membership(_ group: NativeProjectGroup, _ project: NativeProject, member: Bool, target: NativeTarget) async {
-        guard selected == group, catalog?.projects.contains(project) == true,
+        guard edit == (member ? nil : .remove(group, project)),
+              selected == group, catalog?.projects.contains(project) == true,
               group.projectIDs.contains(project.id) != member else { error = NativeHostError.stale.message; return }
         await perform("set_group_member",
                       Membership(target: target, groupID: group.id, projectID: project.id, member: member), target: target)
