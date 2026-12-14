@@ -39,25 +39,34 @@ struct BackgroundSettings: View {
     }
 
     @ViewBuilder private func controls(_ status: BackgroundStatus) -> some View {
-        if status.canEnable { Button("Enable") { change(true) } }
+        if status.canEnable { Button("Enable") { change(.enable) } }
+        if status.canRetryRegistration { Button("Retry Registration") { change(.retryRegistration) } }
         if status.requiresApproval {
             Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }
         }
-        if status.canDisable { Button("Turn off") { change(false) } }
+        if status.canDisable { Button("Turn off") { change(.disable) } }
         if !host.isReady && status.allowsConnection {
-            Button("Retry Connection") { change(nil) }
+            Button("Retry Connection") { change(.reconnect) }
         }
         if changing { ProgressView().controlSize(.small) }
     }
 
-    private func change(_ enable: Bool?) {
-        guard !changing else { return }
+    private enum Action { case enable, disable, retryRegistration, reconnect }
+
+    private func change(_ action: Action) {
+        guard !changing, !host.draining else { return }
         changing = true
         message = nil
         Task {
             do {
-                if let enable { try await host.switchBackground(enable) }
-                else {
+                switch action {
+                case .enable, .disable:
+                    try await host.switchBackground(action == .enable)
+                case .retryRegistration, .reconnect:
+                    if action == .retryRegistration {
+                        guard !host.isReady else { throw NativeHostError.stale }
+                        try await host.background.retryRegistration()
+                    }
                     await host.refresh()
                     message = host.problem?.message
                 }

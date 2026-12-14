@@ -150,6 +150,11 @@ public final class BackgroundHost: Sendable {
         try registration.enable()
     }
 
+    public func retryRegistration() async throws {
+        guard let registration else { throw BridgeFailure.unavailable }
+        try registration.enable(.retry)
+    }
+
     public func disable() async throws {
         guard let registration else { throw BridgeFailure.unavailable }
         try await registration.disable()

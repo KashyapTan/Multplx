@@ -8,15 +8,17 @@ public struct BackgroundStatus: Sendable {
     public let requiresApproval: Bool
     public let canEnable: Bool
     public let canDisable: Bool
+    public let canRetryRegistration: Bool
 
     init(_ message: String, foreground: Bool = false, connect: Bool = false,
-         approval: Bool = false, enable: Bool = false, disable: Bool = false) {
+         approval: Bool = false, enable: Bool = false, disable: Bool = false, retry: Bool = false) {
         self.message = message
         allowsForeground = foreground
         allowsConnection = connect
         requiresApproval = approval
         canEnable = enable
         canDisable = disable
+        canRetryRegistration = retry
     }
 
     static func resolve(_ state: SMAppService.Status, choice: Choice, verifiedAgent: Bool = false) -> Self {
@@ -32,6 +34,8 @@ public struct BackgroundStatus: Sendable {
             return Self("No background registration found. Runs while Multplx is open.", foreground: true, enable: true)
         case (.notRegistered, .off):
             return Self("Runs while Multplx is open.", foreground: true, enable: true)
+        case (.notFound, .on) where verifiedAgent:
+            return Self("macOS couldn’t confirm this app’s background registration. Retry to reconnect.", retry: true)
         case (.enabled, .on):
             return Self("macOS allows background work. Check the live connection below.", connect: true, disable: true)
         case (.requiresApproval, .on):
@@ -113,21 +117,36 @@ struct Registration: Sendable {
         .resolve(service.status, choice: preference.choice, verifiedAgent: true)
     }
 
-    func enable() throws {
-        try identity.verifyInstallation(service: false)
+    enum Intent { case enable, retry }
+
+    func enable(_ intent: Intent = .enable) throws {
+        let agent = service
+        try register(intent, verify: { try identity.verifyInstallation(service: false) },
+                     readStatus: { agent.status }, submit: { try agent.register() })
+    }
+
+    // Keep the persisted opt-in while submission is uncertain. Only an
+    // explicit retry by its verified installation may submit again. Never
+    // downgrade an unresolved registration into a new foreground owner.
+    func register(_ intent: Intent, verify: () throws -> Void, readStatus: () -> SMAppService.Status,
+                  submit: () throws -> Void) throws {
         let lock = try ModeLock(preference.directory)
         defer { withExtendedLifetime(lock) {} }
-        guard status.canEnable else { throw BridgeFailure.unavailable }
-        try preference.set(.on)
-        do { try service.register() }
-        catch {
-            if service.status == .notRegistered { throw error }
-            // A pending approval or an already registered service still needs
-            // the live ownership and XPC checks, even after register() throws.
+        try verify()
+        let before = BackgroundStatus.resolve(readStatus(), choice: preference.choice, verifiedAgent: true)
+        switch intent {
+        case .enable:
+            guard before.canEnable else { throw BridgeFailure.unavailable }
+            try preference.set(.on)
+        case .retry:
+            guard before.canRetryRegistration else { throw BridgeFailure.unavailable }
         }
-        let updated = status
+        let result = Result { try submit() }
+        let updated = BackgroundStatus.resolve(readStatus(), choice: preference.choice, verifiedAgent: true)
         if updated.requiresApproval { throw BridgeFailure.permission }
-        guard updated.allowsConnection else { throw BridgeFailure.unavailable }
+        if updated.allowsConnection { return } // Authenticated hello still required.
+        if case .failure(let failure) = result { throw failure }
+        throw BridgeFailure.unavailable
     }
 
     func disable() async throws {
