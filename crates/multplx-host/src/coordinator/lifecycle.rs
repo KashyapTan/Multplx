@@ -335,7 +335,8 @@ impl Tree {
     /// children and existing revision-bound dependency edges are not redirected.
     pub(crate) fn recover_orphan(&mut self, target: &Target, submitted: bool) -> Result<Target> {
         let node = self.node(target)?;
-        if !node.admitted || !matches!(node.phase, Phase::Open | Phase::Failed) {
+        let cancelled = node.phase == Phase::Cancelled;
+        if !node.admitted || !matches!(node.phase, Phase::Open | Phase::Failed | Phase::Cancelled) {
             return Err("Resolve the assignment's terminal disposition first.".into());
         }
         let execution = key(
@@ -343,7 +344,9 @@ impl Tree {
             &[&target.home_id, &target.owner_id, &target.execution_id],
         );
         let node = self.edit(target);
-        if submitted {
+        // A confirmed cancellation ends this assignment. Fence the old
+        // execution without creating a successor attempt or reopening it.
+        if submitted && !cancelled {
             if let Some(a) = &mut node.assignment {
                 a.task.replace_attempt(&target.attempt_id, true)?;
                 let attempt = a.task.attempt.as_ref().ok_or("No successor attempt.")?;
@@ -366,7 +369,9 @@ impl Tree {
         node.target.execution_id = execution;
         node.target.session_id = None;
         node.target.turn_id = None;
-        node.phase = Phase::Open;
+        if !cancelled {
+            node.phase = Phase::Open;
+        }
         Ok(node.target.clone())
     }
 

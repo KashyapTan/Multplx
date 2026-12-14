@@ -312,12 +312,16 @@ impl QueueState {
         &mut self,
         submitted: bool,
         routed: &BTreeSet<String>,
+        cancelled: bool,
     ) -> Result<(ActiveTurn, Vec<Message>), String> {
         let active = self
             .active
             .as_ref()
             .filter(|a| a.owner_lost && a.uncertain.is_some())
             .ok_or("Reconciliation requires a previous owner's active turn.")?;
+        if cancelled && !active.stopping {
+            return Err("The cancelled assignment has no matching stop request.".into());
+        }
         if !submitted {
             if active.provider_turn_id.is_some()
                 || active.terminal.is_some()
@@ -340,6 +344,12 @@ impl QueueState {
                     replaces: None,
                 },
             );
+        }
+        if cancelled {
+            // Preserve draft tokens and edits. The host separately retains
+            // proven unsent internal messages in the cancelled job's history.
+            self.pause(false, "Cancelled assignment. Previous execution isolated.");
+            return Ok((self.active.take().expect("checked active turn"), vec![]));
         }
         // Correlated replies belong to the old attempt. Keep a historical copy
         // instead of injecting instructions into a successor's first turn.

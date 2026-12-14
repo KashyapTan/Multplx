@@ -118,15 +118,20 @@ impl Host {
             }
         }
         let submitted = dispatch.submitted;
+        let cancelled = state.tree.state(target)? == "cancelled";
         let next = state.tree.recover_orphan(target, submitted)?;
-        if submitted && cid != MAIN {
+        if submitted && !cancelled && cid != MAIN {
             state.projects.transfer(target, &next)?;
         }
         state.timing.cancel(target);
         let interrupted_quits = std::mem::take(&mut state.pending_quits);
         let chat = state.chats.get_mut(cid).expect("checked assignment");
-        let (active, routed) = chat.queue.isolate(submitted, &chat.routed)?;
-        if submitted {
+        let (active, routed) = chat.queue.isolate(submitted, &chat.routed, cancelled)?;
+        if cancelled {
+            // No successor owns this worktree or its drafts. A proven
+            // unsubmitted internal input is historical on a closed job.
+            chat.retain_cancelled_routes();
+        } else if submitted {
             let mut pending = chat.queue.items();
             for item in &mut pending {
                 // Skills are revision-bound catalog references, never file leases.
@@ -138,6 +143,8 @@ impl Host {
         let permissions = std::mem::take(&mut chat.permissions);
         let mut status = if submitted {
             "The previous turn may have had effects. Its input will not be sent again.".to_owned()
+        } else if cancelled {
+            "The previous input was never submitted.".to_owned()
         } else {
             "The previous input was not submitted. It is paused in the queue.".to_owned()
         };
@@ -147,6 +154,9 @@ impl Host {
         }
         if !routed.is_empty() || !dispatch.tools.is_empty() {
             status.push_str("\nPrior tool activity or routed decisions require review.");
+        }
+        if cancelled {
+            status.push_str("\nThe assignment remains cancelled.");
         }
         let mut uncertain_message_ids = BTreeSet::new();
         for message in &mut chat.agent.messages {
@@ -175,6 +185,9 @@ impl Host {
             interrupted_quits,
         });
         chat.agent.target = next;
+        if cancelled {
+            return Ok("Previous execution isolated. The assignment remains cancelled.".into());
+        }
         chat.agent.actual_model = None;
         chat.agent.usage = None;
         Ok("Previous execution isolated. Review history and resume explicitly.".into())

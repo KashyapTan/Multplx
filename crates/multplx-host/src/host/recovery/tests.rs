@@ -67,6 +67,17 @@ fn seed(
     prelaunch: bool,
     worker: bool,
 ) -> Target {
+    seed_with_cancellation(tmp, submitted, proof, prelaunch, worker, false)
+}
+
+fn seed_with_cancellation(
+    tmp: &TempDir,
+    submitted: bool,
+    proof: Option<ProcessProof>,
+    prelaunch: bool,
+    worker: bool,
+    cancelled: bool,
+) -> Target {
     let mut host = open(tmp);
     let mut state = host.store.state().clone();
     let cid = if worker {
@@ -163,9 +174,150 @@ fn seed(
     if worker {
         state.tree.ask(&t, "old", "Which notes?").unwrap();
     }
+    if cancelled {
+        // Older hosts accepted cancellation with drafts and permission
+        // prompts. Simulate a crash before the previous process exited.
+        state.tree.cancel(&t).unwrap();
+        state
+            .chat(&t)
+            .unwrap()
+            .apply("cancel", &Command::Stop { target: t.clone() })
+            .unwrap_or_else(|e| panic!("{}", e.1));
+    }
     state.pending_quits.insert("lost-quit".into());
     host.store.commit(state).unwrap();
     t
+}
+
+#[test]
+fn cancelled_orphan_requires_proof_and_never_creates_a_successor() {
+    let tmp = TempDir::new().unwrap();
+    let lost = seed_with_cancellation(&tmp, true, Some(gone()), false, true, true);
+    let cid = &lost.conversation_id;
+    let mut host = open(&tmp);
+    let previous = &host.store.state().chats[cid];
+    let target = previous.agent.target.clone();
+    let drafts = previous.queue.items();
+    let request = req(
+        "reconcile",
+        Command::Reconcile {
+            target: target.clone(),
+        },
+    );
+    let mut live = gone();
+    live.child_pid = std::process::id();
+    live.group = live.child_pid;
+    for proof in [None, Some(live)] {
+        let mut staged = host.store.state().clone();
+        staged
+            .chat(&target)
+            .unwrap()
+            .execution
+            .as_mut()
+            .unwrap()
+            .proof = proof;
+        assert!(host.reconcile(&mut staged, &request).is_err());
+        assert_eq!(staged.tree.active(), 1);
+        assert_eq!(staged.tree.state(&target).unwrap(), "cancelled");
+        assert!(staged.chats[cid].queue.active().is_some());
+    }
+    assert!(
+        host.handle(&req(
+            "old",
+            Command::Reconcile {
+                target: lost.clone()
+            }
+        ))
+        .is_err()
+    );
+    assert_eq!(host.store.state().tree.active(), 1);
+    host.handle(&request).unwrap_or_else(|e| panic!("{}", e.1));
+    let cursor = host.store.cursor();
+    assert!(host.handle(&request).is_ok());
+    assert_eq!(host.store.cursor(), cursor);
+    let state = host.store.state();
+    let chat = &state.chats[cid];
+    let current = chat.agent.target.clone();
+    assert_eq!(state.tree.active(), 0);
+    assert_eq!(state.tree.state(&current).unwrap(), "cancelled");
+    assert_eq!(state.tree.questions()[0].status, "superseded");
+    assert_eq!(current.attempt_id, lost.attempt_id);
+    assert_eq!(current.generation, lost.generation);
+    assert_eq!(current.revision, lost.revision);
+    assert!(current.session_id.is_none() && current.turn_id.is_none());
+    assert_ne!(current.execution_id, target.execution_id);
+    assert!(state.projects.checkout(&current).unwrap().is_none());
+    assert!(chat.queue.paused() && chat.queue.active().is_none());
+    assert_eq!(chat.queue.items(), drafts);
+    assert!(chat.execution.is_none() && chat.permissions.is_empty());
+    assert_eq!(chat.recovery.len(), 1);
+    assert_eq!(chat.recovery[0].permissions[0].target, lost);
+    assert!(chat.recovery[0].interrupted_quits.contains("lost-quit"));
+    assert!(state.idle(&current).is_err());
+    assert!(
+        state
+            .tree
+            .next(std::slice::from_ref(&current), now())
+            .is_none()
+    );
+    let resume = req(
+        "resume",
+        Command::Resume {
+            target: current.clone(),
+            account: None,
+        },
+    );
+    assert!(matches!(host.handle(&resume), Err(Fault(_, reason)) if reason.contains("closed")));
+    assert!(host.store.state().chats[cid].queue.paused());
+    for command in [
+        Command::Answer {
+            target: current.clone(),
+            question_id: "old".into(),
+            text: "None".into(),
+        },
+        Command::Decide {
+            target: current.clone(),
+            question_id: "permission".into(),
+            allow: true,
+        },
+        Command::Send {
+            target: current.clone(),
+            text: "Retry".into(),
+            mode: BusyMode::Queue,
+            attachments: vec![],
+        },
+        Command::Retire {
+            target: current.clone(),
+        },
+    ] {
+        assert!(host.handle(&req("late", command)).is_err());
+    }
+    assert!(host.runs.is_empty());
+}
+
+#[test]
+fn cancelled_prelaunch_orphan_retains_unsent_brief_without_resubmission() {
+    let tmp = TempDir::new().unwrap();
+    let lost = seed_with_cancellation(&tmp, false, None, true, true, true);
+    let mut host = open(&tmp);
+    let cid = &lost.conversation_id;
+    let target = host.store.state().chats[cid].agent.target.clone();
+    let drafts = host.store.state().chats[cid].queue.items();
+    host.handle(&req("isolate", Command::Reconcile { target }))
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    let state = host.store.state();
+    let chat = &state.chats[cid];
+    assert_eq!(state.tree.state(&chat.agent.target).unwrap(), "cancelled");
+    assert!(chat.queue.paused() && chat.queue.active().is_none());
+    assert_eq!(chat.queue.items(), drafts);
+    assert!(
+        chat.agent
+            .messages
+            .iter()
+            .any(|m| m.status == "cancelled" && m.text == "Read notes")
+    );
+    assert_eq!(state.tree.active(), 0);
+    assert!(host.runs.is_empty());
 }
 
 #[test]

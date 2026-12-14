@@ -622,6 +622,11 @@ impl Host {
             Command::Cancel { .. } if !main => {
                 control = next.cancel(target, &key)?.map(|_| Control::Interrupt);
             }
+            Command::Resume { .. }
+                if matches!(next.tree.state(target)?, "cancelled" | "retired") =>
+            {
+                return Err("This assignment is closed.".to_owned().into());
+            }
             Command::Quit { .. }
             | Command::QuitConfirmed { .. }
             | Command::QuitForUpdate { .. }
