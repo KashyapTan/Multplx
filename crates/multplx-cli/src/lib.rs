@@ -1735,6 +1735,17 @@ fn tmux_target(value: &str) -> Result<multplx_backend::facade::BackendTarget, St
     .map_err(|error| error.to_string())
 }
 
+// A malformed endpoint is never evidence of absence. Only observation
+// commands collapse validation failures into a recovery state.
+fn tmux_agent_state(
+    backend: &mut impl multplx_backend::facade::RuntimeBackend,
+    value: &str,
+) -> multplx_backend::facade::AgentState {
+    tmux_target(value).map_or(multplx_backend::facade::AgentState::Unreadable, |target| {
+        backend.agent_state(&target)
+    })
+}
+
 fn parse_seconds(value: &str) -> Result<Duration, String> {
     let seconds = value
         .parse::<f64>()
@@ -6585,12 +6596,11 @@ fn run_backend(command: BackendCommand) -> i32 {
                 backend.kill_best_effort(&tmux_target(&target)?);
             }
             BackendCommand::AgentState { target } => {
-                println!("{}", backend.agent_state(&tmux_target(&target)?).as_str())
+                println!("{}", tmux_agent_state(&mut backend, &target).as_str())
             }
-            BackendCommand::AgentAlive { target } => println!(
-                "{}",
-                backend.agent_state(&tmux_target(&target)?).alive_token()
-            ),
+            BackendCommand::AgentAlive { target } => {
+                println!("{}", tmux_agent_state(&mut backend, &target).alive_token())
+            }
             BackendCommand::ListLive { container } => {
                 let container = container
                     .map(multplx_backend::facade::ContainerId::parse)

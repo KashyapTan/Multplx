@@ -137,7 +137,7 @@ test_tmux_agent_state_classifies() {
 }
 
 test_tmux_agent_state_rejects_malformed_targets_before_probe() {
-  local fakebin marker target out
+  local fakebin marker target out operation
   fakebin=$(mx_fakebin "$TMP_ROOT/tmux-malformed")
   marker="$TMP_ROOT/tmux-malformed-called"
   cat > "$fakebin/tmux" <<'SH'
@@ -149,12 +149,28 @@ SH
 
   for target in sess sess: :win sess:win:extra; do
     out=$(PATH="$fakebin:$BASE_PATH" MX_TEST_TMUX_MARKER="$marker" \
-      bash -c '. "$0/bin/mx-backend.sh"; mx_backend_agent_state tmux "$1"' "$ROOT" "$target")
+      bash -c '. "$0/bin/mx-backend.sh"; mx_backend_agent_state tmux "$1"' "$ROOT" "$target") \
+      || fail "liveness lookup exited without a classification for '$target'"
     [ "$out" = unreadable ] || fail "malformed tmux target '$target' should classify as unreadable, got '$out'"
+    out=$(PATH="$fakebin:$BASE_PATH" MX_TEST_TMUX_MARKER="$marker" \
+      "$MX_RUST_BIN" backend agent-alive "$target") || fail "compatibility lookup failed for '$target'"
+    [ "$out" = unknown ] || fail "malformed tmux target '$target' must stay unknown, got '$out'"
     [ ! -e "$marker" ] || fail "malformed tmux target '$target' invoked tmux"
   done
 
-  pass "mx_backend_tmux_agent_state: rejects malformed targets before probing tmux"
+  # Reject a retired three-part address before probing, sending or stopping.
+  for operation in target-ready send-literal kill; do
+    set -- "$operation" sess:win:extra
+    if [ "$operation" = send-literal ]; then set -- "$@" fixture; fi
+    if out=$(PATH="$fakebin:$BASE_PATH" MX_TEST_TMUX_MARKER="$marker" \
+      "$MX_RUST_BIN" backend "$@" 2>&1); then
+      fail "$operation accepted a retired endpoint"
+    fi
+    assert_contains "$out" "unsupported legacy endpoint" "$operation failed for the wrong reason"
+    [ ! -e "$marker" ] || fail "$operation probed a retired endpoint"
+  done
+
+  pass "mx_backend_tmux_agent_state: malformed targets remain unreadable and cannot authorize effects"
 }
 
 # --- unit level: the generic dispatchers ------------------------------------
