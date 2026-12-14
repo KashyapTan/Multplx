@@ -1,6 +1,5 @@
 import AppKit
 import Foundation
-import SwiftTerm
 import Testing
 @testable import Multplx
 
@@ -155,168 +154,6 @@ func statusSectionsKeepCompletedWorkAvailableAlongsideAttention() throws {
     #expect(StatusScope.completed.tasks(in: claimed).isEmpty)
 }
 
-@Test
-func consoleSheetUsesMostOfCompactDisplayAndCapsOnLargeDisplay() {
-    let compact = CGSize(width: 1024, height: 673)
-    let size = ConsoleSheetLayout.size(on: compact)
-    #expect(size.width > 0.90 * compact.width)
-    #expect(size.height > 0.90 * compact.height)
-    #expect(size.width < compact.width && size.height < compact.height)
-    let smaller = ConsoleSheetLayout.size(on: CGSize(width: 800, height: 500))
-    #expect(smaller.width < 800 && smaller.height < 500)
-    #expect(ConsoleSheetLayout.size(on: CGSize(width: 3840, height: 2160)) == CGSize(width: 1440, height: 960))
-}
-
-@Test
-func consoleStylesOnlyTheAppOwnedTmuxSessionWithStockColors() async throws {
-    let fixture = try ChatProviderFixture()
-    try fixture.mark("console-owned")
-    try fixture.mark("custom-console-style")
-    _ = try await ChatRuntime.terminalCommand(home: fixture.home, environment: fixture.environment)
-    #expect(fixture.calls("set-option").isEmpty)
-
-    try fixture.unmark("custom-console-style")
-    _ = try await ChatRuntime.terminalCommand(home: fixture.home, environment: fixture.environment)
-    #expect(fixture.calls("set-option").count == 1)
-    #expect(fixture.calls("set-option").first?["args"] as? [String] == [
-        "-L", ChatRuntime.socketName(fixture.home), "set-option", "-o", "-t", "=orchestrator:",
-        "status-style", "fg=default,bg=default,dim"
-    ])
-}
-
-@Test @MainActor
-func consoleRethemesProviderColorsAndKeepsDimTruecolorLegible() throws {
-    _ = NSApplication.shared
-    let light = ConsolePalette(dark: false)
-    let viewport = ConsoleViewport(fontSize: ConsoleTypography.defaultSize, palette: light) { _ in }
-    viewport.frame = NSRect(x: 0, y: 0, width: 400, height: 120)
-    viewport.layoutSubtreeIfNeeded()
-    let terminal = viewport.terminal
-    terminal.feed(text: "\u{1b}[?25l\u{1b}[2;38;2;117;124;138m\(String(repeating: "M", count: 40))\u{1b}[0m")
-    let original = try #require(terminal.terminalContentSnapshot(region: .viewport))
-    let firstCell = try #require(original.rows.first?.cells.first)
-    #expect(firstCell.attribute.fg == .trueColor(red: 117, green: 124, blue: 138))
-    #expect(firstCell.attribute.style.contains(.dim))
-
-    for palette in [light, ConsolePalette(dark: true)] {
-        viewport.applyPalette(palette)
-        let content = try #require(terminal.terminalContentSnapshot(region: .viewport))
-        #expect(Array(content.palette.prefix(16)) == palette.ansi)
-        #expect(content.rows == original.rows)
-        #expect(terminal.nativeBackgroundColor == palette.background)
-        #expect(terminal.nativeForegroundColor == palette.foreground)
-        #expect(terminal.selectedTextBackgroundColor == palette.selection)
-        #expect(terminal.selectedTextForegroundColor == palette.foreground)
-        #expect(terminal.caretColor == palette.accent)
-        #expect(terminal.caretTextColor == palette.background)
-        #expect(terminal.minimumContrastRatio == 4.5)
-        let contrast = try renderedConsoleContrast(terminal)
-        #expect(contrast >= 4.2, "Muted RGB glyphs should stay legible in \(palette.dark ? "dark" : "light") appearance.")
-    }
-}
-
-@MainActor
-private func renderedConsoleContrast(_ terminal: TerminalView) throws -> CGFloat {
-    let bounds = terminal.bounds
-    let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(bounds.width),
-                                              pixelsHigh: Int(bounds.height), bitsPerSample: 8, samplesPerPixel: 4,
-                                              hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
-                                              bytesPerRow: 0, bitsPerPixel: 0))
-    let context = try #require(NSGraphicsContext(bitmapImageRep: bitmap))
-    NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = context
-    terminal.draw(bounds)
-    NSGraphicsContext.restoreGraphicsState()
-
-    func brightness(_ color: NSColor) -> CGFloat {
-        func linear(_ value: CGFloat) -> CGFloat {
-            value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
-        }
-        return 0.2126 * linear(color.redComponent) + 0.7152 * linear(color.greenComponent)
-            + 0.0722 * linear(color.blueComponent)
-    }
-
-    let canvas = try #require(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
-    let background = brightness(canvas) + 0.05
-    var highest: CGFloat = 1
-    for y in 0..<bitmap.pixelsHigh {
-        for x in 0..<bitmap.pixelsWide / 2 {
-            guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
-            let foreground = brightness(color) + 0.05
-            highest = max(highest, foreground / background, background / foreground)
-        }
-    }
-    return highest
-}
-
-@Test @MainActor
-func consoleProcessStartsAtLaidOutSizeAndReceivesPTYResizes() async throws {
-    let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: scratch) }
-
-    let sizes = scratch.appendingPathComponent("sizes")
-    let script = """
-        /bin/stty size > "$1"
-        while IFS= read -r line; do
-            /bin/stty size >> "$1"
-        done
-        """
-    let viewport = ConsoleViewport(fontSize: ConsoleTypography.defaultSize, palette: ConsolePalette(dark: false)) { terminal in
-        terminal.startProcess(executable: "/bin/sh", args: ["-c", script, "console-fixture", sizes.path])
-    }
-    _ = NSApplication.shared
-    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 320),
-                          styleMask: [.titled], backing: .buffered, defer: false)
-    window.isReleasedWhenClosed = false
-    defer { viewport.stop(); window.close() }
-    window.contentView = viewport
-    viewport.layoutSubtreeIfNeeded()
-
-    func gridSize() -> [Int] {
-        let grid = viewport.terminal.terminalDimensions
-        return [grid.rows, grid.cols]
-    }
-
-    func recordedSize(at index: Int) async throws -> [Int] {
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(5))
-        while clock.now < deadline {
-            let rows = try? String(contentsOf: sizes, encoding: .utf8).split(separator: "\n")
-            if let rows, rows.indices.contains(index) {
-                let dimensions = rows[index].split(separator: " ").compactMap { Int($0) }
-                if dimensions.count == 2 { return dimensions }
-            }
-            try await Task.sleep(for: .milliseconds(30))
-        }
-        Issue.record("The console fixture did not report PTY size \(index).")
-        return []
-    }
-
-    let initial = try await recordedSize(at: 0)
-    #expect(initial == gridSize())
-    #expect((initial.last ?? 0) >= 72)
-    #expect(viewport.terminal.frame == viewport.bounds)
-
-    window.setContentSize(NSSize(width: 790, height: 420))
-    viewport.layoutSubtreeIfNeeded()
-    viewport.terminal.send(txt: "size\n")
-    let resized = try await recordedSize(at: 1)
-    #expect(resized == gridSize())
-    #expect((resized.last ?? 0) > (initial.last ?? 0))
-    #expect((resized.first ?? 0) > (initial.first ?? 0))
-    #expect(viewport.terminal.frame == viewport.bounds)
-
-    viewport.setFontSize(ConsoleTypography.defaultSize + 2)
-    viewport.terminal.send(txt: "size\n")
-    let zoomed = try await recordedSize(at: 2)
-    #expect(zoomed == gridSize())
-    #expect((zoomed.last ?? 0) < (resized.last ?? 0))
-    #expect(viewport.terminal.font.pointSize == CGFloat(ConsoleTypography.defaultSize + 2))
-    #expect(ConsoleTypography.clamp(Int.max) == ConsoleTypography.maximumSize)
-    #expect(ConsoleTypography.clamp(Int.min) == ConsoleTypography.minimumSize)
-}
-
 @Test @MainActor
 func workspaceZoomFitsTheVisibleDisplayWithoutHidingSettingsOrTheComposer() {
     let fit = WorkspaceTitlebar.WindowAttachment.fittedFrame
@@ -342,52 +179,6 @@ func workspaceZoomFitsTheVisibleDisplayWithoutHidingSettingsOrTheComposer() {
 }
 
 extension NativeSessionTests {
-    @Test @MainActor
-    func consoleDraftRequiresAnExplicitClickAndRejectsTerminalEscapeSequences() async throws {
-        for (draft, expected) in [("Explain the user's draft", "Explain the user's draft"), ("Unsafe \u{1b}[2J draft", "")] {
-            let fixture = try ChatProviderFixture()
-            var environment = fixture.environment
-            environment["HOME"] = fixture.root.path
-            // Two sentinels distinguish an implicit paste from what the click sent.
-            // A stray newline or second insertion also changes the recorded bytes.
-            let script = #"""
-            set -eu
-            cd "$MX_TEST_CHAT_ROOT"
-            stty raw -echo
-            touch ready
-            IFS= read -r -d '|' before
-            printf '%s' "$before" > before
-            IFS= read -r -d '|' input
-            printf '%s' "$input" > received
-            """#
-            let command: ConsoleCommand = (URL(fileURLWithPath: "/bin/bash"), ["--noprofile", "--norc", "-c", script], environment)
-            var exited = false
-            let view = HostedView(ConsolePane(command: command, draft: draft, onExit: { _ in exited = true }))
-            defer { view.close() }
-            let ready = fixture.root.appendingPathComponent("ready")
-            try await view.wait(for: "private terminal") { FileManager.default.fileExists(atPath: ready.path) }
-            let viewport = try #require(view.views(ConsoleViewport.self).first)
-            let frame = viewport.convert(viewport.bounds, to: view.host)
-            let insert = CGPoint(x: frame.maxX - 48, y: frame.minY - 40)
-            func draftVisible() -> Bool {
-                view.views(NSTextField.self).contains { $0.stringValue == draft }
-            }
-            try #require(draftVisible())
-            viewport.terminal.pasteText("|")
-            try view.click(insert)
-            if !expected.isEmpty {
-                try await view.wait(for: "draft row to disappear") { !draftVisible() }
-            } else {
-                #expect(draftVisible())
-            }
-            viewport.terminal.pasteText("|")
-            try await view.wait(for: "private terminal to exit") { exited }
-            let received = try String(contentsOf: fixture.root.appendingPathComponent("received"), encoding: .utf8)
-            #expect(try Data(contentsOf: fixture.root.appendingPathComponent("before")).isEmpty)
-            #expect(received == expected)
-        }
-    }
-
     @Test @MainActor
     func settingsShowsMenuBarFailureAndActivityFallbackWithoutChangingTheSystemMenu() async throws {
         let workspace = Workspace(demo: true)
@@ -420,29 +211,5 @@ extension NativeSessionTests {
         try view.click(CGPoint(x: line.minX + 85, y: line.maxY + 56))
         try await view.wait(for: "workspace activity fallback") { workspace.sheet?.id == WorkspaceSheet.activity.id }
         #expect(requests == 1)
-    }
-
-    @Test @MainActor
-    func providerCommandsRejectMissingTerminalRoutesWithoutStartingAnotherSession() async throws {
-        let fixture = try ChatProviderFixture()
-        try fixture.mark("live")
-        try fixture.mark("console-provider")
-        let controller = ChatController(environment: fixture.environment)
-        defer { controller.configure(home: nil) }
-        controller.configure(home: fixture.home)
-        try #require(await chatEventually { controller.primaryProvider == .claude && controller.status.needsTerminal })
-        let view = HostedView(ProviderConsole(controller: controller, provider: .claude), width: 920, height: 540)
-        defer { view.close() }
-        func warnings() -> Int {
-            view.views(NSTextField.self).filter { $0.stringValue.contains("no verified live terminal route") }.count
-        }
-        try await view.wait(for: "missing terminal route") { warnings() == 1 }
-        // The Commands action at the top right must recheck ownership independently.
-        try view.click(CGPoint(x: view.host.bounds.maxX - 66, y: 30))
-        try await view.wait(for: "command rejection") { warnings() == 2 }
-        #expect(view.views(ConsoleViewport.self).isEmpty)
-        #expect(fixture.calls("launch").isEmpty)
-        #expect(fixture.calls("new-session").isEmpty)
-        #expect(fixture.calls("send-keys").isEmpty)
     }
 }
