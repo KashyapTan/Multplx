@@ -151,6 +151,8 @@ impl Registry {
             connect_id: None,
             models: vec![],
             account: None,
+            account_display: None,
+            usage: None,
             efforts: BTreeMap::new(),
         }
     }
