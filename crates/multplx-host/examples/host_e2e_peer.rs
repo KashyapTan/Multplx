@@ -102,6 +102,26 @@ impl Peer {
                     "cli_auth_credentials_store":"file","approval_policy":"on-request",
                     "approvals_reviewer":"user","sandbox_mode":mode,"mcp_servers":{}}})
             }
+            "account/rateLimits/read" if self.controls.join("quota-expired").exists() => {
+                json!({"accountId":"personal-1","ordinaryUsageAllowed":true,
+                    "rateLimits":{"primary":{"usedPercent":1,"resetsAt":1}}})
+            }
+            "account/rateLimits/read" if self.controls.join("quota-other").exists() => {
+                json!({"accountId":"other-account","ordinaryUsageAllowed":true,
+                    "rateLimits":{"primary":{"usedPercent":1}}})
+            }
+            "account/rateLimits/read" if self.controls.join("quota-unknown").exists() => {
+                json!({"accountId":"personal-1","rateLimits":{"primary":{"usedPercent":0}}})
+            }
+            "account/rateLimits/read" if self.controls.join("quota-refresh").exists() => {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs();
+                json!({"accountId":"personal-1","ordinaryUsageAllowed":false,
+                    "rateLimits":{"primary":{"usedPercent":99.25,"windowDurationMins":360,"resetsAt":now+360},
+                    "secondary":{"usedPercent":23,"windowDurationMins":7200,"resetsAt":now+7200}}})
+            }
             "configRequirements/read" => json!({"requirements":null}),
             "account/read" if self.controls.join("signed-out").exists() => {
                 json!({"account":null,"requiresOpenaiAuth":true})

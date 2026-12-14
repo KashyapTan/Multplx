@@ -22,6 +22,8 @@ fn codex(snapshot: &Value) -> &Value {
         .unwrap()
 }
 
+mod usage;
+
 impl Lab {
     fn mark(&self, name: &str) {
         fs::write(self.controls.join(name), []).unwrap()
