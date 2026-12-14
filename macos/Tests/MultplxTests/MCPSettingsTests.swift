@@ -189,3 +189,59 @@ private let liveFixture = MCPLiveSnapshot(servers: [
         #expect(model.error?.contains("/secret") == false)
     }
 }
+
+@MainActor extension NativeSessionTests {
+    @Test func mcpSettingsExpandedLocalReviewSavesOnceAndReopens() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let mx = root.appendingPathComponent("mx")
+        let inventory = inventoryFixture.replacingOccurrences(of: "team-docs", with: "local-proof")
+            .replacingOccurrences(of: "http", with: "stdio")
+        let script = """
+        #!/bin/sh
+        echo "$2" >> "$HOME/calls"
+        if [ "$2" = add ]; then /bin/cat > "$HOME/request"; fi
+        if [ -f "$HOME/request" ]; then echo '\(inventory)'; else echo '{"servers":[],"warnings":[]}'; fi
+        """
+        try script.write(to: mx, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: mx.path)
+        let environment = ["HOME": root.path, "MX_MACOS_EXECUTABLE": mx.path]
+        let model = MCPSettingsModel(environment: environment)
+        await model.submit(home: root, live: .init()) { _ in }
+        model.show(.add)
+        model.draft = MCPDraft(name: "local-proof", remote: false, command: "/usr/bin/false",
+                               arguments: [.init("--verbose")])
+        await model.submit(home: root, live: .init()) { _ in Issue.record("Review performed a write") }
+        func pane(_ model: MCPSettingsModel) -> some View {
+            MCPSettingsPane(model: model, home: root, live: .init(), canReload: false, canReloadPi: false) { _ in }
+                .buttonStyle(AstraButtonStyle()).font(.system(size: 14)).padding(24).astraPanel()
+        }
+        let view = HostedView(pane(model), width: 924, height: 400)
+        defer { view.close() }
+        func contentHeight() -> CGFloat {
+            view.views(NSScrollView.self).first?.documentView?.frame.height ?? 0
+        }
+        try await view.wait(for: "local review") { contentHeight() > 200 }
+        let collapsed = contentHeight()
+        // Leave the argument rows mounted when the successful add clears the editor.
+        try view.click(CGPoint(x: 29, y: 163))
+        try await view.wait(for: "expanded argument rows") { contentHeight() > collapsed + 20 }
+        try view.click(CGPoint(x: 860, y: 360))
+        try await view.wait(for: "return to inventory after saving") {
+            model.result == "Added local-proof." && view.views(NSTextField.self).contains { $0.isEditable }
+        }
+        #expect(model.draft.arguments.isEmpty)
+        let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("request")))
+        let request = try #require(saved as? [String: Any])
+        #expect(request["args"] as? [String] == ["--verbose"])
+        #expect(request["targets"] as? [String] == ["codex", "claude", "cursor", "pi"])
+        let fresh = MCPSettingsModel(environment: environment)
+        let reopened = HostedView(pane(fresh), width: 924, height: 400)
+        defer { reopened.close() }
+        try await reopened.wait(for: "saved local server") { fresh.inventory?.servers.first?.name == "local-proof" }
+        let calls = try String(contentsOf: root.appendingPathComponent("calls"), encoding: .utf8)
+        #expect(calls == "list\nadd\nlist\n")
+    }
+}
