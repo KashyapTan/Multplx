@@ -1,0 +1,619 @@
+//! Deterministic bidirectional v2 traces. No account or binary needed.
+use multplx_host::{
+    attachments::Attachment,
+    providers::{codex::Adapter, *},
+};
+use serde_json::{Value, json};
+
+fn config() -> Config {
+    Config {
+        provider: "codex".into(),
+        version: "0.174.0".into(),
+        cwd: "/checkout".into(),
+        home: "/provider".into(),
+        writable: true,
+        instructions: "Work only on the assigned checkout".into(),
+        tools: vec![
+            json!({"name":"mx_inspect","description":"Inspect","inputSchema":{"type":"object"}}),
+        ],
+        ..Default::default()
+    }
+}
+fn auth() -> Value {
+    json!({"account":{"type":"chatgpt","planType":"plus","email":"private@example.invalid"},"userId":"user1","requiresOpenaiAuth":true})
+}
+fn empty() -> Value {
+    json!({"data":[],"nextCursor":null})
+}
+fn history() -> Value {
+    json!({"data":[{"id":"previous","status":"interrupted","itemsView":"full","items":[{"type":"commandExecution","status":"declined","id":"item0"}]}],"nextCursor":null})
+}
+fn thread(loaded: bool) -> Value {
+    json!({"id":"thread","modelProvider":"openai","status":{"type":if loaded{"idle"}else{"notLoaded"}},"cwd":"/checkout","turns":[]})
+}
+fn defaults(method: &str, loaded: bool) -> Value {
+    match method {
+        "initialize" => json!({"userAgent":"multplx/0.174.0 (test)","codexHome":"/provider"}),
+        "config/read" => json!({"config":{"model_provider":"openai","agents":{"enabled":false},
+            "features":{"multi_agent":false,"multi_agent_v2":false,"apps":false,"plugins":false,"hooks":false,"goals":false},
+            "forced_login_method":"chatgpt","cli_auth_credentials_store":"file",
+            "approval_policy":"on-request","approvals_reviewer":"user","sandbox_mode":"workspace-write",
+            "projects":{"/checkout":{"trust_level":"untrusted"}},"mcp_servers":{}}}),
+        "configRequirements/read" => json!({"requirements":{"allowedLoginMethods":["chatgpt"]}}),
+        "account/read" => auth(),
+        "account/rateLimits/read" => json!({"rateLimits":{"primary":{"usedPercent":20}}}),
+        "model/list" => {
+            json!({"data":[{"model":"fixture","inputModalities":["image"],"isDefault":true,
+            "supportedReasoningEfforts":[{"reasoningEffort":"high"},{"reasoningEffort":"ultra"}]}],"nextCursor":null})
+        }
+        "thread/start" | "thread/resume" => {
+            json!({"thread":thread(true),"modelProvider":"openai","model":"fixture","approvalPolicy":"on-request",
+            "approvalsReviewer":"user","runtimeWorkspaceRoots":["/checkout"],"cwd":"/checkout","instructionSources":["/checkout/AGENTS.md"],
+            "sandbox":{"type":"workspaceWrite","networkAccess":false,"writableRoots":[],"excludeTmpdirEnvVar":true,"excludeSlashTmp":true}})
+        }
+        "thread/read" => json!({"thread":thread(loaded)}),
+        "thread/loaded/list" | "thread/queue/list" | "thread/backgroundTerminals/list" => empty(),
+        "thread/turns/list" => history(),
+        _ => panic!("unexpected method {method}"),
+    }
+}
+struct Peer {
+    adapter: Adapter,
+    sent: Vec<Value>,
+    events: Vec<Event>,
+}
+impl Peer {
+    fn new(c: Config) -> Self {
+        let mut peer = Self {
+            adapter: codex::new(&c).unwrap(),
+            sent: vec![],
+            events: vec![],
+        };
+        peer.apply(Input::Open).unwrap();
+        peer
+    }
+    fn apply(&mut self, i: Input) -> Result<(), Error> {
+        for out in self.adapter.handle(i)? {
+            match out {
+                Output::Event(e) => self.events.push(e),
+                Output::Send(v) => self.sent.push(v),
+                _ => panic!("unexpected close"),
+            }
+        }
+        Ok(())
+    }
+    fn current(&self) -> &Value {
+        self.sent.last().unwrap()
+    }
+    fn method(&self) -> &str {
+        self.current()["method"].as_str().unwrap()
+    }
+    fn result(&mut self, v: Value) -> Result<(), Error> {
+        self.apply(Input::Frame(json!({"id":self.current()["id"],"result":v})))
+    }
+    fn until(&mut self, method: &str) {
+        for _ in 0..24 {
+            if self.method() == method {
+                return;
+            }
+            let loaded = self
+                .sent
+                .iter()
+                .any(|v| matches!(v["method"].as_str(), Some("thread/resume" | "thread/start")));
+            self.result(defaults(self.method(), loaded)).unwrap();
+        }
+        panic!("never reached {method}")
+    }
+    fn notify(&mut self, method: &str, params: Value) -> Result<(), Error> {
+        self.apply(Input::Frame(json!({"method":method,"params":params})))
+    }
+    fn active() -> Self {
+        let mut p = Self::new(config());
+        p.until("thread/start");
+        assert_eq!(p.current()["params"]["dynamicTools"], json!(config().tools));
+        p.result(defaults("thread/start", true)).unwrap();
+        p.apply(start()).unwrap();
+        assert_eq!(p.method(), "turn/start");
+        let turn = json!({"id":"t","status":"inProgress"});
+        p.result(json!({"turn":turn})).unwrap();
+        assert!(matches!(p.events.last(), Some(Event::Ready { .. })));
+        p.notify("turn/started", json!({"threadId":"thread","turn":turn}))
+            .unwrap();
+        assert!(matches!(p.events.last(),Some(Event::Started{turn}) if turn=="t"));
+        p
+    }
+    fn resume() -> Self {
+        let mut initial = Self::new(config());
+        initial.until("thread/start");
+        let Event::Account(account) = &initial.events[0] else {
+            panic!()
+        };
+        let mut c = config();
+        c.account = Some(account.clone());
+        c.resume = Some("thread".into());
+        Self::new(c)
+    }
+}
+fn start() -> Input {
+    Input::Start {
+        id: "msg".into(),
+        text: "hello".into(),
+    }
+}
+fn stop() -> Input {
+    Input::Interrupt {
+        session: "thread".into(),
+        turn: "t".into(),
+    }
+}
+fn request(id: Value, method: &str, mut p: Value) -> Input {
+    p["threadId"] = json!("thread");
+    p["turnId"] = json!("t");
+    Input::Frame(json!({"id":id,"method":method,"params":p}))
+}
+fn approval() -> Input {
+    request(
+        json!(0),
+        "item/commandExecution/requestApproval",
+        json!({"command":"echo fixture","itemId":"cmd","cwd":"/checkout","availableDecisions":["accept","cancel"]}),
+    )
+}
+
+#[test]
+fn probe_login_correlates_and_never_submits() {
+    let mut c = config();
+    c.probe = true;
+    let mut p = Peer::new(c);
+    assert_eq!(p.adapter.env(), [("CODEX_HOME".into(), "/provider".into())]);
+    let flags = p.adapter.args();
+    assert_eq!(&flags[..3], ["app-server", "--listen", "stdio://"]);
+    for f in [
+        "agents.enabled=false",
+        "features.hooks=false",
+        "features.goals=false",
+        "forced_login_method=\"chatgpt\"",
+    ] {
+        assert!(flags.contains(&f.into()));
+    }
+    p.until("account/read");
+    assert_eq!(p.sent[1]["method"], "initialized");
+    p.result(json!({"account":null})).unwrap();
+    assert_eq!(p.events, [Event::SignedOut]);
+    p.apply(Input::Login).unwrap();
+    assert_eq!(p.current()["params"], json!({"type":"chatgpt"}));
+    let login = json!({"type":"chatgpt","loginId":"login","authUrl":"https://auth.openai.com/oauth/authorize?code=secret"});
+    p.result(login.clone()).unwrap();
+    assert!(matches!(p.events.last(), Some(Event::LoginUrl(_))));
+    assert!(!format!("{:?}", p.events).contains("secret"));
+    p.apply(Input::CancelLogin).unwrap();
+    assert_eq!(p.current()["params"], json!({"loginId":"login"}));
+    p.result(json!({"status":"canceled"})).unwrap();
+    p.apply(Input::Login).unwrap();
+    p.result(login).unwrap();
+    p.notify(
+        "account/login/completed",
+        json!({"success":true,"loginId":"login"}),
+    )
+    .unwrap();
+    p.notify("account/updated", json!({"authMode":"chatgpt"}))
+        .unwrap();
+    p.until("model/list");
+    p.result(json!({"data":[{"model":"hidden","hidden":true}],"nextCursor":"next"}))
+        .unwrap();
+    assert_eq!(p.current()["params"]["cursor"], "next");
+    p.until("account/rateLimits/read");
+    p.result(defaults("account/rateLimits/read", false))
+        .unwrap();
+    assert!(p.events.contains(&Event::Efforts {
+        model: "fixture".into(),
+        efforts: vec!["high".into()]
+    }));
+    assert_eq!(p.events.last(), Some(&Event::Probed));
+    assert_eq!(p.apply(start()), Err(Error::Busy));
+    assert!(
+        !p.sent
+            .iter()
+            .any(|v| v["method"].as_str().unwrap().starts_with("thread/"))
+    );
+}
+
+#[test]
+fn cancel_before_login_response_and_deny_stale_or_untrusted_url() {
+    for case in 0..3 {
+        let mut p = Peer::new(config());
+        p.until("account/read");
+        p.result(json!({"account":null})).unwrap();
+        p.apply(Input::Login).unwrap();
+        if case == 0 {
+            p.apply(Input::CancelLogin).unwrap()
+        }
+        let result=p.result(json!({"type":"chatgpt","loginId":"x","authUrl":if case==1{"https://auth.openai.com.example.invalid/"}else{"https://auth.openai.com/login"}}));
+        match case {
+            0 => {
+                result.unwrap();
+                assert_eq!(p.method(), "account/login/cancel");
+                assert_eq!(p.events, [Event::SignedOut]);
+            }
+            1 => assert_eq!(result, Err(Error::Auth)),
+            _ => {
+                result.unwrap();
+                assert_eq!(
+                    p.notify(
+                        "account/login/completed",
+                        json!({"success":true,"loginId":"y"})
+                    ),
+                    Err(Error::Stale)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn fail_closed_on_policy_auth_model_and_binding_mismatch() {
+    for (method, pointer, bad, expected) in [
+        (
+            "initialize",
+            "/codexHome",
+            json!("/different"),
+            Error::Unsupported,
+        ),
+        (
+            "config/read",
+            "/config/features/goals",
+            json!(true),
+            Error::Policy,
+        ),
+        (
+            "config/read",
+            "/config/agents/enabled",
+            json!(true),
+            Error::Policy,
+        ),
+        (
+            "configRequirements/read",
+            "/requirements/allowedLoginMethods",
+            json!(["apiKey"]),
+            Error::Policy,
+        ),
+        (
+            "account/read",
+            "/account/type",
+            json!("apiKey"),
+            Error::Billing,
+        ),
+        (
+            "model/list",
+            "/data/0/isDefault",
+            json!(false),
+            Error::Model,
+        ),
+        (
+            "account/rateLimits/read",
+            "/rateLimits/primary/usedPercent",
+            json!(100),
+            Error::Quota,
+        ),
+        ("thread/start", "/model", json!("reroute"), Error::Model),
+        (
+            "thread/start",
+            "/thread/cwd",
+            json!("/changed"),
+            Error::Resume,
+        ),
+        (
+            "thread/start",
+            "/sandbox/networkAccess",
+            json!(true),
+            Error::Policy,
+        ),
+        (
+            "thread/start",
+            "/instructionSources/0",
+            json!("/foreign/AGENTS.md"),
+            Error::Policy,
+        ),
+        (
+            "thread/start",
+            "/runtimeWorkspaceRoots/0",
+            json!("/"),
+            Error::Policy,
+        ),
+        (
+            "thread/start",
+            "/thread/turns",
+            json!([{}]),
+            Error::Uncertain,
+        ),
+    ] {
+        let mut p = Peer::new(config());
+        p.until(method);
+        let mut r = defaults(method, true);
+        *r.pointer_mut(pointer).unwrap() = bad;
+        assert_eq!(p.result(r), Err(expected), "{pointer}");
+        assert_eq!(p.apply(start()), Err(Error::Busy));
+    }
+    let mut p = Peer::resume();
+    p.until("account/read");
+    let mut a = auth();
+    a["workspaceRouting"] = json!({"chatgptAccountId":"other"});
+    assert_eq!(p.result(a), Err(Error::Auth));
+    let mut c = config();
+    c.version = "unverified".into();
+    assert_eq!(codex::new(&c).err(), Some(Error::Unsupported));
+    c = config();
+    c.resume = Some("thread".into());
+    assert_eq!(codex::new(&c).err(), Some(Error::Resume));
+    c = config();
+    c.effort = Some("ultra".into());
+    let mut p = Peer::new(c);
+    p.until("model/list");
+    assert_eq!(p.result(defaults("model/list", false)), Err(Error::Model));
+}
+
+#[test]
+fn stream_tools_permissions_and_final_transcript() {
+    let mut p = Peer::active();
+    assert_eq!(p.apply(start()), Err(Error::Busy));
+    p.notify(
+        "item/agentMessage/delta",
+        json!({"threadId":"thread","turnId":"t","itemId":"m","delta":"Hi"}),
+    )
+    .unwrap();
+    p.notify("item/completed",json!({"threadId":"thread","turnId":"t","item":{"id":"m","type":"agentMessage","text":"Hi there"}})).unwrap();
+    assert!(p.events.contains(&Event::Delta {
+        item: "m".into(),
+        text: "Hi".into()
+    }));
+    assert!(p.events.contains(&Event::Final {
+        item: "m".into(),
+        text: "Hi there".into()
+    }));
+    p.notify("thread/tokenUsage/updated",json!({"threadId":"thread","turnId":"t","tokenUsage":{"total":{"inputTokens":20,"outputTokens":4}}})).unwrap();
+    assert!(p.events.contains(&Event::Usage {
+        input: 20,
+        output: 4
+    }));
+    for m in [
+        "turn/diff/updated",
+        "turn/plan/updated",
+        "error",
+        "item/mcpToolCall/progress",
+    ] {
+        p.notify(
+            m,
+            json!({"threadId":"thread","turnId":"t","willRetry":true}),
+        )
+        .unwrap();
+        assert!(matches!(p.events.last(), Some(Event::Progress(_))));
+    }
+    let tool = json!({"threadId":"thread","turnId":"t","item":{"type":"dynamicToolCall","id":"call","tool":"mx_inspect"}});
+    p.notify("item/started", tool.clone()).unwrap();
+    p.apply(request(
+        json!(1),
+        "item/tool/call",
+        json!({"callId":"call","arguments":{},"tool":"mx_inspect"}),
+    ))
+    .unwrap();
+    assert_eq!(
+        p.events.last(),
+        Some(&Event::Call {
+            id: "call".into(),
+            name: "mx_inspect".into(),
+            args: json!({})
+        })
+    );
+    let result = Input::ToolResult {
+        id: "call".into(),
+        result: json!({"ok":true}),
+        error: false,
+    };
+    p.apply(result.clone()).unwrap();
+    assert_eq!(p.current()["id"], 1);
+    assert_eq!(p.current()["result"]["success"], true);
+    assert_eq!(p.apply(result), Err(Error::Stale));
+    p.notify("item/completed", tool).unwrap();
+    p.apply(approval()).unwrap();
+    let deny = Input::Decide {
+        id: "n0".into(),
+        allow: false,
+    };
+    p.apply(deny.clone()).unwrap();
+    assert_eq!(p.current()["result"]["decision"], "cancel");
+    assert_eq!(p.apply(deny), Err(Error::Stale));
+    p.apply(request(
+        json!("0"),
+        "item/fileChange/requestApproval",
+        json!({"itemId":"patch"}),
+    ))
+    .unwrap();
+    p.apply(Input::Decide {
+        id: "s0".into(),
+        allow: true,
+    })
+    .unwrap();
+    assert_eq!(p.current()["result"]["decision"], "accept");
+    p.apply(request(
+        json!(2),
+        "item/tool/call",
+        json!({"tool":"not_scoped","callId":"other","arguments":{}}),
+    ))
+    .unwrap();
+    assert_eq!(p.current()["result"]["success"], false);
+    p.apply(request(json!(3), "unknown", json!({}))).unwrap();
+    assert_eq!(p.current()["error"]["code"], -32601);
+    p.notify(
+        "turn/completed",
+        json!({"threadId":"thread","turn":{"id":"t","status":"completed"}}),
+    )
+    .unwrap();
+    p.until("thread/backgroundTerminals/list");
+    p.result(empty()).unwrap();
+    assert_eq!(
+        p.events.last(),
+        Some(&Event::Ended {
+            turn: "t".into(),
+            status: End::Completed
+        })
+    );
+}
+
+#[test]
+fn interrupt_is_targeted_and_waits_for_resolution_idle_and_no_background_commands() {
+    for unresolved in [true, false] {
+        let mut p = Peer::active();
+        p.apply(approval()).unwrap();
+        assert_eq!(
+            p.apply(Input::Interrupt {
+                session: "different".into(),
+                turn: "t".into()
+            }),
+            Err(Error::Stale)
+        );
+        p.apply(stop()).unwrap();
+        assert_eq!(p.method(), "turn/interrupt");
+        assert_eq!(
+            p.current()["params"],
+            json!({"threadId":"thread","turnId":"t"})
+        );
+        p.result(json!({})).unwrap();
+        assert_eq!(p.apply(stop()), Err(Error::Stale));
+        assert_eq!(p.apply(start()), Err(Error::Busy));
+        p.notify(
+            "turn/completed",
+            json!({"threadId":"thread","turn":{"id":"t","status":"interrupted"}}),
+        )
+        .unwrap();
+        if !unresolved {
+            p.notify(
+                "serverRequest/resolved",
+                json!({"threadId":"thread","requestId":0}),
+            )
+            .unwrap();
+        }
+        p.until("thread/backgroundTerminals/list");
+        assert!(!p.events.iter().any(|e| matches!(e, Event::Ended { .. })));
+        let r = p.result(empty());
+        if unresolved {
+            assert_eq!(r, Err(Error::Uncertain))
+        } else {
+            r.unwrap();
+            assert_eq!(
+                p.events.last(),
+                Some(&Event::Ended {
+                    turn: "t".into(),
+                    status: End::Interrupted
+                })
+            );
+        }
+        assert_eq!(
+            p.sent
+                .iter()
+                .filter(|v| v["method"] == "turn/start")
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn inspect_before_resume_and_compare_full_history_after() {
+    for changed in [false, true] {
+        let mut p = Peer::resume();
+        p.until("thread/turns/list");
+        let page = json!({"data":[],"nextCursor":"next"});
+        p.result(page.clone()).unwrap();
+        assert_eq!(p.current()["params"]["cursor"], "next");
+        p.until("thread/resume");
+        assert_eq!(p.current()["params"], json!({"threadId":"thread"}));
+        p.until("thread/turns/list");
+        p.result(page).unwrap();
+        let mut h = history();
+        if changed {
+            h["data"][0]["id"] = json!("different")
+        }
+        let r = p.result(h);
+        if changed {
+            assert_eq!(r, Err(Error::Resume));
+            continue;
+        }
+        r.unwrap();
+        p.until("thread/backgroundTerminals/list");
+        p.result(empty()).unwrap();
+        assert!(matches!(p.events.last(), Some(Event::Ready { .. })));
+        assert!(!p.sent.iter().any(|v| v["method"] == "turn/start"));
+        p.apply(start()).unwrap();
+        assert_eq!(p.method(), "turn/start");
+        p.notify(
+            "turn/started",
+            json!({"threadId":"thread","turn":{"id":"fresh","status":"inProgress"}}),
+        )
+        .unwrap();
+        p.result(json!({"turn":{"id":"fresh","status":"inProgress"}}))
+            .unwrap();
+        assert!(matches!(p.events.last(),Some(Event::Started{turn}) if turn=="fresh"));
+    }
+}
+#[test]
+fn never_use_resume_as_an_idle_probe() {
+    for (method, bad) in [
+        (
+            "thread/loaded/list",
+            json!({"data":["thread"],"nextCursor":null}),
+        ),
+        ("thread/read", json!({"thread":thread(true)})),
+        (
+            "thread/queue/list",
+            json!({"data":[],"nextCursor":"second-page"}),
+        ),
+        (
+            "thread/turns/list",
+            json!({"data":[{"id":"old","status":"inProgress","itemsView":"full"}],"nextCursor":null}),
+        ),
+        (
+            "thread/turns/list",
+            json!({"data":[{"id":"old","status":"interrupted","itemsView":"full","items":[{"type":"commandExecution","status":"inProgress"}]}],"nextCursor":null}),
+        ),
+    ] {
+        let mut p = Peer::resume();
+        p.until(method);
+        assert!(p.result(bad).is_err());
+        assert!(!p.sent.iter().any(|r| r["method"] == "thread/resume"));
+    }
+    let mut p = Peer::resume();
+    p.until("thread/resume");
+    assert_eq!(
+        p.notify(
+            "turn/started",
+            json!({"threadId":"thread","turn":{"id":"auto","status":"inProgress"}})
+        ),
+        Err(Error::Uncertain)
+    );
+    assert_eq!(p.apply(start()), Err(Error::Busy));
+}
+
+#[test]
+fn attachment_bytes_only_with_supported_type_and_modality() {
+    let mut p = Peer::new(config());
+    p.until("thread/start");
+    p.result(defaults("thread/start", true)).unwrap();
+    let file = |mime: &str| Attachment {
+        name: "file".into(),
+        mime: mime.into(),
+        bytes: b"hello".to_vec(),
+    };
+    let attached = |attachments| Input::StartAttached {
+        id: "m".into(),
+        text: "inspect".into(),
+        attachments,
+    };
+    assert_eq!(
+        p.apply(attached(vec![file("application/pdf")])),
+        Err(Error::Unsupported)
+    );
+    p.apply(attached(vec![file("image/png"), file("text/plain")]))
+        .unwrap();
+    let input = &p.current()["params"]["input"];
+    assert_eq!(input[1]["url"], "data:image/png;base64,aGVsbG8=");
+    assert!(input[2]["text"].as_str().unwrap().contains("hello"));
+}

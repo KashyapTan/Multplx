@@ -1,0 +1,241 @@
+//! Codex app-server v2 over the execution guard's private stdio channel.
+//! One server, at most one submitted turn. No queue writes, steering, startup
+//! messages or retries. A new execution rechecks the saved thread before load.
+use super::common::*;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+
+mod requests;
+mod session;
+mod setup;
+mod stream;
+
+type Result<T> = std::result::Result<T, Error>;
+type Outputs = Result<Vec<Output>>;
+
+fn text(value: &Value) -> Result<&str> {
+    value
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or(Error::Protocol)
+}
+
+fn key(value: &Value) -> Result<String> {
+    let s = text(value)?;
+    if s.len() > 256 || !s.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(Error::Protocol);
+    }
+    Ok(s.to_owned())
+}
+
+fn event(e: Event) -> Output {
+    Output::Event(e)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    New,
+    Opening,
+    SignedOut,
+    Login,
+    Cancel,
+    Resuming,
+    Ready,
+    Starting,
+    Active,
+    Stopping,
+    Settling,
+    Done,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rpc {
+    Init,
+    ConfigRead,
+    Requirements,
+    Account,
+    Login,
+    Cancel,
+    Models,
+    Quota,
+    NewThread,
+    Inventory,
+    Read,
+    History,
+    Queue,
+    Resume,
+    Background,
+    Turn,
+    Interrupt,
+}
+impl Rpc {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Init => "initialize",
+            Self::ConfigRead => "config/read",
+            Self::Requirements => "configRequirements/read",
+            Self::Account => "account/read",
+            Self::Login => "account/login/start",
+            Self::Cancel => "account/login/cancel",
+            Self::Models => "model/list",
+            Self::Quota => "account/rateLimits/read",
+            Self::NewThread => "thread/start",
+            Self::Inventory => "thread/loaded/list",
+            Self::Read => "thread/read",
+            Self::History => "thread/turns/list",
+            Self::Queue => "thread/queue/list",
+            Self::Resume => "thread/resume",
+            Self::Background => "thread/backgroundTerminals/list",
+            Self::Turn => "turn/start",
+            Self::Interrupt => "turn/interrupt",
+        }
+    }
+}
+
+pub struct Adapter {
+    config: Config,
+    phase: Phase,
+    next: u64,
+    waiting: BTreeMap<u64, Rpc>,
+    login: Option<String>,
+    session: String,
+    model: String,
+    models: BTreeMap<String, Vec<String>>,
+    images: BTreeSet<String>,
+    history: session::History,
+    turn: String,
+    observed_start: Option<String>,
+    accepted_start: Option<String>,
+    end: Option<End>,
+    requests: requests::Requests,
+    tools: BTreeMap<String, String>,
+    finals: BTreeSet<String>,
+}
+
+pub fn new(config: &Config) -> Result<Adapter> {
+    setup::validate(config)?;
+    Ok(Adapter {
+        config: config.clone(),
+        phase: Phase::New,
+        next: 0,
+        waiting: BTreeMap::new(),
+        login: None,
+        session: config.resume.clone().unwrap_or_default(),
+        model: config.model.clone().unwrap_or_default(),
+        models: BTreeMap::new(),
+        images: BTreeSet::new(),
+        history: Default::default(),
+        turn: String::new(),
+        observed_start: None,
+        accepted_start: None,
+        end: None,
+        requests: Default::default(),
+        tools: BTreeMap::new(),
+        finals: BTreeSet::new(),
+    })
+}
+
+impl AdapterProtocol for Adapter {
+    fn args(&self) -> Vec<String> {
+        setup::args(&self.config)
+    }
+    fn env(&self) -> Vec<(String, String)> {
+        vec![("CODEX_HOME".into(), self.config.home.display().to_string())]
+    }
+    fn handle(&mut self, input: Input) -> Outputs {
+        match input {
+            Input::Open if self.phase == Phase::New => {
+                self.phase = Phase::Opening;
+                Ok(vec![self.request(Rpc::Init,json!({
+                    "clientInfo":{"name":"multplx","title":"Multplx","version":env!("CARGO_PKG_VERSION")},
+                    "capabilities":{"experimentalApi":true,"requiredHumanApproval":true}
+                }))])
+            }
+            Input::Login if self.phase == Phase::SignedOut => {
+                self.phase = Phase::Login;
+                Ok(vec![self.request(Rpc::Login, json!({"type":"chatgpt"}))])
+            }
+            Input::CancelLogin if self.phase == Phase::Login => self.cancel_login(),
+            Input::Start { id, text } => self.start(id, text, vec![]),
+            Input::StartAttached {
+                id,
+                text,
+                attachments,
+            } => self.start(id, text, attachments),
+            Input::Interrupt { session, turn }
+                if self.phase == Phase::Active && session == self.session && turn == self.turn =>
+            {
+                self.phase = Phase::Stopping;
+                Ok(vec![self.request(
+                    Rpc::Interrupt,
+                    json!({"threadId":session,"turnId":turn}),
+                )])
+            }
+            Input::ToolResult { id, result, error } => self.tool_reply(&id, result, error),
+            Input::Decide { id, allow } if self.phase == Phase::Active => self.decide(&id, allow),
+            Input::Frame(frame) if !matches!(self.phase, Phase::New | Phase::Done) => {
+                let result = self.frame(frame);
+                // A protocol conflict is fatal. Do not let later frames or
+                // commands resurrect the same execution after a failed check.
+                if result.is_err() {
+                    self.phase = Phase::Done;
+                }
+                result
+            }
+            _ => Err(Error::Stale),
+        }
+    }
+}
+
+impl Adapter {
+    fn request(&mut self, kind: Rpc, params: Value) -> Output {
+        self.next += 1;
+        self.waiting.insert(self.next, kind);
+        Output::Send(json!({"id":self.next,"method":kind.name(),"params":params}))
+    }
+    fn frame(&mut self, frame: Value) -> Outputs {
+        if let Some(method) = frame.get("method") {
+            let method = text(method)?;
+            if let Some(id) = frame.get("id") {
+                return self.server_request(id, method, &frame["params"]);
+            }
+            return self.notify(method, &frame["params"]);
+        }
+        let id = frame["id"].as_u64().ok_or(Error::Protocol)?;
+        let rpc = self.waiting.remove(&id).ok_or(Error::Stale)?;
+        if frame.get("error").is_some() {
+            // A completion can win the interrupt race. The acknowledgement
+            // itself never proves idle and never permits another send.
+            if rpc == Rpc::Interrupt && self.phase == Phase::Settling {
+                return Ok(vec![]);
+            }
+            return Err(match rpc {
+                Rpc::Login | Rpc::Account | Rpc::Cancel => Error::Auth,
+                Rpc::Models => Error::Model,
+                Rpc::Quota => Error::Quota,
+                Rpc::Resume | Rpc::Interrupt | Rpc::Turn => Error::Uncertain,
+                _ if self.phase == Phase::Resuming => Error::Resume,
+                _ if self.phase == Phase::Settling => Error::Uncertain,
+                _ => Error::Protocol,
+            });
+        }
+        let result = frame
+            .get("result")
+            .filter(|r| r.is_object())
+            .ok_or(Error::Protocol)?;
+        match rpc {
+            Rpc::Init
+            | Rpc::ConfigRead
+            | Rpc::Requirements
+            | Rpc::Login
+            | Rpc::Cancel
+            | Rpc::Account
+            | Rpc::Models
+            | Rpc::Quota => self.setup(rpc, result),
+            Rpc::Turn => self.started(&result["turn"], false),
+            Rpc::Interrupt => Ok(vec![]),
+            _ => self.session_response(rpc, result),
+        }
+    }
+}

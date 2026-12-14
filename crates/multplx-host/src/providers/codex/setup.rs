@@ -1,0 +1,325 @@
+//! No login side effects on Open. Codex owns credentials and OAuth callbacks.
+use super::*;
+
+pub(super) fn validate(c: &Config) -> Result<()> {
+    if c.provider != "codex"
+        || !matches!(c.version.as_str(), "0.174.0" | "0.177.4")
+        || c.bridge.is_some()
+    {
+        return Err(Error::Unsupported);
+    }
+    if !c.home.is_absolute()
+        || !c.cwd.is_absolute()
+        || c.home.to_str().is_none()
+        || c.cwd.to_str().is_none_or(|s| s.contains(char::is_control))
+        || (c.writable && (c.home.starts_with(&c.cwd) || c.cwd.starts_with(&c.home)))
+    {
+        return Err(Error::InvalidConfig);
+    }
+    if c.resume.is_some() && !c.probe && (c.account.is_none() || key(&json!(c.resume)).is_err()) {
+        return Err(Error::Resume);
+    }
+    let mut names = BTreeSet::new();
+    for tool in &c.tools {
+        let name = text(&tool["name"])?;
+        if !name.starts_with("mx_")
+            || !names.insert(name)
+            || tool["inputSchema"]["type"] != "object"
+            || !tool["description"].is_string()
+        {
+            return Err(Error::InvalidConfig);
+        }
+    }
+    Ok(())
+}
+
+fn sandbox(c: &Config) -> &'static str {
+    if c.writable {
+        "workspace-write"
+    } else {
+        "read-only"
+    }
+}
+
+pub(super) fn args(c: &Config) -> Vec<String> {
+    let mut args = vec!["app-server".into(), "--listen".into(), "stdio://".into()];
+    // Without an explicit trust decision, thread/start with a writable cwd
+    // persists trust in the provider home. Keep project config disabled even
+    // when the user authorized edits to the checkout.
+    let trust = format!(
+        "projects={{{}={{trust_level=\"untrusted\"}}}}",
+        json!(c.cwd)
+    );
+    let mode = format!("sandbox_mode=\"{}\"", sandbox(c));
+    for flag in [
+        &trust[..],
+        &mode,
+        "agents.enabled=false",
+        "features.multi_agent=false",
+        "features.multi_agent_v2=false",
+        "features.hooks=false",
+        "features.apps=false",
+        "features.plugins=false",
+        "features.goals=false",
+        "features.shell_snapshot=false",
+        "features.in_app_browser=false",
+        "features.in_app_local_automation=false",
+        "features.remote_control=false",
+        "features.memories=false",
+        "allow_login_shell=false",
+        "model_provider=\"openai\"",
+        "forced_login_method=\"chatgpt\"",
+        "cli_auth_credentials_store=\"file\"",
+        "approval_policy=\"on-request\"",
+        "approvals_reviewer=\"user\"",
+        "sandbox_workspace_write.network_access=false",
+        "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+        "sandbox_workspace_write.exclude_slash_tmp=true",
+    ] {
+        args.extend(["-c".into(), flag.into()]);
+    }
+    args
+}
+
+fn policy(c: &Config, v: &Value) -> Result<()> {
+    let blocked = [
+        "hooks",
+        "apps",
+        "plugins",
+        "goals",
+        "multi_agent",
+        "multi_agent_v2",
+    ];
+    if v["agents"]["enabled"] != false
+        || blocked.iter().any(|f| v["features"][f] != false)
+        || v["model_provider"] != "openai"
+        || v["forced_login_method"] != "chatgpt"
+        || v["cli_auth_credentials_store"] != "file"
+        || v["approval_policy"] != "on-request"
+        || v["approvals_reviewer"] != "user"
+        || v["sandbox_mode"] != sandbox(c)
+        || v["projects"][c.cwd.to_str().ok_or(Error::InvalidConfig)?]["trust_level"] != "untrusted"
+        || v["mcp_servers"] != json!({})
+        || !v["notify"].is_null()
+        || !v["openai_base_url"].is_null()
+        || (!v["chatgpt_base_url"].is_null()
+            && v["chatgpt_base_url"] != "https://chatgpt.com/backend-api/")
+    {
+        return Err(Error::Policy);
+    }
+    Ok(())
+}
+
+fn account(v: &Value) -> Result<String> {
+    let account = &v["account"];
+    if account["type"] != "chatgpt" || v["requiresOpenaiAuth"] != true {
+        return Err(Error::Billing);
+    }
+    let user = text(&v["userId"])
+        .or_else(|_| text(&account["email"]))
+        .map_err(|_| Error::Auth)?;
+    let workspace = v["workspaceRouting"]["chatgptAccountId"]
+        .as_str()
+        .or_else(|| account["workspaceName"].as_str())
+        .unwrap_or("");
+    let digest = Sha256::digest(json!(["codex", "openai", "chatgpt", user, workspace]).to_string());
+    Ok(format!("{digest:x}"))
+}
+
+pub(super) fn quota(v: &Value) -> Result<()> {
+    let limit = &v["rateLimits"];
+    if !limit.is_object() {
+        return Err(Error::Protocol);
+    }
+    if v["ordinaryUsageAllowed"] == false
+        || limit["spendControlReached"] == true
+        || !limit["rateLimitReachedType"].is_null()
+        || ["primary", "secondary"].iter().any(|field| {
+            limit[field]["usedPercent"]
+                .as_f64()
+                .is_some_and(|p| p >= 100.)
+        })
+    {
+        return Err(Error::Quota);
+    }
+    Ok(())
+}
+
+impl Adapter {
+    pub(super) fn setup(&mut self, rpc: Rpc, v: &Value) -> Outputs {
+        let next = match rpc {
+            Rpc::Init => {
+                if v["codexHome"] != json!(self.config.home)
+                    || !text(&v["userAgent"])?
+                        .starts_with(&format!("multplx/{} ", self.config.version))
+                {
+                    return Err(Error::Unsupported);
+                }
+                return Ok(vec![
+                    Output::Send(json!({"method":"initialized","params":{}})),
+                    self.request(
+                        Rpc::ConfigRead,
+                        json!({"cwd":self.config.cwd,"includeLayers":false}),
+                    ),
+                ]);
+            }
+            Rpc::ConfigRead => {
+                policy(&self.config, &v["config"])?;
+                self.request(Rpc::Requirements, json!({}))
+            }
+            Rpc::Requirements => {
+                let r = v.get("requirements").ok_or(Error::Policy)?;
+                if (!r.is_null() && !r.is_object())
+                    || !r["hooks"].is_null()
+                    || r["allowedLoginMethods"]
+                        .as_array()
+                        .is_some_and(|a| !a.iter().any(|m| m == "chatgpt"))
+                {
+                    return Err(Error::Policy);
+                }
+                self.request(Rpc::Account, json!({"refreshToken":false}))
+            }
+            Rpc::Account => {
+                if v.get("account") == Some(&Value::Null) {
+                    self.phase = Phase::SignedOut;
+                    return Ok(vec![event(Event::SignedOut)]);
+                }
+                let binding = account(v)?;
+                if self
+                    .config
+                    .account
+                    .as_ref()
+                    .is_some_and(|old| old != &binding)
+                {
+                    return Err(Error::Auth);
+                }
+                return Ok(vec![
+                    event(Event::Account(binding)),
+                    self.request(Rpc::Models, json!({"limit":100})),
+                ]);
+            }
+            Rpc::Login => {
+                if v["type"] != "chatgpt" {
+                    return Err(Error::Billing);
+                }
+                self.login = Some(key(&v["loginId"])?);
+                if self.phase == Phase::Cancel {
+                    return self.cancel_login();
+                }
+                let url = text(&v["authUrl"])?;
+                if !url.starts_with("https://auth.openai.com/")
+                    || url.len() > 8192
+                    || url.contains(char::is_whitespace)
+                    || url.contains(char::is_control)
+                {
+                    return Err(Error::Auth);
+                }
+                return Ok(vec![event(Event::LoginUrl(url.into()))]);
+            }
+            Rpc::Cancel => {
+                if v["status"] != "canceled" {
+                    return Err(Error::Auth);
+                }
+                self.login = None;
+                self.phase = Phase::SignedOut;
+                return Ok(vec![event(Event::SignedOut)]);
+            }
+            Rpc::Models => return self.models(v),
+            Rpc::Quota => {
+                quota(v)?;
+                if self.config.probe {
+                    self.phase = Phase::Done;
+                    return Ok(vec![event(Event::Probed)]);
+                }
+                return self.open_thread();
+            }
+            _ => return Err(Error::Protocol),
+        };
+        Ok(vec![next])
+    }
+
+    pub(super) fn cancel_login(&mut self) -> Outputs {
+        self.phase = Phase::Cancel;
+        if self.login.is_none() {
+            return Ok(vec![]);
+        }
+        Ok(vec![
+            self.request(Rpc::Cancel, json!({"loginId":self.login})),
+        ])
+    }
+    pub(super) fn login_completed(&mut self, p: &Value) -> Outputs {
+        if self.login.is_none() || p["loginId"] != json!(self.login) {
+            return Err(Error::Stale);
+        }
+        if self.phase == Phase::Cancel {
+            return Ok(vec![]);
+        }
+        if self.phase != Phase::Login || p["success"] != true {
+            return Err(Error::Auth);
+        }
+        self.login = None;
+        self.phase = Phase::Opening;
+        Ok(vec![
+            self.request(Rpc::Account, json!({"refreshToken":false})),
+        ])
+    }
+
+    fn models(&mut self, v: &Value) -> Outputs {
+        for m in v["data"].as_array().ok_or(Error::Model)? {
+            if m["hidden"] == true {
+                continue;
+            }
+            let name = key(&m["model"])?;
+            if m["isDefault"] == true && self.model.is_empty() {
+                self.model = name.clone();
+            }
+            if m["inputModalities"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|m| m == "image"))
+            {
+                self.images.insert(name.clone());
+            }
+            let efforts = m["supportedReasoningEfforts"]
+                .as_array()
+                .ok_or(Error::Model)?
+                .iter()
+                .map(|e| key(&e["reasoningEffort"]))
+                .filter(|e| !matches!(e,Ok(s) if s=="ultra"))
+                .collect::<Result<Vec<_>>>()?;
+            if self.models.insert(name, efforts).is_some() {
+                return Err(Error::Model);
+            }
+        }
+        if let Some(cursor) = v["nextCursor"].as_str() {
+            if self.next > 64 {
+                return Err(Error::Oversize);
+            }
+            return Ok(vec![
+                self.request(Rpc::Models, json!({"cursor":cursor,"limit":100})),
+            ]);
+        }
+        if self.models.is_empty() {
+            return Err(Error::Model);
+        }
+        if !self.config.probe {
+            let supported = self.models.get(&self.model).ok_or(Error::Model)?;
+            if self
+                .config
+                .effort
+                .as_ref()
+                .is_some_and(|e| !supported.contains(e))
+            {
+                return Err(Error::Model);
+            }
+        }
+        let mut out = vec![event(Event::Models(self.models.keys().cloned().collect()))];
+        for (model, efforts) in &self.models {
+            out.push(event(Event::Efforts {
+                model: model.clone(),
+                efforts: efforts.clone(),
+            }));
+        }
+        out.push(self.request(Rpc::Quota, json!({})));
+        Ok(out)
+    }
+}
