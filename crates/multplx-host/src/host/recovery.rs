@@ -155,6 +155,8 @@ impl Host {
         let id = format!("recovery:{}", next.execution_id);
         uncertain_message_ids.insert(id.clone());
         chat.agent.messages.push(Message {
+            timestamp_ms: Some(now()),
+            actual_model: None,
             id,
             role: "system".into(),
             text: status,

@@ -12,6 +12,8 @@ use std::{collections::BTreeSet, thread};
 
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub(super) struct Dispatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) actual_model: Option<String>,
     #[serde(default)]
     pub(super) completion: Option<super::actions::Completion>,
     #[serde(default)]
@@ -78,6 +80,8 @@ impl Chat {
             }
         } else {
             current.push(Message {
+                timestamp_ms: Some(now()),
+                actual_model: self.execution.as_ref().and_then(|d| d.actual_model.clone()),
                 id,
                 text,
                 status: "sent".into(),
@@ -537,9 +541,13 @@ impl Host {
                         let chat = state.chat(&target)?;
                         chat.account = Some(identity);
                         chat.agent.target.session_id = Some(session);
-                        chat.agent.actual_model = Some(model);
-                        chat.record()?.submitted = true;
+                        chat.agent.actual_model = Some(model.clone());
+                        let execution = chat.record()?;
+                        execution.actual_model = Some(model);
+                        execution.submitted = true;
                         chat.agent.messages.push(Message {
+                            timestamp_ms: Some(now()),
+                            actual_model: None,
                             id: message.id.clone(),
                             role: if chat.routed.contains(&message.id) {
                                 "system"
@@ -618,6 +626,8 @@ impl Host {
                 {
                     let chat = state.chat(&target)?;
                     chat.agent.messages.push(Message {
+                        timestamp_ms: Some(now()),
+                        actual_model: None,
                         id: format!(
                             "{}:declined:{}",
                             target.execution_id,
@@ -634,6 +644,8 @@ impl Host {
                     let item = format!("{}:tool:{}", target.execution_id, id);
                     if active {
                         chat.agent.messages.push(Message {
+                            timestamp_ms: Some(now()),
+                            actual_model: None,
                             id: item,
                             role: "system".into(),
                             status: "sent".into(),
@@ -872,6 +884,8 @@ fn a_settled_tool_does_not_hide_the_rest_of_its_turn() {
         ("response", "assistant", "sent"),
     ] {
         chat.agent.messages.push(Message {
+            timestamp_ms: None,
+            actual_model: None,
             id: id.into(),
             role: role.into(),
             status: status.into(),
@@ -911,4 +925,47 @@ fn a_settled_tool_does_not_hide_the_rest_of_its_turn() {
             "interrupted"
         ]
     );
+}
+
+#[cfg(test)]
+#[test]
+fn message_details_survive_streaming_switches_and_legacy_history() {
+    let mut state = State::initial(&Lease {
+        root_id: "root".into(),
+        owner_id: "writer".into(),
+        epoch: 1,
+    });
+    let chat = state.chats.get_mut(MAIN).unwrap();
+    let old =
+        serde_json::json!({"id":"old","role":"assistant","text":"older","status":"completed"});
+    let legacy: Message = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&legacy).unwrap(), old);
+    chat.agent.messages.push(legacy);
+    chat.agent.requested_model = Some("preference".into());
+    chat.agent.actual_model = Some("stale".into());
+
+    for (run, model) in [("a", Some("first")), ("b", Some("second")), ("c", None)] {
+        chat.agent.target.execution_id = run.into();
+        chat.execution = Some(Dispatch {
+            actual_model: model.map(str::to_owned),
+            ..Default::default()
+        });
+        chat.append("item", "draft".into(), false);
+        let created = chat.agent.messages.last().unwrap().timestamp_ms;
+        assert!(created.is_some_and(|ms| ms > 0 && ms <= now()));
+        chat.append("item", " more".into(), false);
+        chat.append("item", "final".into(), true);
+        assert_eq!(chat.agent.messages.last().unwrap().timestamp_ms, created);
+    }
+    let saved: Chat = serde_json::from_slice(&serde_json::to_vec(chat).unwrap()).unwrap();
+    let rows = saved.agent.messages;
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0].timestamp_ms, None);
+    assert_eq!(
+        rows.iter()
+            .map(|m| m.actual_model.as_deref())
+            .collect::<Vec<_>>(),
+        [None, Some("first"), Some("second"), None]
+    );
+    assert!(rows[1..].iter().all(|m| m.text == "final"));
 }

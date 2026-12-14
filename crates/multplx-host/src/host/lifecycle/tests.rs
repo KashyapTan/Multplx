@@ -80,6 +80,8 @@ fn fixture() -> (TempDir, Host, Target, Target) {
     chat.agent.target = child.clone();
     chat.account = Some("verified".into());
     chat.agent.messages.push(Message {
+        timestamp_ms: None,
+        actual_model: None,
         id: "m".into(),
         role: "assistant".into(),
         text: "Draft".into(),

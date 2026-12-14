@@ -149,6 +149,8 @@ fn seed(
             status: "pending".into(),
         });
         chat.agent.messages.push(Message {
+            timestamp_ms: None,
+            actual_model: None,
             id: "first".into(),
             role: "user".into(),
             text: "first".into(),
