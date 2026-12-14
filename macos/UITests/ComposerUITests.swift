@@ -293,6 +293,100 @@ extension ChatUITests {
         }
     }
 
+    @MainActor @objc
+    func testWorkerMissingReceiptAndRootRejectionKeepSeparateAgentDraftsUntilRecovery() async throws {
+        let first = "Check the nested invoice"
+        let app = try launch(demo: false, connectedChat: true, composerGraph: true,
+                             extraEnvironment: ["MX_TEST_REPLY_THREADS": "1", "MX_TEST_LOSE_WORKER_RECEIPT": first])
+        try require(app.staticTexts["Previous response"], timeout: 20, message: "No fixture chat")
+        app.buttons["workspace-tab-agents"].click()
+        try require(app.staticTexts["Agent hierarchy"], timeout: 8, message: "No hierarchy")
+        let sheet = app.windows["Multplx"].sheets.firstMatch
+        let editor = composer("graph-composer", in: app)
+        let send = sheet.buttons["graph-composer-send"]
+        let review = sheet.buttons["I checked the conversation · Enable sending"]
+        let before = try await composerCalls().count
+
+        // A definite rejection should leave an editable draft without a review gate.
+        chooseGraphNode("Orchestrator", in: app)
+        try require(editor, timeout: 5, message: "Missing root composer")
+        editor.click()
+        editor.typeText("rejected")
+        send.click()
+        try require(sheet.staticTexts["Fixture rejected the turn"], timeout: 8, message: "Missing rejection")
+        XCTAssertEqual(editor.value as? String, "rejected")
+        XCTAssertTrue(send.isEnabled)
+        XCTAssertFalse(review.exists)
+        sheet.buttons["Close details"].click()
+        try requireDismissal(of: sheet, message: "Cannot close the rejected draft")
+
+        // The worker replies even though the send command returned no receipt.
+        chooseGraphNode("Nested Fixture Worker", in: app)
+        try require(editor, timeout: 5, message: "Missing nested worker composer")
+        XCTAssertEqual(editor.value as? String, "")
+        editor.click()
+        editor.typeText(first)
+        send.click()
+        try require(review, timeout: 8, message: "Missing review after an unconfirmed write")
+        try require(sheet.staticTexts["Reply to " + first], timeout: 10, message: "Missing worker reply")
+        XCTAssertEqual(editor.value as? String, first)
+        XCTAssertFalse(send.isEnabled)
+        editor.click()
+        pressReturn(app)
+        captureComposer(app, named: "Unconfirmed worker send with a verified reply")
+        sheet.buttons["agent-tab-tasks"].click()
+        try require(sheet.staticTexts["Nested Fixture Worker"], timeout: 4, message: "Missing worker assignment")
+        XCTAssertFalse(sheet.staticTexts["Fixture Coordinator"].exists)
+        sheet.buttons["agent-tab-details"].click()
+        try require(sheet.staticTexts["Fixture Coordinator"], timeout: 4, message: "Missing worker parent")
+        sheet.buttons["Close details"].click()
+        try requireDismissal(of: sheet, message: "Cannot close the unconfirmed draft")
+
+        chooseGraphNode("Orchestrator", in: app)
+        try require(editor, timeout: 5, message: "Missing rejected draft")
+        XCTAssertEqual(editor.value as? String, "rejected")
+        XCTAssertFalse(review.exists)
+        XCTAssertFalse(sheet.staticTexts["Reply to " + first].exists)
+        editor.click()
+        app.typeKey("a", modifierFlags: .command)
+        let corrected = "Send from the Mac app"
+        editor.typeText(corrected)
+        try await clickSend(in: app, editorID: "graph-composer", message: corrected)
+        try require(sheet.staticTexts["Streamed reply from the fixture."], timeout: 8, message: "No corrected reply")
+        sheet.buttons["Close details"].click()
+        try requireDismissal(of: sheet, message: "Cannot return to worker")
+
+        chooseGraphNode("Nested Fixture Worker", in: app)
+        try require(review, timeout: 5, message: "Reopening the agent bypassed review")
+        try require(sheet.staticTexts["Reply to " + first], timeout: 8, message: "Cannot review worker history")
+        XCTAssertTrue(sheet.buttons["agent-tab-chat"].isSelected)
+        XCTAssertEqual(editor.value as? String, first)
+        XCTAssertFalse(send.isEnabled)
+        review.click()
+        try requireDismissal(of: review, message: "Checking the conversation did not re-enable sending")
+        XCTAssertTrue(send.isEnabled)
+        editor.click()
+        app.typeKey("a", modifierFlags: .command)
+        let followUp = "Confirm the invoice date"
+        editor.typeText(followUp)
+        let owner = try composerFixture().appendingPathComponent("Workspace/Coordinator Home")
+        try await clickSend(in: app, editorID: "graph-composer", message: followUp, task: "nested", owner: owner)
+        try require(sheet.staticTexts["Reply to " + followUp], timeout: 10, message: "Worker did not receive follow-up")
+        let attempts = try await messageAttempts(since: before)
+        XCTAssertEqual(attempts.compactMap { $0["method"] as? String },
+                       ["turn/start", "workspace-send", "turn/start", "workspace-send"])
+        let workerCalls = attempts.filter { $0["method"] as? String == "workspace-send" }
+        for call in workerCalls { try assertManagedRoute(call, task: "nested", home: owner) }
+        XCTAssertEqual(workerCalls.compactMap { ($0["payload"] as? [String: Any])?["text"] as? String }, [first, followUp])
+    }
+
+    private func messageAttempts(since before: Int) async throws -> [[String: Any]] {
+        try await composerCalls().dropFirst(before).filter {
+            ["turn/start", "workspace-send", "turn/steer", "thread/queue/add", "primary-send", "queue"]
+                .contains($0["method"] as? String ?? "")
+        }
+    }
+
     /// Observe both fixture transports since the click. This catches duplicate delivery
     /// and accidental forwarding to a second recipient even when the UI looks correct.
     @MainActor @discardableResult
@@ -317,9 +411,7 @@ extension ChatUITests {
             try require(app.staticTexts[message], timeout: 8, message: "No accepted message in \(editorID)")
             XCTAssertEqual(editor.value as? String, "")
         }
-        let deliveries = try await composerCalls().dropFirst(before).filter {
-            ["turn/start", "workspace-send", "turn/steer", "thread/queue/add"].contains($0["method"] as? String ?? "")
-        }
+        let deliveries = try await messageAttempts(since: before)
         XCTAssertEqual(deliveries.count, 1)
         let call = try XCTUnwrap(deliveries.first)
         if let task {
@@ -749,6 +841,18 @@ extension ChatUITests {
         XCTAssertTrue(app.buttons["Remove Pasted Image.png"].waitForExistence(timeout: 6))
         assertComposerAlignment("graph-composer", in: app, hasAttachments: true)
         captureComposer(app, named: "Graph draft addressed to the nested worker")
+        app.buttons["Close details"].click()
+        try requireDismissal(of: editor, message: "Cannot close an attachment draft")
+        chooseGraphNode("Fixture Coordinator", in: app)
+        try require(editor, timeout: 5, message: "Missing coordinator composer")
+        XCTAssertFalse(app.buttons["Remove For Nested Worker.txt"].exists)
+        XCTAssertFalse(app.buttons["Remove Pasted Image.png"].exists)
+        app.buttons["Close details"].click()
+        try requireDismissal(of: editor, message: "Cannot return to the attachment draft")
+        chooseGraphNode("Nested Fixture Worker", in: app)
+        try require(app.buttons["Remove For Nested Worker.txt"], timeout: 5, message: "File lost on reopen")
+        XCTAssertTrue(app.buttons["Remove Pasted Image.png"].exists)
+        editor.click()
         sendGraphDraft("Composer to nested worker", to: "Nested Fixture Worker", in: app)
         let nested = try await waitForComposerCall(method: "workspace-send", containing: "Composer to nested worker")
         try assertManagedRoute(nested, task: "nested", home: fixture.appendingPathComponent("Workspace/Coordinator Home"))

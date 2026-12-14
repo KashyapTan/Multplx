@@ -715,6 +715,9 @@ elif (invoked == "mx" and arguments[:2] == ["send", "--workspace-task"] and len(
         sys.exit("error: message may still be in the selected agent's terminal composer; check it before retrying")
     if os.environ.get("MX_TEST_REPLY_THREADS"):
         record_reply(route["task"], payload["text"])
+        # The worker received the turn but its caller lost the receipt.
+        if payload["text"] == os.environ.get("MX_TEST_LOSE_WORKER_RECEIPT"):
+            sys.exit(0)
     print(json.dumps({"schema": "mx-workspace-send.v1", "task": route["task"], "attempt": route["attempt"]}))
 elif (invoked == "mx" and arguments[:2] == ["send", "--workspace-console"] and len(arguments) == 3
       and Path(arguments[2]) == home.resolve() and os.environ.get("MX_TEST_COMPOSER_VIZ")):
