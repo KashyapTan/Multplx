@@ -54,7 +54,7 @@ private final class RowFrames {
     @Test func promptsAndActionTraysToggleIndependentlyWithAnExactCopy() async throws {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
-        let prompt = "  Compare these approaches.\nWhich one should we ship?\n"
+        let prompt = "  Compare these approaches.\nWhich one should we use?\n"
         let response = "**Recommendation**\n\nUse the smaller change.\n"
         let messages = [ChatMessage(id: "1", role: .user, text: prompt),
                         ChatMessage(id: "2", role: .assistant, text: response, model: "verified-model"),
