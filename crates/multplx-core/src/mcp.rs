@@ -1,6 +1,7 @@
 //! User-scoped MCP configuration. Discovery never starts a server, invokes a
 //! provider, opens a URL or treats an allowlist as a live tool inventory.
 
+pub mod codex;
 mod config;
 mod storage;
 
@@ -44,6 +45,8 @@ struct Remove {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Receipt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    codex_approval: Option<String>,
     revision: String,
     transport: String,
     targets: BTreeMap<Provider, Ownership>,
@@ -60,7 +63,7 @@ fn key(name: &str) -> String {
     name.to_ascii_lowercase().replace('-', "_")
 }
 
-fn visible(name: &str) -> bool {
+pub fn visible(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     !name.is_empty()
         && name.len() <= 128
@@ -84,7 +87,7 @@ fn literal(s: &str) -> bool {
     !s.chars().any(char::is_control) && !s.contains(['$', '`']) && !s.starts_with("~/")
 }
 
-fn endpoint(url: &str) -> bool {
+pub fn endpoint(url: &str) -> bool {
     if url.len() > 2048 || !literal(url) || url.contains(['#', '?', '\\', '@']) {
         return false;
     }
@@ -209,6 +212,16 @@ pub fn manage(
     receipt: &Path,
     paths: &BTreeMap<Provider, PathBuf>,
 ) -> Result<Value> {
+    apply(action, input, receipt, paths, None)
+}
+
+fn apply(
+    action: Action,
+    input: impl Read,
+    receipt: &Path,
+    paths: &BTreeMap<Provider, PathBuf>,
+    approval: Option<String>,
+) -> Result<Value> {
     if action == Action::List {
         return inventory(receipt, paths);
     }
@@ -250,13 +263,12 @@ pub fn manage(
             );
             changes.push(config.edit(&add.name, Some(entry))?);
         }
-        let mut seed = [0; 16];
-        getrandom::fill(&mut seed).map_err(|_| "Cannot assign a removal revision.")?;
-        let random = u128::from_be_bytes(seed);
+
         registry.insert(
             add.name,
             Receipt {
-                revision: format!("{random:032x}"),
+                revision: codex::revision()?,
+                codex_approval: approval,
                 transport: add.transport,
                 targets,
             },
@@ -352,6 +364,7 @@ fn inventory(receipt: &Path, paths: &BTreeMap<Provider, PathBuf>) -> Result<Valu
     }
     for (name, owned) in registry {
         let mut harnesses = Vec::new();
+        let codex = owned.targets.contains_key(&Provider::Codex);
         for (provider, expected) in owned.targets {
             let (status, detail) = match configs.get_mut(&provider) {
                 None => ("unknown", "Configuration unavailable."),
@@ -371,7 +384,11 @@ fn inventory(receipt: &Path, paths: &BTreeMap<Provider, PathBuf>) -> Result<Valu
             };
             harnesses.push(json!({"harness":provider,"status":status,"detail":detail}));
         }
-        servers.push(json!({"name":name,"transport":owned.transport,"source":"Multplx","managed":true,"revision":owned.revision,"harnesses":harnesses,"tools":[]}));
+        let mut row = json!({"name":name,"transport":owned.transport,"source":"Multplx","managed":true,"revision":owned.revision,"harnesses":harnesses,"tools":[]});
+        if codex {
+            row["codexEnabled"] = json!(owned.codex_approval.is_some());
+        }
+        servers.push(row);
     }
     for (provider, config) in configs {
         for (name, entry) in config.entries {

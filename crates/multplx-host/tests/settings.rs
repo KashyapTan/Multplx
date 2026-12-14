@@ -75,7 +75,7 @@ fn managed_servers_are_private_and_removals_are_revision_bound() {
         3
     );
     for name in [
-        "codex/profile/config.toml",
+        "../settings/config/codex-mcp.toml",
         "claude/profile/.claude.json",
         "cursor/profile/.cursor/mcp.json",
     ] {
@@ -85,6 +85,8 @@ fn managed_servers_are_private_and_removals_are_revision_bound() {
                 .contains("never-run")
         );
     }
+    assert!(!f.profiles.join("codex/profile/config.toml").exists());
+    assert!(settings::codex_servers(&f.root).unwrap().is_empty());
     let remove =
         json!({"kind":"remove_mcp","name":"docs","revision":result["servers"][0]["revision"]});
     f.run(remove.clone()).unwrap();
@@ -206,4 +208,101 @@ fn explicit_skill_selection_is_bound_to_approved_content_and_checkout() {
     .unwrap();
     assert!(list()["skills"][0]["invocation"].is_null());
     assert!(settings::resolve_skills(&f.root, Some(&project), &[refreshed]).is_err());
+}
+
+#[test]
+fn explicit_codex_enablement_checks_executable_fingerprint_and_activation_revision() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let exe = f.root.parent().unwrap().join("never-execute");
+    fs::write(&exe, b"inert fixture").unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    f.run(json!({"kind":"add_mcp","server":{"name":"local","command":exe,"args":[],"transport":"stdio","targets":["codex"]}})).unwrap();
+    let row = || f.read("mcp")["servers"][0].clone();
+    let revision = row()["revision"].clone();
+    let review = || {
+        f.run(json!({"kind":"review_mcp","name":"local","revision":revision}))
+            .unwrap()
+    };
+    let toggle = |id: &Value, enabled| {
+        f.run(json!({"kind":"set_mcp_enabled","name":"local","revision":id,"enabled":enabled}))
+    };
+    assert_eq!(row()["codexEnabled"], false);
+    assert!(toggle(&revision, true).is_err());
+    let stale = review();
+    assert_eq!(stale["command"], json!(exe));
+    assert!(stale["executable_sha256"].is_string());
+    fs::write(&exe, "replacement").unwrap();
+    assert!(toggle(&stale["revision"], true).is_err());
+    toggle(&review()["revision"], true).unwrap();
+    let current = row();
+    assert_eq!(current["codexEnabled"], true);
+    assert_ne!(current["revision"], revision);
+    assert!(toggle(&revision, false).is_err());
+    assert_eq!(settings::codex_servers(&f.root).unwrap().len(), 1);
+    fs::write(&exe, "unreviewed replacement").unwrap();
+    assert!(settings::codex_servers(&f.root).unwrap().is_empty());
+    assert_eq!(row()["harnesses"][0]["status"], "conflict");
+    toggle(&current["revision"], false).unwrap();
+    assert_eq!(row()["codexEnabled"], false);
+}
+
+#[test]
+fn active_discovery_is_bound_to_the_approved_revision() {
+    use multplx_host::providers::McpStatus;
+    let f = Fixture::new();
+    f.run(json!({"kind":"add_mcp","server":{"name":"docs","url":"https://example.invalid/mcp","transport":"http","targets":["codex"],"enable_codex":true}})).unwrap();
+    let mut inventory = f.read("mcp");
+    let approved = settings::codex_servers(&f.root).unwrap();
+    let make = |revision: String| McpStatus {
+        name: "docs".into(),
+        revision,
+        status: "active".into(),
+        tools: vec!["lookup".into(), "sk-forbidden".into(), "/private".into()],
+    };
+    settings::apply_mcp_status(&mut inventory, &[make("old".into())]);
+    assert_eq!(
+        inventory["servers"][0]["harnesses"][0]["status"],
+        "configured"
+    );
+    settings::apply_mcp_status(&mut inventory, &[make(approved[0].revision.clone())]);
+    assert_eq!(
+        inventory["servers"][0]["harnesses"][0]["status"],
+        "connected"
+    );
+    assert_eq!(inventory["servers"][0]["tools"], json!(["lookup"]));
+    assert!(!inventory.to_string().contains("example.invalid"));
+    assert!(!f.profiles.join("codex/profile/config.toml").exists());
+}
+
+#[test]
+fn approved_legacy_entries_move_inactive_and_unowned_files_stay_untouched() {
+    use multplx_core::mcp::{self, Provider};
+    let f = Fixture::new();
+    let legacy = f.profiles.join("codex/profile/config.toml");
+    let receipt = f.root.join("artifacts/settings/config/mcp.json");
+    private_directory(legacy.parent().unwrap()).unwrap();
+    fs::write(&legacy, "# user preference\nmodel = 'keep'\n").unwrap();
+    let body = json!({"name":"docs","url":"https://example.invalid/mcp","transport":"http","targets":["codex"]});
+    mcp::manage(
+        mcp::Action::Add,
+        body.to_string().as_bytes(),
+        &receipt,
+        &[(Provider::Codex, legacy.clone())].into(),
+    )
+    .unwrap();
+    let before = f.read("mcp")["servers"][0]["revision"].clone();
+    settings::prepare_codex_profile(&f.root).unwrap();
+    let after = fs::read_to_string(&legacy).unwrap();
+    assert!(after.contains("model = 'keep'"));
+    assert!(!after.contains("mcp_servers"));
+    let moved = f.read("mcp");
+    assert_eq!(moved["servers"][0]["revision"], before);
+    assert_eq!(moved["servers"][0]["codexEnabled"], false);
+    assert_eq!(moved["servers"][0]["harnesses"][0]["status"], "configured");
+    assert!(settings::codex_servers(&f.root).unwrap().is_empty());
+    let unknown = "[mcp_servers.other]\ncommand='/no/run'\n";
+    fs::write(&legacy, unknown).unwrap();
+    assert!(settings::prepare_codex_profile(&f.root).is_err());
+    assert_eq!(fs::read_to_string(legacy).unwrap(), unknown);
 }

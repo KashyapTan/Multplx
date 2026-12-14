@@ -1,16 +1,19 @@
 //! Typed, private app settings. Only the host calls this module after checking
 //! the current main target and owner. Writes must have a durable intent first.
 //! Never resolve an ambient provider directory or return a filesystem error.
+mod servers;
 mod skills;
+use servers::inventory;
+pub use servers::{apply_mcp_status, codex_servers, prepare_codex_profile};
 pub use skills::{file_refs, resolve_skills, skill_guidance};
 
 use crate::protocol::{MAX_FRAME_BYTES, SettingsAction};
 use crate::store::{StoreError, private_directory_handle};
-use multplx_core::mcp::{self, Provider};
+use multplx_core::mcp;
 use multplx_core::model_selection::defaults::Defaults;
 use multplx_core::usage;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+
 use std::path::{Path, PathBuf};
 use time::OffsetDateTime;
 
@@ -173,57 +176,6 @@ pub(crate) fn assignment(
     choice
 }
 
-fn inventory(root: &Path, home: &Path, action: mcp::Action, body: &Value) -> Result<Value, String> {
-    let [(_, codex), (_, claude), (_, cursor)] = profiles(root)?;
-    let paths = BTreeMap::from([
-        (Provider::Codex, codex.join("config.toml")),
-        (Provider::Claude, claude.join(".claude.json")),
-        (Provider::Cursor, cursor.join("mcp.json")),
-    ]);
-    if action == mcp::Action::Add {
-        if body["command"]
-            .as_str()
-            .is_some_and(|s| !Path::new(s).is_absolute())
-        {
-            return Err("Choose a local executable by its absolute path.".into());
-        }
-        if sensitive(&body.to_string()) {
-            return Err(
-                "Remove credentials and use the provider’s authentication controls.".into(),
-            );
-        }
-    }
-    let input = serde_json::to_vec(body).map_err(|_| ENCODE)?;
-    let mut value = mcp::manage(
-        action,
-        input.as_slice(),
-        &home.join("config/mcp.json"),
-        &paths,
-    )?;
-    if action != mcp::Action::List {
-        return Ok(Value::Null);
-    }
-    // The shared reader exposes only names and ownership metadata. Keep its
-    // native user-profile language out of the app's private profile context.
-    if let Some(servers) = value["servers"].as_array_mut() {
-        for server in servers {
-            if server["managed"] == false {
-                server["source"] = json!("Private profile");
-            }
-            if let Some(rows) = server["harnesses"].as_array_mut() {
-                for row in rows {
-                    if row["status"] == "configured" {
-                        row["detail"] = json!(
-                            "Saved in this app’s private profile. A new provider session may require approval."
-                        );
-                    }
-                }
-            }
-        }
-    }
-    Ok(value)
-}
-
 fn report(root: &Path, days: u16, csv: Option<&str>) -> Result<Value, String> {
     if !(1..=365).contains(&days) {
         return Err("Choose between 1 and 365 days.".into());
@@ -268,6 +220,12 @@ pub fn execute(
         }
         Mcp => inventory(root, &home, mcp::Action::List, &Value::Null)?,
         AddMcp { server } => inventory(root, &home, mcp::Action::Add, server)?,
+        ReviewMcp { name, revision } => servers::review(root, &home, name, revision)?,
+        SetMcpEnabled {
+            name,
+            revision,
+            enabled,
+        } => servers::activate(root, &home, name, revision, *enabled)?,
         RemoveMcp { name, revision } => inventory(
             root,
             &home,

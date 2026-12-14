@@ -160,3 +160,17 @@ impl Config {
         })
     }
 }
+
+impl Config {
+    pub(super) fn clear_codex_servers(&mut self) -> Result<Change> {
+        let Format::Toml(document) = &mut self.format else {
+            return Err(INVALID);
+        };
+        document.remove("mcp_servers").ok_or(INVALID)?;
+        Ok(Change {
+            path: self.path.clone(),
+            before: self.before.take(),
+            after: document.to_string().into_bytes(),
+        })
+    }
+}
