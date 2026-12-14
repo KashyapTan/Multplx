@@ -10,6 +10,7 @@ publish = false
 host-fixtures = []
 
 [dependencies]
+multplx-core = { path = "../multplx-core" }
 multplx-domain = { path = "../multplx-domain" }
 rustix = { workspace = true, features = ["rand", "event"] }
 serde.workspace = true

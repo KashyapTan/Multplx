@@ -6,6 +6,7 @@
 //! invalidate the read model; a missing cursor calls for a new snapshot.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub const VERSION: u32 = 1;
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -109,6 +110,25 @@ pub enum Command {
         provider: String,
         path: String,
     },
+    CreateGroup {
+        target: Target,
+        name: String,
+    },
+    RenameGroup {
+        target: Target,
+        group_id: String,
+        name: String,
+    },
+    DeleteGroup {
+        target: Target,
+        group_id: String,
+    },
+    SetGroupMember {
+        target: Target,
+        group_id: String,
+        project_id: String,
+        member: bool,
+    },
     AddProject {
         target: Target,
         path: String,
@@ -208,6 +228,10 @@ impl Command {
             | Self::AddAttachment { target, .. }
             | Self::RemoveAttachment { target, .. }
             | Self::AdoptProvider { target, .. }
+            | Self::CreateGroup { target, .. }
+            | Self::RenameGroup { target, .. }
+            | Self::DeleteGroup { target, .. }
+            | Self::SetGroupMember { target, .. }
             | Self::AddProject { target, .. }
             | Self::SelectProject { target, .. }
             | Self::Connect { target, .. }
@@ -336,6 +360,15 @@ pub struct Snapshot {
     pub providers: Vec<ProviderInfo>,
     #[serde(default)]
     pub projects: Vec<Project>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<ProjectGroup>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectGroup {
+    pub id: String,
+    pub name: String,
+    pub project_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -427,6 +460,8 @@ pub struct ProviderInfo {
     pub state: String,
     #[serde(default)]
     pub models: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub efforts: BTreeMap<String, Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }

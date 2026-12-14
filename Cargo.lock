@@ -904,6 +904,7 @@ dependencies = [
 name = "multplx-host"
 version = "0.1.0"
 dependencies = [
+ "multplx-core",
  "multplx-domain",
  "rustix",
  "serde",
