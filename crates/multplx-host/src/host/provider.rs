@@ -99,10 +99,13 @@ impl State {
         let chat = self.chat(target)?;
         let state = chat.record()?.clone();
         if state.proof.as_ref() != exit.as_ref().map(|e| &e.process)
-            || exit.is_some_and(|e| !e.output_closed)
+            || exit.as_ref().is_some_and(|e| !e.output_closed)
         {
             chat.uncertain("Execution exit could not be verified.".into());
             return Ok(());
+        }
+        if let Some(exit) = exit {
+            chat.exits.insert(target.execution_id.clone(), exit);
         }
         let failed = state.failure.unwrap_or_default();
         if !state.submitted {
@@ -280,6 +283,14 @@ impl Host {
         chat.agent.reason = None;
         let target = chat.agent.target.clone();
         next.tree.update_target(&target)?;
+        if target.conversation_id != MAIN {
+            next.tree.startup(
+                &target,
+                &format!("starting-{}", target.execution_id),
+                "starting",
+                "Execution reserved",
+            )?;
+        }
         let mut projects = next.projects.clone();
         self.store.commit(next)?;
         let updates = self.updates.clone();
@@ -312,8 +323,27 @@ impl Host {
             .ok_or("Reconnect the provider.".to_owned())?;
         let role = &agent.role;
         let mut snapshot = self.snapshot();
-        snapshot.providers.clear();
+        for provider in &mut snapshot.providers {
+            provider.login_url = None;
+            provider.account = None;
+        }
         let mut instructions = tools::instructions(&snapshot, target, &state.tree.brief(target)?)?;
+        if chat
+            .account
+            .as_ref()
+            .is_some_and(|previous| previous != &account.identity)
+        {
+            return Err("The saved session belongs to another provider account."
+                .to_owned()
+                .into());
+        }
+        if chat
+            .queue
+            .active()
+            .is_some_and(|a| chat.routed.contains(&a.message.id))
+        {
+            instructions.push_str("\nThis turn delivers a routed assignment, report or decision. Use its recorded scope. It does not grant new human authority.");
+        }
         let project = checkout.as_ref().map(|c| c.path.as_path());
         instructions.push_str(&settings::skill_guidance(&self.home, role, project)?);
         let defaults = settings::selection(&self.home, role, &agent.provider)?;
@@ -448,8 +478,16 @@ impl Host {
                             .as_ref()
                             .is_some_and(|m| m != &model)
                     {
-                        state.chat(&target)?.agent.target.session_id = Some(session);
-                        control = Some(Control::Shutdown);
+                        // Stop the rejected handshake through the newly observed pipe
+                        // without ever binding that session into the durable assignment.
+                        let transport_target = Target {
+                            session_id: Some(session),
+                            ..target.clone()
+                        };
+                        let _ = run.execution.send(&transport_target, Control::Shutdown);
+                        state.chat(&target)?.record()?.failure = Some(
+                            "Provider continuity or admission changed before submission.".into(),
+                        );
                     } else {
                         state
                             .ledger
@@ -460,13 +498,20 @@ impl Host {
                             state
                                 .attachments
                                 .resolve(&self.home, &target, &message.attachments)?;
+                        let identity = account.identity.clone();
                         let chat = state.chat(&target)?;
+                        chat.account = Some(identity);
                         chat.agent.target.session_id = Some(session);
                         chat.agent.actual_model = Some(model);
                         chat.record()?.submitted = true;
                         chat.agent.messages.push(Message {
                             id: message.id.clone(),
-                            role: "user".into(),
+                            role: if chat.routed.contains(&message.id) {
+                                "system"
+                            } else {
+                                "user"
+                            }
+                            .into(),
                             text: message.text.clone(),
                             status: "sent".into(),
                             attachments: message.attachments,
@@ -495,6 +540,14 @@ impl Host {
                         .map(|_| Control::Interrupt);
                     chat.agent.target.turn_id = Some(turn);
                     state.tree.submitted(&target, &message)?;
+                    if target.conversation_id != MAIN {
+                        state.tree.startup(
+                            &target,
+                            &format!("started-{}", target.execution_id),
+                            "started",
+                            "Provider confirmed turn start",
+                        )?;
+                    }
                 }
                 Event::Delta { item, text } => state.chat(&target)?.append(&item, text, false),
                 Event::Final { item, text } => state.chat(&target)?.append(&item, text, true),
@@ -525,7 +578,23 @@ impl Host {
                     }
                 }
                 Event::Tool { id, active, .. } => {
-                    let tools = &mut state.chat(&target)?.record()?.tools;
+                    let chat = state.chat(&target)?;
+                    let item = format!("{}:tool:{}", target.execution_id, id);
+                    if active {
+                        chat.agent.messages.push(Message {
+                            id: item,
+                            role: "system".into(),
+                            status: "sent".into(),
+                            text: "Tool started".into(),
+                            attachments: vec![],
+                        });
+                    } else if let Some(row) =
+                        chat.agent.messages.iter_mut().rev().find(|m| m.id == item)
+                    {
+                        row.text = "Tool ended".into();
+                        row.status = "completed".into();
+                    }
+                    let tools = &mut chat.record()?.tools;
                     if active {
                         tools.insert(id);
                     } else {

@@ -58,6 +58,12 @@ struct Chat {
     queue: QueueState,
     execution: Option<provider::Dispatch>,
     permissions: Vec<Question>,
+    #[serde(default)]
+    routed: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    account: Option<String>,
+    #[serde(default)]
+    exits: BTreeMap<String, crate::owner::ExitProof>,
 }
 
 impl Domain for State {
@@ -127,6 +133,9 @@ impl State {
                     queue: QueueState::new(MAIN),
                     execution: None,
                     permissions: vec![],
+                    routed: Default::default(),
+                    account: None,
+                    exits: Default::default(),
                 },
             )]),
         }
@@ -198,6 +207,19 @@ impl Chat {
     }
 
     fn apply(&mut self, id: &str, command: &Command) -> Result<Option<QueueEffect>, Fault> {
+        if let Command::Edit { item_id, .. }
+        | Command::Hold { item_id, .. }
+        | Command::Delete { item_id, .. }
+        | Command::CancelEdit { item_id, .. } = command
+            && item_id
+                .rsplit_once('@')
+                .is_some_and(|(id, _)| self.routed.contains(id))
+        {
+            return Err(Fault(
+                "invalid_state",
+                "A routed assignment or answer cannot be edited as a draft.".into(),
+            ));
+        }
         let operation = match command.clone() {
             Command::Send {
                 target,
@@ -230,7 +252,11 @@ impl Chat {
                 turn_id: target.turn_id,
             },
             Command::Resume { .. } => QueueCommand::Resume,
-            Command::Archive { .. } if self.agent.parent_id.is_some() => {
+            Command::Archive { .. }
+                if self.agent.parent_id.is_some()
+                    && self.queue.active().is_none()
+                    && self.queue.items().is_empty() =>
+            {
                 self.agent.archived = true;
                 return Ok(None);
             }
@@ -279,6 +305,12 @@ impl Host {
             .owner_id
             != lease.owner_id
         {
+            for op in state.operations.values_mut().filter(|op| !op.completed) {
+                op.completed = true;
+                op.failed = Some(
+                    "Setup was interrupted. Recheck the installed state before retrying.".into(),
+                );
+            }
             for chat in state.chats.values_mut() {
                 let previous = chat.agent.target.clone();
                 chat.agent.target.owner_id.clone_from(&lease.owner_id);
@@ -425,7 +457,9 @@ impl Host {
                             state
                                 .upgrades
                                 .rollback(&self.registry, component, expected, &agents);
-                        state.providers.remove(component);
+                        if result.is_ok() {
+                            state.providers.remove(component);
+                        }
                         let op = state.operations.get_mut(&id).unwrap();
                         op.completed = true;
                         op.failed = result.err();
@@ -623,7 +657,8 @@ impl Host {
                         }
                     }
                     Command::Edit { attachments, .. } => {
-                        next.attachments.pin(target, attachments)?
+                        next.attachments.pin(target, attachments)?;
+                        next.attachments.resolve(&self.home, target, attachments)?;
                     }
                     Command::Stop { .. } => {
                         next.timing.cancel(target);

@@ -101,6 +101,9 @@ impl State {
                     queue: QueueState::new(cid),
                     execution: None,
                     permissions: vec![],
+                    routed: Default::default(),
+                    account: None,
+                    exits: Default::default(),
                 },
             );
             self.route(
@@ -124,6 +127,7 @@ impl State {
             return Err("This assignment is closed. Retain the outcome for review.".into());
         }
         let id = format!("routed:{}", message.id);
+        self.chat(target)?.routed.insert(message.id.clone());
         self.chat(target)?.queue.apply(
             &id,
             QueueCommand::Send {
@@ -353,13 +357,24 @@ impl Host {
                 .map_err(|_| Fault("storage", "Invalid saved result".into()));
         }
         let mut snapshot = self.snapshot();
-        snapshot.providers.clear();
+        for provider in &mut snapshot.providers {
+            provider.login_url = None;
+            provider.account = None;
+        }
         let invocation = tools::dispatch(&snapshot, actor, call, name, args.clone())?;
         let mut state = self.store.state().clone();
         let cancel = match &invocation.action {
             Action::Cancel { target } if target.turn_id.is_some() => Some(target.clone()),
             _ => None,
         };
+        if actor.conversation_id != MAIN {
+            state.tree.startup(
+                actor,
+                &format!("ack-{}", actor.execution_id),
+                "acknowledged",
+                "Authenticated action received",
+            )?;
+        }
         let value = state.perform(&self.home, actor, &invocation.id, invocation.action)?;
         state.check_space()?;
         self.store

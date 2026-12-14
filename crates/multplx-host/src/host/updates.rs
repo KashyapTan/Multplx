@@ -19,19 +19,26 @@ impl Host {
     pub(super) fn recheck(&mut self) -> Result<(), Fault> {
         self.store.verify()?;
         let mut state = self.store.state().clone();
-        if state
+        let changed = state
             .upgrades
-            .verify(&self.runtime, &self.registry, &state.inventory())
-        {
-            for chat in state.chats.values_mut() {
-                let provider = &chat.agent.provider;
-                if state.upgrades.blocked(provider).is_some()
-                    && self.store.state().upgrades.blocked(provider).is_none()
-                    && chat.queue.active().is_none()
-                {
-                    chat.queue.recover();
-                }
+            .verify(&self.runtime, &self.registry, &state.inventory());
+        let mut paused = false;
+        for chat in state.chats.values_mut() {
+            if state.upgrades.hold_required(&chat.agent.provider)
+                && chat.queue.active().is_none()
+                && !chat.queue.paused()
+                && !chat.queue.items().is_empty()
+            {
+                chat.queue.recover();
+                paused = true;
             }
+        }
+        if paused {
+            state
+                .upgrades
+                .verify(&self.runtime, &self.registry, &state.inventory());
+        }
+        if changed || paused {
             self.store.commit(state)?;
         }
         Ok(())
