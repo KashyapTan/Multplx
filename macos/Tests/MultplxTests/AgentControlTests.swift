@@ -58,11 +58,11 @@ private struct ControlFixture {
         HostedView(content.environment(host).environment(store).environmentObject(chat), width: 1080, height: 760)
     }
 
-    func modal(current: GraphNode?, focus: @escaping () -> Void = {}) -> HostedView<some View> {
-        show(AgentModal(selection: selection, current: current, model: model, snapshot: snapshot,
+    func modal(current: GraphNode?, focus: @escaping () -> Void = {}) -> AgentModal {
+        AgentModal(selection: selection, current: current, model: model, snapshot: snapshot,
             readOnly: false, stale: false, submissions: GraphAnswerSubmissions(),
             send: { _, _, _ in Issue.record("Unexpected message") },
-            answer: { _, _ in Issue.record("Unexpected submission") }, focus: focus, openTask: nil))
+            answer: { _, _ in Issue.record("Unexpected submission") }, focus: focus, openTask: nil)
     }
 }
 
@@ -77,7 +77,9 @@ struct AgentControlTests {
     @Test func modalShowsBothModelsAndRevealsOnlyTheSelectedAgentIdentity() async throws {
         let fixture = try await ControlFixture()
         defer { fixture.close() }
-        let view = fixture.modal(current: fixture.selection.node)
+        // Expose the SwiftUI label to the local text selector. The native
+        // disclosure and its binding still receive the click.
+        let view = fixture.show(fixture.modal(current: fixture.selection.node).textSelection(.enabled))
         defer { view.close() }
         try await view.wait(for: "conversation question") { view.displayedText("Include tax?") != nil }
         try view.click(Tab.details.point)
@@ -87,10 +89,24 @@ struct AgentControlTests {
         #expect(view.displayedText("Blocked") != nil)
         #expect(view.displayedText("attempt-leaf") == nil)
 
-        // The identity disclosure follows the pending decision in this fixture.
-        let question = try #require(view.displayedText("Include tax?"))
-        let rect = question.convert(question.bounds, to: view.host)
-        try view.click(CGPoint(x: rect.minX + 8, y: rect.maxY + 22))
+        let identity = try #require(view.displayedText("Identity and ownership"))
+        // SwiftUI gives the arrow its own focus frame beside the label.
+        // Locate that leading sibling in the same row, even if the text
+        // has a backing view nested inside a selection overlay.
+        func disclosureFrame(beside label: NSView) -> CGRect? {
+            let row = label.convert(label.bounds, to: view.host)
+            var child = label
+            while let parent = child.superview, child !== view.host {
+                let frames = parent.subviews.filter { $0 !== child && !$0.isHidden }
+                    .map { $0.convert($0.bounds, to: view.host) }
+                    .filter { !$0.isEmpty && $0.maxX <= row.minX && row.minY...row.maxY ~= $0.midY }
+                if let arrow = frames.max(by: { $0.maxX < $1.maxX }) { return arrow }
+                child = parent
+            }
+            return nil
+        }
+        let arrow = try #require(disclosureFrame(beside: identity))
+        try view.click(CGPoint(x: arrow.midX, y: arrow.midY))
         try await view.wait(for: "selected attempt") { view.displayedText("attempt-leaf") != nil }
         #expect(view.displayedText("session-leaf") != nil)
         #expect(view.displayedText("attempt-scope") == nil)
@@ -105,7 +121,7 @@ struct AgentControlTests {
         let key = GraphQuestionIdentity(try #require(fixture.snapshot.attention.first))
         fixture.selection.answers[key] = "Only the earlier quote"
         var focused = false
-        let view = fixture.modal(current: node, focus: { focused = true })
+        let view = fixture.show(fixture.modal(current: node, focus: { focused = true }))
         defer { view.close() }
         try await view.wait(for: "changed assignment") {
             view.displayedText { $0.contains("assignment or owner changed") } != nil
@@ -129,7 +145,7 @@ struct AgentControlTests {
         state.agents[2].reason = report
         let fixture = try await ControlFixture(state)
         defer { fixture.close() }
-        let view = fixture.modal(current: fixture.selection.node)
+        let view = fixture.show(fixture.modal(current: fixture.selection.node))
         defer { view.close() }
         try await view.wait(for: "conversation") { view.displayedText("Include tax?") != nil }
         try view.click(Tab.activity.point)
