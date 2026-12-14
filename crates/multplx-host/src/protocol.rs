@@ -187,6 +187,16 @@ pub enum Command {
     Quit {
         target: Target,
     },
+    /// Project checkout preview. The owner returns an Artifact with evidence_id "work".
+    ReadWork {
+        target: Target,
+    },
+    SetCommitIdentity {
+        target: Target,
+        project_id: String,
+        name: String,
+        email: String,
+    },
     ReadEvidence {
         target: Target,
         evidence_id: String,
@@ -298,6 +308,8 @@ impl Command {
             | Self::InspectBatch { target, .. }
             | Self::Batch { target, .. }
             | Self::Quit { target }
+            | Self::ReadWork { target }
+            | Self::SetCommitIdentity { target, .. }
             | Self::ReadEvidence { target, .. } => Some(target),
         }
     }
@@ -456,6 +468,8 @@ pub struct Agent {
     pub paused: bool,
     #[serde(default)]
     pub archived: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub history_truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -602,6 +616,22 @@ impl Request {
             | Command::AdoptProvider { path, .. } => absolute_path(path)?,
             Command::RemoveAttachment { attachment_id, .. } => identifier(attachment_id)?,
             Command::ReadEvidence { evidence_id, .. } => identifier(evidence_id)?,
+            Command::SetCommitIdentity {
+                target,
+                project_id,
+                name,
+                email,
+            } => {
+                if target.task_id != "main" || target.conversation_id != "main" {
+                    return Err("commit identity requires the main conversation".into());
+                }
+                identifier(project_id)?;
+                // An explicitly empty pair clears the project override.
+                if !name.is_empty() || !email.is_empty() {
+                    nonempty(name)?;
+                    nonempty(email)?;
+                }
+            }
             Command::CancelLogin { connect_id, .. } => identifier(connect_id)?,
             Command::Batch { items, .. } | Command::InspectBatch { items, .. } => {
                 if let Command::InspectBatch {

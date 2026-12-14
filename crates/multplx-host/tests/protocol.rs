@@ -31,7 +31,7 @@ fn request_goldens_are_lossless_and_only_reads_omit_targets() {
             matches!(req.command, Command::Hello | Command::Snapshot)
         );
     }
-    assert_eq!(ids.len(), 37);
+    assert_eq!(ids.len(), 39);
 }
 
 #[test]
@@ -294,4 +294,39 @@ fn uncertain_batch_lookup_keeps_the_original_recipient_across_owner_changes() {
         input["original_target"][field] = json!("another");
         assert!(decode(input).is_err());
     }
+}
+
+#[test]
+fn project_commit_identity_is_main_only_and_clear_is_explicit() {
+    let mut input = request("set_commit_identity");
+    for field in ["task_id", "conversation_id"] {
+        let mut bad = input.clone();
+        bad["target"][field] = json!("child");
+        assert!(decode(bad).is_err());
+    }
+    for field in ["name", "email", "project_id"] {
+        let mut bad = input.clone();
+        bad[field] = json!("");
+        assert!(decode(bad).is_err());
+    }
+    input["name"] = json!("");
+    input["email"] = json!("");
+    decode(input).unwrap();
+    let mut read = request("read_work");
+    read["path"] = json!("/fixture/foreign");
+    assert!(decode(read).is_err());
+}
+
+#[test]
+fn history_truncation_is_explicit_and_legacy_snapshots_decode() {
+    let frame: Frame = serde_json::from_str(FRAMES.lines().next().unwrap()).unwrap();
+    let Reply::Snapshot { snapshot, .. } = frame.body else {
+        panic!()
+    };
+    let mut agent = snapshot.agents[0].clone();
+    assert!(!agent.history_truncated);
+    agent.history_truncated = true;
+    let wire = serde_json::to_value(&agent).unwrap();
+    assert_eq!(wire["history_truncated"], true);
+    assert_eq!(serde_json::from_value::<Agent>(wire).unwrap(), agent);
 }
