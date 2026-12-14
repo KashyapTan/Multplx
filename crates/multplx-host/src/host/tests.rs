@@ -220,3 +220,100 @@ fn quit_receipt_is_final_only_after_settlement() {
     assert!(matches!(host.settle_quit("quit"), Ok(true)));
     assert!(matches!(host.handle(&quit),Ok(Reply::Receipt{status,..}) if status=="saved"));
 }
+
+#[test]
+fn conditional_quit_never_stops_unseen_work() {
+    let tmp = TempDir::new().unwrap();
+    let mut host = Host::open(&tmp.path().join("workspace")).unwrap();
+    let target = connect(&mut host).target;
+    let cursor = host.store.cursor();
+    host.handle(&queued(&target, "pending"))
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    let current = host.store.cursor();
+    for command in [
+        Command::QuitConfirmed {
+            target: target.clone(),
+            cursor,
+        },
+        Command::QuitForUpdate {
+            target: target.clone(),
+            cursor,
+        },
+    ] {
+        assert!(matches!(
+            host.handle(&request("old", command)),
+            Err(Fault("stale_target", _))
+        ));
+        assert_eq!(host.store.cursor(), current);
+        assert!(!host.quitting);
+    }
+    let update = request(
+        "update",
+        Command::QuitForUpdate {
+            target: target.clone(),
+            cursor: current,
+        },
+    );
+    assert!(matches!(
+        host.handle(&update),
+        Err(Fault("invalid_state", _))
+    ));
+    assert!(!host.quitting);
+    let confirmed = request(
+        "confirmed",
+        Command::QuitConfirmed {
+            target,
+            cursor: current,
+        },
+    );
+    assert!(matches!(host.handle(&confirmed),Ok(Reply::Receipt{status,..}) if status=="uncertain"));
+    assert!(host.quitting);
+    assert!(host.store.state().chats[MAIN].queue.paused());
+}
+
+#[test]
+fn lifecycle_wire_checks_both_targets_and_requires_a_cursor() {
+    let tmp = TempDir::new().unwrap();
+    let mut host = Host::open(&tmp.path().join("workspace")).unwrap();
+    let target = connect(&mut host).target;
+    for command in [
+        Command::EndSession {
+            target: target.clone(),
+        },
+        Command::Transfer {
+            target: target.clone(),
+            parent: target.clone(),
+        },
+        Command::QuitConfirmed {
+            target: target.clone(),
+            cursor: 0,
+        },
+        Command::QuitForUpdate {
+            target: target.clone(),
+            cursor: 0,
+        },
+    ] {
+        let expected = request("check", command);
+        assert_eq!(
+            Request::decode(&serde_json::to_vec(&expected).unwrap()).unwrap(),
+            expected
+        );
+    }
+    let invalid = Target {
+        epoch: 0,
+        ..target.clone()
+    };
+    assert!(
+        request(
+            "transfer",
+            Command::Transfer {
+                target: target.clone(),
+                parent: invalid
+            }
+        )
+        .validate()
+        .is_err()
+    );
+    let missing = serde_json::json!({"v":1,"id":"bad","op":"quit_for_update","target":target});
+    assert!(Request::decode(missing.to_string().as_bytes()).is_err());
+}

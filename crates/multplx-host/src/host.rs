@@ -593,7 +593,19 @@ impl Host {
                     )?
                     .map(|_| Control::Interrupt);
             }
-            Command::Quit { .. } if main => {
+            Command::Quit { .. }
+            | Command::QuitConfirmed { .. }
+            | Command::QuitForUpdate { .. }
+                if main =>
+            {
+                match req.command {
+                    Command::QuitForUpdate { cursor, .. } => {
+                        self.recheck()?;
+                        self.require_drain(cursor, true)?;
+                    }
+                    Command::QuitConfirmed { cursor, .. } => self.require_drain(cursor, false)?,
+                    _ => {}
+                }
                 quit = true;
                 next.pending_quits.insert(id.clone());
                 next.fence()?;

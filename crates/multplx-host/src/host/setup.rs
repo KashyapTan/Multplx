@@ -82,8 +82,10 @@ impl Host {
             }
         }
         let mut reply = receipt(id, prior);
-        if matches!(req.command, Command::Quit { .. })
-            && self.store.state().pending_quits.contains(&req.id)
+        if matches!(
+            req.command,
+            Command::Quit { .. } | Command::QuitConfirmed { .. } | Command::QuitForUpdate { .. }
+        ) && self.store.state().pending_quits.contains(&req.id)
             && let Reply::Receipt {
                 status, message, ..
             } = &mut reply
