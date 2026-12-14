@@ -14,9 +14,9 @@
 #      explicit per-spawn harness arg still wins.
 #   B) Inheritance. The primary pushes a declared, extensible set of LOCAL
 #      (gitignored) config items - config/actor-dispatch.json, config/actor-harness,
-#      config/backlog-backend, and config/herdr-presentation-spaces - down into
+#      and config/backlog-backend - down into
 #      each daemon home's config/, so the daemon's OWN actors,
-#      dispatch profiles, backlog backend, and Herdr presentation opt-in inherit
+#      dispatch profiles and backlog backend inherit
 #      the primary's settings. It is primary-authoritative (re-pushed at
 #      daemon spawn, on the bootstrap daemon sweep, and by config push).
 #      config/daemon-harness is deliberately NOT inherited (daemons do
@@ -136,7 +136,6 @@ test_propagate_lib() {
   printf '{"default":{"harness":"codex"}}\n' > "$src/actor-dispatch.json"
   printf 'codex\n' > "$src/actor-harness"
   printf 'manual\n' > "$src/backlog-backend"
-  : > "$src/herdr-presentation-spaces"
   stdout="$d/clean-copy.out"
   stderr="$d/clean-copy.err"
   propagate_inheritable_config "$src" "$dest" >"$stdout" 2>"$stderr" || fail "propagate returned non-zero"
@@ -145,7 +144,6 @@ test_propagate_lib() {
   [ "$(cat "$dest/actor-dispatch.json")" = '{"default":{"harness":"codex"}}' ] || fail "actor-dispatch.json not propagated"
   [ "$(cat "$dest/actor-harness")" = codex ] || fail "actor-harness not propagated"
   [ "$(cat "$dest/backlog-backend")" = manual ] || fail "backlog-backend not propagated"
-  [ -f "$dest/herdr-presentation-spaces" ] || fail "herdr-presentation-spaces not propagated"
 
   # 2. idempotent: an unchanged re-run does not churn the mtime
   m1=$(date -r "$dest/actor-harness" +%s 2>/dev/null || stat -c %Y "$dest/actor-harness")
@@ -178,12 +176,11 @@ test_propagate_lib() {
   [ "$(cat "$outside")" = outside ] || fail "destination symlink target was overwritten"
 
   # 4. removing the source mirrors absence downstream (primary-authoritative)
-  rm -f "$src/actor-dispatch.json" "$src/actor-harness" "$src/backlog-backend" "$src/herdr-presentation-spaces"
+  rm -f "$src/actor-dispatch.json" "$src/actor-harness" "$src/backlog-backend"
   propagate_inheritable_config "$src" "$dest"
   [ -e "$dest/actor-dispatch.json" ] && fail "dispatch profile absence not mirrored downstream"
   [ -e "$dest/actor-harness" ] && fail "absence not mirrored downstream"
   [ -e "$dest/backlog-backend" ] && fail "backlog-backend absence not mirrored downstream"
-  [ -e "$dest/herdr-presentation-spaces" ] && fail "herdr-presentation-spaces absence not mirrored downstream"
 
   rm -f "$dest/actor-harness"
   ln -s "$d/missing-target" "$dest/actor-harness"

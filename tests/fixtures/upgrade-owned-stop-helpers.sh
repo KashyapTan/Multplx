@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Isolated upgrade acceptance: real tmux sessions belong only to this fixture.
 setup_upgrade_real_tmux() {
-  trap 'if [ -n "${MX_UPGRADE_TMUX_SOCKET:-}" ]; then "$MX_UPGRADE_REAL_TMUX" -S "$MX_UPGRADE_TMUX_SOCKET" kill-session -t "$MX_UPGRADE_TMUX_SESSION" 2>/dev/null || true; fi; if [ -n "${MX_UPGRADE_TMUX_DIR:-}" ]; then rm -rf "$MX_UPGRADE_TMUX_DIR"; fi; if [ -n "${MX_UPGRADE_PRESENTATION_LOCK:-}" ]; then rm -f "$MX_UPGRADE_PRESENTATION_LOCK/pid"; rmdir "$MX_UPGRADE_PRESENTATION_LOCK" 2>/dev/null || true; fi; if [ -n "${MX_UPGRADE_PRIMARY_PID:-}" ]; then kill "$MX_UPGRADE_PRIMARY_PID" 2>/dev/null || true; wait "$MX_UPGRADE_PRIMARY_PID" 2>/dev/null || true; fi; mx_test_cleanup' EXIT
+  trap 'if [ -n "${MX_UPGRADE_TMUX_SOCKET:-}" ]; then "$MX_UPGRADE_REAL_TMUX" -S "$MX_UPGRADE_TMUX_SOCKET" kill-session -t "$MX_UPGRADE_TMUX_SESSION" 2>/dev/null || true; fi; if [ -n "${MX_UPGRADE_TMUX_DIR:-}" ]; then rm -rf "$MX_UPGRADE_TMUX_DIR"; fi; if [ -n "${MX_UPGRADE_PRIMARY_PID:-}" ]; then kill "$MX_UPGRADE_PRIMARY_PID" 2>/dev/null || true; wait "$MX_UPGRADE_PRIMARY_PID" 2>/dev/null || true; fi; mx_test_cleanup' EXIT
   export MX_UPGRADE_TMUX_DIR="$(mktemp -d /tmp/mx-upstop.XXXXXX)"
   export MX_UPGRADE_TMUX_SOCKET="$MX_UPGRADE_TMUX_DIR/socket"
   export MX_UPGRADE_TMUX_SESSION="$(jq -r .endpoint "$install/data/home/state/.spawn-actions/$standing.json" | cut -d: -f1)"
@@ -106,91 +106,38 @@ run_upgrade_retired_stop_check() {
   finish_upgrade_real_tmux
   pass 'live receipt-only retired execution stops without deleting its original ownership history'
 }
-run_upgrade_herdr_shape_check() {
+# Use the same isolated server for private-home and recycled endpoint proofs.
+# The task has no allocation, so only its exact recorded home is eligible.
+run_upgrade_private_home_check() {
   local action="$install/data/home/state/.spawn-actions/$standing.json" output
-  cp "$action" "$TMP_ROOT/herdr-action.before"
-  cp "$standing_meta" "$TMP_ROOT/herdr-meta.before"
-  export MX_UPGRADE_HERDR_FIXTURE="$TMP_ROOT/upgrade-herdr" MX_UPGRADE_TEST_CWD="$standing_home" MX_UPGRADE_NATIVE_PID="$$"
-  mkdir "$MX_UPGRADE_HERDR_FIXTURE"
-  cat >"$MX_UPGRADE_HERDR_FIXTURE/herdr" <<'PY'
-#!/usr/bin/env python3
-import json, os, pathlib, sys
-fixture=pathlib.Path(os.environ['MX_UPGRADE_HERDR_FIXTURE'])
-args=sys.argv[1:]
-cmd=tuple(args[:2])
-pane={'pane_id':'w-test:p1','tab_id':'w-test:t1','workspace_id':'w-test','terminal_id':'term_fixture_stable','foreground_cwd':os.environ['MX_UPGRADE_TEST_CWD'],'cwd':os.environ['MX_UPGRADE_TEST_CWD'],'agent_status':'unknown','revision':6}
-projected=(fixture/'projection').exists()
-active=(fixture/'active').exists()
-moved=(fixture/'focus-moved').exists()
-if cmd==('pane','get'):
-    result={'error':{'code':'pane_not_found'}} if (fixture/'gone').exists() or args[2]!='w-test:p1' else {'result':{'pane':pane}}
-elif cmd==('pane','process-info'):
-    result={'result':{'process_info':{'pane_id':'w-test:p1','shell_pid':int(os.environ['MX_UPGRADE_NATIVE_PID'])}}}
-elif cmd==('workspace','list'):
-    spaces=[{'workspace_id':'w-test','label':'agent-'+os.environ.get('MX_UPGRADE_TASK_LABEL','standing-upgrade')}]
-    if projected:
-        spaces=[{'workspace_id':'parent','label':'agent-standing-upgrade','focused':not active and not moved,'active_tab_id':'parent:t1'}, {'workspace_id':'w-test','label':'└ standing-upgrade · p:abcdefghijklmnopqrstuv','focused':active,'active_tab_id':'w-test:t1'}, {'workspace_id':'other','label':'unrelated','focused':moved,'active_tab_id':'other:t1'}]
-    result={'result':{'workspaces':spaces}}
-elif cmd==('tab','list'):
-    workspace=args[args.index('--workspace')+1] if '--workspace' in args else 'w-test'
-    result={'result':{'tabs':[{'tab_id':workspace+':t1','label':'mx-'+os.environ.get('MX_UPGRADE_TASK_LABEL','standing-upgrade') if workspace=='w-test' else 'unrelated','focused':active if workspace=='w-test' else (moved if workspace=='other' else not active and not moved)}]}}
-elif cmd==('tab','get'):
-    result={'result':{'tab':{'tab_id':'parent:t1','workspace_id':'parent'}}}
-elif cmd==('tab','focus'):
-    if args[2]!='parent:t1':sys.exit(98)
-    (fixture/'focus-moved').unlink(missing_ok=True)
-    (fixture/'focus-restored').write_text('parent:t1')
-    result={'result':{}}
-elif cmd==('session','list'):
-    result={'sessions':[{'name':'default','running':True,'socket_path':str(fixture/'default.sock')}]}
-elif cmd==('pane','list'):
-    result={'result':{'panes':[] if (fixture/'gone').exists() else [pane]}}
-elif cmd==('agent','get'):
-    result={'error':{'code':'agent_not_found'}}
-elif cmd==('pane','close'):
-    (fixture/'close.log').write_text(' '.join(args))
-    (fixture/'gone').touch()
-    if projected:(fixture/'focus-moved').touch()
-    result={'result':{}}
-else:
-    print(json.dumps({'error':{'code':'unsupported_fixture_call'}}))
-    sys.exit(99)
-print(json.dumps(result))
-PY
-  chmod +x "$MX_UPGRADE_HERDR_FIXTURE/herdr"
-  export MX_HERDR_BIN="$MX_UPGRADE_HERDR_FIXTURE/herdr"
+  cp "$action" "$TMP_ROOT/private-action.before"
+  cp "$standing_meta" "$TMP_ROOT/private-meta.before"
+  setup_upgrade_real_tmux
   python3 - "$standing_meta" "$action" "$standing_home" <<'PY'
 import json, pathlib, sys
 meta,action,home=map(pathlib.Path,sys.argv[1:])
 rows=[]
 for line in meta.read_text().splitlines():
-    key,value=line.split('=',1)
-    if key=='canonical_model':
-        record=json.loads(value)
-        record['runtime']['provider']='herdr'
-        record['runtime']['endpoint']='default:w-test:p1'
+    if line.startswith("canonical_model="):
+        record=json.loads(line.split("=",1)[1])
         record['allocation']=None
-        value=json.dumps(record,separators=(',',':'))
-    elif key=='window':value='default:w-test:p1'
-    elif key=='backend':value='herdr'
-    rows.append(key+'='+value)
-if not any(row.startswith('backend=') for row in rows):rows.append('backend=herdr')
+        line="canonical_model="+json.dumps(record,separators=(',',':'))
+    rows.append(line)
 meta.write_text('\n'.join(rows)+'\n')
-a=json.loads(action.read_text());a['backend']='herdr';a['binding']['runtime']['provider']='herdr';a['binding']['allocation']=None;a['worktree']=str(home);a['endpoint']='default:w-test:p1';action.write_text(json.dumps(a)+'\n')
+a=json.loads(action.read_text())
+a['binding']['allocation']=None
+a['worktree']=str(home)
+action.write_text(json.dumps(a)+'\n')
 PY
-  if output=$(run_tty_confirmation n env -u MX_HOME -u MX_ROOT_OVERRIDE -u MX_STATE_OVERRIDE -u MX_CONFIG_OVERRIDE "$package/bin/mx" launcher-install --upgrade --package "$package" \
-      --bin-dir "$install/bin" --config-dir "$install/config" --data-dir "$install/data" 2>&1); then fail 'Herdr stop accepted default No'; fi
-  assert_contains "$output" 'STOP task standing-upgrade: herdr endpoint default:w-test:p1' 'actual Herdr response shape/private-home route was not eligible'
-  [ ! -e "$MX_UPGRADE_HERDR_FIXTURE/close.log" ] || fail 'Herdr No sent close'
-  run_upgrade_herdr_lock_checks
-  upgrade_standing --stop-managed-sessions --allow-stopped-agents >/dev/null || fail 'actual Herdr shape with no pane-get shell_pid blocked safe stop'
-  [ -e "$MX_UPGRADE_HERDR_FIXTURE/gone" ] || fail 'Herdr exact pane stop was not observed'
-  run_upgrade_herdr_projection_checks
+  run_upgrade_private_lock_checks
+  upgrade_standing --stop-managed-sessions --allow-stopped-agents >/dev/null || fail 'verified private home stop failed'
+  if upgrade_real_window_id >/dev/null 2>&1; then fail 'private home execution remained live'; fi
   run_upgrade_reused_endpoint_checks
-  cp "$TMP_ROOT/herdr-action.before" "$action"
-  cp "$TMP_ROOT/herdr-meta.before" "$standing_meta"
-  unset MX_HERDR_BIN MX_UPGRADE_HERDR_FIXTURE MX_UPGRADE_TEST_CWD MX_UPGRADE_NATIVE_PID
-  pass 'Herdr terminal/process-info proof follows private execution homes and allocation-null records'
+  [ "$("$MX_UPGRADE_REAL_TMUX" -S "$MX_UPGRADE_TMUX_SOCKET" display-message -p -t "$MX_UPGRADE_TMUX_SESSION" '#{window_name}')" = fixture-sentinel ] || fail 'private home stop disturbed unrelated focus'
+  finish_upgrade_real_tmux
+  cp "$TMP_ROOT/private-action.before" "$action"
+  cp "$TMP_ROOT/private-meta.before" "$standing_meta"
+  pass 'verified process ownership follows private execution homes and allocation-null records'
 }
 upgrade_runtime_identity() {
   python3 - "$install/data/runtime/AGENTS.md" "$install/bin/multplx" <<'PY'
@@ -199,26 +146,29 @@ for name in sys.argv[1:]:
  s=pathlib.Path(name).stat();print(s.st_dev,s.st_ino,s.st_mtime_ns,s.st_size)
 PY
 }
-run_upgrade_herdr_lock_checks() {
+run_upgrade_private_lock_checks() {
   local output before native_pid
   before=$(upgrade_runtime_identity)
-  mkdir -p "$TMP_ROOT/upgrade-herdr"
-  cat >"$TMP_ROOT/upgrade-herdr/codex" <<'NATIVE'
+  cat >"$MX_UPGRADE_TMUX_DIR/codex" <<'NATIVE'
 #!/usr/bin/env bash
 sleep 300 &
 owned_child=$!
-trap 'kill "$owned_child" 2>/dev/null || true; wait "$owned_child" 2>/dev/null || true; exit 0' TERM
+trap 'kill "$owned_child" 2>/dev/null || true; wait "$owned_child" 2>/dev/null || true; exit 0' TERM HUP
+printf '%s\n' "$$" > "${0%/*}/ready"
 wait "$owned_child"
 NATIVE
-  chmod +x "$TMP_ROOT/upgrade-herdr/codex"
-  "$TMP_ROOT/upgrade-herdr/codex" &
-  native_pid=$!
-  export MX_UPGRADE_PRIMARY_PID="$native_pid" MX_UPGRADE_NATIVE_PID="$native_pid"
-  if [ -e "$standing_home/state/.lock" ]; then cp "$standing_home/state/.lock" "$TMP_ROOT/herdr-home-lock.before"; fi
+  chmod +x "$MX_UPGRADE_TMUX_DIR/codex"
+  "$MX_UPGRADE_REAL_TMUX" -S "$MX_UPGRADE_TMUX_SOCKET" new-window -d -t "$MX_UPGRADE_TMUX_SESSION" -n "mx-$standing" -c "$standing_home" "exec $MX_UPGRADE_TMUX_DIR/codex"
+  for _ in {1..100}; do
+    [ -s "$MX_UPGRADE_TMUX_DIR/ready" ] && break
+    sleep 0.05
+  done
+  native_pid=$(cat "$MX_UPGRADE_TMUX_DIR/ready") || fail 'owned foreground fixture did not start'
+  if [ -e "$standing_home/state/.lock" ]; then cp "$standing_home/state/.lock" "$TMP_ROOT/tmux-home-lock.before"; fi
   printf '%s\n' "$native_pid" >"$standing_home/state/.lock"
   if output=$(run_tty_confirmation n env -u MX_HOME -u MX_ROOT_OVERRIDE -u MX_STATE_OVERRIDE -u MX_CONFIG_OVERRIDE "$package/bin/mx" launcher-install --upgrade --package "$package" \
       --bin-dir "$install/bin" --config-dir "$install/config" --data-dir "$install/data" 2>&1); then fail 'owned native home lock accepted No'; fi
-  assert_contains "$output" 'STOP task standing-upgrade' 'exact task process did not account for owned home lock'
+  assert_contains "$output" "STOP task standing-upgrade: tmux endpoint $MX_UPGRADE_TMUX_SESSION:mx-$standing" 'exact task process did not account for owned home lock'
   [ "$(cat "$standing_home/state/.lock")" = "$native_pid" ] || fail 'No changed owned home lock'
   kill -0 "$native_pid" || fail 'No stopped owned native fixture'
   python3 - "$standing_home/state/workspace-launch.json" "$$" <<'PY'
@@ -228,64 +178,14 @@ started='linux-starttime='+stat.read_text().rsplit(')',1)[1].split()[19] if stat
 p.write_text(json.dumps({'schema':'mx-workspace-launch.v1','owner':{'pid':pid,'started':started}})+'\n')
 PY
   cp "$standing_home/state/workspace-launch.json" "$TMP_ROOT/independent-launch.before"
-  if upgrade_standing --stop-managed-sessions --allow-stopped-agents >"$TMP_ROOT/herdr-independent.out" 2>"$TMP_ROOT/herdr-independent.err"; then fail 'owned task lock hid an independent workspace launch'; fi
-  assert_grep 'independent workspace launch' "$TMP_ROOT/herdr-independent.err" 'independent home launcher refusal omitted ownership route'
+  if upgrade_standing --stop-managed-sessions --allow-stopped-agents >"$TMP_ROOT/tmux-independent.out" 2>"$TMP_ROOT/tmux-independent.err"; then fail 'owned task lock hid an independent workspace launch'; fi
+  assert_grep 'independent workspace launch' "$TMP_ROOT/tmux-independent.err" 'independent home launcher refusal omitted ownership route'
   cmp -s "$TMP_ROOT/independent-launch.before" "$standing_home/state/workspace-launch.json" || fail 'refusal changed independent launch receipt'
-  [ ! -e "$MX_UPGRADE_HERDR_FIXTURE/close.log" ] || fail 'independent launch refusal sent close'
+  upgrade_real_window_id >/dev/null || fail 'independent launch refusal sent close'
   [ "$(upgrade_runtime_identity)" = "$before" ] || fail 'home lock refusal replaced runtime'
   rm "$standing_home/state/workspace-launch.json" "$standing_home/state/.lock"
-  if [ -e "$TMP_ROOT/herdr-home-lock.before" ]; then cp "$TMP_ROOT/herdr-home-lock.before" "$standing_home/state/.lock"; fi
-  kill "$native_pid"
-  wait "$native_pid" || true
-  unset MX_UPGRADE_PRIMARY_PID
-  export MX_UPGRADE_NATIVE_PID="$$"
+  if [ -e "$TMP_ROOT/tmux-home-lock.before" ]; then cp "$TMP_ROOT/tmux-home-lock.before" "$standing_home/state/.lock"; fi
   pass 'exact native task accounts for its home lock, while independent workspace launch refuses without mutation'
-}
-run_upgrade_herdr_projection_checks() {
-  local journal="$install/data/home/state/$standing.herdr-presentation" lock_path before
-  rm "$MX_UPGRADE_HERDR_FIXTURE/gone" "$MX_UPGRADE_HERDR_FIXTURE/close.log"
-  : >"$MX_UPGRADE_HERDR_FIXTURE/projection"
-  python3 - "$journal" "$standing_home" <<'PY'
-import pathlib,sys
-p,home=map(pathlib.Path,sys.argv[1:])
-p.write_text('version=2\ntask_id=standing-upgrade\nprojection_id=abcdefghijklmnopqrstuv\nhome='+str(home)+'\nsession=default\nworkspace_id=w-test\ntab_id=w-test:t1\npane_id=w-test:p1\nparent_workspace_id=parent\nparent_label=agent-standing-upgrade\nworkspace_label=└ standing-upgrade · p:abcdefghijklmnopqrstuv\ntask_label=mx-standing-upgrade\n')
-PY
-  cp "$journal" "$TMP_ROOT/projected-journal.before"
-  before=$(upgrade_runtime_identity)
-  : >"$MX_UPGRADE_HERDR_FIXTURE/active"
-  if upgrade_standing --stop-managed-sessions --allow-stopped-agents >"$TMP_ROOT/projected-active.out" 2>"$TMP_ROOT/projected-active.err"; then fail 'active projected task was stopped'; fi
-  assert_grep 'active tab' "$TMP_ROOT/projected-active.err" 'active projected refusal omitted focus guidance'
-  [ ! -e "$MX_UPGRADE_HERDR_FIXTURE/close.log" ] || fail 'active projected refusal closed a pane'
-  rm "$MX_UPGRADE_HERDR_FIXTURE/active"
-  lock_path=$(python3 - "$MX_UPGRADE_HERDR_FIXTURE" <<'PY'
-import hashlib,pathlib,sys
-socket=pathlib.Path(sys.argv[1]).resolve()/'default.sock'
-print('/tmp/broker-herdr-presentation/order-'+hashlib.sha256(b'default\0'+str(socket).encode()).hexdigest()[:32]+'.lock')
-PY
-)
-  if [ ! -d /tmp/broker-herdr-presentation ]; then mkdir -m 700 /tmp/broker-herdr-presentation; fi
-  mkdir "$lock_path"
-  export MX_UPGRADE_PRESENTATION_LOCK="$lock_path"
-  printf '%s\n' "$$" >"$lock_path/pid"
-  if upgrade_standing --stop-managed-sessions --allow-stopped-agents >"$TMP_ROOT/projected-busy.out" 2>"$TMP_ROOT/projected-busy.err"; then fail 'busy projected session allowed stop'; fi
-  rm "$lock_path/pid"
-  rmdir "$lock_path"
-  unset MX_UPGRADE_PRESENTATION_LOCK
-  assert_grep 'presentation session is busy' "$TMP_ROOT/projected-busy.err" 'projected stop bypassed its shared session owner'
-  [ ! -e "$MX_UPGRADE_HERDR_FIXTURE/close.log" ] || fail 'busy projected refusal closed a pane'
-  [ "$(upgrade_runtime_identity)" = "$before" ] || fail 'projected refusal replaced runtime'
-  upgrade_standing --stop-managed-sessions --allow-stopped-agents >/dev/null || fail 'verified projected stop failed'
-  cmp -s "$TMP_ROOT/projected-journal.before" "$journal" || fail 'projected stop deleted or rewrote presentation history'
-  [ "$(cat "$MX_UPGRADE_HERDR_FIXTURE/focus-restored")" = parent:t1 ] || fail 'projected stop did not restore exact unrelated focus'
-  [ ! -e "$MX_UPGRADE_HERDR_FIXTURE/focus-moved" ] || fail 'projected stop left unrelated focus changed'
-  # A successor journal cannot hide an independently owned old flat receipt.
-  rm "$MX_UPGRADE_HERDR_FIXTURE/projection" "$MX_UPGRADE_HERDR_FIXTURE/gone" "$MX_UPGRADE_HERDR_FIXTURE/close.log"
-  sed 's/pane_id=w-test:p1/pane_id=w-successor:p1/' "$TMP_ROOT/projected-journal.before" >"$journal"
-  cp "$journal" "$TMP_ROOT/successor-journal.before"
-  upgrade_standing --stop-managed-sessions --allow-stopped-agents >/dev/null || fail 'successor journal hid historical flat execution'
-  cmp -s "$TMP_ROOT/successor-journal.before" "$journal" || fail 'historical flat stop changed successor journal'
-  rm "$journal"
-  pass 'projected Herdr stops honor active focus and shared locks; exact close restores focus and retains original/successor journals'
 }
 run_upgrade_primary_stop_check() {
   local pid output
@@ -328,21 +228,31 @@ PY
   pass 'registered primary stop previews exact lifetime and reconciles its reservation without discarding history'
 }
 
+upgrade_reused_window_alive() {
+  "$MX_UPGRADE_REAL_TMUX" -S "$MX_UPGRADE_TMUX_SOCKET" list-windows -t "=$MX_UPGRADE_TMUX_SESSION" -F '#{window_name}' | grep -Fxq mx-endpoint-owner
+}
+
 run_upgrade_reused_endpoint_checks() {
   local output root_state="$install/data/home/state" owner=endpoint-owner nested=interrupted-child
   local owner_home="$TMP_ROOT/endpoint-owner-home"
   cp "$standing_meta" "$TMP_ROOT/reuse-standing.before"
   mkdir -p "$owner_home/state" "$owner_home/data" "$owner_home/config"
   printf 'endpoint-owner\n' >"$owner_home/.mx-agent-home"
-  export MX_UPGRADE_TASK_LABEL="$owner" MX_UPGRADE_TEST_CWD="$owner_home"
-  rm -f "$MX_UPGRADE_HERDR_FIXTURE/gone" "$MX_UPGRADE_HERDR_FIXTURE/close.log"
-  python3 - "$standing_meta" "$owner_home" "$standing_home" <<'PY_REUSE'
+  local reused="$MX_UPGRADE_TMUX_SESSION:mx-$owner" action="$root_state/.spawn-actions/$standing.json"
+  "$MX_UPGRADE_REAL_TMUX" -S "$MX_UPGRADE_TMUX_SOCKET" new-window -d -t "$MX_UPGRADE_TMUX_SESSION" -n "mx-$owner" -c "$owner_home" 'sleep 300'
+  python3 - "$standing_meta" "$owner_home" "$standing_home" "$reused" "$action" <<'PY_REUSE'
 import copy,json,pathlib,sys
 meta=pathlib.Path(sys.argv[1]);owner_home=pathlib.Path(sys.argv[2]);child_home=pathlib.Path(sys.argv[3]);state=meta.parent
 current=json.loads(next(l.split('=',1)[1] for l in meta.read_text().splitlines() if l.startswith('canonical_model=')))
 def write(path,r):
- path.write_text('schema_version=2\ncanonical_model='+json.dumps(r,separators=(',',':'))+'\nbackend=herdr\n'+('window='+r['runtime']['endpoint']+'\n' if r['runtime']['endpoint'] else ''))
+ path.write_text('schema_version=2\ncanonical_model='+json.dumps(r,separators=(',',':'))+'\nbackend=tmux\n'+('window='+r['runtime']['endpoint']+'\n' if r['runtime']['endpoint'] else ''))
 # Completed old record: its historical receipt still names the reused pane.
+current['runtime']['endpoint']=sys.argv[4]
+action=pathlib.Path(sys.argv[5])
+record=json.loads(action.read_text())
+record['endpoint']=sys.argv[4]
+record['binding']['runtime']['endpoint']=sys.argv[4]
+action.write_text(json.dumps(record)+'\n')
 current['schedule']['state']='completed';write(meta,current)
 owner=copy.deepcopy(current);owner.update(task_id='endpoint-owner',persistent=False,private_home=False,home_allocation=None,persistent_home=str(owner_home))
 owner['attempt']['id']='attempt-endpoint-owner';owner['schedule']['state']='running';write(state/'endpoint-owner.meta',owner)
@@ -354,10 +264,10 @@ nested['attempt']['id']='attempt-interrupted-child';nested['schedule']['state']=
 nested['schedule']['decisions']=[{'id':'retained-choice','task_id':'interrupted-child','brief_revision':nested['accepted_brief_revision'],'workflow_revision':None,'question':'Retain this unresolved choice','answer':None}]
 write(child_home/'state/interrupted-child.meta',nested)
 (child_home/'state/interrupted-child.status').write_text('running: interrupted fixture\n')
-a={'version':1,'request_id':'custom-child-request','task_id':'interrupted-child','binding':nested,'backend':'herdr','endpoint':nested['runtime']['endpoint'],'worktree':nested['persistent_home'],'stage':'running','detail':None}
+a={'version':1,'request_id':'custom-child-request','task_id':'interrupted-child','binding':nested,'backend':'tmux','endpoint':nested['runtime']['endpoint'],'worktree':nested['persistent_home'],'stage':'running','detail':None}
 (child_home/'state/.spawn-actions/custom-child-request.json').write_text(json.dumps(a))
 admission=json.loads((state/'.admissions/standing-upgrade.json').read_text())
-admission.update(request_id='custom-child-request',task_id='interrupted-child',owner_home=str(child_home),owner_state=str(child_home/'state'),attempt_id=nested['attempt']['id'],backend='herdr',endpoint=nested['runtime']['endpoint'],allocation_id=None,state='released',owner={'pid':999999999,'marker':'absent-original-creator'})
+admission.update(request_id='custom-child-request',task_id='interrupted-child',owner_home=str(child_home),owner_state=str(child_home/'state'),attempt_id=nested['attempt']['id'],backend='tmux',endpoint=nested['runtime']['endpoint'],allocation_id=None,state='released',owner={'pid':999999999,'marker':'absent-original-creator'})
 (state/'.admissions/custom-child-request.json').write_text(json.dumps(admission))
 PY_REUSE
   cp "$standing_home/state/$nested.meta" "$TMP_ROOT/reuse-nested.before"
@@ -365,11 +275,11 @@ PY_REUSE
   for answer in n EOF; do
     if output=$(run_tty_confirmation "$answer" env -u MX_HOME -u MX_ROOT_OVERRIDE -u MX_STATE_OVERRIDE -u MX_CONFIG_OVERRIDE "$package/bin/mx" launcher-install --upgrade --package "$package" \
         --bin-dir "$install/bin" --config-dir "$install/config" --data-dir "$install/data" 2>&1); then fail 'reused endpoint accepted negative consent'; fi
-    assert_contains "$output" 'historical endpoint default:w-test:p1 for completed task standing-upgrade' 'completed reused endpoint was not recognized'
+    assert_contains "$output" "historical endpoint $reused for completed task standing-upgrade" 'completed reused endpoint was not recognized'
     assert_contains "$output" 'INTERRUPT task interrupted-child' 'released nested execution did not reach consent'
     assert_contains "$output" 'STOP task endpoint-owner' 'current pane owner omitted from preview'
     if printf '%s' "$output" | grep -q 'STOP task standing-upgrade\|STOP task interrupted-child'; then fail 'stale task gained stop authority'; fi
-    [ ! -e "$MX_UPGRADE_HERDR_FIXTURE/close.log" ] || fail 'negative consent stopped reused pane'
+    upgrade_reused_window_alive || fail 'negative consent stopped reused pane'
     cmp -s "$TMP_ROOT/reuse-nested.before" "$standing_home/state/$nested.meta" || fail 'negative consent changed interrupted task'
   done
   cp "$root_state/$owner.meta" "$TMP_ROOT/reuse-owner.before"
@@ -388,7 +298,7 @@ HOOK
       --bin-dir "$install/bin" --config-dir "$install/config" --data-dir "$install/data" 2>&1); then fail 'changed reused claimant accepted old consent'; fi
   unset MX_TEST_CONFIRM_HOOK MX_UPGRADE_OWNER_META
   assert_contains "$output" 'changed after upgrade consent' 'changed reused claimant lacked retry diagnostic'
-  [ ! -e "$MX_UPGRADE_HERDR_FIXTURE/close.log" ] || fail 'changed claimant stopped reused pane'
+  upgrade_reused_window_alive || fail 'changed claimant stopped reused pane'
   cmp -s "$TMP_ROOT/reuse-nested.before" "$standing_home/state/$nested.meta" || fail 'changed claimant consent altered nested task'
   cp "$TMP_ROOT/reuse-owner.before" "$root_state/$owner.meta"
   jq '.state="active"' "$TMP_ROOT/reuse-admission.before" >"$root_state/.admissions/custom-child-request.json"
@@ -399,10 +309,12 @@ HOOK
   if upgrade_standing --allow-stopped-agents --stop-managed-sessions >/dev/null 2>&1; then fail 'corrupt current claimant accepted'; fi
   cp "$TMP_ROOT/reuse-owner.before" "$root_state/$owner.meta"
   # The real exact proof must reject a different allocation directory.
-  export MX_UPGRADE_TEST_CWD="$standing_home"
+  "$MX_UPGRADE_REAL_TMUX" -S "$MX_UPGRADE_TMUX_SOCKET" respawn-window -k -t "$reused" -c "$standing_home" 'sleep 300'
   if upgrade_standing --allow-stopped-agents --stop-managed-sessions >/dev/null 2>&1; then fail 'mismatched current claimant directory accepted'; fi
-  export MX_UPGRADE_TEST_CWD="$owner_home"
+  upgrade_reused_window_alive || fail 'refusal closed the current claimant'
+  "$MX_UPGRADE_REAL_TMUX" -S "$MX_UPGRADE_TMUX_SOCKET" respawn-window -k -t "$reused" -c "$owner_home" 'sleep 300'
   upgrade_standing --allow-stopped-agents --stop-managed-sessions >/dev/null || fail 'proven reused nested execution refused consent'
+  if upgrade_reused_window_alive; then fail 'verified claimant was not stopped'; fi
   python3 - "$standing_home/state/$nested.meta" "$TMP_ROOT/reuse-nested.before" <<'PY_VERIFY'
 import json,pathlib,sys
 def model(p):return json.loads(next(l.split('=',1)[1] for l in pathlib.Path(p).read_text().splitlines() if l.startswith('canonical_model=')))
@@ -418,7 +330,5 @@ PY_VERIFY
   # Fixture-only cleanup retains the originals in TMP_ROOT until test completion.
   rm "$standing_home/state"/.upgrade-reconcile.interrupted-child.*.json "$standing_home/state/.transitions"/upgrade-interrupt-interrupted-child-*.json
   cp "$TMP_ROOT/reuse-standing.before" "$standing_meta"
-  export MX_UPGRADE_TEST_CWD="$standing_home"
-  unset MX_UPGRADE_TASK_LABEL
   pass 'reused endpoint uses exact current owner; released nested interruption confirms, retains decisions/history, and permits repeat upgrade'
 }

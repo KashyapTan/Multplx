@@ -302,10 +302,13 @@ case "$*" in
     sed -n 's/^window=[^:]*://p' "${MX_HOME:?}"/state/*.meta
     exit 0
     ;;
-  *display-message*'#{pane_current_command}'*) printf '%s\n' codex; exit 0 ;;
+  *display-message*'#{pane_current_command}'*)
+    if [ "${MX_FAKE_TMUX_SHELL:-0}" = 1 ]; then printf 'bash\n'; exit 0; fi
+    printf '%s\n' codex; exit 0 ;;
   *display-message*'#{pane_id}'*) printf '%s\n' '%1'; exit 0 ;;
   *display-message*'#{cursor_y}'*) printf '%s\n' 0; exit 0 ;;
   *'send-keys'*' -l '*)
+    [ "${3:-}" = broker:mx-stale ] && exit 1
     [ "${MX_FAKE_TMUX_FAIL_LITERAL:-0}" = 1 ] && exit 1
     exit 0
     ;;
@@ -319,16 +322,6 @@ exit 0
 SH
   chmod +x "$fakebin/gh"
   printf '%s\n' "$fakebin"
-}
-
-add_real_jq() {
-  local fakebin=$1 real_jq
-  real_jq=$(command -v jq 2>/dev/null) || return 1
-  cat > "$fakebin/jq" <<SH
-#!/usr/bin/env bash
-exec '$real_jq' "\$@"
-SH
-  chmod +x "$fakebin/jq"
 }
 
 test_bootstrap_sweep_nudges_only_instruction_change() {
@@ -521,59 +514,13 @@ test_bootstrap_nudge_retry_refuses_changed_home() {
   pass "T8e bootstrap nudge retry refuses a changed home instead of guessing"
 }
 
-# --- T8b: stale herdr nudge failures retry through current mx-<id> metadata ---
-# Reproduces the 2026-07-07 session-start bug: daemon_sync used to print raw
-# backend targets (default:w9:pY) that liveness respawn immediately replaced
-# (default:wA:p2), so mx-send with the printed target fell back to tmux and failed
-# while mx-<id> resolved through current meta.
-make_nudge_herdr_fake() {
-  local dir=$1 stale=$2 fresh=$3 fakebin
-  fakebin=$(mx_fakebin "$dir")
-  cat > "$fakebin/herdr" <<SH
-#!/usr/bin/env bash
-set -u
-cmd=\${1:-}; sub=\${2:-}; arg=\${3:-}
-case "\$cmd \$sub" in
-  "status --json")
-    printf '{"client":{"version":"0.7.1","protocol":14},"server":{"running":true}}\n'
-    ;;
-  "pane get")
-    if [ "\$arg" = "${stale#*:}" ]; then
-      printf '{"result":{"pane":{"pane_id":"${stale#*:}"}}}\n'
-    elif [ "\$arg" = "${fresh#*:}" ]; then
-      printf '{"result":{"pane":{"pane_id":"${fresh#*:}"}}}\n'
-    else
-      printf '{"error":{"code":"pane_not_found","message":"missing"}}\n' >&2
-      exit 0
-    fi
-    ;;
-  "agent get")
-    if [ "\$arg" = "${stale#*:}" ]; then
-      printf '{"error":{"code":"agent_not_found","message":"gone"}}\n' >&2
-    elif [ "\$arg" = "${fresh#*:}" ]; then
-      printf '{"result":{"agent":{"agent_status":"idle"}}}\n'
-    else
-      printf '{"error":{"code":"agent_not_found","message":"gone"}}\n' >&2
-    fi
-    ;;
-  "pane send-text"|"pane run"|"pane send-keys")
-    if [ "\$arg" = "${stale#*:}" ]; then
-      exit 1
-    fi
-    exit 0
-    ;;
-esac
-exit 0
-SH
-  chmod +x "$fakebin/herdr"
-  printf '%s\n' "$fakebin"
-}
-
-test_nudge_retry_uses_fresh_herdr_endpoint_after_respawn() {
-  local w c1 stale fresh fakebin herdrfb toolchain out meta window resolved stale_send fresh_send spawn_stub marker
-  stale=default:w9:pY
-  fresh=default:wA:p2
-  w=$(new_world nudge-herdr-rotate)
+# The first send fails, then liveness recovers the daemon under a new
+# endpoint. The durable selector must follow the new metadata.
+test_nudge_retry_uses_fresh_tmux_endpoint_after_respawn() {
+  local w c1 stale fresh toolchain out meta window resolved stale_send fresh_send spawn_stub marker
+  stale=broker:mx-stale
+  fresh=broker:mx-fresh
+  w=$(new_world nudge-tmux-rotate)
   c1=$(head_of "$w/main")
   add_sm_worktree "$w" sm-instr "$c1"
   bump_primary "$w" instr
@@ -581,7 +528,7 @@ test_nudge_retry_uses_fresh_herdr_endpoint_after_respawn() {
   meta="$w/home/state/sm-instr.meta"
   {
     printf 'window=%s\n' "$stale"
-    printf 'backend=herdr\n'
+    printf 'backend=tmux\n'
     printf 'kind=daemon\n'
     printf 'harness=claude\n'
     printf 'home=%s/sm-instr\n' "$w"
@@ -602,40 +549,35 @@ SH
   chmod +x "$spawn_stub"
   cp "$spawn_stub" "$w/main/bin/mx-spawn.sh"
 
-  herdrfb=$(make_nudge_herdr_fake "$w/herdr" "$stale" "$fresh")
   toolchain=$(make_fake_toolchain "$w")
-  if ! add_real_jq "$toolchain"; then
-    pass "T8b nudge selector herdr respawn skipped without jq"
-    return
-  fi
-  out=$(PATH="$herdrfb:$toolchain:$BASE_PATH" HERDR_ENV=1 MX_BACKEND=herdr \
+  out=$(PATH="$toolchain:$BASE_PATH" MX_FAKE_TMUX_FAIL_LITERAL=1 MX_FAKE_TMUX_SHELL=1 \
     MX_SEND_SETTLE=0 \
     MX_HOME="$w/home" MX_ROOT_OVERRIDE="$w/main" \
     "$ROOT/bin/mx-bootstrap.sh" 2>/dev/null)
 
   assert_contains "$out" "NUDGE_AGENTS: standing agent sm-instr: send failed:" \
-    "stale herdr endpoint should surface a failed immediate nudge"
+    "stale tmux endpoint should surface a failed immediate nudge"
 
   window=$(grep '^window=' "$meta" | tail -1 | cut -d= -f2-)
   [ "$window" = "$fresh" ] || fail "respawn stub did not rotate meta window to '$fresh' (got '$window')"
   marker="$w/home/state/.daemon-nudge-pending/sm-instr.pending"
-  assert_present "$marker" "failed stale herdr nudge should leave a retry marker"
+  assert_present "$marker" "failed stale tmux nudge should leave a retry marker"
 
   # shellcheck disable=SC2016  # $0/$1 belong to the inner bash -c process.
   resolved=$(bash -c '. "$0/bin/mx-backend.sh"; mx_backend_resolve_selector mx-sm-instr "$1"' "$ROOT" "$w/home/state")
   [ "$resolved" = "$fresh" ] || fail "mx-<id> should resolve through post-respawn meta, got '$resolved'"
 
   # shellcheck disable=SC2016  # $0/$1 belong to the inner bash -c process.
-  stale_send=$(PATH="$herdrfb:$toolchain:$BASE_PATH" bash -c \
-    '. "$0/bin/mx-backend.sh"; mx_backend_source herdr; mx_backend_herdr_send_literal "$1" "nudge"' "$ROOT" "$stale" 2>/dev/null; printf '%s' "$?")
-  [ "$stale_send" != 0 ] || fail "explicit stale herdr endpoint send should fail"
+  stale_send=$(PATH="$toolchain:$BASE_PATH" bash -c \
+    '. "$0/bin/mx-backend.sh"; mx_backend_source tmux; mx_backend_tmux_send_literal "$1" "nudge"' "$ROOT" "$stale" 2>/dev/null; printf '%s' "$?")
+  [ "$stale_send" != 0 ] || fail "explicit stale tmux endpoint send should fail"
 
   # shellcheck disable=SC2016  # $0/$1 belong to the inner bash -c process.
-  fresh_send=$(PATH="$herdrfb:$toolchain:$BASE_PATH" bash -c \
-    '. "$0/bin/mx-backend.sh"; mx_backend_source herdr; mx_backend_herdr_send_literal "$1" "nudge"' "$ROOT" "$fresh" 2>/dev/null; printf '%s' "$?")
+  fresh_send=$(PATH="$toolchain:$BASE_PATH" bash -c \
+    '. "$0/bin/mx-backend.sh"; mx_backend_source tmux; mx_backend_tmux_send_literal "$1" "nudge"' "$ROOT" "$fresh" 2>/dev/null; printf '%s' "$?")
   [ "$fresh_send" = 0 ] || fail "send through mx-<id>-resolved fresh endpoint should succeed"
 
-  pass "T8b stale herdr nudge failures leave a retry marker after respawn rotates mx-<id> metadata"
+  pass "T8b stale tmux nudge failures leave a retry marker after respawn rotates mx-<id> metadata"
 }
 
 # --- T9: bootstrap surfaces a skipped dirty live daemon home --------------
@@ -827,7 +769,7 @@ test_bootstrap_nudge_retry_rejects_malformed_marker_id
 test_bootstrap_nudge_failure_records_retry_marker
 test_bootstrap_nudge_retry_is_idempotent
 test_bootstrap_nudge_retry_refuses_changed_home
-test_nudge_retry_uses_fresh_herdr_endpoint_after_respawn
+test_nudge_retry_uses_fresh_tmux_endpoint_after_respawn
 test_bootstrap_sweep_surfaces_skipped_home
 test_spawn_fast_forwards_before_launch
 test_spawn_warns_when_sync_skipped_before_launch

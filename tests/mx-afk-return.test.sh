@@ -51,7 +51,7 @@ seed_live_blocker() {  # <case-dir> <backend> <key>
   local dir=$1 backend=$2 key=$3 target
   case "$backend" in
     tmux) target='synthetic:mx-repair-task' ;;
-    herdr) target='mx-lab-synthetic:w1:p2' ;;
+    cmux) target='workspace:surface' ;;
   esac
   cat > "$dir/home/state/repair-task.meta" <<EOF
 window=$target
@@ -65,7 +65,7 @@ test_return_gate_orders_catchup_before_status() {
   local dir out rc gate wake_count
   dir="$TMP_ROOT/ordering"
   install_runner "$dir"
-  seed_live_blocker "$dir" herdr synthetic-dependency
+  seed_live_blocker "$dir" cmux synthetic-dependency
   date +%s > "$dir/home/state/.afk"
   printf 'repair-task.status: blocked synthetic dependency\n' > "$dir/home/state/.subsuper-escalations"
   printf 'fm away-mode inject WEDGED: 4555s undelivered\n' > "$dir/home/state/.subsuper-inject-wedged"
@@ -125,7 +125,7 @@ test_return_gate_orders_catchup_before_status() {
 
 test_explicit_reclassification_requires_durable_reason() {
   local backend dir out rc
-  for backend in tmux herdr; do
+  for backend in tmux cmux; do
     dir="$TMP_ROOT/reclassify-$backend"
     install_runner "$dir"
     seed_live_blocker "$dir" "$backend" vendor-release
@@ -151,7 +151,7 @@ test_explicit_reclassification_requires_durable_reason() {
     out=$(run_return "$dir" check) || fail "$backend durable reclassification did not clear the return gate: $out"
     [ ! -e "$dir/home/state/.afk-return-catchup" ] || fail "$backend reclassification left a gate behind"
   done
-  pass "tmux and Herdr blockers require the same explicit durable reclassification before ordinary work"
+  pass "tmux and cmux blockers require the same explicit durable reclassification before ordinary work"
 }
 
 test_maintainer_decision_does_not_masquerade_as_broker_blocker() {
@@ -193,7 +193,7 @@ test_check_retries_recorded_terminal_teardown() {
   install_runner "$dir"
   gate="$dir/home/state/.afk-return-catchup"
   date +%s > "$dir/home/state/.afk"
-  printf 'herdr\tsynthetic:pane\tsynthetic-workspace\n' > "$dir/home/state/.afk-daemon-terminal"
+  printf 'tmux\tmx-afk-daemon-synthetic\t\n' > "$dir/home/state/.afk-daemon-terminal"
   touch "$dir/home/state/.fail-terminal-stop-once"
 
   set +e

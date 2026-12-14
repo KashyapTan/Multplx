@@ -1209,7 +1209,7 @@ if "$package/bin/mx" launcher-install --uninstall --bin-dir "$install/bin" \
 fi
 . "$ROOT/tests/fixtures/upgrade-owned-stop-helpers.sh"
 run_upgrade_owned_stop_checks
-run_upgrade_herdr_shape_check
+run_upgrade_private_home_check
 run_upgrade_primary_stop_check
 pass 'standing upgrades confirm once, preserve unfinished records and dirty work, and refuse uncertain owned child routes'
 # Retired ownership is historical evidence. Keep the original launch receipt,

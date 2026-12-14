@@ -16,8 +16,6 @@
 #     dead, missing, ambiguous, unreadable, and unverified.
 #   - The tmux classifier returns missing only after a readable session
 #     inventory omits the exact window, regardless of display-message fallback.
-#   - The Herdr classifier preserves the proven husk mapping while separating a
-#     missing pane from an existing agent-less pane.
 #   - mx_backend_agent_alive preserves the older three-state compatibility view.
 #   - bin/mx-bootstrap.sh's daemon_liveness_sweep recovers only dead or
 #     missing endpoints, keeps successful recovery and already-live results
@@ -107,6 +105,8 @@ test_tmux_agent_state_classifies() {
     fb=$(make_probe_tmux "$TMP_ROOT/tmux-${shell#-}" "$shell")
     out=$(PATH="$fb:$BASE_PATH" bash -c '. "$0/bin/mx-backend.sh"; mx_backend_agent_state tmux sess:win' "$ROOT")
     [ "$out" = dead ] || fail "a bare $shell foreground process should classify as dead, got '$out'"
+    [ "$(PATH="$fb:$BASE_PATH" bash -c '. "$0/bin/mx-backend.sh"; mx_backend_agent_alive tmux sess:win' "$ROOT")" = dead ] \
+      || fail "bare shell must remain dead in the compatibility view"
   done
 
   fb=$(make_probe_tmux "$TMP_ROOT/tmux-node" node)
@@ -157,27 +157,6 @@ SH
   pass "mx_backend_tmux_agent_state: rejects malformed targets before probing tmux"
 }
 
-# --- unit level: mx_backend_herdr_agent_state -------------------------------
-
-test_herdr_agent_state_preserves_husk_classifier() {
-  local pane_state expected out
-
-  for row in 'dead missing' 'no-agent dead' 'live alive' 'unknown unreadable'; do
-    pane_state=${row%% *}
-    expected=${row#* }
-    out=$(MX_TEST_PANE_STATE="$pane_state" bash -c '. "$0/bin/backends/herdr.sh"; mx_backend_herdr_pane_agent_state() { printf "%s" "$MX_TEST_PANE_STATE"; }; mx_backend_herdr_agent_state "sess:p1"' "$ROOT")
-    [ "$out" = "$expected" ] || fail "Herdr pane state $pane_state should map to $expected, got '$out'"
-  done
-
-  out=$(bash -c '. "$0/bin/backends/herdr.sh"; mx_backend_herdr_agent_state "no-colon-target"' "$ROOT")
-  [ "$out" = unreadable ] || fail "an unparseable Herdr target should classify as unreadable, got '$out'"
-
-  out=$(bash -c '. "$0/bin/backends/herdr.sh"; mx_backend_herdr_pane_agent_state() { printf "no-agent"; }; mx_backend_herdr_agent_alive "sess:p1"' "$ROOT")
-  [ "$out" = dead ] || fail "the Herdr compatibility view should keep a no-agent husk dead, got '$out'"
-
-  pass "mx_backend_herdr_agent_state: preserves missing/no-agent/live/unknown husk behavior"
-}
-
 # --- unit level: the generic dispatchers ------------------------------------
 
 test_agent_state_dispatcher_and_compatibility() {
@@ -187,15 +166,12 @@ test_agent_state_dispatcher_and_compatibility() {
   out=$(PATH="$fb:$BASE_PATH" bash -c '. "$0/bin/mx-backend.sh"; mx_backend_agent_state tmux sess:win' "$ROOT")
   [ "$out" = alive ] || fail "detailed dispatcher should route tmux, got '$out'"
 
-  out=$(bash -c '. "$0/bin/mx-backend.sh"; mx_backend_source herdr; mx_backend_herdr_agent_state() { printf "alive"; }; mx_backend_agent_state herdr sess:p1' "$ROOT")
-  [ "$out" = alive ] || fail "detailed dispatcher should route Herdr, got '$out'"
-
   out=$(bash -c '. "$0/bin/mx-backend.sh"; mx_backend_agent_state cmux ws:sf' "$ROOT")
   [ "$out" = unverified ] || fail "cmux should remain unverified, got '$out'"
   out=$(bash -c '. "$0/bin/mx-backend.sh"; mx_backend_agent_alive cmux ws:sf' "$ROOT")
   [ "$out" = unknown ] || fail "the compatibility dispatcher should map unverified to unknown, got '$out'"
 
-  pass "mx_backend_agent_state: routes tmux/Herdr and keeps cmux unverified"
+  pass "mx_backend_agent_state: routes tmux and keeps cmux unverified"
 }
 
 # --- sweep level: bin/mx-bootstrap.sh's daemon_liveness_sweep -----------
@@ -520,7 +496,6 @@ test_sweep_noop_with_no_daemon_meta() {
 
 test_tmux_agent_state_classifies
 test_tmux_agent_state_rejects_malformed_targets_before_probe
-test_herdr_agent_state_preserves_husk_classifier
 test_agent_state_dispatcher_and_compatibility
 test_sweep_respawns_confirmed_dead_daemon
 test_sweep_retains_completed_standing_assignment
