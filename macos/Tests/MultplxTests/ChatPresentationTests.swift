@@ -24,15 +24,15 @@ import Testing
     #expect(ChatWorkLabel.duration(3_661_000) == "1h 1m")
 }
 
-@Test func chatPresentationSharesOneFooterAndKeepsEveryAnswer() throws {
+@Test func chatPresentationKeepsSeparateDetailsAndExactCopyForEveryAnswer() throws {
     let question = ChatMessage(id: "q", role: .user, text: "**verbatim**")
     let first = ChatMessage(id: "1", role: .assistant, text: "First")
     let next = ChatMessage(id: "2", role: .assistant, text: "**Second**", timestamp: .now)
     let other = ChatMessage(id: "3", role: .assistant, text: "Third", model: "Other")
     let rows = ChatMessageGroup.rows([question, first, next, other])
-    #expect(rows.map(\.id) == ["q", "1", "3"])
-    #expect(rows.map(\.copyText) == ["**verbatim**", "First\n\n**Second**", "Third"])
-    #expect(rows[1].timestamp == next.timestamp)
+    #expect(rows.map(\.id) == ["q", "1", "2", "3"])
+    #expect(rows.map(\.copyText) == ["**verbatim**", "First", "**Second**", "Third"])
+    #expect(rows[2].timestamp == next.timestamp)
 
     var turn = ChatTurnActivity.begin("a", at: nil)
     turn.add(.init(id: "step", kind: .command, title: "Command", detail: "pwd", status: .running))

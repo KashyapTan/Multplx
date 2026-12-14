@@ -32,6 +32,8 @@ private struct DraftProbe: View {
         let view = HostedView(transcript(messages), width: 760, height: 1050)
         defer { view.close() }
         func editor() -> NSTextView? { view.views(NSTextView.self).first { $0.isEditable } }
+        // Open the first prompt's details to mount the edit probe.
+        try view.click(CGPoint(x: 736, y: 131))
         try await view.wait(for: "draft editor") { editor() != nil }
         let draft = try #require(editor())
         func editorY() -> CGFloat {

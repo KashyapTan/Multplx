@@ -77,7 +77,7 @@ struct ChatMarkdown: View, Equatable {
                     }
                     body(of: block)
                 }
-                .padding(.leading, CGFloat(max(0, block.indent - 1)) * size + (block.quote ? 12 : 0))
+                .padding(.leading, CGFloat(min(4, max(0, block.indent - 1))) * size + (block.quote ? 12 : 0))
                 .overlay(alignment: .leading) {
                     if block.quote { Rectangle().fill(.secondary.opacity(0.45)).frame(width: 2) }
                 }
@@ -105,19 +105,26 @@ struct ChatMarkdown: View, Equatable {
         case .divider:
             Divider()
         case .table:
-            Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 6) {
-                ForEach(block.rows.indices, id: \.self) { row in
-                    GridRow(alignment: .top) {
-                        ForEach(block.rows[row].indices, id: \.self) { column in
-                            Text(block.rows[row][column]).fontWeight(row == 0 ? .semibold : .regular)
-                        }
-                    }
-                    if row == 0 { Divider().gridCellUnsizedAxes(.horizontal) }
-                }
+            ViewThatFits(in: .horizontal) {
+                table(block)
+                ScrollView(.horizontal) { table(block) }
             }
             .padding(.vertical, 5)
         case .prose:
             Text(block.text)
+        }
+    }
+
+    private func table(_ block: ChatMarkdownBlock) -> some View {
+        Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 6) {
+            ForEach(block.rows.indices, id: \.self) { row in
+                GridRow(alignment: .top) {
+                    ForEach(block.rows[row].indices, id: \.self) { column in
+                        Text(block.rows[row][column]).fontWeight(row == 0 ? .semibold : .regular)
+                    }
+                }
+                if row == 0 { Divider().gridCellUnsizedAxes(.horizontal) }
+            }
         }
     }
 }

@@ -59,7 +59,8 @@ struct ConversationHistory: View {
                                     HistoricalChatRequest(question: request, agent: current)
                                 }
                             }
-                            .padding()
+                            .chatConversationColumn(inset: 18)
+                            .padding(.vertical)
                             if current.messages.isEmpty && !current.historyTruncated { Text("No messages available").foregroundStyle(.secondary) }
                         }
                         .id(current.id)

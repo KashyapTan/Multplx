@@ -14,6 +14,21 @@ struct ChatMessage: Identifiable, Equatable {
     var status: String?
 }
 
+extension NativeMessage {
+    // The current agent can have a different model from the one that wrote
+    // the message. Historical rows without provenance stay unattributed.
+    var recordedModel: String? {
+        guard let value = actualModel?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty else { return nil }
+        return value
+    }
+
+    var recordedDate: Date? {
+        guard let timestampMs, timestampMs > 0, timestampMs < 253_402_300_800_000 else { return nil }
+        return Date(timeIntervalSince1970: Double(timestampMs) / 1_000)
+    }
+}
+
 enum ChatTranscript {
     static func isOperational(_ text: String) -> Bool {
         text.hasPrefix("\u{2063}MULTPLX_OP:") || text.hasPrefix("[mx-from-")
@@ -34,10 +49,12 @@ enum ChatTranscript {
                 work = nil
                 group = message.id
                 rows.append(ChatMessage(id: message.id, role: .user, text: message.text,
-                                        attachments: attachments, status: message.status))
+                                        attachments: attachments, model: message.recordedModel,
+                                        timestamp: message.recordedDate, status: message.status))
             case "assistant":
                 rows.append(ChatMessage(id: message.id, role: .assistant, text: message.text,
-                                        attachments: attachments, activity: work, turnID: group,
+                                        attachments: attachments, model: message.recordedModel,
+                                        timestamp: message.recordedDate, activity: work, turnID: group,
                                         status: message.status))
                 work = nil
             case "system" where ["uncertain", "held"].contains(message.status):

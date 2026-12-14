@@ -109,6 +109,13 @@ struct NativeQueueItem: Codable, Equatable, Sendable, Identifiable {
 struct NativeMessage: Codable, Equatable, Sendable, Identifiable {
     let id, role, text, status: String
     @NativeList var attachments: [String] = []
+    var timestampMs: UInt64?
+    var actualModel: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, role, text, status, attachments
+        case timestampMs = "timestamp_ms", actualModel = "actual_model"
+    }
 }
 
 struct NativeUsage: Codable, Equatable, Sendable {

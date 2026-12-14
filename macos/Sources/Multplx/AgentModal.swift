@@ -277,13 +277,9 @@ struct AgentModal: View {
         if let agent = node.hostAgent {
             Text(verbatim: agent.portfolioLabel).font(.headline)
             if let reason = agent.reason { Text(verbatim: reason).textSelection(.enabled) }
-            ForEach(agent.messages.suffix(100)) { message in
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("\(GraphModel.display(message.role)) · \(GraphModel.display(message.status))")
-                        .font(.caption).foregroundStyle(AstraStyle.muted)
-                    Text(verbatim: message.text).textSelection(.enabled)
-                }
-            }
+            if agent.historyTruncated { EarlierMessagesNotice() }
+            ChatMessageRows(messages: ChatTranscript.rows(for: agent), assistant: agent.name)
+                .chatConversationColumn(inset: 0)
             if agent.messages.isEmpty {
                 empty("No recorded activity", detail: "The host has no public messages for this conversation.")
             }
