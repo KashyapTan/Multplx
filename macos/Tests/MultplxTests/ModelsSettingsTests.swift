@@ -139,6 +139,57 @@ extension NativeSessionTests {
             .write(to: URL(fileURLWithPath: directory).appendingPathComponent(name + ".png"))
     }
 
+    // The signed app extends PATH to include Homebrew locations. Simulate a
+    // genuinely missing CLI only in a host with a closed, temporary search path.
+    @Test func modelsInstallRequiresConfirmationAndSurfacesFailure() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let fixture = try ModelFixture(home: home)
+        let brew = home.appendingPathComponent("brew")
+        let calls = home.appendingPathComponent("calls")
+        try """
+        #!/bin/sh
+        echo "$*" >> "$HOME/calls"
+        exit 1
+
+        """.write(to: brew, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: brew.path)
+        let connections = ProviderConnections(environment: ["HOME": home.path, "PATH": home.path])
+        let pane = ModelsPane(home: home, connections: connections, chat: ChatController(environment: fixture.environment),
+                              environment: fixture.environment)
+        let view = HostedView(pane.padding(20), width: 1010, height: 810)
+        defer { view.close() }
+        try await view.wait(for: "provider discovery") { fixture.opened && connections.status(.codex) == .missing }
+        try #require(!connections.needsHomebrew(.codex))
+        let scroll = try #require(view.views(NSScrollView.self).first)
+        let frame = scroll.convert(scroll.bounds, to: view.host)
+        let codex = CGPoint(x: frame.minX + 110, y: frame.minY + 96)
+
+        func button(_ title: String, in root: NSView?) -> NSButton? {
+            guard let root else { return nil }
+            if let button = root as? NSButton, button.title == title { return button }
+            for child in root.subviews {
+                if let found = button(title, in: child) { return found }
+            }
+            return nil
+        }
+        for action in ["Cancel", "Install"] {
+            try view.click(codex)
+            try await view.wait(for: "install confirmation") {
+                button(action, in: view.window.attachedSheet?.contentView)?.isEnabled == true
+            }
+            #expect(!FileManager.default.fileExists(atPath: calls.path))
+            let choice = try #require(button(action, in: view.window.attachedSheet?.contentView))
+            choice.performClick(nil)
+            try await view.wait(for: "install confirmation dismissal") { view.window.attachedSheet == nil }
+        }
+        try await view.wait(for: "failed installation") {
+            connections.active == nil && connections.message(.codex)?.contains("couldn’t install Codex") == true
+        }
+        #expect(connections.status(.codex) == .missing)
+        #expect(try String(contentsOf: calls, encoding: .utf8) == "install --cask codex\n")
+    }
+
     @Test func modelsPaneDisplaysProvidersAndOpensRoleEditor() async throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }
