@@ -91,6 +91,8 @@ fn owner_loss() {
             thread::sleep(Duration::from_secs(10));
         }
         Ok("eof" | "orphan") => {
+            assert!(env::var_os("LLVM_PROFILE_FILE").is_none());
+            assert!(env::var_os("MULTPLX_GUARD_ONLY").is_none());
             if env::var("MULTPLX_GUARD_TEST_ROLE").unwrap() == "orphan" {
                 // Keep only provider stdout alive after the direct child
                 // exits. The guard must never signal this separate session.
@@ -141,32 +143,81 @@ fn owner_loss() {
     process::exit(0)
 }
 
-#[test]
-fn guard_death_does_not_fabricate_an_exit_receipt() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut guard = Command::new(binary())
+fn direct_guard(dir: &Path) -> process::Child {
+    let mut command = Command::new(binary());
+    command
         .arg("--execution-guard")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .env_clear()
-        .spawn()
-        .unwrap();
+        .env("MULTPLX_GUARD_ONLY", "sentinel")
+        .current_dir(dir);
+    // Only this test starts a guard directly. Keep measurement out of the
+    // launch specification and the provider's environment.
+    if cfg!(debug_assertions)
+        && option_env!("CARGO_LLVM_COV") == Some("1")
+        && let Some(path) = env::var_os("LLVM_PROFILE_FILE")
+    {
+        command.env("LLVM_PROFILE_FILE", path);
+    }
+    let mut guard = command.spawn().unwrap();
+    let peer = env::current_exe().unwrap();
     let spec = serde_json::json!({
-        "executable":env::current_exe().unwrap(), "launch_id":"a".repeat(64),
-        "cwd":dir.path(), "args":["--exact","owner_loss","--nocapture","--quiet"],
+        "executable":peer, "launch_id":"a".repeat(64),
+        "digest":format!("{:x}", Sha256::digest(fs::read(&peer).unwrap())),
+        "cwd":dir, "args":["--exact","owner_loss","--nocapture","--quiet"],
         "env":[["MULTPLX_GUARD_TEST_ROLE","eof"]]
     });
     writeln!(guard.stdin.as_mut().unwrap(), "{spec}").unwrap();
-    let mut receipts = io::BufReader::new(guard.stderr.take().unwrap()).lines();
-    assert!(receipts.next().unwrap().unwrap().contains("Bound"));
-    let mut output = io::BufReader::new(guard.stdout.take().unwrap()).lines();
+    // Wait for the peer before closing stdin so startup time cannot consume
+    // the guard's shutdown grace period.
     assert!(
-        output
-            .by_ref()
+        io::BufReader::new(guard.stdout.as_mut().unwrap())
+            .lines()
             .take(6)
             .any(|line| line.unwrap() == "peer-ready")
     );
+    guard
+}
+
+#[test]
+fn direct_guard_isolates_the_peer_and_rejects_unscoped_stop_frames() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut guard = direct_guard(dir.path());
+    let input = guard.stdin.as_mut().unwrap();
+    writeln!(input, "!").unwrap();
+    writeln!(input, "+ordinary").unwrap();
+    writeln!(input, "-untrusted").unwrap();
+    let interrupt = r#"{"id":1,"method":"turn/interrupt","params":{"threadId":"s","turnId":"t"}}"#;
+    writeln!(input, "-{interrupt}").unwrap();
+    let output = guard.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let receipts: Vec<serde_json::Value> = serde_json::Deserializer::from_slice(&output.stderr)
+        .into_iter()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(receipts.len(), 6);
+    let proof = &receipts[0]["Bound"];
+    assert_eq!(proof["launch_id"], "a".repeat(64));
+    assert_eq!(
+        &receipts[1..5],
+        ["Accepted", "Accepted", "Changed", "Accepted"]
+    );
+    assert_eq!(receipts[5]["Exited"]["process"], *proof);
+    assert_eq!(receipts[5]["Exited"]["code"], 0);
+    assert_eq!(
+        fs::read_to_string(dir.path().join("eof")).unwrap(),
+        format!("ordinary\n{interrupt}\n")
+    );
+}
+
+#[test]
+fn guard_death_does_not_fabricate_an_exit_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut guard = direct_guard(dir.path());
+    let mut receipts = io::BufReader::new(guard.stderr.take().unwrap()).lines();
+    assert!(receipts.next().unwrap().unwrap().contains("Bound"));
     guard.kill().unwrap();
     assert!(!guard.wait().unwrap().success());
     assert!(receipts.next().is_none());
