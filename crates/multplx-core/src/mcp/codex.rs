@@ -15,7 +15,9 @@ pub(super) fn revision() -> Result<String> {
     Ok(format!("{:032x}", u128::from_be_bytes(seed)))
 }
 
-fn pin(entry: &Value) -> Result<String> {
+/// Fingerprint a validated server entry again immediately before provider launch.
+/// HTTP entries have no executable and use the marker `http`.
+pub fn pin(entry: &Value) -> Result<String> {
     let Some(command) = entry.get("command") else {
         return Ok("http".into());
     };
