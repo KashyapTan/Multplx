@@ -172,10 +172,14 @@ impl Host {
         &mut self,
         target: Target,
         config: Config,
-        worktree: Option<String>,
+        worktree: Option<crate::projects::Checkout>,
         probe: Option<setup::Probe>,
     ) -> Result<(), String> {
         self.store.verify().map_err(|e| e.to_string())?;
+        self.recheck().map_err(|e| e.1)?;
+        if let Some(reason) = self.store.state().upgrades.blocked(&config.provider) {
+            return Err(reason);
+        }
         let lease = self
             .store
             .home_lease(&target.home_id)
@@ -187,12 +191,18 @@ impl Host {
         let updates = self.updates.clone();
         let provider = config.provider.clone();
         let key = id.clone();
-        let execution = Execution::launch(
+        let identity = if config.writable {
+            worktree.as_ref().and_then(|w| w.git_identity.clone())
+        } else {
+            None
+        };
+        let execution = Execution::launch_as(
             config,
             target.clone(),
             self.store.lease().root_id.clone(),
             lease.token.clone(),
-            worktree,
+            worktree.map(|c| c.lease),
+            identity,
             move |observation| {
                 updates
                     .send(Update::Observed(key.clone(), observation))
@@ -233,6 +243,7 @@ impl Host {
 
     fn dispatch(&mut self) -> Result<(), Fault> {
         self.schedule = false;
+        self.recheck()?;
         let state = self.store.state();
         let ready: Vec<_> = state
             .chats
@@ -240,6 +251,7 @@ impl Host {
             .filter(|chat| {
                 let a = &chat.agent;
                 chat.queue.ready()
+                    && state.upgrades.blocked(&a.provider).is_none()
                     && chat.execution.is_none()
                     && !state.timing.active(&a.target)
                     && state.providers.get(&a.provider).is_some_and(|p| {
@@ -345,12 +357,15 @@ impl Host {
         {
             config.effort = Some(effort);
         }
-        self.launch(target.clone(), config, checkout.map(|c| c.lease), None)?;
+        self.launch(target.clone(), config, checkout, None)?;
         Ok(())
     }
 
     fn observed(&mut self, id: &str, observation: Observation) -> Result<(), Fault> {
         self.store.verify()?;
+        if matches!(observation, Observation::Event(Event::Ready { .. })) {
+            self.recheck()?;
+        }
         let Some(run) = self.runs.get(id) else {
             return Ok(());
         };
@@ -424,6 +439,7 @@ impl Host {
                             .session_id
                             .as_ref()
                             .is_some_and(|old| old != &session)
+                        || state.upgrades.blocked(&run.provider).is_some()
                         || self.registry.digest(&run.provider).ok().as_ref()
                             != Some(&account.digest)
                         || chat

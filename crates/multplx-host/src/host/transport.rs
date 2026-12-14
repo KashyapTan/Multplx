@@ -45,7 +45,7 @@ pub fn serve(home: &Path) -> Result<(), String> {
     let mut quit = None;
     while !host.quitting && !stop.load(Ordering::Acquire) {
         match rx.recv_timeout(Duration::from_millis(
-            if host.runs.is_empty() && !host.schedule {
+            if host.runs.is_empty() && host.deferred.is_empty() && !host.schedule {
                 100
             } else {
                 10
@@ -57,7 +57,8 @@ pub fn serve(home: &Path) -> Result<(), String> {
                     quit = Some(reply);
                     break;
                 }
-                if !send(&out, reply) {
+                let pending = matches!(&reply,Reply::Receipt{id,status,..} if status=="pending" && host.deferred.contains_key(id));
+                if !pending && !send(&out, reply) {
                     break;
                 }
             }
@@ -65,6 +66,32 @@ pub fn serve(home: &Path) -> Result<(), String> {
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         host.pump().map_err(|e| e.1)?;
+        let settled: Vec<_> = host
+            .deferred
+            .keys()
+            .filter(|id| {
+                host.store
+                    .state()
+                    .operations
+                    .get(*id)
+                    .is_some_and(|op| op.completed)
+            })
+            .cloned()
+            .collect();
+        for id in settled {
+            let req = host.deferred.remove(&id).unwrap();
+            let reply = host
+                .handle(&req)
+                .unwrap_or_else(|Fault(code, message)| Reply::Error {
+                    id,
+                    code: code.into(),
+                    message,
+                    retryable: false,
+                });
+            if !send(&out, reply) {
+                break;
+            }
+        }
         if host.connected && !host.quitting && cursor != host.store.cursor() {
             cursor = host.store.cursor();
             let event = Reply::Event {

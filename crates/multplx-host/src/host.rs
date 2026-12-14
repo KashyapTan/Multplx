@@ -25,6 +25,7 @@ mod actions;
 mod provider;
 mod setup;
 mod transport;
+mod updates;
 use provider::{Run, Update};
 pub use transport::serve;
 
@@ -40,6 +41,8 @@ fn now() -> u64 {
 #[derive(Clone, Serialize, Deserialize)]
 struct State {
     chats: BTreeMap<String, Chat>,
+    #[serde(default)]
+    upgrades: crate::upgrade::Upgrades,
     tree: Tree,
     timing: Timing,
     ledger: Ledger,
@@ -106,8 +109,10 @@ impl State {
             usage: None,
             paused: false,
             archived: false,
+            history_truncated: false,
         };
         Self {
+            upgrades: crate::upgrade::Upgrades::default(),
             tree: Tree::new(&agent.target, 8, 1),
             timing: Timing::default(),
             ledger: Ledger::default(),
@@ -250,12 +255,14 @@ struct Host {
     quitting: bool,
     home: PathBuf,
     registry: Arc<Registry>,
+    runtime: crate::upgrade::Runtime,
     runs: BTreeMap<String, Run>,
     inbox: mpsc::Receiver<Update>,
     updates: mpsc::SyncSender<Update>,
     last_tick: Instant,
     schedule: bool,
     diagnostics: BTreeMap<String, String>,
+    deferred: BTreeMap<String, Request>,
 }
 
 impl Host {
@@ -288,7 +295,8 @@ impl Host {
         let home = home.canonicalize().map_err(|e| e.to_string())?;
         let registry = Arc::new(Registry::load(&home));
         let (updates, inbox) = mpsc::sync_channel(128);
-        Ok(Self {
+        let mut host = Self {
+            runtime: crate::upgrade::Runtime::current(),
             registry,
             home,
             updates,
@@ -297,10 +305,14 @@ impl Host {
             last_tick: Instant::now(),
             schedule: false,
             diagnostics: BTreeMap::new(),
+            deferred: BTreeMap::new(),
             store,
             connected: false,
             quitting: false,
-        })
+        };
+        host.recheck().map_err(|e| e.1)?;
+        let _ = host.store.state().attachments.collect(&host.home);
+        Ok(host)
     }
 
     fn snapshot(&self) -> Snapshot {
@@ -337,6 +349,7 @@ impl Host {
             for agent in &mut snapshot.agents {
                 let n = agent.messages.len().div_ceil(2);
                 changed |= n > 0;
+                agent.history_truncated |= n > 0;
                 agent.messages.drain(..n);
             }
             if !changed {
@@ -366,6 +379,15 @@ impl Host {
             return self.recover_receipt(req, prior);
         }
         self.store.state().check(target)?;
+        if matches!(
+            &req.command,
+            Command::Connect { .. }
+                | Command::AdoptProvider { .. }
+                | Command::Update { .. }
+                | Command::Resume { .. }
+        ) {
+            self.recheck()?;
+        }
         let main = target.conversation_id == MAIN;
         let mut next = self.store.state().clone();
         let mut control = None;
@@ -374,6 +396,46 @@ impl Host {
         let mut quit = false;
         let cid = &target.conversation_id;
         match &req.command {
+            Command::Update { action, .. } if main => {
+                let agents = next.inventory();
+                match action {
+                    UpdateAction::Status => {
+                        return Ok(Reply::Settings {
+                            id,
+                            value: next.upgrades.status(),
+                        });
+                    }
+                    UpdateAction::Rollback {
+                        component,
+                        expected,
+                    } => {
+                        if self.runs.values().any(|r| r.provider == *component)
+                            || !self.deferred.is_empty()
+                        {
+                            return Err("Drain setup and active sessions first.".to_owned().into());
+                        }
+                        next.operations
+                            .insert(id.clone(), setup::Operation::default());
+                        let accepted =
+                            self.store
+                                .accept(&key, req, next, "saved", "Rollback saved")?;
+                        let mut state = self.store.state().clone();
+                        self.store.verify()?;
+                        let result =
+                            state
+                                .upgrades
+                                .rollback(&self.registry, component, expected, &agents);
+                        state.providers.remove(component);
+                        let op = state.operations.get_mut(&id).unwrap();
+                        op.completed = true;
+                        op.failed = result.err();
+                        self.store.commit(state)?;
+                        self.recheck()?;
+                        return self.recover_receipt(req, accepted);
+                    }
+                    _ => message = next.upgrades.apply(action, &agents)?,
+                }
+            }
             Command::InspectBatch {
                 request_id,
                 original_target,
@@ -393,6 +455,23 @@ impl Host {
                     .lookup(&format!("app:{request_id}"), &original)?
                     .ok_or_else(|| Fault("unconfirmed", "Batch receipt not found".into()))?;
                 return Ok(receipt(id, prior));
+            }
+            Command::ReadWork { .. } => {
+                let (text, truncated) = next.projects.read_work(target)?;
+                return Ok(Reply::Artifact {
+                    id,
+                    evidence_id: "work".into(),
+                    text,
+                    truncated,
+                });
+            }
+            Command::SetCommitIdentity {
+                project_id,
+                name,
+                email,
+                ..
+            } if main => {
+                next.projects.set_commit_identity(project_id, name, email)?;
             }
             Command::ReadEvidence { evidence_id, .. } => {
                 return Ok(Reply::Artifact {
@@ -566,6 +645,9 @@ impl Host {
             next.check_space()?;
         }
         let receipt = self.store.accept(&key, req, next, "saved", &message)?;
+        if matches!(req.command, Command::RemoveAttachment { .. }) {
+            let _ = self.store.state().attachments.collect(&self.home);
+        }
         self.quitting = quit;
         self.schedule = !quit;
         if let Some(control) = control {
@@ -573,6 +655,9 @@ impl Host {
         }
         if setup {
             self.begin_setup(req)?;
+            if matches!(req.command, Command::AdoptProvider { .. }) {
+                self.deferred.insert(id.clone(), req.clone());
+            }
         }
         self.recover_receipt(req, receipt)
     }

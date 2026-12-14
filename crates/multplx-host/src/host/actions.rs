@@ -89,6 +89,7 @@ impl State {
                 usage: None,
                 paused: false,
                 archived: false,
+                history_truncated: false,
             };
             if self.chats.contains_key(cid) {
                 return Err("Conversation already exists.".into());
@@ -172,7 +173,20 @@ impl State {
             } => return Ok(json!({"artifact": self.ledger.read(&target,&evidence_id)?})),
             Action::Inspect(value) => return Ok(value),
             Action::Batch(items) => {
-                return Ok(json!({"targets": self.batch(home,actor,id,&items)?}));
+                let targets = self.batch(home, actor, id, &items)?;
+                return Ok(json!({"tasks":targets.iter().map(|t|&t.task_id).collect::<Vec<_>>()}));
+            }
+            Action::ScheduleBatch { items, schedule } => {
+                let targets = self.batch(home, actor, id, &items)?;
+                for (target, plan) in targets.iter().zip(schedule) {
+                    let dependencies: Vec<_> = plan
+                        .prerequisites
+                        .into_iter()
+                        .map(|n| targets[n].clone())
+                        .collect();
+                    self.tree.schedule(target, plan.priority, &dependencies)?;
+                }
+                return Ok(json!({"tasks":targets.iter().map(|t|&t.task_id).collect::<Vec<_>>()}));
             }
             Action::Send { target, text } => self.route(
                 &target,
@@ -201,7 +215,10 @@ impl State {
                     .verify_completion(&self.tree, &self.projects, &target)?;
                 self.tree.deliver(actor, &target, id, &text)?;
             }
-            Action::Ask { text } => return Ok(json!({"question": self.tree.ask(actor,id,&text)?})),
+            Action::Ask { text } => {
+                let q = self.tree.ask(actor, id, &text)?;
+                return Ok(json!({"question_id":q.id,"status":q.status}));
+            }
             Action::Reply {
                 answer_message_id,
                 text,
@@ -211,7 +228,13 @@ impl State {
                 text,
                 evidence_id,
             } => {
+                if status == "failed" {
+                    self.timing.cancel(actor);
+                }
                 if status == "done" {
+                    if !self.chats[&actor.conversation_id].queue.items().is_empty() {
+                        return Err("Resolve pending messages before reporting done.".into());
+                    }
                     self.ledger.verify_report(
                         &self.tree,
                         &self.projects,
@@ -229,6 +252,9 @@ impl State {
                 deadline_ms,
             } => return Ok(json!({"ready": self.tree.wait(actor,id,&trigger,deadline_ms)?})),
             Action::StartHold => {
+                if self.tree.state(actor)? != "idle" {
+                    return Err("Assignment no longer open.".into());
+                }
                 self.timing
                     .arm(actor, self.tree.item(actor)?.ok_or("No assignment")?, id)?;
                 return Ok(

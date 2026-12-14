@@ -17,8 +17,8 @@ pub(super) struct Account {
 pub(super) struct Operation {
     provider: String,
     proof: Option<ProcessProof>,
-    completed: bool,
-    failed: Option<String>,
+    pub(super) completed: bool,
+    pub(super) failed: Option<String>,
 }
 #[derive(Default)]
 pub(super) struct Probe {
@@ -117,7 +117,11 @@ impl Host {
         let mut operation = Operation::default();
         match &req.command {
             Command::AdoptProvider { provider, .. } | Command::Connect { provider, .. } => {
-                if self.runs.values().any(|r| r.provider == *provider)
+                if state
+                    .operations
+                    .values()
+                    .any(|op| op.provider == *provider && !op.completed)
+                    || self.runs.values().any(|r| r.provider == *provider)
                     || state
                         .chats
                         .values()
@@ -128,7 +132,13 @@ impl Host {
                         .into());
                 }
                 if matches!(req.command, Command::Connect { .. }) {
+                    if let Some(reason) = state.upgrades.blocked(provider) {
+                        return Err(reason.into());
+                    }
                     self.registry.digest(provider).map_err(|e| e.to_string())?;
+                }
+                if matches!(req.command, Command::AdoptProvider { .. }) {
+                    state.upgrades.can_adopt(provider, &state.inventory())?;
                 }
                 operation.provider = provider.clone();
                 state.providers.remove(provider);
@@ -234,6 +244,7 @@ impl Host {
             }
         }
         self.store.commit(next)?;
+        self.recheck()?;
         self.schedule = true;
         Ok(())
     }
