@@ -138,7 +138,8 @@ private actor UpdatePeer: NativeHostTransport {
         let op = try #require(body["op"] as? String)
         calls.append(op)
         if op == "hello" {
-            let agent = NativeAgent(target: mainTarget, name: "Main", role: "orchestrator", provider: "codex", state: "idle")
+            let agent = NativeAgent(target: mainTarget, name: "Main", role: "orchestrator", provider: "codex",
+                                    state: "idle", hasPendingEffects: false)
             let snapshot = NativeHostSnapshot(ownerID: "mac", homeID: "root", cursor: 19, service: "foreground",
                                               readOnly: false, observedAtMs: 1, agents: [agent])
             let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot))
@@ -172,6 +173,7 @@ extension MacAppUpdateTests {
         pending.agents[0].queue = [NativeQueueItem(id: "older", text: "held", held: true)]
         #expect(throws: UpdateIssue.busy) { _ = try MacAppUpdateScope(pending, rows: rows, current: image(1)) }
         pending = snapshot
+        pending.agents[0].hasPendingEffects = true
         pending.agents[0].messages = [NativeMessage(id: "m", role: "user", text: "hello", status: "uncertain")]
         #expect(throws: UpdateIssue.busy) { _ = try MacAppUpdateScope(pending, rows: rows, current: image(1)) }
         pending = snapshot
@@ -263,5 +265,89 @@ extension MacAppUpdateTests {
         #expect(final.main?.messages.isEmpty == true && final.main?.target.turnID == nil)
         try await second.stopForQuit(target: main.target, cursor: final.cursor, forUpdate: true)
         try lab.validate()
+    }
+}
+
+struct IdleTransitionTests {
+    private func workspace(owner: String = "owner") -> NativeHostSnapshot {
+        let main = NativeAgent(target: AgentFixture.target("main", owner: owner), name: "Main",
+                               role: "orchestrator", provider: "codex", state: "idle", hasPendingEffects: false)
+        return NativeHostSnapshot(ownerID: owner, homeID: main.target.homeID, cursor: 7, service: "foreground",
+                                  readOnly: false, observedAtMs: 1, agents: [main])
+    }
+
+    private func verify(_ snapshot: NativeHostSnapshot, allowed: Bool) throws {
+        // The mode switch applies this test before requesting any shutdown.
+        #expect(snapshot.permitsIdleTransition == allowed)
+        let current = image(1)
+        let rows = ["app", "runtime"].map { id in
+            UpdateComponent(component: id, expected: String(repeating: "f", count: 64), state: "current",
+                            version: current.label, candidate: nil, reason: nil,
+                            canRecover: false, canRollback: false, canDefer: false)
+        }
+        if allowed {
+            let scope = try MacAppUpdateScope(snapshot, rows: rows, current: current)
+            #expect(scope.target == snapshot.main?.target)
+            #expect(scope.cursor == snapshot.cursor)
+        } else {
+            #expect(throws: UpdateIssue.busy) { _ = try MacAppUpdateScope(snapshot, rows: rows, current: current) }
+        }
+    }
+
+    @Test func acknowledgmentReleasesBothGatesOnlyOnTheExactRestartedTarget() throws {
+        var snapshot = workspace()
+        let original = snapshot.agents[0].target
+        func decision(_ status: String, _ target: NativeTarget) -> NativeQuestion {
+            NativeQuestion(id: "Q", target: target, kind: "question", text: "Use Monday?", status: status)
+        }
+        for status in ["pending", "saved", "sent", "uncertain", "unknown", "superseded"] {
+            snapshot.questions = [decision(status, original)]
+            try verify(snapshot, allowed: false)
+        }
+        snapshot.questions = [decision("answered", original)]
+        try verify(snapshot, allowed: true)
+        var restarted = workspace(owner: "next")
+        restarted.questions = snapshot.questions
+        try verify(restarted, allowed: false)
+        let current = restarted.agents[0].target
+        restarted.questions = [decision("answered", current)]
+        try verify(restarted, allowed: true)
+        restarted.questions.append(decision("answered", AgentFixture.target("other", owner: "next")))
+        try verify(restarted, allowed: false)
+        for status in ["pending", "saved", "uncertain", "answered"] {
+            restarted.questions = [NativeQuestion(id: "P", target: current, kind: "permission",
+                                                   text: "Edit notes?", status: status)]
+            try verify(restarted, allowed: false)
+        }
+    }
+
+    @Test func retiredAndPriorRevisionsRemainVisibleWithoutHidingNewActivity() throws {
+        var snapshot = workspace()
+        let target = AgentFixture.target("leaf")
+        snapshot.agents.append(NativeAgent(target: target, name: "Reviewed", role: "reviewer", provider: "codex",
+                                            state: "retired", parentID: "main", archived: true, hasPendingEffects: false))
+        snapshot.questions = [NativeQuestion(id: "old", target: AgentFixture.target("leaf", revision: 1),
+                                              kind: "question", text: "Original?", status: "superseded")]
+        try verify(snapshot, allowed: true)
+        snapshot.questions.append(NativeQuestion(id: "later", target: target, kind: "question",
+                                                 text: "Later?", status: "pending"))
+        try verify(snapshot, allowed: false)
+    }
+
+    @Test func isolationProofDistinguishesQuarantinedHistoryFromLiveEffectsBeforeTruncation() throws {
+        var snapshot = workspace()
+        snapshot.agents[0].messages = [NativeMessage(id: "m", role: "user", text: "Prior", status: "uncertain")]
+        try verify(snapshot, allowed: true)
+        snapshot.agents[0].hasPendingEffects = true
+        try verify(snapshot, allowed: false)
+        snapshot.agents[0].messages = []
+        snapshot.agents[0].historyTruncated = true
+        try verify(snapshot, allowed: false)
+        snapshot.agents[0].hasPendingEffects = nil
+        let legacy = try JSONDecoder().decode(NativeHostSnapshot.self, from: JSONEncoder().encode(snapshot))
+        try verify(legacy, allowed: false)
+        snapshot.agents[0].hasPendingEffects = false
+        snapshot.agents[0].queue = [NativeQueueItem(id: "held", text: "Unsent", held: true)]
+        try verify(snapshot, allowed: false)
     }
 }

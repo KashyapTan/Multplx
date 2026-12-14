@@ -91,10 +91,11 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
     @NativeFlag var paused: Bool = false
     @NativeFlag var archived: Bool = false
     @NativeFlag var historyTruncated: Bool = false
+    var hasPendingEffects: Bool?
 
     enum CodingKeys: String, CodingKey {
         case target, name, role, provider, state, queue, messages, reason, usage, paused, archived
-        case historyTruncated = "history_truncated"
+        case historyTruncated = "history_truncated", hasPendingEffects = "has_pending_effects"
         case parentID = "parent_id", projectID = "project_id"
         case requestedModel = "requested_model", actualModel = "actual_model"
     }
@@ -281,6 +282,41 @@ struct NativeRequest<Payload: Encodable>: Encodable {
 }
 
 extension NativeHostSnapshot {
+    // Both transitions require the host's full, pre-truncation accounting.
+    // An uncertain message may be isolated history. Missing proof is not idle.
+    var permitsIdleTransition: Bool {
+        let idle = ["idle", "interrupted", "failed", "completed", "cancelled", "unavailable", "retired"]
+        guard agents.allSatisfy({ agent in
+            agent.hasPendingEffects == false && agent.target.turnID == nil && agent.queue.isEmpty
+                && idle.contains(agent.state)
+        }), providers.allSatisfy({ $0.connectID == nil && $0.state != "connecting" }) else { return false }
+
+        // Live decisions are reissued against the exact current target on restart.
+        // A closed or replaced assignment retains its original target in history.
+        guard !questions.isEmpty else { return true }
+        let byConversation = Dictionary(grouping: agents, by: \.id)
+        return questions.allSatisfy { question in
+            let source = question.target
+            guard question.kind == "question", !question.id.isEmpty,
+                  question.status == "answered" || question.status == "superseded",
+                  let matches = byConversation[source.conversationID], matches.count == 1,
+                  let agent = matches.first, agent.target.ownerID == ownerID,
+                  source.homeID == agent.target.homeID, source.taskID == agent.target.taskID else { return false }
+            let current = agent.target
+            guard !source.ownerID.isEmpty, !source.attemptID.isEmpty,
+                  source.epoch < current.epoch || (source.epoch == current.epoch && source.ownerID == current.ownerID)
+            else { return false }
+            if source.generation < current.generation {
+                return source.attemptID != current.attemptID && source.revision <= current.revision
+            }
+            guard source.generation == current.generation, source.attemptID == current.attemptID else { return false }
+            if source.revision < current.revision { return true }
+            guard source.revision == current.revision else { return false }
+            if agent.state == "cancelled" || agent.state == "retired" { return true }
+            return source == current && question.status == "answered"
+        }
+    }
+
     var affectedAttempts: [NativeAgent] {
         agents.filter {
             !$0.archived && ($0.target.turnID != nil || !$0.queue.isEmpty ||

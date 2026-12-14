@@ -10,13 +10,7 @@ struct MacAppUpdateScope: Equatable, Sendable {
         guard snapshot.service == "foreground", !snapshot.readOnly,
               let main = snapshot.main, main.target.ownerID == snapshot.ownerID,
               main.target.homeID == snapshot.homeID else { throw UpdateIssue.ownership }
-        let idle = ["idle", "interrupted", "failed", "completed", "cancelled", "unavailable"]
-        guard snapshot.questions.isEmpty, snapshot.agents.allSatisfy({ agent in
-            agent.target.turnID == nil && idle.contains(agent.state) && agent.queue.isEmpty &&
-                !agent.messages.contains { $0.status == "uncertain" }
-        }), snapshot.providers.allSatisfy({ $0.connectID == nil && $0.state != "connecting" }) else {
-            throw UpdateIssue.busy
-        }
+        guard snapshot.permitsIdleTransition else { throw UpdateIssue.busy }
         let pair = rows.filter { $0.component == "app" || $0.component == "runtime" }
         guard pair.count == 2, let app = pair.first(where: { $0.component == "app" }),
               pair.contains(where: { $0.component == "runtime" }), LegacyAction.valid(app.expected),

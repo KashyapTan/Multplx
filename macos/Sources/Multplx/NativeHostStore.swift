@@ -97,9 +97,9 @@ import HostBridge
         if enable || status.allowsConnection {
             await refresh()
             guard isReady, let snapshot, let main = snapshot.main,
-                  snapshot.affectedAttempts.isEmpty, snapshot.questions.isEmpty else {
+                  snapshot.permitsIdleTransition else {
                 throw problem ?? NativeHostError(code: "work_pending",
-                    message: "Finish active attempts, queued work and open questions before switching modes.")
+                    message: "Finish setup, active work and open questions, then refresh before switching modes.")
             }
             try await stopForQuit(target: main.target, cursor: snapshot.cursor)
         }
