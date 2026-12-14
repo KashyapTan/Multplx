@@ -1,0 +1,205 @@
+import Foundation
+
+// The wire contract lives in multplx-host. Unknown capability and state names
+// remain displayable. Only the host may mint a target, including optional IDs.
+struct NativeTarget: Codable, Hashable, Sendable {
+    let homeID, ownerID: String
+    let epoch: UInt64
+    let conversationID, taskID, attemptID: String
+    let generation, revision: UInt64
+    let executionID: String
+    let sessionID, turnID: String?
+
+    enum CodingKeys: String, CodingKey {
+        case homeID = "home_id", ownerID = "owner_id", epoch
+        case conversationID = "conversation_id", taskID = "task_id", attemptID = "attempt_id"
+        case generation, revision, executionID = "execution_id", sessionID = "session_id", turnID = "turn_id"
+    }
+}
+
+struct NativeEmpty: Codable, Equatable, Sendable {}
+struct NativeTargetPayload: Codable, Equatable, Sendable { let target: NativeTarget }
+
+struct NativeReceipt: Codable, Equatable, Sendable {
+    let id: String
+    let cursor: UInt64
+    let status, message: String
+}
+
+struct NativeHostError: LocalizedError, Equatable, Sendable {
+    let code, message: String
+    var retryable = false
+    var errorDescription: String? { message }
+
+    static let invalidFrame = Self(code: "invalid_frame",
+        message: "The workspace replied with incompatible data. Check the app version and reconnect.")
+    static let disconnected = Self(code: "disconnected",
+        message: "The workspace connection closed. Check delivery before sending again.")
+    static let timedOut = Self(code: "timeout",
+        message: "The workspace has not replied. Reconnect to check delivery before sending again.")
+    static let stale = Self(code: "stale_target",
+        message: "This conversation changed. Review the latest activity before continuing.")
+    static let tooLarge = Self(code: "frame_too_large",
+        message: "This message is too large for the workspace connection.")
+}
+
+struct NativeHostSnapshot: Codable, Equatable, Sendable {
+    let ownerID, homeID: String
+    let cursor: UInt64
+    let service: String
+    let readOnly: Bool
+    let observedAtMs: UInt64
+    @NativeList var agents: [NativeAgent] = []
+    @NativeList var questions: [NativeQuestion] = []
+    @NativeList var evidence: [NativeEvidence] = []
+    @NativeList var providers: [NativeProviderInfo] = []
+    @NativeList var projects: [NativeProject] = []
+
+    enum CodingKeys: String, CodingKey {
+        case ownerID = "owner_id", homeID = "home_id", cursor, service
+        case readOnly = "read_only", observedAtMs = "observed_at_ms"
+        case agents, questions, evidence, providers, projects
+    }
+
+    var main: NativeAgent? { agents.first { $0.target.taskID == "main" } }
+
+    func validate() throws {
+        guard !ownerID.isEmpty, !homeID.isEmpty,
+              Set(agents.map(\.target.conversationID)).count == agents.count,
+              agents.filter({ $0.target.taskID == "main" }).count <= 1,
+              agents.allSatisfy({ $0.target.ownerID == ownerID && $0.target.homeID == homeID
+                && !$0.target.conversationID.isEmpty && !$0.target.taskID.isEmpty }) else {
+            throw NativeHostError.invalidFrame
+        }
+    }
+}
+
+struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
+    var id: String { target.conversationID }
+    let target: NativeTarget
+    let name, role, provider, state: String
+    @NativeList var queue: [NativeQueueItem] = []
+    @NativeList var messages: [NativeMessage] = []
+    var reason, parentID, projectID, requestedModel, actualModel: String?
+    var usage: NativeUsage?
+    @NativeFlag var paused: Bool = false
+    @NativeFlag var archived: Bool = false
+
+    enum CodingKeys: String, CodingKey {
+        case target, name, role, provider, state, queue, messages, reason, usage, paused, archived
+        case parentID = "parent_id", projectID = "project_id"
+        case requestedModel = "requested_model", actualModel = "actual_model"
+    }
+}
+
+struct NativeQueueItem: Codable, Equatable, Sendable, Identifiable {
+    let id, text: String
+    let held: Bool
+    @NativeList var attachments: [String] = []
+}
+
+struct NativeMessage: Codable, Equatable, Sendable, Identifiable {
+    let id, role, text, status: String
+    @NativeList var attachments: [String] = []
+}
+
+struct NativeUsage: Codable, Equatable, Sendable {
+    let inputTokens, outputTokens: UInt64
+    enum CodingKeys: String, CodingKey {
+        case inputTokens = "input_tokens", outputTokens = "output_tokens"
+    }
+}
+
+struct NativeQuestion: Codable, Equatable, Sendable, Identifiable {
+    let id: String
+    let target: NativeTarget
+    let kind, text, status: String
+}
+
+struct NativeEvidence: Codable, Equatable, Sendable, Identifiable {
+    let id, summary: String
+    let path: String?
+    let verified: Bool
+    let target: NativeTarget?
+}
+
+struct NativeProviderInfo: Codable, Equatable, Sendable, Identifiable {
+    let id, state: String
+    @NativeList var models: [String] = []
+    var reason: String?
+}
+
+struct NativeProject: Codable, Equatable, Sendable, Identifiable {
+    let id, name, path: String
+}
+
+// Protocol v1 can omit empty vectors and false flags. Never default an
+// identity, clock, permission or receipt when its field is missing.
+@propertyWrapper struct NativeList<Element: Codable & Sendable & Equatable>: Codable, Sendable, Equatable {
+    var wrappedValue: [Element]
+    init(wrappedValue: [Element]) { self.wrappedValue = wrappedValue }
+    init(from decoder: Decoder) throws { wrappedValue = try [Element](from: decoder) }
+    func encode(to encoder: Encoder) throws { try wrappedValue.encode(to: encoder) }
+}
+
+@propertyWrapper struct NativeFlag: Codable, Equatable, Sendable {
+    var wrappedValue: Bool
+    init(wrappedValue: Bool) { self.wrappedValue = wrappedValue }
+    init(from decoder: Decoder) throws { wrappedValue = try Bool(from: decoder) }
+    func encode(to encoder: Encoder) throws { try wrappedValue.encode(to: encoder) }
+}
+
+private extension KeyedDecodingContainer {
+    func decode<T>(_ type: NativeList<T>.Type, forKey key: Key) throws -> NativeList<T> {
+        try NativeList(wrappedValue: decodeIfPresent([T].self, forKey: key) ?? [])
+    }
+
+    func decode(_ type: NativeFlag.Type, forKey key: Key) throws -> NativeFlag {
+        try NativeFlag(wrappedValue: decodeIfPresent(Bool.self, forKey: key) ?? false)
+    }
+}
+
+struct NativeFrame: Decodable, Sendable {
+    static let byteLimit = 1_048_576
+    let v: UInt32
+    let id: String?
+    let type: String
+    let cursor: UInt64?
+    let ownerID, code, message: String?
+    let retryable: Bool?
+    let snapshot: NativeHostSnapshot?
+
+    enum CodingKeys: String, CodingKey {
+        case v, id, type, cursor, ownerID = "owner_id", code, message, retryable, snapshot
+    }
+
+    static func decode(_ data: Data) throws -> Self {
+        guard data.count <= byteLimit, let frame = try? JSONDecoder().decode(Self.self, from: data),
+              frame.v == 1 else { throw NativeHostError.invalidFrame }
+        return frame
+    }
+}
+
+struct NativeRequest<Payload: Encodable>: Encodable {
+    let id: String
+    let operation: String
+    let payload: Payload
+
+    enum CodingKeys: String, CodingKey { case v, id, op }
+
+    func encode(to encoder: Encoder) throws {
+        try payload.encode(to: encoder)
+        var envelope = encoder.container(keyedBy: CodingKeys.self)
+        try envelope.encode(1, forKey: .v)
+        try envelope.encode(id, forKey: .id)
+        try envelope.encode(operation, forKey: .op)
+    }
+
+    func bytes() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let data = try encoder.encode(self)
+        guard data.count <= NativeFrame.byteLimit else { throw NativeHostError.tooLarge }
+        return data
+    }
+}
