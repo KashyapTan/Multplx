@@ -50,20 +50,6 @@ cp "$ROOT/tests/inert-terminal-tmux.sh" "${FAKEBIN}/inert-terminal-tmux.sh"
 chmod +x "$FAKEBIN/tmux"
 : > "$TMUX_LOG"
 
-cat > "$FAKEBIN/herdr" <<'SH'
-#!/usr/bin/env bash
-set -u
-case "${1:-} ${2:-}" in
-  '--version ')
-    printf '%s\n' 'herdr 0.7.1'
-    ;;
-  'status --json')
-    printf '%s\n' '{"client":{"version":"0.7.1","protocol":14},"server":{"running":true}}'
-    ;;
-esac
-exit 0
-SH
-chmod +x "$FAKEBIN/herdr"
 
 run_mx() {
   MX_ROOT_OVERRIDE="$RUNTIME" MX_HOME="$HOME_DIR" \
@@ -480,7 +466,7 @@ test_unsupported_harness_preflight_has_no_home_or_registry_mutation() {
   pass 'unsupported provider fails before coordinator home and registry mutation'
 }
 
-test_named_herdr_preflight_is_supported_and_failure_precedes_home_mutation() {
+test_named_backend_preflight_precedes_home_mutation() {
   local before after out status
   before=$(mx_test_filesystem_manifest "$HOME_DIR/data")
   set +e
@@ -490,25 +476,25 @@ test_named_herdr_preflight_is_supported_and_failure_precedes_home_mutation() {
   status=$?
   set -e
   [ "$status" -ne 0 ] || fail 'missing Herdr coordinator backend unexpectedly succeeded'
-  assert_contains "$out" 'coordinator backend preflight failed before home creation' \
-    'missing Herdr backend did not fail at the coordinator preflight boundary'
+  printf '%s' "$out" | grep -Eiq 'unsupported|invalid|unknown backend' \
+    || fail "unexpected preflight error: $out"
   after=$(mx_test_filesystem_manifest "$HOME_DIR/data")
   [ "$before" = "$after" ] || fail 'failed Herdr preflight mutated coordinator home or registry data'
   assert_absent "$HOME_DIR/state/missing-herdr-domain.meta" \
     'failed Herdr preflight published coordinator metadata'
 
-  out=$(MX_HERDR_BIN="$FAKEBIN/herdr" MX_HEADROOM_API_CAPACITY=0 MX_HEADROOM_SKIP_QUEUE=0 \
-    run_mx spawn queued-herdr-domain --sub-orchestrator --idea herdr-research \
-      --scope 'research with a supported Herdr provider' \
-      --request-id queued-herdr-domain-create --backend herdr --harness codex --json) \
-    || fail 'supported named Herdr coordinator was rejected'
+  out=$(MX_HEADROOM_API_CAPACITY=0 MX_HEADROOM_SKIP_QUEUE=0 \
+    run_mx spawn queued-tmux-domain --sub-orchestrator --idea herdr-research \
+      --scope 'research with a supported tmux provider' \
+      --request-id queued-tmux-domain-create --backend tmux --harness codex --json) \
+    || fail 'supported named tmux coordinator was rejected'
   printf '%s' "$out" | jq -e '
     .status == "ok" and .disposition == "queued" and
-    .coordinator_id == "queued-herdr-domain" and .endpoint == null
-  ' >/dev/null || fail 'supported Herdr coordinator did not reach bounded admission'
-  run_mx headroom --queue-cancel queued-herdr-domain-create >/dev/null \
-    || fail 'queued Herdr coordinator fixture cleanup failed'
-  pass 'named Herdr preflight supports the verified provider and refuses missing tooling before mutation'
+    .coordinator_id == "queued-tmux-domain" and .endpoint == null
+  ' >/dev/null || fail 'supported tmux coordinator did not reach bounded admission'
+  run_mx headroom --queue-cancel queued-tmux-domain-create >/dev/null \
+    || fail 'queued tmux coordinator fixture cleanup failed'
+  pass 'named coordinator rejects obsolete backends before mutation and queues supported providers'
 }
 
 test_inherited_settings_text_retry_and_retained_prepare_failure_are_truthful() {
@@ -677,6 +663,6 @@ test_queued_request_replay_keeps_one_domain_and_home
 test_launch_failure_reports_retained_identity_and_exact_retry_recovers
 test_repeatable_project_domain_is_canonical_and_standing
 test_unsupported_harness_preflight_has_no_home_or_registry_mutation
-test_named_herdr_preflight_is_supported_and_failure_precedes_home_mutation
+test_named_backend_preflight_precedes_home_mutation
 test_inherited_settings_text_retry_and_retained_prepare_failure_are_truthful
 test_prelaunch_publication_failure_reports_retained_identity

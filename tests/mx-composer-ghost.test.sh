@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Ghost-text robustness (incident composer-robust; task afk-herdr-false-pending).
+# Ghost-text robustness for pending input.
 #
 # A harness fills an otherwise-empty composer with de-emphasised ghost text that a
 # plain pane capture cannot tell apart from human input, so the composer reader

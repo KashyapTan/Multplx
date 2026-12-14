@@ -31,88 +31,22 @@ write_registry() {
 EOF
 }
 
-test_herdr_lab_contract_is_explicit_and_complete() {
-  local home id brief
-  home="$TMP_ROOT/herdr-lab-home"
+test_retired_lab_flag() {
+  local home="$TMP_ROOT/old helper's home" kind id out
   mkdir -p "$home/data"
-  id="brief-herdr-lab-d1"
-  MX_HOME="$home" "$ROOT/bin/mx-brief.sh" "$id" broker --herdr-lab >/dev/null 2>&1
-  brief="$home/data/$id/brief.md"
-  assert_present "$brief" "Herdr lab brief was not scaffolded"
-  assert_grep "# Herdr isolation - HARD SAFETY CONTRACT" "$brief" \
-    "Herdr lab brief missing its hard safety contract"
-  assert_grep "HERDR_LAB_HELPER='$ROOT/bin/mx-herdr-lab.sh'" "$brief" \
-    "Herdr lab brief must bind the absolute Multplx helper path"
-  assert_grep "HERDR_LAB_SESSION=\$(\"\$HERDR_LAB_HELPER\" name $id)" "$brief" \
-    "Herdr lab brief missing helper-owned session naming"
-  assert_grep "\"\$HERDR_LAB_HELPER\" provision \"\$HERDR_LAB_SESSION\"" "$brief" \
-    "Herdr lab brief missing helper-owned provisioning"
-  assert_grep "\"\$HERDR_LAB_HELPER\" teardown \"\$HERDR_LAB_SESSION\"" "$brief" \
-    "Herdr lab brief missing helper-owned teardown"
-  assert_grep "required trailing \`--session \"\$HERDR_LAB_SESSION\"\`" "$brief" \
-    "Herdr lab brief missing the per-call trailing session contract"
-  assert_grep "direct \`herdr server stop\`" "$brief" \
-    "Herdr lab brief missing the forbidden server-global command list"
-  assert_grep "records the live default session before provisioning" "$brief" \
-    "Herdr lab brief missing the before tripwire"
-  assert_grep "verifies the identical system state after teardown" "$brief" \
-    "Herdr lab brief missing the after tripwire"
-  assert_no_grep "Herdr lifecycle declaration - NOT ENABLED" "$brief" \
-    "Herdr lab brief retained the unguarded declaration"
-  pass "mx-brief.sh: --herdr-lab emits the complete hard safety contract"
-}
-
-test_herdr_lab_contract_quotes_foreign_broker_path() {
-  local home id brief foreign_root helper
-  home="$TMP_ROOT/herdr-lab-foreign-home"
-  foreign_root="$TMP_ROOT/broker helper's root"
-  mkdir -p "$home/data"
-  id="brief-herdr-lab-foreign-d2"
-  helper=$(printf '%s' "$foreign_root/bin/mx-herdr-lab.sh" | sed "s/'/'\\\\''/g")
-  helper="'$helper'"
-  MX_HOME="$home" MX_ROOT_OVERRIDE="$foreign_root" "$ROOT/bin/mx-brief.sh" "$id" foreign --scout --herdr-lab >/dev/null 2>&1
-  brief="$home/data/$id/brief.md"
-  assert_grep "HERDR_LAB_HELPER=$helper" "$brief" \
-    "Herdr lab brief must shell-quote an absolute Multplx helper path"
-  assert_no_grep "bin/mx-herdr-lab.sh name $id" "$brief" \
-    "Herdr lab brief must not invoke a worktree-relative helper"
-  pass "mx-brief.sh: --herdr-lab uses its quoted Multplx-owned helper path"
-}
-
-test_herdr_lab_omission_is_loud_for_ship_and_scout() {
-  local home id brief
-  home="$TMP_ROOT/herdr-gate-home"
-  mkdir -p "$home/data"
-  for kind in delivery scout; do
-    id="brief-herdr-gate-$kind"
-    if [ "$kind" = scout ]; then
-      MX_HOME="$home" "$ROOT/bin/mx-brief.sh" "$id" broker --scout >/dev/null 2>&1
-    else
-      MX_HOME="$home" "$ROOT/bin/mx-brief.sh" "$id" broker >/dev/null 2>&1
-    fi
-    brief="$home/data/$id/brief.md"
-    assert_grep "# Herdr lifecycle declaration - NOT ENABLED" "$brief" \
-      "$kind brief silently omitted the Herdr declaration"
-    assert_grep "regenerate the brief with \`--herdr-lab\` before dispatch" "$brief" \
-      "$kind brief missing the fail-visible regeneration instruction"
+  for kind in delivery scout daemon; do
+    id="retired-$kind"
+    case "$kind" in
+      delivery) set -- "$id" broker ;;
+      scout) set -- "$id" foreign --scout ;;
+      daemon) set -- "$id" --daemon broker ;;
+    esac
+    out=$(MX_HOME="$home" MX_ROOT_OVERRIDE="$TMP_ROOT/other broker's root" MX_DAEMON_CHARTER=ops \
+      "$ROOT/bin/mx-brief.sh" "$@" --herdr-lab 2>&1) && fail "$kind accepted a retired lab flag"
+    assert_contains "$out" '--herdr-lab' "$kind did not identify the retired flag"
+    assert_absent "$home/data/$id/brief.md" "rejected $kind request wrote a brief"
   done
-  pass "mx-brief.sh: delivery and scout scaffolds make omitted Herdr intent fail-visible"
-}
-
-test_herdr_lab_contract_applies_to_scouts_but_not_daemons() {
-  local home brief status=0
-  home="$TMP_ROOT/herdr-kind-home"
-  mkdir -p "$home/data"
-  MX_HOME="$home" "$ROOT/bin/mx-brief.sh" herdr-scout broker --scout --herdr-lab >/dev/null 2>&1
-  brief="$home/data/herdr-scout/brief.md"
-  assert_grep "# Herdr isolation - HARD SAFETY CONTRACT" "$brief" \
-    "scout --herdr-lab brief missing the contract"
-
-  MX_HOME="$home" MX_DAEMON_CHARTER=ops "$ROOT/bin/mx-brief.sh" herdr-daemon --daemon broker --herdr-lab >/dev/null 2>&1 || status=$?
-  expect_code 1 "$status" "daemon --herdr-lab must be rejected"
-  assert_absent "$home/data/herdr-daemon/brief.md" \
-    "rejected daemon --herdr-lab still wrote a brief"
-  pass "mx-brief.sh: Herdr lab contract covers scouts and rejects daemon misuse"
+  pass "retired lab requests fail before writing delivery, scout or daemon briefs"
 }
 
 test_same_named_self_repo() {
@@ -143,6 +77,7 @@ test_lean_assignments() {
     esac
     MX_HOME="$home" MX_CLASSIFY_PAUSED_VERB=awaiting "$ROOT/bin/mx-brief.sh" "$@" >/dev/null || fail "$kind generation"
     brief="$home/data/$id/brief.md"
+    if grep -qi herdr "$brief"; then fail "$kind scaffold offered retired lab instructions"; fi
     assert_grep '{TASK}' "$brief" 'missing assignment placeholder'
     assert_grep '# Definition of done' "$brief" 'missing outcome contract'
     assert_grep 'States: working, paused, needs-decision, blocked, done, failed, resolved.' "$brief" 'status vocabulary changed'
@@ -293,10 +228,7 @@ PYCODE
 
 test_script_parses
 test_help_includes_entire_header
-test_herdr_lab_contract_is_explicit_and_complete
-test_herdr_lab_contract_quotes_foreign_broker_path
-test_herdr_lab_omission_is_loud_for_ship_and_scout
-test_herdr_lab_contract_applies_to_scouts_but_not_daemons
+test_retired_lab_flag
 test_same_named_self_repo
 test_lean_assignments
 test_modes_do_not_request_review_or_merge

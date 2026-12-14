@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 # tests/mx-backend-cmux.test.sh - fake-cmux-CLI unit tests for the cmux
 # session-provider adapter (bin/backends/cmux.sh), verified against the real
-# cmux 0.64.17 binary (docs/cmux-backend.md). Mirrors
-# tests/mx-backend-herdr.test.sh's
-# fakebin/command-log convention: a small, LOG-based, canned-response fake
+# cmux 0.64.17 binary (docs/cmux-backend.md). It uses a canned-response fake
 # `cmux` + real `jq` (jq is a real required tool for this backend, not
 # faked). The real-binary smoke test lives in
 # tests/mx-backend-cmux-smoke.test.sh, gated on the cmux binary actually
@@ -679,7 +677,7 @@ test_current_path_probes_with_marker() {
   pass "mx_backend_cmux_current_path: actively probes with marked begin/end lines (frozen cwd)"
 }
 
-# --- composer_state: structural border-row classification (adapted from herdr) ----
+# --- composer_state: structural border-row classification ----
 
 test_composer_state_bare_prompt_is_empty() {
   local dir fb out
@@ -719,8 +717,7 @@ test_composer_state_real_text_is_pending() {
   pass "mx_backend_cmux_composer_state: real composer text reads pending"
 }
 
-# The popup-placeholder/second-Enter regression class (2026-07-03 herdr
-# incident, docs/herdr-backend.md): a slash command's first Enter can close a
+# A slash command's first Enter can close a
 # completion popup and EXPAND the composer into an argument-hint placeholder
 # rather than submitting. A raw content-diff check would misread the popup
 # vanishing as "submitted"; the structural composer-row read must still call
@@ -805,8 +802,7 @@ test_send_text_submit_detects_swallowed_enter() {
   pass "mx_backend_cmux_send_text_submit: reports 'pending' when the composer never clears after retried Enters (swallowed)"
 }
 
-# The regression test for the popup-placeholder/second-Enter class (mirrors
-# herdr's 2026-07-03 incident test): Enter #1 closes the popup and fills an
+# Regression for popup placeholders. Enter #1 closes the popup and fills an
 # argument-hint placeholder (still pending); Enter #2 actually submits. The
 # adapter must retry past the first Enter instead of declaring victory on a
 # raw content change, and must actually issue the second Enter.

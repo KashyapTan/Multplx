@@ -198,7 +198,7 @@ SH
 # plus jq added, so a backend that must NOT require tmux can be proven silent
 # with tmux absent. Echoes the fakebin dir. The removed tmux is what makes these
 # cases catch the old "everything demands tmux" bug: with the buggy
-# TOOLS list a herdr/cmux home would report MISSING: tmux here.
+# TOOLS list a cmux home would report MISSING: tmux here.
 make_fake_toolchain_no_tmux() {  # <case-dir> <extra-cli...>
   local dir=$1 fakebin
   shift
@@ -210,7 +210,7 @@ make_fake_toolchain_no_tmux() {  # <case-dir> <extra-cli...>
 
 test_session_provider_backends_do_not_require_tmux() {
   local backend cli case_dir fakebin out
-  # herdr/cmux are session providers only: they require their own CLI and jq,
+  # cmux requires its own CLI and jq,
   # while built-in Git allocation provides worktrees. With all genuine deps
   # present and tmux absent, bootstrap must be silent.
   while IFS='^' read -r backend cli; do
@@ -224,7 +224,6 @@ test_session_provider_backends_do_not_require_tmux() {
       "$ROOT/bin/mx-bootstrap.sh")
     [ -z "$out" ] || fail "backend=$backend with tmux absent but its own deps present should be silent, got: $out"
   done <<'ROWS'
-herdr^herdr
 cmux^cmux
 ROWS
   pass "bootstrap: session-provider backends require their own CLI + jq and built-in allocation, never tmux"
@@ -244,19 +243,10 @@ test_session_provider_backends_gate_own_cli_not_tmux() {
     fakebin=$(make_fake_toolchain_no_tmux "$case_dir")
     out=$(PATH="$fakebin:$BASE_PATH" MX_HOME="$case_dir/home" MX_ROOT_OVERRIDE="$case_dir/home" \
       "$ROOT/bin/mx-bootstrap.sh")
-    if [ "$backend" = herdr ]; then
-      missing="MISSING_MANUAL: herdr (instructions: https://herdr.dev)"
-    else
-      missing="MISSING: $cli"
-    fi
+    missing="MISSING: $cli"
     assert_contains "$out" "$missing" "backend=$backend must fail closed on its own missing session CLI"
-    if [ "$backend" = herdr ]; then
-      assert_not_contains "$out" "MISSING: herdr (install:" \
-        "backend=herdr must not advertise manual guidance as an executable install command"
-    fi
     assert_not_contains "$out" "MISSING: tmux" "backend=$backend must not demand tmux when its own CLI is missing"
   done <<'ROWS'
-herdr^herdr
 cmux^cmux
 ROWS
   pass "bootstrap: a session-provider backend gates its own CLI, never a false tmux requirement"
@@ -268,7 +258,7 @@ test_runtime_detection_matches_spawn_precedence() {
   mkdir -p "$case_dir/home/config"
   printf '%s\n' manual > "$case_dir/home/config/backlog-backend"
   fakebin=$(make_fake_toolchain "$case_dir")
-  mx_fake_exit0 "$fakebin" herdr cmux
+  mx_fake_exit0 "$fakebin" cmux
   while IFS='^' read -r configured env_backend tmux_marker herdr_marker cmux_marker expected; do
     printf '%s\n' "$configured" > "$case_dir/home/config/backend"
     out=$(PATH="$fakebin:$BASE_PATH" MX_HOME="$case_dir/home" MX_ROOT_OVERRIDE="$case_dir/home" \
@@ -277,30 +267,28 @@ test_runtime_detection_matches_spawn_precedence() {
     assert_not_contains "$out" 'BACKEND_INVALID' "auto must resolve before backend validation"
     case "$expected" in
       tmux) assert_not_contains "$out" 'auto-detected' "nested tmux and explicit overrides must stay silent" ;;
-      herdr) assert_contains "$out" 'auto-detected herdr runtime' "Herdr detection must match spawn" ;;
       cmux) assert_contains "$out" 'auto-detected cmux runtime' "cmux detection must match spawn" ;;
     esac
   done <<'ROWS'
 ^^socket,123,0^1^workspace^tmux
-^^^1^workspace^herdr
+^^^1^workspace^cmux
 ^^^^workspace^cmux
 tmux^^^1^workspace^tmux
 herdr^tmux^socket,123,0^1^workspace^tmux
 auto^auto^socket,123,0^1^workspace^tmux
-auto^auto^^1^workspace^herdr
+auto^auto^^1^workspace^cmux
 tmux^auto^^1^workspace^tmux
 ROWS
   pass "bootstrap uses spawn backend precedence for nested markers, explicit overrides, and auto"
 }
 
-test_herdr_install_requires_manual_action() {
+test_retired_install_is_unknown() {
   local out status
   out=$("$ROOT/bin/mx-bootstrap.sh" install herdr 2>&1)
   status=$?
-  [ "$status" -ne 0 ] || fail "install herdr should fail instead of evaluating its manual-install hint"
-  [ "$out" = "error: herdr requires manual installation (instructions: https://herdr.dev)" ] \
-    || fail "install herdr should return actionable manual-install guidance, got: $out"
-  pass "bootstrap: Herdr manual-install guidance is never executed as a shell command"
+  expect_code 1 "$status" "bootstrap accepted an obsolete install target"
+  [ "$out" = "error: unknown tool herdr" ] || fail "unexpected install guidance: $out"
+  pass "bootstrap rejects obsolete installation requests without tool guidance"
 }
 
 test_cmux_bundled_cli_satisfies_dependency() {
@@ -327,7 +315,7 @@ test_unknown_backend_reports_invalid_configuration() {
   fakebin=$(make_fake_toolchain "$case_dir")
   out=$(PATH="$fakebin:$BASE_PATH" MX_HOME="$case_dir/home" MX_ROOT_OVERRIDE="$case_dir/home" \
     "$ROOT/bin/mx-bootstrap.sh")
-  assert_contains "$out" "BACKEND_INVALID: bogus (known: tmux herdr cmux)" \
+  assert_contains "$out" "BACKEND_INVALID: bogus (known: tmux cmux)" \
     "bootstrap should report an unknown resolved backend"
   assert_not_contains "$out" "MISSING: tmux" "an unknown backend should not silently fall back to tmux dependencies"
   pass "bootstrap: unknown resolved backends fail closed with an actionable diagnostic"
@@ -335,7 +323,7 @@ test_unknown_backend_reports_invalid_configuration() {
 
 test_json_backends_require_jq_not_tmux() {
   local backend case_dir fakebin bash_env out
-  # herdr/cmux parse their backend's JSON output, so jq is a genuine dep.
+  # cmux parses its JSON output, so jq is a genuine dep.
   # jq lives in a system BASE_PATH dir on many hosts, so force it missing with a
   # command()/jq() override (the same technique the git-required case uses) to keep
   # the assertion host-independent.
@@ -366,7 +354,6 @@ SH
     assert_contains "$out" "MISSING: jq" "backend=$backend must fail closed on missing jq"
     assert_not_contains "$out" "MISSING: tmux" "backend=$backend must not demand tmux when jq is missing"
   done <<'ROWS'
-herdr
 cmux
 ROWS
   pass "bootstrap: JSON-emitting backends require jq (their genuine dep), never tmux"
@@ -651,7 +638,7 @@ test_git_is_required_with_supported_install_instruction
 test_session_provider_backends_do_not_require_tmux
 test_session_provider_backends_gate_own_cli_not_tmux
 test_runtime_detection_matches_spawn_precedence
-test_herdr_install_requires_manual_action
+test_retired_install_is_unknown
 test_cmux_bundled_cli_satisfies_dependency
 test_unknown_backend_reports_invalid_configuration
 test_json_backends_require_jq_not_tmux

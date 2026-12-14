@@ -227,13 +227,12 @@ test_plan13_adapters_are_exec_only() {
   [ ! -e "$ROOT/bin/mx-launcher-lib.sh" ] \
     || fail "retired launcher policy library still exists"
   for adapter in \
-    bin/backends/herdr-eventwait bin/backends/herdr-workspace-move \
     bin/mx-actor-state.sh bin/mx-arm-pretool-check.sh \
     bin/mx-backlog-handoff.sh bin/mx-backlog.sh bin/mx-brief.sh \
     bin/mx-cd-pretool-check.sh bin/mx-check-register.sh bin/mx-config-push.sh \
     bin/mx-daemon-report.sh bin/mx-deep-review.sh bin/mx-deliver.sh bin/mx-doc-audience-check.sh bin/mx-ensure-agents-md.sh \
-    bin/mx-harness.sh bin/mx-headroom.sh bin/mx-herdr-ci-cleanup.sh \
-    bin/mx-install-herdr.sh bin/mx-launch-harness.sh \
+    bin/mx-harness.sh bin/mx-headroom.sh \
+    bin/mx-launch-harness.sh \
     bin/mx-launcher-install.sh bin/mx-launcher.sh bin/mx-maintainer-override.sh bin/mx-override-run.sh \
     bin/mx-merge-local.sh bin/mx-pr-check.sh bin/mx-pr-merge.sh bin/mx-pr-poll.sh bin/mx-project-mode.sh bin/mx-promote.sh \
     bin/mx-report bin/mx-report-mcp bin/mx-send.sh \
@@ -303,7 +302,7 @@ test_harness_cwd_arguments_environment_and_backend() {
       SSH_AUTH_SOCK="$case_dir/ssh-agent.sock" GIT_CONFIG_COUNT=1 \
       GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=sentinel-helper \
       TMUX='tmux bytes ;$' HERDR_ENV=1 CMUX_WORKSPACE_ID='cmux bytes' \
-      "$case_dir/bin/multplx" --backend herdr codex \
+      "$case_dir/bin/multplx" --backend cmux codex \
         'space arg' '*?[glob]' $'line one\nline two'
     [ "$(pwd -P)" = "$caller" ] || exit 9
   ) || fail "direct harness launch changed caller cwd or failed"
@@ -312,7 +311,7 @@ test_harness_cwd_arguments_environment_and_backend() {
   [ "$(cat "$record/home")" = "$root" ] || fail "harness home environment mismatch"
   [ "$(cat "$record/caller")" = "$caller" ] || fail "launcher did not preserve caller context"
   [ "$(cat "$root/config/primary-harness")" = codex ] || fail "launcher did not remember the selected harness"
-  [ "$(cat "$record/backend")" = herdr ] || fail "explicit backend did not win"
+  [ "$(cat "$record/backend")" = cmux ] || fail "explicit backend did not win"
   [ "$(cat "$record/tmux")" = 'tmux bytes ;$' ] || fail "TMUX bytes changed"
   [ "$(cat "$record/herdr")" = 1 ] || fail "HERDR_ENV changed"
   [ "$(cat "$record/cmux")" = 'cmux bytes' ] || fail "cmux identifier changed"
@@ -357,15 +356,15 @@ test_harness_cwd_arguments_environment_and_backend() {
   fi
 
   rm -rf "$record"
-  env -u TMUX -u TMUX_PANE -u HERDR_MANAGED PATH="$fakebin:/usr/bin:/bin" \
+  env -u TMUX -u TMUX_PANE -u MX_SUPERVISOR_TARGET -u MX_SUPERVISOR_BACKEND -u HERDR_MANAGED PATH="$fakebin:/usr/bin:/bin" \
     MX_FAKE_HARNESS_RECORD="$record" HERDR_ENV=1 HERDR_SESSION=mx-lab-fixture \
     HERDR_PANE_ID=w7:p3 "$case_dir/bin/multplx" pi >/dev/null
   python3 - "$root/state/workspace-connection.json" <<'PYCONNECTION'
 import json, sys
 with open(sys.argv[1]) as stream:
     connection = json.load(stream)
-assert connection['backend'] == 'herdr', connection
-assert connection['target'] == 'mx-lab-fixture:w7:p3', connection
+assert connection['backend'] is None, connection
+assert connection['target'] is None, connection
 PYCONNECTION
 
   rm -rf "$record"

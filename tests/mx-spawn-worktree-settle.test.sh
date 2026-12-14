@@ -413,8 +413,8 @@ test_explicit_replacement_retains_its_recorded_worktree_commits() {
   git -C "$WT_DIR" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'task progress before replacement'
   retained=$(git -C "$WT_DIR" rev-parse HEAD)
 
-  printf 'herdr\n' > "$HOME_DIR/config/backend"
-  out=$(MX_BACKEND=herdr HERDR_ENV=1 run_settle_spawn "$id" --replace-attempt "$first" --harness codex)
+  printf 'cmux\n' > "$HOME_DIR/config/backend"
+  out=$(MX_BACKEND=cmux HERDR_ENV=1 run_settle_spawn "$id" --replace-attempt "$first" --harness codex)
   status=$?
   expect_code 0 "$status" "proven replacement refused retained commits: $out"
   assert_contains "$out" "spawned $id" 'replacement did not launch'
@@ -593,7 +593,7 @@ test_replacement_fault_replay_preserves_one_attempt_and_exact_owned_progress() {
       expect_code 1 "$?" 'changed model stole the reserved replacement'
       [ "$(cat "$HOME_DIR/send.log")" = "$sends" ] || fail 'changed immutable operation reached terminal transport'
       changed_args=("${initial_args[@]}")
-      changed_args[3]=herdr
+      changed_args[3]=cmux
       out=$(MX_SPAWN_RECOVERY="$recovery_mode" run_settle_spawn "$id" "${changed_args[@]}" ${replacement_args[@]+"${replacement_args[@]}"} ${request_args[@]+"${request_args[@]}"})
       expect_code 1 "$?" 'changed backend stole the reserved replacement'
       [ "$(cat "$HOME_DIR/send.log")" = "$sends" ] || fail 'changed backend reached terminal transport'
@@ -744,5 +744,177 @@ test_queued_replacement_retains_dirty_allocation() {
 }
 
 test_queued_replacement_retains_dirty_allocation
+
+# Borrowed homes never acquire deletion authority during a launcher update.
+test_borrowed_git_home_recovery() (
+  set -eu
+  local dir home log
+  dir="$TMP_ROOT/borrowed"
+  mkdir -p "$dir"
+  dir=$(cd "$dir" && pwd -P)
+  read_settle_record "$(make_settle_case borrowed legacy 0)"
+  home=$HOME_DIR
+  log="$home/send.log"
+  printf '#!/bin/sh\nexit 0\n' > "$FAKEBIN_DIR/codex"
+  chmod +x "$FAKEBIN_DIR/codex"
+  export MX_HOME="$home" MX_STATE_OVERRIDE="$home/state" MX_CONFIG_OVERRIDE="$home/config"
+  export MX_DATA_OVERRIDE="$home/data" MX_PROJECTS_OVERRIDE="$home/projects"
+  export MX_TEST_REPO_ROOT="$ROOT" MX_FAKE_SEND_LOG="$log" MX_FAKE_PANE_COUNTFILE="$COUNTFILE"
+  export MX_SPAWN_NO_GUARD=1 TMUX="fake,1,0" PATH="$FAKEBIN_DIR:$PATH"
+
+  # Existing Git-backed homes remain launchable without inventing a private
+  # ownership receipt. Recovery must reuse their exact recorded workspace.
+  local legacy legacy_source base before_attempt before_target
+  legacy="$dir/legacy-home"
+  legacy_source="$dir/legacy-source"
+  mx_git_init_commit "$legacy_source"
+  git -C "$legacy_source" branch -M main
+  git clone -q "$legacy_source" "$legacy"
+  export MX_ROOT_OVERRIDE="$legacy_source"
+  mkdir -p "$legacy/state" "$legacy/config" "$legacy/data" "$legacy/bin"
+  printf '# Existing scoped home\n' > "$legacy/AGENTS.md"
+  printf 'legacy\n' > "$legacy/.mx-daemon-home"
+  printf 'Maintain the existing scoped project.\n' > "$legacy/data/charter.md"
+  printf 'preserve legacy work\n' > "$legacy/unfinished.txt"
+  base=$(git -C "$legacy" rev-parse HEAD)
+  "$ROOT/bin/mx-spawn.sh" legacy "$legacy" codex --daemon --backend tmux > "$dir/legacy.out" 2>&1 || fail "legacy home launch failed: $(cat "$dir/legacy.out")"
+  grep -q 'sync skipped before launch: dirty working tree' "$dir/legacy.out" || fail "legacy launch did not preserve a dirty Git home: $(cat "$dir/legacy.out")"
+  [ ! -e "$home/data/.home-allocation-legacy.json" ] || fail 'legacy launch fabricated deletion authority'
+  before_target=$(sed -n 's/^window=//p' "$home/state/legacy.meta")
+  before_attempt=$(sed -n 's/^canonical_model=//p' "$home/state/legacy.meta" | jq -r '.attempt.id')
+  [ -n "$before_target" ] || fail 'legacy endpoint lacked exact identity'
+  : > "$log"
+  MX_SPAWN_RECOVERY=1 "$ROOT/bin/mx-spawn.sh" legacy "$legacy" codex --daemon --backend tmux > "$dir/legacy-recovery.out" 2>&1 || fail "legacy home restart failed: $(cat "$dir/legacy-recovery.out")"
+  assert_grep "window=$before_target" "$home/state/legacy.meta" "legacy restart changed recorded target"
+  sed -n 's/^canonical_model=//p' "$home/state/legacy.meta" | jq -e --arg prior "$before_attempt" '.attempt.id != $prior and .retained_executions[-1].attempt.id == $prior and .home_allocation == null' >/dev/null || fail 'legacy restart did not retain prior attempt without owned-home authority'
+  [ "$(grep -c '^new-window ' "$log")" = 1 ] || fail 'legacy recovery did not launch exactly one replacement'
+  [ "$(git -C "$legacy" rev-parse HEAD)" = "$base" ] || fail 'legacy restart rewrote unrelated Git base'
+  [ "$(cat "$legacy/unfinished.txt")" = 'preserve legacy work' ] || fail 'legacy restart discarded unfinished work'
+  [ ! -e "$home/state/.spawn-legacy.intent" ] || fail 'successful legacy restart retained completed intent'
+  if "$ROOT/bin/mx-teardown.sh" legacy > "$dir/legacy-retire.out" 2>&1; then fail 'legacy teardown assumed private deletion authority'; fi
+  grep -q 'home has no exact owned allocation; retained for explicit legacy migration' "$dir/legacy-retire.out" || fail "legacy retirement failed for wrong reason: $(cat "$dir/legacy-retire.out")"
+  [ -f "$legacy/data/charter.md" ] && [ -f "$legacy/unfinished.txt" ] && [ -f "$home/state/legacy.meta" ] || fail 'unowned legacy retirement lost durable state'
+  pass 'mock tmux legacy home: restart keeps target and prior attempt; retirement retains unowned Git home'
+
+  # A clean, pre-existing legacy clone can still fast-forward to an already
+  # available runtime commit. Only the clone advances; its source is read-only.
+  local clean old_base new_base source_status
+  clean="$dir/legacy-clean"
+  mkdir -p "$legacy_source/bin" "$legacy_source/data"
+  printf '# Existing legacy instructions\n' > "$legacy_source/AGENTS.md"
+  printf 'Keep this charter across runtime updates.\n' > "$legacy_source/data/charter.md"
+  printf 'runtime-v1\n' > "$legacy_source/bin/runtime-version"
+  git -C "$legacy_source" add AGENTS.md data/charter.md bin/runtime-version
+  git -C "$legacy_source" -c user.name=Tests -c user.email=tests@example.invalid commit -qm 'legacy runtime v1'
+  git clone -q "$legacy_source" "$clean"
+  old_base=$(git -C "$clean" rev-parse HEAD)
+  printf 'runtime-v2\n' > "$legacy_source/bin/runtime-version"
+  git -C "$legacy_source" add bin/runtime-version
+  git -C "$legacy_source" -c user.name=Tests -c user.email=tests@example.invalid commit -qm 'legacy runtime v2'
+  new_base=$(git -C "$legacy_source" rev-parse HEAD)
+  git -C "$clean" fetch -q origin
+  mkdir -p "$clean/state" "$clean/config"
+  printf 'legacy-clean\n' > "$clean/.mx-daemon-home"
+  source_status=$(git -C "$legacy_source" status --porcelain)
+  [ "$old_base" != "$new_base" ] || fail 'legacy update fixture has no advancing runtime commit'
+  "$ROOT/bin/mx-spawn.sh" legacy-clean "$clean" codex --daemon --backend tmux > "$dir/legacy-clean.out" 2>&1 || fail "clean legacy launch failed: $(cat "$dir/legacy-clean.out")"
+  [ "$(git -C "$clean" rev-parse HEAD)" = "$new_base" ] || fail 'clean legacy runtime did not fast-forward to exact source commit'
+  [ "$(cat "$clean/bin/runtime-version")" = runtime-v2 ] || fail 'legacy runtime contents did not advance'
+  [ "$(cat "$clean/data/charter.md")" = 'Keep this charter across runtime updates.' ] || fail 'runtime fast-forward lost charter'
+  [ -f "$home/state/legacy-clean.meta" ] && [ ! -e "$home/state/.spawn-legacy-clean.intent" ] || fail 'updated legacy launch did not publish its durable task'
+  [ "$(git -C "$legacy_source" rev-parse HEAD)" = "$new_base" ] && [ "$(git -C "$legacy_source" status --porcelain)" = "$source_status" ] || fail 'legacy runtime update mutated the source checkout'
+  [ ! -e "$home/data/.home-allocation-legacy-clean.json" ] || fail 'legacy runtime update fabricated home deletion authority'
+  pass 'mock tmux legacy runtime: exact fast-forward preserves charter and leaves source checkout unchanged'
+
+  # Packaged runtime assets have no Git default branch. The same legacy-home
+  # compatibility launch must preserve the clone and explain the skipped sync.
+  local assets assets_home
+  assets="$dir/runtime-assets"; assets_home="$dir/legacy-assets"
+  mkdir -p "$assets"
+  git clone -q "$legacy_source" "$assets_home"
+  mkdir -p "$assets_home/state" "$assets_home/config"
+  printf 'legacy-assets\n' > "$assets_home/.mx-daemon-home"
+  MX_ROOT_OVERRIDE="$assets" "$ROOT/bin/mx-spawn.sh" legacy-assets "$assets_home" codex --daemon --backend tmux > "$dir/legacy-assets.out" 2>&1 || fail "packaged legacy launch failed: $(cat "$dir/legacy-assets.out")"
+  grep -q 'primary default-branch commit cannot be resolved' "$dir/legacy-assets.out" || fail 'packaged legacy launch did not explain unavailable runtime revision'
+  [ "$(git -C "$assets_home" rev-parse HEAD)" = "$new_base" ] && [ "$(cat "$assets_home/data/charter.md")" = 'Keep this charter across runtime updates.' ] || fail 'packaged legacy launch changed Git base or charter'
+  [ -z "$(find "$assets" -mindepth 1 -print)" ] || fail 'legacy launch changed packaged runtime assets'
+  [ ! -e "$home/data/.home-allocation-legacy-assets.json" ] && [ -f "$home/state/legacy-assets.meta" ] || fail 'packaged legacy launch lost identity or fabricated ownership'
+  pass 'mock tmux packaged runtime: legacy Git home launches with explicit unavailable-revision warning'
+)
+test_borrowed_git_home_recovery || exit 1
+
+test_spawn_task_lock_covers_all_backend_creation_and_metadata_publication() {
+  local source
+  source=$(cat "$ROOT/crates/multplx-cli/src/lib.rs")
+  assert_contains "$source" '.spawn-{}.lock' "native spawn has no per-task lock"
+  assert_contains "$source" 'task_create(&container, &spec)' "native spawn bypasses backend creation"
+  assert_contains "$source" 'publish_meta_for_worktree' "native spawn does not publish metadata"
+  pass "mx-spawn: one task lock spans every backend creation path through metadata publication"
+}
+
+test_projected_spawn_disarms_cleanup_before_ambiguous_launch_submission() {
+  assert_grep 'created_target = Some(target.clone())' "$ROOT/crates/multplx-cli/src/lib.rs" \
+    "native spawn does not arm exact endpoint rollback"
+  assert_grep '.kill_verified(target)' "$ROOT/crates/multplx-cli/src/lib.rs" \
+    "native spawn does not close its exact endpoint after failure"
+  pass "mx-spawn: exact endpoint rollback remains armed through ambiguous submission"
+}
+
+test_projected_abort_cleanup_holds_presentation_lock() {
+  assert_grep 'drop(lock);' "$ROOT/crates/multplx-cli/src/lib.rs" \
+    "native spawn releases its per-task lock before cleanup/result handling"
+  pass "mx-spawn: failure cleanup is serialized by the native task lock transaction"
+}
+
+test_spawn_task_lock_covers_all_backend_creation_and_metadata_publication
+test_projected_spawn_disarms_cleanup_before_ambiguous_launch_submission
+test_projected_abort_cleanup_holds_presentation_lock
+
+test_endpoint_fault_retry_and_stale_journal() {
+  local id=retained-fault out common allocation intent meta model first sends
+  read_settle_record "$(make_settle_case "$id" "$id" 0)"
+  intent="$HOME_DIR/state/.spawn-$id.intent"
+  meta="$HOME_DIR/state/$id.meta"
+  out=$(MX_SPAWN_FAULT=after-endpoint run_settle_spawn "$id" codex --backend tmux)
+  expect_code 1 "$?" "fault after endpoint creation was ignored: $out"
+  assert_contains "$out" 'injected failure after endpoint before metadata' 'wrong failure point'
+  assert_absent "$meta" 'fault published metadata'
+  assert_present "$intent" 'fault lost execution intent'
+  common=$(git -C "$PROJ_DIR" rev-parse --path-format=absolute --git-common-dir)
+  allocation="$common/multplx-worktrees/records/$(jq -r '.allocation.allocation_id' "$intent").json"
+  jq -e --slurpfile intent "$intent" '.state == "active" and .binding == $intent[0].allocation' "$allocation" >/dev/null || fail 'endpoint fault lost exact allocation'
+  WT_DIR=$(jq -r '.binding.path' "$allocation")
+  [ -d "$WT_DIR" ] && [ "$WT_DIR" != "$PROJ_DIR" ] || fail 'fault lost isolated worktree'
+  cp "$intent" "$HOME_DIR/frozen"
+  cp "$allocation" "$HOME_DIR/allocation"
+  : > "$HOME_DIR/send.log"
+  out=$(run_settle_spawn "$id" codex --backend tmux) || fail "exact endpoint retry failed: $out"
+  assert_absent "$intent" 'retry retained stale intent'
+  cmp "$allocation" "$HOME_DIR/allocation" || fail 'exact retry changed allocation'
+  [ "$(grep -c '^new-window ' "$HOME_DIR/send.log")" = 1 ] || fail 'retry created duplicate endpoints'
+  assert_grep "-c $WT_DIR" "$HOME_DIR/send.log" 'endpoint started outside frozen allocation'
+  model=$(sed -n 's/^canonical_model=//p' "$meta")
+  printf '%s' "$model" | jq -e --slurpfile frozen "$HOME_DIR/frozen" '
+    .attempt == $frozen[0].attempt and .allocation == $frozen[0].allocation and .runtime.endpoint != null
+  ' >/dev/null || fail 'retry lost frozen attempt or allocation'
+  pass 'endpoint failure retains exact allocation and retry produces one matching execution'
+
+  first=$(printf '%s' "$model" | jq -r '.attempt.id')
+  printf 'unfinished\n' > "$WT_DIR/progress.txt"
+  printf 'invalid projection journal\n' > "$HOME_DIR/state/$id.herdr-presentation"
+  cp "$meta" "$HOME_DIR/saved"
+  sends=$(cat "$HOME_DIR/send.log")
+  out=$(run_settle_spawn "$id" --harness codex --backend tmux --replace-attempt "$first")
+  expect_code 1 "$?" 'stale presentation journal permitted replacement'
+  assert_contains "$out" 'unsupported legacy presentation' "wrong journal refusal: $out"
+  cmp "$meta" "$HOME_DIR/saved" || fail 'replacement modified current identity'
+  cmp "$allocation" "$HOME_DIR/allocation" || fail 'replacement changed retained ownership'
+  assert_grep 'unfinished' "$WT_DIR/progress.txt" 'replacement discarded progress'
+  assert_absent "$intent" 'unsupported execution acquired a replacement reservation'
+  [ "$(cat "$HOME_DIR/send.log")" = "$sends" ] || fail 'replacement reached transport'
+  pass 'stale journal alone fences replacement before reservation and preserves dirty work'
+}
+
+test_endpoint_fault_retry_and_stale_journal
 
 echo "# all mx-spawn-worktree-settle tests passed"

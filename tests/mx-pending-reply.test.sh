@@ -651,7 +651,7 @@ test_busy_idle_observation_via_backend_abstraction() {
   corr=$(mx_pending_reply_create "$home" "$state" "hibit" "backend turn")
   mx_pending_reply_mark_delivered "$state" "$corr"
   # Simulates Pi/Claude daemon busy_state from mx_backend_busy_state without
-  # reading conversation text (herdr native idle/busy or tmux unknown fallback).
+  # reading conversation text (including the tmux unknown fallback).
   mx_pending_reply_observe_busy "$state" "$corr" unknown
   [ -z "$(mx_pending_reply_get "$(mx_pending_reply_path "$state" "$corr")" request_turn_completed_epoch)" ] \
     || fail "unknown busy_state must not prove turn completion"
