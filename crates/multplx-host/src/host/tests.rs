@@ -659,6 +659,99 @@ fn sign_out_is_bound_to_the_account_the_user_reviewed() {
 }
 
 #[test]
+fn inspect_batch_recovers_only_the_exact_lost_receipt_after_restart() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("workspace");
+    let mut host = Host::open(&home).unwrap();
+    let original = connect(&mut host).target;
+    let items = vec![BatchItem {
+        id: "audit".into(),
+        name: "Audit".into(),
+        role: "researcher".into(),
+        text: "Check sources".into(),
+        provider: "codex".into(),
+        model: "fixture".into(),
+        project_id: None,
+        hold_seconds: 0,
+    }];
+    let batch = request(
+        "submit",
+        Command::Batch {
+            target: original.clone(),
+            items: items.clone(),
+        },
+    );
+    let before = host.store.cursor();
+    // The host commits, but the client never receives its response.
+    assert!(host.handle(&batch).is_ok());
+    let accepted = host.store.lookup("app:submit", &batch).unwrap().unwrap();
+    assert_eq!(accepted.cursor, before + 1);
+    assert_eq!(accepted.status, "saved");
+    let children = host.store.state().tree.children(&original).unwrap();
+    assert_eq!(children.len(), 1);
+    let child = &children[0];
+    let brief = host.store.state().chats[&child.conversation_id]
+        .queue
+        .items();
+    assert_eq!(brief.len(), 1);
+    drop(host);
+
+    let mut host = Host::open(&home).unwrap();
+    let current = connect(&mut host).target;
+    assert_ne!(current.owner_id, original.owner_id);
+    let cursor = host.store.cursor();
+    let inspect = |caller: &Target, prior: &Target, id: &str, items: &[BatchItem]| {
+        let lookup = request(
+            "inspect",
+            Command::InspectBatch {
+                target: caller.clone(),
+                original_target: prior.clone(),
+                request_id: id.into(),
+                items: items.to_vec(),
+            },
+        );
+        lookup.validate().unwrap();
+        lookup
+    };
+    let lookup = inspect(&current, &original, "submit", &items);
+    for _ in 0..2 {
+        assert_eq!(
+            host.handle(&lookup).ok(),
+            Some(receipt(lookup.id.clone(), accepted.clone()))
+        );
+    }
+    let mut changed = items.clone();
+    changed[0].text = "Different request".into();
+    for (request, code) in [
+        (
+            inspect(&original, &original, "submit", &items),
+            "stale_target",
+        ),
+        (inspect(&current, &current, "submit", &items), "conflict"),
+        (inspect(&current, &original, "submit", &changed), "conflict"),
+        (
+            inspect(&current, &original, "unknown", &items),
+            "unconfirmed",
+        ),
+    ] {
+        assert!(matches!(host.handle(&request), Err(Fault(actual, _)) if actual == code));
+    }
+    assert_eq!(host.store.cursor(), cursor);
+    assert_eq!(
+        host.store.lookup("app:submit", &batch).unwrap(),
+        Some(accepted)
+    );
+    assert!(host.store.lookup("app:inspect", &lookup).unwrap().is_none());
+    let state = host.store.state();
+    let restored = state.tree.children(&current).unwrap();
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].attempt_id, child.attempt_id);
+    assert_eq!(restored[0].home_id, child.home_id);
+    assert_eq!(state.chats[&child.conversation_id].queue.items(), brief);
+    assert!(host.runs.is_empty());
+}
+
+#[test]
 fn project_admission_preserves_slots_and_never_reuses_a_previous_batch_check() {
     use std::{fs, os::unix::fs::symlink, process::Command as Process};
     let temp = TempDir::new().unwrap();
