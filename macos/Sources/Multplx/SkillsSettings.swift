@@ -95,7 +95,7 @@ struct SkillsSettings: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("How skills work").fontWeight(.semibold)
                     Text("Multplx looks for skills in the workspace, ~/.agents/skills, registered projects and provider folders.")
-                    Text("This list covers all projects. Agents decide when to use eligible skills.")
+                    Text("The list includes registered projects. Agents decide when to use eligible skills.")
                     Text(verbatim: catalog.notice)
                     Text("Turning a skill off here keeps its files intact. Providers can still find it independently.")
                 }.fixedSize(horizontal: false, vertical: true).padding(16).frame(width: 340).astraPanel()
@@ -174,6 +174,11 @@ private struct SkillSettingsRow: View {
     let setEnabled: @MainActor @Sendable (Bool) -> Void
     @State private var expanded = false
     private var title: String { checkout.map { skill.name + " · " + $0 } ?? skill.name }
+    private var rowLabel: String {
+        ["\(title) from \(skill.sourceLabel).", skill.description,
+         skill.explicitOnly == true ? "Requires an explicit request." : "", skill.reason]
+            .filter { !$0.isEmpty }.joined(separator: " ")
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -190,7 +195,7 @@ private struct SkillSettingsRow: View {
                 .buttonStyle(.plain).astraSelection(false)
                 .multilineTextAlignment(.leading)
                 .accessibilityIdentifier("skills-row-" + skill.controlID)
-                .accessibilityLabel("\(title) from \(skill.sourceLabel). \(skill.description) \(skill.reason)")
+                .accessibilityLabel(rowLabel)
                 .accessibilityValue(expanded ? "Expanded" : "Collapsed")
                 .accessibilityHint(expanded ? "Hide skill details" : "Show skill details")
                 WorkspacePathButton(path: skill.path, actionLabel: "Copy \(title) path", pasteboard: pasteboard)
