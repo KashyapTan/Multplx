@@ -304,6 +304,91 @@ fn concurrency_receipt_and_limit_survive_restart_without_resubmission() {
 }
 
 #[test]
+fn concurrency_default_keeps_chat_available_after_seven_stalled_workers_and_reload() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("workspace");
+    let mut host = Host::open(&home).unwrap();
+    let target = connect(&mut host).target;
+    let mut state = host.store.state().clone();
+    assert_eq!(state.tree.concurrency(), 8);
+    state.providers.insert(
+        "codex".into(),
+        setup::Account {
+            identity: "verified".into(),
+            digest: "fixture".into(),
+            ..Default::default()
+        },
+    );
+    let items: Vec<_> = (0..8)
+        .map(|i| BatchItem {
+            id: format!("worker{i}"),
+            name: format!("Worker {i}"),
+            role: "researcher".into(),
+            text: "Review".into(),
+            provider: "codex".into(),
+            model: "fixture".into(),
+            project_id: None,
+            hold_seconds: 0,
+        })
+        .collect();
+    let children = state.batch(&host.home, &target, "batch", &items).unwrap();
+    for child in &children[..7] {
+        assert!(state.tree.admit(child, 1).unwrap());
+        let chat = state.chat(child).unwrap();
+        let Some(QueueEffect::Start { turn_id, .. }) = chat.queue.release().unwrap() else {
+            panic!()
+        };
+        chat.queue
+            .observe(
+                &turn_id,
+                TurnEvent::Uncertain {
+                    reason: "Session lost".into(),
+                },
+            )
+            .unwrap();
+        state
+            .tree
+            .startup(child, "missing", "uncertain", "Session lost")
+            .unwrap();
+    }
+    let waiting = &children[7];
+    let queue = state.chats[&waiting.conversation_id].queue.items();
+    assert!(!state.tree.admit(waiting, 1).unwrap());
+    assert!(state.tree.next(&children, 1).is_none());
+    host.store.commit(state).unwrap();
+    drop(host);
+
+    let mut host = Host::open(&home).unwrap();
+    let current = connect(&mut host).target;
+    assert_ne!(current.owner_id, target.owner_id);
+    assert!(host.handle(&queued(&current, "What is blocked?")).is_ok());
+    let mut state = host.store.state().clone();
+    let queued_worker = state.chats[&waiting.conversation_id].agent.target.clone();
+    assert_eq!(state.tree.active(), 7);
+    assert!(!state.tree.admit(&queued_worker, 2).unwrap());
+    assert_eq!(
+        state
+            .tree
+            .next(&[queued_worker.clone(), current.clone()], 2),
+        Some(current.clone())
+    );
+    assert!(state.tree.admit(&current, 2).unwrap());
+    assert!(
+        matches!(state.chat(&current).unwrap().queue.release().unwrap(),
+        Some(QueueEffect::Start { message, .. }) if message.text == "What is blocked?")
+    );
+    assert_eq!(state.tree.active(), 8);
+    assert!(!state.tree.admit(&queued_worker, 3).unwrap());
+    assert_eq!(state.chats[&waiting.conversation_id].queue.items(), queue);
+    for child in &children[..7] {
+        assert_eq!(
+            state.chats[&child.conversation_id].queue.state(),
+            "uncertain"
+        );
+    }
+}
+
+#[test]
 fn concurrency_increase_schedules_queued_worker_without_releasing_uncertainty() {
     let tmp = TempDir::new().unwrap();
     let mut host = Host::open(&tmp.path().join("workspace")).unwrap();

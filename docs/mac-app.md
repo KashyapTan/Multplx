@@ -65,6 +65,17 @@ Use task cancellation only when you intend to cancel the selected assignment.
 If the app cannot verify a stop or submission, review the affected conversation before taking another action.
 A saved message can still be waiting for admission, provider access or a decision.
 
+### Simultaneous turns
+
+In **Workspace settings → Workspace → Advanced**, set **Simultaneous turns** from 1 to 20.
+The default is 8, with one slot reserved for main Chat and up to seven shared by workers and scoped coordinators.
+At any limit of 2 or more, one slot stays available for main Chat even when its queue is empty.
+At 2, a coordinator must finish its turn before a child can use the same background slot.
+At 1, Chat and background work take turns when both are ready.
+Lowering the limit lets existing turns finish.
+Unconfirmed stops still count, so a new turn may have to wait while the workspace returns to the new limit.
+Increasing the limit can increase usage, and provider limits still apply.
+
 ## Review work and decisions
 
 Use **Agents** to inspect ownership and message the intended worker.

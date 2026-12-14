@@ -71,9 +71,10 @@ struct ConcurrencySettings: View {
     private var detail: String {
         if let issue { return issue }
         guard let reviewed else { return "Checking the workspace limit…" }
-        if proposed < reviewed.limit { return "Turns already running will finish." }
+        let allocation = proposed == 1 ? "Chat and agents take turns." : "One slot is reserved for Chat."
+        if proposed < reviewed.limit { return "Running turns continue. \(allocation)" }
         if proposed > reviewed.limit { return "More turns may increase usage. Provider limits still apply." }
-        return "\(reviewed.active) active at last check, including Chat."
+        return "\(reviewed.active) active at last check. \(allocation)"
     }
 
     private func check(save: Bool = false) async {
