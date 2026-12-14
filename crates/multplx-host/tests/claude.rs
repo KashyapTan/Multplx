@@ -318,7 +318,23 @@ mod native {
         let req: Value = serde_json::from_slice(&data).unwrap();
         assert_eq!(req["model"], MODEL);
         let messages = req["messages"].as_array().unwrap();
-        assert_eq!(messages.len(), index * 2 + 1);
+        assert!(
+            req["system"]
+                .to_string()
+                .contains("Accepted fixture contract")
+        );
+        if index < 3 {
+            assert_eq!(messages.len(), index * 2 + 1);
+        } else {
+            assert!(messages[0].to_string().contains("first question"));
+            assert!(
+                messages
+                    .last()
+                    .unwrap()
+                    .to_string()
+                    .contains("replacement question")
+            );
+        }
         if index == 2 {
             assert!(messages[0].to_string().contains("first question"));
         }
@@ -364,6 +380,7 @@ mod native {
     }
 
     fn session(config: Config, url: &str, stop: bool) -> String {
+        let first = config.resume.is_none();
         let mut adapter = new(&config).unwrap();
         let mut process = Command::new(&config.executable)
             .arg("--bare")
@@ -407,11 +424,13 @@ mod native {
                     Output::Event(Event::Ready { session: s, .. }) => {
                         session = s;
                         next = Some(Input::Start {
-                            id: format!("request-{stop}"),
+                            id: format!("request-{first}-{stop}"),
                             text: if stop {
                                 "second question"
-                            } else {
+                            } else if first {
                                 "first question"
+                            } else {
+                                "replacement question"
                             }
                             .into(),
                         });
@@ -490,7 +509,8 @@ mod native {
         }
         drop(stdin);
         process.wait().unwrap();
-        assert!(stop || (called && final_seen));
+        assert_eq!(called, first);
+        assert!(stop || final_seen);
         session
     }
 
@@ -505,7 +525,7 @@ mod native {
         let endpoint = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", endpoint.local_addr().unwrap());
         let server = std::thread::spawn(move || {
-            for i in 0..3 {
+            for i in 0..4 {
                 infer(endpoint.accept().unwrap().0, i);
             }
         });
@@ -517,10 +537,12 @@ mod native {
         c.tools = vec![
             json!({"name":"mx_inspect","description":"Fixture inspect","inputSchema":{"type":"object"}}),
         ];
+        c.instructions = "Accepted fixture contract".into();
         c.resume = None;
         let id = session(c.clone(), &url, false);
         c.resume = Some(id.clone());
-        assert_eq!(session(c, &url, true), id);
+        assert_eq!(session(c.clone(), &url, true), id);
+        assert_eq!(session(c, &url, false), id);
         server.join().unwrap();
     }
 }
@@ -606,4 +628,83 @@ fn discovery_reports_effective_efforts_and_denies_unavailable_selection() {
     let mut a = new(&c).unwrap();
     a.handle(Input::Open).unwrap();
     assert_eq!(frame(&mut a, reply("init", init())), Err(Error::Model));
+}
+
+#[test]
+fn mcp_uses_approved_provider_call_and_preserves_separate_rpc_ids() {
+    let mut c = config();
+    c.tools =
+        vec![json!({"name":"mx_inspect","description":"inspect","inputSchema":{"type":"object"}})];
+    let mut a = opened(c);
+    let rpc = |key: &str, message: Value| json!({"type":"control_request","request_id":key,"request":{"subtype":"mcp_message","server_name":"multplx","message":message}});
+    frame(&mut a,rpc("hello",json!({"id":0,"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":"2025-11-25"}}))).unwrap();
+    frame(
+        &mut a,
+        rpc(
+            "initialized",
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        ),
+    )
+    .unwrap();
+    frame(&mut a, reply("settings", settings())).unwrap();
+    let Output::Send(input) = a.handle(start()).unwrap().remove(0) else {
+        panic!()
+    };
+    let turn = input["uuid"].as_str().unwrap();
+    frame(&mut a, lifecycle(turn, "started")).unwrap();
+    frame(&mut a,json!({"type":"system","subtype":"init","model":MODEL,"cwd":"/example",
+        "permissionMode":"default","tools":["mcp__multplx__mx_inspect"],
+        "mcp_servers":[{"name":"multplx","source":"sdk","status":"connected"}],"claude_code_version":"2.1.332",
+        "capabilities":["interrupt_receipt_v1","msg_lifecycle_v1"]})).unwrap();
+    frame(&mut a,json!({"type":"assistant","message":{"id":"m","model":MODEL,
+        "content":[{"type":"tool_use","name":"mcp__multplx__mx_inspect","id":"tool_1","input":{}}]}})).unwrap();
+    let call = json!({"id":2,"jsonrpc":"2.0","method":"tools/call","params":{"name":"mx_inspect","arguments":{},"_meta":{"claudecode/toolUseId":"tool_1"}}});
+    assert_eq!(
+        frame(&mut a, rpc("unapproved", call.clone())),
+        Err(Error::Policy)
+    );
+    frame(
+        &mut a,
+        json!({"type":"control_request","request_id":"approve","request":{"subtype":"can_use_tool",
+        "tool_name":"mcp__multplx__mx_inspect","tool_use_id":"tool_1","input":{}}}),
+    )
+    .unwrap();
+    a.handle(Input::Decide {
+        id: "approve".into(),
+        allow: true,
+    })
+    .unwrap();
+    let out = frame(&mut a, rpc("rpc-request", call.clone())).unwrap();
+    assert_eq!(
+        out,
+        [Output::Event(Event::Call {
+            id: "tool_1".into(),
+            name: "mx_inspect".into(),
+            args: json!({})
+        })]
+    );
+    assert_eq!(frame(&mut a, rpc("replay", call)), Err(Error::Policy));
+    let out = a
+        .handle(Input::ToolResult {
+            id: "tool_1".into(),
+            result: json!("ok"),
+            error: false,
+        })
+        .unwrap();
+    let Output::Send(v) = &out[0] else { panic!() };
+    assert_eq!(v["response"]["request_id"], "rpc-request");
+    assert_eq!(v["response"]["response"]["mcp_response"]["id"], 2);
+    let out=frame(&mut a,json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool_1"}]}})).unwrap();
+    assert!(matches!(
+        &out[0],
+        Output::Event(Event::Tool { active: false, .. })
+    ));
+    frame(&mut a, result(turn, "completed")).unwrap();
+    assert!(matches!(
+        frame(&mut a, lifecycle(turn, "completed")).unwrap()[0],
+        Output::Event(Event::Ended {
+            status: End::Completed,
+            ..
+        })
+    ));
 }
