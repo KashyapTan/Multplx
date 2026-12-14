@@ -129,8 +129,12 @@ final class HostRelay: @unchecked Sendable {
     private func read(_ output: FileHandle) {
         var buffer = Data()
         defer { try? output.close() }
-        while let chunk = try? output.read(upToCount: 65_536), !chunk.isEmpty {
-            buffer.append(chunk)
+        var chunk = [UInt8](repeating: 0, count: 65_536)
+        while true {
+            let count = Darwin.read(output.fileDescriptor, &chunk, chunk.count)
+            if count < 0 && errno == EINTR { continue }
+            guard count > 0 else { return }
+            buffer.append(contentsOf: chunk.prefix(count))
             while let newline = buffer.firstIndex(of: 10) {
                 let line = buffer[..<newline]
                 guard let frame = try? Wire.decode(line, request: false),
@@ -149,8 +153,9 @@ final class HostRelay: @unchecked Sendable {
         guard let id = frame.id, let call = pending.removeValue(forKey: id) else { return false }
         bytes -= call.size
         if call.quit && frame.type == "receipt" {
+            // A replayed receipt alone cannot prove the live owner
+            // stopped. Do not force EOF on an otherwise healthy child.
             shutdown = (call.reply, data)
-            closeInput()
         } else {
             if call.quit { closing = false }
             call.reply(data)

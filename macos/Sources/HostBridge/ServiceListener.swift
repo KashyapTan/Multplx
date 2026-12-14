@@ -21,6 +21,7 @@ final class Viewer: NSObject, HostRPC, @unchecked Sendable {
     private let fingerprint: String
     private weak var connection: NSXPCConnection?
     private var identified = false
+    private var greeted = false
     private var sending = false
     private var latest: (String, UInt64)?
 
@@ -32,15 +33,24 @@ final class Viewer: NSObject, HostRPC, @unchecked Sendable {
 
     func identify(_ fingerprint: String, reply: @escaping (Bool) -> Void) {
         reply(lock.withLock {
+            greeted = false
             identified = self.fingerprint == fingerprint
             return identified
         })
     }
 
     func exchange(_ request: Data, reply: @escaping (Data?) -> Void) {
-        guard lock.withLock({ identified }) else { return reply(nil) }
+        guard let frame = try? Wire.decode(request, request: true),
+              lock.withLock({ identified && (greeted || frame.op == "hello") })
+        else { return reply(nil) }
         let responder = XPCReply(send: reply)
-        relay.exchange(request) { responder.send($0) }
+        relay.exchange(request) { [weak self] data in
+            if frame.op == "hello", let data, let response = try? Wire.decode(data, request: false),
+               response.type == "snapshot" {
+                self?.lock.withLock { self?.greeted = true }
+            }
+            responder.send(data)
+        }
     }
 
     func invalidate() { connection?.invalidate() }
