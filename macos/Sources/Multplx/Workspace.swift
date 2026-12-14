@@ -41,7 +41,7 @@ extension PortfolioSnapshot {
     let store: PortfolioStore
     let host: NativeHostStore
     let companionTools = CompanionToolsState()
-    let github = CompanionGitHubReader()
+    let github: CompanionGitHubReader
     let settingsEnvironment: [String: String]
     let usageCache = UsageCache()
     let providerConnections: ProviderConnections
@@ -68,9 +68,11 @@ extension PortfolioSnapshot {
     }
 
     init(demo: Bool = CommandLine.arguments.contains("--demo"),
-         settingsEnvironment: [String: String] = [:], host: NativeHostStore? = nil) {
+         settingsEnvironment: [String: String] = [:], host: NativeHostStore? = nil,
+         github: CompanionGitHubReader? = nil) {
         let host = host ?? NativeHostStore()
         self.host = host
+        self.github = github ?? CompanionGitHubReader()
         self.settingsEnvironment = settingsEnvironment
         chat = ChatController()
         #if MULTPLX_UI_TESTS
