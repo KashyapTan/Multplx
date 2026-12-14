@@ -19,8 +19,9 @@ struct UsageQuota {
     }
 
     struct Window {
-        let shortName: String
-        var name: String { shortName + " window" }
+        let name: String
+        private let duration: String
+        var summary: String? { used.map { "\(duration) · \($0)% used" } }
         let used: UInt64?
         let reset: Date?
 
@@ -31,11 +32,20 @@ struct UsageQuota {
             }
             guard self.used != nil || self.reset != nil else { return nil }
             if let minutes, minutes > 0 {
-                if minutes.isMultiple(of: 1_440) { shortName = "\(minutes / 1_440)-day" }
-                else if minutes.isMultiple(of: 60) { shortName = "\(minutes / 60)-hour" }
-                else { shortName = "\(minutes)-minute" }
+                if minutes.isMultiple(of: 1_440) {
+                    let days = minutes / 1_440
+                    name = "\(days)-day window"
+                    duration = days == 1 ? "1 day" : "\(days) days"
+                } else if minutes.isMultiple(of: 60) {
+                    name = "\(minutes / 60)-hour window"
+                    duration = "\(minutes / 60) hr"
+                } else {
+                    name = "\(minutes)-minute window"
+                    duration = "\(minutes) min"
+                }
             } else {
-                shortName = label
+                name = label + " window"
+                duration = label
             }
         }
     }
@@ -123,10 +133,8 @@ struct UsageQuotaCard: View {
                             if case .observed = quota.status, !expanded {
                                 ForEach(quota.windows.indices, id: \.self) { index in
                                     let value = quota.windows[index]
-                                    if let used = value.used {
-                                        Text("\(value.shortName) · \(used)%")
-                                            .monospacedDigit().foregroundStyle(AstraStyle.muted)
-                                            .accessibilityLabel("\(value.name), \(used)% used")
+                                    if let summary = value.summary {
+                                        Text(summary).monospacedDigit().foregroundStyle(AstraStyle.muted)
                                     }
                                 }
                             }

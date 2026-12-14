@@ -167,8 +167,15 @@ struct UsageAmounts {
     }
 
     var costLabel: String {
-        if estimated != nil && reported != nil { return "Combined cost" }
-        return reported != nil ? "Reported cost" : "Estimated cost"
+        if estimated != nil { return reported == nil ? "API estimate" : "Est. value" }
+        return reported != nil ? "Reported cost" : "Usage value"
+    }
+
+    var billingNote: String? {
+        guard cost != nil else { return nil }
+        let basis = estimated == nil ? "Values come from usage reports." :
+            reported == nil ? "Value uses API rates." : "Value includes API estimates."
+        return basis + " See your provider for billed amounts."
     }
 
     var costDetails: String {

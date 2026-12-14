@@ -107,6 +107,10 @@ private struct UsageHistory: View {
                         if providerID == "cursor" || cache.imported != nil { cursorImport }
                         DisclosureGroup(isExpanded: $filters.sourcesExpanded) {
                             VStack(alignment: .leading, spacing: 14) {
+                                Text("Local history can include activity from other workspaces.")
+                                if report.days >= period && !series.totals.costDetails.isEmpty {
+                                    Text("\(period) days  ·  " + series.totals.costDetails)
+                                }
                                 limits(series.sources)
                                 sources(series.sources)
                             }.padding(.top, 10)
@@ -214,7 +218,7 @@ private struct UsageHistory: View {
             HStack {
                 Text(limit.window + " window").fontWeight(.medium)
                 Spacer()
-                Text(expired ? "\(percent)% before reset" : "\(percent)% used")
+                Text(expired ? "\(percent)% used before reset" : "\(percent)% used")
                     .monospacedDigit().fontWeight(.semibold)
             }
             if !expired { meter(limit.usedPercent / 100) }
@@ -248,17 +252,10 @@ private struct UsageHistory: View {
                 if error != nil { Text("Select a shorter period or refresh to try again.") }
             } else if series.totals.tokens != nil || series.totals.tools != nil || series.totals.cost != nil {
                 if series.sources.contains(where: { $0.status == "partial" }) {
-                    AstraLabel("Partial history · Totals include only available records.", icon: "circle-alert")
+                    AstraLabel("Partial history · Some records are missing.", icon: "circle-alert")
                         .foregroundStyle(AstraStyle.muted).font(.system(size: 13))
                 }
                 UsageChart(series: series, pinned: $filters.day, expanded: $filters.chartExpanded).id(period)
-                VStack(alignment: .leading, spacing: 4) {
-                    if series.totals.unpriced > 0 || (series.totals.estimated != nil && series.totals.reported != nil) {
-                        Text("\(period) days  ·  " + series.totals.costDetails)
-                    }
-                    Text("Local history can include other workspaces. USD estimates use API rates. Check your provider for actual charges.")
-                }
-                .foregroundStyle(AstraStyle.muted).font(.system(size: 13))
             } else {
                 Text("No activity recorded in the last \(period) days.")
                     .foregroundStyle(AstraStyle.muted)

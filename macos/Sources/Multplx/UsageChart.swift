@@ -53,12 +53,18 @@ struct UsageChart: View {
                     metricButton(item)
                 }
             }
+            if let note = series.totals.billingNote {
+                Text(note).font(.system(size: 13)).foregroundStyle(AstraStyle.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             DisclosureGroup("Daily chart and breakdown", isExpanded: $expanded) {
-                chart.frame(height: 176).padding(.top, 10)
+                VStack(spacing: 12) {
+                    chart.frame(height: 176)
+                    Divider()
+                    dayDetails(series.points[index])
+                }.padding(.top, 10)
             }
             .accessibilityIdentifier("usage-chart")
-            Divider()
-            dayDetails(series.points[index])
         }
         .padding(14).astraCard()
     }
@@ -172,16 +178,16 @@ struct UsageChart: View {
                     Text(daySummary(amounts)).fontWeight(.medium).multilineTextAlignment(.trailing)
                 }
             }
-            if expanded && amounts.tokens != nil {
+            if amounts.tokens != nil {
                 Text("Input \(amounts.input.formatted())  ·  Output \(amounts.output.formatted())  ·  Cache read \(amounts.cacheRead.formatted())  ·  Cache write \(amounts.cacheWrite.formatted())")
                     .foregroundStyle(AstraStyle.muted)
             }
-            if expanded && !amounts.costDetails.isEmpty {
+            if !amounts.costDetails.isEmpty {
                 Text(amounts.costDetails).foregroundStyle(AstraStyle.muted)
             }
         }
         .font(.system(size: 13)).monospacedDigit()
-        .frame(maxWidth: .infinity, minHeight: expanded ? 72 : 26, alignment: .topLeading)
+        .frame(maxWidth: .infinity, minHeight: 72, alignment: .topLeading)
     }
 
     private func daySummary(_ amounts: UsageAmounts) -> String {
