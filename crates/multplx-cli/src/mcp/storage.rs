@@ -56,7 +56,17 @@ pub(super) fn read(path: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
-pub(super) fn lock(receipt: &Path) -> Result<File> {
+pub(super) struct WriterLock(File);
+
+impl Drop for WriterLock {
+    fn drop(&mut self) {
+        // A concurrent fork can keep a copy of the open file description until exec.
+        // Release the advisory lock when this transaction ends, even on error.
+        let _ = self.0.unlock();
+    }
+}
+
+pub(super) fn lock(receipt: &Path) -> Result<WriterLock> {
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -69,7 +79,7 @@ pub(super) fn lock(receipt: &Path) -> Result<File> {
         return Err(UNSAFE);
     }
     file.try_lock().map_err(|_| BUSY)?;
-    Ok(file)
+    Ok(WriterLock(file))
 }
 
 pub(super) struct Change {
@@ -146,4 +156,26 @@ pub(super) fn commit(changes: Vec<Change>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writer_lifetime_is_independent_of_an_inherited_descriptor() {
+        let home = tempfile::tempdir().unwrap();
+        let receipt = home.path().canonicalize().unwrap().join("mcp.json");
+        let owner = lock(&receipt).unwrap();
+        // Model the shared file description held briefly by a process being spawned.
+        let inherited = owner.0.try_clone().unwrap();
+        assert!(matches!(lock(&receipt), Err(BUSY)));
+        drop(owner);
+
+        let next = lock(&receipt).unwrap();
+        drop(inherited);
+        assert!(matches!(lock(&receipt), Err(BUSY)));
+        drop(next);
+        assert!(lock(&receipt).is_ok());
+    }
 }
