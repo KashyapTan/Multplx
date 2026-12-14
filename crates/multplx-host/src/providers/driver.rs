@@ -7,7 +7,9 @@ use crate::protocol::MAX_FRAME_BYTES;
 use std::{collections::HashSet, io, path::Path, process::Command, time::Duration};
 
 fn adapter(config: &Config) -> Result<Box<dyn AdapterProtocol>, Error> {
-    if (config.logout || config.usage_only) && config.provider != "codex" {
+    if (config.logout || config.usage_only || !config.mcp_servers.is_empty())
+        && config.provider != "codex"
+    {
         return Err(Error::Unsupported);
     }
     Ok(match config.provider.as_str() {
@@ -290,6 +292,17 @@ impl Session {
             {
                 self.phase = Phase::Terminal
             }
+            Event::McpStatus(rows)
+                if opening
+                    && !self.config.probe
+                    && !rows.is_empty()
+                    && rows.len() == self.config.mcp_servers.len()
+                    && rows
+                        .iter()
+                        .zip(&self.config.mcp_servers)
+                        .all(|(row, server)| {
+                            row.name == server.name && row.revision == server.revision
+                        }) => {}
             Event::Ready { session, model } if opening && !self.config.probe => {
                 if self.account.is_none() {
                     return Err(Error::Auth);

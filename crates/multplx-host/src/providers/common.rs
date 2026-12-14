@@ -1,6 +1,21 @@
 //! Wire-independent adapter contract. Credentials remain inside vendor tools.
 use serde_json::Value;
 use std::path::PathBuf;
+/// Issued only by the host for a reviewed, enabled Codex session.
+#[derive(Clone, PartialEq)]
+pub struct ApprovedServer {
+    pub name: String,
+    pub revision: String,
+    pub entry: Value,
+    pub executable_sha256: Option<String>,
+}
+#[derive(Clone, PartialEq)]
+pub struct McpStatus {
+    pub name: String,
+    pub revision: String,
+    pub status: String,
+    pub tools: Vec<String>,
+}
 #[derive(Clone, PartialEq, Default)]
 pub struct Config {
     pub provider: String,
@@ -19,6 +34,7 @@ pub struct Config {
     pub usage_only: bool,  // read the pinned account without sign-in or a turn
     pub logout: bool,      // explicit Codex-only probe of the pinned account
     pub tools: Vec<Value>, // {name,description,inputSchema} for direct integration only
+    pub mcp_servers: Vec<ApprovedServer>,
     pub writable: bool,
     pub bridge: Option<PathBuf>, // scoped bundled MCP executable
 }
@@ -82,6 +98,7 @@ pub enum Event {
     AccountDisplay(String), // masked display only, never an identity key
     LoggedOut,              // terminal explicit logout confirmed by the provider
     Models(Vec<String>),
+    McpStatus(Vec<McpStatus>),
     Efforts {
         model: String,
         efforts: Vec<String>,
@@ -178,4 +195,4 @@ macro_rules! private_debug {
         }
     )+};
 }
-private_debug!(Config, Input, Output, Event);
+private_debug!(Config, Input, Output, Event, ApprovedServer, McpStatus);
