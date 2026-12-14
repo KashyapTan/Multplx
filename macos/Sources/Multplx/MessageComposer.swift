@@ -78,8 +78,10 @@ struct MessageComposer: View {
     private var store: ChatAttachmentStore { host.map { ChatAttachmentStore(home: $0.home) } ?? ChatAttachmentStore() }
     private var trimmedText: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var busy: Bool { content.busy }
+    private var containsSkill: Bool { attachments.contains(where: \.isSkill) }
+    private var inputHint: String { containsSkill ? "Describe what you want this skill to do" : placeholder }
     private var ready: Bool {
-        !busy && !content.unconfirmed && (!trimmedText.isEmpty || !attachments.isEmpty)
+        !busy && !content.unconfirmed && (!trimmedText.isEmpty || (!attachments.isEmpty && !containsSkill))
             && canSend(trimmedText, attachments)
     }
     private var cornerRadius: CGFloat { layout.isPrimary ? 20 : 13 }
@@ -206,13 +208,13 @@ struct MessageComposer: View {
     }
 
     private var editor: some View {
-        ComposerTextInput(text: Binding(get: { draft }, set: { draft = $0 }), placeholder: placeholder, identifier: editorID,
+        ComposerTextInput(text: Binding(get: { draft }, set: { draft = $0 }), placeholder: inputHint, identifier: editorID,
                           focusOnAppear: focusOnAppear, focusRequest: focusRequest, height: editorHeight, textSize: textSize,
                           onSubmit: submit, onAttachments: importAttachments, onEscape: onEscape,
                           expands: expandsEditor)
             .overlay(alignment: .topLeading) {
                 if draft.isEmpty {
-                    Text(placeholder)
+                    Text(inputHint)
                         .font(.system(size: textSize))
                         .foregroundStyle(.secondary)
                         .padding(.top, ComposerMetrics.verticalTextInset)
@@ -341,7 +343,12 @@ struct MessageComposer: View {
     private func remove(_ attachment: ChatAttachment) {
         guard !busy else { return }
         attachments.removeAll { $0.id == attachment.id }
-        store.discard(attachment)
+        if attachment.isSkill {
+            content.error = nil
+            focusRequest += 1
+        } else {
+            store.discard(attachment)
+        }
     }
 }
 
@@ -379,10 +386,41 @@ struct AttachmentRow: View {
         .accessibilityIdentifier(onRemove == nil ? "message-attachments" : "draft-attachments")
     }
 
+    private func skillChip(_ attachment: ChatAttachment) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: "book.closed").accessibilityHidden(true)
+            Text(verbatim: attachment.name)
+                .lineLimit(1).truncationMode(.middle)
+                .frame(maxWidth: 155, alignment: .leading)
+                .accessibilityLabel("Skill \(attachment.name)")
+                .accessibilityIdentifier("chat-skill")
+            if let onRemove {
+                Button { onRemove(attachment) } label: {
+                    AstraIcon("x", size: 13).frame(width: 22, height: 24).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Remove skill \(attachment.name)")
+                .accessibilityLabel("Remove skill \(attachment.name)")
+                .accessibilityIdentifier("chat-skill-remove")
+            }
+        }
+        .font(.system(size: 13, weight: .medium))
+        .padding(.leading, 9).padding(.trailing, onRemove == nil ? 9 : 3)
+        .frame(height: 28)
+        .foregroundStyle(AstraStyle.text)
+        .background(AstraStyle.rail, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AstraStyle.line).allowsHitTesting(false))
+        .help("Skill · \(attachment.name)")
+    }
+
     private var chips: some View {
         HStack(spacing: 6) {
             ForEach(attachments) { attachment in
-                AttachmentChip(attachment: attachment, onRemove: onRemove)
+                if attachment.isSkill {
+                    skillChip(attachment)
+                } else {
+                    AttachmentChip(attachment: attachment, onRemove: onRemove)
+                }
             }
         }
     }
@@ -551,6 +589,7 @@ private struct ComposerTextInput: NSViewRepresentable {
         guard let editor = scroll.documentView as? Editor else { return }
         context.coordinator.parent = self
         editor.onAttachments = onAttachments
+        editor.setAccessibilityLabel(placeholder)
         editor.isEditable = context.environment.isEnabled
         if !editor.isEditable, let window = editor.window, window.firstResponder === editor {
             window.makeFirstResponder(nil)

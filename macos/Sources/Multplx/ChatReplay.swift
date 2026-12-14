@@ -7,6 +7,9 @@ struct ChatReplay {
     static func unavailableReason(for message: ChatMessage) -> String? {
         guard message.role == .user else { return "Choose a user message to send again." }
         if ["uncertain", "sending", "queued", "held"].contains(message.status ?? "") { return "Check delivery first." }
+        if message.attachments.contains(where: \.isSkill) {
+            return "Select the skill again before sending a new message."
+        }
         if message.hasUnrestorableInput { return "Some of this message’s input is no longer available." }
         if isProtected(message.text) { return "Provider commands and internal messages can’t be sent again." }
         if message.attachments.count > 8 {

@@ -183,6 +183,111 @@ struct ComposerQueueTests {
         #expect(requests.last?.attachments == ["att_fixture"])
     }
 
+    private var skill: String {
+        "skill_" + String(repeating: "a", count: 64) + "_" + String(repeating: "b", count: 64) + "_release_notes"
+    }
+
+    @Test func selectingASkillPreservesTheActiveEditAndRequiresExplicitSubmission() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let held = NativeQueueItem(id: "second@4", text: "Write notes", held: true, attachments: ["att_file"])
+        let peer = ComposerPeer(target: target(), queue: [held])
+        let host = NativeHostStore(home: home, transport: peer)
+        let controller = ChatController()
+        controller.bind(host: host)
+        await host.refresh()
+        let agent = try #require(controller.main)
+        let drafts = controller.drafts.drafts(for: agent.target)
+        drafts.draft.text = "Separate question"
+        drafts.beginEditing(held)
+        drafts.current.text = "Write concise notes"
+        for _ in 0..<2 {
+            try controller.prepareSkill(name: "release_notes", invocation: skill, expected: target())
+        }
+        #expect(drafts.current.text == "Write concise notes")
+        #expect(drafts.current.attachments.map(\.reference) == [skill, "att_file"])
+        #expect(drafts.current.attachments.first?.name == "release_notes")
+        #expect(drafts.heldID == held.id)
+        let restored = shelf().drafts(for: agent.target)
+        #expect(restored.current.attachments == drafts.current.attachments)
+        #expect(restored.draft.text == "Separate question")
+        #expect(restored.draft.attachments.isEmpty)
+        #expect(await peer.writes.isEmpty)
+
+        let view = HostedView(ChatQueueComposer(controller: controller, agent: agent, canSend: true,
+                                               onDraftStateChanged: { _ in }).environment(host), width: 520, height: 340)
+        defer { view.close() }
+        try await view.wait(for: "edit with a named skill") { !view.views(NSTextView.self).isEmpty }
+        let editor = try #require(view.views(NSTextView.self).first)
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await view.wait(for: "restored separate question") { drafts.heldID == nil }
+        let writes = await peer.writes
+        #expect(writes.map(\.op) == ["edit"])
+        #expect(writes.first?.itemID == held.id)
+        #expect(writes.first?.text == "Write concise notes")
+        #expect(writes.first?.attachments == [skill, "att_file"])
+        #expect(drafts.current.text == "Separate question")
+    }
+
+    @Test func invalidOrChangedSkillsAndStaleRecipientsLeaveTheDraftAlone() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let peer = ComposerPeer(target: target())
+        let host = NativeHostStore(home: home, transport: peer)
+        let controller = ChatController()
+        controller.bind(host: host)
+        await host.refresh()
+        let draft = controller.drafts.drafts(for: target()).draft
+        draft.text = "Keep my work"
+        for stale in [target("other"), target(revision: 2), target(turn: "replacement")] {
+            #expect(throws: ChatFailure.self) {
+                try controller.prepareSkill(name: "release_notes", invocation: skill, expected: stale)
+            }
+        }
+        for invalid in ["skill_invalid", skill + "/path", skill + "\n", "att_file"] {
+            #expect(throws: ChatFailure.self) {
+                try controller.prepareSkill(name: "release_notes", invocation: invalid, expected: target())
+            }
+        }
+        #expect(draft.attachments.isEmpty)
+        try controller.prepareSkill(name: "release_notes", invocation: skill, expected: target())
+        let changed = skill.replacingOccurrences(of: "bbb", with: "ccc")
+        #expect(throws: ChatFailure.self) {
+            try controller.prepareSkill(name: "release_notes", invocation: changed, expected: target())
+        }
+        #expect(draft.text == "Keep my work")
+        #expect(draft.attachments.map(\.reference) == [skill])
+        let prior = ChatMessage(id: "past", role: .user, text: draft.text, attachments: draft.attachments)
+        #expect(throws: ChatFailure.self) { try ChatReplay(original: prior).validatedContent() }
+        #expect(await peer.writes.isEmpty)
+    }
+
+    @Test func skillNeedsTextAndARemovedOrDisabledSkillKeepsTheRequestEditable() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let peer = ComposerPeer(target: target(), denySkill: true)
+        let host = NativeHostStore(home: home, transport: peer)
+        let controller = ChatController()
+        controller.bind(host: host)
+        await host.refresh()
+        let agent = try #require(controller.main)
+        let draft = controller.drafts.drafts(for: agent.target).draft
+        try controller.prepareSkill(name: "release_notes", invocation: skill, expected: target())
+        let view = HostedView(ChatQueueComposer(controller: controller, agent: agent, canSend: true,
+                                               onDraftStateChanged: { _ in }).environment(host), width: 430, height: 350)
+        defer { view.close() }
+        try await view.wait(for: "skill request") { !view.views(NSTextView.self).isEmpty }
+        let editor = try #require(view.views(NSTextView.self).first)
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(!draft.sending)
+        #expect(await peer.writes.isEmpty)
+        editor.insertText("Summarize the update", replacementRange: NSRange(location: 0, length: 0))
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await view.wait(for: "refused skill") { draft.error != nil && !draft.sending }
+        #expect(draft.error?.contains("changed") == true)
+        #expect(draft.text == "Summarize the update")
+        #expect(draft.attachments.map(\.reference) == [skill])
+        #expect(!draft.unconfirmed)
+        #expect(await peer.writes.map(\.op) == ["send"])
+    }
+
     @Test func droppedReceiptKeepsDraftAndSuppressesReturnAcrossReconnect() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let peer = ComposerPeer(target: target(), loseReply: true)
@@ -228,11 +333,13 @@ private actor ComposerPeer: NativeHostTransport {
     private(set) var writes = [Request]()
     private var queue: [NativeQueueItem]
     private let loseReply: Bool
+    private let denySkill: Bool
 
-    init(target: NativeTarget, queue: [NativeQueueItem] = [], loseReply: Bool = false) {
+    init(target: NativeTarget, queue: [NativeQueueItem] = [], loseReply: Bool = false, denySkill: Bool = false) {
         self.target = target
         self.queue = queue
         self.loseReply = loseReply
+        self.denySkill = denySkill
     }
 
     func exchange(_ request: Data, id: String,
@@ -242,7 +349,9 @@ private actor ComposerPeer: NativeHostTransport {
         if ["hello", "snapshot"].contains(input.op) {
             let agent = NativeAgent(target: target, name: "Orchestrator", role: "orchestrator", provider: "codex",
                                     state: "busy", queue: queue)
-            let provider = NativeProviderInfo(id: "codex", state: "connected", models: ["fixture-model"])
+            var provider = NativeProviderInfo(id: "codex", state: "connected", models: ["fixture-model"])
+            provider.account = "fixture"
+            provider.version = "1"
             let snapshot = NativeHostSnapshot(ownerID: target.ownerID, homeID: target.homeID, cursor: UInt64(writes.count),
                                               service: "foreground", readOnly: false, observedAtMs: 1,
                                               agents: [agent], providers: [provider])
@@ -251,6 +360,12 @@ private actor ComposerPeer: NativeHostTransport {
         } else {
             writes.append(input)
             if loseReply { throw NativeHostError.disconnected }
+            if denySkill {
+                reply["type"] = "error"
+                reply["code"] = "invalid_state"
+                reply["message"] = "The selected skill changed. Remove it or choose it again."
+                return try JSONSerialization.data(withJSONObject: reply)
+            }
             if let index = queue.firstIndex(where: { $0.id == input.itemID }) {
                 let old = queue[index]
                 queue[index] = NativeQueueItem(id: "updated", text: input.text ?? old.text, held: false,

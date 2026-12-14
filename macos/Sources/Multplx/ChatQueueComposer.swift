@@ -48,9 +48,8 @@ struct ChatQueueComposer: View {
                 HStack {
                     ProgressView().controlSize(.small)
                     Text("Pending · \(agent.name) · \(message.text)").lineLimit(1)
-                    if !message.attachments.isEmpty {
-                        Label("\(message.attachments.count)", systemImage: "paperclip")
-                    }
+                    attachments(skill: message.attachments.first(where: \.isSkill)?.name,
+                                total: message.attachments.count)
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("composer-pending")
@@ -103,6 +102,16 @@ struct ChatQueueComposer: View {
         }
     }
 
+    @ViewBuilder private func attachments(skill: String?, total: Int) -> some View {
+        if let skill {
+            Label(skill, systemImage: "book.closed")
+                .font(.caption).lineLimit(1).frame(maxWidth: 120)
+                .accessibilityLabel("Skill \(skill)")
+        }
+        let files = total - (skill == nil ? 0 : 1)
+        if files > 0 { Label("\(files)", systemImage: "paperclip") }
+    }
+
     private func queue(_ agent: NativeAgent, drafts: ChatDrafts, allowed: Bool) -> some View {
         let held = agent.queue.filter(\.held).count
         return VStack(alignment: .leading, spacing: 5) {
@@ -129,9 +138,9 @@ struct ChatQueueComposer: View {
                                 Text("\(index + 1)").monospacedDigit().foregroundStyle(.secondary)
                                 Text(verbatim: item.text).lineLimit(1).help(item.text)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                if !item.attachments.isEmpty {
-                                    Label("\(item.attachments.count)", systemImage: "paperclip")
-                                }
+                                let skill = item.attachments.first(where: ChatAttachment.isSkillReference)
+                                attachments(skill: skill.map { ChatAttachment(reference: $0).name },
+                                            total: item.attachments.count)
                                 if drafts.heldID == item.id {
                                     Text("Editing").foregroundStyle(.secondary)
                                 } else {

@@ -24,7 +24,11 @@ struct ChatAttachment: Identifiable, Equatable, Sendable {
     init(reference: String) {
         let hash = SHA256.hash(data: Data(reference.utf8))
         id = hash.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) }
-        name = "Saved attachment · " + id.uuidString.prefix(6)
+        if Self.isSkillReference(reference) {
+            name = Self.skillName(reference) ?? "Selected skill"
+        } else {
+            name = "Saved attachment · " + id.uuidString.prefix(6)
+        }
         url = nil
         isImage = false
         byteCount = 0
@@ -36,7 +40,12 @@ struct ChatAttachment: Identifiable, Equatable, Sendable {
         guard host.isReady, host.snapshot?.agents.contains(where: { $0.target == target }) == true else {
             throw ChatAttachmentError.recipientChanged
         }
-        if let reference { return reference }
+        if let reference {
+            if isSkill && Self.skillName(reference) == nil {
+                throw ChatFailure.unavailable("This skill changed. Remove it and choose it again in Skills.")
+            }
+            return reference
+        }
         guard let url, ChatAttachmentStore(home: host.home).validated(self) else { throw ChatAttachmentError.invalidFile }
         let payload = AddAttachment(target: target, path: url.path)
         let receipt: NativeReceipt = try await host.request("add_attachment", payload)
