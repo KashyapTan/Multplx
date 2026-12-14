@@ -26,6 +26,8 @@ struct SkillCatalog: Decodable, Sendable {
             }
         }
 
+        var controlID: String { "\(source)-\(name)-\(id)" }
+
         var providerNames: String { names(providers) }
         var nativeProviderNames: String { names(nativeProviders) }
 
@@ -45,6 +47,24 @@ struct SkillCatalog: Decodable, Sendable {
 
     var sources: [String] { Set(skills.map(\.sourceLabel)).sorted() }
     var enabledCount: Int { skills.filter { $0.available && $0.enabled }.count }
+
+    /// Resolve namesakes against the full inventory so narrowing the search
+    /// never changes the label for an individual skill.
+    var checkoutLabels: [String: String] {
+        let projects = skills.filter { $0.source == "project" && $0.project != nil }
+        let groups = Dictionary(grouping: projects) { skill in
+            skill.name + "/" + WorkspaceLocation.label(skill.project ?? "")
+        }
+        var labels = [String: String]()
+        for group in groups.values {
+            for skill in group {
+                guard let path = skill.project else { continue }
+                let leaf = WorkspaceLocation.label(path)
+                labels[skill.id] = group.count == 1 ? leaf : WorkspaceLocation.distinguish(leaf, id: skill.id)
+            }
+        }
+        return labels
+    }
 
     enum Action: Equatable {
         case list, add(URL), set(String, Bool)
@@ -92,8 +112,11 @@ struct SkillCatalog: Decodable, Sendable {
     private let environment: [String: String]
     private var loadedHome: URL?
     private var request: UUID?
-    private(set) var catalog: SkillCatalog?
+    private(set) var catalog: SkillCatalog? {
+        didSet { checkoutLabels = catalog?.checkoutLabels ?? [:] }
+    }
     private(set) var error: String?
+    private(set) var checkoutLabels = [String: String]()
     var search = ""
     var source: String?
     var filter = Filter.all

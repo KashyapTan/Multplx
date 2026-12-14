@@ -39,6 +39,7 @@ struct SkillsSettings: View {
                 if let message = model.error {
                     AstraLabel(message, icon: "circle-alert")
                         .font(.system(size: 13)).lineLimit(3).textSelection(.enabled)
+                        .accessibilityIdentifier("skills-error")
                         .help(message).padding(12).astraCard()
                 }
                 if let catalog = model.catalog {
@@ -82,7 +83,7 @@ struct SkillsSettings: View {
 
     private func scope(_ catalog: SkillCatalog) -> some View {
         HStack(spacing: 6) {
-            Text("Enabled skills are available to the orchestrator and subagents on their next launch. Usage varies by task.")
+            Text("Choose skills for the orchestrator and subagents. At launch, availability depends on the assignment, checkout and provider settings.")
                 .fixedSize(horizontal: false, vertical: true)
             Button { showNotice.toggle() } label: {
                 AstraIcon("circle-info").frame(width: 24, height: 24).contentShape(Rectangle())
@@ -93,6 +94,7 @@ struct SkillsSettings: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("How skills work").fontWeight(.semibold)
                     Text("Multplx looks for skills in the workspace, ~/.agents/skills, registered projects and provider folders.")
+                    Text("This list covers all projects. Agents decide when to use eligible skills.")
                     Text(verbatim: catalog.notice)
                     Text("Turning a skill off here keeps its files intact. Providers can still find it independently.")
                 }.fixedSize(horizontal: false, vertical: true).padding(16).frame(width: 340).astraPanel()
@@ -116,12 +118,12 @@ struct SkillsSettings: View {
                 ForEach(catalog.sources, id: \.self) { source in
                     Text(verbatim: source).tag(Optional(source))
                 }
-            }.labelsHidden().frame(width: 126)
+            }.labelsHidden().accessibilityIdentifier("skills-source").frame(width: 126)
             Picker("Availability", selection: $model.filter) {
                 ForEach(SkillsSettingsModel.Filter.allCases, id: \.self) { filter in
                     Text(filter.rawValue).tag(filter)
                 }
-            }.labelsHidden().frame(width: 120)
+            }.labelsHidden().accessibilityIdentifier("skills-availability").frame(width: 120)
         }
     }
 
@@ -155,7 +157,7 @@ struct SkillsSettings: View {
             }.foregroundStyle(AstraStyle.muted).padding(22).frame(maxWidth: .infinity)
         }
         ForEach(skills) { skill in
-            SkillSettingsRow(skill: skill, pasteboard: pasteboard, busy: model.busy) { enabled in
+            SkillSettingsRow(skill: skill, checkout: model.checkoutLabels[skill.id], pasteboard: pasteboard, busy: model.busy) { enabled in
                 Task { await model.run(home: home, action: .set(skill.id, enabled)) }
             }
             if skill.id != skills.last?.id { Divider().padding(.horizontal, 14) }
@@ -165,10 +167,12 @@ struct SkillsSettings: View {
 
 private struct SkillSettingsRow: View {
     let skill: SkillCatalog.Skill
+    let checkout: String?
     let pasteboard: NSPasteboard
     let busy: Bool
     let setEnabled: @MainActor @Sendable (Bool) -> Void
     @State private var expanded = false
+    private var title: String { checkout.map { skill.name + " · " + $0 } ?? skill.name }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -184,12 +188,15 @@ private struct SkillSettingsRow: View {
                 }
                 .buttonStyle(.plain).astraSelection(false)
                 .multilineTextAlignment(.leading)
+                .accessibilityIdentifier("skills-row-" + skill.controlID)
+                .accessibilityValue(expanded ? "Expanded" : "Collapsed")
                 .accessibilityHint(expanded ? "Hide skill details" : "Show skill details")
-                WorkspacePathButton(path: skill.path, actionLabel: "Copy \(skill.name) path", pasteboard: pasteboard)
-                Toggle("Enable \(skill.name)", isOn: Binding(get: { skill.enabled && skill.available }, set: { setEnabled($0) }))
+                WorkspacePathButton(path: skill.path, actionLabel: "Copy \(title) path", pasteboard: pasteboard)
+                Toggle("Enable \(title)", isOn: Binding(get: { skill.enabled && skill.available }, set: { setEnabled($0) }))
                     .labelsHidden().toggleStyle(SkillSwitchStyle()).disabled(!skill.available || busy)
-                    .accessibilityLabel("Enable \(skill.name) from \(skill.sourceLabel)")
-                    .help(skill.available ? "Offer \(skill.name) on managed launches" : skill.reason)
+                    .accessibilityIdentifier("skills-toggle-" + skill.controlID)
+                    .accessibilityLabel("Enable \(title) from \(skill.sourceLabel)")
+                    .help(skill.available ? "Offer \(title) on eligible assignments at next launch" : skill.reason)
             }
             if expanded { details.padding(.leading, 30).padding(.bottom, 6) }
         }.padding(.leading, 8).padding(.trailing, 16).padding(.vertical, 7)
@@ -197,7 +204,7 @@ private struct SkillSettingsRow: View {
 
     private var summary: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: skill.name).fontWeight(.semibold).lineLimit(expanded ? nil : 1)
+            Text(verbatim: title).fontWeight(.semibold).lineLimit(expanded ? nil : 1).truncationMode(.middle)
             if !skill.description.isEmpty {
                 Text(verbatim: skill.description).font(.system(size: 13)).foregroundStyle(AstraStyle.muted)
                     .lineLimit(expanded ? nil : 2)
@@ -215,7 +222,7 @@ private struct SkillSettingsRow: View {
     private var details: some View {
         VStack(alignment: .leading, spacing: 6) {
             if skill.available && !skill.providers.isEmpty {
-                AstraLabel((skill.enabled ? "Offered at launch · " : "Available if enabled · ") + skill.providerNames,
+                AstraLabel((skill.enabled ? "Eligible providers · " : "Eligible providers if enabled · ") + skill.providerNames,
                            icon: "network")
             }
             if !skill.nativeProviders.isEmpty {
@@ -224,10 +231,10 @@ private struct SkillSettingsRow: View {
             if skill.source == "global" {
                 Text("Discovered in ~/.agents/skills.")
             } else if skill.source == "project" {
-                if let project = skill.project {
+                if let project = skill.project, let checkout {
                     HStack {
-                        Text("Only in the \(WorkspaceLocation.label(project)) checkout")
-                        WorkspacePathButton(path: project, actionLabel: "Copy checkout path", pasteboard: pasteboard)
+                        Text("Only for assignments in the \(checkout) checkout")
+                        WorkspacePathButton(path: project, actionLabel: "Copy \(checkout) checkout path", pasteboard: pasteboard)
                     }
                 } else {
                     Text("Only applies to agents working in this checkout.")
