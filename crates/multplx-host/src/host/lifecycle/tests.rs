@@ -71,6 +71,7 @@ fn fixture() -> (TempDir, Host, Target, Target) {
         "fixture".into(),
         setup::Account {
             identity: "verified".into(),
+            digest: "fixture".into(),
             ..Default::default()
         },
     );
@@ -148,8 +149,14 @@ fn end_pauses_only_the_selected_chat_and_reopens_the_same_thread() {
             .paused()
     );
     assert!(
-        host.handle(&request("resume", Command::Resume { target: current }))
-            .is_ok()
+        host.handle(&request(
+            "resume",
+            Command::Resume {
+                target: current,
+                account: None
+            }
+        ))
+        .is_ok()
     );
     assert!(host.runs.is_empty());
 }

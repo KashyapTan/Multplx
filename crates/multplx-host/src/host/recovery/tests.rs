@@ -235,9 +235,25 @@ fn approval_loss_preserves_uncertainty_without_replaying_or_retargeting() {
     assert_ne!(fresh.attempt_id, lost.attempt_id);
     assert!(fresh.session_id.is_none() && fresh.turn_id.is_none());
     assert!(host.runs.is_empty());
+    let mut connected = host.store.state().clone();
+    connected.providers.insert(
+        "codex".into(),
+        setup::Account {
+            identity: "verified".into(),
+            digest: "fixture".into(),
+            ..Default::default()
+        },
+    );
+    host.store.commit(connected).unwrap();
     assert!(
-        host.handle(&req("continue", Command::Resume { target: fresh }))
-            .is_ok()
+        host.handle(&req(
+            "continue",
+            Command::Resume {
+                target: fresh,
+                account: Some("verified".into())
+            }
+        ))
+        .is_ok()
     );
     assert!(host.store.state().chats[MAIN].queue.ready());
     assert!(host.runs.is_empty());

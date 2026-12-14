@@ -1,0 +1,294 @@
+use super::*;
+use serde_json::json;
+use tempfile::TempDir;
+
+fn request(id: &str, command: Command) -> Request {
+    Request {
+        v: VERSION,
+        id: id.into(),
+        command,
+    }
+}
+
+fn setup() -> (TempDir, Host, Target) {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut host = Host::open(&tmp.path().join("workspace")).unwrap();
+    assert!(host.handle(&request("hello", Command::Hello)).is_ok());
+    let parent = host.store.state().chats[MAIN].agent.target.clone();
+    (tmp, host, parent)
+}
+
+fn account(identity: &str) -> Account {
+    Account {
+        identity: identity.into(),
+        digest: "fixture".into(),
+        models: vec!["default".into(), "explicit".into(), "preferred".into()],
+        ..Account::default()
+    }
+}
+
+fn item(id: &str) -> BatchItem {
+    BatchItem {
+        id: id.into(),
+        name: id.into(),
+        role: "researcher".into(),
+        provider: "codex".into(),
+        model: "explicit".into(),
+        project_id: None,
+        text: "Research the dates".into(),
+        hold_seconds: 0,
+    }
+}
+
+fn resume(target: &Target, expected: Option<&str>) -> Command {
+    Command::Resume {
+        target: target.clone(),
+        account: expected.map(String::from),
+    }
+}
+
+fn send(target: &Target, mode: BusyMode) -> Command {
+    Command::Send {
+        target: target.clone(),
+        text: "Review".into(),
+        mode,
+        attachments: vec![],
+    }
+}
+
+fn reject(host: &mut Host, id: &str, command: Command, reason: &str) {
+    let cursor = host.store.cursor();
+    let req = request(id, command);
+    let Err(Fault(_, message)) = host.handle(&req) else {
+        panic!("unexpected acceptance for {id}")
+    };
+    assert_eq!(message, reason);
+    assert_eq!(host.store.cursor(), cursor);
+    assert!(
+        host.store
+            .lookup(&format!("app:{id}"), &req)
+            .unwrap()
+            .is_none()
+    );
+    assert!(host.runs.is_empty());
+}
+
+#[test]
+fn explicit_and_role_models_keep_the_verified_account_before_first_ready() {
+    let (_tmp, mut host, parent) = setup();
+    settings::execute(&host.home, &host.home.join("artifacts/providers"), &[],
+        &SettingsAction::SaveModels {
+            defaults: json!({"researcher":{"harness":"codex","model":"preferred","effort":"medium"}}),
+            expected: json!({}),
+        }).unwrap();
+    let explicit = item("explicit");
+    let role = BatchItem {
+        provider: String::new(),
+        model: String::new(),
+        ..item("role")
+    };
+    let mut state = host.store.state().clone();
+    state.providers.insert("codex".into(), account("A"));
+    host.store.commit(state).unwrap();
+    let batch = request(
+        "batch",
+        Command::Batch {
+            target: parent.clone(),
+            items: vec![explicit, role],
+        },
+    );
+    let accepted = host.handle(&batch).unwrap_or_else(|e| panic!("{}", e.1));
+    let mut state = host.store.state().clone();
+    let targets = ["explicit", "role"].map(|task| {
+        state
+            .chats
+            .values()
+            .find(|c| c.agent.target.task_id == task)
+            .unwrap()
+            .agent
+            .target
+            .clone()
+    });
+    for (target, model) in targets.iter().zip(["explicit", "preferred"]) {
+        let chat = state.chat(target).unwrap();
+        assert_eq!(chat.agent.requested_model.as_deref(), Some(model));
+        assert!(chat.agent.target.session_id.is_none() && chat.execution.is_none());
+        assert_eq!(chat.account.as_deref(), Some("A"));
+        chat.queue.recover(); // Same hold used by SignOut before removing A.
+    }
+    state.providers.insert("codex".into(), account("B"));
+    let before = host.store.commit(state).unwrap();
+    assert_eq!(host.handle(&batch).ok(), Some(accepted));
+    assert_eq!(host.store.cursor(), before);
+    for target in &targets {
+        let state = host.store.state();
+        let chat = &state.chats[&target.conversation_id];
+        assert_eq!(chat.launch_account(state).err(), Some(ORIGINAL));
+        assert_eq!(chat.project(state).reason.as_deref(), Some(ORIGINAL));
+        for expected in [None, Some("B")] {
+            reject(&mut host, "resume", resume(target, expected), ORIGINAL);
+        }
+        assert!(
+            host.store.state().chats[&target.conversation_id]
+                .queue
+                .paused()
+        );
+    }
+    reject(
+        &mut host,
+        "stale",
+        Command::Batch {
+            target: parent,
+            items: vec![item("third")],
+        },
+        "The parent provider account changed. Reconnect before delegating.",
+    );
+    let mut state = host.store.state().clone();
+    assert_eq!(state.chats.len(), 3);
+    assert_eq!(state.tree.active(), 0);
+    state.providers.insert("codex".into(), account("A"));
+    host.store.commit(state).unwrap();
+    for target in &targets {
+        assert!(
+            host.handle(&request(&target.task_id, resume(target, Some("A"))))
+                .is_ok()
+        );
+        let state = host.store.state();
+        let chat = &state.chats[&target.conversation_id];
+        assert!(chat.queue.ready());
+        assert_eq!(chat.launch_account(state).unwrap().identity, "A");
+    }
+}
+
+#[test]
+fn offline_assignments_need_explicit_confirmation_of_the_current_account() {
+    let (_tmp, mut host, parent) = setup();
+    let mut state = host.store.state().clone();
+    let target = state
+        .batch(&host.home, &parent, "batch", &[item("offline")])
+        .unwrap()
+        .remove(0);
+    host.store.commit(state.clone()).unwrap();
+    reject(&mut host, "offline", resume(&target, None), CONNECT);
+    state.providers.insert("codex".into(), account("B"));
+    host.store.commit(state).unwrap();
+    let state = host.store.state();
+    let chat = &state.chats[&target.conversation_id];
+    assert_eq!(chat.launch_account(state).err(), Some(REVIEW));
+    let agent = chat.project(state);
+    assert!(agent.paused);
+    assert_eq!(agent.state, "interrupted");
+    assert_eq!(agent.reason.as_deref(), Some(REVIEW));
+    reject(&mut host, "missing", resume(&target, None), REVIEW);
+    reject(&mut host, "wrong", resume(&target, Some("A")), REVIEW);
+    reject(&mut host, "another", send(&target, BusyMode::Queue), REVIEW);
+    let req = request("confirmed", resume(&target, Some("B")));
+    let wire = serde_json::to_vec(&req).unwrap();
+    assert_eq!(Request::decode(&wire).unwrap(), req);
+    assert!(host.handle(&req).is_ok());
+    let state = host.store.state();
+    let chat = &state.chats[&target.conversation_id];
+    assert_eq!(chat.launch_account(state).unwrap().identity, "B");
+    assert!(chat.queue.ready());
+}
+
+#[test]
+fn paused_edit_never_retargets_an_accepted_queue() {
+    let (_tmp, mut host, target) = setup();
+    let mut state = host.store.state().clone();
+    state.providers.insert("codex".into(), account("A"));
+    host.store.commit(state).unwrap();
+    assert!(
+        host.handle(&request("save", send(&target, BusyMode::Queue)))
+            .is_ok()
+    );
+    let mut state = host.store.state().clone();
+    let chat = state.chat(&target).unwrap();
+    assert_eq!(chat.account.as_deref(), Some("A"));
+    chat.queue.recover();
+    let item_id = chat.queue.items()[0].id.clone();
+    state.providers.insert("codex".into(), account("B"));
+    host.store.commit(state).unwrap();
+    assert!(
+        host.handle(&request(
+            "hold",
+            Command::Hold {
+                target: target.clone(),
+                item_id
+            }
+        ))
+        .is_ok()
+    );
+    let item_id = host.store.state().chats[MAIN].queue.items()[0].id.clone();
+    assert!(
+        host.handle(&request(
+            "edit",
+            Command::Edit {
+                target: target.clone(),
+                item_id,
+                text: "Revised".into(),
+                attachments: vec![],
+            }
+        ))
+        .is_ok()
+    );
+    let chat = &host.store.state().chats[MAIN];
+    assert_eq!(chat.queue.items()[0].text, "Revised");
+    assert!(chat.queue.paused());
+    assert_eq!(chat.account.as_deref(), Some("A"));
+    reject(&mut host, "rebind", resume(&target, Some("B")), ORIGINAL);
+}
+
+#[test]
+fn fresh_usage_denial_rejects_work_before_steer_can_interrupt() {
+    let (_tmp, mut host, mut target) = setup();
+    let mut state = host.store.state().clone();
+    state.providers.insert("codex".into(), account("A"));
+    host.store.commit(state).unwrap();
+    assert!(
+        host.handle(&request("first", send(&target, BusyMode::Queue)))
+            .is_ok()
+    );
+    let mut state = host.store.state().clone();
+    let chat = state.chat(&target).unwrap();
+    let Some(QueueEffect::Start { turn_id, .. }) = chat.queue.release().unwrap() else {
+        panic!()
+    };
+    chat.queue
+        .observe(
+            &turn_id,
+            TurnEvent::Started {
+                provider_turn_id: "busy".into(),
+            },
+        )
+        .unwrap();
+    target.turn_id = Some("busy".into());
+    chat.agent.target = target.clone();
+    state.tree.update_target(&target).unwrap();
+    state.providers.get_mut("codex").unwrap().usage = Some(AccountUsage {
+        observed_at_ms: now(),
+        allowed: Some(false),
+        primary: None,
+        secondary: None,
+        primary_reset_at: None,
+        secondary_reset_at: None,
+        primary_minutes: None,
+        secondary_minutes: None,
+    });
+    host.store.commit(state).unwrap();
+    reject(&mut host, "steer", send(&target, BusyMode::Steer), DENIED);
+    reject(&mut host, "queue", send(&target, BusyMode::Queue), DENIED);
+    reject(
+        &mut host,
+        "batch",
+        Command::Batch {
+            target,
+            items: vec![item("denied")],
+        },
+        DENIED,
+    );
+    let state = host.store.state();
+    assert_eq!(state.chats.len(), 1);
+    assert_eq!(state.chats[MAIN].queue.state(), "busy");
+    assert!(state.chats[MAIN].queue.items().is_empty());
+}

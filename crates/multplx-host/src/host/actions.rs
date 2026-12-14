@@ -112,51 +112,56 @@ impl State {
             .get(&parent.conversation_id)
             .filter(|c| c.agent.target == *parent)
             .ok_or("Parent assignment changed.")?;
+        let parent_account = self.verified_account(&source.agent.provider);
+        if source.account.is_some()
+            && source.account.as_ref() != parent_account.map(|a| &a.identity)
+        {
+            return Err("The parent provider account changed. Reconnect before delegating.".into());
+        }
         let mut items = items.to_owned();
-        let mut accounts = vec![None; items.len()];
-        if items
+        let defaults = items
             .iter()
             .any(|item| item.provider.is_empty() || item.model.is_empty())
-        {
-            let defaults = settings::defaults(home)?;
-            for (item, bound) in items.iter_mut().zip(&mut accounts) {
+            .then(|| settings::defaults(home))
+            .transpose()?;
+        let mut accounts = Vec::with_capacity(items.len());
+        for item in &mut items {
+            if let Some(defaults) = &defaults {
                 let choice = settings::assignment(
-                    &defaults,
+                    defaults,
                     &item.role,
                     &item.provider,
                     &item.model,
                     &source.agent.provider,
                 );
                 item.provider = choice.provider;
-                if let Some(model) = choice.model {
-                    item.model = model;
-                    continue;
-                }
-                // The provider probe pins its declared default at index zero.
-                // Never substitute another provider's model or another account.
-                let account = self
-                    .providers
-                    .get(&item.provider)
-                    .filter(|a| !a.identity.is_empty() && !a.digest.is_empty())
-                    .ok_or("Connect the selected provider to use its default model.")?;
-                if item.provider == source.agent.provider
-                    && source
-                        .account
-                        .as_ref()
-                        .is_some_and(|id| *id != account.identity)
-                {
-                    return Err(
-                        "The parent provider account changed. Reconnect before delegating.".into(),
-                    );
-                }
+                item.model = choice.model.unwrap_or_default();
+            }
+            // Bind independently of how the model was selected, including
+            // explicit choices and saved role preferences.
+            let account = self.verified_account(&item.provider);
+            if let Some(account) = account {
+                account.check_usage()?;
+            }
+            if item.model.is_empty() {
                 item.model = account
+                    .ok_or("Connect the selected provider to use its default model.")?
                     .models
                     .first()
                     .filter(|model| !model.is_empty())
                     .ok_or("Choose a verified model for the selected provider.")?
                     .clone();
-                *bound = Some(account.identity.clone());
             }
+            accounts.push(account.map(|a| a.identity.clone()));
+        }
+        // A fresh main conversation can launch its first batch from the UI.
+        // Its eventual routed reports must stay with that same account.
+        if source.account.is_none()
+            && source.queue.items().is_empty()
+            && let Some(account) = parent_account
+        {
+            let identity = account.identity.clone();
+            self.chat(parent)?.account = Some(identity);
         }
         let targets = self.tree.batch(parent, id, &items, now())?;
         self.projects.bind_batch(home, &targets, &items)?;

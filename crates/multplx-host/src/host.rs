@@ -21,6 +21,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+mod accounts;
 mod actions;
 mod inspection;
 mod lifecycle;
@@ -224,6 +225,7 @@ impl Chat {
                 }
             });
         }
+        self.project_account(state, &mut agent);
         agent
     }
 
@@ -707,6 +709,7 @@ impl Host {
                 setup = true;
             }
             command => {
+                next.check_intake(cid, command)?;
                 match command {
                     Command::Send {
                         text,

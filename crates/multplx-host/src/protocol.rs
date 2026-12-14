@@ -57,6 +57,8 @@ pub enum Command {
     },
     Resume {
         target: Target,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
     },
     Hold {
         target: Target,
@@ -326,7 +328,7 @@ impl Command {
             Self::Hello | Self::Snapshot => None,
             Self::Send { target, .. }
             | Self::Stop { target }
-            | Self::Resume { target }
+            | Self::Resume { target, .. }
             | Self::Hold { target, .. }
             | Self::Edit { target, .. }
             | Self::CancelEdit { target, .. }
@@ -730,6 +732,10 @@ impl Request {
                 identifier(provider)?;
                 identifier(account)?;
             }
+            Command::Resume {
+                account: Some(account),
+                ..
+            } => identifier(account)?,
             Command::CancelLogin { connect_id, .. } => identifier(connect_id)?,
             Command::Batch { items, .. } | Command::InspectBatch { items, .. } => {
                 if let Command::InspectBatch {

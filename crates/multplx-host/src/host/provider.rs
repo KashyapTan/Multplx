@@ -300,7 +300,7 @@ impl Host {
                     && state.upgrades.blocked(&a.provider).is_none()
                     && chat.execution.is_none()
                     && !state.timing.active(&a.target)
-                    && state.providers.get(&a.provider).is_some_and(|p| {
+                    && chat.launch_account(state).is_ok_and(|p| {
                         self.registry.digest(&a.provider).ok().as_ref() == Some(&p.digest)
                     })
                     && state
@@ -364,10 +364,7 @@ impl Host {
             return Err("Stopped before launch".to_owned().into());
         }
         let agent = &chat.agent;
-        let account = state
-            .providers
-            .get(&agent.provider)
-            .ok_or("Reconnect the provider.".to_owned())?;
+        let account = chat.launch_account(state).map_err(str::to_owned)?;
         let role = &agent.role;
         let mut snapshot = self.snapshot();
         for provider in &mut snapshot.providers {
@@ -377,15 +374,6 @@ impl Host {
             provider.usage = None;
         }
         let mut instructions = tools::instructions(&snapshot, target, &state.tree.brief(target)?)?;
-        if chat
-            .account
-            .as_ref()
-            .is_some_and(|previous| previous != &account.identity)
-        {
-            return Err("The saved session belongs to another provider account."
-                .to_owned()
-                .into());
-        }
         if chat
             .queue
             .active()
@@ -543,6 +531,7 @@ impl Host {
                         || !servers_ready
                         || attachments.is_err()
                         || chat.queue.state() == "stopping"
+                        || chat.launch_account(&state).is_err()
                         || run.seen_account.as_ref() != Some(&account.identity)
                         || target
                             .session_id
@@ -580,9 +569,7 @@ impl Host {
                             .verify_dependencies(&state.tree, &state.projects, &target)?;
                         state.projects.checkout(&target)?;
                         let attachments = attachments?;
-                        let identity = account.identity.clone();
                         let chat = state.chat(&target)?;
-                        chat.account = Some(identity);
                         chat.agent.target.session_id = Some(session);
                         chat.agent.actual_model = Some(model.clone());
                         let execution = chat.record()?;
