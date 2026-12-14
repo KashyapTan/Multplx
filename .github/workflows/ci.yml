@@ -23,7 +23,8 @@ jobs:
       fail-fast: false
       matrix:
         ui: [workspace, chat]
-    timeout-minutes: 30
+    # Workspace runs SwiftPM and the five isolated Settings journeys before exporting UI results.
+    timeout-minutes: ${{ matrix.ui == 'workspace' && 40 || 30 }}
     env:
       NATIVE_BUILD_CACHE_PATHS: |
         ~/.cargo/registry

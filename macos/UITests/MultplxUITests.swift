@@ -468,7 +468,7 @@ class WorkspaceUITestCase: XCTestCase {
         let root = try settingsRoot(pane)
         let user = root + "/user"
         let workspace = root + "/data/multplx/home"
-        return try launch(demo: false, extraEnvironment: [
+        let app = try launch(demo: false, extraEnvironment: [
             "HOME": user, "CFFIXED_USER_HOME": user,
             "PATH": root + "/bin:/usr/bin:/bin:/usr/sbin:/sbin",
             "XDG_BIN_HOME": root + "/bin", "XDG_CONFIG_HOME": root + "/config",
@@ -477,6 +477,36 @@ class WorkspaceUITestCase: XCTestCase {
             "MX_MACOS_EXECUTABLE": root + "/bin/mx", "MX_HOME": workspace,
             "MX_TEST_CHAT_HOME": workspace, "MX_TEST_CHAT_ROOT": root
         ])
+        let composer = app.windows["Multplx"].descendants(matching: .any)
+            .matching(identifier: "chat-composer").firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 20))
+        return app
+    }
+
+    @MainActor
+    func chooseSettingsItem(_ name: String, in directory: String, app: XCUIApplication) {
+        let open = app.buttons.matching(identifier: "OKButton").firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 8))
+        // As in the composer picker, make the target row visible even in column view.
+        let options = app.descendants(matching: .any).matching(identifier: "View Options").firstMatch
+        if options.exists, options.label.localizedCaseInsensitiveContains("column") {
+            options.click()
+            let list = options.descendants(matching: .menuItem).matching(
+                NSPredicate(format: "identifier == %@ OR title == %@", "cmdViewAsList:", "List")
+            ).firstMatch
+            XCTAssertTrue(list.waitForExistence(timeout: 5))
+            list.click()
+        }
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        app.typeText(directory)
+        app.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
+        let file = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label == %@ OR value == %@", name, name)
+        ).firstMatch
+        XCTAssertTrue(file.waitForExistence(timeout: 8))
+        file.click()
+        open.click()
+        XCTAssertTrue(open.waitForNonExistence(timeout: 8))
     }
 
     @MainActor

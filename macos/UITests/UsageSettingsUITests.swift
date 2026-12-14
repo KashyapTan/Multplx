@@ -52,12 +52,12 @@ extension MultplxUITests {
 
         let choose = sheet.buttons["usage-cursor-import"]
         choose.click()
-        chooseUsageCSV("mismatch.csv", in: exports, app: app)
+        chooseSettingsItem("mismatch.csv", in: exports, app: app)
         let error = sheet.staticTexts["Couldn’t import Cursor usage. Choose a dashboard CSV with activity in the last 90 days."]
         XCTAssertTrue(error.waitForExistence(timeout: 8))
         XCTAssertTrue(empty.exists)
         choose.click()
-        chooseUsageCSV("dashboard.csv", in: exports, app: app)
+        chooseSettingsItem("dashboard.csv", in: exports, app: app)
         expectTokens(36_000)
         XCTAssertFalse(error.exists)
         XCTAssertEqual(sheet.buttons["Reported cost"].value as? String, "$0.35")
@@ -67,31 +67,5 @@ extension MultplxUITests {
         clear.click()
         XCTAssertTrue(empty.waitForExistence(timeout: 5))
         XCTAssertFalse(clear.exists)
-    }
-
-    @MainActor
-    private func chooseUsageCSV(_ name: String, in directory: String, app: XCUIApplication) {
-        let open = app.buttons.matching(identifier: "OKButton").firstMatch
-        XCTAssertTrue(open.waitForExistence(timeout: 8))
-        // As in the composer picker, make the target row visible even in column view.
-        let options = app.descendants(matching: .any).matching(identifier: "View Options").firstMatch
-        if options.exists, options.label.localizedCaseInsensitiveContains("column") {
-            options.click()
-            let list = options.descendants(matching: .menuItem).matching(
-                NSPredicate(format: "identifier == %@ OR title == %@", "cmdViewAsList:", "List")
-            ).firstMatch
-            XCTAssertTrue(list.waitForExistence(timeout: 5))
-            list.click()
-        }
-        app.typeKey("g", modifierFlags: [.command, .shift])
-        app.typeText(directory)
-        app.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
-        let file = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label == %@ OR value == %@", name, name)
-        ).firstMatch
-        XCTAssertTrue(file.waitForExistence(timeout: 8))
-        file.click()
-        open.click()
-        XCTAssertTrue(open.waitForNonExistence(timeout: 8))
     }
 }

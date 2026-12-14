@@ -55,7 +55,7 @@ extension MultplxUITests {
 
         click("Add project")
         click("Browse…")
-        chooseProjectDirectory("store-api", under: root, in: app)
+        chooseSettingsItem("store-api", in: root, app: app)
         XCTAssertEqual(input.value as? String, root + "/store-api")
         click("Register")
         XCTAssertTrue(sheet.staticTexts["2 registered"].waitForExistence(timeout: 10))
@@ -120,32 +120,5 @@ extension MultplxUITests {
         XCTAssertTrue(sheet.staticTexts["2 registered"].exists)
         click("Done")
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
-    }
-
-    @MainActor
-    private func chooseProjectDirectory(_ name: String, under root: String, in app: XCUIApplication) {
-        // runModal() presents the open panel as its own window above the settings sheet.
-        let open = app.buttons["OKButton"]
-        XCTAssertTrue(open.waitForExistence(timeout: 8))
-        // Go to Folder can leave the target off screen in column view.
-        let viewOptions = app.descendants(matching: .any).matching(identifier: "View Options").firstMatch
-        if viewOptions.exists, viewOptions.label.localizedCaseInsensitiveContains("column") {
-            viewOptions.click()
-            let list = viewOptions.descendants(matching: .menuItem).matching(
-                NSPredicate(format: "identifier == %@ OR title == %@", "cmdViewAsList:", "List")
-            ).firstMatch
-            XCTAssertTrue(list.waitForExistence(timeout: 5))
-            list.click()
-        }
-        app.typeKey("g", modifierFlags: [.command, .shift])
-        app.typeText(root)
-        app.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
-        let folder = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label == %@ OR value == %@", name, name)
-        ).firstMatch
-        XCTAssertTrue(folder.waitForExistence(timeout: 8))
-        folder.click()
-        open.click()
-        XCTAssertTrue(open.waitForNonExistence(timeout: 8))
     }
 }

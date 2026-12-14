@@ -8,7 +8,6 @@ extension MultplxUITests {
         let app = try launchSettings("models")
         let window = app.windows["Multplx"]
         let sheet = window.sheets.firstMatch
-        XCTAssertTrue(window.descendants(matching: .any)["chat-composer"].waitForExistence(timeout: 20))
 
         func openModels() {
             app.typeKey(",", modifierFlags: .command)

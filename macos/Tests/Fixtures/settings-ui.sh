@@ -18,6 +18,7 @@ for pane in models usage mcp skills projects; do
     "CODEX_HOME=$user/.codex" "CLAUDE_CONFIG_DIR=$user/.claude" "PI_CODING_AGENT_DIR=$user/.pi/agent"
   )
   if [[ $action == setup ]]; then
+    mkdir "$root"
     mkdir -p "$user/.codex"
     "${profile[@]}" /bin/bash "$app/Contents/Resources/RuntimeSetup.sh" install
     for tool in codex claude cursor-agent pi; do
@@ -31,9 +32,8 @@ for pane in models usage mcp skills projects; do
   )
   case "$action" in
     setup|verify)
-      if [[ -f "$script" ]]; then
-        (cd "$directory/../../.." && "${profile[@]}" /bin/bash "$script" "$action" "$fixture") || result=1
-      fi
+      echo "$action Settings fixture $pane"
+      (cd "$directory/../../.." && "${profile[@]}" /bin/bash "$script" "$action" "$fixture") || result=1
       ;;
     stop)
       if [[ -e "$workspace/state/.viz/server.run" ]]; then

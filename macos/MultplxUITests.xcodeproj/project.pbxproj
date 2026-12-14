@@ -44,6 +44,56 @@
 			path = ChatPresentationUITests.swift;
 			sourceTree = "<group>";
 		};
+		A00000000000000000000500 /* ModelsSettingsUITests.swift in Sources */ = {
+			isa = PBXBuildFile;
+			fileRef = A00000000000000000000501 /* ModelsSettingsUITests.swift */;
+		};
+		A00000000000000000000501 /* ModelsSettingsUITests.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = ModelsSettingsUITests.swift;
+			sourceTree = "<group>";
+		};
+		A00000000000000000000502 /* UsageSettingsUITests.swift in Sources */ = {
+			isa = PBXBuildFile;
+			fileRef = A00000000000000000000503 /* UsageSettingsUITests.swift */;
+		};
+		A00000000000000000000503 /* UsageSettingsUITests.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = UsageSettingsUITests.swift;
+			sourceTree = "<group>";
+		};
+		A00000000000000000000504 /* MCPSettingsUITests.swift in Sources */ = {
+			isa = PBXBuildFile;
+			fileRef = A00000000000000000000505 /* MCPSettingsUITests.swift */;
+		};
+		A00000000000000000000505 /* MCPSettingsUITests.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = MCPSettingsUITests.swift;
+			sourceTree = "<group>";
+		};
+		A00000000000000000000506 /* SkillsSettingsUITests.swift in Sources */ = {
+			isa = PBXBuildFile;
+			fileRef = A00000000000000000000507 /* SkillsSettingsUITests.swift */;
+		};
+		A00000000000000000000507 /* SkillsSettingsUITests.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = SkillsSettingsUITests.swift;
+			sourceTree = "<group>";
+		};
+		A00000000000000000000508 /* ProjectsSettingsUITests.swift in Sources */ = {
+			isa = PBXBuildFile;
+			fileRef = A00000000000000000000509 /* ProjectsSettingsUITests.swift */;
+		};
+		A00000000000000000000509 /* ProjectsSettingsUITests.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = ProjectsSettingsUITests.swift;
+			sourceTree = "<group>";
+		};
 		A00000000000000000000003 /* Info.plist */ = {
 			isa = PBXFileReference;
 			lastKnownFileType = text.plist.xml;
@@ -64,7 +114,9 @@
 		A00000000000000000000006 /* UITests */ = {
 			isa = PBXGroup;
 			children = (A00000000000000000000002, A00000000000000000000011,
-				A00000000000000000000013, A00000000000000000000015, A00000000000000000003);
+				A00000000000000000000013, A00000000000000000000015,
+				A00000000000000000000501, A00000000000000000000503, A00000000000000000000505,
+				A00000000000000000000507, A00000000000000000000509, A00000000000000000000003);
 			path = UITests;
 			sourceTree = "<group>";
 		};
@@ -77,7 +129,9 @@
 		A00000000000000000000008 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = (A00000000000000000000001, A00000000000000000000010, A00000000000000000000012, A00000000000000000000014);
+			files = (A00000000000000000000001, A00000000000000000000010, A00000000000000000000012, A00000000000000000000014,
+				A00000000000000000000500, A00000000000000000000502, A00000000000000000000504,
+				A00000000000000000000506, A00000000000000000000508);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		A00000000000000000000009 /* Frameworks */ = {

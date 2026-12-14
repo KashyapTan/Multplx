@@ -90,32 +90,17 @@ extension MultplxUITests {
         XCTAssertEqual(namesakes.count, 1)
         XCTAssertNotEqual(namesakes.firstMatch.label, eastLabel)
 
-        importSkillFolder("Original", from: root, in: app)
+        app.buttons["skills-add"].click()
+        chooseSettingsItem("Original", in: root + "/imports", app: app)
         let imported = matching("skills-row-custom-aaa-invoice-").firstMatch
         XCTAssertTrue(imported.waitForExistence(timeout: 10))
-        importSkillFolder("Conflict", from: root, in: app)
+        app.buttons["skills-add"].click()
+        chooseSettingsItem("Conflict", in: root + "/imports", app: app)
         let error = sheet.descendants(matching: .any).matching(identifier: "skills-error").firstMatch
         XCTAssertTrue(error.waitForExistence(timeout: 8))
         XCTAssertTrue(error.label.contains("without overwriting an existing skill"))
         XCTAssertTrue(imported.exists)
         sheet.buttons["Done"].click()
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
-    }
-
-    @MainActor
-    private func importSkillFolder(_ folder: String, from root: String, in app: XCUIApplication) {
-        app.buttons["skills-add"].click()
-        let confirm = app.buttons["OKButton"]
-        XCTAssertTrue(confirm.waitForExistence(timeout: 8))
-        app.typeKey("g", modifierFlags: [.command, .shift])
-        app.typeText(root + "/imports")
-        app.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
-        let selection = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label == %@ OR value == %@", folder, folder)
-        ).firstMatch
-        XCTAssertTrue(selection.waitForExistence(timeout: 8))
-        selection.click()
-        confirm.click()
-        XCTAssertTrue(confirm.waitForNonExistence(timeout: 8))
     }
 }
