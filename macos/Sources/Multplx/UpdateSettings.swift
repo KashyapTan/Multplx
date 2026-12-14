@@ -11,6 +11,12 @@ struct UpdateComponent: Decodable, Sendable, Identifiable {
     }
 
     var title: String { component == "app" ? "Multplx" : component.capitalized }
+    var needsAttention: Bool {
+        if candidate != nil || !actions.isEmpty { return true }
+        if state == "missing" && ["codex", "claude", "cursor"].contains(component) { return false }
+        return state != "current" || reason != nil
+    }
+
     var actions: [UpdateRequest.Action] {
         guard !expected.isEmpty else { return [] }
         var result: [UpdateRequest.Action] = []
@@ -54,33 +60,28 @@ struct UpdateSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            AstraSettingRow(title: "Installed components",
-                            detail: "Review changes before restoring access. Recovery keeps saved messages and held edits.") {
+            AstraSettingRow(title: "Installed software", detail: summary) {
                 Button("Check again") { Task { await check(.init(kind: "recheck")) } }
             }
             if busy { ProgressView().controlSize(.small) }
             if let message { Text(verbatim: message).textSelection(.enabled) }
-            ForEach(components) { item in
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text(item.title).fontWeight(.semibold)
-                        if let version = item.version { Text(verbatim: version) }
-                        Spacer()
-                        Text(item.state.capitalized).foregroundStyle(AstraStyle.muted)
-                    }
-                    if let candidate = item.candidate { Text("Detected version · \(candidate)") }
-                    if let reason = item.reason { Text(verbatim: reason).textSelection(.enabled) }
-                    if !item.actions.isEmpty {
-                        HStack {
-                            ForEach(item.actions) { action in
-                                Button(action.title) {
-                                    if action.kind == "defer" { Task { await check(action) } }
-                                    else { confirm = action }
-                                }
+            ForEach(components.filter(\.needsAttention)) { item in
+                componentRow(item).padding(14).astraCard()
+            }
+            let other = components.filter { !$0.needsAttention }
+            if !other.isEmpty {
+                DisclosureGroup("Versions and availability") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(other) { item in
+                            HStack {
+                                Text(item.title)
+                                Spacer()
+                                Text(verbatim: item.version ?? "Not installed").foregroundStyle(AstraStyle.muted)
                             }
-                        }.disabled(inspected != host.snapshot?.main?.target)
-                    }
-                }.padding(14).astraCard()
+                        }
+                    }.padding(.top, 10)
+                }
+                .accessibilityIdentifier("settings-update-versions")
             }
         }
         .disabled(busy || !host.isReady)
@@ -90,6 +91,38 @@ struct UpdateSettings: View {
                   message: Text("Multplx checks this version and any unfinished work before making changes. Saved messages stay in place."),
                   primaryButton: .default(Text(action.title)) { Task { await check(action) } },
                   secondaryButton: .cancel())
+        }
+    }
+
+    private var summary: String {
+        guard inspected == host.snapshot?.main?.target, !components.isEmpty else {
+            return busy ? "Checking versions…" : "Check again to review installed versions."
+        }
+        return components.contains(where: \.needsAttention)
+            ? "Review changes before restoring access."
+            : "No changes to review."
+    }
+
+    private func componentRow(_ item: UpdateComponent) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(item.title).fontWeight(.semibold)
+                if let version = item.version { Text(verbatim: version) }
+                Spacer()
+                Text(item.state.capitalized).foregroundStyle(AstraStyle.muted)
+            }
+            if let candidate = item.candidate { Text("Detected version · \(candidate)") }
+            if let reason = item.reason { Text(verbatim: reason).textSelection(.enabled) }
+            if !item.actions.isEmpty {
+                HStack {
+                    ForEach(item.actions) { action in
+                        Button(action.title) {
+                            if action.kind == "defer" { Task { await check(action) } }
+                            else { confirm = action }
+                        }
+                    }
+                }.disabled(inspected != host.snapshot?.main?.target)
+            }
         }
     }
 

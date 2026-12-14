@@ -108,8 +108,9 @@ struct LegacySettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            Divider()
             Text("Earlier workspaces").font(.headline)
-            Text("Inspect the original folder without changing it. Archived records stay separate from this workspace. No sessions, approvals or messages will resume.")
+            Text("Inspect a folder without changing it. Archived history stays separate and no work resumes.")
                 .foregroundStyle(.secondary)
             HStack {
                 Button(preview == nil ? "Inspect read-only…" : "Locate original…", action: choose)
@@ -141,14 +142,16 @@ struct LegacySettings: View {
                 }
             }
             if host.isReady {
-                HStack {
-                    TextField("Archive ID from report", text: $archiveID)
-                        .onChange(of: archiveID) { _, id in if status?.digest != id { status = nil } }
-                    Button("Check archive") {
-                        run(.init(kind: "legacy_status", digest: archiveID), target: host.snapshot?.main?.target)
-                    }
+                DisclosureGroup("Find an archive") {
+                    HStack {
+                        TextField("Archive ID from report", text: $archiveID)
+                            .onChange(of: archiveID) { _, id in if status?.digest != id { status = nil } }
+                        Button("Check archive") {
+                            run(.init(kind: "legacy_status", digest: archiveID), target: host.snapshot?.main?.target)
+                        }
                         .disabled(!LegacyAction.valid(archiveID))
-                }
+                    }.padding(.top, 8)
+                }.accessibilityIdentifier("settings-archive-lookup")
                 if let status, status.digest == archiveID {
                     Text(status.message)
                     if status.status == "archived" {

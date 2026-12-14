@@ -75,8 +75,10 @@ import Combine
         status(provider) == .connected ? ProviderAccount(info(provider)).models : []
     }
 
+    func notice(_ provider: ChatHarness) -> String? { messages[provider] }
+
     func message(_ provider: ChatHarness) -> String? {
-        messages[provider] ?? host?.problem?.message ?? info(provider)?.reason
+        notice(provider) ?? host?.problem?.message ?? info(provider)?.reason
     }
 
     func refresh() async {
@@ -189,10 +191,10 @@ import Combine
         let alert = NSAlert()
         alert.messageText = update ? "Update Codex and reconnect?" : "Connect \(provider.displayName)?"
         let intro = acquire
-            ? "Download Codex \(ProviderDownload.version) for Apple silicon (171 MB) from OpenAI’s GitHub release or select an existing copy. Multplx verifies and stores it privately. "
+            ? "Download Codex \(ProviderDownload.version) for Apple silicon from OpenAI on GitHub (171 MB) or select a copy. Multplx verifies it and stores it privately.\n\n"
             : ""
-        let replacement = update ? "This replaces the private copy after workspace checks. Saved sessions may need recovery. " : ""
-        alert.informativeText = intro + replacement + "Multplx will check the account and available models. If sign-in is needed, it opens in your browser. Your provider’s usage limits and charges apply."
+        let replacement = update ? "Replacing this copy may require session recovery.\n\n" : ""
+        alert.informativeText = intro + replacement + "Multplx checks your account and models. Sign-in opens in your browser if needed. Plan limits and charges apply."
         if acquire {
             #if arch(arm64)
             alert.addButton(withTitle: "Download and Connect")

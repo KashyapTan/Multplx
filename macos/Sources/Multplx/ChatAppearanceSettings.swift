@@ -26,14 +26,16 @@ struct ChatAppearanceSettings: View {
             }
             Text("The agent finished reviewing your changes.")
                 .font(.system(size: CGFloat(size)))
-                .frame(maxWidth: width == .fitWindow ? .infinity : width.maximum / 2, alignment: .leading)
+                .frame(maxWidth: width.maximum / 2, alignment: .leading)
                 .frame(maxWidth: .infinity)
                 .padding(16).astraCard()
-            Text("Applies to messages in this workspace.").foregroundStyle(AstraStyle.muted).padding(.top, 14)
-            AstraSettingRow(title: "Personal shell text size", detail: "Select the size to reset.") {
-                AstraTextSize(scope: "shell", value: min(max(shellSize, 9), 20), range: 9...20,
-                              defaultSize: 13) { shellSize = $0 }
-            }
+            DisclosureGroup("Personal shell") {
+                AstraSettingRow(title: "Text size", detail: "Select the size to reset.") {
+                    AstraTextSize(scope: "shell", value: min(max(shellSize, 9), 20), range: 9...20,
+                                  defaultSize: 13) { shellSize = $0 }
+                }
+            }.padding(.top, 16)
+                .accessibilityIdentifier("settings-shell-size")
         }
     }
 }

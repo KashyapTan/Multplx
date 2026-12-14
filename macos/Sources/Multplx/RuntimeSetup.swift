@@ -46,6 +46,7 @@ struct RuntimeSetup: View {
     @FocusState private var focusedSection: SetupSection?
     @State private var statusItemResult: String?
     @State private var exportResult: String?
+    @State private var advanced = false
     @AppStorage("busyFollowUp") private var busyMode = "queue"
 
     init(workspace: Workspace, restoreStatusItem: @escaping () -> String,
@@ -110,7 +111,7 @@ struct RuntimeSetup: View {
         case .mcp: MCPSettings(workspace: workspace).id(workspace.home)
         case .skills: SkillsSettings(workspace: workspace).id(workspace.home)
         case .workspace:
-            options("Local workspace") { workspaceOptions }
+            options { workspaceOptions }
         case .tools:
             options {
                 MacAppUpdateView(workspace: workspace)
@@ -122,24 +123,24 @@ struct RuntimeSetup: View {
         case .notifications:
             options {
                 NotificationOptions(notices: workspace.notices)
-                activityButton("Preview menu bar", icon: "panel-top")
+                activityButton("Workspace activity", icon: "activity")
             }
         case .menuBar:
             options {
-                AstraSettingRow(title: "Multplx item", detail: "Show activity without opening the workspace.") {
+                AstraSettingRow(title: "Workspace activity", detail: "See updates from the menu bar.") {
                     Button("Restore menu bar item") { statusItemResult = restoreStatusItem() }
                 }
                 if let statusItemResult { Text(statusItemResult).textSelection(.enabled) }
-                Text("Open Workspace Activity with ⇧⌘M.").foregroundStyle(AstraStyle.muted)
+                Text("Open activity with ⇧⌘M.").foregroundStyle(AstraStyle.muted)
                 activityButton("Workspace activity", icon: "activity")
             }
         }
     }
 
-    private func options(_ title: String? = nil, @ViewBuilder content: () -> some View) -> some View {
+    private func options(@ViewBuilder content: () -> some View) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text(title ?? section.rawValue)
+                Text(section.rawValue)
                     .font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 content()
             }.frame(maxWidth: .infinity, alignment: .leading)
@@ -208,47 +209,62 @@ struct RuntimeSetup: View {
 
     @ViewBuilder private var workspaceOptions: some View {
         let host = workspace.host
-        let snapshot = host.snapshot
-        if let problem = host.problem {
-            AstraLabel(problem.message, icon: "circle-alert").textSelection(.enabled).padding(12).astraCard()
-        }
+        let ready = host.isReady
+        let connected = host.snapshot?.providers.contains { ProviderAccount($0).status == .connected } == true
         VStack(alignment: .leading, spacing: 0) {
-            AstraSettingRow(title: "Multplx · " + Self.version,
-                            detail: host.isReady ? "Workspace connected · " + (snapshot?.service ?? "") :
-                                snapshot == nil ? "Workspace offline" : "Read-only · last known state") {
-                Button("Check again") { Task { await host.refresh() } }
-                    .disabled(workspace.demo)
+            HStack(spacing: 8) {
+                AstraIcon(ready ? "circle-check" : "circle-alert")
+                    .foregroundStyle(ready ? Color.green : Color.orange)
+                Text(workspace.demo ? "Sample workspace" : ready ? "Workspace connected · " + (host.snapshot?.service ?? "") :
+                        host.snapshot == nil ? "Workspace offline" : "Read-only · last known state")
+                    .fontWeight(.medium)
+                Spacer()
+                if !workspace.demo {
+                    Button("Check again") { Task { await host.refresh() } }
+                }
+            }.padding(.bottom, 12)
+            if let problem = host.problem {
+                Text(verbatim: problem.message).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true).padding(.bottom, 12)
             }
-            AstraSettingRow(title: "Busy follow-ups", detail: busyMode == "steer"
-                ? "Steer stops the entire turn in this chat, then starts your message once the stop is verified. The queue stays intact."
-                : "Queue sends your messages in order when this chat is free. Stop interrupts without sending another message.") {
+            if ready && !connected {
+                AstraSettingRow(title: "Connect an account", detail: "Choose a provider to start chatting.") {
+                    Button("Open Models") { select(.models) }.buttonStyle(AstraButtonStyle(primary: true))
+                }
+            }
+            AstraSettingRow(title: "When a chat is busy", detail: busyMode == "steer"
+                ? "Stop the whole turn, then send once it stops. Queued messages stay in order."
+                : "Send messages in order after the current turn.") {
                 HStack(spacing: 1) {
                     ForEach(["queue", "steer"], id: \.self) { mode in
                         AstraSegment(title: mode.capitalized, selected: mode == (busyMode == "steer" ? "steer" : "queue")) {
                             busyMode = mode
-                        }.accessibilityIdentifier("settings-busy-\(mode)")
+                        }
+                        .help(mode == "steer" ? "Interrupt the entire turn in this chat before sending." : "Wait for this chat’s turn to finish.")
+                        .accessibilityIdentifier("settings-busy-\(mode)")
                     }
                 }.padding(3).astraCard(radius: 11).accessibilityElement(children: .contain)
                     .accessibilityLabel("Queue or Steer")
             }
-            AstraSettingRow(title: "Providers and models", detail: "Connect an account or choose models for Chat and new assignments.") {
-                Button("Open Models") { select(.models) }
-            }
-            AstraSettingRow(title: "Project access", detail: "Review registered folders and choose local projects.") {
-                Button("Open Projects") { select(.projects) }
-            }
-            if !workspace.demo { BackgroundSettings(host: host) }
-            AstraSettingRow(title: "Updates & recovery", detail: "Review app, runtime and provider compatibility.") {
-                Button("Review") { select(.tools) }
-            }
             if !workspace.demo {
-                AstraSettingRow(title: "Workspace folder", detail: host.home.path) {
-                    WorkspacePathButton(path: host.home.path, actionLabel: "Copy workspace path")
-                }
-                AstraSettingRow(title: "Diagnostics", detail: "Includes versions, health and counts. Excludes accounts, labels, paths and messages.") {
-                    Button("Export…") { exportDiagnostics() }
-                }
-                if let exportResult { Text(exportResult).textSelection(.enabled) }
+                BackgroundSettings(host: host)
+                Divider()
+                DisclosureGroup(isExpanded: $advanced) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if advanced { ConcurrencySettings(host: host) }
+                        AstraSettingRow(title: "Workspace folder", detail: host.home.path) {
+                            WorkspacePathButton(path: host.home.path, actionLabel: "Copy workspace path")
+                        }
+                        AstraSettingRow(title: "Multplx " + Self.version,
+                                        detail: "Diagnostics exclude accounts, paths and messages.") {
+                            Button("Export diagnostics…") { exportDiagnostics() }
+                        }
+                        if let exportResult { Text(exportResult).textSelection(.enabled) }
+                    }.padding(.top, 10)
+                } label: {
+                    Text("Advanced").fontWeight(.medium)
+                }.padding(.vertical, 14)
+                .accessibilityIdentifier("settings-advanced")
             }
         }
     }

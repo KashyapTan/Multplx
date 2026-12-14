@@ -11,23 +11,19 @@ struct BackgroundSettings: View {
 
     var body: some View {
         let status = permission ?? host.background.status
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Keep active work running after Quit").font(.headline)
-            Text("When enabled, the background service can continue work after you quit and becomes available again at login. It won’t open the app.")
-                .font(.callout).foregroundStyle(.secondary)
-            Text(status.message)
-            if status.allowsConnection {
-                Label(host.isReady && host.snapshot?.service == "background"
-                      ? "Background host connected" : "Background connection unverified",
-                      systemImage: host.isReady && host.snapshot?.service == "background"
-                      ? "checkmark.circle" : "exclamationmark.circle")
+        let connected = status.allowsConnection && host.isReady && host.snapshot?.service == "background"
+        VStack(alignment: .leading, spacing: 0) {
+            AstraSettingRow(title: "Keep active work running after Quit",
+                            detail: explanation(status, connected: connected)) {
+                ViewThatFits {
+                    HStack { controls(status) }
+                    VStack(alignment: .leading) { controls(status) }
+                }
+                .disabled(changing || host.draining)
             }
-            if let message { Text(message).foregroundStyle(.secondary) }
-            ViewThatFits {
-                HStack { controls(status) }
-                VStack(alignment: .leading) { controls(status) }
+            if let message {
+                Text(verbatim: message).textSelection(.enabled).foregroundStyle(.secondary).padding(.bottom, 12)
             }
-            .disabled(changing || host.draining)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             permission = host.background.status
@@ -35,13 +31,20 @@ struct BackgroundSettings: View {
         }
     }
 
+    private func explanation(_ status: BackgroundStatus, connected: Bool) -> String {
+        if connected { return "On · Multplx also runs in the background at login." }
+        if status.allowsConnection { return "Background work is allowed, but the connection is unverified." }
+        if status.canEnable { return "Off · Enabling this also allows background work at login." }
+        return status.message
+    }
+
     @ViewBuilder private func controls(_ status: BackgroundStatus) -> some View {
-        if status.canEnable { Button("Enable Background Work") { change(true) } }
+        if status.canEnable { Button("Enable") { change(true) } }
         if status.requiresApproval {
             Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }
         }
-        if status.canDisable { Button("Run While App Is Open") { change(false) } }
-        if !host.isReady {
+        if status.canDisable { Button("Turn off") { change(false) } }
+        if !host.isReady && status.allowsConnection {
             Button("Retry Connection") { change(nil) }
         }
         if changing { ProgressView().controlSize(.small) }

@@ -12,6 +12,7 @@ actor SettingsPeer: NativeHostTransport {
     private var connectID: String?
     private var requested = "base"
     private var defaults: [String: Any] = [:]
+    private var limit = 8
     private(set) var changes: [String] = []
     private var revision = 1
     private var usageMode = "allowed"
@@ -116,6 +117,17 @@ actor SettingsPeer: NativeHostTransport {
         case "settings":
             let action = try #require(body["action"] as? [String: Any])
             if action["kind"] as? String == "models" { return try reply("settings", ["value": defaults]) }
+            if action["kind"] as? String == "concurrency" {
+                return try reply("settings", ["value": ["limit": limit, "active": 4, "min": 1, "max": 20]])
+            }
+            if action["kind"] as? String == "save_concurrency" {
+                guard action["expected"] as? Int == limit,
+                      let value = action["limit"] as? Int, (1...20).contains(value) else {
+                    return try reply("error", ["code": "conflict", "message": "Limit changed."])
+                }
+                limit = value
+                break
+            }
             guard let expected = action["expected"] as? NSDictionary, expected.isEqual(to: defaults) else {
                 return try reply("error", ["code": "conflict", "message": "Settings changed."])
             }
@@ -206,4 +218,50 @@ actor SettingsPeer: NativeHostTransport {
     #expect(host.snapshot?.providers.first?.version == ProviderDownload.version)
     connections.updateCodex()
     #expect(connections.active == nil)
+}
+
+@MainActor @Test func concurrencyLimitUsesReviewedValueAndTarget() async throws {
+    let peer = SettingsPeer()
+    let host = await settingsHost(peer)
+    let target = try #require(host.snapshot?.main?.target)
+    let initial = try await ConcurrencyLimit.load(host, target: target)
+    #expect(initial.limit == 8)
+    #expect(initial.active == 4)
+    for value in [0, 8, 21] {
+        do {
+            _ = try await initial.save(value, host: host, target: target)
+            Issue.record("Invalid or unchanged value accepted")
+        } catch {}
+    }
+    #expect(await peer.changes.isEmpty)
+    let lowered = try await initial.save(2, host: host, target: target)
+    #expect(lowered.limit == 2 && lowered.active == 4)
+    do {
+        _ = try await initial.save(12, host: host, target: target)
+        Issue.record("Stale review accepted")
+    } catch {}
+    let raised = try await lowered.save(12, host: host, target: target)
+    #expect(raised.limit == 12)
+    await peer.revise()
+    await host.refresh()
+    do {
+        _ = try await raised.save(8, host: host, target: target)
+        Issue.record("Stale target accepted")
+    } catch {}
+    #expect(await peer.changes == ["settings", "settings"])
+    #expect(!ConcurrencyLimit(limit: 8, active: 4, min: 1, max: 21).valid)
+}
+
+@Test func settingsDisclosureKeepsRecoveryAndChangesVisible() {
+    func component(_ state: String, id: String = "codex", rollback: Bool = false) -> UpdateComponent {
+        UpdateComponent(component: id, expected: "seen", state: state, version: nil,
+                        candidate: nil, reason: nil, canRecover: false, canRollback: rollback, canDefer: false)
+    }
+    #expect(!component("current").needsAttention)
+    #expect(!component("missing").needsAttention)
+    #expect(component("current", rollback: true).needsAttention)
+    #expect(component("missing", id: "runtime").needsAttention)
+    for state in ["blocked", "changed", "deferred", "unrecognized"] {
+        #expect(component(state).needsAttention)
+    }
 }
