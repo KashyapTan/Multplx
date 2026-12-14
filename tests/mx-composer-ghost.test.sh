@@ -275,6 +275,31 @@ test_peek_output_is_escape_free() {
   pass "mx-peek output is escape-free (no raw -e bytes reach broker context)"
 }
 
+test_cursor_glyphs_in_byte_locale() {
+  local dir fb row expected actual
+  dir="$TMP_ROOT/byte-locale"
+  mkdir -p "$dir"
+  fb=$(make_fake_tmux "$dir")
+  while IFS='^' read -r expected row; do
+    printf '%b\n' "$row" > "$dir/cursor"
+    actual=$(LC_ALL=C PATH="$fb:$PATH" MX_FAKE_STYLED="$dir/cursor" MX_FAKE_CY=0 mx_tmux_composer_state fakepane)
+    [ "$actual" = "$expected" ] || fail "cursor row $row expected $expected, got $actual"
+  done <<'ROWS'
+empty^│ ❯  │
+empty^❯
+empty^›
+unknown^$
+pending^│ ❯ keep this pending │
+pending^❯ hello there
+empty^› \033[2mSummarize recent commits\033[0m
+pending^› Summarize recent commits
+pending^❯ deploy\033[2m this suggestion\033[0m
+ROWS
+  pass "byte-locale cursor classification distinguishes agent glyphs, shell, suggestions and real text"
+}
+
+test_cursor_glyphs_in_byte_locale
+
 test_strip_ghost_drops_dim_keeps_normal
 test_strip_ghost_handles_combined_and_boundary_codes
 test_strip_ghost_keeps_colored_text_with_2_payloads

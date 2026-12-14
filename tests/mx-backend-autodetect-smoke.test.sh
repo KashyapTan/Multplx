@@ -85,3 +85,54 @@ if tmux list-panes -a -F '#{pane_id}' | grep -Fxq "$pane"; then fail 'task pane 
 [ "$(sentinel)" = "$before" ] || fail 'changed unrelated owner'
 assert_absent "$MX_HERDR_BIN.invoked" 'invoked retired backend'
 pass 'exact task teardown preserves the unrelated session and never probes obsolete tools'
+
+# Race two distinct launches in a single repository. Each rollback owns only
+# its endpoint and retains a separate allocation for explicit reconciliation.
+before_windows=$(tmux list-windows -a -F '#{session_id}:#{window_id}:#{window_name}:#{window_active}')
+fail_after_endpoint() {
+  local id=$1
+  mkdir -p "$MX_DATA_OVERRIDE/$id"
+  printf 'retain %s\n' "$id" > "$MX_DATA_OVERRIDE/$id/brief.md"
+  if MX_SPAWN_FAULT=after-endpoint "$ROOT/bin/mx-spawn.sh" "$id" "$PROJ" codex > "$TMP_ROOT/$id.out" 2>&1; then
+    fail "$id ignored the endpoint fault"
+  fi
+  assert_grep 'injected failure after endpoint before metadata' "$TMP_ROOT/$id.out" "wrong failure for $id: $(cat "$TMP_ROOT/$id.out")"
+}
+fail_after_endpoint abort-a &
+a=$!
+fail_after_endpoint abort-b &
+b=$!
+status=0
+wait "$a" || status=1
+wait "$b" || status=1
+[ "$status" = 0 ] || fail 'concurrent endpoint rollback failed'
+common=$(git -C "$PROJ" rev-parse --path-format=absolute --git-common-dir)
+git -C "$PROJ" worktree list --porcelain > "$TMP_ROOT/worktrees"
+for id in abort-a abort-b; do
+  intent="$MX_STATE_OVERRIDE/.spawn-$id.intent"
+  assert_absent "$MX_STATE_OVERRIDE/$id.meta" "$id published metadata after failure"
+  [ -f "$intent" ] && [ ! -L "$intent" ] || fail "unsafe or missing $id intent"
+  record="$common/multplx-worktrees/records/$(jq -er '.allocation.allocation_id' "$intent").json"
+  [ -f "$record" ] && [ ! -L "$record" ] || fail "unsafe or missing $id allocation"
+  jq -e --slurpfile intent "$intent" --arg id "$id" '
+    .state == "active" and .binding == $intent[0].allocation and .project == $intent[0].project and
+    .binding.task_id == $id and .binding.attempt_id == $intent[0].attempt.id and
+    .binding.generation >= 1 and (.binding.lease_id | length) > 0 and
+    (.directory_identity | length) == 2
+  ' "$record" >/dev/null || fail "$id lost its exact active allocation"
+  wt=$(jq -er '.binding.path' "$record")
+  [ "$(git -C "$wt" rev-parse HEAD)" = "$(jq -er '.binding.base_revision' "$record")" ] || fail "wrong base for $id"
+  cp "$intent" "$TMP_ROOT/$id.intent"
+  cp "$record" "$TMP_ROOT/$id.record"
+  if "$ROOT/bin/mx-spawn.sh" "$id" "$PROJ" codex --model changed > "$TMP_ROOT/$id.retry" 2>&1; then
+    fail "$id let a changed retry take over its intent"
+  fi
+  assert_grep 'admission request conflicts with its durable receipt' "$TMP_ROOT/$id.retry" "wrong retry fence for $id"
+  cmp "$intent" "$TMP_ROOT/$id.intent" || fail "changed retry modified $id intent"
+  cmp "$record" "$TMP_ROOT/$id.record" || fail "changed retry modified $id allocation"
+done
+git -C "$PROJ" worktree list --porcelain | cmp "$TMP_ROOT/worktrees" - || fail 'retry created another worktree'
+[ "$(tmux list-windows -a -F '#{session_id}:#{window_id}:#{window_name}:#{window_active}')" = "$before_windows" ] || fail 'rollback leaked a task window or changed focus'
+[ "$(sentinel)" = "$before" ] || fail 'fault changed unrelated owner'
+assert_absent "$MX_HERDR_BIN.invoked" 'recovery probed retired backend'
+pass 'concurrent aborts preserve both exact allocations, reject changed retries and leave unrelated windows untouched'
