@@ -81,8 +81,10 @@ impl Peer {
         let method = request["method"].as_str().unwrap_or("result");
         self.record(method, Value::Null);
         let result = match method {
-            "initialize" => json!({"userAgent":"multplx/0.174.0 (fixture)",
-                "codexHome":env::var("CODEX_HOME").unwrap()}),
+            "initialize" => {
+                json!({"userAgent":format!("multplx/{} (fixture)",option_env!("MULTPLX_TEST_CODEX_VERSION").unwrap_or("0.174.0")),
+                "codexHome":env::var("CODEX_HOME").unwrap()})
+            }
             "initialized" => return,
             "config/read" => {
                 self.cwd = PathBuf::from(p["cwd"].as_str().unwrap());
@@ -149,8 +151,17 @@ impl Peer {
             }
             "thread/start" | "thread/resume" => {
                 if method == "thread/resume" {
-                    assert_eq!(p["threadId"], self.session);
+                    assert_eq!(p, &json!({"threadId":self.session}));
                     assert!(!self.controls.join("foreign-queue").exists());
+                    if self.controls.join("lose-upgrade-reply").exists() {
+                        process::exit(1);
+                    }
+                    if self.controls.join("hold-upgrade-reply").exists() {
+                        return;
+                    }
+                    if self.controls.join("mismatch-upgrade-reply").exists() {
+                        self.session = "thread999".into();
+                    }
                 }
                 self.loaded = true;
                 let sandbox = if self.writable {
