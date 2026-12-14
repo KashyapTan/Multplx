@@ -58,4 +58,39 @@ struct CodexUsageTests {
         #expect(throws: WorkspaceFailure.self) { try report.validate(days: 30) }
         #expect(throws: WorkspaceFailure.self) { try report.validate(days: 90) }
     }
+
+    @Test func quotaUsesOnlyFreshBoundObservationsAndReportedAllowance() throws {
+        let data = Data("""
+        {"id":"codex","state":"connected","models":["approved"],"account":"opaque","version":"1",
+         "usage":{"observed_at_ms":1800000000123,"primary":0,"secondary":100,
+                  "primary_reset_at":1800000020,"primary_minutes":75}}
+        """.utf8)
+        var info = try JSONDecoder().decode(NativeProviderInfo.self, from: data)
+        let first = try #require(info.usage)
+        let observed = Date(timeIntervalSince1970: 1_800_000_000.123)
+        func sample(_ offset: Double, checking: Bool = false, failure: String? = nil) -> UsageQuota {
+            UsageQuota(info: info, previous: first, checking: checking, failure: failure,
+                       now: observed.addingTimeInterval(offset))
+        }
+        #expect(sample(0).observedAt == observed)
+        #expect(sample(1).status == .observed(nil))
+        #expect(sample(1).windows.map(\.used) == [0, 100])
+        #expect(sample(1).windows.map(\.name) == ["75-minute window", "Secondary window"])
+        #expect(sample(1).windows[0].reset == Date(timeIntervalSince1970: 1_800_000_020))
+        #expect(sample(1).windows[1].reset == nil)
+        #expect(sample(-1).status == .stale)
+        #expect(sample(20).status == .stale)
+        #expect(sample(0, checking: true).status == .checking)
+        #expect(sample(0, failure: "Failed").status == .stale)
+        info.usage = NativeAccountUsage(observedAtMs: first.observedAtMs, allowed: false, primary: 101,
+            secondary: nil, primaryResetAt: nil, secondaryResetAt: nil, primaryMinutes: 0, secondaryMinutes: nil)
+        #expect(sample(59).status == .observed(false))
+        #expect(sample(59).windows.isEmpty)
+        #expect(sample(60).status == .stale)
+        info.usage = nil
+        #expect(sample(5).status == .stale)
+        info.account = nil
+        #expect(sample(5).status == .unavailable)
+        #expect(sample(5).windows.isEmpty)
+    }
 }

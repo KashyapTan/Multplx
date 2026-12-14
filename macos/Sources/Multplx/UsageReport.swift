@@ -208,7 +208,7 @@ struct UsageAmounts {
                   let main = snapshot.main, !main.archived else { return nil }
             self.home = host.home
             target = main.target
-            accounts = snapshot.providers.map { [$0.id, $0.state, $0.account] }
+            accounts = snapshot.providers.map { [$0.id, $0.state, $0.account, $0.version] }
             utcDay = Int(Date.now.timeIntervalSince1970 / 86_400)
         }
     }

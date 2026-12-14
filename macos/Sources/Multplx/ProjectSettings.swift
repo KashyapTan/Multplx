@@ -25,8 +25,6 @@ struct ProjectSettings: View {
                 if model.busy { ProgressView().controlSize(.small) }
                 Button { Task { await model.refresh() } } label: { AstraIcon("rotate-cw") }
                     .accessibilityLabel("Refresh projects").help("Refresh projects")
-                Button("New group") { model.begin(.create) }
-                    .disabled(model.target == nil || model.edit != nil)
                 Button { model.begin(.register) } label: { AstraLabel("Add project", icon: "plus") }
                     .buttonStyle(AstraButtonStyle(primary: true)).disabled(model.target == nil || model.edit != nil)
             }
@@ -41,19 +39,7 @@ struct ProjectSettings: View {
             if let edit = model.edit {
                 editor(edit)
             } else if model.catalog != nil {
-                if compact && !model.groups.isEmpty {
-                    HStack {
-                        Picker("Service groups", selection: $model.selection) {
-                            Text("All projects").tag(String?.none)
-                            ForEach(model.groups) { group in
-                                Text(verbatim: "\(group.name)  ·  \(group.projectIDs.count)").tag(Optional(group.id))
-                            }
-                        }.labelsHidden().lineLimit(1)
-                        if let group = model.selected { groupActions(group) }
-                    }.padding(8).astraCard()
-                } else {
-                    groups
-                }
+                groups(compact: compact)
             }
             if let catalog = model.catalog, !compact || model.edit == nil {
                 HStack {
@@ -86,33 +72,64 @@ struct ProjectSettings: View {
         Button("Delete") { model.begin(.delete(group)) }.disabled(model.target == nil)
     }
 
-    private var groups: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Service groups").font(.system(size: 14, weight: .semibold))
-            if model.groups.isEmpty {
-                Text("Group related repositories, such as an app, its configuration and deployment scripts.")
-                    .foregroundStyle(AstraStyle.muted)
-            } else {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 4) {
-                        AstraSegment(title: "All projects", selected: model.selection == nil) { model.selection = nil }
-                        ForEach(model.groups) { group in
-                            AstraSegment(title: "\(group.name)  ·  \(group.projectIDs.count)", selected: group.id == model.selection) {
-                                model.selection = group.id
-                            }
-                            .accessibilityIdentifier("projects-group-\(group.name)")
-                        }
-                    }
-                }.scrollBounceBehavior(.basedOnSize)
-                if let group = model.selected {
-                    HStack {
-                        Text("Manage membership in \(group.name)").lineLimit(2).help(group.name)
+    private func groups(compact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Button { model.groupsExpanded.toggle() } label: {
+                    HStack(spacing: 8) {
+                        AstraIcon(model.groupsExpanded ? "chevron-down" : "chevron-right", size: 14)
+                        Text("Service groups").font(.system(size: 14, weight: .medium))
+                        Text("\(model.groups.count)").foregroundStyle(AstraStyle.muted)
                         Spacer()
-                        groupActions(group)
-                    }
+                    }.contentShape(Rectangle()).frame(minHeight: 24)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("projects-groups")
+                .accessibilityValue(model.groupsExpanded ? "Expanded" : "Collapsed")
+                if model.groupsExpanded {
+                    Button("New group") { model.begin(.create) }.disabled(model.target == nil)
                 }
             }
-        }.padding(14).frame(maxWidth: .infinity, alignment: .leading).astraCard()
+            if model.groupsExpanded {
+                if model.groups.isEmpty {
+                    Text("Group related repositories, such as an app and its deployment scripts.")
+                        .foregroundStyle(AstraStyle.muted)
+                } else if compact {
+                    HStack {
+                        Picker("Service groups", selection: $model.selection) {
+                            Text("All projects").tag(String?.none)
+                            ForEach(model.groups) { group in
+                                Text(verbatim: "\(group.name)  ·  \(group.projectIDs.count)").tag(Optional(group.id))
+                            }
+                        }.labelsHidden().lineLimit(1)
+                        if let group = model.selected { groupActions(group) }
+                    }
+                } else {
+                    groupList
+                }
+            }
+        }.padding(compact ? 8 : 10).frame(maxWidth: .infinity, alignment: .leading).astraCard()
+    }
+
+    @ViewBuilder private var groupList: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 4) {
+                AstraSegment(title: "All projects", selected: model.selection == nil) { model.selection = nil }
+                ForEach(model.groups) { group in
+                    AstraSegment(title: "\(group.name)  ·  \(group.projectIDs.count)", selected: group.id == model.selection) {
+                        model.selection = group.id
+                    }
+                    .accessibilityIdentifier("projects-group-\(group.name)")
+                }
+            }
+        }.scrollBounceBehavior(.basedOnSize)
+        if let group = model.selected {
+            HStack {
+                Text("Manage membership in \(group.name)").lineLimit(2).help(group.name)
+                Spacer()
+                groupActions(group)
+            }
+        }
     }
 
     private func row(_ project: NativeProject) -> some View {

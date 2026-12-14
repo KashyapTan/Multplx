@@ -64,6 +64,9 @@ struct ProjectRegistration: Encodable, Sendable {
     private(set) var edit: Edit?
     var input = ""
     var email = ""
+    var groupsExpanded = false {
+        didSet { if !groupsExpanded { selection = nil } }
+    }
     var selection: String?
     var search = ""
 
@@ -104,7 +107,7 @@ struct ProjectRegistration: Encodable, Sendable {
         let next = home?.path == host.home.path ? host : nil
         if next !== self.host {
             self.host = next
-            selection = nil
+            groupsExpanded = false
             search = ""
             begin(nil)
         }

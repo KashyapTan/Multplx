@@ -34,6 +34,7 @@ struct UsageChart: View {
     @State private var selectedMetric = UsageMetric.tokens
     @State private var hovered: Int?
     @Binding var pinned: Int?
+    @Binding var expanded: Bool
     @Environment(\.colorSchemeContrast) private var contrast
 
     private var metric: UsageMetric {
@@ -52,7 +53,10 @@ struct UsageChart: View {
                     metricButton(item)
                 }
             }
-            chart.frame(height: 176)
+            DisclosureGroup("Daily chart and breakdown", isExpanded: $expanded) {
+                chart.frame(height: 176).padding(.top, 10)
+            }
+            .accessibilityIdentifier("usage-chart")
             Divider()
             dayDetails(series.points[index])
         }
@@ -64,10 +68,11 @@ struct UsageChart: View {
         let title = item.title(totals)
         let missing = item.value(totals) == nil
         let partial = item == .cost && totals.unpriced > 0 && !missing
-        return Button { selectedMetric = item } label: {
+        return Button { selectedMetric = item; expanded = true } label: {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 5) {
                     Text(title).font(.system(size: 13, weight: .medium))
+                        .lineLimit(1).minimumScaleFactor(0.8)
                     if partial { AstraIcon("circle-alert", size: 14) }
                 }
                 Text(item.formatted(totals))
@@ -167,16 +172,16 @@ struct UsageChart: View {
                     Text(daySummary(amounts)).fontWeight(.medium).multilineTextAlignment(.trailing)
                 }
             }
-            if amounts.tokens != nil {
+            if expanded && amounts.tokens != nil {
                 Text("Input \(amounts.input.formatted())  ·  Output \(amounts.output.formatted())  ·  Cache read \(amounts.cacheRead.formatted())  ·  Cache write \(amounts.cacheWrite.formatted())")
                     .foregroundStyle(AstraStyle.muted)
             }
-            if !amounts.costDetails.isEmpty {
+            if expanded && !amounts.costDetails.isEmpty {
                 Text(amounts.costDetails).foregroundStyle(AstraStyle.muted)
             }
         }
         .font(.system(size: 13)).monospacedDigit()
-        .frame(maxWidth: .infinity, minHeight: 72, alignment: .topLeading)
+        .frame(maxWidth: .infinity, minHeight: expanded ? 72 : 26, alignment: .topLeading)
     }
 
     private func daySummary(_ amounts: UsageAmounts) -> String {

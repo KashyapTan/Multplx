@@ -7,6 +7,10 @@ actor UsageFixture: NativeHostTransport {
     private var account = "test"
     private var turn = "turn"
     private var recovery = false
+    private let verified: Bool
+    private var reading: [String: Any]?
+    private var denyQuota = false
+    private(set) var checks = 0
     private var waiting: CheckedContinuation<Void, Never>?
     private var held = false
     private let signal = AsyncStream.makeStream(of: Void.self)
@@ -14,7 +18,9 @@ actor UsageFixture: NativeHostTransport {
     private(set) var imports: [String] = []
 
     func nextTurn() { turn = "next" }
-    func changeAccount() { account = "other" }
+    init(verified: Bool = false) { self.verified = verified }
+    func failQuota() { denyQuota = true }
+    func changeAccount() { account = "other"; reading = nil }
     func disconnect() { recovery = true }
     func hold() { held = true }
     func release() { held = false; waiting?.resume(); waiting = nil }
@@ -36,13 +42,36 @@ actor UsageFixture: NativeHostTransport {
             "attempt_id": "first", "generation": 1, "revision": 2, "session_id": "verified", "turn_id": turn]
         let operation = try #require(body["op"] as? String)
         if operation == "hello" || operation == "snapshot" {
+            var provider: [String: Any] = ["id": "codex", "state": "connected", "account": account]
+            if verified {
+                provider["models"] = ["test-model"]
+                provider["version"] = "1.2.3"
+                provider["usage"] = reading
+                provider["account_display"] = "ChatGPT · Personal · plus"
+            }
             let snapshot: [String: Any] = [
                 "home_id": "home", "owner_id": "owner", "cursor": 1, "observed_at_ms": 1,
                 "service": recovery ? "recovery" : "foreground", "read_only": recovery,
                 "agents": [["target": target, "name": "Root", "state": "busy", "provider": "codex", "role": "orchestrator"]],
-                "providers": [["id": "codex", "state": "connected", "account": account]]
+                "providers": [provider]
             ]
             return try JSONSerialization.data(withJSONObject: ["v": 1, "type": "snapshot", "id": id, "snapshot": snapshot])
+        }
+        if operation == "refresh_usage" {
+            checks += 1
+            guard verified, body["provider"] as? String == "codex", body["account"] as? String == account,
+                  (body["target"] as? NSDictionary)?.isEqual(to: target) == true else { throw NativeHostError.stale }
+            if denyQuota {
+                return try JSONSerialization.data(withJSONObject: [
+                    "v": 1, "type": "error", "id": id, "code": "denied", "message": "private-test-binding"
+                ])
+            }
+            reading = ["observed_at_ms": Int(Date.now.timeIntervalSince1970 * 1_000), "allowed": true,
+                       "primary": 17, "primary_minutes": 45, "primary_reset_at": Int(today.timeIntervalSince1970) + 900,
+                       "secondary": 34, "secondary_minutes": 2880]
+            return try JSONSerialization.data(withJSONObject: [
+                "v": 1, "type": "receipt", "id": id, "cursor": 1, "status": "saved", "message": "Saved"
+            ])
         }
         guard operation == "settings", (body["target"] as? NSDictionary)?.isEqual(to: target) == true,
               let action = body["action"] as? [String: Any], action["kind"] as? String == "usage",
@@ -183,7 +212,7 @@ actor UsageFixture: NativeHostTransport {
         let view = HostedView(page, width: 1010, height: 810)
         defer { view.close() }
         try await view.wait(for: "local usage") {
-            workspace.usageCache.cached != nil && view.views(NSScrollView.self).contains { ($0.documentView?.frame.height ?? 0) > 650 }
+            workspace.usageCache.cached != nil && !view.views(NSScrollView.self).isEmpty
         }
         view.window.appearance = NSAppearance(named: .aqua)
         try await captureUsage("usage-light", host: view.host)
@@ -192,16 +221,22 @@ actor UsageFixture: NativeHostTransport {
         let compact = HostedView(page, width: 575, height: 380)
         defer { compact.close() }
         try await compact.wait(for: "compact usage") {
-            compact.views(NSScrollView.self).contains { ($0.documentView?.frame.height ?? 0) > 650 }
+            !compact.views(NSScrollView.self).isEmpty
         }
         try await captureUsage("usage-compact", host: compact.host)
+        #expect(!filters.chartExpanded && !filters.sourcesExpanded)
+        filters.chartExpanded = true
+        filters.sourcesExpanded = true
+        try await view.wait(for: "expanded activity and sources") {
+            view.views(NSScrollView.self).contains { ($0.documentView?.frame.height ?? 0) > 720 }
+        }
         filters.period = 7
         let report = try #require(workspace.usageCache.cached?.report)
         let week = report.series(providerID: nil, period: filters.period)
         // Host the plot directly so its click target is independent of limit
         // card height, locale, and whether the Sources list is scrolled.
         let selection = Binding(get: { filters.day }, set: { filters.day = $0 })
-        let chart = HostedView(UsageChart(series: week, pinned: selection), width: 760, height: 390)
+        let chart = HostedView(UsageChart(series: week, pinned: selection, expanded: .constant(true)), width: 760, height: 390)
         defer { chart.close() }
         chart.window.displayIfNeeded()
         await Task.yield()
@@ -217,6 +252,59 @@ actor UsageFixture: NativeHostTransport {
         await host.refresh()
         try await view.wait(for: "workspace disconnect") { view.views(NSScrollView.self).isEmpty }
         #expect(await fixture.queries == [30, 30])
+        #expect(await fixture.checks == 0)
+    }
+
+    @Test func quotaChecksOnlyOnRefreshAndHidesThePriorAccount() async throws {
+        let fixture = UsageFixture(verified: true)
+        let host = await fixture.store()
+        let workspace = Workspace(demo: false, host: host)
+        workspace.home = host.home
+        let filters = UsageFilters()
+        let page = UsageSettings(workspace: workspace, filters: filters).buttonStyle(AstraButtonStyle())
+            .font(.system(size: 14)).padding(20).astraPanel()
+        let view = HostedView(page, width: 760, height: 760)
+        defer { view.close() }
+        func quota() -> UsageQuota {
+            let connections = workspace.providerConnections
+            return UsageQuota(info: host.snapshot?.providers.first, previous: nil,
+                              checking: connections.refreshingUsage != nil,
+                              failure: connections.usageMessage(.codex), now: Date())
+        }
+        try await view.wait(for: "local history without a live request") {
+            workspace.usageCache.cached != nil && quota().status == .unavailable
+        }
+        try await captureUsage("quota-unavailable", host: view.host)
+        filters.period = 90
+        try await view.wait(for: "expanded local history") { workspace.usageCache.cached?.report.days == 90 }
+        #expect(await fixture.checks == 0)
+        let refresh = CGPoint(x: view.host.bounds.maxX - 40, y: 36)
+        try view.click(refresh)
+        try await view.wait(for: "current Codex usage") {
+            quota().status == .observed(true) && workspace.usageCache.cached != nil
+        }
+        #expect(await fixture.checks == 1)
+        #expect(quota().windows.first?.name == "45-minute window")
+        #expect(quota().windows.first?.used == 17)
+        #expect(!filters.quotaExpanded)
+        try await captureUsage("quota-current", host: view.host)
+        let compact = HostedView(page, width: 475, height: 380)
+        defer { compact.close() }
+        try await compact.wait(for: "compact account usage") { !compact.views(NSScrollView.self).isEmpty }
+        try await captureUsage("quota-compact", host: compact.host)
+        filters.quotaExpanded = true
+        try await captureUsage("quota-expanded", host: view.host)
+        await fixture.failQuota()
+        try view.click(refresh)
+        try await view.wait(for: "stale Codex usage") { quota().status == .stale }
+        #expect(workspace.providerConnections.usageMessage(.codex)?.contains("private-test-binding") == false)
+        try await captureUsage("quota-stale", host: view.host)
+        await fixture.changeAccount()
+        await host.refresh()
+        try await view.wait(for: "new account without a previous reading") {
+            quota().status == .unavailable && quota().windows.isEmpty
+        }
+        #expect(await fixture.checks == 2)
     }
 
     private func captureUsage(_ name: String, host: NSView) async throws {

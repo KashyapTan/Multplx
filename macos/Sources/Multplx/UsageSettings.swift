@@ -4,6 +4,9 @@ import UniformTypeIdentifiers
 @MainActor @Observable final class UsageFilters {
     var period = 30 { didSet { day = nil } }
     var day: Int?
+    var chartExpanded = false
+    var sourcesExpanded = false
+    var quotaExpanded = false
 }
 
 struct UsageSettings: View {
@@ -11,20 +14,11 @@ struct UsageSettings: View {
     @State var filters = UsageFilters()
 
     var body: some View {
-        UsagePanel(host: workspace.host, home: workspace.demo ? nil : workspace.home,
-                   cache: workspace.usageCache, filters: filters)
-    }
-}
-
-struct UsagePanel: View {
-    let host: NativeHostStore
-    let home: URL?
-    let cache: UsageCache
-    let filters: UsageFilters
-
-    var body: some View {
+        let host = workspace.host
+        let home = workspace.demo ? nil : workspace.home
         if let scope = UsageCache.Scope(host: host, home: home) {
-            UsageHistory(host: host, scope: scope, cache: cache, filters: filters).id(scope)
+            UsageHistory(host: host, scope: scope, cache: workspace.usageCache, filters: filters,
+                         connections: workspace.providerConnections).id(scope)
         } else {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Usage").font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
@@ -44,6 +38,7 @@ private struct UsageHistory: View {
     let scope: UsageCache.Scope
     let cache: UsageCache
     @Bindable var filters: UsageFilters
+    @ObservedObject var connections: ProviderConnections
     @State private var report: UsageReport?
     @State private var error: String?
     @State private var refreshing = true
@@ -52,6 +47,10 @@ private struct UsageHistory: View {
     private var period: Int { filters.period }
     @State private var cursorCSV: URL?
     @State private var importError: String?
+
+    private var includesCodex: Bool { providerID == nil || providerID == "codex" }
+    private var codex: NativeProviderInfo? { host.snapshot?.providers.first { $0.id == "codex" } }
+    private var verified: Bool { connections.status(.codex) == .connected }
 
     var body: some View {
         VStack(spacing: 16) {
@@ -70,10 +69,17 @@ private struct UsageHistory: View {
                 Button {
                     cache.clear()
                     refreshID += 1
+                    if includesCodex && verified && connections.canRefreshUsage(.codex) {
+                        Task {
+                            guard scope == UsageCache.Scope(host: host, home: scope.home) else { return }
+                            await connections.refreshUsage(.codex)
+                        }
+                    }
                 } label: { AstraIcon("rotate-cw") }
                 .accessibilityLabel("Refresh usage")
-                .help("Refresh recorded usage and subscription limits")
-                .disabled(refreshing || cursorCSV != nil)
+                .help(includesCodex && verified && connections.canRefreshUsage(.codex)
+                    ? "Refresh local history and check limits for the connected Codex account" : "Refresh local history")
+                .disabled(refreshing || cursorCSV != nil || connections.refreshingUsage != nil)
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -86,15 +92,34 @@ private struct UsageHistory: View {
                     if let error {
                         AstraLabel(error, icon: "circle-alert").textSelection(.enabled)
                     }
-                    if refreshID > 0 && !refreshing && error == nil && (providerID == nil || providerID == "codex") {
-                        AstraLabel("Live Codex limits unavailable. Only local records are shown.", icon: "circle-info")
-                            .foregroundStyle(AstraStyle.muted).font(.system(size: 13))
+                    if includesCodex {
+                        if verified {
+                            UsageQuotaCard(info: codex, checking: connections.refreshingUsage == .codex,
+                                           failure: connections.usageMessage(.codex), expanded: $filters.quotaExpanded)
+                        } else if refreshID > 0 && !refreshing && error == nil {
+                            AstraLabel("Live Codex limits unavailable. Only local records are shown.", icon: "circle-info")
+                                .foregroundStyle(AstraStyle.muted).font(.system(size: 13))
+                        }
                     }
                     if let report {
                         let series = report.series(providerID: providerID, period: period, cursor: cache.imported?.providers.first)
-                        limits(series.sources)
                         activity(series, ready: report.days >= period)
-                        sources(series.sources, generatedAt: report.generatedAt)
+                        if providerID == "cursor" || cache.imported != nil { cursorImport }
+                        DisclosureGroup(isExpanded: $filters.sourcesExpanded) {
+                            VStack(alignment: .leading, spacing: 14) {
+                                limits(series.sources)
+                                sources(series.sources)
+                            }.padding(.top, 10)
+                        } label: {
+                            HStack {
+                                Text("Sources and recorded limits").fontWeight(.medium)
+                                Spacer()
+                                Text("Updated \(report.generatedAt.formatted(date: .abbreviated, time: .shortened))")
+                                    .foregroundStyle(AstraStyle.muted)
+                            }
+                        }
+                        .accessibilityIdentifier("usage-sources")
+                        .padding(12).astraCard()
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -128,8 +153,8 @@ private struct UsageHistory: View {
     }
 
     @ViewBuilder private func limits(_ providers: [UsageReport.Provider]) -> some View {
-        let local = providers.filter { !$0.limits.isEmpty }
-        if local.isEmpty {
+        let local = providers.filter { !$0.limits.isEmpty && !($0.id == "codex" && verified && codex?.usage != nil) }
+        if local.isEmpty && !(includesCodex && verified) {
             AstraLabel("No subscription limits reported for this selection.", icon: "circle-info")
                 .foregroundStyle(AstraStyle.muted).font(.system(size: 13))
         }
@@ -226,7 +251,7 @@ private struct UsageHistory: View {
                     AstraLabel("Partial history · Totals include only available records.", icon: "circle-alert")
                         .foregroundStyle(AstraStyle.muted).font(.system(size: 13))
                 }
-                UsageChart(series: series, pinned: $filters.day).id(period)
+                UsageChart(series: series, pinned: $filters.day, expanded: $filters.chartExpanded).id(period)
                 VStack(alignment: .leading, spacing: 4) {
                     if series.totals.unpriced > 0 || (series.totals.estimated != nil && series.totals.reported != nil) {
                         Text("\(period) days  ·  " + series.totals.costDetails)
@@ -242,14 +267,8 @@ private struct UsageHistory: View {
         }
     }
 
-    private func sources(_ providers: [UsageReport.Provider], generatedAt: Date) -> some View {
+    private func sources(_ providers: [UsageReport.Provider]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Sources").font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                Spacer()
-                Text("Updated \(generatedAt.formatted(date: .abbreviated, time: .shortened))")
-                    .foregroundStyle(AstraStyle.muted)
-            }
             ForEach(providers) { provider in
                 Divider()
                 HStack(alignment: .firstTextBaseline) {
@@ -262,7 +281,7 @@ private struct UsageHistory: View {
                     Spacer()
                     Text(provider.status.capitalized).fontWeight(.medium)
                 }.accessibilityElement(children: .combine)
-                if provider.id == "cursor" { cursorImport }
+                if provider.id == "cursor" && providerID == nil && cache.imported == nil { cursorImport }
             }
         }
         .font(.system(size: 13))

@@ -161,6 +161,10 @@ import Testing
         await model.submit()
         #expect(model.error == nil)
         model.search = ""
+        #expect(!model.groupsExpanded)
+        try await captureProjectView("projects-overview", host: view.host)
+        try view.click(CGPoint(x: 65, y: 80))
+        try await view.wait(for: "service groups") { model.groupsExpanded }
         model.begin(.create)
         model.input = "Payments"
         await model.submit()
@@ -191,13 +195,19 @@ import Testing
             .environment(host).buttonStyle(AstraButtonStyle()).padding(10).astraPanel(), width: 475, height: 312)
         defer { compact.close() }
         try await compact.wait(for: "second project view") { second.catalog != nil && !second.busy }
+        #expect(!second.groupsExpanded)
+        try await captureProjectView("compact-overview", host: compact.host)
+        try compact.click(CGPoint(x: 72, y: 72))
+        try await compact.wait(for: "compact group picker") { second.groupsExpanded }
         second.selection = group.id
         #expect(second.selected == full)
         try await captureProjectView("compact", host: compact.host)
         try await compact.wait(for: "compact checkout list") {
-            compact.views(NSScrollView.self).contains { $0.bounds.height > 100 }
+            compact.views(NSScrollView.self).contains { $0.bounds.height > 80 }
         }
-        try compact.click(CGPoint(x: 140, y: 175))
+        let list = try #require(compact.views(NSScrollView.self).first { $0.bounds.height > 80 })
+        let listFrame = list.convert(list.bounds, to: compact.host)
+        try compact.click(CGPoint(x: 140, y: listFrame.minY + 26))
         try await compact.wait(for: "exact checkout path") { board.string(forType: .string) == member.path }
         second.begin(.delete(full))
         model.begin(.remove(full, member))
@@ -206,6 +216,9 @@ import Testing
         await second.submit()
         #expect(second.error?.contains("workspace changed") == true)
         #expect(model.selected?.projectIDs.count == 2)
+        second.begin(nil)
+        second.groupsExpanded = false
+        #expect(second.selected == nil)
         second.bind(home: root, host: host)
         #expect(second.edit == nil && second.catalog == nil && second.target == nil)
         let partial = try #require(model.selected)
