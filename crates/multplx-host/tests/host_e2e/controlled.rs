@@ -392,7 +392,12 @@ fn stopping_and_steering_main_leave_nested_children_running_until_their_own_outc
         leaf["target"]["conversation_id"]
     );
     let report=host.ask(json!({"op":"read_evidence","target":agent(&outcome,"leaf")["target"],"evidence_id":evidence["id"]}));
-    assert_eq!(report["text"], "Verified leaf report", "{report}");
+    assert_eq!(report["type"], "artifact");
+    assert_eq!(report["truncated"], false);
+    assert_eq!(
+        report["text"], "Research complete\n\nVerified leaf report",
+        "{report}"
+    );
     assert_eq!(
         lab.inputs().len(),
         5,
@@ -597,7 +602,10 @@ fn external_provider_loss_during_a_held_edit_fences_recovery_without_replay() {
         entry["reason"].is_string() && entry["can_recover"] == false,
         "{entry}"
     );
-    host.reject(json!({"op":"update","target":main_target(&running),"action":{"kind":"recover","component":"codex"}}));
+    assert_eq!(entry["state"], "blocked");
+    assert!(entry["expected"].is_string());
+    let refusal=host.reject(json!({"op":"update","target":main_target(&running),"action":{"kind":"recover","component":"codex","expected":entry["expected"]}}));
+    assert_ne!(refusal["code"], "invalid_request");
     assert!(!lab.events().iter().any(|e| e["event"] == "turn/interrupt"));
     host.main(json!({"op":"stop"}));
     let stopped =

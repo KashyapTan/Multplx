@@ -134,9 +134,10 @@ impl Host {
         frame
     }
 
-    fn reject(&mut self, request: Value) {
+    fn reject(&mut self, request: Value) -> Value {
         let frame = self.ask(request.clone());
         assert_eq!(frame["type"], "error", "{request} -> {frame}");
+        frame
     }
 
     fn quit(&mut self) {
@@ -156,10 +157,15 @@ fn main_target(snapshot: &Value) -> &Value {
 }
 
 fn stale_actions(host: &mut Host, target: &Value) {
-    for op in ["open", "stop", "resume", "cleanup", "retire"] {
-        host.reject(json!({"op":op,"target":target}));
+    for op in ["open", "stop", "resume", "cleanup", "retire", "send"] {
+        let request = if op == "send" {
+            json!({"op":op,"mode":"queue","target":target,"text":"wrong recipient"})
+        } else {
+            json!({"op":op,"target":target})
+        };
+        let reply = host.reject(request);
+        assert_eq!(reply["code"], "stale_target", "{op}: {reply}");
     }
-    host.reject(json!({"op":"send","mode":"queue","target":target,"text":"wrong recipient"}));
 }
 
 #[test]

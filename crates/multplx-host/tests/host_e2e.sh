@@ -8,7 +8,9 @@ case "$*" in
 esac
 export CARGO_BUILD_JOBS=2
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
+[[ $CARGO_TARGET_DIR == /* ]] || CARGO_TARGET_DIR="$PWD/$CARGO_TARGET_DIR"
 unset MULTPLX_TEST_CODEX_SHA256 MULTPLX_TEST_CODEX_PEER
+unset MULTPLX_TEST_CLAUDE_SHA256 MULTPLX_TEST_CURSOR_SHA256
 if [[ $# == 0 ]]; then
   cargo build --locked --release -p multplx-host --bin multplx-host
   cargo test --locked --release -p multplx-host --test host_e2e
