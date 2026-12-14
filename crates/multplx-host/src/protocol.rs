@@ -184,6 +184,23 @@ pub enum Command {
         target: Target,
         items: Vec<BatchItem>,
     },
+    /// Exact main snapshot on which the user confirmed a foreground stop.
+    QuitConfirmed {
+        target: Target,
+        cursor: u64,
+    },
+    /// Refuse an update whenever the snapshot changed or any work remains.
+    QuitForUpdate {
+        target: Target,
+        cursor: u64,
+    },
+    EndSession {
+        target: Target,
+    },
+    Transfer {
+        target: Target,
+        parent: Target,
+    },
     Quit {
         target: Target,
     },
@@ -307,6 +324,10 @@ impl Command {
             | Self::SetModel { target, .. }
             | Self::InspectBatch { target, .. }
             | Self::Batch { target, .. }
+            | Self::QuitConfirmed { target, .. }
+            | Self::QuitForUpdate { target, .. }
+            | Self::EndSession { target }
+            | Self::Transfer { target, .. }
             | Self::Quit { target }
             | Self::ReadWork { target }
             | Self::SetCommitIdentity { target, .. }
@@ -631,6 +652,12 @@ impl Request {
                     nonempty(name)?;
                     nonempty(email)?;
                 }
+            }
+            Command::Transfer { parent, .. } => parent.validate()?,
+            Command::QuitConfirmed { target, .. } | Command::QuitForUpdate { target, .. }
+                if target.task_id != "main" || target.conversation_id != "main" =>
+            {
+                return Err("quit requires the main conversation".into());
             }
             Command::CancelLogin { connect_id, .. } => identifier(connect_id)?,
             Command::Batch { items, .. } | Command::InspectBatch { items, .. } => {

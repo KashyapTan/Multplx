@@ -103,6 +103,34 @@ pub(super) fn message(id: String, text: String) -> Message {
 }
 
 impl Tree {
+    /// No action is still owned by this assignment or an unfinished child.
+    /// Check the caller's current authority before disclosing readiness.
+    pub fn quiescent(&self, target: &Target) -> Result<()> {
+        let node = self.node(target)?;
+        if node.admitted
+            || node.inbox.pending(target)
+            || node
+                .inbox
+                .waits
+                .values()
+                .any(|wait| !wait.resolved && same_assignment(&wait.target, target))
+        {
+            return Err("An execution, answer or scheduled action remains pending.".into());
+        }
+        for child in self.children(target)? {
+            let child = self.node(&child)?;
+            if child.admitted
+                || !matches!(
+                    child.phase,
+                    Phase::Delivered(_) | Phase::Cancelled | Phase::Retired
+                )
+            {
+                return Err("A child assignment still needs its parent's attention.".into());
+            }
+        }
+        Ok(())
+    }
+
     /// Route an authenticated local event using the stored chain. The caller
     /// may specify the operation ID but never the recipient or the route.
     pub(super) fn relay(

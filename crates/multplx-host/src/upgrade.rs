@@ -216,6 +216,18 @@ impl Component {
 }
 
 impl Upgrades {
+    /// Only a verified application and its exact current helper can
+    /// authorize an idle handoff for installation replacement.
+    pub fn bundle_current(&self) -> bool {
+        BUNDLE.iter().all(|id| {
+            self.components.get(*id).is_some_and(|record| {
+                record.phase == Phase::Current
+                    && record.active.is_some()
+                    && record.active == record.observed
+            })
+        })
+    }
+
     /// Run under the current store lease. Persist a changed checkpoint before
     /// dispatch. This method never starts, resumes, interrupts or loads a chat.
     pub fn verify(&mut self, runtime: &Runtime, registry: &Registry, agents: &[Agent]) -> bool {
