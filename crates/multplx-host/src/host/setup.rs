@@ -9,6 +9,8 @@ use std::thread;
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub(super) struct Account {
     pub identity: String,
+    #[serde(default)]
+    pub display: Option<String>,
     pub digest: String,
     pub models: Vec<String>,
     pub efforts: BTreeMap<String, Vec<String>>,
@@ -28,6 +30,7 @@ pub(super) struct Probe {
     completed: bool,
     cancelled: bool,
     login_requested: bool,
+    logout: bool,
 }
 
 pub(super) struct Finished {
@@ -45,8 +48,13 @@ impl Host {
                 .filter(|r| r.provider == p.id)
                 .find_map(|r| r.probe.as_ref())
             {
-                p.state = "connecting".into();
-                p.connect_id = Some(probe.id.clone());
+                p.state = if probe.logout {
+                    "disconnecting"
+                } else {
+                    "connecting"
+                }
+                .into();
+                p.connect_id = (!probe.logout).then(|| probe.id.clone());
                 p.login_url = probe.login_url.clone();
                 p.reason = None;
             } else if let Some(error) = self.diagnostics.get(&p.id) {
@@ -59,6 +67,7 @@ impl Host {
                 p.models = account.models.clone();
                 p.efforts = account.efforts.clone();
                 p.account = Some(account.identity.clone());
+                p.account_display = account.display.clone();
                 p.reason = None;
             }
         }
@@ -85,7 +94,12 @@ impl Host {
         if matches!(
             req.command,
             Command::Quit { .. } | Command::QuitConfirmed { .. } | Command::QuitForUpdate { .. }
-        ) && self.store.state().pending_quits.contains(&req.id)
+        ) && (self.store.state().pending_quits.contains(&req.id)
+            || self.store.state().chats.values().any(|c| {
+                c.recovery
+                    .iter()
+                    .any(|r| r.interrupted_quits.contains(&req.id))
+            }))
             && let Reply::Receipt {
                 status, message, ..
             } = &mut reply
@@ -104,7 +118,9 @@ impl Host {
     pub(super) fn stage_setup(&self, state: &mut State, req: &Request) -> Result<(), Fault> {
         let mut operation = Operation::default();
         match &req.command {
-            Command::AdoptProvider { provider, .. } | Command::Connect { provider, .. } => {
+            Command::AdoptProvider { provider, .. }
+            | Command::Connect { provider, .. }
+            | Command::SignOut { provider, .. } => {
                 if state
                     .operations
                     .values()
@@ -119,7 +135,31 @@ impl Host {
                         .to_owned()
                         .into());
                 }
-                if matches!(req.command, Command::Connect { .. }) {
+                if let Command::SignOut { account, .. } = &req.command {
+                    if provider != "codex"
+                        || !state.providers.get(provider).is_some_and(|a| {
+                            a.identity == *account
+                                && self.registry.digest(provider).ok().as_ref() == Some(&a.digest)
+                        })
+                    {
+                        return Err(Fault(
+                            "stale_target",
+                            "Account changed. Review the connected account before signing out."
+                                .into(),
+                        ));
+                    }
+                    for chat in state
+                        .chats
+                        .values_mut()
+                        .filter(|c| c.agent.provider == *provider && !c.queue.items().is_empty())
+                    {
+                        chat.queue.recover();
+                    }
+                }
+                if matches!(
+                    req.command,
+                    Command::Connect { .. } | Command::SignOut { .. }
+                ) {
                     if let Some(reason) = state.upgrades.blocked(provider) {
                         return Err(reason.into());
                     }
@@ -137,7 +177,10 @@ impl Host {
                 ..
             } => {
                 if !self.runs.values().any(|r| {
-                    r.provider == *provider && r.probe.as_ref().is_some_and(|p| p.id == *connect_id)
+                    r.provider == *provider
+                        && r.probe
+                            .as_ref()
+                            .is_some_and(|p| !p.logout && p.id == *connect_id)
                 }) {
                     return Err("This sign-in request is no longer active."
                         .to_owned()
@@ -176,7 +219,10 @@ impl Host {
                 });
                 return Ok(());
             }
-            Command::Connect { target, provider } => {
+            Command::Connect { target, provider }
+            | Command::SignOut {
+                target, provider, ..
+            } => {
                 self.diagnostics.remove(provider);
                 let target = Target {
                     turn_id: None,
@@ -184,7 +230,11 @@ impl Host {
                     execution_id: format!("probe-{}", self.store.cursor()),
                     ..target.clone()
                 };
-                self.start_probe(target, provider, &id)
+                let logout = match &req.command {
+                    Command::SignOut { account, .. } => Some(account.clone()),
+                    _ => None,
+                };
+                self.start_probe(target, provider, &id, logout)
             }
             Command::CancelLogin {
                 provider,
@@ -192,7 +242,10 @@ impl Host {
                 ..
             } => {
                 if let Some(run) = self.runs.values_mut().find(|r| {
-                    r.provider == *provider && r.probe.as_ref().is_some_and(|p| p.id == *connect_id)
+                    r.provider == *provider
+                        && r.probe
+                            .as_ref()
+                            .is_some_and(|p| !p.logout && p.id == *connect_id)
                 }) {
                     run.probe.as_mut().unwrap().cancelled = true;
                     let _ = run.execution.send(&run.target, Control::Shutdown);
@@ -217,20 +270,34 @@ impl Host {
             }
             _ => return Err("Unexpected action".to_owned().into()),
         };
-        if result.is_ok() && matches!(req.command, Command::Connect { .. }) {
+        if result.is_ok()
+            && matches!(
+                req.command,
+                Command::Connect { .. } | Command::SignOut { .. }
+            )
+        {
             return Ok(());
         }
         self.setup_done(Finished { id, result })
     }
 
-    fn start_probe(&mut self, target: Target, provider: &str, id: &str) -> Result<(), String> {
+    fn start_probe(
+        &mut self,
+        target: Target,
+        provider: &str,
+        id: &str,
+        logout: Option<String>,
+    ) -> Result<(), String> {
         let cwd = self.scratch(&target)?;
         let mut config = self
             .registry
             .prepare(&target, provider, "orchestrator", "", &cwd, None, false)
             .map_err(|e| e.to_string())?;
         config.probe = true;
+        config.logout = logout.is_some();
+        config.account = logout;
         let probe = Probe {
+            logout: config.logout,
             id: id.into(),
             account: Account {
                 digest: config.sha256.clone(),
@@ -282,11 +349,17 @@ impl Host {
                 });
             }
             Observation::Event(Event::Account(identity)) => probe.account.identity = identity,
+            Observation::Event(Event::AccountDisplay(display)) if !probe.logout => {
+                probe.account.display = Some(display)
+            }
+            Observation::Event(Event::LoggedOut) if probe.logout => probe.completed = true,
             Observation::Event(Event::Models(models)) => probe.account.models = models,
             Observation::Event(Event::Efforts { model, efforts }) => {
                 probe.account.efforts.insert(model, efforts);
             }
-            Observation::Event(Event::SignedOut) if !probe.login_requested && !probe.cancelled => {
+            Observation::Event(Event::SignedOut)
+                if !probe.logout && !probe.login_requested && !probe.cancelled =>
+            {
                 probe.login_requested = true;
                 control = Some(Control::Login);
             }
@@ -295,7 +368,7 @@ impl Host {
                     probe.login_url = Some(url);
                 }
             }
-            Observation::Event(Event::Probed) => probe.completed = true,
+            Observation::Event(Event::Probed) if !probe.logout => probe.completed = true,
             Observation::Event(Event::Blocked(e)) | Observation::Failure(e) => {
                 op.failed = Some(e.to_string());
                 remove = op.proof.is_none();
@@ -306,11 +379,13 @@ impl Host {
                     && op.failed.is_none()
                     && op.proof.as_ref() == Some(&exit.process)
                     && exit.output_closed
-                    && !probe.account.identity.is_empty()
-                    && !probe.account.models.is_empty()
+                    && (probe.logout
+                        || (!probe.account.identity.is_empty() && !probe.account.models.is_empty()))
                 {
-                    next.providers
-                        .insert(provider.clone(), probe.account.clone());
+                    if !probe.logout {
+                        next.providers
+                            .insert(provider.clone(), probe.account.clone());
+                    }
                 } else {
                     op.failed.get_or_insert_with(|| {
                         "Provider setup was cancelled or could not be verified.".into()

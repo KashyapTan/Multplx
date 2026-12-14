@@ -317,3 +317,41 @@ fn lifecycle_wire_checks_both_targets_and_requires_a_cursor() {
     let missing = serde_json::json!({"v":1,"id":"bad","op":"quit_for_update","target":target});
     assert!(Request::decode(missing.to_string().as_bytes()).is_err());
 }
+
+#[test]
+fn sign_out_is_bound_to_the_account_the_user_reviewed() {
+    let tmp = TempDir::new().unwrap();
+    let mut host = Host::open(&tmp.path().join("workspace")).unwrap();
+    let target = connect(&mut host).target;
+    let mut state = host.store.state().clone();
+    state.providers.insert(
+        "codex".into(),
+        setup::Account {
+            identity: "replacement".into(),
+            ..Default::default()
+        },
+    );
+    let before = host.store.commit(state).unwrap();
+    let reviewed = request(
+        "sign-out",
+        Command::SignOut {
+            target,
+            provider: "codex".into(),
+            account: "previous".into(),
+        },
+    );
+    let value = serde_json::to_value(&reviewed).unwrap();
+    assert_eq!(value["op"], "sign_out");
+    let decoded = Request::decode(value.to_string().as_bytes()).unwrap();
+    assert!(matches!(
+        host.handle(&decoded),
+        Err(Fault("stale_target", _))
+    ));
+    assert_eq!(host.store.cursor(), before);
+    assert_eq!(
+        host.store.state().providers["codex"].identity,
+        "replacement"
+    );
+    assert!(host.runs.is_empty());
+    assert!(host.store.state().operations.is_empty());
+}

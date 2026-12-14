@@ -430,6 +430,7 @@ impl Host {
         if matches!(
             &req.command,
             Command::Connect { .. }
+                | Command::SignOut { .. }
                 | Command::AdoptProvider { .. }
                 | Command::Update { .. }
                 | Command::Resume { .. }
@@ -651,6 +652,7 @@ impl Host {
             }
             Command::AdoptProvider { .. }
             | Command::Connect { .. }
+            | Command::SignOut { .. }
             | Command::CancelLogin { .. }
             | Command::Settings { .. }
                 if main =>
@@ -720,6 +722,7 @@ impl Host {
             if matches!(
                 req.command,
                 Command::AdoptProvider { .. }
+                    | Command::SignOut { .. }
                     | Command::Settings {
                         action: SettingsAction::ImportLegacy { .. }
                             | SettingsAction::RollbackLegacy { .. },
