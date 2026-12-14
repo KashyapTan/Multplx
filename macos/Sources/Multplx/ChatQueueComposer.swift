@@ -72,7 +72,9 @@ struct ChatQueueComposer: View {
                 layout: .primary,
                 canSend: { _, _ in
                     guard !drafts.managing, drafts.current === message, agent != nil else { return false }
-                    if drafts.edit != nil { return held != nil && managing }
+                    if drafts.edit != nil, let agent {
+                        return held != nil && managing && (agent.paused || controller.usageDeniedUntil(agent) == nil)
+                    }
                     return canSend
                 },
                 retainedDraft: message, onDraftStateChanged: onDraftStateChanged

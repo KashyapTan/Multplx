@@ -120,10 +120,27 @@ extension NativeAgent {
         } ?? []
     }
 
-    func providerReady(_ agent: NativeAgent) -> Bool {
+    private func provider(_ agent: NativeAgent) -> NativeProviderInfo? {
         guard let matches = snapshot?.providers.filter({ $0.id == agent.provider }), matches.count == 1,
-              ChatHarness(rawValue: agent.provider) != nil else { return false }
-        return ProviderAccount(matches.first).status == .connected
+              ChatHarness(rawValue: agent.provider) != nil else { return nil }
+        return matches.first
+    }
+
+    func providerReady(_ agent: NativeAgent) -> Bool {
+        ProviderAccount(provider(agent)).status == .connected
+    }
+
+    func usageDeniedUntil(_ agent: NativeAgent) -> Date? {
+        provider(agent)?.denialExpiry()
+    }
+
+    private func submissionAccount(_ target: NativeTarget, editing: Bool = false) throws -> NativeProviderInfo? {
+        guard let agent = agent(for: target), agent.target == target else { throw NativeHostError.stale }
+        // An already paused queue cannot dispatch the edit. Keep it editable offline from the provider.
+        if editing && agent.paused { return nil }
+        guard let info = provider(agent), ProviderAccount(info).status == .connected else { throw NativeHostError.stale }
+        if info.denialExpiry() != nil { throw ChatFailure.unavailable(UsageDenialNotice.message) }
+        return info
     }
 
     private func writableAgent(_ target: NativeTarget) -> NativeAgent? {
@@ -162,7 +179,7 @@ extension NativeAgent {
     }
 
     func canSend(_ agent: NativeAgent) -> Bool {
-        canManageQueue(agent.target) && !agent.paused && providerReady(agent)
+        canManageQueue(agent.target) && !agent.paused && providerReady(agent) && usageDeniedUntil(agent) == nil
             && ["idle", "starting", "busy", "blocked", "completed", "queued", "waiting"].contains(agent.state)
     }
 
@@ -178,6 +195,7 @@ extension NativeAgent {
 
     func send(_ text: String, attachments: [ChatAttachment], target: NativeTarget, mode: String,
               id: String = UUID().uuidString) async throws {
+        _ = try submissionAccount(target)
         guard let agent = agent(for: target), agent.target == target, canSend(agent) else { throw NativeHostError.stale }
         // Steer is one mutation. Only the host verifies the whole-turn stop and
         // releases the fresh turn for this one recipient.
@@ -244,10 +262,9 @@ extension NativeAgent {
         }
     }
 
-    func resume(_ target: NativeTarget) async throws {
-        guard agent(for: target)?.canResumeQueue == true else { throw NativeHostError.stale }
+    func resume(_ target: NativeTarget, reviewed: AgentResume? = nil) async throws {
         try await perform(target) { host in
-            try await host.request("resume", NativeTargetPayload(target: target))
+            try await AgentAction.resume.perform(on: target, host: host, id: UUID().uuidString, reviewed: reviewed)
         }
     }
 
@@ -295,6 +312,7 @@ extension NativeAgent {
               attachments.reduce(0, { $0 + $1.byteCount }) <= maximum else {
             throw ChatFailure.unavailable("Attach up to eight files totaling 512 KB.")
         }
+        let original = try submissionAccount(target, editing: item != nil)
         var added = [String]()
         do {
             try await perform(target) { host in
@@ -304,7 +322,13 @@ extension NativeAgent {
                     if attachment.reference == nil { added.append(reference) }
                     references.append(reference)
                 }
-                guard self.agent(for: target)?.target == target else { throw NativeHostError.stale }
+                // Registering attachments can refresh the provider projection
+                // without rotating this conversation's target.
+                let current = try self.submissionAccount(target, editing: item != nil)
+                guard current?.id == original?.id, current?.account == original?.account,
+                      current?.version == original?.version else {
+                    throw ChatFailure.unavailable("The account changed. Review the connection before sending.")
+                }
                 if let item {
                     guard self.agent(for: target)?.queue.contains(item) == true else { throw NativeHostError.stale }
                     return try await host.request("edit", Edit(target: target, itemID: item.id,

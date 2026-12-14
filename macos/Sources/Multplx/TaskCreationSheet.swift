@@ -14,6 +14,7 @@ struct TaskCreationButton: View {
 @MainActor
 struct TaskCreationSheet: View {
     @Environment(NativeHostStore.self) private var host
+    @Environment(Workspace.self) private var workspace: Workspace?
     @Environment(\.dismiss) private var dismiss
     @State private var model = TaskCreationModel()
     @State private var selectedID: String?
@@ -107,7 +108,10 @@ struct TaskCreationSheet: View {
                     model.edit(current)
                 }), snapshot: snapshot).id(item.id)
             }.scrollBounceBehavior(.basedOnSize)
-            if let issue = model.issue(host) {
+            if host.isReady, batch.target == snapshot.main?.target,
+               let expiry = batch.items.compactMap({ $0.denialExpiry(in: snapshot) }).min() {
+                UsageDenialNotice(expiry: expiry, connections: workspace?.providerConnections, refresh: host.refresh)
+            } else if let issue = model.issue(host) {
                 HStack {
                     Text(issue).lineLimit(2).help(issue).foregroundStyle(AstraStyle.muted)
                     if let main = snapshot.main, batch.target != main.target, host.isReady {

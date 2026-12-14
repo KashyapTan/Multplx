@@ -114,6 +114,7 @@ private struct AgentLifecycle: View {
         let action: AgentAction
         let target: NativeTarget
         let label: String
+        let resume: AgentResume?
     }
 
     var body: some View {
@@ -138,6 +139,7 @@ private struct AgentLifecycle: View {
             VStack(alignment: .leading, spacing: 14) {
                 Text("\(intent.action.title) for \(intent.label)?").font(.headline)
                 Text(intent.action.detail)
+                if let review = intent.resume?.review { Text(verbatim: review) }
                 let children = host.snapshot?.agents.filter { $0.parentID == intent.target.conversationID } ?? []
                 if !children.isEmpty {
                     Text("Only this agent is affected. These direct reports keep their own work and questions.")
@@ -149,7 +151,8 @@ private struct AgentLifecycle: View {
                     Spacer()
                     Button("Go back") { confirmation = nil }.keyboardShortcut(.cancelAction)
                     Button(intent.action.title) { perform(intent) }
-                        .disabled(working || readOnly || intent.target != agent.target || !actions.contains(intent.action))
+                        .disabled(working || readOnly || intent.target != agent.target || !actions.contains(intent.action)
+                                  || (intent.action == .resume && intent.resume != AgentResume(agent.target, in: host.snapshot)))
                         .accessibilityIdentifier("agent-confirm-action")
                 }.buttonStyle(AstraButtonStyle())
             }.padding(24).frame(width: 420).astraPanel()
@@ -170,10 +173,11 @@ private struct AgentLifecycle: View {
         }
         .accessibilityIdentifier("agent-check-delivery")
         ForEach(actions) { action in
+            let resume = action == .resume ? AgentResume(agent.target, in: host.snapshot) : nil
             Button(action.title) {
-                confirmation = Intent(action: action, target: agent.target, label: agent.name)
+                confirmation = Intent(action: action, target: agent.target, label: agent.name, resume: resume)
             }
-            .disabled(readOnly || !host.isReady)
+            .disabled(readOnly || !host.isReady || (action == .resume && resume == nil))
             .accessibilityIdentifier("agent-action-" + action.rawValue)
         }
     }
@@ -185,7 +189,7 @@ private struct AgentLifecycle: View {
         Task {
             defer { working = false }
             do {
-                let receipt = try await intent.action.perform(on: intent.target, host: host, id: intent.id.uuidString)
+                let receipt = try await intent.action.perform(on: intent.target, host: host, id: intent.id.uuidString, reviewed: intent.resume)
                 result = "\(GraphModel.display(receipt.status)) · \(receipt.message)"
             } catch {
                 result = error.localizedDescription

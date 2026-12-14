@@ -174,3 +174,56 @@ struct UsageQuotaCard: View {
         .accessibilityElement(children: .combine)
     }
 }
+
+/// Only a current denial on a verified account can prevent submission here.
+/// The host independently checks authority and allowance at execution.
+extension NativeProviderInfo {
+    func denialExpiry(now: Date = .now) -> Date? {
+        guard usage?.allowed == false else { return nil }
+        let quota = UsageQuota(info: self, previous: nil, checking: false, failure: nil, now: now)
+        guard quota.status == .observed(false), let observed = quota.observedAt else { return nil }
+        return ([observed.addingTimeInterval(60)] + quota.windows.compactMap(\.reset)).min()
+    }
+}
+
+struct UsageDenialNotice: View {
+    nonisolated static let message = "Included usage is unavailable for this Codex account."
+    let expiry: Date
+    let connections: ProviderConnections?
+    let refresh: () async -> Void
+
+    var body: some View {
+        HStack {
+            Text(Self.message).font(.callout).foregroundStyle(.orange).textSelection(.enabled)
+            Spacer(minLength: 0)
+            if let connections {
+                UsageRecheck(connections: connections)
+            } else {
+                Button("Check again") { Task { await refresh() } }
+            }
+        }
+        .task(id: expiry) {
+            // Expire the warning even if no more events arrive. This reads
+            // the local projection only. Provider checks require a click.
+            try? await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow)))
+            if !Task.isCancelled { await refresh() }
+        }
+    }
+}
+
+private struct UsageRecheck: View {
+    @ObservedObject var connections: ProviderConnections
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 3) {
+            Button(connections.refreshingUsage == .codex ? "Checking…" : "Refresh usage") {
+                Task { await connections.refreshUsage(.codex) }
+            }
+            .disabled(!connections.canRefreshUsage(.codex))
+            .accessibilityIdentifier("usage-denial-refresh")
+            if let message = connections.usageMessage(.codex) {
+                Text(message).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+        }
+    }
+}

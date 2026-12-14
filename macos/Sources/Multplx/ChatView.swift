@@ -182,6 +182,11 @@ struct NativeChatConversation: View {
                         .disabled(!controller.isReady || !writable)
                         .chatConversationColumn().padding(.vertical, 10)
                 }
+                if writable, controller.isReady, let expiry = controller.usageDeniedUntil(agent) {
+                    UsageDenialNotice(expiry: expiry, connections: connections ?? workspace?.providerConnections,
+                                      refresh: controller.refresh)
+                        .chatConversationColumn().padding(.bottom, 8)
+                }
                 ChatSessionControls(controller: controller, agent: agent, writable: writable)
                     .chatConversationColumn()
             } else {

@@ -35,6 +35,15 @@ struct TaskCreationItem: Identifiable, Codable, Equatable {
         return first.isEmpty ? "Untitled task" : String(first.prefix(64))
     }
 
+    func denialExpiry(in snapshot: NativeHostSnapshot) -> Date? {
+        // The host resolves role defaults. Never infer another provider's
+        // allowance when a choice is still ambiguous.
+        let matches = snapshot.providers.filter {
+            provider.isEmpty ? ($0.state == "connected" && !$0.models.isEmpty) : $0.id == provider
+        }
+        return matches.count == 1 ? matches[0].denialExpiry() : nil
+    }
+
     func issue(in snapshot: NativeHostSnapshot) -> String? {
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Describe the task." }
         if text.contains("\0") || name.contains("\0") || text.utf8.count > 65_536 || title.utf8.count > 65_536 {
@@ -49,6 +58,7 @@ struct TaskCreationItem: Identifiable, Codable, Equatable {
         }
         let ready = snapshot.providers.filter { $0.state == "connected" && !$0.models.isEmpty }
         if ready.isEmpty { return "Connect a provider with an available model in Chat." }
+        if denialExpiry(in: snapshot) != nil { return UsageDenialNotice.message }
         if provider.isEmpty && model.isEmpty { return nil } // Resolve the role's defaults in the host.
         guard let match = ready.first(where: { $0.id == provider }) else {
             return "Choose a connected provider."

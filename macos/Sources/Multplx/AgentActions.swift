@@ -52,6 +52,36 @@ extension Workspace {
     }
 }
 
+/// Capture the displayed identity before a delayed confirmation. Only the
+/// host's private account binding and exact recipient go over the wire.
+struct AgentResume: Encodable, Equatable, Sendable {
+    let target: NativeTarget
+    private let account, version: String?
+    private let provider: String
+    let review: String?
+    private enum CodingKeys: String, CodingKey { case target, account }
+
+    init?(_ target: NativeTarget, in snapshot: NativeHostSnapshot?) {
+        guard let snapshot, let agent = snapshot.agents.first(where: { $0.target == target }),
+              agent.canResumeQueue, !agent.archived else { return nil }
+        let matches = snapshot.providers.filter { $0.id == agent.provider }
+        guard matches.count <= 1 else { return nil }
+        let info = matches.first
+        let verified = ProviderAccount(info)
+        let needsReview = agent.reason == "Review the connected account before resuming saved work."
+        if needsReview || !agent.queue.isEmpty {
+            guard verified.status == .connected, info?.denialExpiry() == nil,
+                  agent.reason != "Reconnect the original provider account to resume saved work.",
+                  agent.reason != "Connect a verified provider before resuming saved work." else { return nil }
+        }
+        self.target = target
+        account = verified.status == .connected ? info?.account : nil
+        version = verified.version
+        provider = agent.provider
+        review = needsReview ? "Resume saved work with \(agent.provider.capitalized) · \(verified.display)?" : nil
+    }
+}
+
 enum AgentAction: String, CaseIterable, Identifiable {
     case stop, resume, cancel, archive, open, retire
     case endSession = "end_session"
@@ -107,9 +137,17 @@ enum AgentAction: String, CaseIterable, Identifiable {
     }
 
     @MainActor
-    func perform(on target: NativeTarget, host: NativeHostStore, id: String) async throws -> NativeReceipt {
+    func perform(on target: NativeTarget, host: NativeHostStore, id: String,
+                 reviewed: AgentResume? = nil) async throws -> NativeReceipt {
         guard host.isReady, let snapshot = host.snapshot,
               Self.available(for: target, in: snapshot).contains(self) else { throw NativeHostError.stale }
+        if self == .resume {
+            guard let current = AgentResume(target, in: snapshot),
+                  reviewed == current || (reviewed == nil && current.review == nil) else {
+                throw NativeHostError.stale
+            }
+            return try await host.request(rawValue, current, id: id)
+        }
         return try await host.request(rawValue, NativeTargetPayload(target: target), id: id)
     }
 }

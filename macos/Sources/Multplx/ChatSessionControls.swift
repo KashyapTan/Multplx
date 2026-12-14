@@ -6,6 +6,7 @@ struct ChatSessionControls: View {
     let writable: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var recovery: NativeTarget?
+    @State private var resumeReview: AgentResume?
     private var warning: String? {
         if let problem = controller.problem { return problem }
         if agent.state == "uncertain" { return agent.reason ?? "Turn unverified. Pending messages are held." }
@@ -45,13 +46,26 @@ struct ChatSessionControls: View {
                     .help("Stop this turn and pause this conversation’s queue. Other agents continue.")
                     .accessibilityIdentifier("chat-stop")
             } else if agent.canResumeQueue {
-                Button("Resume queue") { Task { try? await controller.resume(agent.target) } }
-                    .disabled(!writable || !controller.canManageQueue(agent.target))
+                let intent = AgentResume(agent.target, in: controller.snapshot)
+                Button("Resume queue") {
+                    guard let intent else { return }
+                    if intent.review != nil { resumeReview = intent }
+                    else { Task { try? await controller.resume(intent.target, reviewed: intent) } }
+                }
+                    .disabled(!writable || intent == nil || !controller.canManageQueue(agent.target))
                     .accessibilityIdentifier("chat-resume")
             }
         }
         .buttonStyle(AstraButtonStyle())
         .padding(.bottom, 8)
+        .alert("Resume saved work?", isPresented: Binding(presenting: $resumeReview),
+               presenting: resumeReview) { intent in
+            Button("Resume queue") { Task { try? await controller.resume(intent.target, reviewed: intent) } }
+                .disabled(!writable || intent != AgentResume(agent.target, in: controller.snapshot))
+            Button("Cancel", role: .cancel) {}
+        } message: { intent in
+            Text(verbatim: intent.review ?? "")
+        }
         .alert("Recover this conversation?", isPresented: Binding(presenting: $recovery),
                presenting: recovery) { target in
             Button("Verify and recover") { Task { try? await controller.reconcile(target) } }
