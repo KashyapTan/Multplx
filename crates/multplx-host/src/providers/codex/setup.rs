@@ -16,6 +16,9 @@ pub(super) fn validate(c: &Config) -> Result<()> {
     {
         return Err(Error::InvalidConfig);
     }
+    if c.effort.as_deref() == Some("ultra") {
+        return Err(Error::Model);
+    }
     if c.resume.is_some() && !c.probe && (c.account.is_none() || key(&json!(c.resume)).is_err()) {
         return Err(Error::Resume);
     }
@@ -77,6 +80,17 @@ pub(super) fn args(c: &Config) -> Vec<String> {
         "sandbox_workspace_write.exclude_slash_tmp=true",
     ] {
         args.extend(["-c".into(), flag.into()]);
+    }
+    // ID-only thread/resume inherits the launch profile. Model and effort
+    // are public choices, never put instructions or credentials on argv.
+    if let Some(model) = &c.model {
+        args.extend(["-c".into(), format!("model={}", json!(model))]);
+    }
+    if let Some(effort) = &c.effort {
+        args.extend([
+            "-c".into(),
+            format!("model_reasoning_effort={}", json!(effort)),
+        ]);
     }
     args
 }
@@ -312,14 +326,22 @@ impl Adapter {
                 return Err(Error::Model);
             }
         }
-        let mut out = vec![event(Event::Models(self.models.keys().cloned().collect()))];
+        // The host uses the first entry for Account default. Preserve
+        // Codex's explicit selection ahead of the alphabetic list.
+        let mut order: Vec<_> = self.models.keys().cloned().collect();
+        if let Some(index) = order.iter().position(|m| m == &self.model) {
+            order[..=index].rotate_right(1);
+        } else if self.config.probe {
+            return Err(Error::Model);
+        }
+        let mut out = vec![event(Event::Models(order))];
         for (model, efforts) in &self.models {
             out.push(event(Event::Efforts {
                 model: model.clone(),
                 efforts: efforts.clone(),
             }));
         }
-        out.push(self.request(Rpc::Quota, json!({})));
+        out.push(self.request(Rpc::Quota, json!({"supportsLunaReserve":false})));
         Ok(out)
     }
 }

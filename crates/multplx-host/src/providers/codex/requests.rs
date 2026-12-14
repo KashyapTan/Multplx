@@ -22,6 +22,11 @@ fn rpc_key(id: &Value) -> Result<String> {
 
 impl Adapter {
     pub(super) fn server_request(&mut self, id: &Value, method: &str, p: &Value) -> Outputs {
+        // A replayed approval, elicitation or tool RPC during recovery is
+        // evidence of unfinished work, even when the thread looked idle.
+        if matches!(self.phase, Phase::Resuming | Phase::Settling) {
+            return Err(Error::Uncertain);
+        }
         let request = rpc_key(id)?;
         if self.requests.seen.len() >= 8192 {
             return Err(Error::Oversize);

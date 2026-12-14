@@ -21,18 +21,31 @@ impl Adapter {
             if size > 512 * 1024 {
                 return Err(Error::Oversize);
             }
-            input.push(match file.mime.as_str(){
-                "text/plain"=>{
-                    let contents=String::from_utf8(file.bytes).map_err(|_|Error::Unsupported)?;
+            let content = match file.mime.as_str() {
+                "text/plain" => {
+                    let contents = String::from_utf8(file.bytes).map_err(|_| Error::Unsupported)?;
                     json!({"type":"text","text":format!("Attachment {}\n{}",json!(file.name),contents),"text_elements":[]})
                 }
-                "image/png"|"image/jpeg"|"image/gif"|"image/webp" if self.images.contains(&self.model)=>{
+                "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+                    if self.images.contains(&self.model) =>
+                {
                     json!({"type":"image","url":format!("data:{};base64,{}",file.mime,base64(&file.bytes))})
                 }
-                _=>return Err(Error::Unsupported),
-            })
+                _ => return Err(Error::Unsupported),
+            };
+            input.push(content);
         }
-        let p = json!({"threadId":self.session,"clientUserMessageId":id,"input":input,"model":self.model,"effort":self.config.effort});
+        let mut p = json!({
+            "threadId": self.session, "clientUserMessageId": id, "input": input,
+            "model": self.model, "effort": self.config.effort
+        });
+        // Resume stays ID-only. The next intentional turn carries the
+        // current assignment even if its accepted brief changed on disk.
+        if self.config.resume.is_some() && !self.config.instructions.is_empty() {
+            p["additionalContext"] = json!({
+                "multplx": {"kind": "application", "value": self.config.instructions}
+            });
+        }
         self.phase = Phase::Starting;
         Ok(vec![self.request(Rpc::Turn, p)])
     }
@@ -92,7 +105,8 @@ impl Adapter {
                 if !matches!(
                     self.phase,
                     Phase::Login | Phase::Cancel | Phase::Opening | Phase::SignedOut
-                ) || !self.models.is_empty()
+                ) || self.waiting.values().any(|r| *r == Rpc::Models)
+                    || !self.models.is_empty()
                 {
                     return Err(Error::Auth);
                 }
@@ -206,7 +220,13 @@ impl Adapter {
                         return Err(Error::Stale);
                     }
                 } else if self.tools.remove(&id).as_ref() != Some(&name)
-                    || v["status"] == "inProgress"
+                    || (matches!(
+                        kind,
+                        "commandExecution" | "fileChange" | "dynamicToolCall" | "mcpToolCall"
+                    ) && !matches!(
+                        v["status"].as_str(),
+                        Some("completed" | "failed" | "declined")
+                    ))
                 {
                     return Err(Error::Uncertain);
                 }

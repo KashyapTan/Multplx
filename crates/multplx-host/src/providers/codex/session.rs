@@ -19,6 +19,7 @@ impl History {
     fn page(&mut self, v: &Value) -> Result<Option<String>> {
         for turn in v["data"].as_array().ok_or(Error::Resume)? {
             if turn["itemsView"] != "full"
+                || turn.get("completedAt") == Some(&Value::Null)
                 || !matches!(
                     turn["status"].as_str(),
                     Some("completed" | "interrupted" | "failed")

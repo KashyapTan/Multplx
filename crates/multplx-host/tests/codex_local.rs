@@ -1,0 +1,318 @@
+//! Opt-in real Codex app-server check. No real login, external inference
+//! service, home, project, credentials or model. Use absolute executable
+//! paths in MX_TEST_CODEX and (optionally) MX_TEST_CODEX_NEXT.
+use multplx_host::providers::*;
+use serde_json::{Value, json};
+use std::{
+    collections::VecDeque,
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::Duration,
+};
+
+fn responses(listener: TcpListener) {
+    for (i, exchange) in listener.incoming().take(3).enumerate() {
+        let mut conn = BufReader::new(exchange.unwrap());
+        conn.get_ref()
+            .set_read_timeout(Some(Duration::from_secs(8)))
+            .unwrap();
+        let mut size = 0;
+        let mut headers = String::new();
+        while !headers.ends_with("\r\n\r\n") {
+            assert_ne!(conn.read_line(&mut headers).unwrap(), 0);
+        }
+        assert!(headers.starts_with("POST /v1/responses "));
+        for l in headers.lines() {
+            if let Some(n) = l.to_lowercase().strip_prefix("content-length: ") {
+                size = n.parse().unwrap()
+            }
+        }
+        assert!(size > 0 && size < 1024 * 1024);
+        let mut body = vec![0; size];
+        conn.read_exact(&mut body).unwrap();
+        let wire = String::from_utf8(body).unwrap();
+        assert!(wire.contains("mx_inspect"));
+        if i == 2 {
+            assert!(wire.contains("Revised assignment"));
+        }
+        assert!(!wire.contains("spawn_agent"));
+        let item = match i {
+            0 => {
+                json!({"type":"function_call","id":"f1","name":"mx_inspect","call_id":"one","arguments":"{}"})
+            }
+            1 => json!({"type":"function_call","id":"f2","name":"exec_command","call_id":"two",
+                "arguments":json!({"cmd":"echo isolated","sandbox_permissions":"require_escalated","justification":"Permit fixture?"}).to_string()}),
+            _ => {
+                json!({"type":"message","id":"answer","role":"assistant","content":[{"type":"output_text","text":"fresh"}]})
+            }
+        };
+        let out = conn.get_mut();
+        write!(
+            out,
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\n\r\n"
+        )
+        .unwrap();
+        for frame in [
+            json!({"type":"response.created","response":{"id":format!("response{i}")}}),
+            json!({"type":"response.output_item.done","item":item}),
+            json!({"type":"response.completed","response":{"id":format!("response{i}"),"usage":{"input_tokens":12,"output_tokens":3,"total_tokens":15}}}),
+        ] {
+            writeln!(
+                out,
+                "event: {}\ndata: {frame}\n",
+                frame["type"].as_str().unwrap()
+            )
+            .unwrap();
+        }
+    }
+}
+
+fn version(path: &Path, home: &Path) -> String {
+    let result = Command::new(path)
+        .arg("--version")
+        .env_clear()
+        .env("HOME", home)
+        .env("CODEX_HOME", home)
+        .current_dir(home)
+        .output()
+        .unwrap();
+    String::from_utf8(result.stdout)
+        .unwrap()
+        .trim()
+        .strip_prefix("codex-cli ")
+        .unwrap()
+        .into()
+}
+
+struct Server(Child);
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn exercise(cfg: &mut Config, port: u16) {
+    let mut adapter = codex::new(cfg).unwrap();
+    let mock = port != 0;
+    let resume = cfg.resume.is_some();
+    let mut cmd = Command::new(&cfg.executable);
+    cmd.args(adapter.args())
+        .current_dir(&cfg.home)
+        .env_clear()
+        .env("HOME", &cfg.home)
+        .envs(adapter.env());
+    if mock {
+        for flag in [
+            "model_provider=\"fixture\"",
+            "model_providers.fixture.name=\"fixture\"",
+            &format!("model_providers.fixture.base_url=\"http://127.0.0.1:{port}/v1\""),
+            "model_providers.fixture.wire_api=\"responses\"",
+            "model_providers.fixture.requires_openai_auth=false",
+        ] {
+            cmd.args(["-c", flag]);
+        }
+    }
+    let mut server = Server(
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut stdin = server.0.stdin.take().unwrap();
+    let stdout = server.0.stdout.take().unwrap();
+    let (tx, rx) = mpsc::sync_channel(32);
+    thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            if tx
+                .send(serde_json::from_str::<Value>(&line.unwrap()).unwrap())
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    let mut queue = VecDeque::from([Input::Open]);
+    let mut bound = String::new();
+    let mut turn = String::new();
+    let mut saw_call = false;
+    let mut saw_permission = false;
+    let mut saw_final = false;
+    let mut submissions = 0;
+    let mut resumes = 0;
+    let mut done = false;
+    let mut previous = String::new();
+    while !done {
+        let input = if let Some(i) = queue.pop_front() {
+            i
+        } else {
+            let mut v = rx
+                .recv_timeout(Duration::from_secs(12))
+                .expect("missing Codex frame");
+            // This translation exists only in the isolated test harness.
+            // Verify the actual mock provider first. Production only accepts
+            // OpenAI and refuses the signed-out account below.
+            if mock {
+                if v["result"]["config"].is_object() {
+                    assert_eq!(v["result"]["config"]["model_provider"], "fixture");
+                    v["result"]["config"]["model_provider"] = json!("openai");
+                }
+                if v["result"].get("account").is_some() {
+                    assert!(v["result"]["account"].is_null());
+                    v["result"] = json!({"account":{"type":"chatgpt"},"userId":"test","requiresOpenaiAuth":true});
+                }
+                for path in [
+                    "/result/modelProvider",
+                    "/result/thread/modelProvider",
+                    "/params/thread/modelProvider",
+                    "/params/threadSettings/modelProvider",
+                ] {
+                    if let Some(id) = v.pointer_mut(path) {
+                        assert_eq!(*id, "fixture");
+                        *id = json!("openai");
+                    }
+                }
+            }
+            previous = v["method"].as_str().unwrap_or(&previous).into();
+            Input::Frame(v)
+        };
+        for action in adapter
+            .handle(input)
+            .unwrap_or_else(|e| panic!("{previous}: {e:?}"))
+        {
+            match action {
+                Output::Send(mut v) => {
+                    if let Some(method) = v["method"].as_str() {
+                        previous = method.into()
+                    }
+                    match v["method"].as_str() {
+                        Some("account/rateLimits/read") if mock => {
+                            queue.push_back(Input::Frame(json!({"id":v["id"],"result":{"rateLimits":{"primary":{"usedPercent":10}}}})));
+                            continue;
+                        }
+                        Some("thread/start") => {
+                            assert!(mock && !resume);
+                            v["params"]["modelProvider"] = json!("fixture");
+                        }
+                        Some("thread/resume") => {
+                            assert!(mock && resume);
+                            assert_eq!(v["params"], json!({"threadId":cfg.resume}));
+                            resumes += 1;
+                        }
+                        Some("turn/start") => {
+                            assert!(mock);
+                            submissions += 1;
+                            assert_eq!(submissions, 1);
+                        }
+                        Some("turn/steer" | "account/login/start") => panic!("unexpected request"),
+                        _ => {}
+                    }
+                    writeln!(stdin, "{v}").unwrap();
+                }
+                Output::Event(e) => match e {
+                    Event::SignedOut if !mock => done = true,
+                    Event::Account(id) => cfg.account = Some(id),
+                    Event::Ready { session, .. } => {
+                        if resume {
+                            assert_eq!(Some(&session), cfg.resume.as_ref())
+                        }
+                        bound = session;
+                        queue.push_back(Input::Start {
+                            id: format!("msg-{resume}"),
+                            text: "fixture".into(),
+                        });
+                    }
+                    Event::Started { turn: id } => turn = id,
+                    Event::Call { id, name, .. } => {
+                        assert_eq!((&*id, &*name), ("one", "mx_inspect"));
+                        saw_call = true;
+                        queue.push_back(Input::ToolResult {
+                            id,
+                            result: json!({"ok":true}),
+                            error: false,
+                        });
+                    }
+                    Event::Permission { .. } => {
+                        saw_permission = true;
+                        queue.push_back(Input::Interrupt {
+                            session: bound.clone(),
+                            turn: turn.clone(),
+                        });
+                    }
+                    Event::Final { text, .. } => saw_final = text == "fresh",
+                    Event::Ended { status, .. } => {
+                        assert_eq!(
+                            status,
+                            if resume {
+                                End::Completed
+                            } else {
+                                End::Interrupted
+                            }
+                        );
+                        done = true;
+                    }
+                    _ => {}
+                },
+                _ => panic!("unexpected stdin close"),
+            }
+        }
+    }
+    drop(stdin);
+    assert!(server.0.wait().unwrap().success());
+    if mock {
+        assert_eq!((resumes, submissions), (usize::from(resume), 1));
+        assert_eq!(
+            (saw_call, saw_permission, saw_final),
+            (!resume, !resume, resume)
+        );
+        cfg.resume = Some(bound);
+    }
+}
+
+#[test]
+#[ignore = "requires explicit MX_TEST_CODEX absolute executable, local synthetic inference only"]
+fn local_codex_approval_stop_and_same_thread_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let home = root.join("provider");
+    let cwd = root.join("checkout");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir(&cwd).unwrap();
+    std::fs::create_dir(cwd.join(".git")).unwrap();
+    let executable = PathBuf::from(std::env::var_os("MX_TEST_CODEX").unwrap());
+    assert!(executable.is_absolute());
+    let mut cfg = Config {
+        provider: "codex".into(),
+        version: version(&executable, &home),
+        home,
+        cwd,
+        executable,
+        writable: true,
+        model: Some("gpt-6.2-sol".into()),
+        instructions: "Act only inside this sample".into(),
+        tools: vec![
+            json!({"name":"mx_inspect","description":"inspect","inputSchema":{"type":"object","properties":{}}}),
+        ],
+        ..Config::default()
+    };
+    exercise(&mut cfg, 0);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || responses(listener));
+    exercise(&mut cfg, port);
+    cfg.instructions = "Revised assignment".into();
+    if let Some(path) = std::env::var_os("MX_TEST_CODEX_NEXT") {
+        cfg.executable = PathBuf::from(path);
+        assert!(cfg.executable.is_absolute());
+        cfg.version = version(&cfg.executable, &cfg.home);
+    }
+    exercise(&mut cfg, port);
+    server.join().unwrap();
+    let config = std::fs::read_to_string(cfg.home.join("config.toml")).unwrap_or_default();
+    assert!(!config.contains("trust_level"));
+}

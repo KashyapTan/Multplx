@@ -346,6 +346,8 @@ fn fail_closed_on_policy_auth_model_and_binding_mismatch() {
     assert_eq!(codex::new(&c).err(), Some(Error::Resume));
     c = config();
     c.effort = Some("ultra".into());
+    assert_eq!(codex::new(&c).err(), Some(Error::Model));
+    c.effort = Some("unknown".into());
     let mut p = Peer::new(c);
     p.until("model/list");
     assert_eq!(p.result(defaults("model/list", false)), Err(Error::Model));
@@ -387,7 +389,7 @@ fn stream_tools_permissions_and_final_transcript() {
         .unwrap();
         assert!(matches!(p.events.last(), Some(Event::Progress(_))));
     }
-    let tool = json!({"threadId":"thread","turnId":"t","item":{"type":"dynamicToolCall","id":"call","tool":"mx_inspect"}});
+    let mut tool = json!({"threadId":"thread","turnId":"t","item":{"type":"dynamicToolCall","id":"call","tool":"mx_inspect"}});
     p.notify("item/started", tool.clone()).unwrap();
     p.apply(request(
         json!(1),
@@ -412,6 +414,7 @@ fn stream_tools_permissions_and_final_transcript() {
     assert_eq!(p.current()["id"], 1);
     assert_eq!(p.current()["result"]["success"], true);
     assert_eq!(p.apply(result), Err(Error::Stale));
+    tool["item"]["status"] = json!("completed");
     p.notify("item/completed", tool).unwrap();
     p.apply(approval()).unwrap();
     let deny = Input::Decide {
@@ -616,4 +619,267 @@ fn attachment_bytes_only_with_supported_type_and_modality() {
     let input = &p.current()["params"]["input"];
     assert_eq!(input[1]["url"], "data:image/png;base64,aGVsbG8=");
     assert!(input[2]["text"].as_str().unwrap().contains("hello"));
+}
+
+#[test]
+fn failed_and_lost_receipts_do_not_release_a_busy_session() {
+    for (method, error) in [
+        ("initialize", Error::Protocol),
+        ("account/read", Error::Auth),
+        ("account/rateLimits/read", Error::Quota),
+        ("model/list", Error::Model),
+        ("thread/queue/list", Error::Resume),
+        ("thread/resume", Error::Uncertain),
+    ] {
+        let mut p = Peer::resume();
+        p.until(method);
+        assert_eq!(
+            p.apply(Input::Frame(
+                json!({"id":p.current()["id"],"error":{"message":"private vendor details"}})
+            )),
+            Err(error)
+        );
+        assert_eq!(p.apply(start()), Err(Error::Busy));
+    }
+    let mut p = Peer::active();
+    p.apply(stop()).unwrap();
+    let interrupt = p.current()["id"].clone();
+    p.notify(
+        "turn/completed",
+        json!({"threadId":"thread","turn":{"id":"t","status":"completed"}}),
+    )
+    .unwrap();
+    p.apply(Input::Frame(
+        json!({"id":interrupt,"error":{"code":-32600}}),
+    ))
+    .unwrap();
+    p.until("thread/backgroundTerminals/list");
+    assert_eq!(
+        p.result(json!({"data":[{"id":"work"}],"nextCursor":null})),
+        Err(Error::Uncertain)
+    );
+    assert_eq!(p.apply(start()), Err(Error::Busy));
+}
+
+#[test]
+fn stale_turns_and_unsafe_notifications_cannot_advance_the_execution() {
+    for (method, params, error) in [
+        ("item/started", json!({"threadId":"other"}), Error::Stale),
+        (
+            "item/completed",
+            json!({"threadId":"thread","turnId":"other"}),
+            Error::Stale,
+        ),
+        (
+            "item/completed",
+            json!({"threadId":"thread","turnId":"t","item":{"id":"child","type":"collabAgentToolCall"}}),
+            Error::Policy,
+        ),
+        (
+            "account/updated",
+            json!({"authMode":"chatgpt"}),
+            Error::Auth,
+        ),
+        (
+            "account/rateLimits/updated",
+            json!({"rateLimits":{"spendControlReached":true}}),
+            Error::Quota,
+        ),
+        ("model/rerouted", json!({}), Error::Model),
+        (
+            "thread/goal/updated",
+            json!({"threadId":"thread"}),
+            Error::Uncertain,
+        ),
+        (
+            "thread/status/changed",
+            json!({"status":{"type":"systemError"}}),
+            Error::Uncertain,
+        ),
+        (
+            "turn/completed",
+            json!({"threadId":"thread","turn":{"id":"t","status":"inProgress"}}),
+            Error::Uncertain,
+        ),
+        (
+            "turn/completed",
+            json!({"threadId":"thread","turn":{"id":"another","status":"completed"}}),
+            Error::Stale,
+        ),
+        (
+            "turn/completed",
+            json!({"turn":{"id":"t","status":"completed"}}),
+            Error::Stale,
+        ),
+    ] {
+        let mut p = Peer::active();
+        assert_eq!(p.notify(method, params), Err(error));
+        assert_eq!(p.apply(start()), Err(Error::Busy));
+    }
+}
+
+#[test]
+fn scope_restrictions_and_expired_tool_requests() {
+    let mut p = Peer::active();
+    p.apply(Input::Frame(
+        json!({"method":"item/tool/call","id":0,"params":{"threadId":"other","turnId":"t"}}),
+    ))
+    .unwrap();
+    assert_eq!(p.current()["error"]["code"], -32600);
+    for (method, reply) in [
+        (
+            "item/permissions/requestApproval",
+            json!({"permissions":{},"scope":"turn"}),
+        ),
+        ("mcpServer/elicitation/request", json!({"action":"decline"})),
+        ("item/tool/requestUserInput", json!({"answers":{}})),
+        (
+            "item/fileChange/requestApproval",
+            json!({"decision":"decline"}),
+        ),
+    ] {
+        p.apply(request(
+            json!(method),
+            method,
+            json!({"itemId":"item","grantRoot":"/"}),
+        ))
+        .unwrap();
+        assert_eq!(p.current()["result"], reply);
+    }
+    p.apply(request(
+        json!(2),
+        "item/tool/call",
+        json!({"tool":"mx_inspect","callId":"call","arguments":{}}),
+    ))
+    .unwrap();
+    assert_eq!(
+        p.notify(
+            "serverRequest/resolved",
+            json!({"threadId":"thread","requestId":2})
+        ),
+        Err(Error::Uncertain)
+    );
+    assert_eq!(
+        p.apply(Input::ToolResult {
+            id: "call".into(),
+            result: json!({}),
+            error: false
+        }),
+        Err(Error::Stale)
+    );
+    let mut p = Peer::active();
+    p.apply(approval()).unwrap();
+    assert_eq!(p.apply(approval()), Err(Error::Stale));
+}
+
+#[test]
+fn readonly_policy_preserves_account_default_and_does_not_expand_access() {
+    let mut c = config();
+    c.writable = false;
+    c.effort = Some("high".into());
+    c.model = Some("fixture".into());
+    let mut p = Peer::new(c);
+    assert!(
+        p.adapter
+            .args()
+            .contains(&"sandbox_mode=\"read-only\"".into())
+    );
+    p.until("config/read");
+    let mut policy = defaults("config/read", false);
+    policy["config"]["sandbox_mode"] = json!("read-only");
+    p.result(policy).unwrap();
+    p.until("model/list");
+    let mut m = defaults("model/list", false);
+    m["data"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"model":"before-default","supportedReasoningEfforts":[]}));
+    p.result(m).unwrap();
+    assert!(p.events.contains(&Event::Models(vec![
+        "fixture".into(),
+        "before-default".into()
+    ])));
+    p.until("thread/start");
+    let mut opened = defaults("thread/start", true);
+    opened["sandbox"] = json!({"type":"readOnly","networkAccess":false});
+    p.result(opened).unwrap();
+    p.notify("thread/started", json!({"thread":thread(true)}))
+        .unwrap();
+    p.apply(start()).unwrap();
+    let turn = json!({"id":"t","status":"inProgress"});
+    p.result(json!({"turn":turn})).unwrap();
+    p.notify("thread/status/changed", json!({"status":{"type":"active"}}))
+        .unwrap();
+    p.notify("turn/started", json!({"turn":turn,"threadId":"thread"}))
+        .unwrap();
+    p.apply(approval()).unwrap();
+    assert_eq!(p.current()["result"]["decision"], "cancel");
+    p.notify(
+        "item/started",
+        json!({"threadId":"thread","turnId":"t","item":{"id":"i","type":"userMessage"}}),
+    )
+    .unwrap();
+    p.notify("thread/status/changed", json!({"status":{"type":"idle"}}))
+        .unwrap();
+    p.notify(
+        "turn/completed",
+        json!({"threadId":"thread","turn":{"id":"t","status":"failed"}}),
+    )
+    .unwrap();
+    p.until("thread/backgroundTerminals/list");
+    p.result(empty()).unwrap();
+    assert_eq!(
+        p.events.last(),
+        Some(&Event::Ended {
+            turn: "t".into(),
+            status: End::Failed
+        })
+    );
+}
+
+#[test]
+fn recovery_rejects_replayed_requests_and_missing_end_evidence() {
+    let mut p = Peer::resume();
+    p.until("thread/resume");
+    assert_eq!(p.apply(approval()), Err(Error::Uncertain));
+    assert_eq!(p.apply(start()), Err(Error::Busy));
+    let mut p = Peer::resume();
+    p.until("thread/turns/list");
+    let mut h = history();
+    h["data"][0]["completedAt"] = Value::Null;
+    assert_eq!(p.result(h), Err(Error::Resume));
+    let mut p = Peer::active();
+    let pending = json!({"threadId":"thread","turnId":"t","item":{"type":"commandExecution","id":"cmd","status":"inProgress"}});
+    p.notify("item/started", pending.clone()).unwrap();
+    assert_eq!(p.notify("item/completed", pending), Err(Error::Uncertain));
+}
+
+#[test]
+fn conflicting_turn_and_item_ids_fail_without_replay() {
+    let mut p = Peer::new(config());
+    p.until("thread/start");
+    p.result(defaults("thread/start", true)).unwrap();
+    p.apply(start()).unwrap();
+    p.result(json!({"turn":{"id":"t","status":"inProgress"}}))
+        .unwrap();
+    assert_eq!(
+        p.notify(
+            "turn/started",
+            json!({"threadId":"thread","turn":{"id":"another","status":"inProgress"}})
+        ),
+        Err(Error::Uncertain)
+    );
+    let mut p = Peer::active();
+    let response = json!({"threadId":"thread","turnId":"t","item":{"id":"m","type":"agentMessage","text":"one"}});
+    p.notify("item/completed", response.clone()).unwrap();
+    assert_eq!(p.notify("item/completed", response), Err(Error::Stale));
+    let mut p = Peer::active();
+    p.notify("item/completed",json!({"threadId":"thread","turnId":"t","item":{"id":"m","type":"agentMessage","text":"one"}})).unwrap();
+    assert_eq!(
+        p.notify(
+            "item/agentMessage/delta",
+            json!({"threadId":"thread","turnId":"t","itemId":"m","delta":"late"})
+        ),
+        Err(Error::Stale)
+    );
 }
