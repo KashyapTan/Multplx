@@ -1,5 +1,8 @@
 import Foundation
 import Observation
+#if canImport(HostBridge)
+import HostBridge
+#endif
 
 @MainActor
 @Observable final class NativeHostStore {
@@ -9,21 +12,102 @@ import Observation
     private(set) var draining = false
     private var expectedCursor: UInt64 = 0
     private var connected = false
+    private let cache: NativeHostCache?
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var refreshing: Task<Void, Never>?
     @ObservationIgnored private var observers: [(NativeHostSnapshot) -> Void] = []
     @ObservationIgnored private let transport: any NativeHostTransport
 
-    static var defaultHome: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appending(path: "Multplx/Workspace", directoryHint: .isDirectory).resolvingSymlinksInPath()
+    #if canImport(HostBridge)
+    let background: BackgroundHost
+    #endif
+
+    nonisolated static var defaultHome: URL {
+        let manager = FileManager.default
+        #if MULTPLX_UI_TESTS
+        let temporary = manager.temporaryDirectory.resolvingSymlinksInPath()
+        guard let path = ProcessInfo.processInfo.environment["MX_UI_TEST_HOME"] else {
+            return temporary.appending(path: "mx-ui-" + UUID().uuidString + "/Workspace")
+        }
+        let directory = URL(filePath: path).resolvingSymlinksInPath()
+        let parent = directory.deletingLastPathComponent().lastPathComponent
+        precondition(directory.path.hasPrefix(temporary.path + "/") && directory.lastPathComponent == "Workspace"
+            && parent.hasPrefix("mx-ui-") && UUID(uuidString: String(parent.dropFirst(6))) != nil)
+        return directory
+        #else
+        let folder = Bundle.main.bundleIdentifier == "com.kashyaptan.multplx.dev"
+            ? "Multplx Development/Workspace" : "Multplx/Workspace"
+        return manager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appending(path: folder, directoryHint: .isDirectory).resolvingSymlinksInPath()
+        #endif
     }
 
-    init(home: URL = defaultHome, transport: (any NativeHostTransport)? = nil) {
-        self.home = home.resolvingSymlinksInPath()
-        self.transport = transport ?? NativeHostPipe(home: self.home, executable: Bundle.main.bundleURL
+    init(home: URL = defaultHome, transport: (any NativeHostTransport)? = nil, cache: NativeHostCache? = nil) {
+        let canonical = home.resolvingSymlinksInPath()
+        self.home = canonical
+        self.cache = cache ?? (transport == nil ? NativeHostCache(home: canonical) : nil)
+        #if canImport(HostBridge)
+        let bridge = BackgroundHost()
+        self.background = bridge
+        self.transport = transport ?? NativeHostConnection(home: canonical, background: bridge)
+        #else
+        // Standalone transport tests supply the built helper explicitly.
+        self.transport = transport ?? NativeHostPipe(home: canonical, executable: Bundle.main.bundleURL
             .appending(path: "Contents/MacOS/multplx-host"))
+        #endif
     }
+
+    func stopForQuit(target: NativeTarget) async throws {
+        let receipt: NativeReceipt = try await request("quit", NativeTargetPayload(target: target))
+        do {
+            guard ["saved", "completed", "stopped"].contains(receipt.status) else {
+                throw NativeHostError(code: receipt.status, message: receipt.message)
+            }
+            #if canImport(HostBridge)
+            try await (transport as? NativeHostConnection)?.waitForShutdown()
+            #endif
+            try await (transport as? NativeHostPipe)?.waitForShutdown()
+            connected = false
+            expectedCursor = 0
+            generation = UUID()
+        } catch {
+            draining = false
+            invalidate(error)
+            throw error
+        }
+    }
+
+    #if canImport(HostBridge)
+    func switchBackground(_ enable: Bool) async throws {
+        let status = background.status
+        guard !draining, enable ? status.canEnable : status.canDisable else {
+            throw NativeHostError(code: "background_unavailable", message: status.message)
+        }
+        if enable || status.allowsConnection {
+            await refresh()
+            guard isReady, let snapshot, let main = snapshot.main,
+                  snapshot.affectedAttempts.isEmpty, snapshot.questions.isEmpty else {
+                throw problem ?? NativeHostError(code: "work_pending",
+                    message: "Finish active attempts, queued work and open questions before switching modes.")
+            }
+            try await stopForQuit(target: main.target)
+        }
+        draining = true
+        do {
+            if enable { try await background.enable() }
+            else { try await background.disable() }
+        } catch {
+            draining = false
+            let reason = NativeHostError(code: "background_unavailable", message: error.localizedDescription)
+            invalidate(reason)
+            throw reason
+        }
+        draining = false
+        connected = false
+        await refresh()
+        if let problem { throw problem }
+    }
+    #endif
 
     var isReady: Bool {
         guard let snapshot, connected, !draining, problem == nil,
@@ -49,6 +133,10 @@ import Observation
                 } while connected && (snapshot?.cursor ?? 0) < expectedCursor
             } catch {
                 invalidate(error)
+                if snapshot == nil, let offline = await cache?.load() {
+                    snapshot = offline
+                    for observer in observers { observer(offline) }
+                }
             }
         }
         refreshing = task
@@ -64,7 +152,7 @@ import Observation
         }
         guard frame.type == "snapshot", let current = frame.snapshot else { throw NativeHostError.invalidFrame }
         try current.validate()
-        if let snapshot {
+        if let snapshot, snapshot.service != "recovery" {
             guard current.homeID == snapshot.homeID,
                   !connected || current.ownerID == snapshot.ownerID,
                   current.ownerID != snapshot.ownerID || current.cursor >= snapshot.cursor else {
@@ -75,6 +163,7 @@ import Observation
         problem = nil
         connected = true
         for observer in observers { observer(current) }
+        if let cache { Task { await cache.save(current) } }
     }
 
     func request<Payload: Encodable & Sendable, Reply: Decodable & Sendable>(
@@ -105,7 +194,7 @@ import Observation
             if code == "stale_target" { await refresh() }
             throw NativeHostError(code: code, message: message, retryable: frame.retryable ?? false)
         }
-        let settingsRead = operation == "settings" && frame.type == "settings"
+        let settingsRead = ["settings", "update"].contains(operation) && frame.type == "settings"
         guard settingsRead || frame.type == (reading ? "artifact" : "receipt"),
               let value = try? JSONDecoder().decode(Reply.self, from: response) else {
             draining = false

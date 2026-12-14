@@ -90,9 +90,11 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
     var usage: NativeUsage?
     @NativeFlag var paused: Bool = false
     @NativeFlag var archived: Bool = false
+    @NativeFlag var historyTruncated: Bool = false
 
     enum CodingKeys: String, CodingKey {
         case target, name, role, provider, state, queue, messages, reason, usage, paused, archived
+        case historyTruncated = "history_truncated"
         case parentID = "parent_id", projectID = "project_id"
         case requestedModel = "requested_model", actualModel = "actual_model"
     }
@@ -245,5 +247,14 @@ struct NativeRequest<Payload: Encodable>: Encodable {
         let data = try encoder.encode(self)
         guard data.count <= NativeFrame.byteLimit else { throw NativeHostError.tooLarge }
         return data
+    }
+}
+
+extension NativeHostSnapshot {
+    var affectedAttempts: [NativeAgent] {
+        agents.filter {
+            !$0.archived && ($0.target.turnID != nil || !$0.queue.isEmpty ||
+                ["starting", "busy", "stopping", "uncertain", "queued", "waiting"].contains($0.state))
+        }
     }
 }

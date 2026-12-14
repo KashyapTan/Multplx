@@ -171,6 +171,18 @@ final class NativeHostPipe: NativeHostTransport, @unchecked Sendable {
         pending.removeAll()
     }
 
+    func waitForShutdown() async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        repeat {
+            let stopped = await withCheckedContinuation { continuation in
+                io.async { [self] in continuation.resume(returning: child?.isRunning != true && reader == nil) }
+            }
+            if stopped { return }
+            try await Task.sleep(for: .milliseconds(50))
+        } while ContinuousClock.now < deadline
+        throw NativeHostError.timedOut
+    }
+
     deinit {
         reader?.cancel()
         writer?.cancel()
