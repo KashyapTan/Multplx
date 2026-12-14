@@ -6,7 +6,7 @@ fixture=$2
 app=$3
 directory=$(cd "$(dirname "$0")" && pwd)
 result=0
-for pane in models usage mcp skills projects; do
+for pane in models usage mcp mcp-local skills projects; do
   root="$fixture/settings-$pane"
   user="$root/user"
   workspace="$root/data/multplx/home"
@@ -16,6 +16,7 @@ for pane in models usage mcp skills projects; do
     "PATH=$root/bin:/usr/bin:/bin:/usr/sbin:/sbin"
     "XDG_BIN_HOME=$root/bin" "XDG_CONFIG_HOME=$root/config" "XDG_DATA_HOME=$root/data"
     "CODEX_HOME=$user/.codex" "CLAUDE_CONFIG_DIR=$user/.claude" "PI_CODING_AGENT_DIR=$user/.pi/agent"
+    "CURSOR_CONFIG_DIR=$user/.cursor"
   )
   if [[ $action == setup ]]; then
     mkdir "$root"

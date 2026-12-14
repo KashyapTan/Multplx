@@ -306,6 +306,8 @@ final class MultplxUITests: WorkspaceUITestCase {
         // test-ui.sh owns the isolated profile and verifies it stays byte-for-byte unchanged.
         let app = try launch(demo: false, extraEnvironment: [
             "HOME": user, "CFFIXED_USER_HOME": user, "CODEX_HOME": user + "/.codex",
+            "CURSOR_CONFIG_DIR": user + "/.cursor", "CLAUDE_CONFIG_DIR": user + "/.claude",
+            "PI_CODING_AGENT_DIR": user + "/.pi/agent",
             "PATH": fixture + "/first-run/provider tools:" + fixture + "/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         ])
         let window = app.windows["Multplx"]
@@ -473,6 +475,7 @@ class WorkspaceUITestCase: XCTestCase {
             "PATH": root + "/bin:/usr/bin:/bin:/usr/sbin:/sbin",
             "XDG_BIN_HOME": root + "/bin", "XDG_CONFIG_HOME": root + "/config",
             "XDG_DATA_HOME": root + "/data", "CODEX_HOME": user + "/.codex",
+            "CURSOR_CONFIG_DIR": user + "/.cursor",
             "CLAUDE_CONFIG_DIR": user + "/.claude", "PI_CODING_AGENT_DIR": user + "/.pi/agent",
             "MX_MACOS_EXECUTABLE": root + "/bin/mx", "MX_HOME": workspace,
             "MX_TEST_CHAT_HOME": workspace, "MX_TEST_CHAT_ROOT": root
