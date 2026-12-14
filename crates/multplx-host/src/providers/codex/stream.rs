@@ -187,9 +187,18 @@ impl Adapter {
             "item/started" | "item/completed" => {
                 return self.item(&p["item"], method == "item/started");
             }
-            "turn/diff/updated" | "item/fileChange/patchUpdated" => {
-                Event::Progress("Updated changes".into())
+            "item/fileChange/patchUpdated" => {
+                let item = key(&p["itemId"])?;
+                if self
+                    .tools
+                    .get(&item)
+                    .is_none_or(|kind| kind != "fileChange")
+                {
+                    return Err(Error::Stale);
+                }
+                return Ok(self.file_change(&item, Some(&p["changes"])));
             }
+            "turn/diff/updated" => Event::Progress("Updated changes".into()),
             "turn/plan/updated" | "item/plan/delta" => Event::Progress("Updated plan".into()),
             "error" if p["willRetry"] == true => Event::Progress("Codex is retrying".into()),
             "error" => Event::Progress("Codex reported a turn error".into()),
@@ -233,6 +242,11 @@ impl Adapter {
                     ))
                 {
                     return Err(Error::Uncertain);
+                }
+                if kind == "fileChange" {
+                    let mut out = self.file_change(&id, active.then_some(&v["changes"]));
+                    out.push(event(Event::Tool { id, name, active }));
+                    return Ok(out);
                 }
                 Event::Tool { id, name, active }
             }

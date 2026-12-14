@@ -6,7 +6,14 @@ use super::*;
 pub(super) struct Requests {
     seen: BTreeSet<String>,
     calls: BTreeMap<String, Value>,
-    permissions: BTreeMap<String, (Value, &'static str)>,
+    permissions: BTreeMap<String, Pending>,
+    files: BTreeMap<String, patch::Preview>,
+}
+
+struct Pending {
+    id: Value,
+    negative: &'static str,
+    file: Option<String>,
 }
 
 fn reply(id: &Value, result: Value) -> Output {
@@ -20,7 +27,37 @@ fn rpc_key(id: &Value) -> Result<String> {
     }
 }
 
+fn decline_file(id: &Value) -> Vec<Output> {
+    vec![
+        reply(id, json!({"decision":"decline"})),
+        event(Event::Progress(patch::REFUSAL.into())),
+    ]
+}
+
 impl Adapter {
+    pub(super) fn file_change(&mut self, item: &str, changes: Option<&Value>) -> Vec<Output> {
+        let next = changes.and_then(|value| patch::Preview::new(&self.config.cwd, value));
+        let old = self.requests.files.remove(item);
+        let changed = next != old;
+        if let Some(preview) = next {
+            self.requests.files.insert(item.into(), preview);
+        }
+        let mut out = vec![];
+        if changed {
+            self.requests.permissions.retain(|key, pending| {
+                if pending.file.as_deref() != Some(item) {
+                    return true;
+                }
+                if changes.is_some() {
+                    out.extend(decline_file(&pending.id));
+                }
+                out.push(event(Event::Resolved(key.clone())));
+                false
+            });
+        }
+        out
+    }
+
     pub(super) fn server_request(&mut self, id: &Value, method: &str, p: &Value) -> Outputs {
         // A replayed approval, elicitation or tool RPC during recovery is
         // evidence of unfinished work, even when the thread looked idle.
@@ -66,7 +103,11 @@ impl Adapter {
             }
             "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
                 let command = method.starts_with("item/commandExecution/");
-                let item = key(&p["itemId"])?;
+                let item = match key(&p["itemId"]) {
+                    Ok(item) => item,
+                    Err(_) if !command => return Ok(decline_file(id)),
+                    Err(err) => return Err(err),
+                };
                 let decisions = p["availableDecisions"].as_array();
                 let allows = |value: &str| decisions.is_none_or(|ds| ds.iter().any(|d| d == value));
                 // Never grant a session, network rule, expanded writable root
@@ -83,6 +124,9 @@ impl Adapter {
                     if !allows("decline") && !allows("cancel") {
                         return Err(Error::Policy);
                     }
+                    if !command && allows("decline") {
+                        return Ok(decline_file(id));
+                    }
                     return Ok(vec![reply(
                         id,
                         json!({"decision":if allows("decline"){"decline"}else{"cancel"}}),
@@ -90,8 +134,17 @@ impl Adapter {
                 }
                 let action = if command {
                     text(&p["command"])?
+                } else if let Some(preview) = self.requests.files.get(&item)
+                    && preview.matches(&self.config.cwd, p)
+                    && !self
+                        .requests
+                        .permissions
+                        .values()
+                        .any(|pending| pending.file.as_deref() == Some(&item))
+                {
+                    &preview.text
                 } else {
-                    text(&p["reason"]).unwrap_or("Apply the proposed file changes")
+                    return Ok(decline_file(id));
                 };
                 if action.len() > 4096 || action.contains(['\0', '\r']) {
                     return Err(Error::Policy);
@@ -102,14 +155,15 @@ impl Adapter {
                 );
                 self.requests.permissions.insert(
                     request.clone(),
-                    (
-                        id.clone(),
-                        if allows("decline") {
+                    Pending {
+                        id: id.clone(),
+                        negative: if allows("decline") {
                             "decline"
                         } else {
                             "cancel"
                         },
-                    ),
+                        file: (!command).then_some(item),
+                    },
                 );
                 event(Event::Permission {
                     id: request,
@@ -138,13 +192,28 @@ impl Adapter {
         )])
     }
     pub(super) fn decide(&mut self, permission: &str, allow: bool) -> Outputs {
-        let (id, negative) = self
+        let pending = self
             .requests
             .permissions
             .remove(permission)
             .ok_or(Error::Stale)?;
+        if allow
+            && let Some(file) = pending.file
+            && !self
+                .requests
+                .files
+                .get(&file)
+                .is_some_and(|p| p.matches(&self.config.cwd, &Value::Null))
+        {
+            let mut out = decline_file(&pending.id);
+            out.push(event(Event::Resolved(permission.into())));
+            return Ok(out);
+        }
         Ok(vec![
-            reply(&id, json!({"decision":if allow{"accept"}else{negative}})),
+            reply(
+                &pending.id,
+                json!({"decision":if allow{"accept"}else{pending.negative}}),
+            ),
             event(Event::Resolved(permission.into())),
         ])
     }

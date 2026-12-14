@@ -420,6 +420,7 @@ fn stream_tools_permissions_and_final_transcript() {
     p.apply(deny.clone()).unwrap();
     assert_eq!(p.current()["result"]["decision"], "cancel");
     assert_eq!(p.apply(deny), Err(Error::Stale));
+    p.notify("item/started", json!({"threadId":"thread","turnId":"t","item":{"id":"patch","type":"fileChange","changes":[{"path":"notes.md","kind":{"type":"add"},"diff":"+sample"}]}})).unwrap();
     p.apply(request(
         json!("0"),
         "item/fileChange/requestApproval",
@@ -432,6 +433,7 @@ fn stream_tools_permissions_and_final_transcript() {
     })
     .unwrap();
     assert_eq!(p.current()["result"]["decision"], "accept");
+    p.notify("item/completed", json!({"threadId":"thread","turnId":"t","item":{"id":"patch","type":"fileChange","status":"completed"}})).unwrap();
     p.apply(request(
         json!(2),
         "item/tool/call",
@@ -1109,4 +1111,102 @@ fn exhausted_active_limit_blocks_dispatch_even_when_plan_is_present() {
         Some(Event::Blocked(Error::Quota))
     ));
     assert_eq!(p.apply(start()), Err(Error::Busy));
+}
+
+fn patch_request(id: u64, item: &str) -> Input {
+    request(
+        json!(id),
+        "item/fileChange/requestApproval",
+        json!({"itemId":item,"reason":"Generic reason"}),
+    )
+}
+fn patch(p: &mut Peer, changes: Value) {
+    p.notify("item/started",json!({"threadId":"thread","turnId":"t","item":{"id":"edit","type":"fileChange","changes":changes}})).unwrap();
+}
+fn diff() -> Value {
+    json!([{"path":"/checkout/src/old.rs","kind":{"type":"update","move_path":"src/new.rs"},"diff":"-before\n+after"},
+        {"path":"remove.txt","kind":{"type":"delete"},"diff":"-old"}])
+}
+fn approve(id: &str) -> Input {
+    Input::Decide {
+        id: id.into(),
+        allow: true,
+    }
+}
+
+#[test]
+fn file_approval_binds_exact_paths_and_expires_when_the_patch_changes() {
+    let mut p = Peer::active();
+    patch(&mut p, diff());
+    p.apply(patch_request(1, "edit")).unwrap();
+    let Some(Event::Permission { summary, .. }) = p.events.last() else {
+        panic!()
+    };
+    for part in [
+        "/checkout",
+        "Update src/old.rs → src/new.rs",
+        "Delete remove.txt",
+        "-before",
+        "+after",
+        "-old",
+    ] {
+        assert!(summary.contains(part));
+    }
+    let update =
+        |changes| json!({"threadId":"thread","turnId":"t","itemId":"edit","changes":changes});
+    p.notify("item/fileChange/patchUpdated", update(diff()))
+        .unwrap();
+    assert!(matches!(p.events.last(), Some(Event::Permission { .. })));
+    let mut revised = diff();
+    revised[0]["diff"] = json!("+different");
+    p.notify("item/fileChange/patchUpdated", update(revised))
+        .unwrap();
+    assert_eq!(p.current()["result"]["decision"], "decline");
+    assert_eq!(p.current()["id"], 1);
+    assert!(p.events.contains(&Event::Resolved("n1".into())));
+    assert_eq!(p.apply(approve("n1")), Err(Error::Stale));
+    p.apply(patch_request(2, "edit")).unwrap();
+    assert!(
+        matches!(p.events.last(),Some(Event::Permission{summary,..}) if summary.contains("+different"))
+    );
+    p.notify("item/completed",json!({"threadId":"thread","turnId":"t","item":{"id":"edit","type":"fileChange","status":"declined"}})).unwrap();
+    assert_eq!(p.apply(approve("n2")), Err(Error::Stale));
+    p.apply(patch_request(3, "edit")).unwrap();
+    assert_eq!(p.current()["result"]["decision"], "decline");
+}
+
+#[test]
+fn file_approval_rejects_missing_malformed_external_and_mismatched_items() {
+    let mut p = Peer::active();
+    p.apply(patch_request(1, "missing")).unwrap();
+    assert_eq!(p.current()["result"]["decision"], "decline");
+    assert!(
+        matches!(p.events.last(),Some(Event::Progress(reason)) if reason.contains("Declined file approval"))
+    );
+    patch(&mut p, diff());
+    p.apply(patch_request(2, "another")).unwrap();
+    assert_eq!(p.current()["result"]["decision"], "decline");
+    p.apply(request(
+        json!(3),
+        "item/fileChange/requestApproval",
+        json!({"itemId":"edit","changes":[]}),
+    ))
+    .unwrap();
+    assert_eq!(p.current()["result"]["decision"], "decline");
+    for (pointer, value) in [
+        ("/0/path", "/other/path"),
+        ("/0/path", "../../other"),
+        ("/0/path", "bad\nname"),
+        ("/0/kind/move_path", "/outside"),
+        ("/0/kind/type", "unknown"),
+        ("/0/diff", ""),
+    ] {
+        let mut p = Peer::active();
+        let mut changes = diff();
+        *changes.pointer_mut(pointer).unwrap() = json!(value);
+        patch(&mut p, changes);
+        p.apply(patch_request(4, "edit")).unwrap();
+        assert_eq!(p.current()["result"]["decision"], "decline");
+        assert_eq!(p.apply(approve("n4")), Err(Error::Stale));
+    }
 }

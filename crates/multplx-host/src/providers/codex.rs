@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod account;
+mod patch;
 mod requests;
 mod session;
 mod setup;
