@@ -133,6 +133,30 @@ impl Session {
         }
     }
 
+    /// After a verified interrupt only the existing child can stop the
+    /// thread. An installation change fences ordinary messages. Allow only
+    /// the exact turn interruption and its read-only settlement probes.
+    fn stop_frame(&self, frame: &serde_json::Value) -> bool {
+        use serde_json::json;
+        let (Some(session), Some(turn), Some(id)) =
+            (&self.session, &self.turn, frame["id"].as_u64())
+        else {
+            return false;
+        };
+        if self.phase != Phase::Interrupting || self.config.provider != "codex" {
+            return false;
+        }
+        let method = &frame["method"];
+        let params = match method.as_str() {
+            Some("turn/interrupt") => json!({"threadId":session,"turnId":turn}),
+            Some("thread/read" | "thread/queue/list" | "thread/backgroundTerminals/list") => {
+                json!({"threadId":session})
+            }
+            _ => return false,
+        };
+        *frame == json!({"id":id,"method":method,"params":params})
+    }
+
     fn request(&mut self, input: &Input) -> Result<(), Error> {
         match input {
             Input::Login if self.config.probe && self.phase == Phase::SignedOut => {
@@ -421,7 +445,12 @@ impl Driver {
                     if line.len() > MAX_FRAME_BYTES {
                         return Err(Error::Oversize);
                     }
-                    self.guard.send(&line).map_err(|_| Error::Transport)?;
+                    if self.state.stop_frame(&value) {
+                        self.guard.send_stop(&line)
+                    } else {
+                        self.guard.send(&line)
+                    }
+                    .map_err(|_| Error::Transport)?;
                 }
                 Output::CloseStdin => self.guard.close_stdin().map_err(|_| Error::Transport)?,
                 Output::Event(event) => {
@@ -637,5 +666,51 @@ mod tests {
         assert_eq!(env["PATH"], "/test");
         assert_eq!(env["GIT_AUTHOR_NAME"], "Author");
         assert_eq!(env["GIT_COMMITTER_EMAIL"], "dev@example.invalid");
+    }
+}
+
+#[cfg(test)]
+mod scoped_stop {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn control_path_never_accepts_starts_mutations_or_unrelated_ids() {
+        let mut state = Session::new(Config {
+            provider: "codex".into(),
+            ..Default::default()
+        });
+        state.session = Some("current".into());
+        state.turn = Some("active".into());
+        state.phase = Phase::Active;
+        let exact = json!({"id":1,"method":"turn/interrupt","params":{"threadId":"current","turnId":"active"}});
+        assert!(!state.stop_frame(&exact));
+        state
+            .request(&Input::Interrupt {
+                session: "current".into(),
+                turn: "active".into(),
+            })
+            .unwrap();
+        assert!(state.stop_frame(&exact));
+        for method in [
+            "thread/read",
+            "thread/queue/list",
+            "thread/backgroundTerminals/list",
+        ] {
+            assert!(
+                state.stop_frame(&json!({"id":2,"method":method,"params":{"threadId":"current"}}))
+            );
+        }
+        for value in [
+            json!({"id":3,"method":"turn/start","params":{"threadId":"current","turnId":"active"}}),
+            json!({"id":3,"method":"turn/interrupt","params":{"threadId":"current","turnId":"other"}}),
+            json!({"id":3,"method":"thread/read","params":{"threadId":"other"}}),
+            json!({"id":3,"method":"thread/read","params":{"threadId":"current","input":"other"}}),
+            json!({"id":3,"method":"thread/read","params":{"threadId":"current"},"other":true}),
+        ] {
+            assert!(!state.stop_frame(&value));
+        }
+        state.config.provider = "other".into();
+        assert!(!state.stop_frame(&exact));
     }
 }
