@@ -7,8 +7,8 @@ final class MultplxUITests: WorkspaceUITestCase {
     private let checkoutQuestion = "Should customers need approval for invoices over $5,000, or should all invoice payments use the same approval policy?"
 
     @MainActor
-    func testZoomAndToggleGraphBranch() throws {
-        let app = try launch(demo: true)
+    func testZoomAndToggleGraphBranch() async throws {
+        let app = try await launch(demo: true)
         XCTAssertTrue(app.staticTexts["Agent hierarchy"].waitForExistence(timeout: 10))
 
         let zoom = app.staticTexts["graph-zoom-level"]
@@ -46,8 +46,8 @@ final class MultplxUITests: WorkspaceUITestCase {
     }
 
     @MainActor
-    func testGraphOrbitKeepsTaskSelectionAndReturnsToFlat() throws {
-        let app = try launch(demo: true)
+    func testGraphOrbitKeepsTaskSelectionAndReturnsToFlat() async throws {
+        let app = try await launch(demo: true)
         let checkout = checkoutNode(in: app)
         XCTAssertTrue(checkout.waitForExistence(timeout: 10))
         checkout.click()
@@ -81,8 +81,8 @@ final class MultplxUITests: WorkspaceUITestCase {
     }
 
     @MainActor
-    func testOpenTaskDetailsFromGraph() throws {
-        let app = try launch(demo: true)
+    func testOpenTaskDetailsFromGraph() async throws {
+        let app = try await launch(demo: true)
         let checkout = checkoutNode(in: app)
         XCTAssertTrue(checkout.waitForExistence(timeout: 5))
         assertCenteredNavigation(in: app)
@@ -128,8 +128,8 @@ final class MultplxUITests: WorkspaceUITestCase {
     }
 
     @MainActor
-    func testSearchForTaskByArtifactAndReadPreview() throws {
-        let app = try launch(demo: true)
+    func testSearchForTaskByArtifactAndReadPreview() async throws {
+        let app = try await launch(demo: true)
         app.typeKey("3", modifierFlags: .command)
         let search = app.textFields["task-search"]
         XCTAssertTrue(search.waitForExistence(timeout: 5))
@@ -182,8 +182,8 @@ final class MultplxUITests: WorkspaceUITestCase {
     }
 
     @MainActor
-    func testActivityOpensAnArchivedTaskOutsideTheSelectedProjectAndSearch() throws {
-        let app = try launch(demo: true)
+    func testActivityOpensAnArchivedTaskOutsideTheSelectedProjectAndSearch() async throws {
+        let app = try await launch(demo: true)
         let window = app.windows["Multplx"]
         window.buttons["workspace-tab-tasks"].click()
         let picker = window.buttons["task-project-picker"]
@@ -233,40 +233,8 @@ final class MultplxUITests: WorkspaceUITestCase {
     }
 
     @MainActor
-    func testTaskSidebarAndAgentLinksPreserveTheSelectedTask() throws {
-        let app = try launch(demo: false, connectedChat: true, composerGraph: true)
-        app.typeKey("3", modifierFlags: .command)
-        let search = app.textFields["task-search"]
-        XCTAssertTrue(search.waitForExistence(timeout: 20))
-        search.click()
-        search.typeText("Nested Fixture Worker")
-        let title = app.staticTexts["Nested Fixture Worker"]
-        XCTAssertTrue(title.waitForExistence(timeout: 5))
-        let toggle = app.buttons["task-sidebar-toggle"]
-        XCTAssertEqual(toggle.frame.width, 36, accuracy: 2)
-        toggle.click()
-        XCTAssertTrue(search.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(title.exists)
-        toggle.click()
-        XCTAssertTrue(search.waitForExistence(timeout: 5))
-        XCTAssertEqual(search.value as? String, "Nested Fixture Worker")
-        app.buttons["task-message-agent"].click()
-        XCTAssertTrue(app.staticTexts["graph-message-recipient"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["graph-message-recipient"].label.contains("Nested Fixture Worker")
-            || (app.staticTexts["graph-message-recipient"].value as? String)?.contains("Nested Fixture Worker") == true)
-        app.buttons["Cancel"].click()
-        app.buttons["task-view-agent"].click()
-        XCTAssertTrue(app.buttons["agent-tab-tasks"].waitForExistence(timeout: 5))
-        app.buttons["agent-tab-tasks"].click()
-        XCTAssertTrue(app.buttons["Open task details"].waitForExistence(timeout: 5))
-        app.buttons["Open task details"].click()
-        XCTAssertTrue(title.waitForExistence(timeout: 5))
-        XCTAssertNotEqual(search.value as? String, "Nested Fixture Worker")
-    }
-
-    @MainActor
-    func testSampleChatAndNotificationSettings() throws {
-        let app = try launch(demo: true)
+    func testSampleChatAndNotificationSettings() async throws {
+        let app = try await launch(demo: true)
         app.typeKey("1", modifierFlags: .command)
         XCTAssertTrue(app.staticTexts["Open Multplx normally to connect your conversation."].waitForExistence(timeout: 5))
 
@@ -280,59 +248,8 @@ final class MultplxUITests: WorkspaceUITestCase {
     }
 
     @MainActor
-    func testPackagedRuntimeOpensChatAndWorkspace() throws {
-        let app = try launch(demo: false)
-        let chatTitle = app.staticTexts["Orchestrator"]
-        XCTAssertTrue(chatTitle.waitForExistence(timeout: 20))
-        XCTAssertTrue(app.buttons["Resume Conversation"].waitForExistence(timeout: 20))
-        XCTAssertTrue(app.staticTexts["No agents are running"].exists)
-        let send = app.windows["Multplx"].buttons["Send"]
-        XCTAssertTrue(send.exists)
-        let composer = app.descendants(matching: .any).matching(identifier: "chat-composer").firstMatch
-        XCTAssertTrue(composer.exists)
-        composer.click()
-        composer.typeText("Keep this as a draft")
-        XCTAssertEqual(composer.value as? String, "Keep this as a draft")
-        XCTAssertFalse(send.isEnabled)
-
-        app.buttons["Resume Conversation"].click()
-        let saved = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Latest conversation")).firstMatch
-        XCTAssertTrue(saved.waitForExistence(timeout: 10))
-        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Worker")).firstMatch.exists)
-        saved.click()
-        XCTAssertTrue(app.staticTexts["Saved request"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Saved answer"].waitForExistence(timeout: 5))
-        app.buttons["Done"].click()
-        XCTAssertTrue(saved.waitForNonExistence(timeout: 5))
-        XCTAssertEqual(composer.value as? String, "Keep this as a draft")
-
-        XCTAssertTrue(app.windows["Multplx"].sheets.firstMatch.waitForNonExistence(timeout: 5))
-        clickToolbarButton(app.toolbars.buttons["workspace-setup"])
-        XCTAssertTrue(app.staticTexts["Multplx installed"].waitForExistence(timeout: 10))
-        let testBundle = Bundle(for: MultplxUITests.self)
-        let fixture = try XCTUnwrap(testBundle.object(forInfoDictionaryKey: "MultplxFixturePath") as? String)
-        assertInstallerCopyAction(in: app, path: fixture + "/bin/multplx")
-        app.buttons["Done"].click()
-
-        app.typeKey("3", modifierFlags: .command)
-        XCTAssertTrue(app.staticTexts["No active tasks"].waitForExistence(timeout: 20))
-        XCTAssertTrue(app.staticTexts["Select a task"].exists)
-        app.typeKey("1", modifierFlags: .command)
-        XCTAssertTrue(chatTitle.waitForExistence(timeout: 5))
-    }
-
-    @MainActor
-    func testSettingsSectionsKeepTheConversationDraftAndDiscardUnsubmittedChanges() throws {
-        let fixture = try XCTUnwrap(Bundle(for: MultplxUITests.self)
-            .object(forInfoDictionaryKey: "MultplxFixturePath") as? String)
-        let user = fixture + "/settings-user"
-        // test-ui.sh owns the isolated profile and verifies it stays byte-for-byte unchanged.
-        let app = try launch(demo: false, extraEnvironment: [
-            "HOME": user, "CFFIXED_USER_HOME": user, "CODEX_HOME": user + "/.codex",
-            "CURSOR_CONFIG_DIR": user + "/.cursor", "CLAUDE_CONFIG_DIR": user + "/.claude",
-            "PI_CODING_AGENT_DIR": user + "/.pi/agent",
-            "PATH": fixture + "/first-run/provider tools:" + fixture + "/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-        ])
+    func testSettingsSectionsKeepTheConversationDraftAndDiscardUnsubmittedChanges() async throws {
+        let app = try await launch(profile: "settings")
         let window = app.windows["Multplx"]
         let composer = window.descendants(matching: .any).matching(identifier: "chat-composer").firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 20))
@@ -365,10 +282,6 @@ final class MultplxUITests: WorkspaceUITestCase {
         sheet.buttons["settings-mcp"].click()
         let add = sheet.buttons["mcp-add"]
         XCTAssertTrue(add.waitForExistence(timeout: 5))
-        let documents = sheet.buttons["mcp-server-documents"]
-        XCTAssertTrue(documents.waitForExistence(timeout: 10))
-        documents.click()
-        XCTAssertEqual(documents.value as? String, "Expanded")
         add.click()
         let name = sheet.textFields["mcp-name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
@@ -391,12 +304,11 @@ final class MultplxUITests: WorkspaceUITestCase {
     }
 
     @MainActor
-    func testSendMessageAndReadStreamedReply() throws {
-        let app = try launch(demo: false, connectedChat: true)
+    func testSendMessageAndReadStreamedReply() async throws {
+        let app = try await launch(demo: false, connectedChat: true)
         app.typeKey("2", modifierFlags: .command)
         XCTAssertTrue(app.staticTexts["Agent hierarchy"].waitForExistence(timeout: 20))
         app.typeKey("1", modifierFlags: .command)
-        XCTAssertTrue(app.staticTexts["Previous response"].waitForExistence(timeout: 20))
         assertCenteredNavigation(in: app)
         let composer = app.descendants(matching: .any).matching(identifier: "chat-composer").firstMatch
         let send = app.windows["Multplx"].buttons["Send"]
@@ -410,9 +322,15 @@ final class MultplxUITests: WorkspaceUITestCase {
         XCTAssertTrue(send.isEnabled)
         send.click()
 
-        let reply = app.staticTexts["Streamed reply from the fixture."]
+        let reply = app.staticTexts["Received: " + request]
         XCTAssertTrue(reply.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts[request].exists)
+        let expand = button("chat-message-expand", app)
+        XCTAssertEqual(expand.value as? String, "Collapsed")
+        XCTAssertEqual(expand.label, "Expand prompt, " + request)
+        expand.click()
+        XCTAssertEqual(element("chat-message-full", app).value as? String, request)
+        expand.click()
+        XCTAssertFalse(element("chat-message-full", app).exists)
         XCTAssertFalse(send.isEnabled)
         let internalOutput = app.staticTexts.matching(NSPredicate(
             format: "value CONTAINS %@ OR value CONTAINS %@",
@@ -445,18 +363,6 @@ class WorkspaceUITestCase: XCTestCase {
     }
 
     @MainActor
-    func assertInstallerCopyAction(in app: XCUIApplication, path: String) {
-        prepareClipboard()
-        let sheet = app.windows["Multplx"].sheets.firstMatch
-        XCTAssertFalse(sheet.staticTexts[path].exists)
-        let copy = sheet.buttons.matching(NSPredicate(format: "label == %@", "Copy launcher path")).firstMatch
-        XCTAssertTrue(copy.waitForExistence(timeout: 5))
-        XCTAssertEqual(copy.identifier, "copy-path")
-        copy.click()
-        XCTAssertEqual(NSPasteboard.general.string(forType: .string), path)
-    }
-
-    @MainActor
     func assertCenteredNavigation(in app: XCUIApplication) {
         let chat = app.buttons["workspace-tab-chat"]
         let agents = app.buttons["workspace-tab-agents"]
@@ -479,34 +385,6 @@ class WorkspaceUITestCase: XCTestCase {
             XCTAssertEqual(side.width, agents.frame.width, accuracy: 1)
             XCTAssertEqual(side.midY, agents.frame.midY, accuracy: 1)
         }
-    }
-
-    @MainActor
-    func settingsRoot(_ pane: String) throws -> String {
-        let fixture = try XCTUnwrap(Bundle(for: MultplxUITests.self)
-            .object(forInfoDictionaryKey: "MultplxFixturePath") as? String)
-        return fixture + "/settings-" + pane
-    }
-
-    @MainActor
-    func launchSettings(_ pane: String) throws -> XCUIApplication {
-        let root = try settingsRoot(pane)
-        let user = root + "/user"
-        let workspace = root + "/data/multplx/home"
-        let app = try launch(demo: false, extraEnvironment: [
-            "HOME": user, "CFFIXED_USER_HOME": user,
-            "PATH": root + "/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-            "XDG_BIN_HOME": root + "/bin", "XDG_CONFIG_HOME": root + "/config",
-            "XDG_DATA_HOME": root + "/data", "CODEX_HOME": user + "/.codex",
-            "CURSOR_CONFIG_DIR": user + "/.cursor",
-            "CLAUDE_CONFIG_DIR": user + "/.claude", "PI_CODING_AGENT_DIR": user + "/.pi/agent",
-            "MX_MACOS_EXECUTABLE": root + "/bin/mx", "MX_HOME": workspace,
-            "MX_TEST_CHAT_HOME": workspace, "MX_TEST_CHAT_ROOT": root
-        ])
-        let composer = app.windows["Multplx"].descendants(matching: .any)
-            .matching(identifier: "chat-composer").firstMatch
-        XCTAssertTrue(composer.waitForExistence(timeout: 20))
-        return app
     }
 
     // Settings uses a separate scroll view for navigation. Scroll only the pane
@@ -552,66 +430,69 @@ class WorkspaceUITestCase: XCTestCase {
         XCTAssertTrue(open.waitForNonExistence(timeout: 8))
     }
 
+
+    private let caseDirectory = "mx-ui-" + UUID().uuidString
+
+    func fixtureValue(_ key: String) throws -> String {
+        try XCTUnwrap(Bundle(for: MultplxUITests.self).object(forInfoDictionaryKey: "Multplx" + key) as? String)
+    }
+
+    func settingsRoot() throws -> String {
+        try fixtureValue("FixturePath") + "/" + caseDirectory
+    }
+
+    struct Event: Equatable {
+        let name, session, turn: String
+        let text: String?
+
+        init(_ item: [String: Any]) throws {
+            name = try XCTUnwrap(item["event"] as? String)
+            session = try XCTUnwrap(item["session"] as? String)
+            turn = try XCTUnwrap(item["turn"] as? String)
+            text = item["data"] as? String
+        }
+    }
+
+    @discardableResult
+    func peer(_ command: String = "events") async throws -> [Event] {
+        var url = URLComponents()
+        url.scheme = "http"
+        url.host = "127.0.0.1"
+        url.port = try XCTUnwrap(Int(fixtureValue("FixturePort")))
+        url.path = try "/" + fixtureValue("FixtureToken") + "/" + caseDirectory + "/" + command
+        var request = URLRequest(url: try XCTUnwrap(url.url), timeoutInterval: 10)
+        request.httpMethod = "POST"
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let http = try XCTUnwrap(response as? HTTPURLResponse)
+        guard http.statusCode == 200 else { throw URLError(.badServerResponse) }
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]]).map(Event.init)
+    }
+
+    @discardableResult
+    func observed(_ inputs: [String], file: StaticString = #filePath, line: UInt = #line) async throws -> [Event] {
+        let events = try await peer()
+        XCTAssertEqual(events.filter { $0.name == "input" }.map(\.text), inputs, file: file, line: line)
+        XCTAssertFalse(events.contains { $0.name == "turn/steer" }, file: file, line: line)
+        return events
+    }
+
     @MainActor
-    func launch(demo: Bool, connectedChat: Bool = false, composerGraph: Bool = false, freshWorkspace: Bool = false,
-                managedChat: Bool = false, extraEnvironment: [String: String] = [:],
-                extraArguments: [String] = [], alertsInitiallyEnabled: Bool = false) throws -> XCUIApplication {
+    func launch(demo: Bool = false, connectedChat: Bool = false, profile: String = "start",
+                extraArguments: [String] = [], dark: Bool? = nil) async throws -> XCUIApplication {
         continueAfterFailure = false
-        let testBundle = Bundle(for: MultplxUITests.self)
-        let path = try XCTUnwrap(testBundle.object(forInfoDictionaryKey: "MultplxApplicationPath") as? String)
-        let fixture = try XCTUnwrap(testBundle.object(forInfoDictionaryKey: "MultplxFixturePath") as? String)
+        try await peer(profile)
+        let path = try fixtureValue("ApplicationPath")
+        let fixture = try fixtureValue("FixturePath")
+        let root = try settingsRoot()
         let app = XCUIApplication(url: URL(fileURLWithPath: path, isDirectory: true))
-        app.launchArguments = ["-ApplePersistenceIgnoreState", "YES", "-alertsEnabled",
-                               alertsInitiallyEnabled ? "YES" : "NO"] + extraArguments
+        app.launchArguments = ["-ApplePersistenceIgnoreState", "YES", "-alertsEnabled", "NO"] + extraArguments
         if demo { app.launchArguments.append("--demo") }
-        var environment = [
-            "HOME": fixture + "/user",
-            "CFFIXED_USER_HOME": fixture + "/user",
-            "CODEX_HOME": fixture + "/codex",
-            "XDG_BIN_HOME": fixture + "/bin",
-            "XDG_CONFIG_HOME": fixture + "/config",
-            "XDG_DATA_HOME": fixture + "/data",
-            "MX_HOME": fixture + "/data/multplx/home",
-            "MX_MACOS_EXECUTABLE": fixture + "/bin/mx",
-            "MX_TEST_CHAT_HOME": fixture + "/data/multplx/home",
-            "MX_TEST_CHAT_ROOT": fixture,
-            "MX_VIZ_IDLE_SECS": "30",
-            "PATH": fixture + "/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        if let dark { app.launchArguments += ["-AppleInterfaceStyle", dark ? "Dark" : "Light"] }
+        app.launchEnvironment = [
+            "HOME": root + "/user", "CFFIXED_USER_HOME": root + "/user", "TMPDIR": fixture,
+            "PATH": root + "/poison", "MX_UI_TEST_HOME": root + "/Workspace",
+            "LLVM_PROFILE_FILE": fixture + "/profiles/app-%p-%c.profraw"
         ]
-        if FileManager.default.fileExists(atPath: fixture + "/profiles") {
-            // Darwin continuous mode writes counters even when XCTest terminates the app.
-            environment["LLVM_PROFILE_FILE"] = fixture + "/profiles/app-%p-%c.profraw"
-        }
-        if connectedChat || managedChat {
-            let root = fixture + (managedChat ? "/transition-chat" : "/chat")
-            environment.merge([
-                "CODEX_HOME": root + "/Codex Home",
-                "MX_HOME": root + "/Workspace",
-                "MX_MACOS_EXECUTABLE": root + "/mx",
-                "MX_TEST_CHAT_HOME": root + "/Workspace",
-                "MX_TEST_CHAT_ROOT": root,
-                "MX_TEST_CHAT_VIZ_EXECUTABLE": fixture + "/bin/mx",
-                "PATH": root + ":/usr/bin:/bin:/usr/sbin:/sbin"
-            ]) { _, new in new }
-        }
-        if freshWorkspace {
-            let fresh = URL(fileURLWithPath: fixture).appendingPathComponent("first-run")
-            let user = fresh.appendingPathComponent("user")
-            let tools = fresh.appendingPathComponent("provider tools")
-            environment.removeValue(forKey: "MX_MACOS_EXECUTABLE")
-            environment.removeValue(forKey: "MX_HOME")
-            environment.merge([
-                "HOME": user.path,
-                "CFFIXED_USER_HOME": user.path,
-                "CODEX_HOME": user.appendingPathComponent(".codex").path,
-                "XDG_BIN_HOME": fresh.appendingPathComponent("bin").path,
-                "XDG_CONFIG_HOME": fresh.appendingPathComponent("config").path,
-                "XDG_DATA_HOME": fresh.appendingPathComponent("data").path,
-                "PATH": tools.path + ":/usr/bin:/bin:/usr/sbin:/sbin"
-            ]) { _, new in new }
-        }
-        if composerGraph { environment["MX_TEST_COMPOSER_VIZ"] = "1" }
-        app.launchEnvironment = environment.merging(extraEnvironment) { _, new in new }
         addTeardownBlock { @MainActor in
             if app.state != .notRunning {
                 if (self.testRun?.failureCount ?? 0) > 0 {
@@ -629,23 +510,136 @@ class WorkspaceUITestCase: XCTestCase {
         }
         app.launch()
         XCTAssertTrue(app.windows["Multplx"].waitForExistence(timeout: 10))
+        if connectedChat { try await connect(app) }
         return app
     }
 
-    func fixtureResponse(_ name: String, method: String = "GET", query: [URLQueryItem] = []) async throws -> Data {
-        let bundle = Bundle(for: MultplxUITests.self)
-        let fixturePort = try XCTUnwrap(bundle.object(forInfoDictionaryKey: "MultplxFixturePort") as? String)
-        var components = URLComponents()
-        components.scheme = "http"
-        components.host = "127.0.0.1"
-        components.port = try XCTUnwrap(Int(fixturePort))
-        components.path = "/test-fixture/" + name
-        if !query.isEmpty { components.queryItems = query }
-        var request = URLRequest(url: try XCTUnwrap(components.url), timeoutInterval: 5)
-        request.httpMethod = method
-        let (data, response) = try await URLSession.shared.data(for: request)
-        let http = try XCTUnwrap(response as? HTTPURLResponse)
-        guard http.statusCode == 200 else { throw URLError(.badServerResponse) }
-        return data
+    @MainActor
+    func button(_ id: String, _ app: XCUIApplication,
+                file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        let element = app.buttons[id]
+        XCTAssertTrue(element.waitForExistence(timeout: id == "chat-connect" ? 18 : 8), id, file: file, line: line)
+        return element
+    }
+
+    @MainActor
+    func element(_ id: String, _ app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    @MainActor
+    func expect(_ element: XCUIElement, _ predicate: NSPredicate, timeout: TimeInterval = 8,
+                file: StaticString = #filePath, line: UInt = #line) {
+        let ready = XCTNSPredicateExpectation(predicate: predicate, object: element)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: timeout), .completed,
+                       predicate.predicateFormat, file: file, line: line)
+    }
+
+    @MainActor
+    func connect(_ app: XCUIApplication) async throws {
+        try await observed([])
+        button("chat-connect", app).click()
+        button("Choose Existing…", app).click()
+        chooseSettingsItem("codex", in: try settingsRoot() + "/.host-e2e", app: app)
+        try await chooseCurrentModel(app)
+    }
+
+    @MainActor
+    func chooseCurrentModel(_ app: XCUIApplication) async throws {
+        XCTAssertTrue(app.buttons["Cancel sign-in"].waitForNonExistence(timeout: 12))
+        button("chat-model-settings", app).click()
+        let verified = app.buttons.matching(identifier: "models-provider-codex")
+            .matching(NSPredicate(format: "label == %@", "Verify Codex")).firstMatch
+        XCTAssertTrue(verified.waitForExistence(timeout: 12))
+        button("models-edit-current", app).click()
+        let menu = element("models-provider", app)
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.click()
+        XCTAssertTrue(app.menuItems["Codex"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.menuItems["Codex"].isEnabled)
+        XCTAssertFalse(app.menuItems["Claude"].isEnabled)
+        XCTAssertFalse(app.menuItems["Cursor"].isEnabled)
+        app.menuItems["Codex"].click()
+        let model = element("models-model", app)
+        XCTAssertTrue(model.waitForExistence(timeout: 5))
+        model.click()
+        app.menuItems["fixture"].click()
+        button("models-save", app).click()
+        XCTAssertTrue(app.buttons["models-save"].waitForNonExistence(timeout: 8))
+        let row = button("models-edit-current", app)
+        XCTAssertTrue((row.value as? String)?.contains("fixture") == true)
+        app.windows["Multplx"].sheets.firstMatch.buttons["Done"].click()
+        XCTAssertTrue(app.windows["Multplx"].sheets.firstMatch.waitForNonExistence(timeout: 5))
+        try await observed([])
+    }
+
+    @MainActor
+    func mode(_ mode: String, in app: XCUIApplication) {
+        app.typeKey(",", modifierFlags: .command)
+        button("settings-panels-top-left", app).click()
+        let choice = button("settings-busy-" + mode, app)
+        choice.click()
+        XCTAssertTrue(choice.isSelected)
+        app.windows["Multplx"].sheets.firstMatch.buttons["Done"].click()
+        XCTAssertTrue(app.windows["Multplx"].sheets.firstMatch.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
+    func draft(_ text: String, in app: XCUIApplication, worker: Bool = false) {
+        let editor = element(worker ? "worker-composer" : "chat-composer", app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        editor.click()
+        editor.typeKey("a", modifierFlags: .command)
+        editor.typeText(text)
+        XCTAssertEqual(editor.value as? String, text)
+    }
+
+    @MainActor
+    func send(_ text: String, in app: XCUIApplication, worker: Bool = false,
+              as label: String = "Send", enter: Bool = false) {
+        draft(text, in: app, worker: worker)
+        let id = worker ? "worker-composer" : "chat-composer"
+        let send = button(id + "-send", app)
+        expect(send, NSPredicate(format: "enabled == true AND label == %@", label))
+        if enter { element(id, app).typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: []) }
+        else { send.click() }
+        expect(element(id, app), NSPredicate(format: "value == %@", ""))
+    }
+
+    @MainActor
+    func received(_ text: String, in app: XCUIApplication) {
+        XCTAssertTrue(app.staticTexts["Received: " + text].waitForExistence(timeout: 12), text)
+    }
+
+    @MainActor
+    func selectWorker(_ name: String, in app: XCUIApplication) {
+        let row = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "worker-chat-", name
+        )).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 12), name)
+        row.click()
+        XCTAssertTrue(element("worker-composer", app).waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func noAgentTerminal(_ app: XCUIApplication) {
+        for id in ["chat-console", "worker-console", "agent-tab-console", "console-terminal", "slash-command-menu"] {
+            XCTAssertFalse(element(id, app).exists, id)
+        }
+        XCTAssertFalse(app.buttons.matching(NSPredicate(
+            format: "label MATCHES[c] %@", ".*(agent terminal|provider console|terminal for|open console).*"
+        )).firstMatch.exists)
+    }
+}
+
+extension WorkspaceUITestCase {
+    func waitForEvent(_ name: String, count: Int = 1, file: StaticString = #filePath,
+                      line: UInt = #line) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+        repeat {
+            if try await peer().filter({ $0.name == name }).count >= count { return }
+            try await Task.sleep(for: .milliseconds(80))
+        } while ContinuousClock.now < deadline
+        XCTFail("Peer did not receive \(name) × \(count)", file: file, line: line)
     }
 }

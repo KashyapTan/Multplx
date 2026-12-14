@@ -5,7 +5,11 @@ directory=$(cd "$(dirname "$0")" && pwd)
 # The default still exercises the entire scheme. Complementary filters keep
 # new XCTest classes in the workspace suite without an allowlist.
 selector=()
-if [[ ${1:-} == --suite ]]; then
+if [[ ${1:-} == --smoke ]]; then
+  suite=smoke
+  selector=(-only-testing:MultplxUITests/MultplxUITests/testPackagedRuntimeOpensChatAndWorkspace)
+  shift
+elif [[ ${1:-} == --suite ]]; then
   suite=${2:-}
   case "$suite" in
     chat) selector=(-only-testing:MultplxUITests/ChatUITests) ;;
@@ -15,7 +19,7 @@ if [[ ${1:-} == --suite ]]; then
   shift 2
 fi
 if [[ ${1:-} == --help || $# -gt 2 ]]; then
-  echo "Usage: $0 [--suite chat|workspace] [Multplx.app] [result.xcresult]"
+  echo "Usage: $0 [--suite chat|workspace | --smoke] [Multplx.app] [result.xcresult]"
   [[ $# -le 2 ]]
   exit
 fi
@@ -24,8 +28,16 @@ if pgrep -x Multplx >/dev/null; then
   exit 1
 fi
 xcodebuild -version
-app=$(realpath "${1:-"$directory/dist/Multplx.app"}")
-codesign --verify --strict "$app"
+app=$(realpath "${1:-"$directory/dist/testing/Multplx.app"}")
+codesign --verify --deep --strict "$app"
+peer="$(dirname "$app")/codex"
+if [[ $(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist") != com.kashyaptan.multplx.tests ||
+      $(plutil -extract MultplxChannel raw "$app/Contents/Info.plist") != testing ||
+      ! -x "$peer" || -L "$peer" ]]; then
+  echo "Expected a signed --ui-tests or --ui-coverage build with the matching controlled peer." >&2
+  exit 1
+fi
+python3 "$directory/check-ui-results.py" --inventory
 
 result=${2:-}
 if [[ -z "$result" ]]; then
@@ -35,61 +47,37 @@ fi
 mkdir -p "$(dirname "$result")"
 result="$(cd "$(dirname "$result")" && pwd)/$(basename "$result")"
 
-scratch=$(realpath "$(mktemp -d "${TMPDIR:-/tmp}/multplx-ui.XXXXXXXX")")
-fixture="$scratch/workspace"
+scratch=$(realpath "$(mktemp -d "$(getconf DARWIN_USER_TEMP_DIR)/multplx-ui.XXXXXXXX")")
+fixture="$scratch"
+umask 077
+mkdir "$fixture/user"
 if [[ -n ${MULTPLX_COVERAGE_DIR:-} ]]; then
-  : "${suite:?UI profiling requires --suite}"
+  if [[ ${suite:-} != chat && ${suite:-} != workspace ]]; then
+    echo "UI profiling requires --suite chat or --suite workspace" >&2
+    exit 2
+  fi
   mkdir -p "$fixture/profiles" "$MULTPLX_COVERAGE_DIR"
 fi
-connected="$fixture/chat"
-transition="$fixture/transition-chat"
-first_run="$fixture/first-run"
-first_run_tools="$first_run/provider tools"
-mkdir -p "$fixture/user" "$fixture/codex" "$connected" "$transition" "$first_run/user" "$first_run_tools"
-composer_viz_pids=()
-fixture_env=(
-  /usr/bin/env -i "HOME=$fixture/user" "PATH=/usr/bin:/bin:/usr/sbin:/sbin"
-  "XDG_BIN_HOME=$fixture/bin" "XDG_CONFIG_HOME=$fixture/config" "XDG_DATA_HOME=$fixture/data"
-)
-settings_profiles() {
-  if [[ ${suite:-} != chat ]]; then
-    /bin/bash "$directory/Tests/Fixtures/settings-ui.sh" "$1" "$fixture" "$app"
-  fi
-}
 cleanup() {
-  local status=$? workspace retained=0
+  local status=$?
   trap - EXIT
-  for composer_viz_pid in "${composer_viz_pids[@]-}"; do
-    if [[ -n "$composer_viz_pid" ]]; then
-      kill "$composer_viz_pid" 2>/dev/null || true
-      wait "$composer_viz_pid" 2>/dev/null || true
-    fi
-  done
-  for workspace in "$fixture/data/multplx/home" "$connected/Workspace" "$transition/Workspace" "$first_run/data/multplx/home"; do
-    if [[ -e "$workspace/state/.viz/server.run" ]]; then
-      "${fixture_env[@]}" "MX_HOME=$workspace" "$fixture/bin/mx" viz stop || retained=1
-    fi
-  done
-  settings_profiles stop || retained=1
-  if (( retained )); then
-    echo "Could not stop a fixture Viz process. Kept $scratch for diagnosis." >&2
-    exit 1
+  if [[ -n ${fixture_pid:-} ]]; then
+    touch "$fixture/finish"
+    wait "$fixture_pid" || status=1
   fi
-  rm -rf "$scratch"
+  if (( status == 0 )); then
+    rm -rf "$scratch"
+  else
+    echo "Retained failed synthetic workspace for diagnosis at $scratch" >&2
+  fi
   exit "$status"
 }
 trap cleanup EXIT
-settings_profiles setup
 
-# The sandboxed UI test runner controls the app but cannot write to its home.
-# Keep both the input and the post-test byte comparison in the fixture owner.
-settings_config="$fixture/settings-user/.codex/config.toml"
-mkdir -p "$(dirname "$settings_config")"
-cat >"$scratch/expected-settings.toml" <<'TOML'
-[mcp_servers.documents]
-url = "https://example.invalid/mcp"
-TOML
-cp "$scratch/expected-settings.toml" "$settings_config"
+xcrun swiftc -warnings-as-errors -DMULTPLX_UI_TESTS \
+  "$directory/Sources/Multplx/NativeUITestHome.swift" "$directory/Tests/Fixtures/native-ui-home.swift" \
+  -o "$scratch/verify-test-home"
+"$scratch/verify-test-home"
 
 fullscreen_fixture="$fixture/Fullscreen Fixture.app"
 mkdir -p "$fullscreen_fixture/Contents/MacOS"
@@ -107,56 +95,32 @@ xcrun swiftc -parse-as-library "$directory/Tests/Fixtures/fullscreen-window.swif
   -o "$fullscreen_fixture/Contents/MacOS/FullscreenFixture"
 codesign --force --sign - "$fullscreen_fixture"
 
-"${fixture_env[@]}" /bin/bash "$app/Contents/Resources/RuntimeSetup.sh" install
-provider="$directory/Tests/Fixtures/chat-provider.py"
-install -m 755 "$provider" "$fixture/bin/codex"
-for command in codex claude cursor-agent pi; do install -m 755 "$provider" "$first_run_tools/$command"; done
-touch "$fixture/strict-history-path"
-for command in mx multplx codex; do install -m 755 "$provider" "$connected/$command"; done
-install -m 755 "$directory/Tests/Fixtures/console-provider.py" "$connected/tmux"
-"${fixture_env[@]}" "MX_TEST_CHAT_ROOT=$connected" "CODEX_HOME=$connected/Codex Home" \
-  "$connected/codex" prepare-native-ui "$$"
-for command in mx multplx codex tmux; do install -m 755 "$provider" "$transition/$command"; done
-touch "$transition/conversation-transition"
-"${fixture_env[@]}" "MX_TEST_CHAT_ROOT=$transition" "CODEX_HOME=$transition/Codex Home" \
-  "$transition/codex" prepare-native-ui "$$"
-for workspace in "$connected" "$transition"; do
-  "${fixture_env[@]}" "MX_TEST_CHAT_ROOT=$workspace" "MX_TEST_CHAT_HOME=$workspace/Workspace" \
-    "$workspace/codex" serve-composer-viz &
-  composer_viz_pid=$!
-  composer_viz_pids+=("$composer_viz_pid")
-  for attempt in {1..100}; do
-    [[ -s "$workspace/composer-viz-url" ]] && break
-    kill -0 "$composer_viz_pid"
-    sleep 0.05
-  done
-  [[ -s "$workspace/composer-viz-url" ]]
+# A separate owner supplies files and peer observations to the sandboxed runner.
+# No command, workspace path, environment or arbitrary bytes are accepted via HTTP.
+python3 -I "$directory/Tests/Fixtures/native_ui.py" "$fixture" "$peer" &
+fixture_pid=$!
+for attempt in {1..100}; do
+  [[ -s "$fixture/port" ]] && break
+  kill -0 "$fixture_pid"
+  sleep 0.05
 done
-composer_viz_url=$(<"$connected/composer-viz-url")
-fixture_port=${composer_viz_url#http://127.0.0.1:}
-fixture_port=${fixture_port%/}
+fixture_port=$(<"$fixture/port")
+fixture_token=$(<"$fixture/token")
 for key in "${!MX_@}"; do unset "$key"; done
 echo "Native UI results: $result"
 status=0
-xcodebuild test ${selector[@]+"${selector[@]}"} \
+xcodebuild test -jobs 2 ${selector[@]+"${selector[@]}"} \
   -project "$directory/MultplxUITests.xcodeproj" -scheme MultplxUITests \
-  -destination "platform=macOS,arch=$(uname -m)" -parallel-testing-enabled NO \
+  -destination "platform=macOS,arch=$(uname -m)" -parallel-testing-enabled NO ONLY_ACTIVE_ARCH=YES \
   -derivedDataPath "$scratch/DerivedData" -resultBundlePath "$result" \
-  "MULTPLX_APP_PATH=$app" "MULTPLX_FIXTURE_PATH=$fixture" "MULTPLX_FIXTURE_PORT=$fixture_port" || status=$?
-settings_profiles verify || status=1
-if ! cmp "$scratch/expected-settings.toml" "$settings_config"; then
-  echo "Cancelling the MCP editor changed the disposable provider configuration." >&2
-  status=1
-fi
-if (( status )); then
-  /usr/bin/log show --last 3m --style compact \
-    --predicate 'subsystem == "com.kashyaptan.multplx" AND category == "Sample graph"' || true
-  for log in "$fixture/calls.jsonl" "$connected/calls.jsonl" "$transition/calls.jsonl" "$connected/console-size.txt"; do
-    if [[ -f "$log" ]]; then
-      echo "Fixture evidence in $log"
-      tail -50 "$log"
-    fi
-  done
+  "MULTPLX_APP_PATH=$app" "MULTPLX_FIXTURE_PATH=$fixture" "MULTPLX_FIXTURE_PORT=$fixture_port" \
+  "MULTPLX_FIXTURE_TOKEN=$fixture_token" || status=$?
+touch "$fixture/finish"
+wait "$fixture_pid" || status=1
+unset fixture_pid
+if (( ! status )); then
+  xcrun xcresulttool get test-results tests --path "$result" > "$scratch/cases.json"
+  python3 "$directory/check-ui-results.py" "${suite:-all}" "$scratch/cases.json" || status=1
 fi
 # Preserve partial data for diagnosis, but return the original test failure.
 if [[ -n ${MULTPLX_COVERAGE_DIR:-} ]]; then

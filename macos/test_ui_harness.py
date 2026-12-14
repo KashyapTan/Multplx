@@ -1,0 +1,129 @@
+"""Run without an app, a developer account or an interactive login."""
+from contextlib import contextmanager
+import fcntl
+import importlib.util
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import uuid
+
+
+def module(name, path):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).parent / path)
+    result = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(result)
+    return result
+
+
+results = module("results", "check-ui-results.py")
+fixtures = module("fixtures", "Tests/Fixtures/native_ui.py")
+
+
+class SelectionTests(unittest.TestCase):
+    def test_both_shards_match_the_filter_and_scheme(self):
+        root = Path(__file__).parent
+        inventory = results.inventory(root / "UITests")
+        for suite, names in inventory.items():
+            tests = [{"nodeType": "Test Case", "result": "Passed", "name": name} for name in names]
+            tree = [{"nodeType": "Test Suite", "children": tests}]
+            results.verify(suite, names, tree)
+            for altered in (tests[1:], tests + tests[:1], tests[1:] + tests[1:2],
+                            tests[1:] + [dict(tests[0], result="Skipped")],
+                            tests[1:] + [dict(tests[0], result="Failed")]):
+                with self.assertRaises(ValueError):
+                    results.verify(suite, names, altered)
+        self.assertIn("testSteerInterruptsMainOnlyAndPreservesItsExistingQueue()", inventory["chat"])
+        self.assertIn("testPackagedRuntimeOpensChatAndWorkspace()", inventory["workspace"])
+        self.assertIn("testCancelQuitThenQuitAndStopAndRelaunchDoesNotReplay()", inventory["workspace"])
+        project = (root / "MultplxUITests.xcodeproj/project.pbxproj").read_text()
+        for source in (root / "UITests").rglob("*.swift"):
+            self.assertIn(f"path = {source.name};", project)
+
+    def test_wrong_owner_duplicated_or_suppressed_test_invalidates_inventory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "a.swift").write_text("class ChatUITests { func testA() {} }")
+            (folder / "b.swift").write_text("class MultplxUITests { func testB() {} }")
+            for mutation in ("class Other { func testExtra() {} }",
+                             "extension ChatUITests { func testB() {} }",
+                             "extension MultplxUITests { func testX() { throw XCTSkip() } }"):
+                (folder / "another.swift").write_text(mutation)
+                with self.assertRaises(ValueError):
+                    results.inventory(folder)
+
+
+class FixturesTests(unittest.TestCase):
+    @contextmanager
+    def isolated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            peer = base / "codex"
+            peer.write_bytes(b"inert")
+            lab = fixtures.Fixture(base, peer)
+            name = "mx-ui-" + str(uuid.uuid4()).upper()
+            yield lab, base / name, f"/{lab.token}/{name}/"
+
+    def test_paths_capability_and_controls(self):
+        with self.isolated() as (lab, root, url):
+            for bad in (url + "events", url + "../start", url.replace(lab.token, "1") + "start"):
+                with self.assertRaises(ValueError):
+                    lab.request(bad)
+            lab.request(url + "start")
+            workspace = root / "Workspace"
+            self.assertFalse(workspace.is_symlink())
+            self.assertEqual(workspace.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(list(workspace.iterdir()), [])
+            controls = root / ".host-e2e"
+            self.assertEqual(controls.stat().st_mode & 0o777, 0o700)
+            self.assertEqual((controls / "codex").read_bytes(), b"inert")
+            self.assertEqual(lab.request(url + "events"), [])
+            with self.assertRaises(ValueError):
+                lab.request(url + "start")
+            lab.request(url + "finish-wait")
+            self.assertTrue((controls / "finish-wait").exists())
+            (controls / "events").write_bytes(b'{"event":"input"}\n{"event":')
+            self.assertEqual(lab.request(url + "events"), [{"event": "input"}])
+            (controls / "events").unlink()
+            (controls / "events").symlink_to(lab.peer)
+            with self.assertRaises(ValueError):
+                lab.request(url + "events")
+            lab.verify()
+
+    def test_preexisting_bytes_and_poisoned_environment(self):
+        with self.isolated() as (lab, root, url):
+            lab.request(url + "conflict")
+            lab.verify()
+            (root / "user/forbidden").touch()
+            with self.assertRaisesRegex(RuntimeError, "side effect"):
+                lab.verify()
+            (root / "user/forbidden").unlink()
+            (root / "Workspace").write_text("clobbered")
+            with self.assertRaisesRegex(RuntimeError, "Modified input"):
+                lab.verify()
+
+    def test_borrowed_repositories_and_settings_files_are_immutable(self):
+        for profile, mutated in (("projects", "Local Checkouts/store-api/added"),
+                                 ("settings", "imports/Original/notes.txt")):
+            with self.isolated() as (lab, root, url):
+                lab.request(url + profile)
+                lab.verify()
+                (root / mutated).write_text("unexpected")
+                with self.assertRaises(RuntimeError):
+                    lab.verify()
+
+    def test_peer_lease_fails_closed_without_signalling_a_pid(self):
+        with self.isolated() as (lab, root, url):
+            lab.request(url + "signed-out")
+            controls = root / ".host-e2e"
+            self.assertTrue((controls / "signed-out").exists())
+            with (controls / "live-1").open("w") as handle:
+                fcntl.flock(handle, fcntl.LOCK_EX)
+                with patch.object(fixtures.time, "monotonic", side_effect=[0, 6]):
+                    with self.assertRaisesRegex(RuntimeError, "still running"):
+                        lab.verify()
+            lab.verify()
+
+
+if __name__ == "__main__":
+    unittest.main()

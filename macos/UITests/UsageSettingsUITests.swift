@@ -2,9 +2,9 @@ import XCTest
 
 extension MultplxUITests {
     @MainActor @objc
-    func testUsageFiltersDaysRefreshesAndRecoversFromInvalidCursorExport() throws {
-        let exports = try settingsRoot("usage") + "/exports"
-        let app = try launchSettings("usage")
+    func testUsageFiltersDaysRefreshesAndRecoversFromInvalidCursorExport() async throws {
+        let exports = try settingsRoot() + "/exports"
+        let app = try await launch(profile: "settings")
         app.typeKey(",", modifierFlags: .command)
         let sheet = app.windows["Multplx"].sheets.firstMatch
         let usage = sheet.buttons["settings-usage"]
@@ -20,38 +20,11 @@ extension MultplxUITests {
             )).firstMatch
             XCTAssertTrue(total.waitForExistence(timeout: 10), "Expected a total of \(count) tokens")
         }
-        func expectDay(_ count: Int, _ tools: String) {
-            let summary = sheet.staticTexts.matching(NSPredicate(
-                format: "value CONTAINS %@ AND value CONTAINS %@", count.formatted() + " tokens", tools
-            )).firstMatch
-            XCTAssertTrue(summary.waitForExistence(timeout: 5))
-        }
-
-        expectTokens(112_000)
+        XCTAssertTrue(sheet.staticTexts["No activity recorded in the last 30 days."].waitForExistence(timeout: 8))
         sheet.buttons["usage-period-7"].click()
-        expectTokens(96_000)
-        expectDay(64_000, "1 tool call")
-        let previous = sheet.buttons["Previous day"]
-        reveal(previous)
-        previous.click()
-        expectDay(32_000, "2 tool calls")
-        sheet.buttons["Next day"].click()
-        expectDay(64_000, "1 tool call")
-        let calls = sheet.buttons["Tool calls"]
-        reveal(calls)
-        calls.click()
-        XCTAssertTrue(calls.isSelected)
-        XCTAssertEqual(calls.value as? String, "3")
-
-        let quarter = sheet.buttons["usage-period-90"]
-        reveal(quarter)
-        quarter.click()
-        XCTAssertTrue(quarter.isSelected)
-        expectTokens(120_000)
+        XCTAssertTrue(sheet.staticTexts["No activity recorded in the last 7 days."].waitForExistence(timeout: 5))
         sheet.buttons["Refresh usage"].click()
-        let localOnly = sheet.staticTexts["Live Codex limits unavailable. Only local records are shown."]
-        XCTAssertTrue(localOnly.waitForExistence(timeout: 8))
-        expectTokens(120_000)
+        sheet.buttons["usage-period-90"].click()
         sheet.popUpButtons["usage-provider"].click()
         let cursor = app.menuItems["Cursor"]
         XCTAssertTrue(cursor.waitForExistence(timeout: 5))
@@ -69,10 +42,22 @@ extension MultplxUITests {
         reveal(choose)
         choose.click()
         chooseSettingsItem("dashboard.csv", in: exports, app: app)
+        expectTokens(72_000)
+        XCTAssertEqual(sheet.buttons["Reported cost"].value as? String, "$0.70")
+        sheet.buttons["Tokens"].click()
+        let day = sheet.staticTexts[36_000.formatted() + " tokens"]
+        XCTAssertTrue(day.waitForExistence(timeout: 5))
+        button("Previous day", app).click()
+        XCTAssertTrue(sheet.staticTexts["No recorded activity"].waitForExistence(timeout: 5))
+        button("Next day", app).click()
+        XCTAssertTrue(day.waitForExistence(timeout: 5))
+        sheet.buttons["usage-period-7"].click()
         expectTokens(36_000)
         XCTAssertFalse(error.exists)
         XCTAssertEqual(sheet.buttons["Reported cost"].value as? String, "$0.35")
         XCTAssertFalse(sheet.buttons["Tool calls"].isEnabled)
+        sheet.buttons["usage-period-90"].click()
+        expectTokens(72_000)
         let clear = sheet.buttons["Clear import"]
         reveal(clear)
         clear.click()

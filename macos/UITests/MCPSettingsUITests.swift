@@ -17,8 +17,8 @@ extension MultplxUITests {
     }
 
     @MainActor @objc
-    func testMCPSettingsPersistOnlyTheReviewedProviderAndConfirmRemoval() throws {
-        let app = try launchSettings("mcp")
+    func testMCPSettingsPersistOnlyTheReviewedProviderAndConfirmRemoval() async throws {
+        let app = try await launch(profile: "settings")
         let window = app.windows["Multplx"]
         let sheet = window.sheets.firstMatch
         let submit = sheet.buttons["mcp-submit"]
@@ -26,6 +26,20 @@ extension MultplxUITests {
         let retire = sheet.buttons["mcp-server-retire"]
 
         openMCP(in: app)
+        for server in ["manual", "retire"] {
+            button("mcp-add", app).click()
+            let item = sheet.textFields["mcp-name"]
+            XCTAssertTrue(item.waitForExistence(timeout: 5))
+            item.click()
+            item.typeText(server)
+            sheet.textFields["mcp-url"].click()
+            sheet.textFields["mcp-url"].typeText("https://archive.invalid/mcp")
+            for provider in ["Codex", "Claude"] { sheet.checkBoxes[provider].click() }
+            submit.click()
+            XCTAssertTrue(sheet.staticTexts["Add to Cursor for this workspace?"].waitForExistence(timeout: 5))
+            submit.click()
+            XCTAssertTrue(sheet.staticTexts["Added " + server + "."].waitForExistence(timeout: 8))
+        }
         XCTAssertTrue(retire.waitForExistence(timeout: 5))
         XCTAssertFalse(archive.exists)
         sheet.buttons["mcp-add"].click()
@@ -36,14 +50,14 @@ extension MultplxUITests {
         name.typeText("manual")
         url.click()
         url.typeText("https://archive.invalid/mcp")
-        for provider in ["Codex", "Claude", "Cursor", "Pi"] {
+        for provider in ["Codex", "Claude", "Cursor"] {
             let box = sheet.checkBoxes[provider]
             XCTAssertTrue(box.waitForExistence(timeout: 5))
             XCTAssertTrue((box.value as? NSNumber)?.boolValue == true || box.value as? String == "1")
             if provider != "Cursor" { box.click() }
         }
 
-        // The existing provider-owned entry must survive a duplicate-name attempt.
+        // The existing workspace entry must survive a duplicate-name attempt.
         submit.click()
         XCTAssertTrue(sheet.staticTexts["A server already uses this name. Choose a different one."]
             .waitForExistence(timeout: 5))
@@ -51,7 +65,7 @@ extension MultplxUITests {
         name.typeKey("a", modifierFlags: .command)
         name.typeText("archive")
         submit.click()
-        XCTAssertTrue(sheet.staticTexts["Add to Cursor for your user account?"].waitForExistence(timeout: 5))
+        XCTAssertTrue(sheet.staticTexts["Add to Cursor for this workspace?"].waitForExistence(timeout: 5))
         XCTAssertTrue(sheet.staticTexts["archive.invalid"].exists)
         XCTAssertFalse(url.exists)
         let preview = XCTAttachment(screenshot: window.screenshot())
@@ -95,9 +109,9 @@ extension MultplxUITests {
     }
 
     @MainActor @objc
-    func testMCPSettingsSaveLocalServerWhileArgumentReviewIsExpanded() throws {
-        let root = try settingsRoot("mcp-local")
-        let app = try launchSettings("mcp-local")
+    func testMCPSettingsSaveLocalServerWhileArgumentReviewIsExpanded() async throws {
+        let root = try settingsRoot()
+        let app = try await launch(profile: "settings")
         let sheet = app.windows["Multplx"].sheets.firstMatch
         openMCP(in: app)
         sheet.buttons["mcp-add"].click()
@@ -150,7 +164,7 @@ extension MultplxUITests {
         let servers = sheet.buttons.matching(identifier: "mcp-server-local-proof")
         XCTAssertEqual(servers.count, 1)
         servers.firstMatch.click()
-        for provider in ["Codex", "Claude", "Cursor", "Pi"] {
+        for provider in ["Codex", "Claude", "Cursor"] {
             XCTAssertTrue(sheet.staticTexts[provider].waitForExistence(timeout: 5))
         }
     }
