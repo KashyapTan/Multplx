@@ -16,11 +16,13 @@ pub struct Installation {
     pub protocol: String,
 }
 
+mod continuity;
 mod runtime;
 use crate::{
     protocol::{Agent, UpdateAction},
     providers::Registry,
 };
+use continuity::Recovery;
 pub use runtime::Runtime;
 use rustix::process::{Pid, test_kill_process};
 use serde_json::{Value, json};
@@ -43,6 +45,10 @@ const INCOMPATIBLE: &str = "The bundle identity, build order or runtime compatib
 pub struct Upgrades {
     components: BTreeMap<String, Component>,
     owner_pid: Option<u32>,
+    #[serde(default)]
+    pub(crate) recovery: Option<Recovery>,
+    #[serde(default)]
+    last_recovery: Option<Recovery>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -55,6 +61,8 @@ struct Component {
     phase: Phase,
     reason: Option<String>,
     binding: String,
+    #[serde(default)]
+    resume: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -147,6 +155,7 @@ impl Component {
         }
         self.active = self.observed.clone();
         self.phase = Phase::Current;
+        self.resume = false;
         self.binding.clear();
         self.reason = None;
     }
@@ -180,17 +189,19 @@ impl Component {
             return;
         }
         self.binding = binding(id, agents);
+        let saved = PROVIDERS.contains(&id)
+            && self.active != self.observed
+            && affected(id, agents).any(|a| a.target.session_id.is_some());
+        self.resume =
+            saved && continuity::supported(id, self.active.as_ref(), self.observed.as_ref());
         let issue = if self.observed.is_none() {
             Some(UNVERIFIED)
         } else if fault.is_some() {
             fault
         } else if drain(id, agents).is_err() || !paused(id, agents) {
             Some(BUSY)
-        } else if PROVIDERS.contains(&id)
-            && self.active != self.observed
-            && affected(id, agents).any(|a| a.target.session_id.is_some())
-        {
-            Some(CONTINUITY)
+        } else if saved && !self.resume {
+            Some(continuity::unsupported(id))
         } else {
             None
         };
@@ -199,10 +210,11 @@ impl Component {
             self.reason = Some(reason.into());
         } else if changed || self.phase != Phase::Deferred {
             self.phase = Phase::Changed;
-            self.reason = Some(
+            self.reason = Some(if self.resume {
+                "Recover checks the exact saved Codex threads without sending a prompt. Roll back before recovery if you want to keep the previous version."
+            } else {
                 "Review the verified installation before reconnecting. Saved messages stay paused."
-                    .into(),
-            );
+            }.into());
         }
     }
     fn can_rollback(&self, id: &str) -> bool {
@@ -211,7 +223,8 @@ impl Component {
             && self.active.is_some()
             && self.observed.is_some()
             && self.active != self.observed
-            && (self.phase != Phase::Blocked || self.reason.as_deref() == Some(CONTINUITY))
+            && (self.phase != Phase::Blocked
+                || self.reason.as_deref() == Some(continuity::unsupported(id)))
     }
 }
 
@@ -296,6 +309,7 @@ impl Upgrades {
                 .or_default()
                 .observe(id, get(id), agents, None, false);
         }
+        self.fence_recovery();
         *self != before
     }
 
@@ -339,6 +353,13 @@ impl Upgrades {
         }
         if self.components.get(provider).is_none_or(Component::pending) {
             return Err(STALE.into());
+        }
+        if affected(provider, agents).any(|a| a.target.session_id.is_some())
+            && self
+                .prior_installation(provider)
+                .is_none_or(|old| !continuity::supported(provider, Some(old), Some(old)))
+        {
+            return Err(continuity::unsupported(provider).into());
         }
         drain(provider, agents)
     }
@@ -411,6 +432,9 @@ impl Upgrades {
             _ => return Err(STALE.into()),
         };
         self.check(id, expected, agents)?;
+        if !defer && self.requires_resume(id) {
+            return Err(CONTINUITY.into());
+        }
         let bundle = BUNDLE.contains(&id.as_str());
         let keys = if bundle {
             BUNDLE.to_vec()

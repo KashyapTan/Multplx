@@ -78,7 +78,13 @@ impl Release {
                 "cursor" => "2.0.0",
                 _ => "0.174.0",
             };
-            return vec![Self::peer(version, sha)];
+            let mut pins = vec![Self::peer(version, sha)];
+            if id == "codex"
+                && let Some(next) = option_env!("MULTPLX_TEST_CODEX_NEXT_SHA256")
+            {
+                pins.push(Self::peer("0.177.4", next));
+            }
+            return pins;
         }
         if id == "codex" && cfg!(all(target_os = "macos", target_arch = "aarch64")) {
             CODEX.to_vec()
@@ -115,6 +121,14 @@ impl Release {
     pub fn identify(id: &str, source: &Path) -> Result<Self, Error> {
         let meta = source.symlink_metadata().map_err(io_error)?;
         ensure(meta.is_file() && meta.len() > 0 && meta.len() <= LIMIT)?;
+        #[cfg(all(feature = "host-fixtures", debug_assertions))]
+        if id == "codex" && option_env!("MULTPLX_TEST_CODEX_NEXT_SHA256").is_some() {
+            let hash = digest(&mut checked_file(source)?)?;
+            return Self::candidates(id)
+                .into_iter()
+                .find(|candidate| candidate.tree.is_empty() && candidate.sha256 == hash)
+                .ok_or(Error::Unsupported);
+        }
         Self::candidates(id)
             .into_iter()
             .find(|r| {

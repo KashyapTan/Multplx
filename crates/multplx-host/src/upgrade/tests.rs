@@ -118,7 +118,11 @@ fn any_unverified_effect_or_session_prevents_takeover() {
             observe(&mut state, id, Some(identity("new")), &work);
             assert_eq!(
                 state.blocked(id).unwrap(),
-                if phase == "idle" { CONTINUITY } else { BUSY }
+                if phase == "idle" {
+                    continuity::unsupported(id)
+                } else {
+                    BUSY
+                }
             );
             let update = UpdateAction::Recover {
                 component: id.into(),
@@ -236,4 +240,68 @@ fn settled_turn_does_not_release_queued_work_during_recovery() {
     agents[0].paused = true;
     observe(&mut state, "codex", Some(identity("next")), &agents);
     assert_eq!(state.components["codex"].phase, Phase::Changed);
+}
+
+#[test]
+fn saved_sessions_require_qualified_pairs_and_a_dedicated_no_turn_probe() {
+    for provider in PROVIDERS {
+        let mut old = identity("prior");
+        old.version = "0.174.0".into();
+        old.protocol = "app-server-v2".into();
+        let mut candidate = identity("candidate");
+        candidate.version = "0.177.4".into();
+        candidate.protocol = old.protocol.clone();
+        let mut state = Upgrades::default();
+        observe(&mut state, provider, Some(old.clone()), &[]);
+        let mut work = [agent(provider)];
+        work[0].target.session_id = Some("thread-1".into());
+        assert_eq!(
+            state.can_adopt(provider, &work).is_ok(),
+            provider == "codex"
+        );
+        observe(&mut state, provider, Some(candidate.clone()), &work);
+        let status = state.status();
+        let entry = status["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["component"] == provider)
+            .unwrap();
+        assert_eq!(entry["can_rollback"], true);
+        assert_eq!(entry["can_recover"], provider == "codex");
+        let expected = state.expected(provider);
+        assert!(
+            state
+                .apply(
+                    &UpdateAction::Recover {
+                        component: provider.into(),
+                        expected: expected.clone()
+                    },
+                    &work
+                )
+                .is_err()
+        );
+        if provider != "codex" {
+            assert!(
+                entry["reason"]
+                    .as_str()
+                    .unwrap()
+                    .to_lowercase()
+                    .contains(provider)
+            );
+            assert!(state.reserve(provider, &expected, &work, "first").is_err());
+            continue;
+        }
+        assert!(state.reserve(provider, "stale", &work, "first").is_err());
+        state.reserve(provider, &expected, &work, "first").unwrap();
+        assert!(state.reserve(provider, &expected, &work, "second").is_err());
+        for mut changed in [old, identity("other")] {
+            changed.sha256 = digest("changed");
+            let mut after = restart(&state);
+            observe(&mut after, provider, Some(changed), &work);
+            assert!(after.recovery.as_ref().unwrap().failure.is_some());
+            assert!(after.hold_required(provider));
+            assert!(!after.components[provider].can_rollback(provider));
+        }
+    }
 }

@@ -10,9 +10,15 @@ export CARGO_BUILD_JOBS=2
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 [[ $CARGO_TARGET_DIR == /* ]] || CARGO_TARGET_DIR="$PWD/$CARGO_TARGET_DIR"
 unset MULTPLX_TEST_CODEX_SHA256 MULTPLX_TEST_CODEX_PEER
+unset MULTPLX_TEST_CODEX_VERSION MULTPLX_TEST_CODEX_NEXT MULTPLX_TEST_CODEX_NEXT_SHA256
 unset MULTPLX_TEST_CLAUDE_SHA256 MULTPLX_TEST_CURSOR_SHA256
 if [[ $# == 0 ]]; then
   cargo build --locked --release -p multplx-host --bin multplx-host
+  MULTPLX_TEST_CODEX_VERSION=0.177.4 cargo build --locked -p multplx-host --example host_e2e_peer
+  export MULTPLX_TEST_CODEX_NEXT="$CARGO_TARGET_DIR/host_e2e_next"
+  cp "$CARGO_TARGET_DIR/debug/examples/host_e2e_peer" "$MULTPLX_TEST_CODEX_NEXT"
+  pin="$(shasum -a 256 "$MULTPLX_TEST_CODEX_NEXT")"
+  export MULTPLX_TEST_CODEX_NEXT_SHA256="${pin%% *}"
 fi
 cargo build --locked -p multplx-host --example host_e2e_peer >&2
 peer="$CARGO_TARGET_DIR/debug/examples/host_e2e_peer"
@@ -34,7 +40,8 @@ else
       /^test controlled::stopping_and_steering_.* ok$/ { nested = 1 }
       /^test controlled::crash_after_.* ok$/ { crash = 1 }
       /^test controlled::external_provider_loss_.* ok$/ { update = 1 }
-      END { if (!(stale && nested && crash && update)) exit 1 }
+      /^test controlled::continuity::.* ok$/ { continuity++ }
+      END { if (!(stale && nested && crash && update && continuity >= 4)) exit 1 }
     '
   echo "MX_HOST_E2E ok"
 fi

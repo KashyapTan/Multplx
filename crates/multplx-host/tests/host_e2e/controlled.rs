@@ -1,6 +1,9 @@
 use super::*;
 use std::fs::File;
 
+#[path = "controlled/continuity.rs"]
+mod continuity;
+
 fn find<'a>(snapshot: &'a Value, task: &str) -> Option<&'a Value> {
     snapshot["agents"]
         .as_array()

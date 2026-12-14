@@ -1,5 +1,6 @@
 //! Runtime identity is separate from provider authentication. A changed
 //! installation fences starts, while exact stops and inspection stay available.
+mod continuity;
 use super::*;
 impl State {
     pub(super) fn inventory(&self) -> Vec<Agent> {
@@ -7,6 +8,11 @@ impl State {
             .values()
             .map(|chat| {
                 let mut agent = chat.project(self);
+                // Quarantined historical messages remain visible in the app.
+                // Only unresolved current effects participate in this drain.
+                if !chat.has_pending_effects() {
+                    agent.messages.retain(|m| m.status != "uncertain");
+                }
                 if chat.queue.active().is_none() && !self.timing.active(&agent.target) {
                     agent.state = chat.queue.state().into();
                 }
@@ -78,9 +84,7 @@ impl Host {
             let target = &chat.agent.target;
             state.idle(target)?;
             state.tree.quiescent(target)?;
-            if target.turn_id.is_some()
-                || chat.agent.messages.iter().any(|m| m.status == "uncertain")
-            {
+            if target.turn_id.is_some() || chat.has_pending_effects() {
                 return Err("Resolve uncertain turn activity before updating."
                     .to_owned()
                     .into());
