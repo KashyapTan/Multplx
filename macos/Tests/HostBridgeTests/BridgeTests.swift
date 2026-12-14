@@ -28,7 +28,14 @@ struct BridgeTests {
         for dev in [true, false] {
             let id = dev ? ServiceIdentity.development : ServiceIdentity.production
             let rule = try ServiceIdentity.rule(identifier: id, team: "ABCDEFGHI1", dev: dev)
-            #expect(rule.contains(dev ? ".1.9]" : ".1.13]"))
+            let prefix = "1.2.840.113635.100.6."
+            let issuer = dev ? "2.1" : "2.6"
+            let leaf = dev ? "1.12" : "1.13"
+            #expect(rule.contains(#"anchor apple generic and identifier "\#(id)""#))
+            #expect(rule.contains(#"certificate leaf[subject.OU] = "ABCDEFGHI1""#))
+            #expect(rule.contains("certificate 1[field.\(prefix)\(issuer)] exists"))
+            #expect(rule.contains("certificate leaf[field.\(prefix)\(leaf)] exists"))
+            #expect(!rule.contains(dev ? ".1.13]" : ".1.12]"))
             _ = try ServiceIdentity.compile(rule + " and cdhash H\"" + String(repeating: "0", count: 40) + "\"")
         }
         #expect(throws: (any Error).self) { try ServiceIdentity.rule(identifier: "app", team: " TEAM ", dev: true) }

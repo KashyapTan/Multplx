@@ -88,7 +88,9 @@ struct ServiceIdentity: Sendable {
     static func rule(identifier: String, team: String, dev: Bool) throws -> String {
         guard team.utf8.count == 10, team.utf8.allSatisfy({ (65...90).contains($0) || (48...57).contains($0) })
         else { throw BridgeFailure.signature }
-        let (issuer, leaf) = dev ? ("2.1", "1.9") : ("2.6", "1.13")
+        // Apple WWDR CPS §4.11.23 identifies the Mac development
+        // extension as 1.12. Keep Developer ID Application separate.
+        let (issuer, leaf) = dev ? ("2.1", "1.12") : ("2.6", "1.13")
         return "anchor apple generic and identifier \"\(identifier)\" and certificate leaf[subject.OU] = \"\(team)\""
             + " and certificate 1[field.1.2.840.113635.100.6.\(issuer)] exists"
             + " and certificate leaf[field.1.2.840.113635.100.6.\(leaf)] exists"
