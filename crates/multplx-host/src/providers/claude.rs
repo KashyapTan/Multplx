@@ -344,18 +344,44 @@ impl Adapter {
             return Err(Error::Auth);
         }
         let mut models = Vec::new();
+        let mut levels = Vec::new();
         for m in r["models"].as_array().ok_or(Error::Model)? {
             if let Ok(id) = token(&m["resolvedModel"])
                 && id.starts_with("claude-")
                 && !models.iter().any(|s| s == id)
             {
                 models.push(id.to_owned());
+                let efforts: Vec<_> = m["supportedEffortLevels"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str())
+                    .filter(|level| matches!(*level, "low" | "medium" | "high" | "xhigh" | "max"))
+                    .map(str::to_owned)
+                    .collect();
+                if !self.config.probe
+                    && id == self.model
+                    && self
+                        .config
+                        .effort
+                        .as_ref()
+                        .is_some_and(|value| !efforts.contains(value))
+                {
+                    return Err(Error::Model);
+                }
+                if !efforts.is_empty() {
+                    levels.push(event(Event::Efforts {
+                        model: id.to_owned(),
+                        efforts,
+                    }));
+                }
             }
         }
         if models.is_empty() || (!self.config.probe && !models.contains(&self.model)) {
             return Err(Error::Model);
         }
         let mut out = vec![event(Event::Account(binding)), event(Event::Models(models))];
+        out.extend(levels);
         if self.config.probe {
             self.phase = Phase::Finished;
             out.push(event(Event::Probed));
