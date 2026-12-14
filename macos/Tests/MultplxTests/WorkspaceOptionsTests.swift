@@ -1,0 +1,142 @@
+import SwiftUI
+import Testing
+@testable import Multplx
+
+private actor CapacityPeer: NativeHostTransport {
+    private let workspace = SettingsPeer("connected")
+    private(set) var actions: [String] = []
+
+    func revise() async { await workspace.revise() }
+
+    func exchange(_ data: Data, id: String, observe: @escaping @Sendable (NativeHostChange) -> Void) async throws -> Data {
+        let request = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        if let action = request["action"] as? [String: Any], let kind = action["kind"] as? String {
+            actions.append(kind)
+            if kind == "save_concurrency" {
+                #expect(action["expected"] as? Int == 8)
+                #expect(action["limit"] as? Int == 9)
+            }
+        }
+        return try await workspace.exchange(data, id: id, observe: observe)
+    }
+}
+
+@MainActor
+@Suite(.serialized)
+struct WorkspaceOptionsTests {
+    private final class Fixture {
+        let peer = CapacityPeer()
+        let host: NativeHostStore
+        let suite = "WorkspaceOptions.\(UUID())"
+        let defaults: UserDefaults
+        let view: HostedView<AnyView>
+        let pane: CGRect
+
+        @MainActor
+        init(keyboard: Bool = false) async throws {
+            let defaults = try #require(UserDefaults(suiteName: suite))
+            defaults.set("queue", forKey: "busyFollowUp")
+            self.defaults = defaults
+            let host = NativeHostStore(home: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString),
+                                       transport: peer)
+            self.host = host
+            await host.refresh()
+            let content = RuntimeSetup(workspace: Workspace(host: host), restoreStatusItem: { "" },
+                                       section: .menuBar, displayLimit: CGSize(width: 1200, height: 845))
+                .defaultAppStorage(defaults)
+                .transaction { $0.animation = nil }
+            let mounted = HostedView(AnyView(content), width: 1080, height: 760)
+            view = mounted
+            let domain = suite
+            var ready = false
+            defer {
+                if !ready {
+                    mounted.close()
+                    defaults.removePersistentDomain(forName: domain)
+                }
+            }
+            try await mounted.wait(for: "settings navigation") { mounted.views(NSScrollView.self).count >= 2 }
+            mounted.window.displayIfNeeded()
+            if keyboard {
+                let shortcut = try #require(NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [.command, .option],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: mounted.window.windowNumber,
+                    context: nil, characters: "1", charactersIgnoringModifiers: "1", isARepeat: false, keyCode: 18
+                ))
+                try #require(mounted.window.performKeyEquivalent(with: shortcut))
+            } else {
+                try mounted.click(CGPoint(x: 55, y: 90))
+            }
+            await Task.yield()
+            let scroll = try #require(mounted.views(NSScrollView.self).first { $0.bounds.width > 540 })
+            pane = scroll.convert(scroll.bounds, to: mounted.host)
+            ready = true
+        }
+
+        @MainActor func close() {
+            view.close()
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        @MainActor func stepper() -> CGRect? {
+            guard let control = view.views(NSStepper.self).first else { return nil }
+            return control.convert(control.bounds, to: view.host)
+        }
+
+        @MainActor func openAdvanced() async throws -> CGRect {
+            #expect(stepper() == nil)
+            #expect(await peer.actions.isEmpty)
+            try view.click(CGPoint(x: pane.minX + 6, y: pane.minY + 239))
+            try await view.wait(for: "workspace concurrency limit") { self.stepper() != nil }
+            #expect(await peer.actions == ["concurrency"])
+            return try #require(stepper())
+        }
+
+        @MainActor func adjust(_ original: CGRect, increase: Bool) async throws {
+            let position = original.minY + original.height * (increase ? 0.25 : 0.75)
+            try view.click(CGPoint(x: original.midX, y: position))
+            // Save appears at the trailing edge and moves the stepper to the left.
+            try await view.wait(for: "unsaved limit") { self.stepper().map { $0.midX < original.midX - 30 } == true }
+            #expect(await peer.actions == ["concurrency"])
+        }
+    }
+
+    @Test func workspaceShortcutPersistsSteerAndQueueWithoutWritingToHost() async throws {
+        let fixture = try await Fixture(keyboard: true)
+        defer { fixture.close() }
+        let stored = try #require(UserDefaults(suiteName: fixture.suite))
+        let row = fixture.pane.minY + 115
+        try fixture.view.click(CGPoint(x: fixture.pane.maxX - 29, y: row))
+        try await fixture.view.wait(for: "Steer preference") { stored.string(forKey: "busyFollowUp") == "steer" }
+        try fixture.view.click(CGPoint(x: fixture.pane.maxX - 88, y: row))
+        try await fixture.view.wait(for: "Queue preference") { stored.string(forKey: "busyFollowUp") == "queue" }
+        #expect(await fixture.peer.actions.isEmpty)
+    }
+
+    @Test func advancedOnlySavesCapacityAfterExplicitIntentAndReadsItBack() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let control = try await fixture.openAdvanced()
+        try await fixture.adjust(control, increase: true)
+        try fixture.view.click(CGPoint(x: fixture.pane.maxX - 27, y: control.midY))
+        try await fixture.view.wait(for: "confirmed workspace limit") {
+            fixture.stepper().map { abs($0.midX - control.midX) < 2 } == true
+        }
+        #expect(await fixture.peer.actions == ["concurrency", "save_concurrency", "concurrency"])
+    }
+
+    @Test func advancedRejectsAStaleTargetAndOffersAReadOnlyRetry() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let control = try await fixture.openAdvanced()
+        try await fixture.adjust(control, increase: false)
+        await fixture.peer.revise()
+        await fixture.host.refresh()
+        try fixture.view.click(CGPoint(x: fixture.pane.maxX - 27, y: control.midY))
+        try await fixture.view.wait(for: "obsolete proposal removed") { fixture.stepper() == nil }
+        #expect(await fixture.peer.actions == ["concurrency"])
+        try fixture.view.click(CGPoint(x: fixture.pane.maxX - 50, y: control.midY))
+        try await fixture.view.wait(for: "reloaded concurrency control") { fixture.stepper() != nil }
+        #expect(await fixture.peer.actions == ["concurrency", "concurrency"])
+    }
+}
