@@ -611,7 +611,6 @@ mod tests {
             &temp.path().join("state"),
             "worker",
             "external",
-            false,
             DeliveryMode::DirectPr,
             "implementer",
         );
