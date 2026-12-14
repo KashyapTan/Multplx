@@ -45,6 +45,10 @@ struct Reservation {
     root: PathBuf,
     root_identity: (u64, u64),
     request: String,
+    /// The original request names the branch. Each new attempt gets its own
+    /// idempotent lease request, persisted before any Git handoff.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    handoff: Option<String>,
     source: ProjectBinding,
     allocation: Option<Allocation>,
 }
@@ -489,6 +493,7 @@ impl Projects {
                 root,
                 source,
                 request: nonce()?,
+                handoff: None,
                 allocation: None,
             }))
         } else {
@@ -531,6 +536,45 @@ impl Projects {
         Ok(self.assignment(target)?.reservation.as_deref())
     }
 
+    /// Stage only the new binding. The old lease remains historical until
+    /// prepare reconciles the saved intent for the exact successor.
+    pub(crate) fn transfer(&mut self, old: &Target, new: &Target) -> R<()> {
+        if old.home_id != new.home_id
+            || old.conversation_id != new.conversation_id
+            || old.task_id != new.task_id
+            || old.owner_id != new.owner_id
+            || old.epoch != new.epoch
+            || old.revision != new.revision
+            || old.generation.checked_add(1) != Some(new.generation)
+            || old.attempt_id == new.attempt_id
+            || new.attempt_id.is_empty()
+            || new.turn_id.is_some()
+            || new.session_id.is_some()
+        {
+            return Err("Transfer requires a fresh attempt for this exact assignment.".into());
+        }
+        let mut next = self.assignment(old)?.clone();
+        if let Some(plan) = next.reservation.as_mut() {
+            let active = plan
+                .allocation
+                .as_ref()
+                .ok_or("Resolve the outstanding worktree allocation first.")?;
+            if active.binding.task_id != old.task_id || active.binding.attempt_id != old.attempt_id
+            {
+                return Err("Worktree transfer is still pending or the lease changed.".into());
+            }
+            let git = git()?;
+            let store = plan.store(&git)?;
+            plan.check(&git, &store, active)?;
+            store.verify_launch_allocation(&active.binding, &plan.root)?;
+            plan.handoff = Some(nonce()?);
+        }
+        next.attempt_id.clone_from(&new.attempt_id);
+        next.generation = new.generation;
+        self.assignments.insert(old.conversation_id.clone(), next);
+        Ok(())
+    }
+
     /// Called after the reservation is durable. A crash between Git and host
     /// commit replays the same acquisition request and checks its exact receipt.
     pub fn prepare(&mut self, target: &Target) -> R<Option<Checkout>> {
@@ -540,7 +584,19 @@ impl Projects {
         let git = git()?;
         let store = plan.store(&git)?;
         let active = if let Some(allocation) = &plan.allocation {
-            allocation.clone()
+            if let Some(request) = &plan.handoff
+                && request != &allocation.request_id
+            {
+                store.rebind_same_task(
+                    &allocation.binding,
+                    &plan.root,
+                    request,
+                    &target.task_id,
+                    &target.attempt_id,
+                )?
+            } else {
+                allocation.clone()
+            }
         } else {
             let request = Acquire {
                 request_id: &plan.request,
@@ -589,13 +645,26 @@ impl Projects {
         let mut current = self.assignment(target)?.clone();
         let result = prepared.assignment(target)?;
         if let Some(plan) = current.reservation.as_mut()
-            && plan.allocation.is_none()
+            && (plan.allocation.is_none()
+                || plan.handoff.as_ref().is_some_and(|request| {
+                    plan.allocation
+                        .as_ref()
+                        .is_some_and(|old| &old.request_id != request)
+                }))
         {
             let active = result
                 .reservation
                 .as_ref()
                 .and_then(|r| r.allocation.clone())
                 .ok_or("No completed allocation to adopt.")?;
+            if let Some(old) = &plan.allocation
+                && (active.rebind_from.as_ref() != Some(&old.binding)
+                    || Some(&active.request_id) != plan.handoff.as_ref()
+                    || active.binding.attempt_id != target.attempt_id
+                    || active.binding.task_id != target.task_id)
+            {
+                return Err("Worktree lease changed before adoption.".into());
+            }
             plan.allocation = Some(active);
         }
         if current != *result {
@@ -730,7 +799,7 @@ impl Reservation {
             || allocation.owner_home != self.root
             || allocation.state != State::Active
             || allocation.project != self.source
-            || allocation.request_id != self.request
+            || allocation.request_id != self.handoff.as_ref().unwrap_or(&self.request).as_str()
             || !allocation.binding.persistent
         {
             return Err("Worktree identity or lease changed. Retained for review.".into());

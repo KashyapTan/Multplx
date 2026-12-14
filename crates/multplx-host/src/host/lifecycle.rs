@@ -1,0 +1,182 @@
+//! App-only, scoped lifecycle transitions. All mutation is on the staged domain
+//! image. The host publishes it with the request receipt before any new work.
+use super::*;
+
+impl Host {
+    fn lifecycle_ready(&self, state: &State, target: &Target) -> Result<(), Fault> {
+        state.check(target)?;
+        let parent = state.tree.parent(target)?;
+        let lease = self.store.home_lease(&target.home_id).ok_or_else(|| {
+            Fault(
+                "stale_target",
+                "The home lease is no longer current.".into(),
+            )
+        })?;
+        let chat = &state.chats[&target.conversation_id];
+        if lease.owner_id != target.owner_id
+            || lease.epoch != target.epoch
+            || lease.home.generation != target.generation
+            || lease.home.parent.as_ref() != parent.map(|p| &p.home_id)
+            || chat.agent.parent_id.as_ref() != parent.map(|p| &p.conversation_id)
+        {
+            return Err(Fault(
+                "stale_target",
+                "The assignment route changed.".into(),
+            ));
+        }
+        state.idle(target)?;
+        if self.quitting
+            || !state.pending_quits.is_empty()
+            || chat.agent.archived
+            || target.turn_id.is_some()
+            || self
+                .runs
+                .values()
+                .any(|r| r.target.conversation_id == target.conversation_id)
+            || self
+                .readers
+                .values()
+                .any(|r| r.conversation_id == target.conversation_id)
+            || chat
+                .agent
+                .messages
+                .iter()
+                .any(|m| matches!(m.status.as_str(), "uncertain" | "sent" | "pending"))
+            || matches!(
+                state.tree.state(target)?,
+                "retired" | "cancelled" | "blocked"
+            )
+        {
+            return Err(Fault(
+                "blocked",
+                "Resolve outstanding activity in this conversation first.".into(),
+            ));
+        }
+        // An empty queue alone cannot prove a provider has exited. Session IDs
+        // survive a pause, so the original exit proof remains the authority.
+        let execution = target
+            .execution_id
+            .strip_prefix("ended:")
+            .unwrap_or(&target.execution_id);
+        if target.session_id.is_some() {
+            if !chat.exits.get(execution).is_some_and(|proof| {
+                proof.output_closed
+                    && !proof.process.launch_id.is_empty()
+                    && matches!(
+                        (proof.code, proof.signal),
+                        (Some(0..=255), None) | (None, Some(1..))
+                    )
+            }) {
+                return Err(Fault(
+                    "uncertain",
+                    "Wait for verified provider exit before continuing.".into(),
+                ));
+            }
+            if chat.account.as_ref().is_none_or(|account| {
+                account.is_empty()
+                    || state
+                        .providers
+                        .get(&chat.agent.provider)
+                        .is_none_or(|p| p.identity != *account)
+            }) {
+                return Err(Fault(
+                    "blocked",
+                    "Reconnect the account that owns this session.".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn lifecycle(
+        &self,
+        state: &mut State,
+        req: &Request,
+    ) -> Result<Option<Control>, Fault> {
+        self.store.verify()?;
+        let target = req
+            .command
+            .target()
+            .ok_or_else(|| Fault("invalid_state", "Missing conversation.".into()))?;
+        self.lifecycle_ready(state, target)?;
+        state.tree.quiescent(target)?;
+        match &req.command {
+            Command::EndSession { .. } => {
+                if target.session_id.is_none() || target.execution_id.starts_with("ended:") {
+                    return Err(Fault(
+                        "blocked",
+                        "There is no open saved session to end.".into(),
+                    ));
+                }
+                // A provider process is already reaped after each verified turn.
+                // Fence old clicks, retain the exact resumable thread and pause.
+                let chat = state.chat(target)?;
+                chat.queue.end_session()?;
+                chat.agent.target.execution_id = format!("ended:{}", target.execution_id);
+                let ended = chat.agent.target.clone();
+                state.tree.update_target(&ended)?;
+            }
+            Command::Transfer { parent, .. } => {
+                let previous = state.tree.parent(target)?.ok_or_else(|| {
+                    Fault(
+                        "blocked",
+                        "The main conversation cannot be transferred.".into(),
+                    )
+                })?;
+                if previous == parent || target.conversation_id == parent.conversation_id {
+                    return Err(Fault("blocked", "Choose a different parent.".into()));
+                }
+                self.lifecycle_ready(state, previous)?;
+                self.lifecycle_ready(state, parent)?;
+                if parent.conversation_id != MAIN
+                    && !matches!(
+                        state.tree.item(parent)?.map(|item| item.role.as_str()),
+                        Some("coordinator" | "sub-orchestrator")
+                    )
+                {
+                    return Err(Fault(
+                        "blocked",
+                        "Select the main conversation or a scoped coordinator.".into(),
+                    ));
+                }
+                if state.attachments.has_drafts(target)? {
+                    return Err(Fault(
+                        "blocked",
+                        "Resolve draft attachments before transferring.".into(),
+                    ));
+                }
+                if state.chats.values().any(|c| {
+                    state
+                        .tree
+                        .dependencies(&c.agent.target)
+                        .is_ok_and(|dependencies| dependencies.contains(target))
+                }) {
+                    return Err(Fault(
+                        "blocked",
+                        "Resolve tasks depending on this attempt before transferring.".into(),
+                    ));
+                }
+                // replace checks ancestry, scope, admission and pending replies.
+                // No provider input is issued, even for a failed assignment.
+                let successor = state.tree.replace(target, parent, &req.id, true)?;
+                state.projects.transfer(target, &successor)?;
+                let chat = state.chat(target)?;
+                chat.agent.parent_id = Some(parent.conversation_id.clone());
+                chat.agent.target = successor;
+                chat.agent.actual_model = None;
+                chat.agent.usage = None;
+                chat.agent.reason = Some("Transferred. Send an instruction to continue.".into());
+            }
+            _ => {
+                return Err(Fault(
+                    "invalid_state",
+                    "Unsupported lifecycle action.".into(),
+                ));
+            }
+        }
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests;

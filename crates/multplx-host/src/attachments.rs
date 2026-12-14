@@ -201,6 +201,14 @@ fn mime(data: &[u8]) -> &'static str {
 }
 
 impl Attachments {
+    pub(crate) fn has_drafts(&self, target: &Target) -> Result<bool> {
+        let key = recipient(target)?;
+        Ok(self
+            .files
+            .values()
+            .any(|file| file.recipient == key && !file.pinned))
+    }
+
     /// Return only after Store::lookup matched the complete original request.
     /// Removal retires access, but cannot change a prior receipt.
     pub fn receipt(&self, request_id: &str) -> Option<String> {

@@ -257,6 +257,18 @@ impl QueueState {
         });
     }
 
+    /// The host has already verified exit. This path never sends an interrupt.
+    pub(crate) fn end_session(&mut self) -> Result<(), String> {
+        if self.active.is_some() || !self.pending.is_empty() {
+            return Err("Drain this conversation before ending its session.".into());
+        }
+        self.pause(
+            false,
+            "Session ended. Resume to continue the saved conversation.",
+        );
+        Ok(())
+    }
+
     /// Call once after loss of the previous writer. No admission, interrupt
     /// or retry follows from reconstructing a saved queue.
     pub fn recover(&mut self) {
