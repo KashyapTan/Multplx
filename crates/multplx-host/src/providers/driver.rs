@@ -1,0 +1,641 @@
+//! Exactly one private pipe and one serialized sender per live execution.
+//! The adapter validates provider-specific wire evidence. This layer enforces
+//! the shared lifecycle before any send and before publishing an observation.
+use super::{claude, codex, common::*, cursor};
+use crate::owner::{ExitProof, Guard, ProcessProof};
+use crate::protocol::MAX_FRAME_BYTES;
+use std::{collections::HashSet, io, path::Path, process::Command, time::Duration};
+
+fn adapter(config: &Config) -> Result<Box<dyn AdapterProtocol>, Error> {
+    Ok(match config.provider.as_str() {
+        "codex" => Box::new(codex::new(config)?),
+        "claude" => Box::new(claude::new(config)?),
+        "cursor" => Box::new(cursor::new(config)?),
+        _ => return Err(Error::Unsupported),
+    })
+}
+
+fn command(config: &Config, adapter: &dyn AdapterProtocol) -> Result<Command, Error> {
+    for path in [&config.executable, &config.home, &config.cwd] {
+        if !path.is_absolute() || path.canonicalize().as_ref().ok() != Some(path) {
+            return Err(Error::InvalidConfig);
+        }
+    }
+    if config.sha256.len() != 64
+        || !config.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        || config.executable.starts_with(&config.cwd)
+        || config.version.trim().is_empty()
+        || config.bridge.is_some()
+        || config.probe && config.resume.is_some()
+    {
+        return Err(Error::InvalidConfig);
+    }
+    if config.resume.is_some() && config.account.is_none() {
+        return Err(Error::Resume);
+    }
+    let mut cmd = Command::new(&config.executable);
+    // Codex receives cwd via the thread protocol. Do not load a project
+    // config as part of provider discovery or sign-in.
+    let cwd = if config.probe || config.provider == "codex" {
+        &config.home
+    } else {
+        &config.cwd
+    };
+    cmd.current_dir(cwd)
+        .args(adapter.args())
+        .env_clear()
+        .env("HOME", &config.home);
+    for (key, value) in adapter.env() {
+        let expected = match config.provider.as_str() {
+            "codex" => "CODEX_HOME",
+            "claude" => "CLAUDE_CONFIG_DIR",
+            _ => return Err(Error::Policy),
+        };
+        if key != expected || Path::new(&value) != config.home {
+            return Err(Error::Policy);
+        }
+        cmd.env(key, value);
+    }
+    Ok(cmd)
+}
+
+// Only the host's verified tool directory is searchable. Keep project author
+// metadata scoped to this child and never read or write global Git settings.
+fn git_env(
+    cmd: &mut Command,
+    directory: &Path,
+    identity: Option<(String, String)>,
+) -> Result<(), Error> {
+    if !directory.is_absolute() || directory.as_os_str().as_encoded_bytes().contains(&b':') {
+        return Err(Error::InvalidConfig);
+    }
+    cmd.env("PATH", directory);
+    if let Some((name, email)) = identity {
+        if !id(&name)
+            || !id(&email)
+            || name.contains(['<', '>'])
+            || email.contains(['<', '>'])
+            || !email.contains('@')
+        {
+            return Err(Error::InvalidConfig);
+        }
+        for kind in ["AUTHOR", "COMMITTER"] {
+            cmd.env(format!("GIT_{kind}_NAME"), &name);
+            cmd.env(format!("GIT_{kind}_EMAIL"), &email);
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Phase {
+    New,
+    Opening,
+    SignedOut,
+    Login,
+    Ready,
+    Submitted,
+    Active,
+    Interrupting,
+    Terminal,
+}
+
+fn id(value: &str) -> bool {
+    !value.trim().is_empty() && value.len() <= 512 && !value.chars().any(char::is_control)
+}
+
+struct Session {
+    config: Config,
+    phase: Phase,
+    account: Option<String>,
+    session: Option<String>,
+    turn: Option<String>,
+    models: Option<Vec<String>>,
+    permissions: HashSet<String>,
+    calls: HashSet<String>,
+    tools: HashSet<String>,
+    seen: HashSet<(bool, String)>,
+}
+
+impl Session {
+    fn new(config: Config) -> Self {
+        Self {
+            config,
+            phase: Phase::New,
+            account: None,
+            session: None,
+            turn: None,
+            models: None,
+            permissions: HashSet::new(),
+            calls: HashSet::new(),
+            tools: HashSet::new(),
+            seen: HashSet::new(),
+        }
+    }
+
+    fn request(&mut self, input: &Input) -> Result<(), Error> {
+        match input {
+            Input::Login if self.config.probe && self.phase == Phase::SignedOut => {
+                self.phase = Phase::Login
+            }
+            Input::CancelLogin if self.phase == Phase::Login => self.phase = Phase::Opening,
+            Input::Start { id: message, text }
+            | Input::StartAttached {
+                id: message, text, ..
+            } => {
+                if let Input::StartAttached { attachments, .. } = input
+                    && (attachments.is_empty()
+                        || attachments.len() > 128
+                        || attachments.iter().map(|a| a.bytes.len()).sum::<usize>()
+                            > crate::protocol::MAX_ARTIFACT_BYTES)
+                {
+                    return Err(Error::Oversize);
+                }
+                if self.phase != Phase::Ready {
+                    return Err(Error::Busy);
+                }
+                if !id(message) || text.is_empty() && matches!(input, Input::Start { .. }) {
+                    return Err(Error::InvalidConfig);
+                }
+                if text.len() > MAX_FRAME_BYTES {
+                    return Err(Error::Oversize);
+                }
+                self.phase = Phase::Submitted;
+            }
+            Input::Interrupt { session, turn }
+                if self.phase == Phase::Active
+                    && self.session.as_ref() == Some(session)
+                    && self.turn.as_ref() == Some(turn) =>
+            {
+                self.phase = Phase::Interrupting;
+            }
+            Input::Decide { id, .. }
+                if self.phase == Phase::Active && self.permissions.remove(id) => {}
+            Input::ToolResult { id, .. }
+                if matches!(self.phase, Phase::Active | Phase::Interrupting)
+                    && self.calls.remove(id) => {}
+            _ => return Err(Error::Stale),
+        }
+        Ok(())
+    }
+
+    fn pending(&mut self, permission: bool, key: &str) -> Result<(), Error> {
+        if self.phase != Phase::Active
+            || !id(key)
+            || self.seen.len() >= 4096
+            || self.calls.len() + self.permissions.len() >= 128
+            || !self.seen.insert((permission, key.into()))
+        {
+            return Err(Error::Protocol);
+        }
+        if permission {
+            self.permissions.insert(key.into());
+        } else {
+            self.calls.insert(key.into());
+        }
+        Ok(())
+    }
+
+    fn observe(&mut self, event: &Event) -> Result<(), Error> {
+        let opening = matches!(self.phase, Phase::Opening | Phase::Login);
+        let running = matches!(self.phase, Phase::Active | Phase::Interrupting);
+        match event {
+            Event::SignedOut if opening => {
+                self.account = None;
+                self.models = None;
+                self.phase = if self.config.probe {
+                    Phase::SignedOut
+                } else {
+                    Phase::Terminal
+                };
+            }
+            Event::LoginUrl(url)
+                if self.phase == Phase::Login
+                    && url.starts_with("https://")
+                    && url.len() <= 8192
+                    && !url.chars().any(char::is_whitespace) => {}
+            Event::Account(account) => {
+                if !opening
+                    || !id(account)
+                    || self.config.account.as_ref().is_some_and(|a| a != account)
+                    || self.account.as_ref().is_some_and(|a| a != account)
+                {
+                    return Err(Error::Auth);
+                }
+                self.account = Some(account.clone());
+            }
+            Event::Efforts { model, efforts }
+                if opening
+                    && id(model)
+                    && efforts.len() <= 128
+                    && efforts.iter().all(|e| id(e)) => {}
+            Event::Models(models) if opening => {
+                if models.is_empty() || models.len() > 4096 || !models.iter().all(|m| id(m)) {
+                    return Err(Error::Model);
+                }
+                self.models = Some(models.clone());
+            }
+            Event::Probed
+                if opening
+                    && self.config.probe
+                    && self.account.is_some()
+                    && (self.models.is_some() || self.config.provider == "cursor") =>
+            {
+                self.phase = Phase::Terminal
+            }
+            Event::Ready { session, model } if opening && !self.config.probe => {
+                if self.account.is_none() {
+                    return Err(Error::Auth);
+                }
+                if !id(session) || self.config.resume.as_ref().is_some_and(|s| s != session) {
+                    return Err(Error::Resume);
+                }
+                if !id(model)
+                    || self.config.model.as_ref().is_some_and(|m| m != model)
+                    || self
+                        .models
+                        .as_ref()
+                        .is_some_and(|list| !list.contains(model))
+                {
+                    return Err(Error::Model);
+                }
+                self.session = Some(session.clone());
+                self.phase = Phase::Ready;
+            }
+            Event::Started { turn } if self.phase == Phase::Submitted && id(turn) => {
+                self.turn = Some(turn.clone());
+                self.phase = Phase::Active;
+            }
+            Event::Permission { id, .. } => self.pending(true, id)?,
+            Event::Call { id, name, args } => {
+                if !args.is_object()
+                    || !self
+                        .config
+                        .tools
+                        .iter()
+                        .any(|t| t["name"].as_str() == Some(name))
+                {
+                    return Err(Error::Policy);
+                }
+                self.pending(false, id)?;
+            }
+            Event::Resolved(key) if running && self.seen.contains(&(true, key.clone())) => {
+                self.permissions.remove(key);
+            }
+            Event::Tool {
+                id: key,
+                name,
+                active,
+            } if running && id(key) && id(name) => {
+                if *active {
+                    if self.tools.len() >= 128 && !self.tools.contains(key) {
+                        return Err(Error::Oversize);
+                    }
+                    self.tools.insert(key.clone());
+                } else {
+                    self.tools.remove(key);
+                }
+            }
+            Event::Delta { item, .. } | Event::Final { item, .. } if running && id(item) => {}
+            Event::Usage { .. } if running => {}
+            Event::Progress(_) if self.phase != Phase::Terminal => {}
+            Event::Ended { turn, .. } if running && self.turn.as_ref() == Some(turn) => {
+                if !(self.tools.is_empty() && self.calls.is_empty() && self.permissions.is_empty())
+                {
+                    return Err(Error::Uncertain);
+                }
+                self.phase = Phase::Terminal;
+            }
+            Event::Blocked(_) => self.phase = Phase::Terminal,
+            _ => return Err(Error::Protocol),
+        }
+        Ok(())
+    }
+}
+
+pub struct Driver {
+    guard: Guard,
+    adapter: Box<dyn AdapterProtocol>,
+    state: Session,
+}
+
+impl Driver {
+    pub fn spawn(config: Config) -> Result<Self, Error> {
+        Self::spawn_with(
+            &std::env::current_exe().map_err(|_| Error::Transport)?,
+            config,
+        )
+    }
+
+    pub fn spawn_with(guard_exe: &Path, config: Config) -> Result<Self, Error> {
+        Self::launch(guard_exe, config, None)
+    }
+
+    pub(super) fn launch(
+        guard_exe: &Path,
+        config: Config,
+        git_identity: Option<(String, String)>,
+    ) -> Result<Self, Error> {
+        let adapter = adapter(&config)?;
+        let mut command = command(&config, adapter.as_ref())?;
+        if config.writable && !config.probe && config.role == "implementer" {
+            let directory = crate::projects::git_directory().map_err(|_| Error::Policy)?;
+            git_env(&mut command, &directory, git_identity)?;
+        } else if git_identity.is_some() {
+            return Err(Error::Policy);
+        }
+        let guard = Guard::spawn_verified(guard_exe, command, &config.sha256)
+            .map_err(|_| Error::Transport)?;
+        Ok(Self {
+            guard,
+            adapter,
+            state: Session::new(config),
+        })
+    }
+
+    pub fn proof(&self) -> &ProcessProof {
+        self.guard.proof()
+    }
+
+    /// Host persists process proof before acknowledging this private pipe.
+    pub fn open(&mut self) -> Result<Vec<Event>, Error> {
+        if self.state.phase != Phase::New {
+            return Err(Error::Stale);
+        }
+        self.state.phase = Phase::Opening;
+        if self.guard.ready().is_err() {
+            self.state.phase = Phase::Terminal;
+            return Err(Error::Transport);
+        }
+        self.apply(Input::Open)
+    }
+
+    pub fn input(&mut self, input: Input) -> Result<Vec<Event>, Error> {
+        self.state.request(&input)?;
+        self.apply(input)
+    }
+
+    pub fn poll(&mut self, timeout: Duration) -> Result<Vec<Event>, Error> {
+        if matches!(self.state.phase, Phase::New | Phase::Terminal) {
+            return Err(Error::Stale);
+        }
+        let result = self.read_frame(timeout);
+        if result.is_err() {
+            self.state.phase = Phase::Terminal;
+        }
+        result
+    }
+
+    fn read_frame(&mut self, timeout: Duration) -> Result<Vec<Event>, Error> {
+        let Some(line) = self.guard.recv(timeout).map_err(|_| Error::Transport)? else {
+            return Ok(vec![]);
+        };
+        if line.len() > MAX_FRAME_BYTES {
+            return Err(Error::Oversize);
+        }
+        let frame = serde_json::from_slice(&line).map_err(|_| Error::Protocol)?;
+        self.exchange(Input::Frame(frame))
+    }
+
+    fn apply(&mut self, input: Input) -> Result<Vec<Event>, Error> {
+        let result = self.exchange(input);
+        if result.is_err() {
+            self.state.phase = Phase::Terminal;
+        }
+        result
+    }
+
+    fn exchange(&mut self, input: Input) -> Result<Vec<Event>, Error> {
+        let mut events = Vec::new();
+        let outputs = self.adapter.handle(input)?;
+        if outputs.len() > 128 {
+            return Err(Error::Oversize);
+        }
+        for output in outputs {
+            if self.state.phase == Phase::Terminal {
+                return Err(Error::Protocol);
+            }
+            match output {
+                Output::Send(value) => {
+                    let line = serde_json::to_vec(&value).map_err(|_| Error::Protocol)?;
+                    if line.len() > MAX_FRAME_BYTES {
+                        return Err(Error::Oversize);
+                    }
+                    self.guard.send(&line).map_err(|_| Error::Transport)?;
+                }
+                Output::CloseStdin => self.guard.close_stdin().map_err(|_| Error::Transport)?,
+                Output::Event(event) => {
+                    self.state.observe(&event)?;
+                    events.push(event);
+                }
+            }
+        }
+        Ok(events)
+    }
+
+    pub fn stop(&mut self) -> io::Result<ExitProof> {
+        self.state.phase = Phase::Terminal;
+        self.guard.stop()
+    }
+
+    pub fn try_exit(&mut self) -> io::Result<Option<ExitProof>> {
+        let proof = self.guard.try_exit();
+        if !matches!(proof, Ok(None)) {
+            self.state.phase = Phase::Terminal;
+        }
+        proof
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::attachments::Attachment;
+    use serde_json::json;
+
+    fn opening() -> Session {
+        let mut s = Session::new(Config {
+            account: Some("a".into()),
+            resume: Some("s".into()),
+            model: Some("m".into()),
+            tools: vec![json!({"name":"mx_inspect"})],
+            ..Config::default()
+        });
+        s.phase = Phase::Opening;
+        s
+    }
+    fn ready() -> Event {
+        Event::Ready {
+            session: "s".into(),
+            model: "m".into(),
+        }
+    }
+    fn active() -> Session {
+        let mut s = opening();
+        s.observe(&Event::Account("a".into())).unwrap();
+        s.observe(&ready()).unwrap();
+        s.request(&Input::Start {
+            id: "id".into(),
+            text: "message".into(),
+        })
+        .unwrap();
+        s.observe(&Event::Started { turn: "t".into() }).unwrap();
+        s
+    }
+    fn end() -> Event {
+        Event::Ended {
+            turn: "t".into(),
+            status: End::Interrupted,
+        }
+    }
+
+    #[test]
+    fn preflight_fences_account_session_login_and_model_drift() {
+        let mut s = opening();
+        assert_eq!(s.observe(&ready()), Err(Error::Auth));
+        assert_eq!(s.request(&Input::Login), Err(Error::Stale));
+        assert_eq!(s.observe(&Event::Account("b".into())), Err(Error::Auth));
+        s.observe(&Event::Account("a".into())).unwrap();
+        assert_eq!(
+            s.observe(&Event::Ready {
+                session: "another".into(),
+                model: "m".into()
+            }),
+            Err(Error::Resume)
+        );
+        assert_eq!(s.observe(&Event::Models(vec![])), Err(Error::Model));
+        s.observe(&Event::Models(vec!["other".into()])).unwrap();
+        assert_eq!(s.observe(&ready()), Err(Error::Model));
+        s.observe(&Event::SignedOut).unwrap();
+        assert_eq!(s.phase, Phase::Terminal);
+
+        let mut probe = opening();
+        probe.config.probe = true;
+        probe.observe(&Event::SignedOut).unwrap();
+        probe.request(&Input::Login).unwrap();
+        assert_eq!(
+            probe.observe(&Event::LoginUrl("http://unsafe.invalid/".into())),
+            Err(Error::Protocol)
+        );
+        probe.request(&Input::CancelLogin).unwrap();
+        assert_eq!(probe.request(&Input::CancelLogin), Err(Error::Stale));
+    }
+
+    #[test]
+    fn permission_and_tool_effects_must_be_settled_on_the_selected_turn() {
+        let mut s = active();
+        let ask = Event::Permission {
+            id: "p".into(),
+            summary: "Write?".into(),
+        };
+        let allow = Input::Decide {
+            id: "p".into(),
+            allow: true,
+        };
+        assert_eq!(s.request(&allow), Err(Error::Stale));
+        s.observe(&ask).unwrap();
+        s.request(&allow).unwrap();
+        assert_eq!(s.request(&allow), Err(Error::Stale));
+        assert_eq!(s.observe(&ask), Err(Error::Protocol));
+        s.observe(&Event::Permission {
+            id: "q".into(),
+            summary: "Again?".into(),
+        })
+        .unwrap();
+        let bad = Event::Call {
+            id: "c".into(),
+            name: "unknown".into(),
+            args: json!({}),
+        };
+        assert_eq!(s.observe(&bad), Err(Error::Policy));
+        s.observe(&Event::Call {
+            id: "c".into(),
+            name: "mx_inspect".into(),
+            args: json!({}),
+        })
+        .unwrap();
+        let tool = |active| Event::Tool {
+            id: "i".into(),
+            name: "read".into(),
+            active,
+        };
+        s.observe(&tool(true)).unwrap();
+        let interrupt = |turn: &str| Input::Interrupt {
+            session: "s".into(),
+            turn: turn.into(),
+        };
+        assert_eq!(s.request(&interrupt("wrong")), Err(Error::Stale));
+        s.request(&interrupt("t")).unwrap();
+        assert_eq!(s.request(&interrupt("t")), Err(Error::Stale));
+        assert_eq!(
+            s.request(&Input::Decide {
+                id: "q".into(),
+                allow: true
+            }),
+            Err(Error::Stale)
+        );
+        assert_eq!(s.observe(&end()), Err(Error::Uncertain));
+        s.observe(&Event::Resolved("q".into())).unwrap();
+        assert_eq!(s.observe(&end()), Err(Error::Uncertain));
+        s.request(&Input::ToolResult {
+            id: "c".into(),
+            result: json!({}),
+            error: false,
+        })
+        .unwrap();
+        assert_eq!(s.observe(&end()), Err(Error::Uncertain));
+        s.observe(&tool(false)).unwrap();
+        s.observe(&end()).unwrap();
+        assert_eq!(s.phase, Phase::Terminal);
+        assert_eq!(s.observe(&end()), Err(Error::Protocol));
+    }
+
+    #[test]
+    fn frames_and_attachments_cannot_bypass_the_single_sender() {
+        let mut s = opening();
+        s.observe(&Event::Account("a".into())).unwrap();
+        s.observe(&ready()).unwrap();
+        let submit = |n| Input::StartAttached {
+            id: "request".into(),
+            text: String::new(),
+            attachments: vec![Attachment {
+                name: "sample".into(),
+                mime: "text/plain".into(),
+                bytes: vec![1; n],
+            }],
+        };
+        assert_eq!(s.request(&submit(MAX_FRAME_BYTES)), Err(Error::Oversize));
+        assert_eq!(s.request(&Input::Frame(json!({}))), Err(Error::Stale));
+        s.request(&submit(4)).unwrap();
+        assert_eq!(s.request(&submit(4)), Err(Error::Busy));
+        assert_eq!(s.phase, Phase::Submitted);
+    }
+
+    #[test]
+    fn project_author_and_git_path_are_child_scoped() {
+        let identity = Some(("Author".into(), "dev@example.invalid".into()));
+        let mut child = Command::new("/test");
+        child.env_clear();
+        assert_eq!(
+            git_env(&mut child, Path::new("/test:/path"), identity.clone()),
+            Err(Error::InvalidConfig)
+        );
+        assert_eq!(
+            git_env(
+                &mut child,
+                Path::new("/test"),
+                Some(("bad\nname".into(), "dev@example.invalid".into()))
+            ),
+            Err(Error::InvalidConfig)
+        );
+        git_env(&mut child, Path::new("/test"), identity).unwrap();
+        let env: std::collections::HashMap<_, _> = child
+            .get_envs()
+            .map(|(k, v)| (k.to_str().unwrap(), v.unwrap().to_str().unwrap()))
+            .collect();
+        assert_eq!(env.len(), 5);
+        assert_eq!(env["PATH"], "/test");
+        assert_eq!(env["GIT_AUTHOR_NAME"], "Author");
+        assert_eq!(env["GIT_COMMITTER_EMAIL"], "dev@example.invalid");
+    }
+}

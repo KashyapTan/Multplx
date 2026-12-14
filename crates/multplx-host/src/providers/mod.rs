@@ -1,0 +1,554 @@
+//! A provider is a private, guarded process for one execution. The host
+//! owns durable queue, recipient and release decisions. No command here
+//! finds a session by PID, name, last activity or provider history.
+pub mod claude;
+pub mod codex;
+pub mod common;
+pub mod cursor;
+mod driver;
+pub mod registry;
+
+pub use common::*;
+pub use driver::Driver;
+pub use registry::Registry;
+
+use crate::{
+    attachments::Attachment,
+    identity::{Action, Custody, ExecutionBinding, Launch, Lifetime},
+    owner::{ExitProof, ProcessProof},
+    protocol::{MAX_FRAME_BYTES, Target},
+};
+use serde_json::Value;
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError},
+    },
+    time::{Duration, Instant},
+};
+
+const READ_SLICE: Duration = Duration::from_millis(15);
+const HANDSHAKE: Duration = Duration::from_secs(90);
+const LOGIN: Duration = Duration::from_secs(600);
+const INTERRUPT: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone)]
+pub enum Observation {
+    Launched(ProcessProof),
+    Event(Event),
+    Failure(Error),
+    Exited(ExitProof),
+}
+
+pub enum Control {
+    Open,
+    Login,
+    CancelLogin,
+    Start {
+        id: String,
+        text: String,
+    },
+    StartAttached {
+        id: String,
+        text: String,
+        attachments: Vec<Attachment>,
+    },
+    Decide {
+        id: String,
+        allow: bool,
+    },
+    ToolResult {
+        id: String,
+        result: Value,
+        error: bool,
+    },
+    Interrupt,
+    Shutdown,
+}
+
+impl Control {
+    fn size(&self) -> usize {
+        match self {
+            Self::Start { id, text } => id.len() + text.len(),
+            Self::StartAttached {
+                id,
+                text,
+                attachments,
+            } => {
+                id.len()
+                    + text.len()
+                    + attachments
+                        .iter()
+                        .map(|a| a.name.len() + a.mime.len() + a.bytes.len())
+                        .sum::<usize>()
+            }
+            Self::Decide { id, .. } => id.len(),
+            Self::ToolResult { id, result, .. } => id.len() + result.to_string().len(),
+            _ => 0,
+        }
+    }
+
+    fn input(self, target: &Target) -> Result<(Action, Input), Error> {
+        Ok(match self {
+            Self::Start { id, text } => (Action::Send, Input::Start { id, text }),
+            Self::StartAttached {
+                id,
+                text,
+                attachments,
+            } => (
+                Action::Send,
+                Input::StartAttached {
+                    id,
+                    text,
+                    attachments,
+                },
+            ),
+            Self::Decide { id, allow } => (Action::Respond, Input::Decide { id, allow }),
+            Self::ToolResult { id, result, error } => {
+                (Action::Respond, Input::ToolResult { id, result, error })
+            }
+            Self::Interrupt => (
+                Action::Interrupt,
+                Input::Interrupt {
+                    session: target.session_id.clone().ok_or(Error::Stale)?,
+                    turn: target.turn_id.clone().ok_or(Error::Stale)?,
+                },
+            ),
+            _ => return Err(Error::Stale),
+        })
+    }
+}
+
+struct Envelope {
+    target: Target,
+    command: Control,
+    bytes: usize,
+}
+
+// A callback can race a previously queued control. Consume each observed
+// right once, before enqueueing. In particular a second Start or an expired
+// approval must never reach (or tear down) the active process.
+#[derive(Hash, Eq, PartialEq, Clone)]
+enum Permit {
+    Open,
+    Login,
+    CancelLogin,
+    Start,
+    Interrupt,
+    Decide(String),
+    Tool(String),
+    Shutdown,
+}
+
+impl From<&Control> for Permit {
+    fn from(c: &Control) -> Self {
+        match c {
+            Control::Open => Self::Open,
+            Control::Login => Self::Login,
+            Control::CancelLogin => Self::CancelLogin,
+            Control::Start { .. } | Control::StartAttached { .. } => Self::Start,
+            Control::Interrupt => Self::Interrupt,
+            Control::Decide { id, .. } => Self::Decide(id.clone()),
+            Control::ToolResult { id, .. } => Self::Tool(id.clone()),
+            Control::Shutdown => Self::Shutdown,
+        }
+    }
+}
+
+struct Route {
+    // A full tool-reply mailbox must not prevent Stop or Steer.
+    interrupt: Option<Target>,
+    permits: HashSet<Permit>,
+    target: Target,
+    bytes: usize,
+}
+
+/// Host-owned sender. Dropping it disconnects only this execution.
+/// Acceptance into this channel never establishes provider delivery.
+pub struct Execution {
+    route: Arc<Mutex<Route>>,
+    sender: SyncSender<Envelope>,
+}
+
+struct Local {
+    guard: PathBuf,
+    git_identity: Option<(String, String)>,
+}
+
+impl Execution {
+    pub fn launch(
+        config: Config,
+        target: Target,
+        root_id: String,
+        home_lease: String,
+        worktree_lease: Option<String>,
+        callback: impl Fn(Observation) -> bool + Send + 'static,
+    ) -> Result<Self, Error> {
+        Self::launch_as(
+            config,
+            target,
+            root_id,
+            home_lease,
+            worktree_lease,
+            None,
+            callback,
+        )
+    }
+
+    pub fn launch_as(
+        config: Config,
+        target: Target,
+        root_id: String,
+        home_lease: String,
+        worktree_lease: Option<String>,
+        git_identity: Option<(String, String)>,
+        callback: impl Fn(Observation) -> bool + Send + 'static,
+    ) -> Result<Self, Error> {
+        let guard = std::env::current_exe().map_err(|_| Error::Transport)?;
+        Self::start(
+            Local {
+                guard,
+                git_identity,
+            },
+            config,
+            target,
+            root_id,
+            home_lease,
+            worktree_lease,
+            callback,
+        )
+    }
+
+    /// The private helper is the guard executable in production. Integration
+    /// tests pass the separately built helper instead of the test harness.
+    pub fn launch_with(
+        guard: PathBuf,
+        config: Config,
+        target: Target,
+        root_id: String,
+        home_lease: String,
+        worktree_lease: Option<String>,
+        callback: impl Fn(Observation) -> bool + Send + 'static,
+    ) -> Result<Self, Error> {
+        Self::start(
+            Local {
+                guard,
+                git_identity: None,
+            },
+            config,
+            target,
+            root_id,
+            home_lease,
+            worktree_lease,
+            callback,
+        )
+    }
+
+    fn start(
+        local: Local,
+        config: Config,
+        target: Target,
+        root_id: String,
+        home_lease: String,
+        worktree_lease: Option<String>,
+        callback: impl Fn(Observation) -> bool + Send + 'static,
+    ) -> Result<Self, Error> {
+        if target.validate().is_err()
+            || target.turn_id.is_some()
+            || target.session_id != config.resume
+            || root_id.is_empty()
+            || home_lease.is_empty()
+            || worktree_lease.as_ref().is_some_and(|s| s.trim().is_empty())
+            || config.writable && worktree_lease.is_none()
+        {
+            return Err(Error::Stale);
+        }
+        let (sender, receiver) = mpsc::sync_channel(32);
+        let route = Arc::new(Mutex::new(Route {
+            interrupt: None,
+            permits: HashSet::from([Permit::Shutdown]),
+            target: target.clone(),
+            bytes: 0,
+        }));
+        let worker = Worker {
+            route: route.clone(),
+            receiver,
+            callback: Box::new(callback),
+        };
+        std::thread::Builder::new()
+            .name("provider".into())
+            .spawn(move || {
+                let provider = config.provider.clone();
+                let probe = config.probe;
+                let mut driver = match Driver::launch(&local.guard, config, local.git_identity) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        (worker.callback)(Observation::Failure(e));
+                        return;
+                    }
+                };
+                let proof = driver.proof().clone();
+                let binding = ExecutionBinding {
+                    root_id,
+                    assignment_generation: target.generation,
+                    workflow_revision: None,
+                    target,
+                    home_lease,
+                    worktree_lease,
+                    provider,
+                    account: String::new(),
+                    launch: Launch {
+                        token: proof.launch_id.clone(),
+                        guard: Lifetime {
+                            pid: proof.guard_pid,
+                            birth: proof.guard_lifetime.clone(),
+                        },
+                        child: Lifetime {
+                            pid: proof.child_pid,
+                            birth: proof.child_lifetime.clone(),
+                        },
+                    },
+                };
+                let result = worker
+                    .publish(Observation::Launched(proof))
+                    .and_then(|()| worker.connect(&mut driver, binding, probe));
+                if let Err(err) = result {
+                    (worker.callback)(Observation::Failure(err));
+                }
+                match driver.stop() {
+                    Ok(exit) => {
+                        (worker.callback)(Observation::Exited(exit));
+                    }
+                    Err(_) => {
+                        (worker.callback)(Observation::Failure(Error::Uncertain));
+                    }
+                }
+            })
+            .map_err(|_| Error::Transport)?;
+        Ok(Self { route, sender })
+    }
+
+    /// Always supply the freshly resolved authority target. A stale control
+    /// cannot be redirected to a later session, turn, or sibling execution.
+    pub fn send(&self, target: &Target, command: Control) -> Result<(), Error> {
+        let bytes = command.size();
+        if bytes > MAX_FRAME_BYTES {
+            return Err(Error::Oversize);
+        }
+        let mut route = self.route.lock().map_err(|_| Error::Uncertain)?;
+        if *target != route.target {
+            return Err(Error::Stale);
+        }
+        if route.bytes + bytes > MAX_FRAME_BYTES {
+            return Err(Error::Busy);
+        }
+        let permit = Permit::from(&command);
+        if !route.permits.contains(&permit) {
+            return Err(Error::Stale);
+        }
+        if permit == Permit::Interrupt {
+            route
+                .permits
+                .retain(|p| !matches!(p, Permit::Decide(_) | Permit::Interrupt));
+            route.interrupt = Some(target.clone());
+            return Ok(());
+        }
+        self.sender
+            .try_send(Envelope {
+                target: target.clone(),
+                command,
+                bytes,
+            })
+            .map_err(|err| match err {
+                TrySendError::Full(_) => Error::Busy,
+                TrySendError::Disconnected(_) => Error::Stale,
+            })?;
+        route.permits.remove(&permit);
+        match permit {
+            Permit::Shutdown => route.permits.clear(),
+            Permit::Login => {
+                route.permits.insert(Permit::CancelLogin);
+            }
+            _ => (),
+        }
+        route.bytes += bytes;
+        Ok(())
+    }
+}
+
+struct Worker {
+    route: Arc<Mutex<Route>>,
+    receiver: Receiver<Envelope>,
+    callback: Box<dyn Fn(Observation) -> bool + Send>,
+}
+
+impl Worker {
+    fn publish(&self, result: Observation) -> Result<(), Error> {
+        {
+            let mut route = self.route.lock().map_err(|_| Error::Uncertain)?;
+            let grant = match &result {
+                Observation::Launched(_) => Some(Permit::Open),
+                Observation::Event(Event::SignedOut) => {
+                    route.permits.remove(&Permit::CancelLogin);
+                    Some(Permit::Login)
+                }
+                Observation::Event(Event::Ready { .. }) => Some(Permit::Start),
+                Observation::Event(Event::Started { .. }) => Some(Permit::Interrupt),
+                Observation::Event(Event::Permission { id, .. })
+                    if route.permits.contains(&Permit::Interrupt) =>
+                {
+                    Some(Permit::Decide(id.clone()))
+                }
+                Observation::Event(Event::Call { id, .. }) => Some(Permit::Tool(id.clone())),
+                Observation::Event(Event::Resolved(id)) => {
+                    route.permits.remove(&Permit::Decide(id.clone()));
+                    None
+                }
+                Observation::Event(Event::Probed | Event::Ended { .. } | Event::Blocked(_)) => {
+                    route.permits.clear();
+                    None
+                }
+                _ => None,
+            };
+            if let Some(permit) = grant
+                && route.permits.contains(&Permit::Shutdown)
+            {
+                route.permits.insert(permit);
+            }
+        }
+        if !(self.callback)(result) {
+            return Err(Error::Transport);
+        }
+        Ok(())
+    }
+
+    fn update(&self, target: &Target) -> Result<(), Error> {
+        target.validate().map_err(|_| Error::Protocol)?;
+        self.route.lock().map_err(|_| Error::Uncertain)?.target = target.clone();
+        Ok(())
+    }
+
+    fn receive(&self, target: &Target) -> Result<Option<Control>, Error> {
+        let mut route = self.route.lock().map_err(|_| Error::Uncertain)?;
+        if let Some(expected) = route.interrupt.take() {
+            return Ok((expected == *target).then_some(Control::Interrupt));
+        }
+        match self.receiver.try_recv() {
+            Ok(message) => {
+                route.bytes -= message.bytes;
+                if matches!(message.command, Control::Decide { .. })
+                    && !route.permits.contains(&Permit::Interrupt)
+                {
+                    return Ok(None);
+                }
+                // An accepted control can become stale while a frame is being
+                // read. Never rebind that control to the newer turn.
+                Ok((message.target == *target).then_some(message.command))
+            }
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Disconnected) => Err(Error::Transport),
+        }
+    }
+
+    fn connect(
+        &self,
+        driver: &mut Driver,
+        mut binding: ExecutionBinding,
+        probe: bool,
+    ) -> Result<(), Error> {
+        let first = self
+            .receiver
+            .recv_timeout(HANDSHAKE)
+            .map_err(|_| Error::Transport)?;
+        if first.target != binding.target {
+            return Err(Error::Stale);
+        }
+        match first.command {
+            Control::Open => (),
+            Control::Shutdown => return Ok(()),
+            _ => return Err(Error::Stale),
+        }
+        let mut events = driver.open()?;
+        let mut until = Instant::now() + HANDSHAKE;
+        loop {
+            let mut ready = false;
+            for event in events {
+                let done = matches!(event, Event::Blocked(_) | Event::Probed)
+                    || (!probe && event == Event::SignedOut);
+                match &event {
+                    Event::Account(account) => binding.account = account.clone(),
+                    Event::Ready { session, .. } => {
+                        binding.target.session_id = Some(session.clone());
+                        self.update(&binding.target)?;
+                        ready = true;
+                    }
+                    Event::SignedOut => until = Instant::now() + LOGIN,
+                    _ => (),
+                }
+                self.publish(Observation::Event(event))?;
+                if done {
+                    return Ok(());
+                }
+            }
+            if ready {
+                return self.run_turn(driver, binding);
+            }
+            if Instant::now() >= until {
+                return Err(Error::Transport);
+            }
+            events = match self.receive(&binding.target)? {
+                Some(Control::Login) => driver.input(Input::Login)?,
+                Some(Control::CancelLogin) => driver.input(Input::CancelLogin)?,
+                Some(Control::Shutdown) => return Ok(()),
+                Some(_) => return Err(Error::Stale),
+                None => driver.poll(READ_SLICE)?,
+            };
+        }
+    }
+
+    fn run_turn(&self, driver: &mut Driver, mut binding: ExecutionBinding) -> Result<(), Error> {
+        let mut custody = Custody::bind(binding.clone(), driver);
+        let mut ticket = custody.ticket(&binding.target).map_err(|_| Error::Stale)?;
+        let mut deadline = Some(Instant::now() + HANDSHAKE);
+        loop {
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                return Err(Error::Uncertain);
+            }
+            let (action, input) = match self.receive(&binding.target)? {
+                Some(Control::Shutdown) => return Ok(()),
+                Some(control) => {
+                    let (action, input) = control.input(&binding.target)?;
+                    if action == Action::Interrupt {
+                        deadline = Some(Instant::now() + INTERRUPT);
+                    }
+                    (action, Some(input))
+                }
+                None => (Action::Observe, None),
+            };
+            let events = custody
+                .dispatch(&ticket, Some(&binding), action, |driver| match input {
+                    Some(input) => driver.input(input),
+                    None => driver.poll(READ_SLICE),
+                })
+                .map_err(|_| Error::Stale)??;
+            for event in events {
+                let done = matches!(event, Event::Ended { .. } | Event::Blocked(_));
+                if let Event::Started { turn } = &event {
+                    ticket = custody
+                        .observe_turn(&ticket, &binding, Some(turn.clone()))
+                        .map_err(|_| Error::Stale)?;
+                    binding.target.turn_id = Some(turn.clone());
+                    self.update(&binding.target)?;
+                    deadline = None;
+                }
+                self.publish(Observation::Event(event))?;
+                if done {
+                    custody.fence();
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
