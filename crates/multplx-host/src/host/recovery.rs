@@ -127,9 +127,12 @@ impl Host {
         let chat = state.chats.get_mut(cid).expect("checked assignment");
         let (active, routed) = chat.queue.isolate(submitted, &chat.routed)?;
         if submitted {
-            state
-                .attachments
-                .recover_pending(target, &next, &chat.queue.items())?;
+            let mut pending = chat.queue.items();
+            for item in &mut pending {
+                // Skills are revision-bound catalog references, never file leases.
+                item.attachments.retain(|id| !id.starts_with("skill_"));
+            }
+            state.attachments.recover_pending(target, &next, &pending)?;
         }
         let dispatch = chat.execution.take().expect("checked dispatch");
         let permissions = std::mem::take(&mut chat.permissions);

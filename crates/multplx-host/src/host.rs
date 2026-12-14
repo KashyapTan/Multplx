@@ -27,6 +27,7 @@ mod lifecycle;
 mod provider;
 mod recovery;
 mod setup;
+mod skills;
 mod transport;
 mod updates;
 mod usage;
@@ -710,8 +711,7 @@ impl Host {
                         attachments,
                         ..
                     } => {
-                        next.attachments.pin(target, attachments)?;
-                        next.attachments.resolve(&self.home, target, attachments)?;
+                        next.pin_human(&self.home, target, text, attachments)?;
                         match next.tree.state(target)? {
                             "completed" | "failed" => {
                                 next.idle(target)?;
@@ -727,9 +727,10 @@ impl Host {
                             next.timing.cancel(target);
                         }
                     }
-                    Command::Edit { attachments, .. } => {
-                        next.attachments.pin(target, attachments)?;
-                        next.attachments.resolve(&self.home, target, attachments)?;
+                    Command::Edit {
+                        text, attachments, ..
+                    } => {
+                        next.pin_human(&self.home, target, text, attachments)?;
                     }
                     Command::Stop { .. } => {
                         next.timing.cancel(target);

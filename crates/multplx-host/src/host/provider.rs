@@ -501,7 +501,15 @@ impl Host {
                 Event::Ready { session, model } => {
                     let account = &state.providers[&run.provider];
                     let chat = &state.chats[cid];
+                    let message = chat
+                        .queue
+                        .active()
+                        .ok_or("No current reservation".to_owned())?
+                        .message
+                        .clone();
+                    let attachments = state.turn_attachments(&self.home, &target, &message);
                     if self.quitting
+                        || attachments.is_err()
                         || chat.queue.state() == "stopping"
                         || run.seen_account.as_ref() != Some(&account.identity)
                         || target
@@ -524,19 +532,16 @@ impl Host {
                             ..target.clone()
                         };
                         let _ = run.execution.send(&transport_target, Control::Shutdown);
-                        state.chat(&target)?.record()?.failure = Some(
-                            "Provider continuity or admission changed before submission.".into(),
-                        );
+                        state.chat(&target)?.record()?.failure =
+                            Some(attachments.err().unwrap_or_else(|| {
+                                "Provider continuity or admission changed before submission.".into()
+                            }));
                     } else {
                         state
                             .ledger
                             .verify_dependencies(&state.tree, &state.projects, &target)?;
                         state.projects.checkout(&target)?;
-                        let message = chat.queue.active().unwrap().message.clone();
-                        let attachments =
-                            state
-                                .attachments
-                                .resolve(&self.home, &target, &message.attachments)?;
+                        let attachments = attachments?;
                         let identity = account.identity.clone();
                         let chat = state.chat(&target)?;
                         chat.account = Some(identity);
