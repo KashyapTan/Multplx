@@ -4,6 +4,7 @@ pub mod attachments;
 pub mod coordinator;
 pub mod host;
 pub mod identity;
+pub mod migration;
 pub mod owner;
 pub mod projects;
 pub mod protocol;
