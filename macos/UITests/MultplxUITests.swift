@@ -251,7 +251,7 @@ final class MultplxUITests: WorkspaceUITestCase {
     func testSettingsSectionsKeepTheConversationDraftAndDiscardUnsubmittedChanges() async throws {
         let app = try await launch(profile: "settings")
         let window = app.windows["Multplx"]
-        let composer = window.descendants(matching: .any).matching(identifier: "chat-composer").firstMatch
+        let composer = window.textViews["chat-composer"]
         XCTAssertTrue(composer.waitForExistence(timeout: 20))
         composer.click()
         composer.typeText("Keep this draft")
@@ -310,7 +310,7 @@ final class MultplxUITests: WorkspaceUITestCase {
         XCTAssertTrue(app.staticTexts["Agent hierarchy"].waitForExistence(timeout: 20))
         app.typeKey("1", modifierFlags: .command)
         assertCenteredNavigation(in: app)
-        let composer = app.descendants(matching: .any).matching(identifier: "chat-composer").firstMatch
+        let composer = app.textViews["chat-composer"]
         let send = app.windows["Multplx"].buttons["Send"]
         XCTAssertTrue(composer.exists)
         XCTAssertTrue(send.exists)
@@ -497,10 +497,12 @@ class WorkspaceUITestCase: XCTestCase {
             if app.state != .notRunning {
                 let window = app.windows["Multplx"]
                 if (self.testRun?.failureCount ?? 0) > 0, window.exists {
-                    let screenshot = XCTAttachment(screenshot: window.screenshot())
-                    screenshot.name = "Multplx window at failure"
-                    screenshot.lifetime = .keepAlways
-                    self.add(screenshot)
+                    if self.ownsForeground(app) {
+                        let screenshot = XCTAttachment(screenshot: window.screenshot())
+                        screenshot.name = "Multplx window at failure"
+                        screenshot.lifetime = .keepAlways
+                        self.add(screenshot)
+                    }
                     let hierarchy = XCTAttachment(string: app.debugDescription)
                     hierarchy.name = "Multplx accessibility hierarchy at failure"
                     hierarchy.lifetime = .keepAlways
@@ -516,6 +518,16 @@ class WorkspaceUITestCase: XCTestCase {
     }
 
     @MainActor
+    func ownsForeground(_ app: XCUIApplication) -> Bool {
+        guard app.state == .runningForeground,
+              let front = NSWorkspace.shared.frontmostApplication,
+              front.bundleIdentifier == "com.kashyaptan.multplx.tests",
+              let expected = try? fixtureValue("ApplicationPath") else { return false }
+        return front.bundleURL?.resolvingSymlinksInPath().path
+            == URL(filePath: expected).resolvingSymlinksInPath().path
+    }
+
+    @MainActor
     func button(_ id: String, _ app: XCUIApplication,
                 file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
         let element = app.buttons[id]
@@ -525,7 +537,8 @@ class WorkspaceUITestCase: XCTestCase {
 
     @MainActor
     func element(_ id: String, _ app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
+        if id == "chat-composer" || id == "worker-composer" { return app.textViews[id] }
+        return app.descendants(matching: .any).matching(identifier: id).firstMatch
     }
 
     @MainActor
@@ -589,7 +602,9 @@ class WorkspaceUITestCase: XCTestCase {
     func draft(_ text: String, in app: XCUIApplication, worker: Bool = false) {
         let editor = element(worker ? "worker-composer" : "chat-composer", app)
         XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        XCTAssertTrue(ownsForeground(app), "The test app lost foreground access before editing")
         editor.click()
+        XCTAssertTrue(ownsForeground(app), "The test app lost foreground access before typing")
         editor.typeKey("a", modifierFlags: .command)
         editor.typeText(text)
         XCTAssertEqual(editor.value as? String, text)

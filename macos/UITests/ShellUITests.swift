@@ -292,7 +292,7 @@ extension MultplxUITests {
         send("Previous request", in: app)
         let response = window.staticTexts["Received: Previous request"]
         XCTAssertTrue(response.waitForExistence(timeout: 20))
-        let composer = window.descendants(matching: .any).matching(identifier: "chat-composer").firstMatch
+        let composer = window.textViews["chat-composer"]
         let toggle = window.buttons["chat-sidebar-toggle"]
         let originalHeight = response.frame.height
         let originalWidth = toggle.frame.width
@@ -338,23 +338,46 @@ extension MultplxUITests {
         XCTAssertTrue(connect.isEnabled)
         XCTAssertTrue(app.staticTexts["What would you like to work on?"].exists)
         noAgentTerminal(app)
-        capture(app.windows["Multplx"].screenshot(), named: "Chat · first launch in an isolated workspace")
-        draft("Keep this as a draft", in: app)
+        func requireForeground(file: StaticString = #filePath, line: UInt = #line) throws {
+            guard ownsForeground(app) else {
+                XCTFail("The test app lost foreground access. Stopping without activating it.", file: file, line: line)
+                throw CocoaError(.userCancelled)
+            }
+        }
+        let window = app.windows["Multplx"]
+        let editor = window.textViews["chat-composer"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        try requireForeground()
+        capture(window.screenshot(), named: "Chat · first launch in an isolated workspace")
+        // The app gives its empty editor keyboard focus on launch. Typing
+        // directly verifies that behavior without scrolling a clipped view.
+        try requireForeground()
+        editor.typeText("Keep this as a draft")
+        XCTAssertEqual(editor.value as? String, "Keep this as a draft")
         XCTAssertFalse(button("chat-composer-send", app).isEnabled)
+        try requireForeground()
         connect.click()
         XCTAssertTrue(button("Choose Existing…", app).isEnabled)
-        app.sheets.buttons["Cancel"].firstMatch.click()
+        try requireForeground()
+        window.sheets.buttons["Cancel"].firstMatch.click()
+        XCTAssertTrue(window.sheets.firstMatch.waitForNonExistence(timeout: 5))
         XCTAssertTrue(connect.waitForExistence(timeout: 5))
-        button("workspace-setup", app).click()
+        let settings = button("workspace-setup", app)
+        try requireForeground()
+        settings.click()
         XCTAssertTrue(app.staticTexts["Workspace connected · foreground"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Keep active work running after Quit"].exists)
         XCTAssertFalse(app.buttons["Copy launcher path"].exists)
         XCTAssertFalse(app.buttons["Install Multplx"].exists)
-        app.windows["Multplx"].sheets.firstMatch.buttons["Done"].click()
+        try requireForeground()
+        window.sheets.firstMatch.buttons["Done"].click()
+        XCTAssertTrue(window.sheets.firstMatch.waitForNonExistence(timeout: 5))
+        try requireForeground()
         app.typeKey("3", modifierFlags: .command)
         XCTAssertTrue(app.staticTexts["No active tasks"].waitForExistence(timeout: 5))
+        try requireForeground()
         app.typeKey("1", modifierFlags: .command)
-        expect(element("chat-composer", app), NSPredicate(format: "value == %@", "Keep this as a draft"))
+        expect(editor, NSPredicate(format: "value == %@", "Keep this as a draft"))
         let log = try await peer()
         XCTAssertTrue(log.isEmpty)
     }
