@@ -2,18 +2,30 @@
 //! root state. Provider I/O and each direction of transport run independently.
 
 use crate::{
+    attachments::Attachments,
+    coordinator::{Tree, evidence::Ledger, timing::Timing},
+    projects::Projects,
     protocol::*,
+    providers::{Control, Registry},
     queue::{self, QueueCommand, QueueEffect, QueueState},
+    queue::{Outcome, TurnEvent},
+    settings,
     store::{Domain, Home, Lease, Receipt, Store, StoreError},
 };
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    path::Path,
+    path::{Path, PathBuf},
+    sync::{Arc, mpsc},
+    time::{Duration, Instant},
     time::{SystemTime, UNIX_EPOCH},
 };
 
+mod actions;
+mod provider;
+mod setup;
 mod transport;
+use provider::{Run, Update};
 pub use transport::serve;
 
 const MAIN: &str = "main";
@@ -28,12 +40,21 @@ fn now() -> u64 {
 #[derive(Clone, Serialize, Deserialize)]
 struct State {
     chats: BTreeMap<String, Chat>,
+    tree: Tree,
+    timing: Timing,
+    ledger: Ledger,
+    projects: Projects,
+    attachments: Attachments,
+    providers: BTreeMap<String, setup::Account>,
+    operations: BTreeMap<String, setup::Operation>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Chat {
     agent: Agent,
     queue: QueueState,
+    execution: Option<provider::Dispatch>,
+    permissions: Vec<Question>,
 }
 
 impl Domain for State {
@@ -46,7 +67,8 @@ impl Domain for State {
                     .agent
                     .parent_id
                     .as_ref()
-                    .map(|id| self.chats[id].agent.target.home_id.clone()),
+                    .and_then(|id| self.chats.get(id))
+                    .map(|c| c.agent.target.home_id.clone()),
                 generation: chat.agent.target.generation,
             })
             .collect()
@@ -84,14 +106,22 @@ impl State {
             usage: None,
             paused: false,
             archived: false,
-            history_truncated: false,
         };
         Self {
+            tree: Tree::new(&agent.target, 8, 1),
+            timing: Timing::default(),
+            ledger: Ledger::default(),
+            projects: Projects::default(),
+            attachments: Attachments::default(),
+            providers: BTreeMap::new(),
+            operations: BTreeMap::new(),
             chats: BTreeMap::from([(
                 MAIN.into(),
                 Chat {
                     agent,
                     queue: QueueState::new(MAIN),
+                    execution: None,
+                    permissions: vec![],
                 },
             )]),
         }
@@ -135,15 +165,29 @@ impl From<String> for Fault {
 }
 
 impl Chat {
-    fn project(&self) -> Agent {
+    fn project(&self, state: &State) -> Agent {
         let mut agent = self.agent.clone();
         agent.queue = self.queue.items();
         agent.paused = self.queue.paused();
         agent.state = self.queue.state().into();
         agent.reason = self.queue.reason().map(str::to_owned).or(agent.reason);
-        if self.queue.ready() {
+        if self.queue.active().is_none() && state.timing.active(&agent.target) {
+            agent.state = "busy".into();
+            agent.reason = Some("Waiting on runtime timer".into());
+        } else if self.queue.active().is_none()
+            && let Ok(status) = state.tree.state(&agent.target)
+            && status != "idle"
+        {
+            agent.state = status.into();
+        } else if self.queue.ready() {
             agent.state = "blocked".into();
-            agent.reason = Some("Connect a verified provider to start saved messages.".into());
+            agent.reason.get_or_insert_with(|| {
+                if state.providers.contains_key(&agent.provider) {
+                    "Waiting for capacity or prerequisites.".into()
+                } else {
+                    "Connect a verified provider to start saved messages.".into()
+                }
+            });
         }
         agent
     }
@@ -155,41 +199,25 @@ impl Chat {
                 text,
                 mode,
                 attachments,
-            } => {
-                if !attachments.is_empty() {
-                    return Err(Fault(
-                        "unsupported",
-                        "Attachments require a verified host reference.".into(),
-                    ));
-                }
-                QueueCommand::Send {
-                    message: queue::Message {
-                        id: id.into(),
-                        text,
-                        attachments,
-                    },
-                    mode,
-                    expected_turn: target.turn_id,
-                }
-            }
+            } => QueueCommand::Send {
+                message: queue::Message {
+                    id: id.into(),
+                    text,
+                    attachments,
+                },
+                mode,
+                expected_turn: target.turn_id,
+            },
             Command::Edit {
                 item_id,
                 text,
                 attachments,
                 ..
-            } => {
-                if !attachments.is_empty() {
-                    return Err(Fault(
-                        "unsupported",
-                        "Attachments require a verified host reference.".into(),
-                    ));
-                }
-                QueueCommand::Edit {
-                    item_id,
-                    text,
-                    attachments,
-                }
-            }
+            } => QueueCommand::Edit {
+                item_id,
+                text,
+                attachments,
+            },
             Command::Hold { item_id, .. } => QueueCommand::Hold { item_id },
             Command::CancelEdit { item_id, .. } => QueueCommand::CancelEdit { item_id },
             Command::Delete { item_id, .. } => QueueCommand::Delete { item_id },
@@ -220,6 +248,14 @@ struct Host {
     store: Store<State>,
     connected: bool,
     quitting: bool,
+    home: PathBuf,
+    registry: Arc<Registry>,
+    runs: BTreeMap<String, Run>,
+    inbox: mpsc::Receiver<Update>,
+    updates: mpsc::SyncSender<Update>,
+    last_tick: Instant,
+    schedule: bool,
+    diagnostics: BTreeMap<String, String>,
 }
 
 impl Host {
@@ -227,15 +263,40 @@ impl Host {
         let mut store = Store::open(home, State::initial).map_err(|e| e.to_string())?;
         let lease = store.lease();
         let mut state = store.state().clone();
-        if state.chats[MAIN].agent.target.owner_id != lease.owner_id {
+        if state
+            .chats
+            .get(MAIN)
+            .ok_or("Missing main conversation")?
+            .agent
+            .target
+            .owner_id
+            != lease.owner_id
+        {
             for chat in state.chats.values_mut() {
+                let previous = chat.agent.target.clone();
                 chat.agent.target.owner_id.clone_from(&lease.owner_id);
                 chat.agent.target.epoch = lease.epoch;
                 chat.queue.recover();
+                state.tree.update_target(&chat.agent.target)?;
+                state.timing.recover(&previous, &chat.agent.target);
+                for question in &mut chat.permissions {
+                    question.status = "uncertain".into();
+                }
             }
             store.commit(state).map_err(|e| e.to_string())?;
         }
+        let home = home.canonicalize().map_err(|e| e.to_string())?;
+        let registry = Arc::new(Registry::load(&home));
+        let (updates, inbox) = mpsc::sync_channel(128);
         Ok(Self {
+            registry,
+            home,
+            updates,
+            inbox,
+            runs: BTreeMap::new(),
+            last_tick: Instant::now(),
+            schedule: false,
+            diagnostics: BTreeMap::new(),
             store,
             connected: false,
             quitting: false,
@@ -244,26 +305,45 @@ impl Host {
 
     fn snapshot(&self) -> Snapshot {
         let lease = self.store.lease();
-        Snapshot {
+        let state = self.store.state();
+        let mut agents: Vec<_> = state
+            .chats
+            .values()
+            .map(|chat| chat.project(state))
+            .collect();
+        agents.sort_by_key(|a| a.target.conversation_id != MAIN);
+        let mut questions = state.tree.questions();
+        for chat in state.chats.values() {
+            questions.extend(chat.permissions.iter().cloned());
+        }
+        let mut snapshot = Snapshot {
             owner_id: lease.owner_id.clone(),
             home_id: lease.root_id.clone(),
             cursor: self.store.cursor(),
             service: ServiceMode::Foreground,
             read_only: false,
             observed_at_ms: now(),
-            agents: self
-                .store
-                .state()
-                .chats
-                .values()
-                .map(Chat::project)
-                .collect(),
-            questions: vec![],
-            evidence: vec![],
-            providers: vec![],
-            projects: vec![],
-            groups: vec![],
+            agents,
+            questions,
+            evidence: state.tree.evidence(),
+            providers: self.provider_info(),
+            projects: state.projects.list(),
+            groups: state.projects.groups(),
+        };
+        // Keep full transcripts on disk. Clip only older conversation history
+        // from a large projection so a verbose peer cannot hide controls.
+        while serde_json::to_vec(&snapshot).is_ok_and(|b| b.len() > MAX_FRAME_BYTES - 4096) {
+            let mut changed = false;
+            for agent in &mut snapshot.agents {
+                let n = agent.messages.len().div_ceil(2);
+                changed |= n > 0;
+                agent.messages.drain(..n);
+            }
+            if !changed {
+                break;
+            }
         }
+        snapshot
     }
 
     fn handle(&mut self, req: &Request) -> Result<Reply, Fault> {
@@ -281,22 +361,220 @@ impl Host {
                 snapshot: self.snapshot(),
             });
         };
-        if let Some(prior) = self.store.lookup(&id, req)? {
-            return Ok(receipt(id, prior));
+        let key = format!("app:{id}");
+        if let Some(prior) = self.store.lookup(&key, req)? {
+            return self.recover_receipt(req, prior);
         }
         self.store.state().check(target)?;
+        let main = target.conversation_id == MAIN;
         let mut next = self.store.state().clone();
-        let quitting =
-            matches!(req.command, Command::Quit { .. }) && target.conversation_id == MAIN;
-        if !quitting {
-            next.chats
-                .get_mut(&target.conversation_id)
-                .unwrap()
-                .apply(&id, &req.command)?;
+        let mut control = None;
+        let mut message = "Saved".to_owned();
+        let mut setup = false;
+        let mut quit = false;
+        let cid = &target.conversation_id;
+        match &req.command {
+            Command::InspectBatch {
+                request_id,
+                original_target,
+                items,
+                ..
+            } if main => {
+                let original = Request {
+                    v: VERSION,
+                    id: request_id.clone(),
+                    command: Command::Batch {
+                        target: original_target.clone(),
+                        items: items.clone(),
+                    },
+                };
+                let prior = self
+                    .store
+                    .lookup(&format!("app:{request_id}"), &original)?
+                    .ok_or_else(|| Fault("unconfirmed", "Batch receipt not found".into()))?;
+                return Ok(receipt(id, prior));
+            }
+            Command::ReadEvidence { evidence_id, .. } => {
+                return Ok(Reply::Artifact {
+                    id,
+                    evidence_id: evidence_id.clone(),
+                    text: next.ledger.read(target, evidence_id)?,
+                    truncated: false,
+                });
+            }
+            Command::AddAttachment { path, .. } => {
+                next.attachments
+                    .add(&self.home, target, &id, Path::new(path))?;
+            }
+            Command::RemoveAttachment { attachment_id, .. } => {
+                next.attachments.remove(target, attachment_id)?
+            }
+            Command::AddProject { path, .. } if main => {
+                next.projects.add(&self.home, Path::new(path))?;
+            }
+            Command::SelectProject { project_id, .. } if main => {
+                next.projects.select(project_id)?;
+                next.chat(target)?.agent.project_id = Some(project_id.clone());
+            }
+            Command::CreateGroup { .. }
+            | Command::RenameGroup { .. }
+            | Command::DeleteGroup { .. }
+            | Command::SetGroupMember { .. }
+                if main =>
+            {
+                next.projects.change_group(&req.command)?
+            }
+            Command::RenameProject { .. }
+            | Command::ReviewProject { .. }
+            | Command::LocateProject { .. }
+                if main =>
+            {
+                message = next.projects.change_project(&self.home, &req.command)?
+            }
+            Command::Batch { items, .. } if main => {
+                next.batch(&self.home, target, &key, items)?;
+            }
+            Command::Answer {
+                question_id, text, ..
+            } => {
+                let answer = next.tree.answer(target, &key, question_id, text)?;
+                next.route(target, answer)?;
+            }
+            Command::Decide {
+                question_id, allow, ..
+            } => {
+                let chat = next.chat(target)?;
+                if chat.queue.state() != "blocked" {
+                    return Err("Permission is no longer live".to_owned().into());
+                }
+                let q = chat
+                    .permissions
+                    .iter_mut()
+                    .find(|q| q.id == *question_id && q.target == *target && q.status == "pending")
+                    .ok_or("Permission is no longer pending".to_owned())?;
+                q.status = "saved".into();
+                control = Some(Control::Decide {
+                    id: question_id.clone(),
+                    allow: *allow,
+                });
+            }
+            Command::Cleanup { .. } if !main => message = next.cleanup(target)?,
+            Command::Retire { .. } if !main => {
+                next.idle(target)?;
+                if next.projects.retained(target) {
+                    return Err("Worktree retention prevents retirement.".to_owned().into());
+                }
+                next.tree.retire(target)?;
+                next.chat(target)?.agent.archived = true;
+            }
+            Command::Cancel { .. } if !main => {
+                next.tree.cancel(target)?;
+                next.timing.cancel(target);
+                control = next
+                    .chat(target)?
+                    .apply(
+                        &key,
+                        &Command::Stop {
+                            target: target.clone(),
+                        },
+                    )?
+                    .map(|_| Control::Interrupt);
+            }
+            Command::Quit { .. } if main => {
+                quit = true;
+                next.fence()?;
+            }
+            Command::SetModel {
+                provider, model, ..
+            } => {
+                next.idle(target)?;
+                let account = next
+                    .providers
+                    .get(provider)
+                    .ok_or("Connect this provider first".to_owned())?;
+                if !account.models.contains(model) {
+                    return Err("Model not verified".to_owned().into());
+                }
+                let agent = &mut next.chat(target)?.agent;
+                if agent.provider != *provider && target.session_id.is_some() {
+                    return Err(
+                        "Switching this bound session requires explicit replacement."
+                            .to_owned()
+                            .into(),
+                    );
+                }
+                agent.provider = provider.clone();
+                agent.requested_model = Some(model.clone());
+            }
+            Command::Settings { action, .. } if main && action.is_read() => {
+                return self.settings_read(&id, action);
+            }
+            Command::AdoptProvider { .. }
+            | Command::Connect { .. }
+            | Command::CancelLogin { .. }
+            | Command::Settings { .. }
+                if main =>
+            {
+                self.stage_setup(&mut next, req)?;
+                setup = true;
+            }
+            command => {
+                match command {
+                    Command::Send {
+                        text,
+                        mode,
+                        attachments,
+                        ..
+                    } => {
+                        next.attachments.pin(target, attachments)?;
+                        next.attachments.resolve(&self.home, target, attachments)?;
+                        match next.tree.state(target)? {
+                            "completed" | "failed" => {
+                                next.idle(target)?;
+                                let new = next.tree.follow_up(target, &key, text)?;
+                                next.chat(target)?.agent.target = new;
+                            }
+                            "retired" | "cancelled" => {
+                                return Err("This assignment is closed.".to_owned().into());
+                            }
+                            _ => {}
+                        }
+                        if *mode == BusyMode::Steer {
+                            next.timing.cancel(target);
+                        }
+                    }
+                    Command::Edit { attachments, .. } => {
+                        next.attachments.pin(target, attachments)?
+                    }
+                    Command::Stop { .. } => {
+                        next.timing.cancel(target);
+                    }
+                    _ => {}
+                }
+                control = next
+                    .chats
+                    .get_mut(cid)
+                    .unwrap()
+                    .apply(&id, command)?
+                    .map(|_| Control::Interrupt);
+            }
         }
-        let saved = self.store.accept(&id, req, next, "saved", "Saved")?;
-        self.quitting = quitting;
-        Ok(receipt(id, saved))
+        if matches!(
+            req.command,
+            Command::Send { .. } | Command::Batch { .. } | Command::Edit { .. }
+        ) {
+            next.check_space()?;
+        }
+        let receipt = self.store.accept(&key, req, next, "saved", &message)?;
+        self.quitting = quit;
+        self.schedule = !quit;
+        if let Some(control) = control {
+            self.submit(target, control)?;
+        }
+        if setup {
+            self.begin_setup(req)?;
+        }
+        self.recover_receipt(req, receipt)
     }
 }
 

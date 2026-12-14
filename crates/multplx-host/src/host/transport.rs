@@ -42,10 +42,21 @@ pub fn serve(home: &Path) -> Result<(), String> {
         let _ = done.send(());
     });
     let mut cursor = host.store.cursor();
+    let mut quit = None;
     while !host.quitting && !stop.load(Ordering::Acquire) {
-        match rx.recv_timeout(Duration::from_millis(100)) {
+        match rx.recv_timeout(Duration::from_millis(
+            if host.runs.is_empty() && !host.schedule {
+                100
+            } else {
+                10
+            },
+        )) {
             Ok(bytes) => {
                 let reply = process(&mut host, &bytes);
+                if host.quitting {
+                    quit = Some(reply);
+                    break;
+                }
                 if !send(&out, reply) {
                     break;
                 }
@@ -53,6 +64,7 @@ pub fn serve(home: &Path) -> Result<(), String> {
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
+        host.pump().map_err(|e| e.1)?;
         if host.connected && !host.quitting && cursor != host.store.cursor() {
             cursor = host.store.cursor();
             let event = Reply::Event {
@@ -64,6 +76,10 @@ pub fn serve(home: &Path) -> Result<(), String> {
                 break;
             }
         }
+    }
+    host.drain().map_err(|e| e.1)?;
+    if let Some(reply) = quit {
+        send(&out, reply);
     }
     drop(out);
     let _ = wait.recv_timeout(Duration::from_secs(1));
@@ -122,7 +138,8 @@ fn send(out: &SyncSender<Vec<u8>>, reply: Reply) -> bool {
         Ok(bytes) => bytes,
         Err(message) => {
             let id = match frame.body {
-                Reply::Snapshot { id, .. }
+                Reply::Settings { id, .. }
+                | Reply::Snapshot { id, .. }
                 | Reply::Artifact { id, .. }
                 | Reply::Receipt { id, .. }
                 | Reply::Error { id, .. } => id,

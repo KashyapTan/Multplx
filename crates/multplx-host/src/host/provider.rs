@@ -1,0 +1,628 @@
+//! The host reserves an execution before it provisions a checkout or starts
+//! a provider. Only observations from the matching private callback can move
+//! that reservation forward. Loss of the callback cannot free the slot.
+use super::*;
+use crate::{
+    owner::{ExitProof, ProcessProof},
+    providers::{Config, End, Event, Execution, Observation},
+    tools,
+};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeSet, thread};
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub(super) struct Dispatch {
+    proof: Option<ProcessProof>,
+    submitted: bool,
+    tools: BTreeSet<String>,
+    terminal: Option<Outcome>,
+    failure: Option<String>,
+}
+
+pub(super) struct Run {
+    pub target: Target,
+    pub provider: String,
+    pub execution: Execution,
+    pub probe: Option<setup::Probe>,
+    pub seen_account: Option<String>,
+}
+
+pub(super) enum Update {
+    Observed(String, Observation),
+    Prepared(Box<(Target, Result<Projects, String>)>),
+    Setup(setup::Finished),
+}
+
+impl Chat {
+    fn observe(&mut self, event: TurnEvent) -> Result<Option<QueueEffect>, String> {
+        let id = self
+            .queue
+            .active()
+            .ok_or("No active reservation")?
+            .turn_id
+            .clone();
+        self.queue.observe(&id, event)
+    }
+    fn record(&mut self) -> Result<&mut Dispatch, String> {
+        self.execution
+            .as_mut()
+            .ok_or_else(|| "Missing execution proof".into())
+    }
+    fn uncertain(&mut self, reason: String) {
+        if let Some(execution) = self.execution.as_mut() {
+            execution.failure = Some(reason.clone());
+        }
+        let _ = self.observe(TurnEvent::Uncertain { reason });
+    }
+    fn append(&mut self, item: &str, text: String, replace: bool) {
+        let id = format!("{}:{item}", self.agent.target.execution_id);
+        let current = &mut self.agent.messages;
+        if let Some(existing) = current
+            .iter_mut()
+            .rev()
+            .find(|m| m.role == "assistant" && m.id == id)
+        {
+            if replace {
+                existing.text = text;
+            } else {
+                existing.text.push_str(&text);
+            }
+        } else {
+            current.push(Message {
+                id,
+                text,
+                status: "sent".into(),
+                role: "assistant".into(),
+                attachments: vec![],
+            });
+        }
+    }
+}
+
+impl State {
+    pub(super) fn fence(&mut self) -> Result<(), String> {
+        for chat in self.chats.values_mut() {
+            let t = &chat.agent.target;
+            if chat.queue.active().is_some() || !chat.queue.items().is_empty() {
+                chat.queue.apply(
+                    &format!("quit:{}", t.owner_id),
+                    QueueCommand::Stop {
+                        turn_id: t.turn_id.clone(),
+                    },
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self, target: &Target, exit: Option<ExitProof>) -> Result<(), String> {
+        let chat = self.chat(target)?;
+        let state = chat.record()?.clone();
+        if state.proof.as_ref() != exit.as_ref().map(|e| &e.process)
+            || exit.is_some_and(|e| !e.output_closed)
+        {
+            chat.uncertain("Execution exit could not be verified.".into());
+            return Ok(());
+        }
+        let failed = state.failure.unwrap_or_default();
+        if !state.submitted {
+            chat.observe(TurnEvent::NotSubmitted {
+                reason: if failed.is_empty() {
+                    "Stopped before sending.".into()
+                } else {
+                    failed
+                },
+            })?;
+        } else if let (Some(turn), Some(outcome)) = (&target.turn_id, state.terminal)
+            && failed.is_empty()
+            && state.tools.is_empty()
+            && chat.permissions.is_empty()
+        {
+            chat.observe(TurnEvent::Verified {
+                provider_turn_id: turn.clone(),
+                outcome,
+            })?;
+            if chat.queue.active().is_some() {
+                return Ok(());
+            }
+            for msg in chat.agent.messages.iter_mut().rev() {
+                if msg.status != "sent" {
+                    break;
+                }
+                msg.status = match outcome {
+                    Outcome::Completed => "completed",
+                    Outcome::Interrupted => "interrupted",
+                    Outcome::Failed => "failed",
+                }
+                .into();
+            }
+        } else {
+            chat.uncertain(if failed.is_empty() {
+                "No verified end of the turn and all its tool work.".into()
+            } else {
+                failed
+            });
+            return Ok(());
+        }
+        chat.execution = None;
+        chat.agent.target.turn_id = None;
+        let idle = chat.agent.target.clone();
+        if state.terminal == Some(Outcome::Completed) {
+            self.timing.turn_ended(target);
+        } else {
+            self.timing.cancel(target);
+        }
+        self.tree.release(target)?;
+        self.tree.update_target(&idle)?;
+        Ok(())
+    }
+}
+
+impl Host {
+    pub(super) fn scratch(&self, t: &Target) -> Result<PathBuf, String> {
+        let dir = self
+            .home
+            .join("artifacts/scratch")
+            .join(format!("{:x}", Sha256::digest(&t.home_id)));
+        crate::store::private_directory(&dir).map_err(|e| e.to_string())?;
+        Ok(dir)
+    }
+
+    pub(super) fn launch(
+        &mut self,
+        target: Target,
+        config: Config,
+        worktree: Option<String>,
+        probe: Option<setup::Probe>,
+    ) -> Result<(), String> {
+        self.store.verify().map_err(|e| e.to_string())?;
+        let lease = self
+            .store
+            .home_lease(&target.home_id)
+            .ok_or("Missing active lease")?;
+        let id = target.execution_id.clone();
+        if self.runs.contains_key(&id) {
+            return Err("Execution already running".into());
+        }
+        let updates = self.updates.clone();
+        let provider = config.provider.clone();
+        let key = id.clone();
+        let execution = Execution::launch(
+            config,
+            target.clone(),
+            self.store.lease().root_id.clone(),
+            lease.token.clone(),
+            worktree,
+            move |observation| {
+                updates
+                    .send(Update::Observed(key.clone(), observation))
+                    .is_ok()
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        self.runs.insert(
+            id,
+            Run {
+                target,
+                provider,
+                execution,
+                probe,
+                seen_account: None,
+            },
+        );
+        Ok(())
+    }
+
+    pub(super) fn submit(&mut self, target: &Target, control: Control) -> Result<(), Fault> {
+        self.store.verify()?;
+        self.store.state().check(target)?;
+        let sent = self
+            .runs
+            .get(&target.execution_id)
+            .filter(|run| run.target == *target)
+            .is_some_and(|run| run.execution.send(target, control).is_ok());
+        if !sent {
+            let mut next = self.store.state().clone();
+            next.chat(target)?.uncertain(
+                "The provider could not confirm the action. Check the turn before retrying.".into(),
+            );
+            self.store.commit(next)?;
+        }
+        Ok(())
+    }
+
+    fn dispatch(&mut self) -> Result<(), Fault> {
+        self.schedule = false;
+        let state = self.store.state();
+        let ready: Vec<_> = state
+            .chats
+            .values()
+            .filter(|chat| {
+                let a = &chat.agent;
+                chat.queue.ready()
+                    && chat.execution.is_none()
+                    && !state.timing.active(&a.target)
+                    && state.providers.get(&a.provider).is_some_and(|p| {
+                        self.registry.digest(&a.provider).ok().as_ref() == Some(&p.digest)
+                    })
+                    && state
+                        .ledger
+                        .verify_dependencies(&state.tree, &state.projects, &a.target)
+                        .is_ok()
+            })
+            .map(|c| c.agent.target.clone())
+            .collect();
+        let Some(selected) = state.tree.next(&ready, now()) else {
+            return Ok(());
+        };
+        let mut next = state.clone();
+        if !next.tree.admit(&selected, now())? {
+            return Ok(());
+        }
+        let chat = next.chat(&selected)?;
+        let Some(QueueEffect::Start { turn_id, .. }) = chat.queue.release()? else {
+            return Ok(());
+        };
+        chat.agent.target.execution_id = format!("run-{:x}", Sha256::digest(turn_id.as_bytes()));
+        chat.execution = Some(Dispatch::default());
+        chat.agent.reason = None;
+        let target = chat.agent.target.clone();
+        next.tree.update_target(&target)?;
+        let mut projects = next.projects.clone();
+        self.store.commit(next)?;
+        let updates = self.updates.clone();
+        thread::spawn(move || {
+            let result = projects.prepare(&target).map(|_| projects);
+            let _ = updates.send(Update::Prepared(Box::new((target, result))));
+        });
+        self.schedule = true;
+        Ok(())
+    }
+
+    fn prepared(&mut self, target: &Target, result: Result<Projects, String>) -> Result<(), Fault> {
+        self.store.state().check(target)?;
+        let mut next = self.store.state().clone();
+        let prepared = result?;
+        if target.conversation_id != MAIN {
+            next.projects.adopt(target, &prepared)?;
+        }
+        let checkout = next.projects.checkout(target)?;
+        self.store.commit(next)?;
+        let state = self.store.state();
+        let chat = &state.chats[&target.conversation_id];
+        if self.quitting || chat.queue.state() == "stopping" {
+            return Err("Stopped before launch".to_owned().into());
+        }
+        let agent = &chat.agent;
+        let account = state
+            .providers
+            .get(&agent.provider)
+            .ok_or("Reconnect the provider.".to_owned())?;
+        let role = &agent.role;
+        let mut snapshot = self.snapshot();
+        snapshot.providers.clear();
+        let mut instructions = tools::instructions(&snapshot, target, &state.tree.brief(target)?)?;
+        let project = checkout.as_ref().map(|c| c.path.as_path());
+        instructions.push_str(&settings::skill_guidance(&self.home, role, project)?);
+        let defaults = settings::selection(&self.home, role, &agent.provider)?;
+        let model = agent
+            .requested_model
+            .as_ref()
+            .or(defaults.model.as_ref())
+            .or_else(|| account.models.first())
+            .ok_or("No verified model".to_owned())?;
+        if !account.models.contains(model) {
+            return Err("Model not verified by this provider".to_owned().into());
+        }
+        let cwd = match project {
+            Some(path) => path.to_owned(),
+            None => self.scratch(target)?,
+        };
+        let mut config = self
+            .registry
+            .prepare(
+                target,
+                &agent.provider,
+                role,
+                &instructions,
+                &cwd,
+                Some(model),
+                role == "implementer" && project.is_some(),
+            )
+            .map_err(|e| e.to_string())?;
+        if config.sha256 != account.digest {
+            return Err("Provider changed. Reconnect before sending."
+                .to_owned()
+                .into());
+        }
+        config.account = Some(account.identity.clone());
+        config.tools = tools::schemas(role);
+        if let Some(effort) = defaults.effort
+            && account
+                .efforts
+                .get(model)
+                .is_some_and(|list| list.contains(&effort))
+        {
+            config.effort = Some(effort);
+        }
+        self.launch(target.clone(), config, checkout.map(|c| c.lease), None)?;
+        Ok(())
+    }
+
+    fn observed(&mut self, id: &str, observation: Observation) -> Result<(), Fault> {
+        self.store.verify()?;
+        let Some(run) = self.runs.get(id) else {
+            return Ok(());
+        };
+        if run.probe.is_some() {
+            return self.probe_event(id, observation);
+        }
+        let target = run.target.clone();
+        self.store.state().check(&target)?;
+        if let Observation::Event(Event::Call {
+            id: call,
+            name,
+            args,
+        }) = observation
+        {
+            let (result, error) = match self.call(&target, &call, &name, args) {
+                Ok(value) => (value, false),
+                Err(Fault(code, message)) => {
+                    (serde_json::json!({"code":code,"message":message}), true)
+                }
+            };
+            return self.submit(
+                &target,
+                Control::ToolResult {
+                    id: call,
+                    result,
+                    error,
+                },
+            );
+        }
+        let mut state = self.store.state().clone();
+        let mut control = None;
+        let cid = &target.conversation_id;
+        let mut remove = false;
+        match observation {
+            Observation::Launched(proof) => {
+                state.chat(&target)?.record()?.proof = Some(proof);
+                control = Some(if self.quitting {
+                    Control::Shutdown
+                } else {
+                    Control::Open
+                });
+            }
+            Observation::Failure(error) => {
+                let chat = state.chat(&target)?;
+                if chat.record()?.proof.is_none() {
+                    chat.record()?.failure = Some(error.to_string());
+                    state.finish(&target, None)?;
+                    remove = true;
+                } else if chat.record()?.submitted {
+                    chat.uncertain(error.to_string());
+                } else {
+                    chat.record()?.failure = Some(error.to_string());
+                }
+            }
+            Observation::Exited(exit) => {
+                state.finish(&target, Some(exit))?;
+                remove = true;
+            }
+            Observation::Event(event) => match event {
+                Event::Account(account) => {
+                    self.runs.get_mut(id).unwrap().seen_account = Some(account);
+                    return Ok(());
+                }
+                Event::Ready { session, model } => {
+                    let account = &state.providers[&run.provider];
+                    let chat = &state.chats[cid];
+                    if self.quitting
+                        || chat.queue.state() == "stopping"
+                        || run.seen_account.as_ref() != Some(&account.identity)
+                        || target
+                            .session_id
+                            .as_ref()
+                            .is_some_and(|old| old != &session)
+                        || self.registry.digest(&run.provider).ok().as_ref()
+                            != Some(&account.digest)
+                        || chat
+                            .agent
+                            .requested_model
+                            .as_ref()
+                            .is_some_and(|m| m != &model)
+                    {
+                        state.chat(&target)?.agent.target.session_id = Some(session);
+                        control = Some(Control::Shutdown);
+                    } else {
+                        state
+                            .ledger
+                            .verify_dependencies(&state.tree, &state.projects, &target)?;
+                        state.projects.checkout(&target)?;
+                        let message = chat.queue.active().unwrap().message.clone();
+                        let attachments =
+                            state
+                                .attachments
+                                .resolve(&self.home, &target, &message.attachments)?;
+                        let chat = state.chat(&target)?;
+                        chat.agent.target.session_id = Some(session);
+                        chat.agent.actual_model = Some(model);
+                        chat.record()?.submitted = true;
+                        chat.agent.messages.push(Message {
+                            id: message.id.clone(),
+                            role: "user".into(),
+                            text: message.text.clone(),
+                            status: "sent".into(),
+                            attachments: message.attachments,
+                        });
+                        control = Some(if attachments.is_empty() {
+                            Control::Start {
+                                id: message.id,
+                                text: message.text,
+                            }
+                        } else {
+                            Control::StartAttached {
+                                id: message.id,
+                                text: message.text,
+                                attachments,
+                            }
+                        });
+                    }
+                }
+                Event::Started { turn } => {
+                    let chat = state.chat(&target)?;
+                    let message = chat.queue.active().unwrap().message.id.clone();
+                    control = chat
+                        .observe(TurnEvent::Started {
+                            provider_turn_id: turn.clone(),
+                        })?
+                        .map(|_| Control::Interrupt);
+                    chat.agent.target.turn_id = Some(turn);
+                    state.tree.submitted(&target, &message)?;
+                }
+                Event::Delta { item, text } => state.chat(&target)?.append(&item, text, false),
+                Event::Final { item, text } => state.chat(&target)?.append(&item, text, true),
+                Event::Usage { input, output } => {
+                    state.chat(&target)?.agent.usage = Some(Usage {
+                        input_tokens: input,
+                        output_tokens: output,
+                    })
+                }
+                Event::Permission { id, summary } => {
+                    let chat = state.chat(&target)?;
+                    chat.permissions.push(Question {
+                        id,
+                        target: target.clone(),
+                        kind: "permission".into(),
+                        text: summary,
+                        status: "pending".into(),
+                    });
+                    chat.observe(TurnEvent::Blocked {
+                        reason: "Permission needed".into(),
+                    })?;
+                }
+                Event::Resolved(qid) => {
+                    let chat = state.chat(&target)?;
+                    chat.permissions.retain(|q| q.id != qid);
+                    if chat.permissions.is_empty() {
+                        chat.observe(TurnEvent::Unblocked)?;
+                    }
+                }
+                Event::Tool { id, active, .. } => {
+                    let tools = &mut state.chat(&target)?.record()?.tools;
+                    if active {
+                        tools.insert(id);
+                    } else {
+                        tools.remove(&id);
+                    }
+                }
+                Event::Ended { turn, status } => {
+                    if target.turn_id.as_ref() != Some(&turn) {
+                        return Err("Unexpected terminal turn".to_owned().into());
+                    }
+                    let outcome = match status {
+                        End::Completed => Outcome::Completed,
+                        End::Interrupted => Outcome::Interrupted,
+                        End::Failed => Outcome::Failed,
+                    };
+                    let chat = state.chat(&target)?;
+                    chat.observe(TurnEvent::Terminal { outcome })?;
+                    chat.record()?.terminal = Some(outcome);
+                }
+                Event::Blocked(e) => state.chat(&target)?.record()?.failure = Some(e.to_string()),
+                Event::SignedOut => {
+                    state.chat(&target)?.record()?.failure = Some("Sign in to continue".into())
+                }
+                _ => return Ok(()),
+            },
+        }
+        let current = state.chats[cid].agent.target.clone();
+        state.tree.update_target(&current)?;
+        self.store.commit(state)?;
+        if remove {
+            self.runs.remove(id);
+            self.schedule = true;
+        } else {
+            self.runs.get_mut(id).unwrap().target = current.clone();
+            if let Some(control) = control {
+                self.submit(&current, control)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn update(&mut self, update: Update) -> Result<(), Fault> {
+        match update {
+            Update::Observed(id, event) => {
+                if let Err(error) = self.observed(&id, event) {
+                    let Some(run) = self.runs.remove(&id) else {
+                        return Err(error);
+                    };
+                    let mut state = self.store.state().clone();
+                    if let Ok(chat) = state.chat(&run.target) {
+                        chat.uncertain(error.1);
+                    }
+                    self.store.commit(state)?;
+                }
+            }
+            Update::Prepared(pair) => {
+                let (target, result) = *pair;
+                if let Err(error) = self.prepared(&target, result) {
+                    let mut state = self.store.state().clone();
+                    state.chat(&target)?.record()?.failure = Some(error.1);
+                    state.finish(&target, None)?;
+                    self.store.commit(state)?;
+                    self.schedule = true;
+                }
+            }
+            Update::Setup(done) => self.setup_done(done)?,
+        }
+        Ok(())
+    }
+
+    pub(super) fn pump(&mut self) -> Result<(), Fault> {
+        for _ in 0..32 {
+            match self.inbox.try_recv() {
+                Ok(update) => self.update(update)?,
+                Err(_) => break,
+            }
+        }
+        self.timers()?;
+        if self.schedule && !self.quitting {
+            self.dispatch()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn drain(&mut self) -> Result<(), Fault> {
+        self.quitting = true;
+        let mut next = self.store.state().clone();
+        next.fence()?;
+        self.store.commit(next)?;
+        for run in self.runs.values() {
+            let control = if run.target.turn_id.is_some() {
+                Control::Interrupt
+            } else {
+                Control::Shutdown
+            };
+            let _ = run.execution.send(&run.target, control);
+        }
+        let end = Instant::now() + Duration::from_secs(7);
+        while !self.runs.is_empty() && Instant::now() < end {
+            if let Ok(update) = self.inbox.recv_timeout(Duration::from_millis(50)) {
+                self.update(update)?;
+            }
+        }
+        if !self.runs.is_empty() {
+            let mut next = self.store.state().clone();
+            for run in self.runs.values() {
+                let _ = run.execution.send(&run.target, Control::Shutdown);
+                if let Ok(chat) = next.chat(&run.target) {
+                    chat.uncertain("Quit interrupted turn reconciliation.".into());
+                }
+            }
+            self.store.commit(next)?;
+        }
+        Ok(())
+    }
+}

@@ -1,0 +1,318 @@
+//! Sign-in URLs are ephemeral and never part of an accepted receipt.
+use super::*;
+use crate::{
+    owner::ProcessProof,
+    providers::{Event, Observation},
+};
+use std::thread;
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+pub(super) struct Account {
+    pub identity: String,
+    pub digest: String,
+    pub models: Vec<String>,
+    pub efforts: BTreeMap<String, Vec<String>>,
+}
+#[derive(Default, Clone, Serialize, Deserialize)]
+pub(super) struct Operation {
+    provider: String,
+    proof: Option<ProcessProof>,
+    completed: bool,
+    failed: Option<String>,
+}
+#[derive(Default)]
+pub(super) struct Probe {
+    id: String,
+    login_url: Option<String>,
+    account: Account,
+    completed: bool,
+    cancelled: bool,
+    login_requested: bool,
+}
+
+pub(super) struct Finished {
+    id: String,
+    result: Result<(), String>,
+}
+
+impl Host {
+    pub(super) fn provider_info(&self) -> Vec<ProviderInfo> {
+        let mut info = self.registry.info();
+        for p in &mut info {
+            if let Some(probe) = self
+                .runs
+                .values()
+                .filter(|r| r.provider == p.id)
+                .find_map(|r| r.probe.as_ref())
+            {
+                p.state = "connecting".into();
+                p.connect_id = Some(probe.id.clone());
+                p.login_url = probe.login_url.clone();
+                p.reason = None;
+            } else if let Some(error) = self.diagnostics.get(&p.id) {
+                p.state = "failed".into();
+                p.reason = Some(error.clone());
+            } else if let Some(account) = self.store.state().providers.get(&p.id)
+                && self.registry.digest(&p.id).ok().as_ref() == Some(&account.digest)
+            {
+                p.state = "connected".into();
+                p.models = account.models.clone();
+                p.efforts = account.efforts.clone();
+                p.account = Some(account.identity.clone());
+                p.reason = None;
+            }
+        }
+        info
+    }
+
+    pub(super) fn recover_receipt(&self, req: &Request, prior: Receipt) -> Result<Reply, Fault> {
+        let id = req.id.clone();
+        if let Some(operation) = self.store.state().operations.get(&id) {
+            if let Some(reason) = &operation.failed {
+                return Err(Fault("invalid_state", reason.clone()));
+            }
+            if !operation.completed && !matches!(req.command, Command::Connect { .. }) {
+                return Ok(Reply::Receipt {
+                    id,
+                    cursor: prior.cursor,
+                    status: "pending".into(),
+                    message: "Verification pending".into(),
+                    attachment_id: None,
+                });
+            }
+        }
+        let mut reply = receipt(id, prior);
+        if let Reply::Receipt { attachment_id, .. } = &mut reply
+            && matches!(req.command, Command::AddAttachment { .. })
+        {
+            *attachment_id = self.store.state().attachments.receipt(&req.id);
+        }
+        Ok(reply)
+    }
+
+    fn settings(&self, action: &SettingsAction) -> Result<serde_json::Value, String> {
+        let projects: Vec<_> = self
+            .store
+            .state()
+            .projects
+            .list()
+            .into_iter()
+            .map(|p| PathBuf::from(p.path))
+            .collect();
+        settings::execute(
+            &self.home,
+            &self.home.join("artifacts/providers"),
+            &projects,
+            action,
+        )
+    }
+    pub(super) fn settings_read(&self, id: &str, action: &SettingsAction) -> Result<Reply, Fault> {
+        Ok(Reply::Settings {
+            id: id.to_owned(),
+            value: self.settings(action)?,
+        })
+    }
+
+    pub(super) fn stage_setup(&self, state: &mut State, req: &Request) -> Result<(), Fault> {
+        let mut operation = Operation::default();
+        match &req.command {
+            Command::AdoptProvider { provider, .. } | Command::Connect { provider, .. } => {
+                if self.runs.values().any(|r| r.provider == *provider)
+                    || state
+                        .chats
+                        .values()
+                        .any(|c| c.agent.provider == *provider && c.execution.is_some())
+                {
+                    return Err("Stop or reconcile this provider before changing setup."
+                        .to_owned()
+                        .into());
+                }
+                if matches!(req.command, Command::Connect { .. }) {
+                    self.registry.digest(provider).map_err(|e| e.to_string())?;
+                }
+                operation.provider = provider.clone();
+                state.providers.remove(provider);
+            }
+            Command::CancelLogin {
+                provider,
+                connect_id,
+                ..
+            } => {
+                if !self.runs.values().any(|r| {
+                    r.provider == *provider && r.probe.as_ref().is_some_and(|p| p.id == *connect_id)
+                }) {
+                    return Err("This sign-in request is no longer active."
+                        .to_owned()
+                        .into());
+                }
+                return Ok(());
+            }
+            Command::Settings { .. } => {}
+            _ => return Err("Unknown setup action.".to_owned().into()),
+        }
+        state.operations.insert(req.id.clone(), operation);
+        Ok(())
+    }
+
+    pub(super) fn begin_setup(&mut self, req: &Request) -> Result<(), Fault> {
+        self.store.verify()?;
+        let id = req.id.clone();
+        let result = match &req.command {
+            Command::AdoptProvider { provider, path, .. } => {
+                let provider = provider.clone();
+                let path = PathBuf::from(path);
+                let registry = self.registry.clone();
+                let tx = self.updates.clone();
+                thread::spawn(move || {
+                    let result = registry.adopt(&provider, &path).map_err(|e| e.to_string());
+                    let _ = tx.send(Update::Setup(Finished { id, result }));
+                });
+                return Ok(());
+            }
+            Command::Connect { target, provider } => {
+                self.diagnostics.remove(provider);
+                let target = Target {
+                    turn_id: None,
+                    session_id: None,
+                    execution_id: format!("probe-{}", self.store.cursor()),
+                    ..target.clone()
+                };
+                self.start_probe(target, provider, &id)
+            }
+            Command::CancelLogin {
+                provider,
+                connect_id,
+                ..
+            } => {
+                if let Some(run) = self.runs.values_mut().find(|r| {
+                    r.provider == *provider && r.probe.as_ref().is_some_and(|p| p.id == *connect_id)
+                }) {
+                    run.probe.as_mut().unwrap().cancelled = true;
+                    let _ = run.execution.send(&run.target, Control::Shutdown);
+                }
+                return Ok(());
+            }
+            Command::Settings { action, .. } => self.settings(action).map(|_| ()),
+            _ => return Err("Unexpected action".to_owned().into()),
+        };
+        if result.is_ok() && matches!(req.command, Command::Connect { .. }) {
+            return Ok(());
+        }
+        self.setup_done(Finished { id, result })
+    }
+
+    fn start_probe(&mut self, target: Target, provider: &str, id: &str) -> Result<(), String> {
+        let cwd = self.scratch(&target)?;
+        let mut config = self
+            .registry
+            .prepare(&target, provider, "orchestrator", "", &cwd, None, false)
+            .map_err(|e| e.to_string())?;
+        config.probe = true;
+        let probe = Probe {
+            id: id.into(),
+            account: Account {
+                digest: config.sha256.clone(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        self.launch(target, config, None, Some(probe))
+    }
+
+    pub(super) fn setup_done(&mut self, done: Finished) -> Result<(), Fault> {
+        let mut next = self.store.state().clone();
+        let op = next
+            .operations
+            .get_mut(&done.id)
+            .ok_or("Unknown setup request".to_owned())?;
+        op.failed = done.result.err();
+        op.completed = true;
+        if !op.provider.is_empty() {
+            self.diagnostics.remove(&op.provider);
+            if let Some(message) = op.failed.clone() {
+                self.diagnostics.insert(op.provider.clone(), message);
+            }
+        }
+        self.store.commit(next)?;
+        self.schedule = true;
+        Ok(())
+    }
+
+    pub(super) fn probe_event(&mut self, key: &str, event: Observation) -> Result<(), Fault> {
+        let mut next = self.store.state().clone();
+        let run = self.runs.get_mut(key).unwrap();
+        let probe = run.probe.as_mut().unwrap();
+        let provider = run.provider.clone();
+        let op = next
+            .operations
+            .get_mut(&probe.id)
+            .ok_or("Missing setup receipt".to_owned())?;
+        let mut remove = false;
+        let mut control = None;
+        match event {
+            Observation::Launched(proof) => {
+                op.proof = Some(proof);
+                control = Some(if self.quitting || probe.cancelled {
+                    Control::Shutdown
+                } else {
+                    Control::Open
+                });
+            }
+            Observation::Event(Event::Account(identity)) => probe.account.identity = identity,
+            Observation::Event(Event::Models(models)) => probe.account.models = models,
+            Observation::Event(Event::Efforts { model, efforts }) => {
+                probe.account.efforts.insert(model, efforts);
+            }
+            Observation::Event(Event::SignedOut) if !probe.login_requested && !probe.cancelled => {
+                probe.login_requested = true;
+                control = Some(Control::Login);
+            }
+            Observation::Event(Event::LoginUrl(url)) => {
+                if !probe.cancelled {
+                    probe.login_url = Some(url);
+                }
+            }
+            Observation::Event(Event::Probed) => probe.completed = true,
+            Observation::Event(Event::Blocked(e)) | Observation::Failure(e) => {
+                op.failed = Some(e.to_string());
+                remove = op.proof.is_none();
+            }
+            Observation::Exited(exit) => {
+                if probe.completed
+                    && !probe.cancelled
+                    && op.failed.is_none()
+                    && op.proof.as_ref() == Some(&exit.process)
+                    && exit.output_closed
+                    && !probe.account.identity.is_empty()
+                    && !probe.account.models.is_empty()
+                {
+                    next.providers
+                        .insert(provider.clone(), probe.account.clone());
+                } else {
+                    op.failed.get_or_insert_with(|| {
+                        "Provider setup was cancelled or could not be verified.".into()
+                    });
+                }
+                remove = true;
+            }
+            _ => return Ok(()),
+        }
+        if remove {
+            op.completed = true;
+            if let Some(error) = &op.failed {
+                self.diagnostics.insert(provider, error.clone());
+            }
+        }
+        self.store.commit(next)?;
+        if let Some(control) = control {
+            run.execution
+                .send(&run.target, control)
+                .map_err(|e| e.to_string())?;
+        }
+        if remove {
+            self.runs.remove(key);
+            self.schedule = true;
+        }
+        Ok(())
+    }
+}
