@@ -39,6 +39,7 @@ extension NativeAgent {
     @Published private var writing = Set<String>()
     @Published private var outcomes: [String: (NativeTarget, String)] = [:]
     private var host: NativeHostStore?
+    private var recoveredSelections: [String: (original: NativeTarget, current: NativeTarget)] = [:]
     private struct ReplyKey: Hashable {
         let id: String
         let target: NativeTarget
@@ -78,7 +79,7 @@ extension NativeAgent {
                 question.kind == "permission" && question.status == "pending" &&
                     !question.id.isEmpty && question.target.ownerID == snapshot.ownerID &&
                     snapshot.questions.filter { $0.target == question.target && $0.id == question.id }.count == 1 &&
-                    snapshot.agents.contains { $0.target == question.target && !$0.archived }
+                    snapshot.agents.contains { $0.target == question.target && $0.allowsConversation }
             }
             if self.pendingPrompts != prompts { self.pendingPrompts = prompts }
         }
@@ -88,6 +89,15 @@ extension NativeAgent {
 
     func agent(for target: NativeTarget) -> NativeAgent? {
         snapshot?.agents.first { $0.target.belongsToAssignment(target) }
+    }
+
+    /// A verified recovery may advance the attempt while the user is viewing
+    /// it. No other change of attempt is allowed to redirect a selection.
+    func displayedAgent(for target: NativeTarget) -> NativeAgent? {
+        if let current = agent(for: target) { return current }
+        guard let recovery = recoveredSelections[target.conversationID],
+              recovery.original.belongsToAssignment(target) else { return nil }
+        return agent(for: recovery.current)
     }
 
     func transcript(for agent: NativeAgent) -> [ChatMessage] {
@@ -102,8 +112,11 @@ extension NativeAgent {
 
     func questions(for agent: NativeAgent) -> [NativeQuestion] {
         snapshot?.questions.filter {
-            $0.target == agent.target && ["permission", "question"].contains($0.kind) &&
-                ["pending", "saved", "sent", "uncertain"].contains($0.status)
+            guard ["permission", "question"].contains($0.kind) else { return false }
+            // On restart the host preserves the permission's ORIGINAL owner
+            // and turn as evidence. Assignment matching grants no authority.
+            if $0.status == "uncertain" { return $0.target.belongsToAssignment(agent.target) }
+            return $0.target == agent.target && ["pending", "saved", "sent"].contains($0.status)
         } ?? []
     }
 
@@ -113,11 +126,39 @@ extension NativeAgent {
         return ProviderAccount(matches.first).status == .connected
     }
 
-    func canManageQueue(_ target: NativeTarget) -> Bool {
+    private func writableAgent(_ target: NativeTarget) -> NativeAgent? {
         guard let host, host.isReady, target.ownerID == snapshot?.ownerID,
               let agent = agent(for: target), agent.target == target, !agent.archived,
-              !writing.contains(agent.id) else { return false }
+              !writing.contains(agent.id) else { return nil }
+        return agent
+    }
+
+    func canManageQueue(_ target: NativeTarget) -> Bool {
+        guard let agent = writableAgent(target) else { return false }
         return agent.allowsConversation || agent.state == "stopping"
+    }
+
+    func canReconcile(_ target: NativeTarget) -> Bool {
+        writableAgent(target)?.state == "uncertain"
+    }
+
+    /// The host alone verifies that the previous execution is gone. This
+    /// operation has no message, answer, permission or resume payload.
+    func reconcile(_ target: NativeTarget) async throws {
+        try await perform(target, recovery: true) { host in
+            let receipt: NativeReceipt = try await host.request("reconcile", NativeTargetPayload(target: target))
+            guard receipt.status == "saved", host.isReady,
+                  let current = self.snapshot?.agents.first(where: { $0.id == target.conversationID }),
+                  current.state == "interrupted", current.paused, !current.archived,
+                  current.target.isRecovery(of: target) else {
+                throw ChatFailure.uncertain("Recovery is unconfirmed. Check the conversation before continuing.")
+            }
+            let prior = self.recoveredSelections[current.id]
+            let original = prior?.current.belongsToAssignment(target) == true ? prior?.original : nil
+            self.recoveredSelections[current.id] = (original ?? target, current.target)
+            try self.drafts.preserveAfterRecovery(from: target, to: current.target)
+            return receipt
+        }
     }
 
     func canSend(_ agent: NativeAgent) -> Bool {
@@ -285,8 +326,9 @@ extension NativeAgent {
 
     /// Serialize writes only within one conversation. The store refreshes the
     /// projection before returning a receipt. No mutation is retried here.
-    private func perform(_ target: NativeTarget, request: (NativeHostStore) async throws -> NativeReceipt) async throws {
-        guard let host, canManageQueue(target) else { throw NativeHostError.stale }
+    private func perform(_ target: NativeTarget, recovery: Bool = false,
+                         request: (NativeHostStore) async throws -> NativeReceipt) async throws {
+        guard let host, recovery ? canReconcile(target) : canManageQueue(target) else { throw NativeHostError.stale }
         let key = target.conversationID
         writing.insert(key)
         outcomes[key] = nil
@@ -299,7 +341,8 @@ extension NativeAgent {
             case "saved", "sent", "acknowledged", "answered", "queued", "held", "completed", "interrupted":
                 let label = receipt.status.capitalized
                 let detail = receipt.message.isEmpty || label == receipt.message ? label : label + " · " + receipt.message
-                outcomes[key] = (target, detail)
+                let destination = recovery ? displayedAgent(for: target)?.target ?? target : target
+                outcomes[key] = (destination, recovery ? "Previous session closed. Review pending messages before resuming." : detail)
             default: throw ChatFailure.uncertain("Check delivery. The workspace returned an unknown receipt.")
             }
         } catch {
@@ -310,8 +353,22 @@ extension NativeAgent {
             } else {
                 failure = error
             }
-            outcomes[key] = (target, failure.localizedDescription)
+            let destination = recovery ? displayedAgent(for: target)?.target ?? target : target
+            outcomes[key] = (destination, failure.localizedDescription)
             throw failure
         }
+    }
+}
+
+extension NativeTarget {
+    /// Submitted input requires a new attempt. A proven pre-submission loss
+    /// keeps the old attempt. Both retire the original execution and session.
+    func isRecovery(of previous: NativeTarget) -> Bool {
+        guard homeID == previous.homeID, ownerID == previous.ownerID, epoch == previous.epoch,
+              taskID == previous.taskID, conversationID == previous.conversationID,
+              revision == previous.revision, executionID != previous.executionID,
+              executionID.hasPrefix("recovered-"), sessionID == nil, turnID == nil else { return false }
+        if attemptID == previous.attemptID { return generation == previous.generation }
+        return !attemptID.isEmpty && previous.generation < UInt64.max && generation == previous.generation + 1
     }
 }

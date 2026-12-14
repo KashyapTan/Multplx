@@ -5,6 +5,7 @@ struct ChatSessionControls: View {
     let agent: NativeAgent
     let writable: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var recovery: NativeTarget?
     private var warning: String? {
         if let problem = controller.problem { return problem }
         if agent.state == "uncertain" { return agent.reason ?? "Turn unverified. Pending messages are held." }
@@ -34,7 +35,11 @@ struct ChatSessionControls: View {
                 Button("Check delivery") { Task { await controller.refresh() } }
                     .accessibilityIdentifier("chat-check-delivery")
             }
-            if agent.canInterrupt {
+            if agent.state == "uncertain" && writable {
+                Button("Recover conversation…") { recovery = agent.target }
+                    .disabled(!controller.canReconcile(agent.target))
+                    .accessibilityIdentifier("chat-recover")
+            } else if agent.canInterrupt {
                 Button("Stop turn") { Task { try? await controller.stop(agent.target) } }
                     .disabled(!writable || !controller.canManageQueue(agent.target))
                     .help("Stop this turn and pause this conversation’s queue. Other agents continue.")
@@ -47,5 +52,14 @@ struct ChatSessionControls: View {
         }
         .buttonStyle(AstraButtonStyle())
         .padding(.bottom, 8)
+        .alert("Recover this conversation?", isPresented: Binding(presenting: $recovery),
+               presenting: recovery) { target in
+            Button("Verify and recover") { Task { try? await controller.reconcile(target) } }
+                .disabled(!writable || target != agent.target || !controller.canReconcile(target))
+                .accessibilityIdentifier("chat-confirm-recovery")
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Multplx will check that the previous run of \(agent.name) has ended before closing its session. Earlier actions may have taken effect. Nothing will be approved or replayed. Drafts stay saved and the queue stays paused.")
+        }
     }
 }

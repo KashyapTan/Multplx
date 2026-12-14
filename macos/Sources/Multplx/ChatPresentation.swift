@@ -361,9 +361,21 @@ struct ChatMessageRows<Actions: View>: View {
         }
     }
 
-    private func row(_ group: ChatMessageGroup) -> some View {
-        ChatMessageView(group: group, assistant: assistant) {
-            actions(group.first)
+    @ViewBuilder private func row(_ group: ChatMessageGroup) -> some View {
+        if group.first.role == .recovery {
+            VStack(alignment: .leading, spacing: 6) {
+                AstraLabel(group.first.status == "held" ? "Previous input held" : "Previous action unverified",
+                           icon: "circle-alert").foregroundStyle(.orange)
+                Text(verbatim: group.first.text).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(12).frame(maxWidth: .infinity, alignment: .leading).astraCard()
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("chat-unverified-action")
+        } else {
+            ChatMessageView(group: group, assistant: assistant) {
+                actions(group.first)
+            }
         }
     }
 }

@@ -1,7 +1,7 @@
 import Foundation
 
 struct ChatMessage: Identifiable, Equatable {
-    enum Role { case user, assistant }
+    enum Role { case user, assistant, recovery }
     let id: String
     let role: Role
     var text: String
@@ -40,6 +40,12 @@ enum ChatTranscript {
                                         attachments: attachments, activity: work, turnID: group,
                                         status: message.status))
                 work = nil
+            case "system" where ["uncertain", "held"].contains(message.status):
+                // Keep recovery notices visible by default, separate from
+                // normal tool activity and never as a replayable user row.
+                if let work { rows.append(work.row) }
+                work = nil
+                rows.append(ChatMessage(id: message.id, role: .recovery, text: message.text, status: message.status))
             case "system":
                 guard let detail = ActivityText.clean(message.text) else { continue }
                 var step = work ?? ChatTurnActivity.begin(message.id, at: nil, status: .unknown)

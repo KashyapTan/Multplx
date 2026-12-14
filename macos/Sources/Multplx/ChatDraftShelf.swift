@@ -21,6 +21,21 @@ import Observation
         attachments = ChatAttachmentStore(home: home)
     }
 
+    /// Only the verified reconcile receipt may carry an unsent draft to a
+    /// successor attempt. Never migrate on snapshot changes or a lost reply.
+    func preserveAfterRecovery(from previous: NativeTarget, to current: NativeTarget) throws {
+        guard current.isRecovery(of: previous) else { throw NativeHostError.stale }
+        let old = ChatDraftKey(previous)
+        let next = ChatDraftKey(current)
+        guard old != next else { return }
+        let source = drafts(for: previous)
+        guard source.hasSavedInput else { return }
+        guard chats[next]?.hasSavedInput != true else { throw ChatAttachmentError.invalidStorage }
+        try source.move(to: next, directory: directory)
+        chats[next] = source
+        chats[old] = nil
+    }
+
     func drafts(for target: NativeTarget?) -> ChatDrafts {
         guard let target else { return startup }
         let key = ChatDraftKey(target)
@@ -144,12 +159,31 @@ private struct ChatDraftKey: Codable, Hashable {
             && (type != S_IFREG || info.st_nlink == 1)
     }
 
+    fileprivate var hasSavedInput: Bool {
+        draft.hasContent || draft.unconfirmed || edit != nil || !alternates.isEmpty
+    }
+
+    fileprivate func move(to key: ChatDraftKey, directory: URL) throws {
+        let file = try key.file(in: directory)
+        guard let previous = storage, previous.file.deletingLastPathComponent() == directory,
+              Self.isPrivate(directory, type: S_IFDIR), !FileManager.default.fileExists(atPath: file.path) else {
+            throw ChatFailure.unavailable("The previous draft could not be moved safely. Its original copy is retained.")
+        }
+        storage = (key, file)
+        save()
+        guard storageProblem == nil else {
+            storage = previous
+            throw ChatFailure.unavailable("The recovered draft could not be saved. Its original copy is retained.")
+        }
+        if Self.isPrivate(previous.file, type: S_IFREG) { _ = unlink(previous.file.path) }
+    }
+
     private func save() {
         guard let (key, file) = storage else { return }
         let directory = file.deletingLastPathComponent()
         do {
             guard Self.isPrivate(directory, type: S_IFDIR) else { throw ChatAttachmentError.invalidStorage }
-            if draft.hasContent || draft.unconfirmed || edit != nil || !alternates.isEmpty {
+            if hasSavedInput {
                 let archive = Archive(key: key, draft: SavedMessage(draft), alternates: alternates.map(SavedMessage.init),
                                       heldID: heldID, edit: edit.map(SavedMessage.init))
                 let temporary = directory.appending(path: UUID().uuidString)

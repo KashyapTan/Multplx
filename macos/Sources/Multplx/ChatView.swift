@@ -52,7 +52,7 @@ struct ChatView: View {
 
     private var selected: NativeAgent? {
         guard let worker else { return controller.main }
-        return worker.task.nativeTarget.flatMap(controller.agent)
+        return worker.task.nativeTarget.flatMap(controller.displayedAgent)
     }
 
     var body: some View {
@@ -201,10 +201,9 @@ struct NativeChatConversation: View {
                         }
                     }
                     if let workspace { CompanionGitHubCards(workspace: workspace, agent: agent) }
-                    ForEach(questions) { question in
+                    ForEach(questions, id: \.chatIdentity) { question in
                         ChatPromptView(question: question, agent: agent, controller: controller)
-                            .disabled(!writable)
-                            .id(question.target)
+                            .disabled(!writable && question.status != "uncertain")
                     }
                 }
                 .chatConversationColumn()

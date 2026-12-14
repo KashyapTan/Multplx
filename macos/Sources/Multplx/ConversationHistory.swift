@@ -54,6 +54,10 @@ struct ConversationHistory: View {
                                     Text(verbatim: reason).font(.callout).foregroundStyle(.secondary)
                                 }
                                 ChatMessageRows(messages: controller.transcript(for: current), assistant: current.name)
+                                ForEach(controller.questions(for: current).filter { $0.status == "uncertain" },
+                                        id: \.chatIdentity) { request in
+                                    HistoricalChatRequest(question: request, agent: current)
+                                }
                             }
                             .padding()
                             if current.messages.isEmpty && !current.historyTruncated { Text("No messages available").foregroundStyle(.secondary) }
