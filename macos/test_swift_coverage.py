@@ -85,6 +85,42 @@ class CoverageTests(unittest.TestCase):
                 command = export.call_args_list[0].args[0]
                 self.assertEqual(command[command.index("-object") + 1], Path("/products/MultplxService"))
 
+    def test_unit_binaries_cover_combined_and_per_target_layouts(self):
+        with TemporaryDirectory() as tmp, patch.object(coverage, "ROOT", Path(tmp)):
+            products = Path(tmp) / "Products"
+
+            def target(name):
+                path = products / f"{name}.xctest" / "Contents/MacOS" / name
+                path.parent.mkdir(parents=True)
+                path.touch()
+                return path
+
+            for name in ("HostBridgeTests", "MultplxTests"):
+                (Path(tmp) / "Tests" / name).mkdir(parents=True)
+            host = target("HostBridgeTests")
+            with self.assertRaises(ValueError):
+                coverage.unit_binaries(products)
+            app = target("MultplxTests")
+            self.assertEqual(coverage.unit_binaries(products), [host, app])
+            combined = target("MultplxPackageTests")
+            self.assertEqual(coverage.unit_binaries(products), [combined])
+
+    def test_ui_only_file_is_required_in_each_signed_shard_and_counted_in_union(self):
+        with TemporaryDirectory() as tmp, patch.object(coverage, "SOURCES", Path(tmp)):
+            name = "Multplx/NativeUITestHome.swift"
+            source = Path(tmp) / name
+            source.parent.mkdir()
+            source.write_text("#if MULTPLX_UI_TESTS\nfunc check() {}\n#endif\n")
+            self.sizes[name] = 3
+            for suite in ("chat", "workspace"):
+                with self.assertRaises(ValueError):
+                    self.combine()
+                self.reports[suite]["files"][name] = {"hit": [], "miss": [2]}
+            self.assertEqual(self.combine()[name], (0, 1))
+            source.write_text(source.read_text() + "func alsoInProduction() {}\n")
+            with self.assertRaises(ValueError):
+                self.combine()
+
     def test_requires_all_suites_and_does_not_round_up_to_threshold(self):
         with TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()), patch.object(
             coverage, "inventory", return_value=("revision", {"View.swift": 30_000})
