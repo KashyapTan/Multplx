@@ -6,7 +6,8 @@
 //! invalidate the read model; a missing cursor calls for a new snapshot.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
 
 pub const VERSION: u32 = 1;
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -160,6 +161,10 @@ pub enum Command {
         provider: String,
         connect_id: String,
     },
+    Update {
+        target: Target,
+        action: UpdateAction,
+    },
     Settings {
         target: Target,
         action: SettingsAction,
@@ -185,6 +190,19 @@ pub enum Command {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SettingsAction {
+    InspectLegacy {
+        path: String,
+    },
+    ImportLegacy {
+        path: String,
+        digest: String,
+    },
+    RollbackLegacy {
+        digest: String,
+    },
+    LegacyStatus {
+        digest: String,
+    },
     Models,
     SaveModels {
         defaults: serde_json::Value,
@@ -212,11 +230,26 @@ pub enum SettingsAction {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum UpdateAction {
+    Status,
+    Recheck,
+    Defer { component: String, expected: String },
+    Recover { component: String, expected: String },
+    Rollback { component: String, expected: String },
+}
+
 impl SettingsAction {
     pub fn is_read(&self) -> bool {
         matches!(
             self,
-            Self::Models | Self::Skills | Self::Mcp | Self::Usage { .. }
+            Self::Models
+                | Self::Skills
+                | Self::Mcp
+                | Self::Usage { .. }
+                | Self::InspectLegacy { .. }
+                | Self::LegacyStatus { .. }
         )
     }
 }
@@ -253,6 +286,7 @@ impl Command {
             | Self::SelectProject { target, .. }
             | Self::Connect { target, .. }
             | Self::CancelLogin { target, .. }
+            | Self::Update { target, .. }
             | Self::Settings { target, .. }
             | Self::SetModel { target, .. }
             | Self::Batch { target, .. }
@@ -507,6 +541,15 @@ impl Request {
             return Err("frame too large".into());
         }
         let request: Self = serde_json::from_slice(bytes).map_err(|_| "malformed request")?;
+        // Internally tagged unit variants in Serde ignore extra fields even
+        // with deny_unknown_fields. Bare reads cannot carry routing data.
+        if request.command.target().is_none() {
+            let fields: BTreeMap<String, serde::de::IgnoredAny> =
+                serde_json::from_slice(bytes).map_err(|_| "malformed request")?;
+            if fields.len() != 3 {
+                return Err("unexpected request fields".into());
+            }
+        }
         request.validate()?;
         Ok(request)
     }
@@ -519,8 +562,132 @@ impl Request {
         if let Some(target) = self.command.target() {
             target.validate()?;
         }
+        match &self.command {
+            Command::Send {
+                text, attachments, ..
+            }
+            | Command::Edit {
+                text, attachments, ..
+            } => {
+                if let Command::Edit { item_id, .. } = &self.command {
+                    identifier(item_id)?;
+                }
+                if attachments.is_empty() {
+                    nonempty(text)?;
+                }
+                for attachment in attachments {
+                    identifier(attachment)?;
+                }
+            }
+            Command::Hold { item_id, .. }
+            | Command::CancelEdit { item_id, .. }
+            | Command::Delete { item_id, .. } => identifier(item_id)?,
+            Command::Answer {
+                question_id, text, ..
+            } => {
+                identifier(question_id)?;
+                nonempty(text)?;
+            }
+            Command::Decide { question_id, .. } => identifier(question_id)?,
+            Command::AddAttachment { path, .. }
+            | Command::AddProject { path, .. }
+            | Command::LocateProject { path, .. }
+            | Command::AdoptProvider { path, .. } => absolute_path(path)?,
+            Command::RemoveAttachment { attachment_id, .. } => identifier(attachment_id)?,
+            Command::ReadEvidence { evidence_id, .. } => identifier(evidence_id)?,
+            Command::CancelLogin { connect_id, .. } => identifier(connect_id)?,
+            Command::Batch { items, .. } => {
+                if items.is_empty() {
+                    return Err("empty batch".into());
+                }
+                let mut ids = HashSet::new();
+                for item in items {
+                    identifier(&item.id)?;
+                    if !ids.insert(&item.id) {
+                        return Err("duplicate batch item".into());
+                    }
+                    nonempty(&item.text)?;
+                }
+            }
+            Command::Update { target, action } => {
+                if target.task_id != "main" {
+                    return Err("updates require the main conversation".into());
+                }
+                if let UpdateAction::Defer {
+                    component,
+                    expected,
+                }
+                | UpdateAction::Recover {
+                    component,
+                    expected,
+                }
+                | UpdateAction::Rollback {
+                    component,
+                    expected,
+                } = action
+                {
+                    identifier(expected)?;
+                    if !matches!(
+                        component.as_str(),
+                        "app" | "runtime" | "codex" | "claude" | "cursor"
+                    ) {
+                        return Err("unknown update component".into());
+                    }
+                }
+            }
+            Command::Settings { target, action } => {
+                if target.task_id != "main" {
+                    return Err("settings require the main conversation".into());
+                }
+                match action {
+                    SettingsAction::Usage { days, cursor_csv } => {
+                        if !(1..=365).contains(days) {
+                            return Err("invalid usage interval".into());
+                        }
+                        if let Some(path) = cursor_csv {
+                            absolute_path(path)?;
+                        }
+                    }
+                    SettingsAction::ImportSkill { path }
+                    | SettingsAction::InspectLegacy { path } => absolute_path(path)?,
+                    SettingsAction::ImportLegacy { path, digest } => {
+                        absolute_path(path)?;
+                        archive_digest(digest)?;
+                    }
+                    SettingsAction::RollbackLegacy { digest }
+                    | SettingsAction::LegacyStatus { digest } => archive_digest(digest)?,
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
         Ok(())
     }
+}
+
+fn archive_digest(value: &str) -> Result<(), String> {
+    if value.len() != 64
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return Err("invalid archive digest".into());
+    }
+    Ok(())
+}
+
+fn absolute_path(value: &str) -> Result<(), String> {
+    if !Path::new(value).is_absolute() || value.contains('\0') {
+        return Err("expected an absolute path".into());
+    }
+    Ok(())
+}
+
+fn nonempty(text: &str) -> Result<(), String> {
+    if text.trim().is_empty() {
+        return Err("empty text".into());
+    }
+    Ok(())
 }
 
 fn identifier(value: &str) -> Result<(), String> {
