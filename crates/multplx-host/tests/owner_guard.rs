@@ -1,0 +1,298 @@
+//! Real private pipes and controlled child processes only.
+use std::path::Path;
+
+use std::io::{self, BufRead, ErrorKind, Read, Write};
+use std::process::{self, Command, Stdio};
+use std::sync::{Arc, atomic::AtomicBool};
+use std::time::{Duration, Instant};
+use std::{env, fs, thread};
+
+use multplx_core::process::SystemProcessProbe;
+use multplx_host::owner::Guard;
+use sha2::{Digest, Sha256};
+
+const MAX: usize = 1 << 20;
+const TIMEOUT: Duration = Duration::from_secs(3);
+
+fn binary() -> &'static Path {
+    Path::new(env!("CARGO_BIN_EXE_multplx-host"))
+}
+fn cat() -> Command {
+    let mut cmd = Command::new("/bin/cat");
+    cmd.current_dir("/").env_clear();
+    cmd
+}
+
+#[test]
+fn ready_gate_and_park() {
+    let mut guard = Guard::spawn_with(binary(), cat()).unwrap();
+    assert_eq!(
+        guard.send(b"first").unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    guard.ready().unwrap();
+    guard.send(b"second").unwrap();
+    assert_eq!(
+        guard.recv(Duration::from_secs(1)).unwrap().unwrap(),
+        b"second"
+    );
+    let status = guard.park().unwrap();
+    assert_eq!(status.process, *guard.proof());
+    assert_eq!(status.code, Some(0));
+    assert!(status.output_closed);
+    assert_eq!(guard.stop().unwrap(), status);
+}
+
+fn peer(role: &str, dir: &Path) -> Command {
+    let mut cmd = Command::new(env::current_exe().unwrap());
+    cmd.args(["--exact", "owner_loss", "--nocapture", "--quiet"])
+        .env_clear()
+        .env("MULTPLX_GUARD_TEST_ROLE", role)
+        .current_dir(dir);
+    cmd
+}
+
+fn opened(role: &str, dir: &Path) -> Guard {
+    let mut guard = Guard::spawn_with(binary(), peer(role, dir)).unwrap();
+    guard.ready().unwrap();
+    // Discard only the Rust test harness prologue in this fixture.
+    for _ in 0..6 {
+        if guard.recv(TIMEOUT).unwrap().unwrap() == b"peer-ready" {
+            return guard;
+        }
+    }
+    panic!("test peer never acknowledged startup")
+}
+
+fn wait_file(path: &Path) {
+    let start = Instant::now();
+    while !path.is_file() {
+        assert!(start.elapsed() < TIMEOUT, "missing {}", path.display());
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+// Invoke this test recursively as several controlled peers. No external
+// language interpreter, terminal, shell or provider enters the process tree.
+#[test]
+fn owner_loss() {
+    match env::var("MULTPLX_GUARD_TEST_ROLE").as_deref() {
+        Ok("host") => {
+            let _guard = opened("eof", &env::current_dir().unwrap());
+            process::exit(23); // Abrupt host exit, bypassing all Drops.
+        }
+        Ok("stubborn") => {
+            signal_hook::flag::register(
+                signal_hook::consts::SIGTERM,
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap();
+            println!("peer-ready");
+            thread::sleep(Duration::from_secs(10));
+        }
+        Ok("eof" | "orphan") => {
+            if env::var("MULTPLX_GUARD_TEST_ROLE").unwrap() == "orphan" {
+                // Keep only provider stdout alive after the direct child
+                // exits. The guard must never signal this separate session.
+                let mut escaped = peer("escaped", &env::current_dir().unwrap());
+                drop(escaped.stdin(Stdio::null()).spawn().unwrap());
+                wait_file(Path::new("escaped-live"));
+            }
+            println!("peer-ready");
+            let mut input = vec![];
+            io::stdin().read_to_end(&mut input).unwrap();
+            fs::write("eof", &input).unwrap();
+            println!("late-report");
+        }
+        Ok("escaped") => {
+            rustix::process::setsid().unwrap();
+            fs::write("escaped-live", b"").unwrap();
+            wait_file(Path::new("release"));
+            fs::write("escaped-done", b"").unwrap();
+        }
+        Ok("huge") => {
+            println!("peer-ready");
+            io::stdout().write_all(&vec![b'x'; MAX + 1]).unwrap();
+        }
+        Ok("split") => {
+            println!("peer-ready");
+            print!("first");
+            io::stdout().flush().unwrap();
+            let mut line = String::new();
+            io::stdin().read_line(&mut line).unwrap();
+            println!("-last");
+        }
+        _ => {
+            let dir = tempfile::tempdir().unwrap();
+            let status = peer("host", dir.path())
+                .stdout(Stdio::null())
+                .status()
+                .unwrap();
+            assert_eq!(status.code(), Some(23));
+            wait_file(&dir.path().join("eof"));
+            assert_eq!(fs::read(dir.path().join("eof")).unwrap(), b"");
+            return;
+        }
+    }
+    process::exit(0)
+}
+
+#[test]
+fn guard_death_does_not_fabricate_an_exit_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut guard = Command::new(binary())
+        .arg("--execution-guard")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env_clear()
+        .spawn()
+        .unwrap();
+    let spec = serde_json::json!({
+        "executable":env::current_exe().unwrap(), "launch_id":"a".repeat(64),
+        "cwd":dir.path(), "args":["--exact","owner_loss","--nocapture","--quiet"],
+        "env":[["MULTPLX_GUARD_TEST_ROLE","eof"]]
+    });
+    writeln!(guard.stdin.as_mut().unwrap(), "{spec}").unwrap();
+    let mut receipts = io::BufReader::new(guard.stderr.take().unwrap()).lines();
+    assert!(receipts.next().unwrap().unwrap().contains("Bound"));
+    let mut output = io::BufReader::new(guard.stdout.take().unwrap()).lines();
+    assert!(
+        output
+            .by_ref()
+            .take(6)
+            .any(|line| line.unwrap() == "peer-ready")
+    );
+    guard.kill().unwrap();
+    assert!(!guard.wait().unwrap().success());
+    assert!(receipts.next().is_none());
+    wait_file(&dir.path().join("eof"));
+}
+
+#[test]
+fn escaped_output_does_not_delay_exit_or_inherit_control() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut guard = opened("orphan", dir.path());
+    let proof = guard.stop().unwrap();
+    assert_eq!(proof.code, Some(0));
+    assert!(!proof.output_closed);
+    assert!(dir.path().join("eof").exists());
+    fs::write(dir.path().join("release"), b"").unwrap();
+    wait_file(&dir.path().join("escaped-done"));
+}
+
+#[test]
+fn stalled_reader_does_not_block_a_sibling_or_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut stalled = opened("stubborn", dir.path());
+    let mut sibling = Guard::spawn_with(binary(), cat()).unwrap();
+    sibling.ready().unwrap();
+    let stalled = thread::spawn(move || {
+        assert!(stalled.send(&vec![b'x'; MAX]).is_err());
+        assert!(stalled.send(b"never replay").is_err());
+        let exit = stalled.stop().unwrap();
+        assert!(exit.escalated);
+        assert_eq!(exit.signal, Some(signal_hook::consts::SIGKILL));
+    });
+    sibling.send(b"still alive").unwrap();
+    assert_eq!(sibling.recv(TIMEOUT).unwrap().unwrap(), b"still alive");
+    stalled.join().unwrap();
+    sibling.send(b"after stop").unwrap();
+    assert_eq!(sibling.recv(TIMEOUT).unwrap().unwrap(), b"after stop");
+    assert_eq!(sibling.stop().unwrap().code, Some(0));
+}
+
+#[test]
+fn close_preserves_late_report_and_exact_wait_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut guard = opened("eof", dir.path());
+    assert!(guard.try_exit().unwrap().is_none());
+    guard.send(b"one").unwrap();
+    guard.close_stdin().unwrap();
+    assert!(guard.close_stdin().is_err());
+    assert!(guard.send(b"two").is_err());
+    assert_eq!(guard.recv(TIMEOUT).unwrap().unwrap(), b"late-report");
+    assert_eq!(
+        guard.recv(TIMEOUT).unwrap_err().kind(),
+        ErrorKind::UnexpectedEof
+    );
+    assert_eq!(fs::read(dir.path().join("eof")).unwrap(), b"one\n");
+    let proof = guard.try_exit().unwrap().unwrap();
+    assert_eq!(proof.code, Some(0));
+    assert_eq!(guard.stop().unwrap(), proof);
+}
+
+#[test]
+fn slow_split_and_oversized_reports_are_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut guard = opened("split", dir.path());
+    assert_eq!(guard.recv(Duration::from_millis(30)).unwrap(), None);
+    guard.send(b"release").unwrap();
+    assert_eq!(guard.recv(TIMEOUT).unwrap().unwrap(), b"first-last");
+    guard.stop().unwrap();
+    let mut huge = opened("huge", dir.path());
+    assert_eq!(
+        huge.recv(TIMEOUT).unwrap_err().kind(),
+        ErrorKind::InvalidData
+    );
+    assert!(huge.send(b"bad").is_err());
+    huge.stop().unwrap();
+}
+
+#[test]
+fn verified_digest_lifetimes_and_full_duplex_frames() {
+    let digest = format!("{:x}", Sha256::digest(fs::read("/bin/cat").unwrap()));
+    assert!(Guard::spawn_verified(binary(), cat(), "deadbeef").is_err());
+    let mut guard = Guard::spawn_verified(binary(), cat(), &digest).unwrap();
+    let proof = guard.proof();
+    let kernel = SystemProcessProbe::default();
+    assert_eq!(
+        proof.guard_lifetime,
+        kernel.launch_identity(proof.guard_pid).unwrap().marker
+    );
+    assert_eq!(
+        proof.child_lifetime,
+        kernel.launch_identity(proof.child_pid).unwrap().marker
+    );
+    assert_eq!(proof.launch_id.len(), 64);
+    assert!(guard.recv(Duration::ZERO).is_err());
+    assert!(guard.close_stdin().is_err());
+    guard.ready().unwrap();
+    assert!(guard.ready().is_err());
+    assert!(guard.send(b"first\nsecond").is_err());
+    assert!(guard.send(&[0xff]).is_err());
+    assert!(guard.send(&vec![b'x'; MAX + 1]).is_err());
+    let bytes = vec![b'x'; MAX];
+    guard.send(&bytes).unwrap();
+    assert_eq!(guard.recv(TIMEOUT).unwrap().unwrap().len(), MAX);
+    guard.stop().unwrap();
+    assert!(guard.send(b"stale").is_err());
+}
+
+#[test]
+fn changing_the_installation_fences_input_without_signalling_the_owned_peer() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("provider");
+    symlink("/bin/cat", &image).unwrap();
+    let mut provider = Command::new(&image);
+    provider.current_dir(dir.path());
+    let mut guard = Guard::spawn_with(binary(), provider).unwrap();
+    guard.ready().unwrap();
+    guard.send(b"previous").unwrap();
+    fs::remove_file(&image).unwrap();
+    symlink("/bin/echo", &image).unwrap();
+    assert_eq!(
+        guard.send(b"after").unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    assert_eq!(guard.recv(TIMEOUT).unwrap().unwrap(), b"previous");
+    assert!(guard.recv(Duration::from_millis(20)).unwrap().is_none());
+    assert!(guard.try_exit().unwrap().is_none());
+    fs::remove_file(&image).unwrap();
+    symlink("/bin/cat", &image).unwrap();
+    assert!(guard.send(b"reverted").is_err());
+    let exit = guard.stop().unwrap();
+    assert_eq!(exit.code, Some(0));
+    assert!(!exit.escalated);
+}
