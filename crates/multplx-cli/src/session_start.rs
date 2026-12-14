@@ -374,7 +374,7 @@ fn state_digest(output: &mut String, paths: &Paths, status_limit: usize) {
                 }
             };
             let target = window.clone();
-            let state = if multplx_backend::facade::BackendName::parse(&backend).is_err() {
+            let state = if multplx_backend::facade::backend_from_metadata(&raw).is_err() {
                 "unknown (unsupported backend)"
             } else if endpoint_alive(&backend, &target, &id) {
                 "alive"

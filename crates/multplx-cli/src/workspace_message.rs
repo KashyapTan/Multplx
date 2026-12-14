@@ -398,6 +398,7 @@ fn recorded_input_owner(
         .as_deref()
         .ok_or("task has no recorded terminal endpoint")?;
     let backend = &task.runtime.provider;
+    let name = BackendName::parse(backend).map_err(|e| e.to_string())?;
     let field = |key: &str| -> Result<Option<&str>, String> {
         let mut values = raw
             .lines()
@@ -422,8 +423,7 @@ fn recorded_input_owner(
         .map(Path::new)
         .ok_or("task has no recorded launch directory")?;
     let owner = launch_owner(state, task, harness, launch_dir, authority, probe)?;
-    let backend = BackendName::parse(backend).map_err(|e| e.to_string())?;
-    let target = BackendTarget::new(backend, endpoint, None).map_err(|e| e.to_string())?;
+    let target = BackendTarget::new(name, endpoint, None).map_err(|e| e.to_string())?;
     if !owns_foreground(&owner, harness, probe) {
         return Err("the selected agent no longer owns its terminal's foreground input".into());
     }

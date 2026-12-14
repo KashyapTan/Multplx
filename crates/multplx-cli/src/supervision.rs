@@ -357,7 +357,7 @@ fn recorded_windows(state: &Path) -> Vec<RecordedWindow> {
             let text = fs::read_to_string(&path).ok()?;
             let endpoint =
                 metadata_value(&text, "window").or_else(|| metadata_value(&text, "terminal"))?;
-            let backend = multplx_backend::facade::backend_of_meta(&path).ok()?;
+            let backend = multplx_backend::facade::backend_from_metadata(&text).ok()?;
             Some(RecordedWindow {
                 task,
                 endpoint,
@@ -4350,6 +4350,9 @@ pub(crate) fn supervise_daemon(
                 ),
                 _ => return false,
             };
+        if multplx_backend::facade::reject_legacy_alias(state, &target_text).is_err() {
+            return false;
+        }
         let Ok(target) = BackendTarget::new(backend_name, target_text, None) else {
             return false;
         };

@@ -6097,14 +6097,6 @@ fn check_prior_backend(state: &Path, id: &str) -> Result<(), String> {
     }
     if path.is_file() {
         multplx_backend::facade::backend_of_meta(&path).map_err(|e| e.to_string())?;
-        if let Ok(raw) = fs::read_to_string(&path)
-            && let Ok(task) = multplx_domain::lifecycle::subagent_model::read_meta(id, &raw)
-            && task.runtime.provider == "herdr"
-        {
-            return Err(format!(
-                "unsupported legacy execution for {id}. Task retained"
-            ));
-        }
     }
     Ok(())
 }
@@ -7848,6 +7840,11 @@ fn run_config_push(args: &[OsString]) -> i32 {
     let mut seen = std::collections::BTreeSet::new();
     let mut failed = false;
     for (id, raw_home, metadata) in records {
+        if let Err(error) = check_prior_backend(&state, &id) {
+            eprintln!("standing agent {id}: skipped - {error}");
+            failed = true;
+            continue;
+        }
         if raw_home.is_empty() {
             println!(
                 "standing agent {id}: skipped - no home= in {} and no registry home",

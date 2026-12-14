@@ -722,7 +722,7 @@ fn daemon_liveness_with(
         } else {
             &backend_text
         };
-        let Ok(backend_name) = multplx_backend::facade::backend_of_meta(&meta) else {
+        let Ok(backend_name) = multplx_backend::facade::backend_from_metadata(&raw) else {
             output.push_str(&format!("AGENT_LIVENESS: standing agent {id}: skipped: agent recovery classifier unverified (backend={backend_text}) unsupported backend\n"));
             continue;
         };
