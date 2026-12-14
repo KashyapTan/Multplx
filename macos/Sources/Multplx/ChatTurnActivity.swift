@@ -27,16 +27,6 @@ struct ChatTurnActivity: Identifiable, Equatable {
 }
 
 extension ChatActivityStatus {
-    static func provider(_ raw: Any?, fallback: Self = .unknown) -> Self {
-        switch raw as? String {
-        case "running", "started", "in_progress", "inProgress": .running
-        case "completed", "success", "stop", "end_turn", "finished": .completed
-        case "failed", "error", "declined", "denied": .failed
-        case "interrupted", "aborted", "cancelled", "canceled": .interrupted
-        default: fallback
-        }
-    }
-
     var terminal: Bool { self != .running && self != .waiting && self != .unknown }
 }
 
@@ -57,23 +47,6 @@ enum ActivityText {
         return value.utf8.count > 8_192 ? prefix + "\n…" : prefix
     }
 
-    static func content(_ value: Any?) -> String? {
-        if let text = value as? String { return clean(text) }
-        guard let blocks = value as? [ChatObject] else { return nil }
-        return clean(blocks.prefix(16).compactMap { block -> String? in
-            guard let type = block["type"] as? String, ["text", "input_text", "output_text", "inputText"].contains(type)
-            else { return nil }
-            return clean(block["text"] as? String)
-        }.joined(separator: "\n"))
-    }
-
-    static func object(_ value: Any?) -> ChatObject {
-        if let object = value as? ChatObject { return object }
-        guard let text = value as? String, text.utf8.count <= 64 * 1024,
-              let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? ChatObject else { return [:] }
-        return object
-    }
-
     static func elapsed(_ start: Date?, _ end: Date?) -> Int? {
         guard let start, let end, end >= start else { return nil }
         return Int(exactly: (end.timeIntervalSince(start) * 1_000).rounded())
@@ -81,27 +54,6 @@ enum ActivityText {
 }
 
 extension ChatActivityEntry {
-    static func call(id: String, name: String, arguments: ChatObject, status: ChatActivityStatus,
-                     startedAt: Date?) -> Self {
-        let command = arguments["command"] as? String ?? arguments["cmd"] as? String
-            ?? (arguments["command"] as? [String])?.joined(separator: " ")
-        let tool = name.split(separator: ".").last?.lowercased() ?? ""
-        let kind: Kind
-        if ["bash", "shell", "exec_command", "shell_command", "run_terminal_cmd", "commandexecution"].contains(tool) {
-            kind = .command
-        } else if ["agent", "task", "subagent", "spawn_agent", "spawnagent", "wait_agent", "send_message",
-                   "resume_agent", "close_agent", "list_agents", "interrupt_agent", "followup_task"].contains(tool) {
-            kind = .agent
-        } else {
-            kind = .tool
-        }
-        let keys = kind == .agent ? ["agent_name", "agent", "subagent_type", "task_name", "description", "target"]
-            : ["path", "file_path", "filePath", "query", "pattern", "description"]
-        let detail = kind == .command ? command : keys.compactMap { arguments[$0] as? String }.first
-        return Self(id: id, kind: kind, title: ActivityText.clean(name) ?? "Tool",
-                    detail: ActivityText.clean(detail), status: status, startedAt: startedAt)
-    }
-
     mutating func update(with next: Self) {
         if status.terminal && next.status == .running { return }
         let start = startedAt ?? next.startedAt
@@ -150,32 +102,5 @@ extension ChatTurnActivity {
 
     var row: ChatMessage {
         ChatMessage(id: "activity:\(id)", role: .assistant, text: "", timestamp: startedAt, activity: self, turnID: id)
-    }
-
-    // Keep the original assistant item IDs for history metadata, replay and
-    // scroll anchors. A work-only turn has a stable row even without an answer.
-    static func project(_ rows: [ChatMessage]) -> [ChatMessage] {
-        var work = [String: Self]()
-        var answers = [String: String]()
-        for row in rows where row.role == .assistant {
-            if let activity = row.activity {
-                work[activity.id] = activity
-            } else if let id = row.turnID {
-                answers[id] = row.id
-            }
-        }
-        guard !work.isEmpty else { return rows }
-        return rows.compactMap { row in
-            guard let id = row.turnID, let activity = work[id] else { return row }
-            if row.activity != nil {
-                guard answers[id] == nil, !activity.entries.isEmpty || [.failed, .interrupted].contains(activity.status) else { return nil }
-                return row
-            }
-            var message = row
-            if answers[id] == row.id, !activity.entries.isEmpty || [.failed, .interrupted].contains(activity.status) {
-                message.activity = activity
-            }
-            return message
-        }
     }
 }

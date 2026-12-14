@@ -12,7 +12,7 @@ private struct DraftProbe: View {
     }
 }
 
-extension NativeSessionTests {
+@Suite(.serialized) struct ChatRowInteractionTests {
     @Test @MainActor func chatRowsKeepExpandedWorkAndDraftWhenAnotherTurnArrives() async throws {
         var work = ChatTurnActivity.begin("build", at: nil)
         work.add(.init(id: "tool", kind: .command, title: "Command", detail: "swift test",

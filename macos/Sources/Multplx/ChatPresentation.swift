@@ -374,21 +374,6 @@ extension ChatMessageRows where Actions == EmptyView {
     }
 }
 
-struct ChatImageCount: View {
-    let count: Int
-
-    var body: some View {
-        if count > 0 {
-            AstraLabel(count == 1 ? "Image" : "\(count) images", icon: "image")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(.primary.opacity(0.06), in: Capsule())
-        }
-    }
-}
-
 private struct ChatMessageView<Actions: View>: View {
     let group: ChatMessageGroup
     let assistant: String
@@ -428,7 +413,6 @@ private struct ChatMessageView<Actions: View>: View {
                 if !message.attachments.isEmpty {
                     AttachmentRow(attachments: message.attachments)
                 }
-                ChatImageCount(count: message.historicalImages.count)
             }
             .padding(.horizontal, isUser ? 20 : 0)
             .padding(.vertical, isUser ? 16 : 3)
@@ -454,6 +438,10 @@ private struct ChatMessageView<Actions: View>: View {
 
     private var footer: some View {
         HStack(spacing: 8) {
+            if let status = message.status {
+                Text(verbatim: status.capitalized)
+                    .font(.system(size: 12)).accessibilityIdentifier("chat-message-status")
+            }
             if isUser {
                 timestamp
                 actions()

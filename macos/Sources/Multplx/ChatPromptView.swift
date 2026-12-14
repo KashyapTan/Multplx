@@ -1,91 +1,77 @@
 import SwiftUI
 
 struct ChatPromptView: View {
-    let prompt: ChatPrompt
+    let question: NativeQuestion
+    let agent: NativeAgent
     @ObservedObject var controller: ChatController
-    let openConsole: () -> Void
-    @State private var answers: [String: String] = [:]
-    @State private var customAnswers: Set<String> = []
-
-    private var icon: String {
-        switch prompt.kind {
-        case .approval: "shield-check"
-        case .questions: "circle-help"
-        case .console: "square-terminal"
-        }
-    }
+    @State private var answer = ""
+    @State private var error: String?
+    @State private var uncertain = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            AstraLabel(prompt.title, icon: icon).font(.system(size: 14, weight: .semibold))
-                .accessibilityAddTraits(.isHeader)
-            if let detail = prompt.detail, !detail.isEmpty {
-                ViewThatFits(in: .vertical) {
-                    detailText(detail).fixedSize(horizontal: false, vertical: true)
-                    ScrollView { detailText(detail) }
-                }.frame(maxHeight: 138)
+        VStack(alignment: .leading, spacing: 10) {
+            Text(verbatim: "\(agent.name) · \(agent.provider.capitalized) · Brief \(question.target.revision)")
+                .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            Text(verbatim: question.text)
+                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            if let error {
+                Text(verbatim: error).font(.callout).foregroundStyle(.orange).textSelection(.enabled)
             }
-            switch prompt.kind {
-            case .approval(let allowsAccept):
+            if question.status != "pending" || uncertain {
                 HStack {
-                    Spacer()
-                    Button("Decline") { controller.resolve(prompt, approve: false) }
-                    if allowsAccept {
-                        Button("Approve Once") { controller.resolve(prompt, approve: true) }
-                            .buttonStyle(AstraButtonStyle(primary: true))
-                    } else {
-                        Button("Review in Console", action: openConsole)
-                    }
-                }
-            case .questions(let questions):
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(questions) { question in
-                            Text(verbatim: question.text).font(.system(size: 14))
-                            ForEach(question.choices) { choice in
-                                let selected = answers[question.id] == choice.label && !customAnswers.contains(question.id)
-                                Button {
-                                    customAnswers.remove(question.id)
-                                    answers[question.id] = choice.label
-                                } label: {
-                                    AstraLabel(choice.label, icon: selected ? "circle-dot" : "circle")
-                                        .padding(7).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .astraSelection(selected)
-                                .accessibilityAddTraits(selected ? .isSelected : [])
-                                .help(choice.detail)
-                            }
-                            if question.allowsOther {
-                                let binding = Binding(get: { customAnswers.contains(question.id) ? answers[question.id] ?? "" : "" },
-                                    set: { value in customAnswers.insert(question.id); answers[question.id] = value })
-                                if question.isSecret {
-                                    SecureField("Answer", text: binding).astraField()
-                                } else {
-                                    TextField(question.choices.isEmpty ? "Answer" : "Other answer", text: binding).astraField()
-                                }
+                    Text(uncertain ? "Delivery unconfirmed" : question.status.capitalized)
+                    Button("Check delivery") {
+                        Task {
+                            await controller.refresh()
+                            if controller.isReady && controller.snapshot?.questions.contains(question) == true {
+                                uncertain = false
+                                error = nil
                             }
                         }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
-                .frame(maxHeight: 150)
-                Button("Send Answers") { controller.resolve(prompt, answers: answers) }
-                    .buttonStyle(AstraButtonStyle(primary: true))
-                    .disabled(questions.contains { answers[$0.id]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false })
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            case .console:
-                Button("Review in Console", action: openConsole)
+            } else {
+                controls.disabled(!controller.canManageQueue(question.target))
             }
         }
-        .buttonStyle(AstraButtonStyle())
-        .foregroundStyle(AstraStyle.text)
-        .padding(16)
+        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .astraCard(radius: 14)
+        .astraCard()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat-prompt")
+        .onAppear { answer = controller.replyDraft(for: question) }
+        .onChange(of: answer) { _, text in controller.saveReplyDraft(text, for: question) }
     }
 
-    private func detailText(_ detail: String) -> some View {
-        Text(verbatim: detail).font(.system(size: 12, design: .monospaced))
-            .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+    @ViewBuilder private var controls: some View {
+        if question.kind == "permission" {
+            HStack {
+                Button("Decline") { submit { try await controller.decide(question, allow: false) } }
+                    .accessibilityIdentifier("chat-decline")
+                Button("Allow") { submit { try await controller.decide(question, allow: true) } }
+                    .accessibilityIdentifier("chat-allow")
+            }
+            .buttonStyle(AstraButtonStyle())
+        } else {
+            HStack {
+                TextField("Your answer", text: $answer, axis: .vertical)
+                    .lineLimit(1...5).accessibilityIdentifier("chat-answer-field")
+                Button("Answer") { submit { try await controller.answer(question, text: answer) } }
+                    .buttonStyle(AstraButtonStyle(primary: true))
+                    .disabled(answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("chat-answer")
+            }
+        }
+    }
+
+    private func submit(_ operation: @escaping @MainActor () async throws -> Void) {
+        error = nil
+        Task {
+            do { try await operation() }
+            catch {
+                self.error = error.localizedDescription
+                uncertain = (error as? ChatFailure)?.isDeliveryUnconfirmed == true
+            }
+        }
     }
 }

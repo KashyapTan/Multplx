@@ -119,7 +119,7 @@ struct ChatSidebar: View {
     private func agentRow(_ row: ChatSidebarRow) -> some View {
         let node = row.node
         let task = node.task
-        let canRead = task?.chatRoute != nil || task?.provider?.lowercased().contains("codex") == true
+        let canRead = task?.nativeTarget != nil
         let hasQuestion = node.attention.contains { $0.kind == .question }
         return HStack(spacing: 0) {
             Button {

@@ -3,16 +3,11 @@ import SwiftUI
 struct WorkerChatTarget: Identifiable {
     let task: PortfolioTask
     let statePath: String?
-
     var id: String { task.id }
-    var worker: ChatWorker {
-        ChatWorker(id: id, title: task.title, status: task.statusLabel, provider: task.provider,
-                   statePath: task.ownerState ?? task.ownerHome.map { $0 + "/state" } ?? statePath, taskID: task.taskID)
-    }
 }
 
-/// A primary-chat deep link may interrupt a worker draft. Keep its composer mounted
-/// with its original attempt and recipient until the user returns to it.
+/// Drafts belong to the controller's per-assignment shelf. Changing the
+/// displayed conversation neither submits a draft nor changes its recipient.
 struct ChatSelection {
     private(set) var worker: WorkerChatTarget?
     private(set) var showingWorker = false
@@ -21,27 +16,15 @@ struct ChatSelection {
 
     mutating func showPrimary() {
         showingWorker = false
-        if !hasWorkerDraft { worker = nil }
+        worker = nil
     }
 
+    @discardableResult
     mutating func select(_ target: WorkerChatTarget) -> Bool {
-        if worker?.id != target.id {
-            guard !hasWorkerDraft else { return false }
-            worker = target
-        }
+        guard target.task.nativeTarget != nil else { return false }
+        worker = target
         showingWorker = true
         return true
-    }
-}
-
-extension View {
-    /// Keep drafts and provider sessions mounted, but expose only the active conversation to VoiceOver.
-    func conversationLayer(visible: Bool) -> some View {
-        opacity(visible ? 1 : 0)
-            .allowsHitTesting(visible)
-            .disabled(!visible)
-            .accessibilityElement(children: .contain)
-            .accessibilityHidden(!visible)
     }
 }
 
@@ -62,317 +45,75 @@ struct ChatView: View {
     var providerConnections: ProviderConnections?
     var settingsEnvironment = PortfolioRuntime.environment
     @Environment(\.openModelSettings) private var openModelSettings
-    @State private var newTask: GraphComposeRequest?
-    @State private var blockedSwitch = false
-
     @Environment(\.displayScale) private var displayScale
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var console: ConsolePresentation?
+    @State private var newTask = false
+
     private var worker: WorkerChatTarget? { selection.selectedWorker }
-    private var hasAnyDraft: Bool { hasDraft || selection.hasWorkerDraft }
-    @State private var chosenHarness: ChatHarness?
-    @State private var newChatConfirmation: ChatController.NewChatConfirmation?
-    @State private var newChatUnavailable: String?
 
-    private var selectedHarness: ChatHarness? {
-        if let chosenHarness, controller.detectedHarnesses.contains(chosenHarness) { return chosenHarness }
-        return controller.suggestedHarness
-    }
-
-    private var nextProvider: ChatHarness { controller.preferredModel?.harness ?? .codex }
-
-    private struct ConsolePresentation: Identifiable {
-        let id = UUID()
-        let text: String?
-        var existingOnly = false
+    private var selected: NativeAgent? {
+        guard let worker else { return controller.main }
+        return worker.task.nativeTarget.flatMap(controller.agent)
     }
 
     var body: some View {
         HStack(spacing: 0) {
-            if sidebarVisible {
-                workerSidebar
-            }
+            if sidebarVisible { workerSidebar }
             VStack(spacing: 0) {
-                conversationHeaderRow
-                ZStack {
-                    // Preserve the primary draft and the provider's live terminal when reading a worker.
-                    VStack(spacing: 0) {
-                        if let provider = controller.inlineProvider {
-                            ProviderConsole(controller: controller, provider: provider).id(provider)
-                        } else {
-                            nativeConversation
-                        }
+                header
+                if worker != nil && selected == nil {
+                    ContentUnavailableView("Assignment changed", systemImage: "person.crop.circle.badge.exclamationmark",
+                                           description: Text("Select the current assignment in Agents to continue."))
+                } else {
+                    NativeChatConversation(controller: controller, agent: selected, writable: true,
+                                           connections: providerConnections) { changed in
+                        if worker == nil { hasDraft = changed }
+                        else { selection.hasWorkerDraft = changed }
                     }
-                    .conversationLayer(visible: worker == nil)
-                    if let target = selection.worker {
-                        WorkerConversation(controller: controller, target: target, onSend: onWorkerMessage,
-                                           hasDraft: $selection.hasWorkerDraft)
-                            .id(target.id)
-                            .conversationLayer(visible: worker != nil)
-                    }
+                    .id(selected?.id ?? "main")
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .onChange(of: controller.preferredModel) { _, _ in chosenHarness = nil }
-        .modifier(ChatSessionPickerHost(active: isSelected && worker == nil))
         .background(AstraStyle.base)
         .foregroundStyle(AstraStyle.text)
-        .sheet(item: $console) { panel in
-            EmbeddedConsole(controller: controller, initialText: panel.text, existingOnly: panel.existingOnly)
-        }
-        .sheet(item: $newTask) { request in
-            if let snapshot, let onWorkerMessage {
-                GraphComposeSheet(request: request, workspaceHome: snapshot.home, onSend: onWorkerMessage)
-            }
-        }
-        .alert("Finish your agent message", isPresented: $blockedSwitch) {
-            Button("OK", role: .cancel) { }
-        } message: {
-            Text(MessageComposer.draftChangeMessage)
-        }
-        .alert("Start a new chat?", isPresented: Binding(presenting: $newChatConfirmation),
-               presenting: newChatConfirmation) { request in
-            Button("Start New Chat") {
-                guard !hasAnyDraft else { newChatUnavailable = MessageComposer.draftChangeMessage; return }
-                controller.confirmNewChat(request)
-            }
-            Button("Cancel", role: .cancel) { }
-        } message: { request in
-            let destination = request.preferred?.description ?? request.provider.displayName
-            Text("The current Codex conversation is saved in history. Multplx will end its idle session and start a new chat with \(destination).")
-        }
-        .alert("New Chat", isPresented: Binding(presenting: $newChatUnavailable),
-               presenting: newChatUnavailable) { _ in
-            if !hasAnyDraft && controller.managedConversation == nil && controller.primaryProvider != nil {
-                Button("Open Console") { console = ConsolePresentation(text: nil, existingOnly: true) }
-            }
-            Button("OK", role: .cancel) { }
-        } message: { reason in
-            Text(reason)
-        }
+        .sheet(isPresented: $newTask) { TaskCreationSheet() }
     }
 
-    @ViewBuilder private var nativeConversation: some View {
-        PrimaryTranscript(controller: controller) { emptyConversation }
-        if let error = controller.error {
-            AstraLabel(error, icon: "circle-alert")
-                .font(.callout)
-                .foregroundStyle(Color.orange)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .chatConversationColumn()
-                .padding(.bottom, 10)
-                .textSelection(.enabled)
-        }
-        if let prompt = controller.pendingPrompts.first {
-            ChatPromptView(prompt: prompt, controller: controller) { openConsole() }
-                .id(prompt.id)
-                .chatConversationColumn()
-                .padding(.bottom, 12)
-        } else if controller.needsNativeInput {
-            Button("Review in Console") { openConsole() }.buttonStyle(AstraButtonStyle())
-                .padding(.bottom, 12)
-        }
-        let showActivity = ChatActivityIndicator.shouldShow(
-            active: controller.showsTurnActivity, primaryVisible: isSelected && worker == nil, reduceMotion: reduceMotion
-        )
-        VStack(spacing: 0) {
-            if showActivity {
-                ChatActivityIndicator()
-                    .padding(.bottom, 9.5)
-                    .transition(.identity)
-            }
-            composer
-        }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: showActivity)
-    }
-
-    private var conversationHeaderRow: some View {
-        conversationHeader
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: WorkspaceToolbarLayout.chatHeaderHeight)
-            .padding(.bottom, 1 / displayScale)
-            .background(AstraStyle.card, ignoresSafeAreaEdges: [])
-    }
-
-    private var conversationHeader: some View {
+    private var header: some View {
         HStack(spacing: 12) {
-            conversationIdentity
+            Text(verbatim: selected?.name ?? worker?.task.title ?? "Orchestrator")
+                .font(.system(size: 19, weight: .semibold)).tracking(-0.45).lineLimit(1)
+            if let agent = selected {
+                HStack(spacing: 6) {
+                    Circle().frame(width: 6, height: 6)
+                    Text(verbatim: "\(agent.provider.capitalized) · \(agent.portfolioLabel)")
+                    if let model = agent.actualModel { Text(verbatim: "· " + model) }
+                    else if let requested = agent.requestedModel { Text(verbatim: "· Requested " + requested) }
+                }
+                .font(.system(size: 12)).foregroundStyle(AstraStyle.muted).lineLimit(1)
+                .help("Requested model · \(agent.requestedModel ?? "Account default")\nEffective model · \(agent.actualModel ?? "Awaiting provider confirmation")")
+            }
             Spacer(minLength: 0)
             if let worker {
-                if !controller.pendingPrompts.isEmpty || controller.needsNativeInput || controller.error != nil {
-                    Button("Review orchestrator") { selection.showPrimary() }.buttonStyle(AstraButtonStyle())
-                }
                 Button("Open task details") { onWorker(worker.id) }.buttonStyle(AstraButtonStyle())
-                Button("Done") { selectWorker(nil) }.buttonStyle(AstraButtonStyle())
-            } else {
-                if let target = selection.worker, selection.hasWorkerDraft {
-                    Button("Return to agent draft") { selectWorker(target) }
-                        .buttonStyle(AstraButtonStyle())
-                        .help(target.task.title)
+                Button("Done") { selection.showPrimary() }.buttonStyle(AstraButtonStyle())
+            } else if let openModelSettings {
+                WorkspaceToolbarButton(symbol: "settings", label: "Models and accounts", action: openModelSettings)
+                    .accessibilityIdentifier("chat-model-settings")
+            }
+            if let onHistory {
+                WorkspaceToolbarButton(symbol: "history", label: "Conversation history") {
+                    onHistory(controller.suggestedHarness ?? .codex)
                 }
-                conversationControls
+                .accessibilityIdentifier("chat-history")
             }
         }
         .padding(.leading, ChatLayout.columnInset)
         .padding(.trailing, WorkspaceToolbarLayout.trailingInset)
-    }
-
-    private var conversationIdentity: some View {
-        HStack(spacing: 10) {
-            Text(verbatim: worker?.task.title ?? controller.conversationName ?? "Orchestrator")
-                .font(.system(size: 19, weight: .semibold))
-                .tracking(-0.45)
-                .lineLimit(1)
-            HStack(spacing: 6) {
-                Circle().frame(width: 6, height: 6)
-                if let worker {
-                    Text(verbatim: worker.task.statusLabel)
-                } else if let provider = controller.primaryProvider {
-                    Text("\(provider.displayName) · \(controller.status.label)")
-                } else {
-                    Text(controller.status.label)
-                }
-                if worker == nil && controller.queuedCount > 0 {
-                    Text("· \(controller.queuedCount) queued")
-                }
-            }
-            .font(.system(size: 12)).foregroundStyle(AstraStyle.muted).lineLimit(1)
-        }
-    }
-
-    private var conversationControls: some View {
-        HStack(spacing: 0) {
-            WorkspaceToolbarButton(symbol: "square-terminal", label: "Console", help: "Open the native provider console") {
-                openConsole()
-            }
-            .accessibilityIdentifier("chat-console")
-            .disabled(controller.changingConversation || (controller.status.canStart && !controller.status.hasConsoleRetry))
-            WorkspaceToolbarButton(symbol: "square-pen", label: "New Chat", help: "Start a new conversation",
-                                   action: startNewChat)
-                .accessibilityIdentifier("chat-new")
-                .disabled(controller.changingConversation || controller.status.isStarting ||
-                          (controller.status.canStart && selectedHarness == nil))
-        }
-    }
-
-    private func startNewChat() {
-        if hasAnyDraft {
-            newChatUnavailable = MessageComposer.draftChangeMessage
-        } else if let reason = controller.conversationChangeUnavailable {
-            newChatUnavailable = reason
-        } else if let request = controller.prepareNewChat() {
-            newChatConfirmation = request
-        } else if let selectedHarness {
-            controller.start(provider: selectedHarness)
-        }
-    }
-
-    private var providerPicker: some View {
-        HStack(spacing: 2) {
-            ForEach(ChatHarness.allCases) { harness in
-                let detected = controller.detectedHarnesses.contains(harness)
-                let selected = selectedHarness == harness
-                Button { chosenHarness = harness } label: {
-                    Text(harness.displayName)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(selected ? AstraStyle.text : AstraStyle.muted)
-                        .frame(width: 78, height: 31)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .astraSelection(selected)
-                .disabled(!detected)
-                .help(detected ? "Select \(harness.displayName)" : "\(harness.displayName) CLI not detected")
-                .accessibilityIdentifier("chat-harness-\(harness.rawValue)")
-                .accessibilityValue(detected ? "Detected" : "Not detected")
-                .accessibilityAddTraits(selected ? .isSelected : [])
-            }
-        }
-        .padding(3)
-        .background(AstraStyle.rail, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(AstraStyle.line))
-        .padding(.vertical, 4)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Provider")
-    }
-
-    private var emptyConversation: some View {
-        VStack(spacing: 10) {
-            Image(nsImage: AppBrand.workspaceMark)
-                .renderingMode(.template)
-                .resizable().scaledToFit()
-                .foregroundStyle(.primary)
-                .frame(width: 89)
-                .accessibilityLabel("Multplx Orbit")
-                .accessibilityIdentifier("chat-empty-mark")
-            Text(controller.status.canSend ? "What would you like to work on?" : controller.status.label)
-                .font(.system(size: 23, weight: .semibold))
-            if let detail = controller.status.detail {
-                Text(detail)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 420)
-            }
-            if controller.status.canStart {
-                if controller.detectedHarnesses.isEmpty {
-                    Text("Use Codex, Claude, Cursor or Pi to start a conversation.")
-                        .font(.system(size: 13)).foregroundStyle(AstraStyle.muted)
-                } else {
-                    providerPicker
-                    if let home = controller.home, let providerConnections {
-                        PrimaryModelButton(controller: controller, home: home, connections: providerConnections,
-                                           selected: selectedHarness, environment: settingsEnvironment,
-                                           onSelect: { chosenHarness = nil })
-                    }
-                    HStack(spacing: 10) {
-                        if let onHistory {
-                            Button("Resume Conversation") {
-                                guard let selectedHarness else { return }
-                                // Codex opens a read-only preview first. Its sheet guards the actual resume.
-                                if hasAnyDraft && selectedHarness != .codex {
-                                    newChatUnavailable = MessageComposer.draftChangeMessage
-                                } else {
-                                    onHistory(selectedHarness)
-                                }
-                            }.buttonStyle(AstraButtonStyle())
-                        }
-                        Button("Start Fresh", action: startNewChat).buttonStyle(AstraButtonStyle(primary: true))
-                    }
-                    .disabled(selectedHarness == nil)
-                    .padding(.top, 4)
-                }
-                if let openModelSettings {
-                    Button(controller.detectedHarnesses.isEmpty ? "Connect a provider" : "Manage providers",
-                           action: openModelSettings)
-                        .buttonStyle(AstraButtonStyle(primary: controller.detectedHarnesses.isEmpty))
-                        .accessibilityIdentifier("chat-model-settings")
-                }
-            }
-            HStack {
-                if controller.status.hasConsoleRetry || (!controller.status.canStart && controller.status.needsTerminal) {
-                    Button(controller.status.hasConsoleRetry ? "Retry in Console" : "Open Console") { openConsole() }
-                        .buttonStyle(AstraButtonStyle())
-                }
-            }
-        }
-        .padding(24)
-        .frame(maxWidth: .infinity)
-    }
-
-    private var composer: some View {
-        MessageComposer(
-            placeholder: "Message the orchestrator", editorID: "chat-composer",
-            slash: controller.primarySlashContext,
-            layout: .primary(controller.primaryProvider == .codex && controller.status.canSend ? controller.sessionTelemetry : nil),
-            canSend: { _, _ in controller.canSendPrimary },
-            onDraftStateChanged: { hasDraft = $0 }
-        ) { text, attachments in
-            try await controller.send(text, attachments: attachments)
-        }
-        .disabled(controller.changingConversation)
-        .chatConversationColumn()
-        .padding(.bottom, 25)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: WorkspaceToolbarLayout.chatHeaderHeight)
+        .padding(.bottom, 1 / displayScale)
+        .background(AstraStyle.card, ignoresSafeAreaEdges: [])
     }
 
     private var workerSidebar: some View {
@@ -381,214 +122,123 @@ struct ChatView: View {
                 .frame(height: WorkspaceToolbarLayout.chatHeaderHeight)
                 .padding(.bottom, 1 / displayScale)
             ChatSidebar(snapshot: snapshot, selection: worker?.id, project: $project,
-                        select: selectWorker, showTask: onWorker, showAgents: showAgents, refresh: refresh) {
-                newTask = GraphComposeRequest(mode: .task, recipient: .orchestrator, title: "Orchestrator",
-                                              symbol: "point.3.connected.trianglepath.dotted")
+                        select: { target in
+                            if let target { selection.select(target) }
+                            else { selection.showPrimary() }
+                        }, showTask: onWorker, showAgents: showAgents, refresh: refresh) {
+                newTask = true
             }
         }
         .frame(width: ChatLayout.sidebarWidth)
         .padding(.trailing, 1 / displayScale)
         .background(AstraStyle.rail.ignoresSafeArea(.container, edges: extendsTitlebar ? .top : []))
     }
-
-    private func selectWorker(_ target: WorkerChatTarget?) {
-        guard let target else { selection.showPrimary(); return }
-        if !selection.select(target) { blockedSwitch = true }
-    }
-
-    private func openConsole(command: String? = nil) {
-        console = ConsolePresentation(text: command)
-    }
 }
 
-/// The workspace and agent sheet share paging, row identity, replay and scroll anchoring.
-struct PrimaryTranscript<Empty: View>: View {
+/// The Chat tab and agent sheet share one native projection and composer.
+struct NativeChatConversation: View {
     @ObservedObject var controller: ChatController
-    @ViewBuilder let emptyConversation: Empty
-    @State private var earlierAnchor: ChatMessage.ID?
+    let agent: NativeAgent?
+    let writable: Bool
+    @Environment(Workspace.self) private var workspace: Workspace?
+    var connections: ProviderConnections?
+    var onDraftStateChanged: (Bool) -> Void = { _ in }
 
     var body: some View {
-        let displayed = controller.primaryDisplayMessages
-        let rowSpacing: CGFloat = 24
-        return GeometryReader { geometry in
-            ScrollViewReader { proxy in
-                ScrollView {
-                    if controller.status.canStart || (displayed.isEmpty && !controller.hasEarlierMessages) {
-                        emptyConversation
-                            .frame(minHeight: geometry.size.height)
-                    } else {
-                        VStack(alignment: .leading, spacing: rowSpacing) {
-                            if controller.hasEarlierMessages {
-                                earlierMessagesButton
-                            }
-                            if !controller.status.canSend, let detail = controller.status.detail {
-                                AstraLabel(detail, icon: "circle-info")
-                                    .font(.callout)
-                                    .foregroundStyle(.secondary)
-                            }
-                            ChatMessageRows(messages: displayed, lazyHistorySpacing: rowSpacing) { message in
-                                let destination = controller.primaryReplayDestination
-                                ChatMessageActions(message: message,
-                                                   unavailable: controller.replayAvailability(for: message, destination: destination)) {
-                                    try await controller.replay($0, to: destination)
-                                }
-                            }
-                            .id(controller.primarySlashContext?.sourceID)
-                        }
-                        .chatConversationColumn()
-                        .padding(.top, 30)
-                        .padding(.bottom, 45)
-                        .frame(minHeight: geometry.size.height, alignment: .top)
-                    }
+        VStack(spacing: 0) {
+            if let agent {
+                transcript(agent)
+                if agent.target.taskID == "main", let connections, !controller.providerReady(agent) {
+                    ChatConnection(connections: connections, provider: controller.suggestedHarness ?? .codex)
+                        .disabled(!controller.isReady || !writable)
+                        .chatConversationColumn().padding(.vertical, 10)
                 }
-                // Keep the actual bottom pinned as rows grow. Scrolling to a row above
-                // the bottom padding instead leaves the reader detached on the next reply.
-                .defaultScrollAnchor(.bottom)
-                .onChange(of: controller.messages.first?.id) { _, first in
-                    guard let anchor = earlierAnchor, first != anchor else { return }
-                    earlierAnchor = nil
-                    if let row = ChatMessageGroup.rows(controller.messages).first(where: { group in
-                        group.first.id == anchor || group.continuations.contains { $0.id == anchor }
-                    }) {
-                        proxy.scrollTo(row.id, anchor: .top)
-                    }
-                }
-                .onChange(of: controller.primaryReplayDestination) { _, _ in
-                    earlierAnchor = nil
-                }
-            }
-        }
-    }
-
-    private var earlierMessagesButton: some View {
-        Button {
-            let anchor = controller.messages.first?.id
-            earlierAnchor = anchor
-            Task {
-                await controller.loadEarlierMessages()
-                if controller.messages.first?.id == anchor {
-                    earlierAnchor = nil
-                }
-            }
-        } label: {
-            if controller.isLoadingEarlierMessages {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text("Loading earlier messages")
-                }
+                ChatSessionControls(controller: controller, agent: agent, writable: writable)
+                    .chatConversationColumn()
             } else {
-                AstraLabel("Load earlier messages", icon: "arrow-up")
+                Spacer()
+                if let problem = controller.problem {
+                    Text(problem).foregroundStyle(.orange).textSelection(.enabled).chatConversationColumn()
+                    Button("Check again") { Task { await controller.refresh() } }.buttonStyle(AstraButtonStyle())
+                } else {
+                    WorkspaceLoading("Opening workspace")
+                }
+                Spacer()
+            }
+            if writable {
+                ChatQueueComposer(controller: controller, agent: agent, canSend: agent.map(controller.canSend) ?? false,
+                                  onDraftStateChanged: onDraftStateChanged)
+                    .chatConversationColumn().padding(.bottom, 25)
             }
         }
-        .buttonStyle(AstraButtonStyle())
-        .controlSize(.small)
-        .disabled(controller.isLoadingEarlierMessages)
-        .accessibilityIdentifier("chat-load-earlier")
-        .frame(maxWidth: .infinity)
-    }
-}
-
-private struct WorkerConversation: View {
-    @ObservedObject var controller: ChatController
-    let target: WorkerChatTarget
-    let onSend: ((String, ChatRecipient, [ChatAttachment]) async throws -> Void)?
-    @Binding var hasDraft: Bool
-    @State private var messages: [ChatMessage] = []
-    @State private var replayDestination: ChatController.WorkerReplayDestination?
-    @State private var outgoing: [Outgoing] = []
-    @State private var error: String?
-
-    private struct Outgoing {
-        let message: ChatMessage
-        let occurrence: Int
-
-        func matches(_ candidate: ChatMessage) -> Bool {
-            candidate.role == .user && candidate.text == message.text
-                && candidate.attachments.map(\.id) == message.attachments.map(\.id)
-        }
     }
 
-    private var worker: ChatWorker { target.worker }
-    private var readsTranscript: Bool {
-        target.task.chatRoute != nil || worker.provider?.lowercased().contains("codex") == true
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let error {
-                AstraLabel(error, icon: "circle-info").foregroundStyle(.secondary)
-            } else if !readsTranscript {
-                Text("Conversation history is unavailable for this provider.").foregroundStyle(.secondary)
-            } else if messages.isEmpty && outgoing.isEmpty {
-                Text("No messages yet").foregroundStyle(.secondary)
-            }
+    private func transcript(_ agent: NativeAgent) -> some View {
+        let messages = controller.transcript(for: agent)
+        let questions = controller.questions(for: agent)
+        return GeometryReader { geometry in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 18) {
-                    ChatMessageRows(messages: messages, assistant: worker.title) { message in
-                        let destination = replayDestination
-                        ChatMessageActions(message: message, unavailable: replayReason(for: message, canDeliver: destination != nil)) {
-                            try await controller.replay($0, worker: worker, to: destination, onSend: sendWorkerMessage)
+                VStack(alignment: .leading, spacing: 24) {
+                    if agent.historyTruncated { EarlierMessagesNotice() }
+                    if messages.isEmpty && questions.isEmpty && !agent.historyTruncated {
+                        VStack(spacing: 10) {
+                            Text(agent.target.taskID == "main" ? "What would you like to work on?" : "No messages yet")
+                                .font(.system(size: 23, weight: .semibold))
+                            if let account = controller.snapshot?.providers.first(where: { $0.id == agent.provider }),
+                               controller.providerReady(agent), let binding = account.account {
+                                Text(verbatim: "\(binding) · \(agent.requestedModel ?? "Account default")")
+                                    .font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    ChatMessageRows(messages: messages, assistant: agent.name, lazyHistorySpacing: 24) { message in
+                        if writable && controller.canSend(agent) {
+                            ChatMessageActions(message: message, unavailable: ChatReplay.unavailableReason(for: message)) {
+                                try await controller.replay($0, to: agent.target)
+                            }
                         }
                     }
-                    ChatMessageRows(messages: outgoing.map(\.message), assistant: worker.title) { message in
-                        ChatMessageActions(message: message, unavailable: replayReason(for: message, canDeliver: true)) {
-                            try await $0.deliver(using: sendWorkerMessage)
-                        }
+                    if let workspace { CompanionGitHubCards(workspace: workspace, agent: agent) }
+                    ForEach(questions) { question in
+                        ChatPromptView(question: question, agent: agent, controller: controller)
+                            .disabled(!writable)
+                            .id(question.target)
                     }
                 }
-                .chatConversationColumn(inset: 0)
+                .chatConversationColumn()
+                .padding(.vertical, 30)
+                .frame(minHeight: geometry.size.height, alignment: messages.isEmpty ? .center : .top)
             }
             .defaultScrollAnchor(.bottom)
-            if onSend != nil, target.task.chatRoute != nil {
-                MessageComposer(placeholder: "Message \(worker.title)", editorID: "worker-composer",
-                                sendLabel: "Send to \(worker.title)", focusOnAppear: true,
-                                slash: controller.slashContext(for: .managedTask(target.task)),
-                                onDraftStateChanged: { hasDraft = $0 }, onSend: sendWorkerMessage)
-                .chatConversationColumn(inset: 0)
-            } else {
-                AstraLabel("No direct message connection", icon: "message-square")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
         }
-        .padding(22)
-        .onDisappear { controller.closeWorkerHistory() }
-        .task(id: worker.id) {
-            guard readsTranscript else { return }
-            while !Task.isCancelled {
-                do {
-                    let snapshot = try await controller.workerConversation(worker, route: target.task.chatRoute)
-                    messages = snapshot.messages
-                    replayDestination = snapshot.replayDestination
-                    outgoing.removeAll { echo in snapshot.messages.filter(echo.matches).count >= echo.occurrence }
-                    error = nil
-                } catch {
-                    replayDestination = nil
-                    self.error = error.localizedDescription
+    }
+}
+
+private struct ChatConnection: View {
+    @ObservedObject var connections: ProviderConnections
+    let provider: ChatHarness
+
+    var body: some View {
+        VStack(spacing: 8) {
+            if let detail = connections.message(provider) {
+                Text(verbatim: detail).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            if connections.active == provider {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Button("Cancel sign-in") { connections.cancel() }
                 }
-                do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            } else if connections.status(provider) == .unavailable {
+                Text("\(provider.displayName) is unavailable. Review the provider in Settings.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else {
+                Button("Connect \(provider.displayName)") { connections.connect(provider) }
+                    .buttonStyle(AstraButtonStyle(primary: true))
+                    .disabled(connections.active != nil)
+                    .accessibilityIdentifier("chat-connect")
             }
         }
-    }
-
-    private func replayReason(for message: ChatMessage, canDeliver: Bool) -> String? {
-        if let reason = ChatReplay.unavailableReason(for: message) { return reason }
-        guard canDeliver, onSend != nil, target.task.chatRoute != nil else {
-            return "This message has no verified live agent connection."
-        }
-        return controller.sendingMessage ? "A message is being sent." : nil
-    }
-
-    private func sendWorkerMessage(_ text: String, _ attachments: [ChatAttachment]) async throws {
-        guard let onSend, target.task.chatRoute != nil else {
-            throw WorkspaceFailure("This message has no verified live agent connection.")
-        }
-        let message = ChatMessage(id: UUID().uuidString, role: .user, text: text, attachments: attachments, timestamp: .now)
-        let matches = Outgoing(message: message, occurrence: 0).matches
-        let knownCount = messages.filter(matches).count
-        let pendingCount = outgoing.last { matches($0.message) }?.occurrence ?? 0
-        let echo = Outgoing(message: message, occurrence: max(knownCount, pendingCount) + 1)
-        try await onSend(text, .managedTask(target.task), attachments)
-        if messages.filter(matches).count < echo.occurrence { outgoing.append(echo) }
+        .frame(maxWidth: .infinity)
     }
 }
