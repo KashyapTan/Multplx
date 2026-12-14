@@ -33,6 +33,7 @@ struct ProjectChooser: View {
     let projects: [PortfolioProject]
     @Binding var selection: String?
     let readOnly: Bool
+    var pasteboard: NSPasteboard = .general
     let refresh: () async -> Void
     @State private var search = ""
     @State private var failure: String?
@@ -48,7 +49,9 @@ struct ProjectChooser: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 1) {
                     row(nil, "All projects", nil)
-                    ForEach(results) { row($0.id, $0.name, $0.path) }
+                    ForEach(results) { project in
+                        row(project.id, project.label(in: projects), project.path, aliases: WorkspaceLocation.aliases(project.aliases))
+                    }
                     if results.isEmpty && !search.isEmpty {
                         Text("No matching projects").foregroundStyle(AstraStyle.muted).padding(8)
                     }
@@ -72,25 +75,27 @@ struct ProjectChooser: View {
         .padding(14).frame(width: 345, height: 360).background(AstraStyle.rail)
     }
 
-    private func row(_ id: String?, _ name: String, _ path: String?) -> some View {
-        Button { selection = id; dismiss() } label: {
-            HStack(spacing: 11) {
-                AstraIcon(id == nil ? "folders" : "folder")
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(name).lineLimit(1)
-                    if let path {
-                        Text(path).font(.system(size: 12)).foregroundStyle(AstraStyle.muted)
-                            .lineLimit(1).truncationMode(.middle)
+    private func row(_ id: String?, _ name: String, _ path: String?, aliases: String = "") -> some View {
+        HStack(spacing: 4) {
+            Button { selection = id; dismiss() } label: {
+                HStack(spacing: 11) {
+                    AstraIcon(id == nil ? "folders" : "folder")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: name).lineLimit(1)
+                        if !aliases.isEmpty {
+                            Text(verbatim: aliases).font(.system(size: 12)).foregroundStyle(AstraStyle.muted).lineLimit(1)
+                        }
                     }
-                }
-                Spacer()
-                if selection == id { AstraIcon("check") }
-            }.padding(9).contentShape(Rectangle())
+                    Spacer()
+                    if selection == id { AstraIcon("check") }
+                }.padding(9).contentShape(Rectangle())
+            }
+            .astraSelection(selection == id)
+            .accessibilityAddTraits(selection == id ? .isSelected : [])
+            .accessibilityIdentifier("task-project-\(id ?? "all")")
+            .help(name)
+            if let path { WorkspacePathButton(path: path, actionLabel: "Copy \(name) path", pasteboard: pasteboard) }
         }
-        .astraSelection(selection == id)
-        .accessibilityAddTraits(selection == id ? .isSelected : [])
-        .accessibilityIdentifier("task-project-\(id ?? "all")")
-        .help(path ?? name)
     }
 
     private func addProject() {

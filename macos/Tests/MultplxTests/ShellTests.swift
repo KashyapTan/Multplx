@@ -393,13 +393,18 @@ extension NativeSessionTests {
         let workspace = Workspace(demo: true)
         let warning = "The item is hidden. Open Workspace Activity instead."
         var requests = 0
+        let size = RuntimeSetup.size(on: NSScreen.main?.visibleFrame.size, scale: workspace.zoom.scale)
         let view = HostedView(RuntimeSetup(workspace: workspace, restoreStatusItem: {
             requests += 1
             return warning
-        }, section: .menuBar), width: 764, height: 542)
+        }, section: .menuBar), width: size.width, height: size.height)
         defer { view.close() }
-        try await view.wait(for: "menu bar settings") { !view.views(NSScrollView.self).isEmpty }
-        let scroll = try #require(view.views(NSScrollView.self).first)
+        // The navigation rail and the selected pane scroll independently.
+        func content() -> NSScrollView? {
+            view.views(NSScrollView.self).first { $0.bounds.width > size.width / 2 }
+        }
+        try await view.wait(for: "menu bar settings") { content() != nil }
+        let scroll = try #require(content())
         let area = scroll.convert(scroll.bounds, to: view.host)
         view.window.displayIfNeeded()
         await Task.yield()

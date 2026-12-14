@@ -155,7 +155,7 @@ extension MultplxUITests {
         XCTAssertTrue(app.staticTexts["Multplx installed"].waitForExistence(timeout: 10))
         let fixture = try XCTUnwrap(Bundle(for: MultplxUITests.self)
             .object(forInfoDictionaryKey: "MultplxFixturePath") as? String)
-        XCTAssertTrue(app.staticTexts[fixture + "/first-run/bin/multplx"].exists)
+        assertInstallerCopyAction(in: app, path: fixture + "/first-run/bin/multplx")
         XCTAssertTrue(app.buttons["Run diagnostics"].exists)
         app.buttons["settings-square-terminal"].click()
         XCTAssertTrue(app.staticTexts["Codex CLI"].exists)
@@ -775,7 +775,12 @@ extension MultplxUITests {
         sheet.buttons["Done"].click()
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
 
-        settings.click()
+        app.typeKey(",", modifierFlags: .command)
+        let projects = sheet.buttons["settings-folders"]
+        XCTAssertTrue(projects.waitForExistence(timeout: 5))
+        projects.click()
+        XCTAssertTrue(sheet.buttons["New group"].waitForExistence(timeout: 5))
+        XCTAssertTrue(sheet.buttons["Add project"].exists)
         sheet.buttons["settings-panel-top"].click()
         sheet.buttons["Restore menu bar item"].click()
         XCTAssertTrue(app.statusItems["Multplx"].firstMatch.waitForExistence(timeout: 5))

@@ -193,6 +193,14 @@ struct MultplxApp: App {
         .defaultSize(width: 1240, height: 800)
         .windowToolbarStyle(.unified)
         .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") {
+                    statusMenu.showWorkspace()
+                    workspace.sheet = .setup
+                }
+                .keyboardShortcut(",")
+                .disabled(workspace.sheet != nil)
+            }
             CommandGroup(replacing: .newItem) {
                 Button("Open Workspace", action: statusMenu.showWorkspace).keyboardShortcut("n")
             }
@@ -217,7 +225,6 @@ struct MultplxApp: App {
                     .disabled(workspace.home == nil || workspace.chat.changingConversation)
             }
         }
-        Settings { NotificationSettings(notices: workspace.notices) }
     }
 }
 

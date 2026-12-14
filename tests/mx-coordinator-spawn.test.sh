@@ -589,6 +589,13 @@ test_repeatable_project_domain_is_canonical_and_standing() {
   mx_git_init_commit "$beta"
   run_mx project register "$alpha" --alias alpha >/dev/null || fail 'alpha registration failed'
   run_mx project register "$beta" --alias beta >/dev/null || fail 'beta registration failed'
+  local selector
+  mx_git_init_commit "$TMP_ROOT/gamma"
+  run_mx project register "$TMP_ROOT/gamma" --alias gamma >/dev/null || fail 'gamma registration failed'
+  run_mx project group create Store >/dev/null || fail 'service creation failed'
+  for selector in alpha beta gamma; do
+    run_mx project group add Store "$selector" >/dev/null || fail "group add failed for $selector"
+  done
   out=$(run_mx spawn delivery-domain --sub-orchestrator \
     --project alpha --project beta --scope 'coordinate the bounded two-repository delivery' \
     --persistent --request-id delivery-domain-create --backend tmux --harness codex) \
@@ -609,6 +616,12 @@ test_repeatable_project_domain_is_canonical_and_standing() {
     ([.projects[].checkouts[].canonical_path] | index($beta)) != null
   ' "$private_home/data/projects.json" >/dev/null || fail 'private home lost borrowed canonical project references'
   window_count=$(grep -c '^new-window ' "$TMUX_LOG")
+  assert_grep 'Store · 2 of 3 checkouts selected' "$HOME_DIR/data/delivery-domain/brief.md" \
+    'coordinator did not receive the selected service context'
+  jq -e '.groups[0].name == "Store" and (.groups[0].checkout_ids | length) == 2 and
+         (.groups[0].checkout_ids | sort) == ([.projects[].checkouts[].checkout_id] | sort)' \
+    "$private_home/data/projects.json" >/dev/null || fail 'coordinator service leaked the unselected checkout'
+  run_mx project group rename Store Changed >/dev/null || fail 'service rename failed'
   retry=$(run_mx spawn delivery-domain --sub-orchestrator \
     --project alpha --project beta --scope 'coordinate the bounded two-repository delivery' \
     --persistent --request-id delivery-domain-create --backend tmux --harness codex) \
@@ -616,6 +629,8 @@ test_repeatable_project_domain_is_canonical_and_standing() {
   assert_contains "$retry" 'recovered=true' 'human project coordinator retry lost recovery disposition'
   [ "$(grep -c '^new-window ' "$TMUX_LOG")" -eq "$window_count" ] \
     || fail 'human project coordinator retry created a duplicate endpoint'
+  jq -e '.groups[0].name == "Store"' "$private_home/data/projects.json" >/dev/null \
+    || fail 'service rename retargeted a running coordinator'
   pass 'repeatable project options bind a standing domain without copying repositories'
 }
 

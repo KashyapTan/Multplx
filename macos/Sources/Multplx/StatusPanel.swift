@@ -282,14 +282,3 @@ struct NotificationOptions: View {
         }
     }
 }
-
-struct NotificationSettings: View {
-    @ObservedObject var notices: Notices
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            AstraLabel("Notifications", icon: "bell").font(.system(size: 18, weight: .semibold))
-            NotificationOptions(notices: notices)
-        }.padding(24).frame(width: 460).astraPanel()
-    }
-}

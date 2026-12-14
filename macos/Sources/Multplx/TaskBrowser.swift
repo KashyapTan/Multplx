@@ -106,7 +106,7 @@ struct TaskBrowser: View {
 
     private var projectName: String {
         guard let id = filter.project else { return "All projects" }
-        return snapshot.projects.first { $0.id == id }?.name ?? id
+        return snapshot.projects.first { $0.id == id }?.label(in: snapshot.projects) ?? WorkspaceLocation.label(id)
     }
 
     var body: some View {

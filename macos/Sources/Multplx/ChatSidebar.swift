@@ -97,7 +97,7 @@ struct ChatSidebar: View {
                 Button { choosingProject = true } label: {
                     HStack(spacing: 10) {
                         AstraIcon("folder")
-                        Text(snapshot?.projects.first { $0.id == project }?.name ?? "All projects")
+                        Text(snapshot?.projects.first { $0.id == project }?.label(in: snapshot?.projects ?? []) ?? "All projects")
                             .lineLimit(1).truncationMode(.middle)
                         Spacer()
                         AstraIcon("chevrons-up-down", size: 13)

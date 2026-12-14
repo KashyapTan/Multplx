@@ -1000,22 +1000,6 @@ extension ChatUITests {
     }
 
     @MainActor
-    private func prepareClipboard() {
-        let board = NSPasteboard.general
-        let original = (board.pasteboardItems ?? []).map { item in
-            item.types.compactMap { type in item.data(forType: type).map { (type.rawValue, $0) } }
-        }
-        addTeardownBlock { @MainActor in
-            board.clearContents()
-            board.writeObjects(original.map { representations in
-                let item = NSPasteboardItem()
-                for (type, data) in representations { item.setData(data, forType: .init(type)) }
-                return item
-            })
-        }
-    }
-
-    @MainActor
     private func paste(_ object: NSPasteboardWriting, in app: XCUIApplication) {
         NSPasteboard.general.clearContents()
         XCTAssertTrue(NSPasteboard.general.writeObjects([object]))
