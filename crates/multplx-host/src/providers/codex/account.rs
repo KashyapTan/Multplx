@@ -50,34 +50,35 @@ impl Identity {
         }
         // Only display known plan labels. Never show provider-supplied
         // arbitrary text in place of a plan or infer eligibility from it.
-        let plan = match account["planType"].as_str() {
-            Some(
-                p @ ("free"
-                | "go"
-                | "plus"
-                | "pro"
-                | "prolite"
-                | "promax"
-                | "team"
-                | "self_serve_business_prolite"
-                | "self_serve_business_usage_based"
-                | "business"
-                | "ent26"
-                | "enterprise_cbp_automation"
-                | "enterprise_cbp_usage_based"
-                | "enterprise"
-                | "edu"
-                | "edu_plus"
-                | "edu_pro"
-                | "sci"
-                | "sci_plus"
-                | "hc_consumption"
-                | "law"
-                | "finserv"),
-            ) => p,
-            _ => "unknown",
-        }
-        .to_owned();
+        const PLANS: &[&str] = &[
+            "free",
+            "go",
+            "plus",
+            "pro",
+            "prolite",
+            "promax",
+            "team",
+            "self_serve_business_prolite",
+            "self_serve_business_usage_based",
+            "business",
+            "ent26",
+            "enterprise_cbp_automation",
+            "enterprise_cbp_usage_based",
+            "enterprise",
+            "edu",
+            "edu_plus",
+            "edu_pro",
+            "sci",
+            "sci_plus",
+            "hc_consumption",
+            "law",
+            "finserv",
+        ];
+        let plan = account["planType"]
+            .as_str()
+            .filter(|plan| PLANS.contains(plan))
+            .unwrap_or("unknown")
+            .to_owned();
         Ok(Self {
             user: id(&v["userId"])?,
             workspace: id(&v["workspaceRouting"]["chatgptAccountId"])?,
