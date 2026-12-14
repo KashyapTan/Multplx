@@ -275,6 +275,11 @@ pub enum SettingsAction {
     AddMcp {
         server: serde_json::Value,
     },
+    SetMcpEnabled {
+        name: String,
+        revision: String,
+        enabled: bool,
+    },
     RemoveMcp {
         name: String,
         revision: String,
@@ -777,6 +782,10 @@ impl Request {
                     return Err("settings require the main conversation".into());
                 }
                 match action {
+                    SettingsAction::SetMcpEnabled { name, revision, .. } => {
+                        identifier(name)?;
+                        identifier(revision)?;
+                    }
                     SettingsAction::SaveConcurrency { expected, limit } => {
                         let supported = MIN_ACTIVE_TURNS..=MAX_ACTIVE_TURNS;
                         if !supported.contains(expected) || !supported.contains(limit) {
