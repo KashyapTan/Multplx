@@ -698,3 +698,55 @@ fn restart_keeps_a_question_and_routes_one_correlated_answer() {
     next.quit();
     lab.no_children();
 }
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn fresh_nested_defaults_and_a_single_wake_after_verification() {
+    let lab = Lab::new();
+    for marker in ["omit-defaults", "hold-leaf-after-done", "deliver-leaf"] {
+        lab.mark(marker);
+    }
+    let mut host = lab.adopt();
+    host.main(json!({"op":"connect","provider":"codex"}));
+    host.until(|s| codex(s)["state"] == "connected");
+    host.queue("delegate");
+    let active = host.until(|s| find(s, "leaf").is_some_and(|a| a["state"] == "busy"));
+    for task in ["scope", "leaf"] {
+        let a = agent(&active, task);
+        assert_eq!(a["provider"], "codex");
+        assert_eq!(a["requested_model"], "fixture");
+        assert_eq!(a["actual_model"], "fixture");
+    }
+    let events = lab.events();
+    let delegates: Vec<_> = events.iter().filter(|e| e["event"] == "delegate").collect();
+    assert_eq!(delegates.len(), 2);
+    for e in delegates {
+        assert!(e["data"].get("provider").is_none() && e["data"].get("model").is_none());
+    }
+    lab.mark("finish-scope");
+    host.until(|s| agent(s, "scope")["state"] == "idle");
+    lab.mark("finish-leaf");
+    let pending = host.until(|_| lab.events().iter().any(|e| e["event"] == "leaf-held"));
+    assert_eq!(agent(&pending, "leaf")["state"], "busy");
+    assert_eq!(agent(&pending, "scope")["state"], "idle");
+    assert_eq!(agent(&pending, "scope")["queue"], json!([]));
+    assert_eq!(lab.inputs(), ["delegate", "coordinate", "investigate"]);
+    lab.mark("settle-leaf");
+    let settled = host.until(|s| {
+        agent(s, "leaf")["state"] == "completed"
+            && agent(s, "scope")["state"] == "idle"
+            && lab.events().iter().any(|e| e["event"] == "delivery")
+    });
+    assert_eq!(agent(&settled, "scope")["queue"], json!([]));
+    assert_eq!(lab.inputs().len(), 4);
+    assert!(lab.inputs()[3].contains("Research complete"));
+    let deliveries: Vec<_> = lab
+        .events()
+        .into_iter()
+        .filter(|e| e["event"] == "delivery")
+        .map(|e| e["data"].clone())
+        .collect();
+    assert_eq!(deliveries, [json!(true)]);
+    host.quit();
+    lab.no_children();
+}

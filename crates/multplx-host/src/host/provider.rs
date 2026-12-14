@@ -13,6 +13,8 @@ use std::{collections::BTreeSet, thread};
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub(super) struct Dispatch {
     #[serde(default)]
+    pub(super) completion: Option<super::actions::Completion>,
+    #[serde(default)]
     pub(super) lost: Option<Target>,
     /// True only until the host commits its intent to launch a provider.
     /// A crash after that commit can leave a child with no saved proof.
@@ -164,6 +166,12 @@ impl State {
             });
             return Ok(());
         }
+        // Publish the parent's continuation in the same commit as releasing
+        // this reservation. No active child may wake an idle parent early.
+        if let Some(report) = state.completion {
+            self.settle_completion(target, report, state.terminal == Some(Outcome::Completed))?;
+        }
+        let chat = self.chat(target)?;
         chat.execution = None;
         chat.agent.target.turn_id = None;
         let idle = chat.agent.target.clone();
@@ -597,6 +605,23 @@ impl Host {
                     if chat.permissions.is_empty() {
                         chat.observe(TurnEvent::Unblocked)?;
                     }
+                }
+                Event::Progress(note)
+                    if note
+                        == "Declined file approval because the proposed changes were missing, stale or outside this checkout." =>
+                {
+                    let chat = state.chat(&target)?;
+                    chat.agent.messages.push(Message {
+                        id: format!(
+                            "{}:declined:{}",
+                            target.execution_id,
+                            chat.agent.messages.len()
+                        ),
+                        role: "system".into(),
+                        status: "failed".into(),
+                        text: note,
+                        attachments: vec![],
+                    });
                 }
                 Event::Tool { id, active, .. } => {
                     let chat = state.chat(&target)?;

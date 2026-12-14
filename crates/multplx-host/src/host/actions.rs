@@ -7,7 +7,55 @@ use crate::{
 };
 use serde_json::{Value, json};
 
+/// A successful report tool call saves a proposal. The assignment remains
+/// open and cannot satisfy dependencies until its verified turn has ended.
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Completion {
+    id: String,
+    text: String,
+    evidence: String,
+}
+
 impl State {
+    pub(super) fn settle_completion(
+        &mut self,
+        actor: &Target,
+        report: Completion,
+        completed: bool,
+    ) -> Result<(), String> {
+        if matches!(self.tree.state(actor)?, "cancelled" | "retired") {
+            return Ok(());
+        }
+        // New input can arrive after the tool receipt. Leave the assignment
+        // open so the queued turn can account for the changed scope.
+        if !self.chats[&actor.conversation_id].queue.items().is_empty() {
+            return Ok(());
+        }
+        let valid = completed
+            && self
+                .ledger
+                .verify_report(&self.tree, &self.projects, actor, &report.evidence)
+                .is_ok();
+        let message = if valid {
+            self.tree.report(
+                actor,
+                &report.id,
+                "done",
+                &report.text,
+                Some(&report.evidence),
+            )?
+        } else {
+            self.tree.report(
+                actor,
+                &report.id,
+                "blocked",
+                "The turn ended without a verified result. Review the saved work before continuing.",
+                None,
+            )?
+        };
+        self.relay(actor, message)
+    }
+
     pub(super) fn chat(&mut self, target: &Target) -> Result<&mut Chat, String> {
         self.chats
             .get_mut(&target.conversation_id)
@@ -59,18 +107,59 @@ impl State {
         id: &str,
         items: &[BatchItem],
     ) -> Result<Vec<Target>, String> {
+        let source = self
+            .chats
+            .get(&parent.conversation_id)
+            .filter(|c| c.agent.target == *parent)
+            .ok_or("Parent assignment changed.")?;
         let mut items = items.to_owned();
-        for item in &mut items {
-            if item.provider.is_empty() || item.model.is_empty() {
-                let defaults = settings::selection(home, &item.role, &item.provider)?;
-                item.provider = defaults.provider;
-                if item.model.is_empty() {
-                    item.model = defaults.model.ok_or("Choose a supported model first.")?;
+        let mut accounts = vec![None; items.len()];
+        if items
+            .iter()
+            .any(|item| item.provider.is_empty() || item.model.is_empty())
+        {
+            let defaults = settings::defaults(home)?;
+            for (item, bound) in items.iter_mut().zip(&mut accounts) {
+                let choice = settings::assignment(
+                    &defaults,
+                    &item.role,
+                    &item.provider,
+                    &item.model,
+                    &source.agent.provider,
+                );
+                item.provider = choice.provider;
+                if let Some(model) = choice.model {
+                    item.model = model;
+                    continue;
                 }
+                // The provider probe pins its declared default at index zero.
+                // Never substitute another provider's model or another account.
+                let account = self
+                    .providers
+                    .get(&item.provider)
+                    .filter(|a| !a.identity.is_empty() && !a.digest.is_empty())
+                    .ok_or("Connect the selected provider to use its default model.")?;
+                if item.provider == source.agent.provider
+                    && source
+                        .account
+                        .as_ref()
+                        .is_some_and(|id| *id != account.identity)
+                {
+                    return Err(
+                        "The parent provider account changed. Reconnect before delegating.".into(),
+                    );
+                }
+                item.model = account
+                    .models
+                    .first()
+                    .filter(|model| !model.is_empty())
+                    .ok_or("Choose a verified model for the selected provider.")?
+                    .clone();
+                *bound = Some(account.identity.clone());
             }
         }
         let targets = self.tree.batch(parent, id, &items, now())?;
-        for (target, item) in targets.iter().zip(items) {
+        for ((target, item), account) in targets.iter().zip(items).zip(accounts) {
             self.projects.bind(home, target, &item)?;
             let cid = &target.conversation_id;
             let agent = Agent {
@@ -102,7 +191,7 @@ impl State {
                     execution: None,
                     permissions: vec![],
                     routed: Default::default(),
-                    account: None,
+                    account,
                     exits: Default::default(),
                 },
             );
@@ -158,6 +247,13 @@ impl State {
         id: &str,
         action: Action,
     ) -> Result<Value, String> {
+        if self.chats[&actor.conversation_id]
+            .execution
+            .as_ref()
+            .is_some_and(|run| run.completion.is_some())
+        {
+            return Err("Completion is already saved. End this turn.".into());
+        }
         match action {
             Action::Cancel { target } => {
                 self.tree.cancel(&target)?;
@@ -239,12 +335,27 @@ impl State {
                     if !self.chats[&actor.conversation_id].queue.items().is_empty() {
                         return Err("Resolve pending messages before reporting done.".into());
                     }
-                    self.ledger.verify_report(
-                        &self.tree,
-                        &self.projects,
-                        actor,
-                        evidence_id.as_deref().ok_or("Evidence required")?,
-                    )?;
+                    let evidence = evidence_id.ok_or("Evidence required")?;
+                    self.ledger
+                        .verify_report(&self.tree, &self.projects, actor, &evidence)?;
+                    // Exercise the same owner gates now to give an actionable
+                    // response, without publishing an early parent notice.
+                    self.tree
+                        .clone()
+                        .report(actor, id, "done", &text, Some(&evidence))?;
+                    let run = self
+                        .chat(actor)?
+                        .execution
+                        .as_mut()
+                        .ok_or("Missing active execution.")?;
+                    run.completion = Some(Completion {
+                        id: id.into(),
+                        text,
+                        evidence,
+                    });
+                    return Ok(
+                        json!({"status":"saved","message":"End this turn now. Completion and parent delivery await verified settlement."}),
+                    );
                 }
                 let message =
                     self.tree
@@ -411,5 +522,183 @@ impl Host {
             self.schedule = true;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assignment() -> BatchItem {
+        BatchItem {
+            id: "child".into(),
+            name: "Child".into(),
+            role: "researcher".into(),
+            provider: String::new(),
+            model: String::new(),
+            project_id: None,
+            hold_seconds: 0,
+            text: "Research the dates".into(),
+        }
+    }
+
+    #[test]
+    fn omitted_model_requires_a_verified_matching_account_and_uses_provider_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(&dir.path().join("Workspace")).unwrap();
+        let mut state = host.store.state().clone();
+        let parent = state.chats[MAIN].agent.target.clone();
+        let item = assignment();
+        assert!(
+            state
+                .batch(&host.home, &parent, "a", std::slice::from_ref(&item))
+                .is_err()
+        );
+        state.providers.insert(
+            "codex".into(),
+            setup::Account {
+                identity: "current".into(),
+                digest: "build".into(),
+                models: vec!["default-model".into(), "another-model".into()],
+                ..Default::default()
+            },
+        );
+        state.chat(&parent).unwrap().account = Some("other".into());
+        assert!(
+            state
+                .batch(&host.home, &parent, "a", std::slice::from_ref(&item))
+                .is_err()
+        );
+        assert_eq!(state.chats.len(), 1);
+        let chat = state.chat(&parent).unwrap();
+        chat.account = Some("current".into());
+        chat.agent.requested_model = Some("another-model".into());
+        let child = state
+            .batch(&host.home, &parent, "a", &[item])
+            .unwrap()
+            .remove(0);
+        let chat = &state.chats[&child.conversation_id];
+        assert_eq!(chat.account.as_deref(), Some("current"));
+        assert_eq!(chat.agent.requested_model.as_deref(), Some("default-model"));
+        assert_eq!(chat.agent.provider, "codex");
+    }
+
+    #[test]
+    fn saved_done_cannot_be_delivered_early_or_survive_a_failed_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(&dir.path().join("Workspace")).unwrap();
+        let mut state = host.store.state().clone();
+        let parent = state.chats[MAIN].agent.target.clone();
+        let item = BatchItem {
+            provider: "codex".into(),
+            model: "fixture".into(),
+            ..assignment()
+        };
+        let mut child = state
+            .batch(&host.home, &parent, "a", &[item])
+            .unwrap()
+            .remove(0);
+        assert!(state.tree.admit(&child, now()).unwrap());
+        let chat = state.chat(&child).unwrap();
+        let Some(QueueEffect::Start { turn_id, .. }) = chat.queue.release().unwrap() else {
+            panic!()
+        };
+        chat.queue
+            .observe(
+                &turn_id,
+                TurnEvent::Started {
+                    provider_turn_id: "turn-1".into(),
+                },
+            )
+            .unwrap();
+        child.turn_id = Some("turn-1".into());
+        child.session_id = Some("session-1".into());
+        chat.agent.target = child.clone();
+        chat.execution = Some(provider::Dispatch::default());
+        state.tree.update_target(&child).unwrap();
+        let receipt = state
+            .perform(
+                &host.home,
+                &child,
+                "report",
+                Action::Record {
+                    summary: "Results".into(),
+                    artifact: Some("The dates.".into()),
+                    commit: None,
+                    checks: vec![],
+                    limitations: String::new(),
+                },
+            )
+            .unwrap();
+        let done = Action::Report {
+            status: "done".into(),
+            text: "Complete".into(),
+            evidence_id: Some(receipt["evidence_id"].as_str().unwrap().into()),
+        };
+        assert_eq!(
+            state.perform(&host.home, &child, "done", done).unwrap()["status"],
+            "saved"
+        );
+        assert!(
+            state
+                .perform(
+                    &host.home,
+                    &child,
+                    "again",
+                    Action::Ask {
+                        text: "Another?".into()
+                    }
+                )
+                .is_err()
+        );
+        assert!(state.chats[MAIN].queue.items().is_empty());
+        assert_eq!(state.tree.completion(&child).unwrap(), None);
+        assert!(
+            state
+                .perform(
+                    &host.home,
+                    &parent,
+                    "too-soon",
+                    Action::Deliver {
+                        target: child.clone(),
+                        text: "Accept".into()
+                    }
+                )
+                .is_err()
+        );
+        let mut restored: State =
+            serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+        let pending = restored
+            .chat(&child)
+            .unwrap()
+            .execution
+            .as_mut()
+            .unwrap()
+            .completion
+            .take()
+            .unwrap();
+        let mut changed = restored.clone();
+        changed
+            .route(
+                &child,
+                queue::Message {
+                    id: "new".into(),
+                    text: "More scope".into(),
+                    attachments: vec![],
+                },
+            )
+            .unwrap();
+        changed
+            .settle_completion(&child, pending.clone(), true)
+            .unwrap();
+        assert_eq!(changed.tree.completion(&child).unwrap(), None);
+        assert!(changed.chats[MAIN].queue.items().is_empty());
+        restored.settle_completion(&child, pending, false).unwrap();
+        assert_eq!(restored.tree.completion(&child).unwrap(), None);
+        assert!(
+            restored.chats[MAIN].queue.items()[0]
+                .text
+                .contains("blocked")
+        );
     }
 }

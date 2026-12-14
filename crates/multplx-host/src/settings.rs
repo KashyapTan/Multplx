@@ -131,24 +131,46 @@ fn primary(role: &str) -> bool {
 /// Defaults describe a new launch. Never retarget an explicit provider or
 /// claim that a saved preference has been observed from a running session.
 pub fn selection(root: &Path, role: &str, provider: &str) -> Result<Selection, String> {
-    let choices = defaults(root)?;
+    Ok(selected(&defaults(root)?, role, provider))
+}
+
+fn selected(choices: &Defaults, role: &str, provider: &str) -> Selection {
     let selected = if primary(role) {
         choices.primary.as_ref()
     } else {
         choices.assignment(role)
     };
     let Some(choice) = selected.filter(|c| provider.is_empty() || provider == c.harness) else {
-        return Ok(Selection {
+        return Selection {
             provider: provider.to_owned(),
             ..Selection::default()
-        });
+        };
     };
     let explicit = |value: &String| (value != "default").then(|| value.clone());
-    Ok(Selection {
+    Selection {
         provider: choice.harness.clone(),
         model: explicit(&choice.model),
         effort: explicit(&choice.effort),
-    })
+    }
+}
+
+/// Resolve one batch against one settings snapshot. The host supplies the
+/// verified account model only if neither the caller nor the role chose one.
+pub(crate) fn assignment(
+    choices: &Defaults,
+    role: &str,
+    provider: &str,
+    model: &str,
+    parent_provider: &str,
+) -> Selection {
+    let mut choice = selected(choices, role, provider);
+    if choice.provider.is_empty() {
+        choice.provider = parent_provider.to_owned();
+    }
+    if !model.is_empty() {
+        choice.model = Some(model.to_owned());
+    }
+    choice
 }
 
 fn inventory(root: &Path, home: &Path, action: mcp::Action, body: &Value) -> Result<Value, String> {
@@ -260,4 +282,38 @@ pub fn execute(
         return Err("This inventory is too large to display safely.".into());
     }
     Ok(value)
+}
+
+#[cfg(test)]
+#[test]
+fn assignment_precedence_keeps_the_requested_provider_and_model() {
+    let choices = Defaults::parse(
+        br#"{
+      "worker":{"harness":"codex","model":"default","effort":"medium"},
+      "researcher":{"harness":"claude","model":"research","effort":"high"}
+    }"#,
+    )
+    .unwrap();
+    let inherited = assignment(&Defaults::default(), "coordinator", "", "", "codex");
+    assert_eq!(inherited.provider, "codex");
+    assert!(inherited.model.is_none());
+    let worker = assignment(&choices, "coordinator", "", "", "claude");
+    assert_eq!(worker.provider, "codex");
+    assert!(worker.model.is_none());
+    let researcher = assignment(&choices, "researcher", "", "", "codex");
+    assert_eq!(researcher.provider, "claude");
+    assert_eq!(researcher.model.as_deref(), Some("research"));
+    let explicit = assignment(&choices, "researcher", "cursor", "requested", "codex");
+    assert_eq!(explicit.provider, "cursor");
+    assert_eq!(explicit.model.as_deref(), Some("requested"));
+    assert!(explicit.effort.is_none());
+    let partial = assignment(&choices, "researcher", "codex", "", "claude");
+    assert_eq!(partial.provider, "codex");
+    assert!(partial.model.is_none());
+    assert_eq!(
+        assignment(&choices, "researcher", "", "named", "codex")
+            .model
+            .as_deref(),
+        Some("named")
+    );
 }
