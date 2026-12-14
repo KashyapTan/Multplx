@@ -1,0 +1,21 @@
+[package]
+name = "multplx-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+multplx-domain = { path = "../multplx-domain" }
+rustix = { workspace = true, features = ["rand", "event"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+signal-hook.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+time.workspace = true
+
+[lints]
+workspace = true

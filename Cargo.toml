@@ -4,6 +4,7 @@ members = [
   "crates/multplx-cli",
   "crates/multplx-core",
   "crates/multplx-domain",
+  "crates/multplx-host",
   "crates/multplx-services",
   "crates/multplx-test-support",
 ]

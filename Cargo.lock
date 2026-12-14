@@ -901,6 +901,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "multplx-host"
+version = "0.1.0"
+dependencies = [
+ "multplx-domain",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "signal-hook",
+ "tempfile",
+ "thiserror",
+ "time",
+]
+
+[[package]]
 name = "multplx-services"
 version = "0.1.0"
 dependencies = [
