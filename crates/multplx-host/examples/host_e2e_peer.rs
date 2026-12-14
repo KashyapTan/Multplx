@@ -1,0 +1,382 @@
+//! Scripted app-server for the private-host integration tests. No provider,
+//! network, shell, credentials or application-state access. Only runs after
+//! adoption under a disposable workspace with a private sibling control dir.
+
+use serde_json::{Value, json};
+use std::{
+    env,
+    fs::{self, File, OpenOptions},
+    io::{self, BufRead, Write},
+    os::unix::fs::MetadataExt,
+    path::PathBuf,
+    process,
+    sync::mpsc,
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+fn reply(id: &Value, result: Value) {
+    println!("{}", json!({"id":id, "result":result}));
+}
+
+fn notify(method: &str, params: Value) {
+    println!("{}", json!({"method":method, "params":params}));
+}
+
+struct Peer {
+    controls: PathBuf,
+    writable: bool,
+    loaded: bool,
+    session: String,
+    turn: String,
+    text: String,
+    login: bool,
+    waiting: Option<&'static str>,
+    call: Option<String>,
+    history: Vec<Value>,
+}
+
+impl Peer {
+    fn record(&self, event: &str, data: Value) {
+        let mut log = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.controls.join("events"))
+            .unwrap();
+        log.lock().unwrap();
+        writeln!(
+            log,
+            "{}",
+            json!({"event":event, "session":self.session,
+            "timestamp_ms":SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis(),
+            "turn":self.turn, "pid":process::id(), "data":data})
+        )
+        .unwrap();
+    }
+
+    fn thread(&self) -> Value {
+        let status = if self.loaded { "idle" } else { "notLoaded" };
+        json!({"id":self.session,"status":{"type":status},"modelProvider":"openai",
+            "cwd":env::current_dir().unwrap(),"turns":[]})
+    }
+
+    fn history_path(&self) -> PathBuf {
+        assert!(
+            self.session
+                .strip_prefix("thread")
+                .unwrap()
+                .parse::<u32>()
+                .is_ok()
+        );
+        self.controls.join(&self.session)
+    }
+
+    fn handle(&mut self, request: Value) {
+        let id = &request["id"];
+        let p = &request["params"];
+        let cwd = env::current_dir().unwrap();
+        let method = request["method"].as_str().unwrap_or("result");
+        self.record(method, Value::Null);
+        let result = match method {
+            "initialize" => json!({"userAgent":"multplx/0.174.0 (fixture)",
+                "codexHome":env::var("CODEX_HOME").unwrap()}),
+            "initialized" => return,
+            "config/read" => {
+                let mode = if self.writable {
+                    "workspace-write"
+                } else {
+                    "read-only"
+                };
+                json!({"config":{"agents":{"enabled":false},
+                    "projects":{(cwd.to_str().unwrap()):{"trust_level":"untrusted"}},
+                    "features":{"hooks":false,"apps":false,"plugins":false,"goals":false,
+                        "multi_agent":false,"multi_agent_v2":false},
+                    "model_provider":"openai","forced_login_method":"chatgpt",
+                    "cli_auth_credentials_store":"file","approval_policy":"on-request",
+                    "approvals_reviewer":"user","sandbox_mode":mode,"mcp_servers":{}}})
+            }
+            "configRequirements/read" => json!({"requirements":null}),
+            "account/read" if self.controls.join("signed-out").exists() => {
+                json!({"account":null,"requiresOpenaiAuth":true})
+            }
+            "account/read" => json!({"account":{"type":"chatgpt","email":"user@example.invalid",
+                "planType":"plus"},"userId":"u1","requiresOpenaiAuth":true}),
+            "account/login/start" => {
+                self.login = true;
+                json!({"type":"chatgpt","loginId":"login1",
+                    "authUrl":"https://auth.openai.com/oauth/authorize?state=fixture-only"})
+            }
+            "account/login/cancel" => {
+                self.login = false;
+                json!({"status":"canceled"})
+            }
+            "model/list" => json!({"data":[{"model":"fixture","hidden":false,"isDefault":true,
+                "supportedReasoningEfforts":[{"reasoningEffort":"medium"}]}],"nextCursor":null}),
+            "account/rateLimits/read" => {
+                json!({"ordinaryUsageAllowed":true,"rateLimits":{"primary":{"usedPercent":10}}})
+            }
+            "thread/loaded/list" | "thread/backgroundTerminals/list" => {
+                json!({"data":[],"nextCursor":null})
+            }
+            "thread/queue/list" => {
+                let queued = self.controls.join("foreign-queue").exists();
+                let data = if queued {
+                    json!([{"id":"foreign"}])
+                } else {
+                    json!([])
+                };
+                json!({"data":data,"nextCursor":null})
+            }
+            "thread/turns/list" => json!({"data":self.history,"nextCursor":null}),
+            "thread/read" => {
+                if !self.loaded {
+                    self.session = p["threadId"].as_str().unwrap().to_owned();
+                    self.history =
+                        serde_json::from_slice(&fs::read(self.history_path()).unwrap()).unwrap();
+                }
+                assert_eq!(p["threadId"], self.session);
+                json!({"thread":self.thread()})
+            }
+            "thread/start" | "thread/resume" => {
+                if method == "thread/resume" {
+                    assert_eq!(p["threadId"], self.session);
+                    assert!(!self.controls.join("foreign-queue").exists());
+                }
+                self.loaded = true;
+                let sandbox = if self.writable {
+                    json!({"type":"workspaceWrite","writableRoots":[],"networkAccess":false,
+                        "excludeTmpdirEnvVar":true,"excludeSlashTmp":true})
+                } else {
+                    json!({"type":"readOnly","networkAccess":false})
+                };
+                json!({"thread":self.thread(),"model":"fixture","modelProvider":"openai",
+                    "cwd":cwd,"runtimeWorkspaceRoots":[cwd],"instructionSources":[],
+                    "approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":sandbox})
+            }
+            "turn/start" => return self.start(id, p),
+            "turn/interrupt" => {
+                assert_eq!(p["threadId"], self.session);
+                assert_eq!(p["turnId"], self.turn);
+                if self.text == "ignore-stop" {
+                    process::exit(1);
+                }
+                reply(id, json!({}));
+                self.waiting = None;
+                self.finish("interrupted");
+                return;
+            }
+            "result" => return self.result(id, &request["result"]),
+            _ => panic!("unexpected host request {method}"),
+        };
+        reply(id, result);
+    }
+
+    fn start(&mut self, id: &Value, p: &Value) {
+        assert!(self.loaded && self.text.is_empty(), "overlapping turns");
+        assert_eq!(p["threadId"], self.session);
+        self.text = p["input"][0]["text"].as_str().unwrap().to_owned();
+        self.record("input", json!(self.text));
+        if self.text == "no-ack" {
+            return;
+        }
+        let turn = json!({"id":self.turn,"status":"inProgress"});
+        reply(id, json!({"turn":turn}));
+        notify("turn/started", json!({"threadId":self.session,"turn":turn}));
+        match self.text.as_str() {
+            "wait" => self.waiting = Some("finish-wait"),
+            "fail" => self.finish("failed"),
+            "ignore-stop" => (),
+            "delegate" => self.delegate("scope", "coordinator", "coordinate"),
+            "coordinate" => self.delegate("leaf", "researcher", "investigate"),
+            "investigate" => self.waiting = Some("finish-leaf"),
+            "question" => self.tool("mx_ask", json!({"text":"Choose the release name"})),
+            "permission" => {
+                self.command("item/started", "inProgress");
+                println!(
+                    "{}",
+                    json!({"id":"approval","method":"item/commandExecution/requestApproval",
+                    "params":{"threadId":self.session,"turnId":self.turn,"itemId":"cmd1",
+                    "command":"echo fixture","kind":"command","cwd":env::current_dir().unwrap(),
+                    "availableDecisions":["accept","decline"]}})
+                );
+            }
+            _ => self.finish("completed"),
+        }
+    }
+
+    fn command(&self, method: &str, status: &str) {
+        notify(
+            method,
+            json!({"threadId":self.session,"turnId":self.turn,"item":{
+            "type":"commandExecution","id":"cmd1","command":"echo fixture","status":status}}),
+        );
+    }
+
+    fn delegate(&mut self, id: &str, role: &str, text: &str) {
+        self.tool(
+            "mx_delegate",
+            json!({"items":[{"id":id,"name":id,"role":role,
+            "text":text,"provider":"codex","model":"fixture"}]}),
+        );
+    }
+
+    fn tool(&mut self, name: &str, arguments: Value) {
+        let id = format!("{}-{name}", self.turn);
+        self.call = Some(id.clone());
+        println!(
+            "{}",
+            json!({"id":id,"method":"item/tool/call","params":{
+            "threadId":self.session,"turnId":self.turn,"callId":id,"tool":name,
+            "arguments":arguments}})
+        );
+    }
+
+    fn result(&mut self, id: &Value, result: &Value) {
+        if id == "approval" {
+            let decision = &result["decision"];
+            self.record("permission", decision.clone());
+            notify(
+                "serverRequest/resolved",
+                json!({"threadId":self.session,"requestId":id}),
+            );
+            self.command(
+                "item/completed",
+                if decision == "accept" {
+                    "completed"
+                } else {
+                    "declined"
+                },
+            );
+            self.finish("completed");
+            return;
+        }
+        let call = self.call.take().unwrap();
+        assert_eq!(id, &call);
+        self.record("tool-result", result.clone());
+        assert_eq!(result["success"], true);
+        if call.ends_with("mx_delegate") {
+            self.waiting = Some(if self.text == "delegate" {
+                "finish-main"
+            } else {
+                "finish-scope"
+            });
+        } else if call.ends_with("mx_record_evidence") {
+            let payload: Value =
+                serde_json::from_str(result["contentItems"][0]["text"].as_str().unwrap()).unwrap();
+            self.tool(
+                "mx_report_status",
+                json!({"status":"done","text":"Research complete",
+                "evidence_id":payload["evidence_id"]}),
+            );
+        } else {
+            self.finish("completed");
+        }
+    }
+
+    fn progress(&mut self) {
+        if self.login && self.controls.join("finish-login").exists() {
+            self.login = false;
+            fs::remove_file(self.controls.join("signed-out")).unwrap();
+            notify(
+                "account/login/completed",
+                json!({"loginId":"login1","success":true}),
+            );
+        }
+        if let Some(marker) = self.waiting
+            && self.controls.join(marker).exists()
+        {
+            self.waiting = None;
+            if marker == "finish-leaf" {
+                self.tool(
+                    "mx_record_evidence",
+                    json!({"summary":"Research complete",
+                    "artifact":"Verified leaf report"}),
+                );
+            } else {
+                self.finish("completed");
+            }
+        }
+    }
+
+    fn finish(&mut self, status: &str) {
+        let mut items = Vec::new();
+        if status == "completed" {
+            let text = format!("Received: {}", self.text);
+            let item =
+                json!({"id":format!("reply-{}",self.turn),"type":"agentMessage","text":text});
+            notify(
+                "item/started",
+                json!({"threadId":self.session,"turnId":self.turn,
+                "item":{"id":item["id"],"type":"agentMessage","text":""}}),
+            );
+            notify(
+                "item/agentMessage/delta",
+                json!({"threadId":self.session,"turnId":self.turn,
+                "itemId":item["id"],"delta":text}),
+            );
+            notify(
+                "item/completed",
+                json!({"threadId":self.session,"turnId":self.turn,"item":item}),
+            );
+            items.push(item);
+        }
+        self.history.insert(
+            0,
+            json!({"id":self.turn,"status":status,"itemsView":"full","items":items}),
+        );
+        fs::write(
+            self.history_path(),
+            serde_json::to_vec(&self.history).unwrap(),
+        )
+        .unwrap();
+        self.record("terminal", json!(status));
+        notify(
+            "turn/completed",
+            json!({"threadId":self.session,"turn":{"id":self.turn,"status":status}}),
+        );
+    }
+}
+
+fn main() {
+    let exe = env::current_exe().unwrap();
+    let root = exe.ancestors().nth(6).unwrap();
+    assert!(exe.starts_with(root.join("artifacts/providers/codex")));
+    let controls = root.parent().unwrap().join(".host-e2e");
+    let metadata = controls.symlink_metadata().unwrap();
+    assert!(metadata.is_dir() && metadata.mode() & 0o777 == 0o700);
+    let pid = process::id();
+    // Kernel releases this even on SIGKILL. The parent never signals a recorded PID.
+    let lease = File::create_new(controls.join(format!("live-{pid}"))).unwrap();
+    lease.lock().unwrap();
+    let mut peer = Peer {
+        controls,
+        writable: env::args().any(|arg| arg.contains("workspace-write")),
+        loaded: false,
+        session: format!("thread{pid}"),
+        turn: format!("turn{pid}"),
+        text: String::new(),
+        login: false,
+        waiting: None,
+        call: None,
+        history: Vec::new(),
+    };
+    let (tx, rx) = mpsc::sync_channel(8);
+    thread::spawn(move || {
+        for line in io::stdin().lock().lines() {
+            if tx
+                .send(serde_json::from_str(&line.unwrap()).unwrap())
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    loop {
+        match rx.recv_timeout(Duration::from_millis(10)) {
+            Ok(request) => peer.handle(request),
+            Err(mpsc::RecvTimeoutError::Timeout) => (),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        peer.progress();
+    }
+}

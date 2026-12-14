@@ -1,0 +1,601 @@
+use super::*;
+use std::fs::File;
+
+fn find<'a>(snapshot: &'a Value, task: &str) -> Option<&'a Value> {
+    snapshot["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["target"]["task_id"] == task)
+}
+
+fn agent<'a>(snapshot: &'a Value, task: &str) -> &'a Value {
+    find(snapshot, task).unwrap_or_else(|| panic!("missing {task} in {snapshot}"))
+}
+
+fn codex(snapshot: &Value) -> &Value {
+    snapshot["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "codex")
+        .unwrap()
+}
+
+impl Lab {
+    fn mark(&self, name: &str) {
+        fs::write(self.controls.join(name), []).unwrap()
+    }
+
+    fn events(&self) -> Vec<Value> {
+        let Ok(file) = File::open(self.controls.join("events")) else {
+            return vec![];
+        };
+        file.lock_shared().unwrap();
+        BufReader::new(file)
+            .lines()
+            .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+            .collect()
+    }
+
+    fn inputs(&self) -> Vec<String> {
+        self.events()
+            .iter()
+            .filter(|e| e["event"] == "input")
+            .map(|e| e["data"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    fn no_children(&self) {
+        let start = Instant::now();
+        for entry in self.controls.read_dir().unwrap() {
+            let path = entry.unwrap().path();
+            if path
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("live-")
+            {
+                let file = File::open(&path).unwrap();
+                while file.try_lock().is_err() {
+                    assert!(start.elapsed() < LIMIT, "owned peer leaked {path:?}");
+                    thread::sleep(STEP);
+                }
+            }
+        }
+    }
+
+    fn adopt(&self) -> Host {
+        let peer = std::env::var("MULTPLX_TEST_CODEX_PEER").expect("run host_e2e.sh");
+        let mut host = self.launch();
+        let snapshot = host.read("hello");
+        let target = main_target(&snapshot);
+        let bad = self.controls.join("wrong-build");
+        fs::copy(&peer, &bad).unwrap();
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&bad)
+            .unwrap()
+            .write_all(b"wrong digest")
+            .unwrap();
+        host.reject(json!({"op":"adopt_provider","provider":"codex","path":bad,"target":target}));
+        host.accept(json!({"op":"adopt_provider","provider":"codex","path":peer,"target":target}));
+        assert_ne!(codex(&host.read("snapshot"))["state"], "connected");
+        assert!(self.events().is_empty(), "adoption started a provider");
+        host
+    }
+
+    fn connected(&self) -> Host {
+        let mut host = self.adopt();
+        host.main(json!({"op":"connect","provider":"codex"}));
+        host.select_model();
+        assert!(self.inputs().is_empty(), "implicit startup turn");
+        host
+    }
+}
+
+impl Host {
+    fn until(&mut self, condition: impl Fn(&Value) -> bool) -> Value {
+        let start = Instant::now();
+        loop {
+            let snapshot = self.read("snapshot");
+            if condition(&snapshot) {
+                return snapshot;
+            }
+            assert!(
+                start.elapsed() < LIMIT,
+                "condition not satisfied, last snapshot: {snapshot}"
+            );
+            thread::sleep(STEP);
+        }
+    }
+
+    fn main(&mut self, mut request: Value) -> Value {
+        request["target"] = main_target(&self.read("snapshot")).clone();
+        self.accept(request)
+    }
+
+    fn select_model(&mut self) {
+        let snapshot = self.until(|s| codex(s)["state"] == "connected");
+        assert_eq!(codex(&snapshot)["models"], json!(["fixture"]));
+        self.main(json!({"op":"set_model","provider":"codex","model":"fixture"}));
+    }
+
+    fn queue(&mut self, text: &str) {
+        self.main(json!({"op":"send","mode":"queue","text":text}));
+    }
+
+    fn busy(&mut self) -> Value {
+        self.until(|s| agent(s, "main")["state"] == "busy" && main_target(s)["turn_id"].is_string())
+    }
+
+    fn idle(&mut self) -> Value {
+        self.until(|s| {
+            agent(s, "main")["state"] == "idle" && agent(s, "main")["queue"] == json!([])
+        })
+    }
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn explicit_login_cancel_and_retry_without_startup_message() {
+    let lab = Lab::new();
+    lab.mark("signed-out");
+    let mut host = lab.adopt();
+    host.main(json!({"op":"connect","provider":"codex","id":"first"}));
+    let prompt = host.until(|s| codex(s)["login_url"].is_string());
+    assert_eq!(codex(&prompt)["connect_id"], "first");
+    host.reject(json!({"op":"cancel_login","target":main_target(&prompt),"provider":"codex","connect_id":"stale"}));
+    host.main(json!({"op":"cancel_login","provider":"codex","connect_id":"first"}));
+    host.until(|s| codex(s)["login_url"].is_null() && codex(s)["connect_id"].is_null());
+    host.main(json!({"op":"connect","provider":"codex","id":"second"}));
+    host.until(|s| codex(s)["login_url"].is_string() && codex(s)["connect_id"] == "second");
+    lab.mark("finish-login");
+    host.select_model();
+    assert!(lab.inputs().is_empty());
+    assert_eq!(
+        lab.events()
+            .iter()
+            .filter(|e| e["event"] == "account/login/start")
+            .count(),
+        2
+    );
+    host.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn crash_after_input_before_ack_holds_pending_work_and_never_replays() {
+    let lab = Lab::new();
+    let mut host = lab.connected();
+    let before = host.read("snapshot");
+    let request = json!({"id":"persistent","op":"send","text":"no-ack","mode":"queue","target":main_target(&before)});
+    let saved = host.accept(request.clone());
+    let starting = host.until(|_| lab.inputs() == ["no-ack"]);
+    let pending = main_target(&starting);
+    assert!(pending["turn_id"].is_null());
+    host.queue("keep me");
+    host.child.kill().unwrap();
+    assert!(!host.exit().success());
+    lab.no_children();
+
+    let mut next = lab.launch();
+    let recovered = next.read("hello");
+    assert_ne!(main_target(&recovered)["owner_id"], pending["owner_id"]);
+    assert_eq!(agent(&recovered, "main")["state"], "uncertain");
+    assert_eq!(agent(&recovered, "main")["queue"][0]["text"], "keep me");
+    assert_eq!(next.accept(request.clone()), saved);
+    let mut conflict = request;
+    conflict["text"] = json!("different");
+    next.reject(conflict);
+    stale_actions(&mut next, pending);
+    next.reject(json!({"op":"resume","target":main_target(&recovered)}));
+    assert_eq!(agent(&next.read("snapshot"), "main")["state"], "uncertain");
+    assert_eq!(lab.inputs(), ["no-ack"]);
+    next.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn lost_interrupt_holds_replacement_and_queue() {
+    let lab = Lab::new();
+    let mut host = lab.connected();
+    host.queue("ignore-stop");
+    host.busy();
+    host.queue("pending");
+    host.main(json!({"op":"send","mode":"steer","text":"replacement"}));
+    let held = host.until(|s| agent(s, "main")["state"] == "uncertain");
+    let row = agent(&held, "main");
+    assert_eq!(row["queue"][0]["text"], "replacement");
+    assert_eq!(row["queue"][1]["text"], "pending");
+    assert!(row["reason"].is_string());
+    assert_eq!(lab.inputs(), ["ignore-stop"]);
+    host.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn steer_interrupts_exact_turn_and_edit_blocks_fifo_until_saved() {
+    let lab = Lab::new();
+    let mut host = lab.connected();
+    host.queue("wait");
+    let before = host.busy();
+    let original = main_target(&before);
+    host.queue("old");
+    host.queue("last");
+    let queue = agent(&host.read("snapshot"), "main")["queue"].clone();
+    host.main(json!({"op":"hold","item_id":queue[0]["id"]}));
+    host.reject(json!({"op":"edit","target":original,"item_id":queue[0]["id"],"text":"stale"}));
+    host.main(json!({"op":"send","mode":"steer","text":"Stop and rename"}));
+    let editing = host.until(|s| {
+        lab.inputs().len() >= 2
+            && main_target(s)["turn_id"].is_null()
+            && agent(s, "main")["queue"][0]["held"] == true
+    });
+    let held = &agent(&editing, "main")["queue"][0];
+    assert_eq!(held["text"], "old");
+    assert_eq!(lab.inputs(), ["wait", "Stop and rename"]);
+    stale_actions(&mut host, original);
+    host.main(json!({"op":"edit","item_id":held["id"],"text":"revised"}));
+    let completed = host.idle();
+    assert!(
+        agent(&completed, "main")["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["role"] == "assistant" && m["text"] == "Received: last")
+    );
+    assert_eq!(lab.inputs(), ["wait", "Stop and rename", "revised", "last"]);
+    let trace = lab.events();
+    let inputs: Vec<_> = trace.iter().filter(|e| e["event"] == "input").collect();
+    assert_eq!(inputs[0]["turn"], original["turn_id"]);
+    assert!(
+        inputs
+            .iter()
+            .all(|e| e["session"] == original["session_id"])
+    );
+    assert_ne!(inputs[0]["turn"], inputs[1]["turn"]);
+    let actions: Vec<_> = trace
+        .iter()
+        .filter_map(|e| e["event"].as_str())
+        .filter(|name| {
+            matches!(
+                *name,
+                "turn/interrupt" | "input" | "terminal" | "turn/steer"
+            )
+        })
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            "input",
+            "turn/interrupt",
+            "terminal",
+            "input",
+            "terminal",
+            "input",
+            "terminal",
+            "input",
+            "terminal"
+        ]
+    );
+    assert!(
+        trace
+            .iter()
+            .any(|e| e["turn"] == original["turn_id"] && e["data"] == "interrupted")
+    );
+    host.quit();
+    lab.no_children();
+}
+
+fn assert_descendants(snapshot: &Value, original: &Value) {
+    for id in ["scope", "leaf"] {
+        let child = agent(snapshot, id);
+        assert_eq!(child["state"], "busy");
+        assert_eq!(child["target"], agent(original, id)["target"]);
+    }
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn stopping_and_steering_main_leave_nested_children_running_until_their_own_outcome() {
+    let lab = Lab::new();
+    let mut host = lab.connected();
+    host.queue("delegate");
+    let active = host.until(|s| {
+        ["main", "scope", "leaf"].iter().all(|task| {
+            find(s, task)
+                .is_some_and(|a| a["state"] == "busy" && a["target"]["turn_id"].is_string())
+        })
+    });
+    let scope = agent(&active, "scope");
+    let leaf = agent(&active, "leaf");
+    assert_eq!(scope["parent_id"], main_target(&active)["conversation_id"]);
+    assert_eq!(leaf["parent_id"], scope["target"]["conversation_id"]);
+    assert_ne!(leaf["target"]["home_id"], scope["target"]["home_id"]);
+    assert_eq!(lab.inputs(), ["delegate", "coordinate", "investigate"]);
+    host.main(json!({"op":"stop"}));
+    let stopped = host.until(|s| {
+        agent(s, "main")["paused"] == true
+            && main_target(s)["turn_id"].is_null()
+            && agent(s, "main")["state"] != "stopping"
+    });
+    assert_descendants(&stopped, &active);
+    assert_eq!(lab.inputs().len(), 3, "Stop submitted a turn");
+    host.main(json!({"op":"resume"}));
+    host.queue("wait");
+    let waiting = host.busy();
+    assert_descendants(&waiting, &active);
+    assert_eq!(
+        main_target(&waiting)["session_id"],
+        main_target(&active)["session_id"]
+    );
+    assert_ne!(
+        main_target(&waiting)["turn_id"],
+        main_target(&active)["turn_id"]
+    );
+    host.main(json!({"op":"send","mode":"steer","text":"new main turn"}));
+    let completed = host.idle();
+    assert_descendants(&completed, &active);
+    assert_eq!(
+        lab.inputs(),
+        [
+            "delegate",
+            "coordinate",
+            "investigate",
+            "wait",
+            "new main turn"
+        ]
+    );
+    let events = lab.events();
+    let interrupted: Vec<_> = events
+        .iter()
+        .filter(|e| e["event"] == "turn/interrupt")
+        .map(|e| &e["turn"])
+        .collect();
+    assert_eq!(
+        interrupted,
+        [
+            &main_target(&active)["turn_id"],
+            &main_target(&waiting)["turn_id"]
+        ]
+    );
+    lab.mark("finish-leaf");
+    let outcome = host.until(|s| {
+        agent(s, "leaf")["state"] == "completed"
+            && agent(s, "scope")["queue"][0]["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("Research complete"))
+    });
+    let evidence = &outcome["evidence"][0];
+    assert_eq!(evidence["verified"], true);
+    assert_eq!(
+        evidence["target"]["conversation_id"],
+        leaf["target"]["conversation_id"]
+    );
+    let report=host.ask(json!({"op":"read_evidence","target":agent(&outcome,"leaf")["target"],"evidence_id":evidence["id"]}));
+    assert_eq!(report["text"], "Verified leaf report", "{report}");
+    assert_eq!(
+        lab.inputs().len(),
+        5,
+        "outcome injected into a busy coordinator"
+    );
+    lab.mark("finish-scope");
+    host.until(|s| lab.inputs().len() >= 6 && agent(s, "scope")["state"] == "idle");
+    assert_eq!(lab.inputs().len(), 6);
+    assert!(lab.inputs()[5].contains("Research complete"));
+    host.quit();
+    lab.no_children();
+}
+
+fn batch(text: &str) -> Value {
+    json!({"op":"batch","items":[{"id":"leaf","name":"leaf","role":"researcher",
+        "text":text,"provider":"codex","model":"fixture"}]})
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn failed_target_cannot_control_a_real_worker_reusing_its_short_name() {
+    let first = Lab::new();
+    let mut a = first.connected();
+    a.main(batch("fail"));
+    let failed = a.until(|s| find(s, "leaf").is_some_and(|agent| agent["state"] == "failed"));
+    let old = &agent(&failed, "leaf")["target"];
+    a.quit();
+    first.no_children();
+
+    let second = Lab::new();
+    let mut b = second.connected();
+    b.main(batch("wait"));
+    let live = b.until(|s| find(s, "leaf").is_some_and(|agent| agent["state"] == "busy"));
+    // Intentional negative control: the unsafe short-name resolver above
+    // selects a live recipient for the failed attempt.
+    let collision = &agent(&live, old["task_id"].as_str().unwrap())["target"];
+    assert_ne!(old["home_id"], collision["home_id"]);
+    stale_actions(&mut b, old);
+    for field in [
+        "home_id",
+        "owner_id",
+        "execution_id",
+        "turn_id",
+        "session_id",
+        "attempt_id",
+        "epoch",
+        "generation",
+        "revision",
+    ] {
+        let mut stale = collision.clone();
+        stale[field] = match stale[field].as_u64() {
+            Some(n) => json!(n + 1),
+            None => json!("other"),
+        };
+        stale_actions(&mut b, &stale);
+    }
+    let current = b.read("snapshot");
+    assert_eq!(agent(&current, "leaf")["target"], *collision);
+    assert_eq!(agent(&current, "leaf")["state"], "busy");
+    assert_eq!(second.inputs(), ["wait"]);
+    assert!(
+        !second
+            .events()
+            .iter()
+            .any(|e| e["event"] == "turn/interrupt")
+    );
+    second.mark("finish-wait");
+    b.until(|s| agent(s, "leaf")["state"] == "idle");
+    b.quit();
+    second.no_children();
+}
+
+fn project(lab: &Lab) -> PathBuf {
+    let path = lab.path.join("Sample");
+    fs::create_dir(&path).unwrap();
+    let git = |args: &[&str]| {
+        let result = Command::new("git")
+            .env_clear()
+            .env("HOME", lab.path.join("home"))
+            .env("PATH", "/usr/bin:/bin")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .current_dir(&path)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+    };
+    git(&["init", "-b", "main"]);
+    fs::write(path.join("file"), "initial").unwrap();
+    git(&["add", "file"]);
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "-m",
+        "Initial",
+    ]);
+    fs::write(path.join("file"), "borrowed uncommitted changes").unwrap();
+    path
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn permissions_require_a_current_writable_target_and_a_scoped_decision() {
+    let lab = Lab::new();
+    let path = project(&lab);
+    let mut host = lab.connected();
+    host.queue("permission");
+    host.idle();
+    let decisions = || {
+        lab.events()
+            .into_iter()
+            .filter(|e| e["event"] == "permission")
+            .map(|e| e["data"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(decisions(), [json!("decline")], "main cannot grant writes");
+    host.main(json!({"op":"add_project","path":path}));
+    let id = host.read("snapshot")["projects"][0]["id"].clone();
+    assert!(id.is_string());
+    for (index, allow) in [false, true].into_iter().enumerate() {
+        let task = format!("writer-{index}");
+        host.main(
+            json!({"op":"batch","items":[{"id":task,"name":task,"role":"implementer",
+            "text":"permission","project_id":id,"provider":"codex","model":"fixture"}]}),
+        );
+        let waiting = host.until(|s| {
+            s["questions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|q| q["kind"] == "permission" && q["target"]["task_id"] == task)
+        });
+        let question = waiting["questions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|q| q["target"]["task_id"] == task)
+            .unwrap();
+        let target = &agent(&waiting, &task)["target"];
+        assert_eq!(&question["target"], target);
+        assert!(question["text"].as_str().unwrap().contains("echo fixture"));
+        host.reject(json!({"op":"decide","question_id":question["id"],"target":main_target(&waiting),"allow":true}));
+        host.reject(
+            json!({"op":"answer","question_id":question["id"],"target":target,"text":"yes"}),
+        );
+        assert_eq!(decisions().len(), index + 1);
+        let decision =
+            json!({"op":"decide","question_id":question["id"],"target":target,"allow":allow});
+        host.accept(decision.clone());
+        host.until(|s| agent(s, &task)["state"] == "idle");
+        host.reject(decision);
+    }
+    assert_eq!(
+        decisions(),
+        [json!("decline"), json!("decline"), json!("accept")]
+    );
+    host.quit();
+    lab.no_children();
+    assert_eq!(
+        fs::read_to_string(path.join("file")).unwrap(),
+        "borrowed uncommitted changes"
+    );
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn external_provider_loss_during_a_held_edit_fences_recovery_without_replay() {
+    let lab = Lab::new();
+    let mut host = lab.connected();
+    host.queue("wait");
+    host.busy();
+    host.queue("keep this edit");
+    let pending = host.read("snapshot");
+    host.main(json!({"op":"hold","item_id":agent(&pending,"main")["queue"][0]["id"]}));
+    // Simulate an external package manager unlinking the current generation.
+    // Move only our own imported fixture, leaving its live process alone.
+    let exe = lab
+        .path
+        .join("Workspace/artifacts/providers/codex")
+        .read_dir()
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("bin/codex"))
+        .find(|p| p.is_file())
+        .unwrap();
+    fs::rename(exe, lab.controls.join("removed")).unwrap();
+    host.main(json!({"op":"update","action":{"kind":"recheck"}}));
+    let running = host.read("snapshot");
+    assert_eq!(agent(&running, "main")["state"], "busy");
+    let status =
+        host.ask(json!({"op":"update","target":main_target(&running),"action":{"kind":"status"}}));
+    assert_eq!(status["type"], "settings");
+    let entry = status["value"]["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["component"] == "codex")
+        .unwrap();
+    assert!(
+        entry["reason"].is_string() && entry["can_recover"] == false,
+        "{entry}"
+    );
+    host.reject(json!({"op":"update","target":main_target(&running),"action":{"kind":"recover","component":"codex"}}));
+    assert!(!lab.events().iter().any(|e| e["event"] == "turn/interrupt"));
+    host.main(json!({"op":"stop"}));
+    let stopped =
+        host.until(|s| agent(s, "main")["paused"] == true && main_target(s)["turn_id"].is_null());
+    assert_eq!(agent(&stopped, "main")["queue"][0]["held"], true);
+    host.quit();
+    lab.no_children();
+    let mut next = lab.launch();
+    let fresh = next.read("hello");
+    assert_ne!(codex(&fresh)["state"], "connected");
+    assert_eq!(agent(&fresh, "main")["queue"][0]["held"], true);
+    assert_eq!(agent(&fresh, "main")["queue"][0]["text"], "keep this edit");
+    assert_eq!(lab.inputs(), ["wait"]);
+    next.quit();
+}

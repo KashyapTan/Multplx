@@ -1,0 +1,197 @@
+//! Black-box private host tests. See host_e2e.sh for the additional pinned
+//! peer suite. No injected host state, app endpoint or live provider account.
+
+use multplx_host::protocol::{Frame, VERSION};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    os::unix::fs::DirBuilderExt,
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+const LIMIT: Duration = Duration::from_secs(12);
+const STEP: Duration = Duration::from_millis(10);
+
+struct Lab {
+    _temp: tempfile::TempDir,
+    path: PathBuf,
+    controls: PathBuf,
+}
+
+impl Lab {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().canonicalize().unwrap();
+        let controls = path.join(".host-e2e");
+        for dir in [&controls, &path.join("home")] {
+            fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+        }
+        Self {
+            _temp: temp,
+            path,
+            controls,
+        }
+    }
+
+    fn launch(&self) -> Host {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_multplx-host"))
+            .env_clear()
+            .env("HOME", self.path.join("home"))
+            .env("PATH", self.path.join("no-global-tools"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .current_dir(&self.path)
+            .arg("--home")
+            .arg(self.path.join("Workspace"))
+            .arg("--stdio")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = child.stdout.take().unwrap();
+        let (tx, rx) = mpsc::sync_channel(128);
+        thread::spawn(move || {
+            for line in BufReader::new(output).lines() {
+                if tx.send(line.unwrap()).is_err() {
+                    break;
+                }
+            }
+        });
+        Host { child, rx }
+    }
+}
+
+struct Host {
+    child: Child,
+    rx: mpsc::Receiver<String>,
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        if self.child.try_wait().ok().flatten().is_none() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+impl Host {
+    fn exit(&mut self) -> std::process::ExitStatus {
+        let start = Instant::now();
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status;
+            }
+            assert!(start.elapsed() < LIMIT, "host did not exit");
+            thread::sleep(STEP);
+        }
+    }
+
+    fn ask(&mut self, mut request: Value) -> Value {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = request
+            .get("id")
+            .cloned()
+            .unwrap_or_else(|| json!(format!("client-{}", NEXT.fetch_add(1, Ordering::Relaxed))));
+        request["id"] = id.clone();
+        request["v"] = json!(VERSION);
+        writeln!(self.child.stdin.as_mut().unwrap(), "{request}").unwrap();
+        let start = Instant::now();
+        loop {
+            let line = self
+                .rx
+                .recv_timeout(LIMIT.saturating_sub(start.elapsed()))
+                .unwrap_or_else(|error| panic!("no reply for {request}: {error}"));
+            let frame: Frame =
+                serde_json::from_str(&line).unwrap_or_else(|error| panic!("{error}: {line}"));
+            assert_eq!(frame.v, VERSION);
+            let frame: Value = serde_json::from_str(&line).unwrap();
+            if frame["type"] == "event" {
+                assert!(start.elapsed() < LIMIT, "event flood waiting for {request}");
+                continue;
+            }
+            assert_eq!(frame["id"], id, "wrong correlation for {request}: {frame}");
+            return frame;
+        }
+    }
+
+    fn read(&mut self, op: &str) -> Value {
+        let frame = self.ask(json!({"op":op}));
+        assert_eq!(frame["type"], "snapshot", "{frame}");
+        frame["snapshot"].clone()
+    }
+
+    fn accept(&mut self, request: Value) -> Value {
+        let frame = self.ask(request.clone());
+        assert_eq!(frame["type"], "receipt", "{request} -> {frame}");
+        frame
+    }
+
+    fn reject(&mut self, request: Value) {
+        let frame = self.ask(request.clone());
+        assert_eq!(frame["type"], "error", "{request} -> {frame}");
+    }
+
+    fn quit(&mut self) {
+        let snapshot = self.read("snapshot");
+        self.accept(json!({"op":"quit","target":main_target(&snapshot)}));
+        assert!(self.exit().success());
+    }
+}
+
+fn main_target(snapshot: &Value) -> &Value {
+    &snapshot["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["target"]["task_id"] == "main")
+        .unwrap()["target"]
+}
+
+fn stale_actions(host: &mut Host, target: &Value) {
+    for op in ["open", "stop", "resume", "cleanup", "retire"] {
+        host.reject(json!({"op":op,"target":target}));
+    }
+    host.reject(json!({"op":"send","mode":"queue","target":target,"text":"wrong recipient"}));
+}
+
+#[test]
+fn foreground_is_exclusive_and_does_not_autostart_or_reuse_old_authority() {
+    let lab = Lab::new();
+    let mut host = lab.launch();
+    let first = host.read("hello");
+    assert_eq!(first["service"], "foreground");
+    assert_eq!(first["read_only"], false);
+    let original = main_target(&first);
+    assert!(original["turn_id"].is_null());
+    assert!(
+        first["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["state"] != "connected")
+    );
+    assert!(!lab.launch().exit().success(), "second owner started");
+    assert_eq!(original, main_target(&host.read("snapshot")));
+    host.quit();
+    let mut next = lab.launch();
+    let second = next.read("hello");
+    assert_eq!(second["home_id"], first["home_id"]);
+    assert_ne!(second["owner_id"], first["owner_id"]);
+    assert!(main_target(&second)["epoch"].as_u64().unwrap() > original["epoch"].as_u64().unwrap());
+    stale_actions(&mut next, original);
+    assert_eq!(main_target(&second), main_target(&next.read("snapshot")));
+    assert!(lab.controls.read_dir().unwrap().next().is_none());
+    next.quit();
+}
+
+#[cfg(all(feature = "host-fixtures", debug_assertions))]
+#[path = "host_e2e/controlled.rs"]
+mod controlled;
