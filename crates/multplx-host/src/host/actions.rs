@@ -472,6 +472,8 @@ impl Host {
         for provider in &mut snapshot.providers {
             provider.login_url = None;
             provider.account = None;
+            provider.account_display = None;
+            provider.usage = None;
         }
         let invocation = tools::dispatch(&snapshot, actor, call, name, args.clone())?;
         let mut state = self.store.state().clone();

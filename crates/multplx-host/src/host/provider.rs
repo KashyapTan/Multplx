@@ -355,6 +355,8 @@ impl Host {
         for provider in &mut snapshot.providers {
             provider.login_url = None;
             provider.account = None;
+            provider.account_display = None;
+            provider.usage = None;
         }
         let mut instructions = tools::instructions(&snapshot, target, &state.tree.brief(target)?)?;
         if chat
@@ -484,6 +486,7 @@ impl Host {
                 remove = true;
             }
             Observation::Event(event) => match event {
+                event @ Event::AccountUsage { .. } => state.record_usage(&run.provider, &event)?,
                 Event::Account(account) => {
                     self.runs.get_mut(id).unwrap().seen_account = Some(account);
                     return Ok(());
