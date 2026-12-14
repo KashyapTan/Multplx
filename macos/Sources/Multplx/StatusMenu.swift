@@ -88,7 +88,7 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
         quitting = true
         Task {
             do {
-                try await host.stopForQuit(target: main.target)
+                try await host.stopForQuit(target: main.target, cursor: snapshot.cursor)
                 sender.reply(toApplicationShouldTerminate: true)
             } catch {
                 quitting = false
@@ -96,10 +96,9 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
                 failure.messageText = "Couldn’t confirm that work stopped"
                 failure.informativeText = error.localizedDescription
                 failure.addButton(withTitle: "Return to Workspace")
-                failure.addButton(withTitle: "Quit Without Confirmation")
-                let quit = failure.runModal() == .alertSecondButtonReturn
-                if !quit { showWorkspace() }
-                sender.reply(toApplicationShouldTerminate: quit)
+                failure.runModal()
+                showWorkspace()
+                sender.reply(toApplicationShouldTerminate: false)
             }
         }
         return .terminateLater

@@ -42,8 +42,17 @@ private actor NativePeer: NativeHostTransport {
             return Data(frame.utf8)
         }
         let target = try #require(object["target"] as? [String: Any])
-        #expect(target["conversation_id"] as? String == "B")
-        #expect(target["turn_id"] as? String == "active")
+        if op == "quit_confirmed" || op == "quit_for_update" {
+            #expect(target["conversation_id"] as? String == "main")
+            #expect(object["cursor"] as? UInt64 == cursor)
+            if mode == "stale_target" || mode == "invalid_state" {
+                cursor += 1
+                return Data(#"{"v":1,"id":"\#(id)","type":"error","code":"\#(mode)","message":"Changed","retryable":true}"#.utf8)
+            }
+        } else {
+            #expect(target["conversation_id"] as? String == "B")
+            #expect(target["turn_id"] as? String == "active")
+        }
         cursor += 1
         return Data(#"{"v":1,"id":"\#(id)","type":"receipt","cursor":\#(cursor),"status":"saved","message":"Recorded"}"#.utf8)
     }
@@ -169,8 +178,43 @@ struct NativeHostTests {
         await host.refresh()
         let snapshot = try #require(host.snapshot)
         #expect(snapshot.affectedAttempts.map(\.id) == ["B"])
-        await #expect(throws: NativeHostError.stale) { try await host.stopForQuit(target: snapshot.agents[2].target) }
+        await #expect(throws: NativeHostError.stale) {
+            try await host.stopForQuit(target: snapshot.agents[2].target, cursor: snapshot.cursor)
+        }
         #expect(await peer.requests() == ["hello"])
+    }
+
+    @Test func quitIsBoundToTheReviewedCursor() async throws {
+        let peer = NativePeer()
+        let host = NativeHostStore(transport: peer)
+        await host.refresh()
+        let snapshot = try #require(host.snapshot)
+        let main = try #require(snapshot.main)
+        await #expect(throws: NativeHostError.stale) {
+            try await host.stopForQuit(target: main.target, cursor: snapshot.cursor - 1)
+        }
+        #expect(await peer.requests() == ["hello"])
+        let result = try await host.stopForQuit(target: main.target, cursor: snapshot.cursor, id: "one-quit")
+        #expect(result.id == "one-quit")
+        #expect(await peer.requests() == ["hello", "quit_confirmed"])
+        #expect(!host.isReady)
+    }
+
+    @Test(arguments: ["stale_target", "invalid_state", "disconnect"])
+    func quitNeverReplaysWhenTheHostChangedOrTheReceiptWasLost(_ reason: String) async throws {
+        let peer = NativePeer()
+        let host = NativeHostStore(transport: peer)
+        await host.refresh()
+        let snapshot = try #require(host.snapshot)
+        let main = try #require(snapshot.main)
+        await peer.set(reason)
+        await #expect(throws: NativeHostError.self) {
+            try await host.stopForQuit(target: main.target, cursor: snapshot.cursor)
+        }
+        let calls = await peer.requests()
+        #expect(calls == (reason == "disconnect" ? ["hello", "quit_confirmed"] : ["hello", "quit_confirmed", "snapshot"]))
+        #expect(!host.draining)
+        #expect(host.isReady == (reason != "disconnect"))
     }
 
     @Test
@@ -190,7 +234,8 @@ struct NativeHostTests {
         #expect(main.target.turnID == nil)
         await host.refresh()
         #expect(host.isReady)
-        try await host.stopForQuit(target: main.target)
+        let reviewed = try #require(host.snapshot)
+        try await host.stopForQuit(target: main.target, cursor: reviewed.cursor)
         #expect(!host.isReady)
     }
 }

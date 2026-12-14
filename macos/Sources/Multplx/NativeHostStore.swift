@@ -58,10 +58,20 @@ import HostBridge
         #endif
     }
 
-    func stopForQuit(target: NativeTarget) async throws {
-        let receipt: NativeReceipt = try await request("quit", NativeTargetPayload(target: target))
+    private struct Shutdown: Codable, Sendable {
+        let target: NativeTarget
+        let cursor: UInt64
+    }
+
+    // Only the exact set of attempts the user reviewed may be drained. The
+    // host repeats this check before committing, including changes in transit.
+    @discardableResult
+    func stopForQuit(target: NativeTarget, cursor: UInt64, id: String = UUID().uuidString,
+                     forUpdate: Bool = false) async throws -> NativeReceipt {
+        let receipt: NativeReceipt = try await request(forUpdate ? "quit_for_update" : "quit_confirmed",
+                                                       Shutdown(target: target, cursor: cursor), id: id)
         do {
-            guard ["saved", "completed", "stopped"].contains(receipt.status) else {
+            guard receipt.status == "saved" else {
                 throw NativeHostError(code: receipt.status, message: receipt.message)
             }
             #if canImport(HostBridge)
@@ -71,6 +81,7 @@ import HostBridge
             connected = false
             expectedCursor = 0
             generation = UUID()
+            return receipt
         } catch {
             draining = false
             invalidate(error)
@@ -91,7 +102,7 @@ import HostBridge
                 throw problem ?? NativeHostError(code: "work_pending",
                     message: "Finish active attempts, queued work and open questions before switching modes.")
             }
-            try await stopForQuit(target: main.target)
+            try await stopForQuit(target: main.target, cursor: snapshot.cursor)
         }
         draining = true
         do {
@@ -187,8 +198,12 @@ import HostBridge
               reading || (operation == "open" && agent.archived) || (!agent.archived && Self.allowedStates.contains(agent.state)) else {
             throw problem ?? NativeHostError.stale
         }
-        if operation == "quit" {
-            guard current.main?.target == target else { throw NativeHostError.stale }
+        let shutdown = operation == "quit_confirmed" || operation == "quit_for_update"
+        guard operation != "quit", !draining else { throw NativeHostError.stale }
+        if shutdown {
+            guard current.main?.target == target,
+                  let binding = try? JSONDecoder().decode(Shutdown.self, from: data),
+                  binding.cursor == current.cursor else { throw NativeHostError.stale }
             draining = true
         }
         let frame: NativeFrame
@@ -196,20 +211,20 @@ import HostBridge
         do {
             (frame, response) = try await exchange(data, id: id)
         } catch {
-            draining = false
+            if shutdown { draining = false }
             invalidate(error)
             throw error
         }
         if frame.type == "error", let code = frame.code, let message = frame.message {
-            draining = false
-            if code == "stale_target" { await refresh() }
+            if shutdown { draining = false }
+            if code == "stale_target" || (shutdown && code == "invalid_state") { await refresh() }
             throw NativeHostError(code: code, message: message, retryable: frame.retryable ?? false)
         }
         let settingsRead = ["settings", "update"].contains(operation) && frame.type == "settings"
         guard settingsRead || frame.type == (reading ? "artifact" : "receipt"),
               frame.type != "receipt" || frame.cursor != nil,
               let value = try? JSONDecoder().decode(Reply.self, from: response) else {
-            draining = false
+            if shutdown { draining = false }
             invalidate(NativeHostError.invalidFrame)
             throw NativeHostError.invalidFrame
         }
