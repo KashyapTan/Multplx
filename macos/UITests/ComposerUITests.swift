@@ -199,17 +199,19 @@ extension ChatUITests {
         app.buttons["workspace-tab-agents"].click()
         try require(app.staticTexts["Agent hierarchy"], timeout: 6, message: "No graph")
         chooseGraphNode("Nested Fixture Worker", in: app)
-        app.buttons["graph-agent-message"].click()
         let preview = app.windows["Multplx"].sheets.firstMatch
         try require(preview.staticTexts["Reply to Nested Fixture Worker round 2"], timeout: 8,
                     message: "Missing the worker's latest reply in the graph sheet")
         XCTAssertFalse(preview.staticTexts["Reply to Fixture Coordinator round 2"].exists)
-        preview.buttons["Conversation history"].click()
         try require(app.staticTexts["Reply to Nested Fixture Worker round 1"], timeout: 5,
                     message: "Graph history did not include the first worker turn")
-        app.buttons["Done"].click()
-        try requireDismissal(of: app.buttons["Done"], message: "History remained open")
-        preview.buttons["Cancel"].click()
+        let editor = composer("graph-composer", in: app)
+        editor.click()
+        editor.typeText("A third review")
+        app.buttons["graph-composer-send"].click()
+        try require(preview.staticTexts["Reply to A third review"], timeout: 10,
+                    message: "A new worker reply never appeared in the open agent chat")
+        preview.buttons["Close details"].click()
         try requireDismissal(of: preview, message: "Graph composer remained open")
     }
 
@@ -231,45 +233,157 @@ extension ChatUITests {
             for (name, task, owner) in targets {
                 app.buttons["Fit hierarchy"].click()
                 chooseGraphNode(name, in: app)
+                let sheet = app.windows["Multplx"].sheets.firstMatch
+                try require(sheet, timeout: 5, message: "The card did not open a modal")
                 if orbit {
+                    sheet.buttons["Center this agent"].click()
+                    try requireDismissal(of: sheet, message: "The focused card did not close")
                     toggle.click()
                     let reset = app.buttons["Reset orbit"]
                     let unavailable = app.staticTexts["3D view unavailable"]
                     if unavailable.waitForExistence(timeout: 2) {
                         app.windows["Multplx"].sheets.buttons["OK"].click()
                         XCTAssertFalse(reset.exists)
-                        XCTAssertTrue(app.buttons["graph-agent-message"].isHittable)
+                        XCTAssertTrue(app.buttons["graph-message"].isHittable)
                         captureComposer(app, named: "Metal unavailable · flat fallback retained")
                         return
                     }
                     try require(reset, timeout: 5, message: "Orbit did not open")
-                    reset.click()
+                    // Center this agent sets the requested node at the Atlas camera origin.
+                    let window = app.windows["Multplx"]
+                    let origin = window.staticTexts["Agent hierarchy"].frame.minY + 54
+                    let offset = (window.frame.maxY + origin) / 2 - 12 - window.frame.minY
+                    window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0))
+                        .withOffset(CGVector(dx: 0, dy: offset)).click()
                 }
-                app.buttons["Center this agent"].click()
-                app.buttons[orbit ? "graph-agent-message" : "graph-message"].click()
                 try require(editor, timeout: 6, message: "No modal composer for \(name)")
                 XCTAssertEqual(label.value as? String ?? label.label, "To " + name)
                 XCTAssertFalse(app.buttons["graph-composer-send"].isEnabled)
+                XCTAssertTrue(sheet.buttons["agent-tab-chat"].isSelected)
+                XCTAssertFalse(sheet.buttons["chat-session-model"].exists)
+                XCTAssertFalse(sheet.buttons["chat-session-effort"].exists)
+                XCTAssertFalse(sheet.buttons["chat-session-permissions"].exists)
                 if task == nil && !orbit {
-                    let sheet = app.windows["Multplx"].sheets.firstMatch
-                    sheet.buttons["Conversation history"].click()
-                    try require(app.buttons["Done"], timeout: 4, message: "Conversation history did not open")
-                    app.buttons["Done"].click()
-                    try requireDismissal(of: app.buttons["Done"], message: "The expanded transcript did not close")
-                    sheet.buttons["Inspect agent"].click()
-                    try require(app.staticTexts[home.path], timeout: 4, message: "Inspector did not show the fixture home")
-                    app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
-                    XCTAssertTrue(editor.exists)
+                    XCTAssertTrue(sheet.staticTexts["Previous response"].exists)
+                    sheet.buttons["agent-tab-tasks"].click()
+                    try require(sheet.staticTexts["Fixture Coordinator"], timeout: 4, message: "Missing delegated task")
+                    sheet.buttons["agent-tab-activity"].click()
+                    XCTAssertTrue(sheet.buttons["agent-tab-activity"].isSelected)
+                    sheet.buttons["agent-tab-details"].click()
+                    let copyPath = sheet.buttons["copy-path"]
+                    try require(copyPath, timeout: 4, message: "Details did not offer the workspace location")
+                    XCTAssertEqual(copyPath.label, "Copy workspace path")
+                    XCTAssertFalse(sheet.staticTexts[home.path].exists)
+                    prepareClipboard()
+                    copyPath.click()
+                    XCTAssertEqual(NSPasteboard.general.string(forType: .string), home.path)
+                    XCTAssertEqual(copyPath.label, "Path copied")
+                    sheet.buttons["agent-tab-chat"].click()
+                    try require(editor, timeout: 4, message: "The Chat tab was lost")
                 }
                 let message = "Composer root click \(mode) to \(name)"
                 editor.click()
                 editor.typeText(message)
                 captureComposer(app, named: "\(mode) · \(name) before Send")
                 try await clickSend(in: app, editorID: "graph-composer", message: message, task: task, owner: owner)
+                sheet.buttons["Close details"].click()
+                try requireDismissal(of: sheet, message: "Agent modal did not close")
                 if orbit { toggle.click() }
-                app.buttons["Close details"].click()
-                try requireDismissal(of: app.buttons["graph-agent-message"], message: "Graph inspector did not close")
             }
+        }
+    }
+
+    @MainActor @objc
+    func testWorkerMissingReceiptAndRootRejectionKeepSeparateAgentDraftsUntilRecovery() async throws {
+        let first = "Check the nested invoice"
+        let app = try launch(demo: false, connectedChat: true, composerGraph: true,
+                             extraEnvironment: ["MX_TEST_REPLY_THREADS": "1", "MX_TEST_LOSE_WORKER_RECEIPT": first])
+        try require(app.staticTexts["Previous response"], timeout: 20, message: "No fixture chat")
+        app.buttons["workspace-tab-agents"].click()
+        try require(app.staticTexts["Agent hierarchy"], timeout: 8, message: "No hierarchy")
+        let sheet = app.windows["Multplx"].sheets.firstMatch
+        let editor = composer("graph-composer", in: app)
+        let send = sheet.buttons["graph-composer-send"]
+        let review = sheet.buttons["I checked the conversation · Enable sending"]
+        let before = try await composerCalls().count
+
+        // A definite rejection should leave an editable draft without a review gate.
+        chooseGraphNode("Orchestrator", in: app)
+        try require(editor, timeout: 5, message: "Missing root composer")
+        editor.click()
+        editor.typeText("rejected")
+        send.click()
+        try require(sheet.staticTexts["Fixture rejected the turn"], timeout: 8, message: "Missing rejection")
+        XCTAssertEqual(editor.value as? String, "rejected")
+        XCTAssertTrue(send.isEnabled)
+        XCTAssertFalse(review.exists)
+        sheet.buttons["Close details"].click()
+        try requireDismissal(of: sheet, message: "Cannot close the rejected draft")
+
+        // The worker replies even though the send command returned no receipt.
+        chooseGraphNode("Nested Fixture Worker", in: app)
+        try require(editor, timeout: 5, message: "Missing nested worker composer")
+        XCTAssertEqual(editor.value as? String, "")
+        editor.click()
+        editor.typeText(first)
+        send.click()
+        try require(review, timeout: 8, message: "Missing review after an unconfirmed write")
+        try require(sheet.staticTexts["Reply to " + first], timeout: 10, message: "Missing worker reply")
+        XCTAssertEqual(editor.value as? String, first)
+        XCTAssertFalse(send.isEnabled)
+        editor.click()
+        pressReturn(app)
+        captureComposer(app, named: "Unconfirmed worker send with a verified reply")
+        sheet.buttons["agent-tab-tasks"].click()
+        try require(sheet.staticTexts["Nested Fixture Worker"], timeout: 4, message: "Missing worker assignment")
+        XCTAssertFalse(sheet.staticTexts["Fixture Coordinator"].exists)
+        sheet.buttons["agent-tab-details"].click()
+        try require(sheet.staticTexts["Fixture Coordinator"], timeout: 4, message: "Missing worker parent")
+        sheet.buttons["Close details"].click()
+        try requireDismissal(of: sheet, message: "Cannot close the unconfirmed draft")
+
+        chooseGraphNode("Orchestrator", in: app)
+        try require(editor, timeout: 5, message: "Missing rejected draft")
+        XCTAssertEqual(editor.value as? String, "rejected")
+        XCTAssertFalse(review.exists)
+        XCTAssertFalse(sheet.staticTexts["Reply to " + first].exists)
+        editor.click()
+        app.typeKey("a", modifierFlags: .command)
+        let corrected = "Send from the Mac app"
+        editor.typeText(corrected)
+        try await clickSend(in: app, editorID: "graph-composer", message: corrected)
+        try require(sheet.staticTexts["Streamed reply from the fixture."], timeout: 8, message: "No corrected reply")
+        sheet.buttons["Close details"].click()
+        try requireDismissal(of: sheet, message: "Cannot return to worker")
+
+        chooseGraphNode("Nested Fixture Worker", in: app)
+        try require(review, timeout: 5, message: "Reopening the agent bypassed review")
+        try require(sheet.staticTexts["Reply to " + first], timeout: 8, message: "Cannot review worker history")
+        XCTAssertTrue(sheet.buttons["agent-tab-chat"].isSelected)
+        XCTAssertEqual(editor.value as? String, first)
+        XCTAssertFalse(send.isEnabled)
+        review.click()
+        try requireDismissal(of: review, message: "Checking the conversation did not re-enable sending")
+        XCTAssertTrue(send.isEnabled)
+        editor.click()
+        app.typeKey("a", modifierFlags: .command)
+        let followUp = "Confirm the invoice date"
+        editor.typeText(followUp)
+        let owner = try composerFixture().appendingPathComponent("Workspace/Coordinator Home")
+        try await clickSend(in: app, editorID: "graph-composer", message: followUp, task: "nested", owner: owner)
+        try require(sheet.staticTexts["Reply to " + followUp], timeout: 10, message: "Worker did not receive follow-up")
+        let attempts = try await messageAttempts(since: before)
+        XCTAssertEqual(attempts.compactMap { $0["method"] as? String },
+                       ["turn/start", "workspace-send", "turn/start", "workspace-send"])
+        let workerCalls = attempts.filter { $0["method"] as? String == "workspace-send" }
+        for call in workerCalls { try assertManagedRoute(call, task: "nested", home: owner) }
+        XCTAssertEqual(workerCalls.compactMap { ($0["payload"] as? [String: Any])?["text"] as? String }, [first, followUp])
+    }
+
+    private func messageAttempts(since before: Int) async throws -> [[String: Any]] {
+        try await composerCalls().dropFirst(before).filter {
+            ["turn/start", "workspace-send", "turn/steer", "thread/queue/add", "primary-send", "queue"]
+                .contains($0["method"] as? String ?? "")
         }
     }
 
@@ -290,14 +404,14 @@ extension ChatUITests {
             send.click()
         }
         if editorID == "graph-composer" {
-            try requireDismissal(of: editor, message: "Graph message was not accepted")
+            let accepted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == ''"), object: editor)
+            XCTAssertEqual(XCTWaiter.wait(for: [accepted], timeout: 8), .completed)
+            XCTAssertTrue(editor.exists)
         } else {
             try require(app.staticTexts[message], timeout: 8, message: "No accepted message in \(editorID)")
             XCTAssertEqual(editor.value as? String, "")
         }
-        let deliveries = try await composerCalls().dropFirst(before).filter {
-            ["turn/start", "workspace-send", "turn/steer", "thread/queue/add"].contains($0["method"] as? String ?? "")
-        }
+        let deliveries = try await messageAttempts(since: before)
         XCTAssertEqual(deliveries.count, 1)
         let call = try XCTUnwrap(deliveries.first)
         if let task {
@@ -350,7 +464,13 @@ extension ChatUITests {
         XCTAssertTrue(graphEditor.waitForExistence(timeout: 5))
         graphEditor.click()
         graphEditor.typeText("/eff")
-        let effort = app.buttons["graph-composer-slash-effort"]
+        XCTAssertFalse(app.buttons["graph-composer-slash-effort"].exists)
+        app.buttons["Close details"].click()
+        try requireDismissal(of: graphEditor)
+        app.typeKey("1", modifierFlags: .command)
+        editor.click()
+        editor.typeText("/eff")
+        let effort = app.buttons["chat-composer-slash-effort"]
         XCTAssertTrue(effort.waitForExistence(timeout: 5))
         effort.click()
         let effortPicker = app.popUpButtons["slash-effort-picker"]
@@ -439,10 +559,13 @@ extension ChatUITests {
         let fixture = try composerFixture()
         let owner = fixture.appendingPathComponent("Workspace/Coordinator Home")
         let app = try launch(demo: false, connectedChat: true, composerGraph: true)
-        app.typeKey("2", modifierFlags: .command)
-        XCTAssertTrue(app.staticTexts["Agent hierarchy"].waitForExistence(timeout: 20))
-        chooseGraphNode("Nested Fixture Worker", in: app)
-        app.buttons["graph-agent-message"].click()
+        app.typeKey("3", modifierFlags: .command)
+        let search = app.textFields["task-search"]
+        try require(search, timeout: 20, message: "Task browser did not open")
+        search.click()
+        search.typeText("Nested Fixture Worker")
+        try require(app.staticTexts["Nested Fixture Worker"], timeout: 5, message: "Missing nested worker")
+        app.buttons["task-message-agent"].click()
         let graph = composer("graph-composer", in: app)
         try require(graph, timeout: 5, message: "The nested worker Graph composer did not open")
         graph.click()
@@ -699,13 +822,11 @@ extension ChatUITests {
         _ = try await rootMessageInput(containing: "Composer root from graph")
 
         chooseGraphNode("Fixture Coordinator", in: app)
-        app.buttons["graph-agent-message"].click()
         sendGraphDraft("Composer to coordinator", to: "Fixture Coordinator", in: app)
         let coordinator = try await waitForComposerCall(method: "workspace-send", containing: "Composer to coordinator")
         try assertManagedRoute(coordinator, task: "coordinator", home: fixture.appendingPathComponent("Workspace"))
 
         chooseGraphNode("Nested Fixture Worker", in: app)
-        app.buttons["graph-message"].click()
         let attachment = fixture.appendingPathComponent("For Nested Worker.txt")
         let bytes = Data("Exact bytes for the nested worker\n".utf8)
         let editor = composer("graph-composer", in: app)
@@ -713,8 +834,25 @@ extension ChatUITests {
         editor.click()
         paste(fileItem(attachment), in: app)
         XCTAssertTrue(app.buttons["Remove For Nested Worker.txt"].waitForExistence(timeout: 5))
+        let screenshot = app.windows["Multplx"].sheets.firstMatch.screenshot().pngRepresentation
+        let image = NSPasteboardItem()
+        XCTAssertTrue(image.setData(screenshot, forType: .png))
+        paste(image, in: app)
+        XCTAssertTrue(app.buttons["Remove Pasted Image.png"].waitForExistence(timeout: 6))
         assertComposerAlignment("graph-composer", in: app, hasAttachments: true)
         captureComposer(app, named: "Graph draft addressed to the nested worker")
+        app.buttons["Close details"].click()
+        try requireDismissal(of: editor, message: "Cannot close an attachment draft")
+        chooseGraphNode("Fixture Coordinator", in: app)
+        try require(editor, timeout: 5, message: "Missing coordinator composer")
+        XCTAssertFalse(app.buttons["Remove For Nested Worker.txt"].exists)
+        XCTAssertFalse(app.buttons["Remove Pasted Image.png"].exists)
+        app.buttons["Close details"].click()
+        try requireDismissal(of: editor, message: "Cannot return to the attachment draft")
+        chooseGraphNode("Nested Fixture Worker", in: app)
+        try require(app.buttons["Remove For Nested Worker.txt"], timeout: 5, message: "File lost on reopen")
+        XCTAssertTrue(app.buttons["Remove Pasted Image.png"].exists)
+        editor.click()
         sendGraphDraft("Composer to nested worker", to: "Nested Fixture Worker", in: app)
         let nested = try await waitForComposerCall(method: "workspace-send", containing: "Composer to nested worker")
         try assertManagedRoute(nested, task: "nested", home: fixture.appendingPathComponent("Workspace/Coordinator Home"))
@@ -723,10 +861,14 @@ extension ChatUITests {
         let received = try await attachedFile(named: attachment.lastPathComponent, in: text)
         XCTAssertEqual(received, bytes)
 
+        let copy = try await attachedFile(named: "Pasted Image.png", in: text)
+        XCTAssertEqual(copy, screenshot)
         chooseGraphNode("Codex subagent", in: app)
         XCTAssertTrue(app.staticTexts["No direct message connection"].waitForExistence(timeout: 5))
+        XCTAssertFalse(editor.exists)
+        XCTAssertTrue(app.buttons["agent-tab-chat"].isSelected)
+        app.buttons["Close details"].click()
         XCTAssertFalse(app.buttons["graph-message"].isEnabled)
-        XCTAssertFalse(app.buttons["graph-agent-message"].exists)
     }
 
     @MainActor @objc
@@ -818,7 +960,8 @@ extension ChatUITests {
     func testGraphAnswerRoutesToPrimaryAndReviewRestoresTheAgentDraft() async throws {
         _ = try await fixtureResponse("large-history/1", method: "POST")
         addTeardownBlock { @MainActor in _ = try await self.fixtureResponse("large-history/0", method: "POST") }
-        let app = try launch(demo: false, connectedChat: true, composerGraph: true)
+        let app = try launch(demo: false, connectedChat: true, composerGraph: true,
+                             extraEnvironment: ["MX_TEST_HOLD_GRAPH_ANSWER": "1"])
         let window = app.windows["Multplx"]
         try require(window.staticTexts["Previous response"], timeout: 20, message: "Missing connected chat")
         let home = try composerFixture().appendingPathComponent("Workspace")
@@ -826,14 +969,27 @@ extension ChatUITests {
         window.buttons["workspace-tab-agents"].click()
         try require(window.staticTexts["Agent hierarchy"], timeout: 8, message: "Missing graph")
         chooseGraphNode("Fixture Coordinator", in: app)
+        window.buttons["agent-tab-tasks"].click()
         let answer = window.buttons["Send answer"]
         try require(answer, timeout: 6, message: "No inline question")
         XCTAssertFalse(answer.isEnabled)
-        let field = window.textViews.firstMatch
+        let field = composer("agent-answer", in: app)
         field.click()
         field.typeText("Use the signed report")
         XCTAssertTrue(answer.isEnabled)
         answer.click()
+        _ = try await waitForComposerCall(method: "turn/start", containing: "My reply concerns Task coordinator")
+        // The provider has the answer, but hasn't acknowledged it yet. Recreating
+        // the Tasks tab must not allow an edit or a second submission.
+        window.buttons["agent-tab-details"].click()
+        try requireDismissal(of: field, message: "The answer editor remained on Details")
+        window.buttons["agent-tab-tasks"].click()
+        try require(field, timeout: 4, message: "The pending answer disappeared")
+        XCTAssertEqual(field.value as? String, "Use the signed report")
+        XCTAssertFalse(field.isEnabled)
+        XCTAssertFalse(answer.isEnabled)
+        captureComposer(app, named: "Pending answer on return to Tasks")
+        _ = try await fixtureResponse("activity/graph-answer", method: "POST")
         try requireDismissal(of: answer, message: "Question was not marked submitted")
         let calls = try await composerCalls().dropFirst(before).filter {
             ["turn/start", "workspace-send"].contains($0["method"] as? String ?? "")
@@ -846,6 +1002,8 @@ extension ChatUITests {
         XCTAssertTrue(text.contains("Task coordinator, owning home \(home.path), decision fixture-answer, brief 3"))
         XCTAssertTrue(text.contains("My answer: Use the signed report"))
         captureComposer(app, named: "Graph · answer forwarded to orchestrator")
+        window.buttons["Close details"].click()
+        try requireDismissal(of: window.sheets.firstMatch)
 
         // The fixture raises a primary approval request while the user is working
         // with a coordinator. Reviewing it must not send or discard that draft.
@@ -881,7 +1039,6 @@ extension ChatUITests {
         app.typeKey("2", modifierFlags: .command)
         XCTAssertTrue(app.staticTexts["Agent hierarchy"].waitForExistence(timeout: 20))
         chooseGraphNode("Nested Fixture Worker", in: app)
-        app.buttons["graph-agent-message"].click()
         let editor = composer("graph-composer", in: app)
         XCTAssertTrue(editor.waitForExistence(timeout: 5))
         editor.click()
@@ -889,9 +1046,10 @@ extension ChatUITests {
         editor.typeText(draft)
 
         _ = try await fixtureResponse("attempt/2", method: "POST")
-        app.buttons["graph-composer-send"].click()
-        XCTAssertTrue(composer("graph-composer-error", in: app).waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts["The selected agent’s assignment or session changed. Reopen its conversation before sending."].exists)
+        let send = app.buttons["graph-composer-send"]
+        if send.isEnabled { send.click() }
+        let blocked = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == false"), object: send)
+        XCTAssertEqual(XCTWaiter.wait(for: [blocked], timeout: 8), .completed)
         XCTAssertEqual(editor.value as? String, draft)
         let recipient = composer("graph-message-recipient", in: app)
         XCTAssertEqual(recipient.value as? String ?? recipient.label, "To Nested Fixture Worker")
@@ -899,8 +1057,17 @@ extension ChatUITests {
         XCTAssertNil(delivered)
         let misdirected = try await composerCall(method: "turn/start", containing: draft)
         XCTAssertNil(misdirected)
-        app.buttons["Cancel"].click()
-        try requireDismissal(of: editor, message: "Cancel did not close the failed draft")
+        app.buttons["Close details"].click()
+        try requireDismissal(of: editor, message: "The stale draft could not be closed")
+        chooseGraphNode("Fixture Coordinator", in: app)
+        try require(editor, timeout: 5, message: "No coordinator composer")
+        XCTAssertEqual(editor.value as? String, "")
+        app.buttons["Close details"].click()
+        try requireDismissal(of: editor)
+        chooseGraphNode("Nested Fixture Worker", in: app)
+        try require(editor, timeout: 5, message: "Could not recover the original draft")
+        XCTAssertEqual(editor.value as? String, draft)
+        XCTAssertFalse(send.isEnabled)
     }
 
     @MainActor
@@ -913,8 +1080,11 @@ extension ChatUITests {
         app.typeText(text)
         XCTAssertEqual(editor.value as? String, text)
         pressReturn(app)
-        let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: label)
-        XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 8), .completed)
+        let sent = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == ''"), object: editor)
+        XCTAssertEqual(XCTWaiter.wait(for: [sent], timeout: 8), .completed)
+        XCTAssertTrue(label.exists)
+        app.buttons["Close details"].click()
+        XCTAssertTrue(label.waitForNonExistence(timeout: 5))
     }
 
     @MainActor
@@ -947,14 +1117,7 @@ extension ChatUITests {
         let send = app.buttons[identifier + "-send"]
         let editor = composer(identifier, in: app)
         XCTAssertTrue(attach.exists && send.exists && editor.exists)
-        if identifier == "graph-composer" {
-            let cancel = app.buttons["Cancel"]
-            XCTAssertEqual(send.frame.midY, cancel.frame.midY, accuracy: 1)
-            XCTAssertLessThan(cancel.frame.maxX, send.frame.minX)
-            XCTAssertGreaterThan(send.frame.minY, editor.frame.maxY)
-        } else {
-            XCTAssertEqual(attach.frame.midY, send.frame.midY, accuracy: 1)
-        }
+        XCTAssertEqual(attach.frame.midY, send.frame.midY, accuracy: 1)
         if identifier == "chat-composer" {
             let context = composer("chat-session-context", in: app)
             let model = app.buttons["chat-session-model"]
@@ -971,7 +1134,7 @@ extension ChatUITests {
         } else {
             XCTAssertEqual(attach.frame.minY, editor.frame.minY, accuracy: 1)
             XCTAssertLessThan(attach.frame.maxX, editor.frame.minX)
-            if identifier != "graph-composer" { XCTAssertLessThan(editor.frame.maxX, send.frame.minX) }
+            XCTAssertLessThan(editor.frame.maxX, send.frame.minX)
         }
         if hasAttachments {
             let chips = composer("draft-attachments", in: app)

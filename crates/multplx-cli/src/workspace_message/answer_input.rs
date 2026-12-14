@@ -31,6 +31,32 @@ impl Screen {
     }
 
     pub(super) fn verifies(&self, harness: &str, message: &str, staged: bool) -> bool {
+        self.verify(harness, message, staged, false)
+    }
+
+    pub(super) fn primary(&self, harness: &str, message: &str, staged: bool) -> bool {
+        self.verify(harness, message, staged, true)
+    }
+
+    // Count exact, completed user echoes above the editor. The input row
+    // itself must never count as evidence of a successful submission.
+    pub(super) fn echoes(&self, harness: &str, message: &str) -> usize {
+        let expected = if harness == "claude" {
+            format!("❯ {message}")
+        } else {
+            message.to_owned()
+        };
+        let end = self.cursor.map_or(0, |(_, y)| y);
+        self.capture
+            .split(|byte| *byte == b'\n')
+            .take(end)
+            .filter(|row| {
+                std::str::from_utf8(&strip_ansi(row)).is_ok_and(|text| text.trim() == expected)
+            })
+            .count()
+    }
+
+    fn verify(&self, harness: &str, message: &str, staged: bool, primary: bool) -> bool {
         let styled: Vec<_> = self.capture.split(|byte| *byte == b'\n').collect();
         let Ok(plain) = styled
             .iter()
@@ -85,6 +111,64 @@ impl Screen {
             })
         {
             return false;
+        }
+        if primary {
+            // A normal editor can still be visible while the provider is
+            // working. A paste must fit in one fully visible, unwrapped row.
+            if input.len() != 1
+                || self
+                    .columns
+                    .is_none_or(|width| width < 40 || message.len() > width.saturating_sub(8))
+                || plain[open.saturating_sub(5)..=last].iter().any(|row| {
+                    let lower = row.to_ascii_lowercase();
+                    lower.trim_start().starts_with("working…")
+                        || [
+                            "esc to interrupt",
+                            "esc interrupt",
+                            "ctrl+c to stop",
+                            "reconnecting",
+                            "retrying in",
+                            "esc to cancel",
+                            "enter to confirm",
+                        ]
+                        .iter()
+                        .any(|hint| lower.contains(hint))
+                })
+            {
+                return false;
+            }
+            let row = styled[input.start];
+            let Some(caret) = row
+                .windows(4)
+                .position(|part| part == b"\x1b[7m")
+                .or_else(|| row.windows(6).position(|part| part == b"\x1b[0;7m"))
+            else {
+                return false;
+            };
+            let left = strip_ansi(&row[..caret]);
+            let right = strip_ansi(&row[caret..]);
+            let Ok(left) = std::str::from_utf8(&left) else {
+                return false;
+            };
+            let expected = if staged { message } else { "" };
+            let exact = left
+                .trim_start()
+                .strip_prefix(marker)
+                .and_then(|text| text.strip_prefix([' ', '\u{a0}']))
+                == Some(expected);
+            if !exact {
+                return false;
+            }
+            if harness == "claude" {
+                return right == b" ";
+            }
+            if staged {
+                return !right.is_empty() && right.iter().all(|b| *b == b' ');
+            }
+            // A whitespace draft is not a ghost hint.
+            if plain[input.start].trim() != "→ Plan, search, build anything" {
+                return false;
+            }
         }
         if staged {
             return matches_rendered_text(&plain[input], marker, message);
@@ -270,6 +354,27 @@ mod tests {
     }
 
     #[test]
+    fn primary_requires_visible_complete_draft_and_idle_prompt() {
+        let claude = |prompt, footer| divided(prompt, footer, Some((2, 1)));
+        let idle = "? for shortcuts";
+        assert!(claude("❯ \x1b[7m ", idle).primary("claude", "Hello", false));
+        assert!(
+            !claude("❯ \x1b[7m ", "? for shortcuts · esc to interrupt")
+                .primary("claude", "Hello", false)
+        );
+        for row in [
+            "❯ Hello",
+            "❯  Hello\x1b[7m ",
+            "❯ Hello\x1b[7m X",
+            "❯ \x1b[7m Hello",
+            "❯ [Pasted text #1]\x1b[7m ",
+        ] {
+            assert!(!claude(row, idle).primary("claude", "Hello", true), "{row}");
+        }
+        assert!(claude("❯ Hello\x1b[7m ", idle).primary("claude", "Hello", true));
+    }
+
+    #[test]
     fn cursor_requires_its_live_colored_band_and_caret() {
         let fill = "\x1b[48;2;21;21;21m                                                                                \x1b[49m";
         let ghost = "\x1b[2m→ \x1b[0;7mP\x1b[0;2mlan, search, build anything\x1b[0m";
@@ -279,6 +384,12 @@ mod tests {
             columns: Some(80),
         };
         assert!(render(ghost).verifies("cursor", "Markdown", false));
+        assert!(render(ghost).primary("cursor", "Markdown", false));
+        assert!(!render("→ \x1b[7m   ").primary("cursor", "Markdown", false));
+        assert!(
+            !render("→ \x1b[7mP\x1b[0;2mlan, search, build anything  ctrl+c to stop")
+                .primary("cursor", "Markdown", false)
+        );
         assert!(
             !render("→ Plan, search, build anything\x1b[7m ").verifies("cursor", "Markdown", false)
         );

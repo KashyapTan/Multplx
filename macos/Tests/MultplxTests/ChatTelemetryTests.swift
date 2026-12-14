@@ -15,7 +15,7 @@ private let historicalTime = Date(timeIntervalSince1970: 1_783_521_005.789)
     var result = ChatTranscript.rollout(Data(records.utf8))
     #expect(result.messages.first?.model == "old-model")
     #expect(result.messages.first?.timestamp == historicalTime)
-    #expect(result.telemetry == ChatSessionTelemetry(model: "old-model", effort: "low", contextUsed: 18_000, contextLimit: 24_000))
+    #expect(result.telemetry == ChatSessionTelemetry(model: "old-model", effort: "low", contextUsed: 18_000, contextLimit: 24_000, totalTokens: 880_000))
 
     let compaction = #"""
     {"type":"compacted","payload":{"latest_token_usage_record":{"usage":{"total_tokens":20000}},"replacement_history":[]}}
@@ -46,7 +46,7 @@ private let historicalTime = Date(timeIntervalSince1970: 1_783_521_005.789)
     #expect(result.messages.map(\.model) == ["old-model", nil, "new-model"])
     #expect(result.messages[1].text == "A queued request")
     #expect(result.messages[1].timestamp == Date(timeIntervalSince1970: 1_783_521_006))
-    #expect(result.telemetry == ChatSessionTelemetry(model: "new-model", effort: "xhigh", contextUsed: 6_000, contextLimit: 26_000))
+    #expect(result.telemetry == ChatSessionTelemetry(model: "new-model", effort: "xhigh", contextUsed: 6_000, contextLimit: 26_000, totalTokens: 900_000))
 
     let truncated = ChatTranscript.rollout(Data(#"{"type":"response_item","payload":{"type":"message","role":"assistant","id":"unknown","content":[{"type":"output_text","text":"Earlier answer"}]}}"#.utf8))
     #expect(truncated.messages.first?.model == nil)
@@ -175,7 +175,7 @@ extension ChatProviderTests {
             controller.sessionTelemetry.contextUsed == 34_000 && controller.messages.last?.model == "fixture-historical"
         })
         #expect(controller.sessionTelemetry == ChatSessionTelemetry(model: "fixture-primary", effort: "medium",
-                                                                    contextUsed: 34_000, contextLimit: 258_400))
+                                                                    contextUsed: 34_000, contextLimit: 258_400, totalTokens: 980_000))
         #expect(controller.messages.first?.timestamp == Date(timeIntervalSince1970: 1_783_521_000))
         #expect(controller.messages.last?.timestamp == historicalTime)
 

@@ -281,6 +281,32 @@ impl<R: CommandRunner> TmuxBackend<R> {
         }
     }
 
+    /// Check a registered primary pane on its exact server and session. A pane
+    /// number alone can be reused after a server or session replacement.
+    pub fn primary_pane_pid(
+        &mut self,
+        pane: &BackendTarget,
+        session: &str,
+    ) -> Result<u32, BackendError> {
+        let observed = self.display(
+            pane,
+            "#{pane_id}|#{pane_dead}|#{pane_pid}|#{session_name}|#{socket_path}",
+        )?;
+        let fields: Vec<_> = observed.trim_end_matches('\n').split('|').collect();
+        if let [id, "0", pid, name, path] = fields.as_slice()
+            && *id == pane.endpoint()
+            && *name == session
+            && self.socket.as_deref() == Some(Path::new(path))
+            && let Ok(pid) = pid.parse::<u32>()
+            && pid > 1
+        {
+            return Ok(pid);
+        }
+        Err(BackendError::Malformed(
+            "the primary tmux route changed".into(),
+        ))
+    }
+
     /// Read styled visible cells only while the recorded pane remains in input mode.
     pub fn input_screen(
         &mut self,

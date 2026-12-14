@@ -70,7 +70,6 @@ struct ChatView: View {
     @State private var chosenHarness: ChatHarness?
     @State private var newChatConfirmation: ChatController.ManagedConversation?
     @State private var newChatUnavailable: String?
-    @State private var earlierAnchor: ChatMessage.ID?
 
     private var selectedHarness: ChatHarness? {
         if let chosenHarness, controller.detectedHarnesses.contains(chosenHarness) { return chosenHarness }
@@ -148,7 +147,7 @@ struct ChatView: View {
     }
 
     @ViewBuilder private var nativeConversation: some View {
-        conversation
+        PrimaryTranscript(controller: controller) { emptyConversation }
         if let error = controller.error {
             AstraLabel(error, icon: "circle-alert")
                 .font(.callout)
@@ -260,86 +259,6 @@ struct ChatView: View {
         } else if let selectedHarness {
             controller.start(provider: selectedHarness)
         }
-    }
-
-    private var conversation: some View {
-        let displayed = controller.primaryDisplayMessages
-        let rowSpacing: CGFloat = 24
-        return GeometryReader { geometry in
-            ScrollViewReader { proxy in
-                ScrollView {
-                    if controller.status.canStart || (displayed.isEmpty && !controller.hasEarlierMessages) {
-                        emptyConversation
-                            .frame(minHeight: geometry.size.height)
-                    } else {
-                        VStack(alignment: .leading, spacing: rowSpacing) {
-                            if controller.hasEarlierMessages {
-                                earlierMessagesButton
-                            }
-                            if !controller.status.canSend, let detail = controller.status.detail {
-                                AstraLabel(detail, icon: "circle-info")
-                                    .font(.callout)
-                                    .foregroundStyle(.secondary)
-                            }
-                            ChatMessageRows(messages: displayed, lazyHistorySpacing: rowSpacing) { message in
-                                let destination = controller.primaryReplayDestination
-                                ChatMessageActions(message: message,
-                                                   unavailable: controller.replayAvailability(for: message, destination: destination)) {
-                                    try await controller.replay($0, to: destination)
-                                }
-                            }
-                            .id(controller.primarySlashContext?.sourceID)
-                        }
-                        .chatConversationColumn()
-                        .padding(.top, 30)
-                        .padding(.bottom, 45)
-                        .frame(minHeight: geometry.size.height, alignment: .top)
-                    }
-                }
-                // Keep the actual bottom pinned as rows grow. Scrolling to a row above
-                // the bottom padding instead leaves the reader detached on the next reply.
-                .defaultScrollAnchor(.bottom)
-                .onChange(of: controller.messages.first?.id) { _, first in
-                    guard let anchor = earlierAnchor, first != anchor else { return }
-                    earlierAnchor = nil
-                    if let row = ChatMessageGroup.rows(controller.messages).first(where: { group in
-                        group.first.id == anchor || group.continuations.contains { $0.id == anchor }
-                    }) {
-                        proxy.scrollTo(row.id, anchor: .top)
-                    }
-                }
-                .onChange(of: controller.primaryReplayDestination) { _, _ in
-                    earlierAnchor = nil
-                }
-            }
-        }
-    }
-
-    private var earlierMessagesButton: some View {
-        Button {
-            let anchor = controller.messages.first?.id
-            earlierAnchor = anchor
-            Task {
-                await controller.loadEarlierMessages()
-                if controller.messages.first?.id == anchor {
-                    earlierAnchor = nil
-                }
-            }
-        } label: {
-            if controller.isLoadingEarlierMessages {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text("Loading earlier messages")
-                }
-            } else {
-                AstraLabel("Load earlier messages", icon: "arrow-up")
-            }
-        }
-        .buttonStyle(AstraButtonStyle())
-        .controlSize(.small)
-        .disabled(controller.isLoadingEarlierMessages)
-        .accessibilityIdentifier("chat-load-earlier")
-        .frame(maxWidth: .infinity)
     }
 
     private var providerPicker: some View {
@@ -462,6 +381,93 @@ struct ChatView: View {
 
     private func openConsole(command: String? = nil) {
         console = ConsolePresentation(text: command)
+    }
+}
+
+/// The workspace and agent sheet share paging, row identity, replay and scroll anchoring.
+struct PrimaryTranscript<Empty: View>: View {
+    @ObservedObject var controller: ChatController
+    @ViewBuilder let emptyConversation: Empty
+    @State private var earlierAnchor: ChatMessage.ID?
+
+    var body: some View {
+        let displayed = controller.primaryDisplayMessages
+        let rowSpacing: CGFloat = 24
+        return GeometryReader { geometry in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    if controller.status.canStart || (displayed.isEmpty && !controller.hasEarlierMessages) {
+                        emptyConversation
+                            .frame(minHeight: geometry.size.height)
+                    } else {
+                        VStack(alignment: .leading, spacing: rowSpacing) {
+                            if controller.hasEarlierMessages {
+                                earlierMessagesButton
+                            }
+                            if !controller.status.canSend, let detail = controller.status.detail {
+                                AstraLabel(detail, icon: "circle-info")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                            }
+                            ChatMessageRows(messages: displayed, lazyHistorySpacing: rowSpacing) { message in
+                                let destination = controller.primaryReplayDestination
+                                ChatMessageActions(message: message,
+                                                   unavailable: controller.replayAvailability(for: message, destination: destination)) {
+                                    try await controller.replay($0, to: destination)
+                                }
+                            }
+                            .id(controller.primarySlashContext?.sourceID)
+                        }
+                        .chatConversationColumn()
+                        .padding(.top, 30)
+                        .padding(.bottom, 45)
+                        .frame(minHeight: geometry.size.height, alignment: .top)
+                    }
+                }
+                // Keep the actual bottom pinned as rows grow. Scrolling to a row above
+                // the bottom padding instead leaves the reader detached on the next reply.
+                .defaultScrollAnchor(.bottom)
+                .onChange(of: controller.messages.first?.id) { _, first in
+                    guard let anchor = earlierAnchor, first != anchor else { return }
+                    earlierAnchor = nil
+                    if let row = ChatMessageGroup.rows(controller.messages).first(where: { group in
+                        group.first.id == anchor || group.continuations.contains { $0.id == anchor }
+                    }) {
+                        proxy.scrollTo(row.id, anchor: .top)
+                    }
+                }
+                .onChange(of: controller.primaryReplayDestination) { _, _ in
+                    earlierAnchor = nil
+                }
+            }
+        }
+    }
+
+    private var earlierMessagesButton: some View {
+        Button {
+            let anchor = controller.messages.first?.id
+            earlierAnchor = anchor
+            Task {
+                await controller.loadEarlierMessages()
+                if controller.messages.first?.id == anchor {
+                    earlierAnchor = nil
+                }
+            }
+        } label: {
+            if controller.isLoadingEarlierMessages {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Loading earlier messages")
+                }
+            } else {
+                AstraLabel("Load earlier messages", icon: "arrow-up")
+            }
+        }
+        .buttonStyle(AstraButtonStyle())
+        .controlSize(.small)
+        .disabled(controller.isLoadingEarlierMessages)
+        .accessibilityIdentifier("chat-load-earlier")
+        .frame(maxWidth: .infinity)
     }
 }
 

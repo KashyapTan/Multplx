@@ -6,6 +6,7 @@ typealias ConsoleCommand = (executable: URL, arguments: [String], environment: [
 struct ConsoleDraft: LocalizedError, Identifiable {
     let id = UUID()
     let text: String
+    var destination: AgentConsoleDestination?
     var errorDescription: String? { "Finish sending in the provider console. Check the conversation before retrying." }
 }
 
@@ -18,13 +19,14 @@ extension View {
 private struct ConsoleDraftView: View {
     @EnvironmentObject var controller: ChatController
     let draft: ConsoleDraft
-    var body: some View { EmbeddedConsole(controller: controller, initialText: draft.text) }
+    var body: some View { EmbeddedConsole(controller: controller, initialText: draft.text, destination: draft.destination) }
 }
 
 struct EmbeddedConsole: View {
     @ObservedObject var controller: ChatController
     var initialText: String? = nil
     var existingOnly = false
+    var destination: AgentConsoleDestination?
     @State private var command: ConsoleCommand?
     @State private var error: String?
     @State private var displaySize: CGSize?
@@ -32,14 +34,21 @@ struct EmbeddedConsole: View {
 
     var body: some View {
         let size = ConsoleSheetLayout.size(on: displaySize ?? NSScreen.main?.visibleFrame.size)
-        ConsolePane(command: command, draft: initialText, error: error, close: { dismiss() })
+        let changed = destination.map { $0 != controller.agentConsoleDestination } ?? false
+        ConsolePane(command: changed ? nil : command, draft: initialText,
+                    error: changed ? "The agent session changed. Reopen its conversation." : error, close: { dismiss() })
             .padding(16)
             .frame(width: size.width, height: size.height)
             .astraPanel()
             .background(ConsoleDisplayReader { displaySize = $0 }.allowsHitTesting(false))
             .task {
-                do { command = try await controller.terminalCommand(existingOnly: existingOnly) }
-                catch { self.error = error.localizedDescription }
+                do {
+                    if let destination {
+                        command = try await controller.agentConsoleCommand(for: destination)
+                    } else {
+                        command = try await controller.terminalCommand(existingOnly: existingOnly)
+                    }
+                } catch { self.error = error.localizedDescription }
             }
             .onDisappear { controller.reconnect() }
     }

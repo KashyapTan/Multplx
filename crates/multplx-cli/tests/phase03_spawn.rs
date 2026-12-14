@@ -384,6 +384,30 @@ esac
                 _ => unreachable!(),
             };
             assert!(launch.contains(provider_marker), "{harness}: {launch}");
+            if harness == "cursor" {
+                let tmp = metadata
+                    .lines()
+                    .find_map(|line| line.strip_prefix("tasktmp="))
+                    .unwrap();
+                let hooks = PathBuf::from(tmp).join("cursor-turnend-plugin/hooks/hooks.json");
+                let plugin: serde_json::Value =
+                    serde_json::from_slice(&fs::read(hooks).unwrap()).unwrap();
+                let hooks = &plugin["hooks"];
+                assert_eq!(hooks["preToolUse"][0]["failClosed"], true);
+                assert!(hooks.get("afterAgentThought").is_none());
+                for name in [
+                    "beforeSubmitPrompt",
+                    "afterAgentResponse",
+                    "preToolUse",
+                    "postToolUse",
+                    "postToolUseFailure",
+                    "stop",
+                ] {
+                    let hook = hooks[name].as_array().unwrap().last().unwrap();
+                    assert_eq!(hook["failClosed"], false);
+                    assert!(hook["command"].as_str().unwrap().ends_with(" activity"));
+                }
+            }
             let full = success(&mut invoke(&["headroom", "--json"]));
             let full: serde_json::Value = serde_json::from_slice(&full.stdout).unwrap();
             assert_eq!(full["capacity"], 20);

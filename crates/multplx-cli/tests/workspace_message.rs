@@ -1386,3 +1386,220 @@ fn accepted_answer_stays_pending_without_cmux_process_binding() {
     assert!(fs::read(backend.calls).unwrap().is_empty());
     assert!(fs::read(input).unwrap().is_empty());
 }
+
+#[test]
+fn primary_submit_requires_live_identity_visible_input_and_new_terminal_echo() {
+    use multplx_core::process::ProcessProbe;
+    if !terminal_tools_available() {
+        eprintln!("isolated primary input fixture needs tmux and python3");
+        return;
+    }
+    for (harness, name) in [("claude", "claude"), ("cursor", "cursor-agent")] {
+        let f = Fixture::new();
+        let executable = f.root.join(name);
+        // A real foreground tty with the styled rows and caret locations from
+        // the provider probes. Change the session between paste and Enter on cue.
+        fs::write(&executable,r#"#!/usr/bin/env python3
+import os,pathlib,sys,tty
+tty.setraw(0)
+os.write(1,b'\x1b[?2004h')
+cursor='cursor' in sys.argv[0]
+fill='\x1b[48;2;21;21;21m'+' '*78+'\x1b[49m'
+rule='─'*80
+echo=''
+def draw(draft):
+    if cursor:
+        editor='→ '+draft+'\x1b[7m \x1b[0m' if draft else '\x1b[2m→ \x1b[0;7mP\x1b[0;2mlan, search, build anything\x1b[0m'
+        rows=[echo,fill,editor,fill,'GPT-5','~/work']
+        x,y=1,7
+    else:
+        rows=[echo,rule,'❯\xa0'+draft+'\x1b[7m \x1b[0m',rule,'auto mode on (shift+tab to cycle)']
+        x,y=3+len(draft),3
+    os.write(1,('\x1b[2J\x1b[H'+'\r\n'.join(rows)+f'\x1b[{y};{x}H').encode())
+draw('')
+with open('typed','wb',buffering=0) as log:
+    draft=''
+    while True:
+        data=os.read(0,8192)
+        if not data:break
+        log.write(data)
+        if b'\r' in data:
+            if draft!='No echo':echo=('' if cursor else '❯ ')+draft
+            draft=''
+        elif b'\x15' in data:draft=''
+        else:
+            draft += data.replace(b'\x1b[200~',b'').replace(b'\x1b[201~',b'').decode()
+        if draft=='Rotate session':
+            path=next(pathlib.Path('state').glob('.chat-activity-*.json'))
+            path.write_text(path.read_text().replace('session-a','session-b'))
+        draw('[Pasted text #1]' if draft=='Collapse' else draft)
+"#).unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let result = f
+            .tmux()
+            .current_dir(&f.root)
+            .args([
+                "new-session",
+                "-d",
+                "-s",
+                "primary",
+                "-x",
+                "80",
+                "-y",
+                "20",
+                &format!("./{name}"),
+                "fixture",
+            ])
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        let log = f.root.join("typed");
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while !log.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let info = f
+            .tmux()
+            .args(["display-message", "-p", "#{pane_pid} #{pane_id}"])
+            .output()
+            .unwrap();
+        let info = String::from_utf8(info.stdout).unwrap();
+        let (pid, pane) = info.trim().split_once(' ').unwrap();
+        let pid = pid.parse::<u32>().unwrap();
+        let marker = SystemProcessProbe::default().identity(pid).unwrap().marker;
+        let started = marker
+            .split_once(" cmdline-hex=")
+            .map(|(start, _)| start.to_string())
+            .unwrap_or_else(|| {
+                marker
+                    .split_whitespace()
+                    .take(5)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            });
+        let owner = json!({"pid":pid,"started":started});
+        let connection = f.state.join("workspace-connection.json");
+        let route = json!({"schema":"mx-workspace-connection.v1","owner":owner,"caller_cwd":f.root,"harness":harness,"home":f.root,"state":f.state,"backend":"tmux","target":"primary","pane":pane,"tmux_socket":f.socket});
+        fs::write(&connection, route.to_string()).unwrap();
+        fs::write(f.state.join(".lock"), pid.to_string()).unwrap();
+        let activity_file = f.state.join(format!(".chat-activity-{harness}.json"));
+        let mut activity = json!({"schema":"mx-chat-activity.v1","provider":harness,"home":f.root,"owner":owner,"sessionID":"session-a"});
+        if harness == "claude" {
+            activity["transcriptPath"] = json!(f.root.join("session-a.jsonl"));
+        }
+        fs::write(&activity_file, activity.to_string()).unwrap();
+        let payload = |text: &str| json!({"provider":harness,"session_id":"session-a","generation":format!("{pid}:{started}"),"text":text});
+        let command = || {
+            let mut cmd = f.command("--workspace-primary");
+            cmd.env("MX_HOME", &f.root)
+                .env_remove("MX_STATE_OVERRIDE")
+                .env_remove("MX_REPORT_STATE_OVERRIDE");
+            cmd
+        };
+        let send = |text: &str| receipt(request_output(command(), payload(text)));
+        for text in [
+            "/clear",
+            "!echo",
+            "line\ntwo",
+            "[Pasted text #1]",
+            "\x1b[201~",
+            "  /quit",
+            &"x".repeat(80),
+        ] {
+            assert_eq!(send(text)["status"], "manual");
+        }
+        for field in ["session_id", "generation", "provider"] {
+            let mut stale = payload("ignored");
+            stale[field] = json!("stale");
+            refusal(request_output(command(), stale), "session changed");
+        }
+        let mut old = route.clone();
+        old["backend"] = json!("herdr");
+        fs::write(&connection, old.to_string()).unwrap();
+        assert_eq!(send("Use the console")["status"], "manual");
+        old["backend"] = json!("tmux");
+        old["pane"] = json!("%1;send-keys");
+        fs::write(&connection, old.to_string()).unwrap();
+        refusal(request_output(command(), payload("invalid pane")), "pane");
+        old["pane"] = json!(pane);
+        old["target"] = json!("stale");
+        fs::write(&connection, old.to_string()).unwrap();
+        refusal(request_output(command(), payload("ignored")), "pane");
+        fs::write(&connection, route.to_string()).unwrap();
+        if harness == "claude" {
+            let mut wrong = activity.clone();
+            wrong["transcriptPath"] = json!("/tmp/foreign.jsonl");
+            fs::write(&activity_file, wrong.to_string()).unwrap();
+            refusal(
+                request_output(command(), payload("foreign")),
+                "session changed",
+            );
+            fs::write(&activity_file, activity.to_string()).unwrap();
+        }
+        fs::write(f.state.join(".lock"), "1").unwrap();
+        refusal(
+            request_output(command(), payload("stale lock")),
+            "session changed",
+        );
+        fs::write(f.state.join(".lock"), pid.to_string()).unwrap();
+        // Loading the private tmux buffer succeeded, but the session changed
+        // before paste. No keystroke or success acknowledgement is allowed.
+        let wrapper = f.root.join("tmux-wrapper");
+        fs::write(
+            &wrapper,
+            r#"#!/bin/sh
+if [ "$3" = load-buffer ]; then printf '{}' > "$FIXTURE_ACTIVITY"; fi
+exec tmux "$@"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut interrupted = command();
+        interrupted
+            .env("MX_TMUX_BIN", &wrapper)
+            .env("FIXTURE_ACTIVITY", &activity_file);
+        refusal(
+            request_output(interrupted, payload("Interrupt")),
+            "session changed",
+        );
+        fs::write(&activity_file, activity.to_string()).unwrap();
+        let mut worker = command();
+        worker.env("MX_TASK_ID", "worker");
+        refusal(
+            request_output(worker, payload("ignored")),
+            "session changed",
+        );
+        assert_eq!(fs::read(&log).unwrap(), b"");
+        let receipt = send("Literal $(echo hello)");
+        assert_eq!(receipt["schema"], "mx-workspace-primary-send.v1");
+        assert_eq!(receipt["provider"], harness);
+        assert_eq!(receipt["status"], "submitted", "{harness}");
+        assert_eq!(send("No echo")["status"], "uncertain");
+        assert_eq!(send("Collapse")["status"], "uncertain");
+        let before = fs::read(&log).unwrap();
+        assert_eq!(send("Never replace a draft")["status"], "manual");
+        assert_eq!(fs::read(&log).unwrap(), before);
+        assert!(
+            f.tmux()
+                .args(["send-keys", "C-u"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline
+            && String::from_utf8_lossy(
+                &f.tmux()
+                    .args(["capture-pane", "-p"])
+                    .output()
+                    .unwrap()
+                    .stdout,
+            )
+            .contains("[Pasted text")
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(send("Rotate session")["status"], "uncertain");
+        assert_eq!(fs::read(&log).unwrap(),b"\x1b[200~Literal $(echo hello)\x1b[201~\r\x1b[200~No echo\x1b[201~\r\x1b[200~Collapse\x1b[201~\x15\x1b[200~Rotate session\x1b[201~");
+    }
+}

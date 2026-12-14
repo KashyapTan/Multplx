@@ -181,17 +181,22 @@ enum ChatRuntime {
 
             let sessionID: String
             let transcriptPath: String?
+            let provider: String?
+            let leafID: String?
             let taskID: String?
             let ownerState: String?
             let backend: String?
+            let endpoint: String?
             let attempt: Attempt?
 
             enum CodingKeys: String, CodingKey {
                 case sessionID = "session_id"
                 case transcriptPath = "transcript_path"
+                case provider
+                case leafID = "leaf_id"
                 case taskID = "task_id"
                 case ownerState = "owner_state"
-                case backend, attempt
+                case backend, endpoint, attempt
             }
         }
 
@@ -208,6 +213,7 @@ enum ChatRuntime {
         func matches(_ route: ManagedChatRoute) -> Bool {
             bindingKind == "current-task-attempt"
                 && binding.taskID == route.task && binding.ownerState == route.ownerState
+                && (binding.endpoint == nil || binding.endpoint == route.endpoint)
                 && binding.backend == route.backend && binding.attempt?.id == route.attempt
                 && binding.attempt?.generation == route.generation && binding.attempt?.revision == route.revision
         }
@@ -478,12 +484,19 @@ enum ChatRuntime {
         guard state.hasPrefix("/"), !taskID.hasPrefix("-") else {
             throw ChatFailure.unavailable("The worker has no valid Multplx state binding.")
         }
+        var env = environment
+        env.removeValue(forKey: "MX_TASK_ID")
+        env.removeValue(forKey: "MX_REPORT_STATE_OVERRIDE")
+        env["MX_HOME"] = try canonicalSlashHome(home).path
+        env["MX_STATE_OVERRIDE"] = state
         let data = try await command(
             PortfolioRuntime.defaultExecutable(environment: environment),
-            ["task-session", "inspect", taskID],
-            environment: environment.merging(["MX_HOME": home.path, "MX_STATE_OVERRIDE": state]) { _, new in new }
+            ["task-session", "inspect", taskID], environment: env
         )
-        return try JSONDecoder().decode(WorkerReceipt.self, from: data)
+        guard let receipt = try? JSONDecoder().decode(WorkerReceipt.self, from: data) else {
+            throw ChatFailure.unavailable("The runtime has no verified session for this assignment.")
+        }
+        return receipt
     }
 
     static func readRegular(_ path: URL, limit: Int, tail: Bool = false, head: Bool = false) -> Data? {

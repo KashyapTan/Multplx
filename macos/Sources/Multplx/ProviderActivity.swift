@@ -41,10 +41,27 @@ struct ProviderActivitySource: Equatable {
                     generation: "\(route.owner.pid):\(route.owner.started)")
     }
 
+    /// Explicit per-call measurements. Never infer context size, aggregate a partial
+    /// history or present a local model price calculation as a billing receipt.
+    struct Usage: Equatable {
+        let input: Int?
+        let output: Int?
+        let total: Int?
+
+        init?(_ usage: ChatObject?) {
+            guard let usage else { return nil }
+            input = ChatSessionTelemetry.tokenCount(usage["input_tokens"] ?? usage["input"])
+            output = ChatSessionTelemetry.tokenCount(usage["output_tokens"] ?? usage["output"])
+            total = ChatSessionTelemetry.tokenCount(usage["totalTokens"])
+            if input == nil && output == nil && total == nil { return nil }
+        }
+    }
+
     struct Snapshot {
         let source: ProviderActivitySource
         let stamp: String
         let messages: [ChatMessage]
+        var usage: Usage? = nil
     }
 
     private var stamp: String? {
@@ -72,10 +89,13 @@ struct ProviderActivitySource: Equatable {
         var lines = data[offset...].split(separator: 10, omittingEmptySubsequences: false)
         if !lines.isEmpty { lines.removeLast() }
         let records = lines.compactMap { try? JSONSerialization.jsonObject(with: Data($0)) as? ChatObject }
-        return Snapshot(source: self, stamp: stamp, messages: messages(records))
+        let timeline = timeline(records)
+        return Snapshot(source: self, stamp: stamp, messages: timeline.messages, usage: timeline.usage)
     }
 
-    func messages(_ records: [ChatObject]) -> [ChatMessage] {
+    func messages(_ records: [ChatObject]) -> [ChatMessage] { timeline(records).messages }
+
+    private func timeline(_ records: [ChatObject]) -> ProviderActivityTimeline {
         let precise = ISO8601DateFormatter()
         precise.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let iso = ISO8601DateFormatter()
@@ -115,12 +135,13 @@ struct ProviderActivitySource: Equatable {
         case .codex: break
         }
         timeline.flush()
-        return timeline.messages
+        return timeline
     }
 }
 
 private struct ProviderActivityTimeline {
     var messages = [ChatMessage]()
+    var usage: ProviderActivitySource.Usage?
     var work: ChatTurnActivity?
     var answer: ChatMessage?
 
@@ -173,6 +194,7 @@ private struct ProviderActivityTimeline {
             guard let call = message["toolCallId"] as? String else { return }
             work?.result(id: call, output: text, status: message["isError"] as? Bool == true ? .failed : .completed, at: date)
         case "assistant":
+            usage = ProviderActivitySource.Usage(message["usage"] as? ChatObject)
             if work == nil { begin(id: "turn:\(id)", prompt: nil, date: nil) }
             let calls = blocks.filter { ["toolCall", "tool_use"].contains($0["type"] as? String ?? "") }
             if answer?.id != id { commentary() }

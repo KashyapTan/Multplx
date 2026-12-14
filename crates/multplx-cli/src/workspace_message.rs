@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 mod answer_input;
+mod primary;
 
 const MAX_REQUEST: usize = 2 * 1024 * 1024;
 
@@ -74,7 +75,7 @@ pub(super) fn record_launch_process(
         .map_err(|e| e.to_string())
 }
 
-fn read_launch(directory: &Path) -> Result<(String, u32), String> {
+pub(super) fn read_launch(directory: &Path) -> Result<(String, u32), String> {
     let text = read_owned(&directory.join("launch-started"), 16 * 1024)?;
     let mut lines = text.lines();
     let launch = lines.next().ok_or("task launch identity missing")?;
@@ -89,7 +90,7 @@ fn read_launch(directory: &Path) -> Result<(String, u32), String> {
     Ok((launch.into(), pid))
 }
 
-fn read_owned(path: &Path, limit: usize) -> Result<String, String> {
+pub(super) fn read_owned(path: &Path, limit: usize) -> Result<String, String> {
     if !fs::symlink_metadata(path).is_ok_and(|metadata| {
         metadata.is_file() && metadata.uid() == rustix::process::geteuid().as_raw()
     }) {
@@ -151,7 +152,10 @@ fn owns_foreground(process: &ProcessIdentity, harness: &str, probe: &SystemProce
         && is_current_harness(process, harness, probe)
 }
 
-fn workspace_ancestry(root: &Path, task: &TaskRecord) -> Result<BTreeSet<PathBuf>, String> {
+pub(super) fn workspace_ancestry(
+    root: &Path,
+    task: &TaskRecord,
+) -> Result<BTreeSet<PathBuf>, String> {
     let mut parents = BTreeSet::new();
     let mut homes = BTreeSet::from([root.to_owned()]);
     let mut current = task.clone();
@@ -703,10 +707,10 @@ fn console(root: &Path, request: &ConsoleRequest) -> Result<Value, String> {
     }))
 }
 
-pub(super) fn run(args: &[OsString], is_console: bool) -> i32 {
+pub(super) fn run(args: &[OsString], mode: &std::ffi::OsStr) -> i32 {
     let outcome = (|| {
         let [root] = args else {
-            return Err("usage: mx send --workspace-task|--workspace-console <absolute-root-home> < request.json".into());
+            return Err("usage: mx send --workspace-task|--workspace-console|--workspace-primary <absolute-root-home> < request.json".into());
         };
         let root = Path::new(root);
         if multplx_core::gate_refuse::is_gate_agent(
@@ -723,7 +727,12 @@ pub(super) fn run(args: &[OsString], is_console: bool) -> i32 {
         if input.len() > MAX_REQUEST {
             return Err("workspace message request is too large".into());
         }
-        if is_console {
+        if mode == "--workspace-primary" {
+            primary::send(
+                root,
+                &serde_json::from_slice(&input).map_err(|e| e.to_string())?,
+            )
+        } else if mode == "--workspace-console" {
             console(
                 root,
                 &serde_json::from_slice(&input).map_err(|e| e.to_string())?,

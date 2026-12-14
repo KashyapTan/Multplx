@@ -1,143 +1,43 @@
 import SwiftUI
 
-struct GraphInspector: View {
-    let node: GraphNode
-    let isReadOnly: Bool
-    let submitted: Set<GraphQuestionIdentity>
-    let onClose: () -> Void
-    let onFocus: () -> Void
-    let onCompose: (GraphComposeMode) -> Void
-    let onAnswer: (PortfolioAttention, String) async throws -> Void
-    let onOpenTask: ((String) -> Void)?
+/// A question can appear under both the assignee and its parent. Its submission
+/// belongs to the graph, even when a tab switch destroys the inline editor.
+@MainActor @Observable final class GraphAnswerSubmissions {
+    enum Status: Equatable { case sending, submitted, failed(String) }
+    private(set) var status: [GraphQuestionIdentity: Status] = [:]
 
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                AstraLabel(node.role, icon: node.graphIcon)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Spacer()
-                Button(action: onFocus) {
-                    AstraIcon("scan")
-                }
-                .help("Center this agent")
-                .accessibilityLabel("Center this agent")
-                Button(action: onClose) { AstraIcon("x") }
-                    .help("Close details")
-                    .accessibilityLabel("Close details")
-            }
-            .buttonStyle(.borderless)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 14)
-
-            Divider()
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(node.title)
-                            .font(.system(size: 21, weight: .semibold))
-                            .textSelection(.enabled)
-                            .layoutPriority(1)
-                        AstraLabel(node.statusLabel, icon: node.graphStatusIcon)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-
-                    if !isReadOnly {
-                        if node.chatRecipient != nil {
-                            HStack {
-                                Button("Message") { onCompose(.message) }
-                                    .accessibilityIdentifier("graph-agent-message")
-                                    .accessibilityLabel("Message \(node.title)")
-                                if node.isRoot { Button("New task") { onCompose(.task) } }
-                            }
-                        } else if node.native != nil || node.task != nil {
-                            AstraLabel("No direct message connection", icon: "message-square")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    ForEach(node.attention) { item in
-                        if item.kind == .question {
-                            let identity = GraphQuestionIdentity(item)
-                            GraphInlineAnswer(
-                                item: item, isReadOnly: isReadOnly, submitted: submitted.contains(identity), onAnswer: onAnswer
-                            )
-                            .id(identity)
-                        } else if let url = item.url {
-                            Link(destination: url) { AstraLabel("Review pull request", icon: "arrow-up-right") }
-                                .font(.system(size: 12, weight: .semibold))
-                        }
-                    }
-
-                    if let task = node.task {
-                        if let summary = task.summary, !summary.isEmpty, summary != task.title {
-                            Text(summary).font(.system(size: 12)).lineSpacing(3).textSelection(.enabled)
-                        }
-                        Divider()
-                        VStack(alignment: .leading, spacing: 10) {
-                            if task.project.id != "unassigned" { fact("Project", task.project.name) }
-                            if let provider = task.provider { fact("Provider", GraphModel.display(provider)) }
-                            if let workflow = task.workflowName { fact("Workflow", workflow) }
-                            if let stage = task.workflowStage { fact("Stage", stage) }
-                            if let revision = task.briefRevision { fact("Brief", "Revision \(revision)") }
-                            fact("Task", task.taskID)
-                        }
-                        if let onOpenTask {
-                            Button { onOpenTask(task.id) } label: {
-                                AstraLabel("Open task details", icon: "arrow-right")
-                            }
-                        }
-                    } else if let child = node.native {
-                        Divider()
-                        VStack(alignment: .leading, spacing: 10) {
-                            if let provider = child.provider { fact("Provider", GraphModel.display(provider)) }
-                            fact("Session", child.childID)
-                            if let attempt = child.attemptID { fact("Parent attempt", attempt) }
-                        }
-                    } else if let primary = node.primary {
-                        if let reason = primary.reason, !reason.isEmpty {
-                            Text(reason).font(.system(size: 12)).foregroundStyle(.secondary).textSelection(.enabled)
-                        }
-                        Divider()
-                        VStack(alignment: .leading, spacing: 10) {
-                            if let provider = primary.provider { fact("Provider", GraphModel.display(provider)) }
-                            fact("Workspace", primary.home)
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(18)
-            }
+    func submit(_ item: PortfolioAttention, from selection: GraphAgentSelection,
+                send: @MainActor (PortfolioAttention, String) async throws -> Void) async throws {
+        let key = GraphQuestionIdentity(item)
+        guard status[key] != .sending, status[key] != .submitted,
+              let original = selection.answers[key] else { return }
+        let answer = original.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !answer.isEmpty else { return }
+        status[key] = .sending
+        do {
+            try await send(item, answer)
+            if selection.answers[key] == original { selection.answers[key] = nil }
+            status[key] = .submitted
+        } catch {
+            status[key] = .failed(error.localizedDescription)
+            throw error
         }
-        .background(.background)
-    }
-
-    private func fact(_ label: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(label)
-                .foregroundStyle(.secondary)
-                .frame(width: 79, alignment: .leading)
-            Text(value)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .font(.system(size: 11))
     }
 }
 
-private struct GraphInlineAnswer: View {
+struct GraphInlineAnswer: View {
     @State private var consoleDraft: ConsoleDraft?
     let item: PortfolioAttention
     let isReadOnly: Bool
-    let submitted: Bool
+    let selection: GraphAgentSelection
+    let submissions: GraphAnswerSubmissions
     let onAnswer: (PortfolioAttention, String) async throws -> Void
 
-    @State private var draft = ""
-    @State private var sending = false
-    @State private var error: String?
+    private var key: GraphQuestionIdentity { GraphQuestionIdentity(item) }
+    private var sending: Bool { submissions.status[key] == .sending }
+    private var draft: Binding<String> {
+        Binding(get: { selection.answers[key] ?? "" }, set: { selection.answers[key] = $0 })
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -148,16 +48,18 @@ private struct GraphInlineAnswer: View {
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if submitted {
+            if submissions.status[key] == .submitted {
                 Label("Sent to orchestrator", systemImage: "checkmark.circle")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
             } else if !isReadOnly {
-                GraphTextInput(text: $draft, placeholder: "Write an answer…")
+                GraphTextInput(text: draft, placeholder: "Write an answer…")
                     .frame(height: 72)
                     .disabled(sending)
 
-                if let error { Text(error).font(.caption).textSelection(.enabled) }
+                if case .failed(let error) = submissions.status[key] {
+                    Text(error).font(.caption).textSelection(.enabled)
+                }
 
                 HStack {
                     Spacer()
@@ -165,7 +67,7 @@ private struct GraphInlineAnswer: View {
                     Button("Send answer", action: send)
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
-                        .disabled(sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(sending || draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
@@ -177,18 +79,11 @@ private struct GraphInlineAnswer: View {
     }
 
     private func send() {
-        let answer = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !answer.isEmpty, !sending else { return }
-        sending = true
-        error = nil
         Task { @MainActor in
-            defer { sending = false }
             do {
-                try await onAnswer(item, answer)
-                draft = ""
+                try await submissions.submit(item, from: selection, send: onAnswer)
             } catch {
                 consoleDraft = error as? ConsoleDraft
-                self.error = error.localizedDescription
             }
         }
     }
@@ -238,5 +133,6 @@ private struct GraphTextInput: View {
             }
             .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(.primary.opacity(0.16), lineWidth: 1).allowsHitTesting(false) }
             .accessibilityLabel(placeholder)
+            .accessibilityIdentifier("agent-answer")
     }
 }

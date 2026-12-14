@@ -12,6 +12,7 @@ struct ProviderNativeSession {
         let sessionID: String
         let token: UUID
         let socketPath: String
+        var supportsSend: Bool? = nil
 
         func matches(home: URL, pid: UInt32) -> Bool {
             schema == "mx-pi-native-control.v1" && self.pid == pid && pid > 1
@@ -53,6 +54,8 @@ struct ProviderNativeSession {
         let commands: [Command]?
         let transcriptPath: String?
         let leafID: String?
+        let submitted: String?
+        let contextWindow: Int?
     }
 
     private struct Response: Decodable {
@@ -73,11 +76,27 @@ struct ProviderNativeSession {
         return session
     }
 
-    func activitySource() async throws -> ProviderActivitySource? {
+    var agentBinding: AgentPrimaryBinding {
+        AgentPrimaryBinding(provider: .pi, session: receipt.sessionID, generation: receipt.token.uuidString,
+                            supportsSend: receipt.supportsSend == true)
+    }
+
+    func send(_ text: String, to destination: AgentPrimaryBinding) async throws {
+        guard destination == agentBinding, destination.supportsSend, !SlashInvocation.isCommand(text) else {
+            throw ChatFailure.unavailable("The Pi session changed. Reopen the conversation.")
+        }
+        let activity = try await request("activity")
+        let requestID = UUID().uuidString.lowercased()
+        _ = try await request("send", expected: activity, text: text, requestID: requestID)
+    }
+
+    func activity() async throws -> (source: ProviderActivitySource?, telemetry: ChatSessionTelemetry) {
         let snapshot = try await request("activity")
-        guard let path = snapshot.transcriptPath, path.hasPrefix("/"), let leaf = snapshot.leafID else { return nil }
-        return ProviderActivitySource(provider: .pi, session: receipt.sessionID, url: URL(fileURLWithPath: path),
-                                      generation: receipt.token.uuidString, leaf: leaf)
+        let telemetry = ChatSessionTelemetry(model: snapshot.model, effort: snapshot.effort,
+                                             contextLimit: ChatSessionTelemetry.tokenCount(snapshot.contextWindow, positive: true))
+        guard let path = snapshot.transcriptPath, path.hasPrefix("/"), let leaf = snapshot.leafID else { return (nil, telemetry) }
+        return (ProviderActivitySource(provider: .pi, session: receipt.sessionID, url: URL(fileURLWithPath: path),
+                                       generation: receipt.token.uuidString, leaf: leaf), telemetry)
     }
 
     func capabilities() async throws -> NativeSlashCapabilities {
@@ -132,25 +151,40 @@ struct ProviderNativeSession {
         try Task.checkCancellation()
     }
 
-    private func request(_ method: String, option: String? = nil, expected: Snapshot? = nil) async throws -> Snapshot {
+    private func request(_ method: String, option: String? = nil, expected: Snapshot? = nil,
+                         text: String? = nil, requestID: String? = nil) async throws -> Snapshot {
         try await verify()
         var payload: ChatObject = ["token": receipt.token.uuidString.lowercased(), "sessionID": receipt.sessionID, "method": method]
         payload["id"] = option
         payload["expectedModel"] = expected?.model
         payload["expectedEffort"] = expected?.effort
+        if let text, let requestID {
+            payload["text"] = text
+            payload["requestID"] = requestID
+            payload["leafID"] = expected?.leafID
+        }
+        let unconfirmed = ChatFailure.managedDeliveryUnconfirmed("Pi did not confirm this message. Check the conversation before retrying.")
         let data: Data
         do {
             data = try await ChatRuntime.command(URL(fileURLWithPath: "/usr/bin/nc"), ["-U", receipt.socketPath],
                                                  environment: environment, input: JSONSerialization.data(withJSONObject: payload) + Data([10]))
         } catch {
+            if requestID != nil { throw unconfirmed }
             let detail = method == "capabilities" ? "Reconnect to Pi and reopen its controls."
                 : "Check the current Pi settings and reopen the picker before retrying."
             throw ChatFailure.unavailable("Pi did not respond. \(detail)")
         }
         guard data.count <= 4 * 1024 * 1024, let response = try? JSONDecoder().decode(Response.self, from: data) else {
+            if requestID != nil { throw unconfirmed }
             throw ChatFailure.unavailable("Pi returned an invalid native control response.")
         }
         if let error = response.error { throw ChatFailure.unavailable(error) }
+        if let requestID {
+            guard let result = response.result, result.sessionID == receipt.sessionID,
+                  result.submitted == requestID else { throw unconfirmed }
+            do { try await verify() } catch { throw unconfirmed }
+            return result
+        }
         guard let snapshot = response.result, snapshot.sessionID == receipt.sessionID,
               option == nil || (method == "model" ? snapshot.model : snapshot.effort) == option else {
             throw ChatFailure.unavailable("Pi did not confirm the current session or selection.")

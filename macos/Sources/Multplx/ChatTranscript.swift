@@ -6,19 +6,22 @@ struct ChatSessionTelemetry: Equatable {
     var effort: String? = nil
     var contextUsed: Int? = nil
     var contextLimit: Int? = nil
+    var totalTokens: Int? = nil
 
     mutating func applySettings(model: String?, effort: String?) {
         if self.model != model {
             contextUsed = nil
             contextLimit = nil
+            totalTokens = nil
         }
         self.model = model
         self.effort = effort
     }
 
-    mutating func applyUsage(used: Int?, limit: Int?) {
+    mutating func applyUsage(used: Int?, limit: Int?, total: Int? = nil) {
         contextUsed = used
         contextLimit = limit
+        totalTokens = total
     }
 
     static func tokenCount(_ value: Any?, positive: Bool = false) -> Int? {
@@ -380,8 +383,10 @@ struct ChatTranscript {
         case "token_count":
             guard let info = item["info"] as? ChatObject else { return }
             let last = info["last_token_usage"] as? ChatObject
+            let total = info["total_token_usage"] as? ChatObject
             rollout.telemetry.applyUsage(used: ChatSessionTelemetry.tokenCount(last?["total_tokens"]),
-                                        limit: ChatSessionTelemetry.tokenCount(info["model_context_window"], positive: true))
+                                        limit: ChatSessionTelemetry.tokenCount(info["model_context_window"], positive: true),
+                                        total: ChatSessionTelemetry.tokenCount(total?["total_tokens"]))
         case "model_reroute":
             guard let model = item["to_model"] as? String, !model.isEmpty else { return }
             rollout.turnModel = model

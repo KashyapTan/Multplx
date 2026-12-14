@@ -737,10 +737,12 @@ impl Cli {
             }
             Command::Send { args }
                 if args.first().is_some_and(|argument| {
-                    argument == "--workspace-task" || argument == "--workspace-console"
+                    argument == "--workspace-task"
+                        || argument == "--workspace-console"
+                        || argument == "--workspace-primary"
                 }) =>
             {
-                workspace_message::run(&args[1..], args[0] == "--workspace-console")
+                workspace_message::run(&args[1..], &args[0])
             }
             Command::Send { args } => match routed_task_arguments(&args, 0) {
                 Ok((args, Some((home, state)))) => run_send_in_home(&args, home, state),
@@ -1208,6 +1210,15 @@ fn run_supervision(entry: &str, args: &[OsString]) -> i32 {
             // Optional provider identity discovery cannot suppress the existing
             // native child lifecycle observer or change its acceptance status.
             eprintln!("warning: task SessionStart identity unavailable: {error}");
+        }
+        if let [flag, provider, mode, event] = values.as_slice()
+            && flag == "--provider"
+            && mode == "--event"
+            && event == "activity"
+            && matches!(provider.as_str(), "pi" | "cursor")
+        {
+            // Optional projection only. Never reconcile or alter child lifecycle.
+            return 0;
         }
         let result = multplx_domain::supervision::native_observe(&values, &payload, &root);
         print!("{}", result.stdout);
@@ -1910,7 +1921,7 @@ fn send_resolve(raw: &str, state: &Path) -> Result<SendResolution, String> {
 }
 
 fn run_send(args: &[OsString]) -> i32 {
-    const USAGE: &str = "Usage: mx send <task-id> <text...> [--authority-state <absolute-path>]\n       mx send <task-id> --key <key> [--authority-state <absolute-path>]\n       mx send --workspace-task <absolute-root-home> < request.json\n       mx send --workspace-console <absolute-root-home> < request.json\n\n--authority-state routes a transferred task through its retained canonical record after validating the current owning coordinator. Workspace requests require the exact current task, owner, attempt, brief and runtime endpoint. --workspace-console verifies the selected harness and returns a live terminal binding. For cmux, a matching focus_owner from that binding also focuses the surface.\n";
+    const USAGE: &str = "Usage: mx send <task-id> <text...> [--authority-state <absolute-path>]\n       mx send <task-id> --key <key> [--authority-state <absolute-path>]\n       mx send --workspace-task <absolute-root-home> < request.json\n       mx send --workspace-console <absolute-root-home> < request.json\n       mx send --workspace-primary <absolute-root-home> < request.json\n\n--workspace-primary takes provider, session_id, generation and text for one short Claude or Cursor message. A submitted status confirms a terminal echo only. Check the conversation before retrying an uncertain send.\n--authority-state routes a transferred task through its retained canonical record after validating the current owning coordinator. Workspace requests require the exact current task, owner, attempt, brief and runtime endpoint. --workspace-console verifies the selected harness and returns a live terminal binding. For cmux, a matching focus_owner from that binding also focuses the surface.\n";
     if args
         .iter()
         .any(|value| matches!(value.to_str(), Some("-h" | "--help")))
@@ -5449,9 +5460,23 @@ fn run_spawn(args: &[OsString]) -> i32 {
                 0o600,
             )
             .map_err(|error_value| error_value.to_string())?;
+            let activity = serde_json::json!({
+                "command": r#""${CURSOR_PLUGIN_ROOT}/hooks/observe.sh" activity"#,
+                "failClosed": false
+            });
+            let hooks = serde_json::json!({"version":1, "hooks":{
+                "sessionStart":[{"command":r#""${CURSOR_PLUGIN_ROOT}/hooks/observe.sh" reconcile"#, "failClosed":false}],
+                "preToolUse":[{"command":r#""${CURSOR_PLUGIN_ROOT}/hooks/merge-guard.sh""#, "failClosed":true}, activity],
+                "subagentStart":[{"command":r#""${CURSOR_PLUGIN_ROOT}/hooks/observe.sh" start"#, "failClosed":false}],
+                "beforeSubmitPrompt":[activity],
+                "afterAgentResponse":[activity],
+                "postToolUse":[activity],
+                "postToolUseFailure":[activity],
+                "stop":[{"command":r#""${CURSOR_PLUGIN_ROOT}/hooks/stop.sh""#, "loop_limit":1}, activity]
+            }});
             multplx_core::filesystem::atomic_replace(
                 cursor_plugin.join("hooks/hooks.json"),
-                br#"{"version":1,"hooks":{"sessionStart":[{"command":"\"${CURSOR_PLUGIN_ROOT}/hooks/observe.sh\" reconcile","failClosed":false}],"preToolUse":[{"command":"\"${CURSOR_PLUGIN_ROOT}/hooks/merge-guard.sh\"","failClosed":true}],"subagentStart":[{"command":"\"${CURSOR_PLUGIN_ROOT}/hooks/observe.sh\" start","failClosed":false}],"stop":[{"command":"\"${CURSOR_PLUGIN_ROOT}/hooks/stop.sh\"","loop_limit":1}]}}"#,
+                &serde_json::to_vec(&hooks).map_err(|error| error.to_string())?,
                 0o600,
             )
             .map_err(|error_value| error_value.to_string())?;
@@ -5465,7 +5490,7 @@ fn run_spawn(args: &[OsString]) -> i32 {
                 0o700,
             )
             .map_err(|error_value| error_value.to_string())?;
-            let observe = "#!/usr/bin/env bash\nset -u\nevent=${1:-}\ncase \"$event\" in start|reconcile) ;; *) cat >/dev/null; exit 0 ;; esac\n\"$MX_RUST_SOURCE_ROOT/bin/mx-native-observe.sh\" --provider cursor --event \"$event\" || true\n";
+            let observe = "#!/usr/bin/env bash\nset -u\nevent=${1:-}\ncase \"$event\" in start|reconcile|activity) ;; *) cat >/dev/null; exit 0 ;; esac\n\"$MX_RUST_SOURCE_ROOT/bin/mx-native-observe.sh\" --provider cursor --event \"$event\" || true\n";
             multplx_core::filesystem::atomic_replace(
                 cursor_plugin.join("hooks/observe.sh"),
                 observe.as_bytes(),

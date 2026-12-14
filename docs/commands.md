@@ -145,10 +145,10 @@ Ask the orchestrator to change scope, stop or resume assigned work using its exa
 
 | Command | Purpose |
 | --- | --- |
-| `multplx task-session inspect TASK` | Read the exact managed Codex UUID and validated transcript reference for the current task attempt. |
+| `multplx task-session inspect TASK` | Read the managed session identity and transcript availability for the current task attempt. |
 | `multplx task-session history TASK` | Read retained per-attempt identities without asserting live execution or resumability. |
 
-See [exact managed Codex session inspection](configuration.md#exact-managed-codex-session-inspection) for provider readiness, owner selection and transcript limits.
+See [managed session inspection](configuration.md#exact-managed-session-inspection) for provider readiness, owner selection and transcript limits.
 
 ## Coordinate a project or research domain
 

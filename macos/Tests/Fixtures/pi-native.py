@@ -13,9 +13,9 @@ session = str(uuid.uuid4())
 token = str(uuid.uuid4())
 pid = os.getpid()
 receipt = dict(schema="mx-pi-native-control.v1", pid=pid, home=str(home), sessionID=session,
-               token=token, socketPath=path)
+               token=token, socketPath=path, supportsSend=True)
 snapshot = dict(sessionID=session, model="a", effort="low", transcriptPath=str(home / "activity.jsonl"),
-                leafID="leaf", models=[dict(id="a", title="First"), dict(id="b", title="Second")],
+                leafID="leaf", contextWindow=32768, models=[dict(id="a", title="First"), dict(id="b", title="Second")],
                 efforts=["low", "high"], commands=[dict(name="effort"), dict(name="todo"), dict(name="bad flag")])
 
 
@@ -27,6 +27,20 @@ def respond(call):
             return {"error": "Stale picker"}
         if not (state / "unconfirmed").exists():
             snapshot[call["method"]] = call["id"]
+    elif call["method"] == "send":
+        if call["leafID"] != snapshot["leafID"]:
+            return {"error": "Stale branch"}
+        with (state / "received").open("a") as log:
+            print(json.dumps(call), file=log)
+        if (state / "unconfirmed").exists():
+            return {"result": {"sessionID": session}}
+        with (home / "activity.jsonl").open("w") as history:
+            print(json.dumps(dict(type="session", id=session)), file=history)
+            for role, value, parent in [("user", call["text"], None), ("assistant", "Received " + call["text"], "user")]:
+                print(json.dumps(dict(type="message", id=role, parentId=parent,
+                                      message=dict(role=role, content=value))), file=history)
+        snapshot["leafID"] = "assistant"
+        return {"result": {"sessionID": session, "submitted": call["requestID"]}}
     elif call["method"] not in ("capabilities", "activity"):
         return {"error": "Unknown operation"}
     return {"result": snapshot}

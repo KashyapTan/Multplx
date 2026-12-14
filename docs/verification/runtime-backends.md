@@ -701,3 +701,30 @@ It exercises native controls on Pi 1.9.0 and verifies a trusted Pi 0.81.1 sessio
 The separate Mac app CI job checks that its bundle contains those exact extension bytes.
 The Pi fixture supplies the primary process lock and leaves existing Multplx wake and approval behavior to their established tests.
 Provider probes used disposable homes and synthetic credentials and did not request paid inference.
+
+### Managed task transcript checks, 2026-12-13
+
+Disposable homes on macOS used synthetic launch receipts and the real provider processes with isolated configuration.
+Claude Code 2.1.332 supplied a SessionStart path before a successful response was available.
+Inspection verified the resulting JSONL session and checkout with the model endpoint pointed at a closed loopback port.
+Pi 0.81.1 and 1.9.0 ran the worker extension against a local model fixture and advanced the active leaf across two turns in each session.
+Cursor Agent 2026.10.01-e373342 supplied its exact conversation and workspace root through a task plugin using the [startup fixture](../../macos/Tests/Fixtures/cursor-loopback.py).
+That fixture does not stream model responses.
+[CLI tests](../../crates/multplx-cli/tests/task_session_runtime.rs) use inert providers to verify Cursor public-event projection, thought exclusion, nested ownership and stale or mismatched receipts.
+
+### Guarded primary terminal messages, 2026-12-13
+
+`mx send --workspace-primary HOME` accepts a message for a selected Claude or Cursor primary session.
+It verifies the home, live primary owner and generation, provider activity, tmux socket, pane and foreground process before writing.
+Only an idle, empty prompt and ordinary single-line text that fits within 512 bytes and the visible prompt width qualify for a paste.
+The CLI checks the entire staged text and session identity again before pressing Enter.
+A `manual` result means no input was attempted.
+An `uncertain` result can mean a draft was staged or a message was sent, so never retry automatically.
+A `submitted` result requires a new matching terminal echo in the same session.
+The app still needs the corresponding public prompt record to confirm the message.
+
+Disposable macOS sessions used synthetic launch receipts and credentials, with Claude Code 2.1.332 pointed at a closed loopback port and Cursor Agent 2026.10.01-e373342 using the [startup fixture](../../macos/Tests/Fixtures/cursor-loopback.py).
+Both preserved an existing draft, echoed one literal message at an empty prompt and refused another message while busy.
+Claude's JSONL transcript contained the exact user message.
+Cursor did not produce a public prompt event while reconnecting to this fixture, so confirmation through Cursor's hook remains unverified.
+[CLI tests](../../crates/multplx-cli/tests/workspace_message.rs) exercise stale targets, a session change during paste, collapsed drafts and missing echoes with inert providers in isolated tmux sessions.

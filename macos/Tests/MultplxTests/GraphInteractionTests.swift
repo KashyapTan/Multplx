@@ -5,18 +5,47 @@ import simd
 @testable import Multplx
 
 extension NativeSessionTests {
+    @Test @MainActor func graphAnswerProtectsTheSameQuestionAcrossAgentSheets() async throws {
+        let sample = PortfolioSnapshot.preview
+        let question = try #require(sample.attention.first { $0.kind == .question })
+        let model = GraphModel(sample)
+        let assignee = GraphAgentSelection(node: try #require(model.byID[question.taskKey]))
+        let parentID = try #require(assignee.node.parentID)
+        let parent = GraphAgentSelection(node: try #require(model.byID[parentID]))
+        let submissions = GraphAnswerSubmissions()
+        let key = GraphQuestionIdentity(question)
+        assignee.answers[key] = "   Original answer   "
+        parent.answers[key] = "Other draft"
+        try await submissions.submit(question, from: assignee) { _, answer in
+            #expect(answer == "Original answer")
+            #expect(submissions.status[key] == .sending)
+            try await submissions.submit(question, from: parent) { _, _ in
+                Issue.record("The parent sheet submitted an in-flight question twice")
+            }
+            assignee.answers[key] = "Newer answer"
+        }
+        #expect(submissions.status[key] == .submitted)
+        #expect(assignee.answers[key] == "Newer answer")
+        #expect(parent.answers[key] == "Other draft")
+        try await submissions.submit(question, from: assignee) { _, _ in
+            Issue.record("A completed question was submitted again")
+        }
+    }
+
     @Test @MainActor func graphInlineAnswerRetainsRejectedDraftAndReplacesItOnSuccess() async throws {
         let sample = PortfolioSnapshot.preview
         let question = try #require(sample.attention.first { $0.kind == .question })
         var answers: [String] = []
-        let graph = AgentGraphView(snapshot: sample, focusedTask: question.taskKey,
-                                   onMessage: { _, _, _ in Issue.record("An answer was sent as a direct message") },
-                                   onAnswer: { item, text in
-            #expect(item.id == question.id)
-            answers.append(text)
-            if answers.count == 1 { throw WorkspaceFailure("Fixture unavailable") }
-        })
-        let view = HostedView(graph, height: 600)
+        let state = GraphAgentSelection(node: try #require(GraphModel(sample).byID[question.taskKey]))
+        let key = GraphQuestionIdentity(question)
+        let submissions = GraphAnswerSubmissions()
+        let view = HostedView(ScrollView {
+            GraphInlineAnswer(item: question, isReadOnly: false, selection: state, submissions: submissions) { item, text in
+                #expect(item.id == question.id)
+                answers.append(text)
+                if answers.count == 1 { throw WorkspaceFailure("Fixture unavailable") }
+            }.padding(18)
+        }, width: 308, height: 600)
         defer { view.close() }
         func editor() -> NSTextView? { view.views(NSTextView.self).first { $0.isEditable } }
         try await view.wait(for: "inline editor") { editor() != nil }
@@ -43,11 +72,13 @@ extension NativeSessionTests {
             answers.count == 1 && editor() != nil && errorHeight() > 0
         }
         #expect(field.string == draft)
+        #expect(state.answers[key] == draft)
         try send(shift: errorHeight())
         try await view.wait(for: "submitted question") {
             answers.count == 2 && !view.views(NSTextView.self).contains { $0 === field }
         }
         #expect(answers == ["Use the smaller change.", "Use the smaller change."])
+        #expect(state.answers[key] == nil)
     }
 
     @Test @MainActor func graphBranchFoldingKeepsItsAnchorAndRestoresDisclosureControls() async throws {

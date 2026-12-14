@@ -51,6 +51,9 @@ final class MultplxUITests: WorkspaceUITestCase {
         let checkout = checkoutNode(in: app)
         XCTAssertTrue(checkout.waitForExistence(timeout: 10))
         checkout.click()
+        XCTAssertTrue(app.buttons["agent-tab-chat"].waitForExistence(timeout: 5))
+        app.buttons["Center this agent"].click()
+        XCTAssertTrue(app.buttons["Close details"].waitForNonExistence(timeout: 5))
         let toggle = app.buttons["graph-orbit-toggle"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         toggle.click()
@@ -61,7 +64,6 @@ final class MultplxUITests: WorkspaceUITestCase {
         } else {
             let reset = app.buttons["Reset orbit"]
             XCTAssertTrue(reset.waitForExistence(timeout: 5))
-            XCTAssertTrue(app.staticTexts[checkoutQuestion].exists)
             app.buttons["Zoom in"].click()
             reset.click()
             app.typeKey("1", modifierFlags: .command)
@@ -71,6 +73,9 @@ final class MultplxUITests: WorkspaceUITestCase {
             toggle.click()
             XCTAssertTrue(checkout.waitForExistence(timeout: 5))
         }
+        XCTAssertTrue(checkout.isSelected)
+        checkout.click()
+        app.buttons["agent-tab-tasks"].click()
         XCTAssertTrue(app.buttons["Open task details"].exists)
         XCTAssertTrue(app.staticTexts[checkoutQuestion].exists)
     }
@@ -83,18 +88,27 @@ final class MultplxUITests: WorkspaceUITestCase {
         assertCenteredNavigation(in: app)
         checkout.click()
 
+        let details = app.buttons["agent-tab-details"]
+        XCTAssertTrue(details.waitForExistence(timeout: 5))
+        details.click()
+        for label in ["Copy project path", "Copy workspace path"] {
+            let copy = app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
+            XCTAssertTrue(copy.waitForExistence(timeout: 3))
+        }
+        XCTAssertFalse(app.staticTexts["/sample/Projects/Commerce"].exists)
+        XCTAssertFalse(app.staticTexts["/sample/Multplx"].exists)
+        let taskTab = app.buttons["agent-tab-tasks"]
+        XCTAssertTrue(taskTab.waitForExistence(timeout: 5))
+        taskTab.click()
         let openDetails = app.buttons["Open task details"]
         XCTAssertTrue(openDetails.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts[checkoutQuestion].exists)
-        // A fitted hierarchy reserves 60 points at the sides. Click the canvas
-        // in that margin, away from any card or disclosure control.
-        let window = app.windows["Multplx"]
-        let graph = window.staticTexts["Agent hierarchy"]
-        let offset = CGVector(dx: 24, dy: graph.frame.maxY - window.frame.minY + 90)
-        window.coordinate(withNormalizedOffset: .zero).withOffset(offset).click()
+        app.buttons["Close details"].click()
         XCTAssertTrue(openDetails.waitForNonExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts[checkoutQuestion].exists)
         checkout.click()
+        XCTAssertTrue(taskTab.waitForExistence(timeout: 5))
+        taskTab.click()
         XCTAssertTrue(openDetails.waitForExistence(timeout: 5))
         openDetails.click()
         let search = app.textFields["task-search"]
@@ -235,6 +249,8 @@ final class MultplxUITests: WorkspaceUITestCase {
             || (app.staticTexts["graph-message-recipient"].value as? String)?.contains("Nested Fixture Worker") == true)
         app.buttons["Cancel"].click()
         app.buttons["task-view-agent"].click()
+        XCTAssertTrue(app.buttons["agent-tab-tasks"].waitForExistence(timeout: 5))
+        app.buttons["agent-tab-tasks"].click()
         XCTAssertTrue(app.buttons["Open task details"].waitForExistence(timeout: 5))
         app.buttons["Open task details"].click()
         XCTAssertTrue(title.waitForExistence(timeout: 5))
