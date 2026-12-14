@@ -558,7 +558,8 @@ private struct ComposerTextInput: NSViewRepresentable {
         scroll.borderType = .noBorder
 
         let initialHeight = expands ? ComposerMetrics.controlSize : height ?? ComposerMetrics.controlSize
-        let editor = Editor(frame: NSRect(x: 0, y: 0, width: 180, height: initialHeight))
+        let initialWidth = scroll.contentView.bounds.width
+        let editor = Editor(frame: NSRect(x: 0, y: 0, width: initialWidth, height: initialHeight))
         editor.isRichText = false
         editor.importsGraphics = false
         editor.drawsBackground = false
@@ -573,7 +574,7 @@ private struct ComposerTextInput: NSViewRepresentable {
         editor.autoresizingMask = expands ? [.width, .height] : [.width]
         editor.textContainer?.widthTracksTextView = true
         editor.textContainer?.heightTracksTextView = false
-        editor.textContainer?.containerSize = NSSize(width: 180, height: CGFloat.greatestFiniteMagnitude)
+        editor.textContainer?.containerSize = NSSize(width: initialWidth, height: CGFloat.greatestFiniteMagnitude)
         editor.textContainer?.lineFragmentPadding = 0
         editor.textContainerInset = NSSize(width: 0, height: ComposerMetrics.verticalTextInset)
         editor.setAccessibilityLabel(placeholder)
@@ -660,6 +661,13 @@ private struct ComposerTextInput: NSViewRepresentable {
     private final class Editor: NSTextView {
         var focusOnAppear = false
         var onAttachments: (([ChatAttachmentSource]) -> Void)?
+
+        // Keep the actual document (and hence wrapping and accessibility)
+        // within the viewport, including when a vertical scrollbar appears.
+        override func setFrameSize(_ newSize: NSSize) {
+            let width = (superview as? NSClipView)?.bounds.width ?? newSize.width
+            super.setFrameSize(NSSize(width: width, height: newSize.height))
+        }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
