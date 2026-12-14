@@ -637,6 +637,20 @@ def serve_composer_viz():
 
         def do_POST(self):
             route, _, stage = self.path.rpartition("/")
+            if route == "/test-fixture/reader" and stage in ("0", "1"):
+                page = root / "reader.html"
+                if stage == "0":
+                    page.unlink(missing_ok=True)
+                else:
+                    # Full-height sections make scrolling observable in a signed
+                    # app screenshot without relying on the WebKit AX hierarchy.
+                    page.write_text(f"""<!doctype html>
+<style>body {{ margin: 0; background: #188A49; color: white }}
+section {{ height: 100vh }} section + section {{ background: #214BBC }}</style>
+<section>Checkout summary<img src="http://127.0.0.1:{self.server.server_port}/test-fixture/reader-resource"></section>
+<section>Payment details</section>
+<script>document.body.style.background = "red"</script>""", encoding="utf-8")
+                return self.send_bytes(b"")
             if route == "/test-fixture/large-history" and stage in ("0", "1", "preview", "failed"):
                 self.server.history_failure = stage == "failed"
                 if stage == "1":
