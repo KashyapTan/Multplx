@@ -24,7 +24,7 @@ struct TaskSearchField: View {
 extension PortfolioProject {
     func matches(_ query: String) -> Bool {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return term.isEmpty || ([name, path ?? ""] + aliases + checkouts)
+        return term.isEmpty || ([name, path ?? ""] + aliases + checkouts + groupNames)
             .contains { $0.localizedCaseInsensitiveContains(term) }
     }
 }
@@ -38,19 +38,20 @@ struct ProjectChooser: View {
     @State private var search = ""
     @State private var failure: String?
     @State private var adding = false
+    @Environment(NativeHostStore.self) private var host
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         let results = projects.filter { $0.matches(search) }
         VStack(alignment: .leading, spacing: 11) {
-            TaskSearchField(prompt: "Find a project", text: $search, id: "task-project-search")
+            TaskSearchField(prompt: "Find a project or group", text: $search, id: "task-project-search")
             Text("Workspace").font(.system(size: 12, weight: .medium)).foregroundStyle(AstraStyle.muted)
                 .padding(.horizontal, 9)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 1) {
                     row(nil, "All projects", nil)
                     ForEach(results) { project in
-                        row(project.id, project.label(in: projects), project.path, aliases: WorkspaceLocation.aliases(project.aliases))
+                        row(project.id, project.label(in: projects), project.path, aliases: WorkspaceLocation.aliases(project.aliases + project.groupNames))
                     }
                     if results.isEmpty && !search.isEmpty {
                         Text("No matching projects").foregroundStyle(AstraStyle.muted).padding(8)
@@ -99,6 +100,10 @@ struct ProjectChooser: View {
     }
 
     private func addProject() {
+        guard host.isReady, let target = host.snapshot?.main?.target else {
+            failure = "Reconnect to the workspace before adding a project."
+            return
+        }
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -110,8 +115,10 @@ struct ProjectChooser: View {
         Task {
             defer { adding = false }
             do {
-                try await ChatRuntime.command(ChatRuntime.launcherURL(), ["project", "register", url.path],
-                                              environment: PortfolioRuntime.environment)
+                guard host.isReady, host.snapshot?.main?.target == target else { throw NativeHostError.stale }
+                let receipt: NativeReceipt = try await host.request("add_project",
+                    ProjectRegistration(target: target, path: url.path))
+                guard receipt.status == "saved" else { throw WorkspaceFailure(receipt.message) }
                 await refresh()
                 search = url.lastPathComponent
             } catch { failure = error.localizedDescription }

@@ -8,11 +8,16 @@ struct WorkspaceNotice: Equatable {
     let body: String
     let task: String?
 
-    static func prompt(_ prompt: ChatPrompt, home: URL?) -> Self {
-        let thread = home.flatMap { ChatRuntime.target(home: $0)?.thread } ?? ""
-        let identity = [thread, prompt.id, prompt.method, prompt.title, prompt.detail ?? ""].joined(separator: "\u{0}")
-        let key = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
-        return Self(key: key, title: "Orchestrator needs you", body: prompt.title, task: nil)
+    static func prompt(_ prompt: NativeQuestion, home: URL?) -> Self {
+        let target = prompt.target
+        let identity = [home?.path ?? "", target.homeID, target.conversationID, target.attemptID,
+                        String(target.generation), String(target.revision), target.executionID,
+                        target.turnID ?? "", prompt.id, prompt.kind, prompt.text]
+        let key = SHA256.hash(data: Data(identity.joined(separator: "\u{0}").utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        let main = target.taskID == "main"
+        return Self(key: key, title: main ? "Orchestrator needs you" : "Agent needs permission",
+                    body: "Review the permission request in Chat.", task: main ? nil : PortfolioTask.key(for: target))
     }
 
     static func attention(_ item: PortfolioAttention) -> Self {
@@ -21,7 +26,7 @@ struct WorkspaceNotice: Equatable {
         let key = SHA256.hash(data: Data(identity.joined(separator: "\u{0}").utf8))
             .map { String(format: "%02x", $0) }.joined()
         return Self(key: key, title: item.kind == .question ? "Answer requested" : "Pull request to review",
-                    body: item.title, task: item.taskKey)
+                    body: item.title, task: item.taskKey == GraphModel.rootID ? nil : item.taskKey)
     }
 }
 
@@ -53,6 +58,8 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, ObservableObjec
             deferredRoute = nil
         }
     }
+    private var workspace: [WorkspaceNotice] = []
+    private var github: [WorkspaceNotice] = []
     private var pending: [WorkspaceNotice] = []
     private var inFlight = Set<String>()
     private let defaults: UserDefaults
@@ -85,10 +92,21 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, ObservableObjec
         }
         enabled = allowed
         defaults.set(allowed, forKey: "alertsEnabled")
-        update(pending)
+        reconcile()
     }
 
     func update(_ items: [WorkspaceNotice]) {
+        workspace = items
+        reconcile()
+    }
+
+    func updateGitHub(_ items: [WorkspaceNotice]) {
+        github = items
+        reconcile()
+    }
+
+    private func reconcile() {
+        let items = workspace + github
         if delivery.available {
             let removed = Set(pending.map(\.key)).subtracting(items.map(\.key))
             if !removed.isEmpty {

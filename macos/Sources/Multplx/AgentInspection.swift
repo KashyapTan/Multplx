@@ -1,0 +1,161 @@
+import SwiftUI
+
+struct AgentInspection: View {
+    let agent: NativeAgent
+    let snapshot: PortfolioSnapshot
+    let readOnly: Bool
+
+    var body: some View {
+        let target = agent.target
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Assignment").font(.headline)
+            if let parentID = agent.parentID {
+                let parent = snapshot.tasks.first { $0.nativeTarget?.conversationID == parentID }
+                value("Parent", parent?.title ?? (parentID == snapshot.primary?.nativeTarget?.conversationID
+                      ? "Orchestrator" : "Unavailable"))
+                value("Parent conversation", parentID)
+            }
+            value("Provider", agent.provider)
+            if agent.historyTruncated { value("History", "Only recent messages are available") }
+            if agent.messages.isEmpty { value("Transcript", "No public messages reported") }
+            value("Requested model", agent.requestedModel ?? "No request recorded")
+            value("Actual model", agent.actualModel ?? "Unverified · Provider did not report a model")
+            if let actual = agent.actualModel, let requested = agent.requestedModel, actual != requested {
+                Label("Reported model differs from the request", systemImage: "exclamationmark.triangle")
+            }
+            value("Queue", "\(agent.queue.count) saved · \(agent.queue.filter(\.held).count) held")
+            if let usage = agent.usage {
+                value("Tokens", "\(usage.inputTokens.formatted()) in · \(usage.outputTokens.formatted()) out")
+            }
+            if let reason = agent.reason { Text(verbatim: reason).textSelection(.enabled) }
+            if let task = snapshot.tasks.first(where: { $0.nativeTarget == target }) {
+                ForEach(task.decisions) { decision in
+                    value(decision.question, GraphModel.display(decision.state))
+                }
+            }
+            DisclosureGroup("Identity and ownership") {
+                VStack(alignment: .leading, spacing: 8) {
+                    value("Home", target.homeID)
+                    value("Owner", target.ownerID)
+                    value("Epoch", String(target.epoch))
+                    value("Conversation", target.conversationID)
+                    value("Assignment", target.taskID)
+                    value("Attempt", target.attemptID)
+                    value("Generation", String(target.generation))
+                    value("Revision", String(target.revision))
+                    value("Execution", target.executionID)
+                    value("Session", target.sessionID ?? "Unverified")
+                    value("Turn", target.turnID ?? "No verified turn")
+                    if let observed = snapshot.generatedAt { value("Observed", observed.formatted()) }
+                }.padding(.top, 10)
+            }
+            if !readOnly, agent.projectID != nil, target.taskID != "main" {
+                ProjectWorkReview(target: target)
+            }
+            AgentLifecycle(agent: agent, readOnly: readOnly)
+            if !readOnly { AgentTeamStopButton(root: target) }
+        }
+        .font(.system(size: 13))
+    }
+
+    private func value(_ title: String, _ value: String) -> some View {
+        LabeledContent {
+            Text(verbatim: value).textSelection(.enabled).multilineTextAlignment(.trailing)
+        } label: {
+            Text(verbatim: title).foregroundStyle(AstraStyle.muted)
+        }
+    }
+}
+
+private struct AgentLifecycle: View {
+    let agent: NativeAgent
+    let readOnly: Bool
+    @Environment(NativeHostStore.self) private var host
+    @State private var confirmation: Intent?
+    @State private var working = false
+    @State private var result: String?
+
+    private struct Intent: Identifiable {
+        let id = UUID()
+        let action: AgentAction
+        let target: NativeTarget
+        let label: String
+    }
+
+    var body: some View {
+        let actions = host.snapshot.map { AgentAction.available(for: agent.target, in: $0) } ?? []
+        VStack(alignment: .leading, spacing: 10) {
+            Divider()
+            if agent.state == "uncertain" {
+                Text("The last operation is unconfirmed. Checking delivery only refreshes the record. Saved work stays paused until the host can verify the result.")
+            } else if actions.isEmpty && !agent.allowsConversation {
+                Text("This entry is read-only. The current record does not allow changes.")
+            }
+            if let result { Text(verbatim: result).textSelection(.enabled) }
+            if let issue = host.problem { Text(verbatim: issue.message).textSelection(.enabled) }
+            ViewThatFits(in: .horizontal) {
+                HStack { controls(actions) }
+                VStack(alignment: .leading) { controls(actions) }
+            }
+            .buttonStyle(AstraButtonStyle())
+            .disabled(working)
+        }
+        .sheet(item: $confirmation) { intent in
+            VStack(alignment: .leading, spacing: 14) {
+                Text("\(intent.action.title) for \(intent.label)?").font(.headline)
+                Text(intent.action.detail)
+                let children = host.snapshot?.agents.filter { $0.parentID == intent.target.conversationID } ?? []
+                if !children.isEmpty {
+                    Text("Only this agent is affected. These direct reports keep their own work and questions.")
+                    Text(verbatim: children.map(\.name).joined(separator: ", ")).textSelection(.enabled)
+                }
+                Text("Conversation \(intent.target.conversationID) · Revision \(intent.target.revision)")
+                    .foregroundStyle(AstraStyle.muted).textSelection(.enabled)
+                HStack {
+                    Spacer()
+                    Button("Go back") { confirmation = nil }.keyboardShortcut(.cancelAction)
+                    Button(intent.action.title) { perform(intent) }
+                        .disabled(working || readOnly || intent.target != agent.target || !actions.contains(intent.action))
+                        .accessibilityIdentifier("agent-confirm-action")
+                }.buttonStyle(AstraButtonStyle())
+            }.padding(24).frame(width: 420).astraPanel()
+        }
+    }
+
+    @ViewBuilder private func controls(_ actions: [AgentAction]) -> some View {
+        Button("Check delivery") {
+            working = true
+            Task {
+                defer { working = false }
+                await host.refresh()
+                if let updated = host.snapshot?.agents.first(where: { $0.target.belongsToAssignment(agent.target) }),
+                   host.problem == nil {
+                    result = "Last recorded state · \(updated.portfolioLabel)"
+                } else { result = "Delivery remains unverified." }
+            }
+        }
+        .accessibilityIdentifier("agent-check-delivery")
+        ForEach(actions) { action in
+            Button(action.title) {
+                confirmation = Intent(action: action, target: agent.target, label: agent.name)
+            }
+            .disabled(readOnly || !host.isReady)
+            .accessibilityIdentifier("agent-action-" + action.rawValue)
+        }
+    }
+
+    private func perform(_ intent: Intent) {
+        guard !working, !readOnly, intent.target == agent.target else { return }
+        confirmation = nil
+        working = true
+        Task {
+            defer { working = false }
+            do {
+                let receipt = try await intent.action.perform(on: intent.target, host: host, id: intent.id.uuidString)
+                result = "\(GraphModel.display(receipt.status)) · \(receipt.message)"
+            } catch {
+                result = error.localizedDescription
+            }
+        }
+    }
+}

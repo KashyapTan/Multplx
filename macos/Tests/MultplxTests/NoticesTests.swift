@@ -4,13 +4,17 @@ import UserNotifications
 @testable import Multplx
 
 @Test func noticeKeysIncludeTypedPromptAndDecisionRevisions() throws {
-    let stringID = try #require(ChatPrompt(method: "item/commandExecution/requestApproval", id: "19", params: [:]))
-    let numericID = try #require(ChatPrompt(method: "item/commandExecution/requestApproval", id: 19, params: [:]))
-    let prompt = WorkspaceNotice.prompt(numericID, home: nil)
-    #expect(prompt == WorkspaceNotice.prompt(numericID, home: nil))
-    #expect(prompt.key != WorkspaceNotice.prompt(stringID, home: nil).key)
+    let main = NativeQuestion(id: "19", target: AgentFixture.target("main"), kind: "permission",
+                              text: "Private approval details", status: "pending")
+    let worker = NativeQuestion(id: main.id, target: AgentFixture.target("leaf"), kind: main.kind,
+                                text: main.text, status: main.status)
+    let prompt = WorkspaceNotice.prompt(main, home: nil)
+    let other = WorkspaceNotice.prompt(worker, home: nil)
+    #expect(prompt == WorkspaceNotice.prompt(main, home: nil))
+    #expect(prompt.key != other.key)
+    #expect(other.task == PortfolioTask.key(for: worker.target))
     #expect(prompt.title == "Orchestrator needs you")
-    #expect(prompt.body == "Command approval")
+    #expect(!prompt.body.contains(main.text))
     #expect(prompt.task == nil)
 
     func attention(brief: Int, revision: String, kind: PortfolioAttention.Kind = .question) -> WorkspaceNotice {
@@ -51,7 +55,7 @@ import UserNotifications
     allowed = true
     await notices.setEnabled(true)
     notices.update([item, item])
-    try #require(await chatEventually { defaults.stringArray(forKey: "deliveredNotices") == ["attention"] })
+    try #require(await noticeEventually { defaults.stringArray(forKey: "deliveredNotices") == ["attention"] })
     #expect(notices.enabled)
     #expect(notices.issue == nil)
     #expect(sent.count == 1)
@@ -67,7 +71,7 @@ import UserNotifications
     #expect(removed == ["attention"])
     let fresh = WorkspaceNotice(key: "new", title: "Orchestrator needs you", body: "Command approval", task: nil)
     restarted.update([item, fresh])
-    try #require(await chatEventually { defaults.stringArray(forKey: "deliveredNotices") == ["attention", "new"] })
+    try #require(await noticeEventually { defaults.stringArray(forKey: "deliveredNotices") == ["attention", "new"] })
     #expect(sent.map(\.identifier) == ["attention", "new"])
     #expect(sent.last?.content.userInfo.isEmpty == true)
     await restarted.setEnabled(false)
@@ -87,10 +91,10 @@ import UserNotifications
     let notices = Notices(defaults: defaults, delivery: delivery)
     await notices.setEnabled(true)
     notices.update([WorkspaceNotice(key: "retired", title: "Answer requested", body: "Continue?", task: nil)])
-    try #require(await chatEventually { inFlight != nil })
+    try #require(await noticeEventually { inFlight != nil })
     notices.update([])
     inFlight?.resume()
-    try #require(await chatEventually { removed == ["retired", "retired"] })
+    try #require(await noticeEventually { removed == ["retired", "retired"] })
     #expect(defaults.stringArray(forKey: "deliveredNotices") == nil)
 
     var routes: [String?] = []
@@ -100,4 +104,12 @@ import UserNotifications
     notices.route(to: nil)
     notices.navigate = { routes.append($0) }
     #expect(routes == ["project/task", nil])
+}
+
+@MainActor private func noticeEventually(_ ready: () -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + .seconds(3)
+    while !ready() && ContinuousClock.now < deadline {
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return ready()
 }

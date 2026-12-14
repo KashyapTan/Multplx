@@ -86,7 +86,7 @@ struct StatusPanel: View {
             Divider()
             if confirmQuit {
                 Text("Quit Multplx?").font(.system(size: 18, weight: .semibold))
-                Text("Menu bar alerts will stop until you open Multplx again.").foregroundStyle(AstraStyle.muted)
+                Text("Review active work before quitting. Saved conversations will remain available.").foregroundStyle(AstraStyle.muted)
                 Spacer()
                 HStack {
                     Spacer()
@@ -200,13 +200,17 @@ struct StatusPanel: View {
     @ViewBuilder
     private func attentionRows(_ snapshot: PortfolioSnapshot) -> some View {
         ForEach(workspace.prompts, id: \.key) { prompt in
-            StatusRow(title: prompt.body, detail: "Orchestrator prompt", icon: "terminal", expanded: inWorkspace) { reveal(.chat) }
+            StatusRow(title: prompt.body, detail: prompt.title, icon: "circle-help", expanded: inWorkspace) {
+                workspace.openNotice(task: prompt.task)
+                openWorkspace()
+            }
         }
         ForEach(snapshot.attention) { item in
             StatusRow(title: item.title,
                       detail: item.kind == .question ? item.text : "Pull request ready for review",
                       icon: item.kind == .question ? "circle-help" : "git-pull-request", expanded: inWorkspace) {
-                reveal(.tasks, task: item.taskKey)
+                if item.taskKey == GraphModel.rootID { reveal(.chat) }
+                else { reveal(.tasks, task: item.taskKey) }
             }
             .accessibilityIdentifier("status-attention-\(item.id)")
         }
@@ -265,8 +269,7 @@ private struct ConversationStatus: View {
     let open: () -> Void
 
     var body: some View {
-        let status = controller.needsNativeInput ? "Review console prompt" :
-            controller.isWorking ? "Working" : controller.status.label
+        let status = controller.main?.portfolioLabel ?? "Connection unverified"
         let detail = [controller.primaryProvider?.displayName, status].compactMap { $0 }.joined(separator: " · ")
         StatusRow(title: "Orchestrator", detail: detail, icon: "messages-square", action: open)
     }

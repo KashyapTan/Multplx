@@ -52,11 +52,8 @@ extension NativeSessionTests {
         let changed = PortfolioAttention(id: question.id, taskKey: review.taskKey, title: question.title,
                                          text: question.text, kind: .question, decision: question.decision, url: nil)
         for item in [changed, review] {
-            #expect(throws: WorkspaceFailure.self) { try snapshot.answerMessage(for: item, text: "Approve") }
+            await #expect(throws: WorkspaceFailure.self) { try await workspace.answer(item, "Approve") }
         }
-        let answer = try snapshot.answerMessage(for: question, text: "  Check the limit first.  ")
-        #expect(answer.contains("owning home /sample/Commerce, decision invoice-limit, brief 3, workflow revision checkout-flow-2"))
-        #expect(answer.hasSuffix("My answer: Check the limit first."))
         await #expect(throws: WorkspaceFailure.self) { try await workspace.answer(question, "Approve") }
         await #expect(throws: WorkspaceFailure.self) { try await workspace.send("Approve", to: .orchestrator, attachments: []) }
     }

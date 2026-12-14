@@ -1,0 +1,168 @@
+import Foundation
+
+extension NativeTarget {
+    // Only for grouping records. Writes always compare the full current target.
+    func belongsToAssignment(_ other: NativeTarget) -> Bool {
+        homeID == other.homeID && conversationID == other.conversationID && taskID == other.taskID
+            && attemptID == other.attemptID && generation == other.generation && revision == other.revision
+    }
+}
+
+extension NativeAgent {
+    var allowsConversation: Bool {
+        !archived && ["idle", "queued", "waiting", "starting", "busy", "blocked", "interrupted",
+                      "completed", "failed"].contains(state)
+    }
+
+    var needsReconciliation: Bool {
+        switch state {
+        case "idle", "queued", "waiting", "starting", "busy", "blocked", "stopping",
+             "interrupted", "completed", "cancelled", "retired": false
+        default: true
+        }
+    }
+
+    var portfolioLabel: String {
+        let label: String = switch state {
+        case "idle" where !queue.isEmpty: queue.first?.held == true ? "Editing queued message" : "Queued"
+        case "idle": "Idle"
+        case "starting": "Starting"
+        case "queued": "Queued"
+        case "busy": "Working"
+        case "waiting": "Waiting"
+        case "blocked": "Blocked"
+        case "stopping": "Stopping"
+        case "interrupted": "Interrupted"
+        case "uncertain": "Needs verification"
+        case "failed": "Failed"
+        case "completed": "Task complete"
+        case "cancelled": "Cancelled"
+        case "unavailable": "Unavailable"
+        case "retired": "Retired"
+        default: "Unknown state"
+        }
+        if archived { return "Archived · " + label }
+        return paused ? label + " · Queue paused" : label
+    }
+}
+
+extension PortfolioSnapshot {
+    /// Project exactly one row per host conversation. The main agent owns the
+    /// graph root. Archived rows keep their original target for inspection.
+    init(native: NativeHostSnapshot, home: URL) throws {
+        try native.validate()
+        let liveHomes = native.agents.filter {
+            !$0.archived && $0.target.ownerID == native.ownerID
+        }.map(\.target.homeID)
+        guard Set(native.projects.map(\.id)).count == native.projects.count,
+              native.projects.allSatisfy({ !$0.id.isEmpty }),
+              Set(liveHomes).count == liveHomes.count else { throw PortfolioError.invalidSnapshot }
+
+        let agents = Dictionary(uniqueKeysWithValues: native.agents.map { ($0.target.conversationID, $0) })
+        var groups = [String: [String]]()
+        for group in native.groups {
+            for project in group.projectIDs { groups[project, default: []].append(group.name) }
+        }
+        var projects = native.projects.map {
+            PortfolioProject(id: $0.id, name: $0.name, path: $0.path, aliases: [], checkouts: [$0.path],
+                             registered: true, groupNames: groups[$0.id] ?? [])
+        }
+        var catalog = Dictionary(uniqueKeysWithValues: projects.map { ($0.id, $0) })
+        var unassigned = "unassigned"
+        while catalog[unassigned] != nil { unassigned += "-" }
+        let observed = Date(timeIntervalSince1970: Double(native.observedAtMs) / 1_000)
+        let partial = native.readOnly || native.service == "recovery" || native.main == nil
+        let fresh = PortfolioFreshness(status: partial ? "unavailable" : "fresh", partial: partial,
+            reasons: partial ? ["Workspace ownership is unverified."] : [], ageSeconds: max(0, -observed.timeIntervalSinceNow))
+        let questions = Dictionary(grouping: native.questions.filter { $0.kind == "question" }, by: \.target.conversationID)
+        let evidence = Dictionary(grouping: native.evidence, by: \.target?.conversationID)
+        var tasks = [PortfolioTask]()
+        var attention = [PortfolioAttention]()
+        var artifacts = [PortfolioArtifact]()
+        var primary: PortfolioPrimary?
+
+        for agent in native.agents {
+            let target = agent.target
+            let key = PortfolioTask.key(for: target)
+            let parent = agent.parentID.flatMap { agents[$0] }
+            let parentKey = parent.map { $0.target.taskID == "main" ? GraphModel.rootID : PortfolioTask.key(for: $0.target) }
+            let revision = Int(exactly: target.revision)
+            let live = !agent.archived && !partial && target.ownerID == native.ownerID
+            let records = evidence[target.conversationID] ?? []
+            var files = [PortfolioArtifact]()
+            var unavailable = [PortfolioArtifact]()
+            var seen = Set<String>()
+            for record in records {
+                guard let source = record.target, source.homeID == target.homeID, source.taskID == target.taskID else { continue }
+                guard !record.id.isEmpty, seen.insert(record.id).inserted else { throw PortfolioError.invalidSnapshot }
+                let past = !source.belongsToAssignment(target)
+                let title = record.summary.isEmpty ? record.id : record.summary
+                let file = PortfolioArtifact(title: title, kind: record.verified ? "Evidence" : "Unverified",
+                    sourcePath: record.path, route: nil, nativeTarget: target, evidenceTarget: source,
+                    evidenceID: record.id, isHistorical: past)
+                if record.verified {
+                    files.append(file)
+                    artifacts.append(file)
+                } else {
+                    unavailable.append(file)
+                }
+            }
+            let decisions = (questions[target.conversationID] ?? []).filter { $0.target.belongsToAssignment(target) }
+            guard Set(decisions.map(\.id)).count == decisions.count else { throw PortfolioError.invalidSnapshot }
+            let decisionRows = decisions.map { question in
+                let open = question.status == "pending" && live && question.target == target
+                    && !question.id.isEmpty && agent.allowsConversation
+                let decision = PortfolioDecision(id: question.id, question: question.text, answer: nil,
+                    state: question.status, source: "coordination", briefRevision: revision, workflowRevision: nil,
+                    waitingSince: nil, isOpen: open, parentRoute: parentKey)
+                if open {
+                    let destination = target.taskID == "main" ? GraphModel.rootID : key
+                    attention.append(PortfolioAttention(id: "\(key)#\(question.id.utf8.count):\(question.id)",
+                        taskKey: destination, title: agent.name, text: question.text, kind: .question,
+                        decision: decision, url: nil, nativeQuestion: question))
+                }
+                return decision
+            }
+
+            if target.taskID == "main" {
+                primary = PortfolioPrimary(home: home.path, statePath: home.path, status: agent.state,
+                    reason: agent.reason, provider: agent.provider, identityVerified: live, nativeAgent: agent)
+                continue
+            }
+
+            let projectID = agent.projectID ?? unassigned
+            let project: PortfolioProject
+            if let known = catalog[projectID] {
+                project = known
+            } else {
+                project = PortfolioProject(id: projectID, name: agent.projectID == nil ? "No project" : "Project unavailable",
+                    path: nil, aliases: [], checkouts: [], registered: false)
+                catalog[projectID] = project
+                projects.append(project)
+            }
+
+            let history = target.ownerID != native.ownerID || agent.archived || ["completed", "cancelled", "retired", "failed"].contains(agent.state)
+            let sessions = target.sessionID.map {
+                [PortfolioSession(attemptID: target.attemptID, provider: agent.provider, sessionID: $0,
+                    endpoint: nil, state: agent.state, current: live, source: "host")]
+            } ?? []
+            let latest = agent.messages.last { $0.role == "assistant" || $0.role == "system" }
+            tasks.append(PortfolioTask(key: key, taskID: target.taskID, title: agent.name, role: agent.role,
+                state: agent.state, statusLabel: target.ownerID == native.ownerID ? agent.portfolioLabel : "Historical owner", project: project, priority: 0,
+                ownerHome: target.homeID, parentID: parent?.target.taskID, parentHome: parent?.target.homeID,
+                rootID: native.homeID, freshness: fresh, provider: agent.provider, decisions: decisionRows,
+                summary: agent.reason, artifacts: files, unavailableEvidence: unavailable, reviewURL: nil,
+                isHistory: history, isReconciliation: agent.needsReconciliation, briefRevision: revision,
+                scope: nil, attemptID: target.attemptID, workflowName: nil, workflowStage: nil,
+                latestChange: latest.map { String($0.text.prefix(2_000)) }, observationState: agent.state,
+                observationQuality: live ? "current" : "historical", completionKind: nil, dependencies: [],
+                sessions: sessions, deliveryCommit: nil, deliveryStatus: nil, recordedPRURL: nil,
+                attemptGeneration: Int(exactly: target.generation), harness: ChatHarness(rawValue: agent.provider),
+                nativeAgent: agent, parentKey: parentKey))
+        }
+
+        self.init(home: home.path, statePath: nil, generatedAt: observed, freshness: fresh, tasks: tasks,
+                  projects: projects, attention: attention, artifacts: artifacts, primary: primary,
+                  descendants: [], domains: [], nativeChildren: [])
+    }
+}

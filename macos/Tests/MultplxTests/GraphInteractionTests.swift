@@ -162,51 +162,13 @@ extension NativeSessionTests {
         #expect(surface.scale == surface.fitScale)
     }
 
-    @Test @MainActor func graphComposeClickDistinguishesNewTasksFromWorkerMessages() async throws {
-        let workspace = Workspace(demo: true)
-        let sample = try #require(workspace.store.snapshot)
-        let task = try #require(sample.active.first)
-        for mode in [GraphComposeMode.task, .message] {
-            let recipient: ChatRecipient = mode == .task ? .orchestrator : .managedTask(task)
-            let request = GraphComposeRequest(mode: mode, recipient: recipient,
-                                              title: mode == .task ? "Orchestrator" : task.title, symbol: "")
-            var deliveries: [String] = []
-            let sheet = GraphComposeSheet(request: request, workspaceHome: sample.home) { text, actual, files in
-                #expect(files.isEmpty)
-                switch actual {
-                case .orchestrator: #expect(mode == .task)
-                case .managedTask(let selected):
-                    #expect(mode == .message)
-                    #expect(selected.id == task.id)
-                }
-                deliveries.append(text)
-            }
-            let view = HostedView(sheet.environmentObject(workspace.chat).environment(workspace.store),
-                                  width: 640, height: 540)
-            defer { view.close() }
-            func composer() -> NSTextView? {
-                view.views(NSTextView.self).first { $0.accessibilityIdentifier() == "graph-composer" }
-            }
-            try await view.wait(for: "graph composer") { composer()?.isEditable == true }
-            let editor = try #require(composer())
-            let draft = "Check the release checklist."
-            editor.insertText(draft, replacementRange: NSRange(location: 0, length: 0))
-            try await Task.sleep(for: .milliseconds(60))
-            view.host.layoutSubtreeIfNeeded()
-            let bounds = editor.convert(editor.bounds, to: view.host)
-            try view.click(CGPoint(x: bounds.maxX - 46, y: bounds.maxY + 38))
-            try await view.wait(for: "graph delivery") { !deliveries.isEmpty && editor.string.isEmpty }
-            #expect(deliveries == [mode == .task ? "Please start a new task for this request.\n\n" + draft : draft])
-        }
-    }
-
     @Test @MainActor func workspaceNoticeRoutesResetFiltersWithoutLosingAgentDraftOrEnablingDemoWrites() async throws {
         let workspace = Workspace(demo: true)
         let snapshot = try #require(workspace.store.snapshot)
         let active = try #require(snapshot.active.first)
         let archived = try #require(snapshot.tasks.first { $0.isHistory })
         let question = try #require(snapshot.attention.first { $0.kind == .question })
-        let target = WorkerChatTarget(task: active, statePath: snapshot.statePath)
+        let target = WorkerChatTarget(task: try #require(AgentFixture.portfolio().tasks.first), statePath: nil)
         let selected = workspace.chatSelection.select(target)
         #expect(selected)
         workspace.chatSelection.hasWorkerDraft = true
@@ -221,7 +183,7 @@ extension NativeSessionTests {
         workspace.openNotice(task: nil)
         #expect(workspace.tab == .chat)
         #expect(workspace.chatSelection.selectedWorker == nil)
-        #expect(workspace.chatSelection.worker?.id == target.id)
+        #expect(workspace.chatSelection.worker == nil)
         #expect(workspace.chatSelection.hasWorkerDraft)
         workspace.resumeConversation(in: .codex)
         #expect(workspace.sheet?.id == "conversations-codex")

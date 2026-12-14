@@ -53,6 +53,7 @@ struct TaskArtifactRow: View {
                 AstraIcon(file.format.icon)
                 Text(verbatim: file.displayTitle).lineLimit(2).multilineTextAlignment(.leading)
                 Spacer()
+                if file.isHistorical { Text("Earlier assignment").font(.caption) }
                 Text(file.format.name).font(.system(size: 12)).foregroundStyle(AstraStyle.muted)
                 AstraIcon("chevron-right", size: 13)
             }

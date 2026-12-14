@@ -23,7 +23,6 @@ struct AgentGraphView: View {
     @State private var revealedHistory: Set<String> = []
     @State private var collapsed: Set<String> = []
     @State private var showHistory = false
-    @State private var composing: GraphComposeRequest?
     @State private var submissions = GraphAnswerSubmissions()
 
     var body: some View {
@@ -64,9 +63,6 @@ struct AgentGraphView: View {
                 .workspaceScale(scale)
                 .frame(width: bounds.width * scale, height: bounds.height * scale)
         }
-        .sheet(item: $composing) { request in
-            GraphComposeSheet(request: request, workspaceHome: snapshot.home, onSend: onMessage)
-        }
         .onAppear {
             revealAndFocus(focusedTask, branches: branches)
             show(focusedTask, in: model)
@@ -85,7 +81,6 @@ struct AgentGraphView: View {
             submissions = GraphAnswerSubmissions()
             spatial = false
             showHistory = false
-            composing = nil
             revealAndFocus(focusedTask, branches: branches)
         }
         .onChange(of: branches) { _, _ in
@@ -134,14 +129,7 @@ struct AgentGraphView: View {
             .help(messageNode.map { "Message \($0.title)" } ?? "Message")
             .disabled(isReadOnly || messageNode?.chatRecipient == nil)
 
-            Button {
-                if let root = model.byID[GraphModel.rootID] { compose(.task, to: root) }
-            } label: {
-                AstraLabel("New task", icon: "plus")
-            }
-            .buttonStyle(AstraButtonStyle(primary: true))
-            .help("Describe a new task for the orchestrator")
-            .disabled(isReadOnly)
+            if !isReadOnly { TaskCreationButton().disabled(isStale) }
         }
         .controlSize(.regular)
         .padding(.horizontal, 24)
@@ -152,17 +140,10 @@ struct AgentGraphView: View {
     private func show(_ id: String?, in model: GraphModel) {
         selectedID = id
         guard let id, let node = model.byID[id] else { opened = nil; return }
-        drafts = drafts.filter { key, selection in
-            selection.hasDraft || (selection.reviewRequired && selection.matches(model.byID[key]))
-        }
+        drafts = drafts.filter { $0.value.hasDraft }
         let selection = drafts[id] ?? GraphAgentSelection(node: node)
         drafts[id] = selection
         opened = selection
-    }
-
-    private func compose(_ mode: GraphComposeMode, to node: GraphNode) {
-        guard !isReadOnly, let recipient = node.chatRecipient else { return }
-        composing = GraphComposeRequest(mode: mode, recipient: recipient, title: node.title, symbol: node.symbol)
     }
 
     private func overview(active: Int, questions: Int) -> String {

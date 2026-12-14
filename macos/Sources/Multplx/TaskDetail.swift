@@ -40,6 +40,9 @@ struct TaskDetail: View {
                 if let url = task.reviewURL, !attention.contains(where: { $0.url == url }) {
                     reviewLink(url)
                 }
+                if let agent = task.nativeAgent {
+                    AgentInspection(agent: agent, snapshot: snapshot, readOnly: readOnly)
+                }
                 artifacts
                 recordedState
             }
@@ -64,11 +67,11 @@ struct TaskDetail: View {
                 Spacer()
                 HStack(spacing: 2) {
                     WorkspaceToolbarButton(symbol: "message-square", label: "Message agent",
-                        help: task.chatRoute == nil ? "No verified message route" : nil) {
+                        help: !task.canMessage ? "No verified message route" : nil) {
                         message(GraphComposeRequest(mode: .message, recipient: .managedTask(task),
                             title: task.title, symbol: "bubble.left"))
                     }
-                    .disabled(readOnly || task.chatRoute == nil)
+                    .disabled(readOnly || !task.canMessage)
                     .accessibilityIdentifier("task-message-agent")
                     WorkspaceToolbarButton(symbol: "workflow", label: "View agent") { showAgent(task.id) }
                         .accessibilityIdentifier("task-view-agent")
@@ -136,6 +139,7 @@ struct TaskDetail: View {
                         ForEach(task.unavailableEvidence) { file in
                             HStack {
                                 Text(verbatim: file.displayTitle)
+                                Text(file.kind)
                                 if let path = file.sourcePath { WorkspacePathButton(path: path, actionLabel: "Copy artifact path") }
                             }
                         }
@@ -193,7 +197,6 @@ struct ReplySheet: View {
     let item: PortfolioAttention
     let answer: (PortfolioAttention, String) async throws -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var consoleDraft: ConsoleDraft?
     @State private var text = ""
     @State private var failure: String?
     @State private var sending = false
@@ -220,13 +223,12 @@ struct ReplySheet: View {
                 if sending { WorkspaceLoading("Sending answer…") }
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(sending)
                     .buttonStyle(AstraButtonStyle())
-                Button("Send to orchestrator") {
+                Button("Send answer") {
                     sending = true
                     Task {
                         defer { sending = false }
                         do { try await answer(item, text); dismiss() }
                         catch {
-                            consoleDraft = error as? ConsoleDraft
                             failure = error.localizedDescription
                         }
                     }
@@ -236,6 +238,6 @@ struct ReplySheet: View {
             }
         }
         .font(.system(size: 15)).padding(24).readerFrame().background(AstraStyle.base)
-        .interactiveDismissDisabled(sending).consoleDraft($consoleDraft)
+        .interactiveDismissDisabled(sending)
     }
 }

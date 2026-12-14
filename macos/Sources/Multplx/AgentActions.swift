@@ -1,0 +1,107 @@
+import CryptoKit
+import Foundation
+
+/// The decision and the provider's permission prompt are different protocols.
+/// The latter can never be settled by free text.
+@MainActor enum AgentAnswers {
+    struct Answer: Encodable, Sendable {
+        let target: NativeTarget
+        let questionID: String
+        let text: String
+    }
+
+    static func payload(_ question: NativeQuestion, text: String, in snapshot: NativeHostSnapshot) throws -> Answer {
+        let target = question.target
+        guard question.kind == "question", question.status == "pending",
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !question.id.isEmpty, !snapshot.readOnly, target.ownerID == snapshot.ownerID,
+              let current = snapshot.agents.first(where: { $0.target == target }), current.allowsConversation,
+              snapshot.questions.filter({ $0.target == target && $0.id == question.id }) == [question] else {
+            throw WorkspaceFailure("This question has changed or closed. Check delivery before answering.")
+        }
+        return Answer(target: target, questionID: question.id, text: text)
+    }
+
+    static func submit(_ question: NativeQuestion, text: String, host: NativeHostStore) async throws -> NativeReceipt {
+        guard host.isReady, let snapshot = host.snapshot else { throw host.problem ?? NativeHostError.stale }
+        let answer = try payload(question, text: text, in: snapshot)
+        // One immutable answer intent has one request ID, including when a
+        // lost response leads to a deliberate retry from a different surface.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let digest = SHA256.hash(data: try encoder.encode(answer))
+        let id = digest.map { String(format: "%02x", $0) }.joined()
+        let receipt: NativeReceipt = try await host.request("answer", answer, id: id)
+        guard ["saved", "sent", "acknowledged", "answered", "queued"].contains(receipt.status) else {
+            throw WorkspaceFailure("Answer delivery is unconfirmed. Check delivery before continuing.")
+        }
+        return receipt
+    }
+}
+
+extension Workspace {
+    func answer(_ item: PortfolioAttention, _ text: String) async throws {
+        guard !demo, item.kind == .question, let question = item.nativeQuestion,
+              question.text == item.text, item.decision?.id == question.id,
+              item.decision?.briefRevision == Int(exactly: question.target.revision),
+              let current = store.snapshot?.attention.first(where: { $0.id == item.id && $0.taskKey == item.taskKey }),
+              current.nativeQuestion == question, current.decision?.isOpen == true else {
+            throw WorkspaceFailure("This question is no longer open for the selected assignment.")
+        }
+        _ = try await AgentAnswers.submit(question, text: text, host: host)
+    }
+}
+
+enum AgentAction: String, CaseIterable, Identifiable {
+    case stop, resume, cancel, archive, open, retire
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .stop: "Stop turn"
+        case .resume: "Resume saved work"
+        case .cancel: "Cancel assignment"
+        case .archive: "Archive entry"
+        case .open: "Restore entry"
+        case .retire: "Retire agent"
+        }
+    }
+    var detail: String {
+        switch self {
+        case .stop: "Stop this turn and pause queued messages. No replacement will start."
+        case .resume: "Resume this conversation’s saved queue in order. Held edits will stay on hold."
+        case .cancel: "Cancel this assignment. Its history stays available."
+        case .archive: "Move this entry to history. Archiving keeps the saved conversation."
+        case .open: "Return this entry to the workspace without starting another turn."
+        case .retire: "End this agent’s availability for follow-ups. This action cannot be undone."
+        }
+    }
+
+    static func available(for target: NativeTarget, in snapshot: NativeHostSnapshot) -> [Self] {
+        guard !snapshot.readOnly, target.ownerID == snapshot.ownerID,
+              let agent = snapshot.agents.first(where: { $0.target == target }) else { return [] }
+        let worker = target.taskID != "main"
+        if agent.archived { return worker && agent.state != "retired" ? [.open] : [] }
+        guard agent.allowsConversation || agent.state == "cancelled" else { return [] }
+        if target.turnID != nil || agent.state == "starting" {
+            return ["starting", "busy", "blocked"].contains(agent.state) ? [.stop] : []
+        }
+        guard agent.state != "busy" else { return [] }
+        let pending = snapshot.questions.contains { $0.target == target && $0.status == "pending" }
+        let child = snapshot.agents.contains { $0.parentID == target.conversationID && $0.state != "retired" }
+        var actions = [Self]()
+        if agent.canResumeQueue && !pending { actions.append(.resume) }
+        guard worker, !pending, agent.queue.isEmpty else { return actions }
+        if ["completed", "failed", "cancelled"].contains(agent.state) {
+            actions.append(.archive)
+            if !child { actions.append(.retire) }
+        } else { actions.append(.cancel) }
+        return actions
+    }
+
+    @MainActor
+    func perform(on target: NativeTarget, host: NativeHostStore, id: String) async throws -> NativeReceipt {
+        guard host.isReady, let snapshot = host.snapshot,
+              Self.available(for: target, in: snapshot).contains(self) else { throw NativeHostError.stale }
+        return try await host.request(rawValue, NativeTargetPayload(target: target), id: id)
+    }
+}

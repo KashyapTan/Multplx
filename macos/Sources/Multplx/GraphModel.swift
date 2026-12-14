@@ -32,9 +32,10 @@ struct GraphNode: Identifiable {
     var isRoot: Bool { id == GraphModel.rootID }
     var branch: GraphLayout.Branch { GraphLayout.Branch(id: id, parentID: parentID, isHistorical: isHistorical) }
 
+    var hostAgent: NativeAgent? { task?.nativeAgent ?? primary?.nativeAgent }
     var chatRecipient: ChatRecipient? {
-        if isRoot { return .orchestrator }
-        if let task, task.chatRoute != nil { return .managedTask(task) }
+        if isRoot { return hostAgent?.allowsConversation == false ? nil : .orchestrator }
+        if let task, task.canMessage { return .managedTask(task) }
         return nil
     }
 }
@@ -71,6 +72,7 @@ struct GraphModel {
         }
 
         func parentForTask(_ task: PortfolioTask) -> String {
+            if task.nativeTarget != nil { return task.parentKey ?? Self.rootID }
             let ownerHome = task.ownerHome ?? snapshot.home
             if let parentID = task.parentID {
                 let address = TaskAddress(home: task.parentHome ?? ownerHome, id: parentID)
@@ -93,10 +95,18 @@ struct GraphModel {
         case "unregistered": "Unregistered"
         default: "Connection unknown"
         }
+        let rootAgent = primary?.nativeAgent
+        let rootStatus: GraphNode.Status = if let rootAgent {
+            if rootAgent.needsReconciliation || primary?.identityVerified == false { .unavailable }
+            else if rootAgent.state == "busy" { .active }
+            else if rootAgent.state == "blocked" { .attention }
+            else { .waiting }
+        } else { verifiedLive ? .active : .unavailable }
         let root = GraphNode(
             id: Self.rootID, parentID: nil, title: "Orchestrator", subtitle: "Main conversation",
-            role: "Orchestrator", symbol: "point.3.connected.trianglepath.dotted", status: verifiedLive ? .active : .unavailable,
-            statusLabel: rootLabel, isHistorical: false, primary: primary
+            role: "Orchestrator", symbol: "point.3.connected.trianglepath.dotted", status: rootStatus,
+            statusLabel: rootAgent?.portfolioLabel ?? rootLabel, isHistorical: false, primary: primary,
+            attention: attention[Self.rootID] ?? []
         )
 
         let managed = snapshot.tasks.map { task in
@@ -132,7 +142,7 @@ struct GraphModel {
             }
             return GraphNode(
                 id: child.key, parentID: parent, title: child.provider.map { "\(Self.display($0)) subagent" } ?? "Native subagent",
-                subtitle: child.childID, role: "Native subagent", symbol: "terminal", status: status,
+                subtitle: child.childID, role: "Native subagent", symbol: "person", status: status,
                 statusLabel: label, isHistorical: child.historical || child.state == "result", native: child
             )
         }
@@ -145,11 +155,13 @@ struct GraphModel {
 
     private static func taskStatus(_ task: PortfolioTask, attention: [PortfolioAttention]) -> GraphNode.Status {
         if !attention.isEmpty { return .attention }
-        if task.isHistory { return .complete }
+        if task.state == "failed" || task.state == "interrupted" { return .attention }
+        if task.state == "cancelled" || task.state == "retired" { return .unavailable }
+        if task.state == "completed" || (task.nativeTarget == nil && task.isHistory) { return .complete }
         if task.isReconciliation { return .unavailable }
         let observed = task.observationQuality == "current" ? task.observationState ?? task.state : task.state
         switch observed {
-        case "working", "running": return .active
+        case "working", "running", "busy": return .active
         case "blocked", "failed", "waiting-human": return .attention
         default: return .waiting
         }
@@ -187,6 +199,7 @@ struct GraphQuestionIdentity: Hashable {
     let text: String
     let brief: Int?
     let workflow: String?
+    let target: NativeTarget?
 
     init(_ item: PortfolioAttention) {
         id = item.id
@@ -194,5 +207,6 @@ struct GraphQuestionIdentity: Hashable {
         text = item.decision?.question ?? item.text
         brief = item.decision?.briefRevision
         workflow = item.decision?.workflowRevision
+        target = item.nativeQuestion?.target
     }
 }
