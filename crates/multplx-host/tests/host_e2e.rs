@@ -198,6 +198,56 @@ fn foreground_is_exclusive_and_does_not_autostart_or_reuse_old_authority() {
     next.quit();
 }
 
+#[test]
+fn simultaneous_launchers_admit_a_single_writer() {
+    let lab = Lab::new();
+    let mut first = lab.launch();
+    let mut second = lab.launch();
+    let start = Instant::now();
+    let owner = loop {
+        match (
+            first.child.try_wait().unwrap(),
+            second.child.try_wait().unwrap(),
+        ) {
+            (Some(status), None) => {
+                assert!(!status.success());
+                break &mut second;
+            }
+            (None, Some(status)) => {
+                assert!(!status.success());
+                break &mut first;
+            }
+            (Some(a), Some(b)) => panic!("neither launcher won: {a}, {b}"),
+            (None, None) => {
+                assert!(
+                    start.elapsed() < LIMIT,
+                    "both host processes retained the same home"
+                );
+                thread::sleep(STEP);
+            }
+        }
+    };
+    assert_eq!(owner.read("hello")["read_only"], false);
+    owner.quit();
+}
+
+#[cfg(not(all(feature = "host-fixtures", debug_assertions)))]
+#[test]
+fn regular_host_does_not_adopt_a_controlled_peer() {
+    let lab = Lab::new();
+    let mut host = lab.launch();
+    let snapshot = host.read("hello");
+    // The standalone test target can also run without building the peer.
+    let candidate = std::env::var("MULTPLX_TEST_CODEX_PEER")
+        .unwrap_or_else(|_| env!("CARGO_BIN_EXE_multplx-host").to_owned());
+    let error = host.reject(json!({"op":"adopt_provider","provider":"codex",
+        "path":candidate,"target":main_target(&snapshot)}));
+    assert_ne!(error["code"], "invalid_request");
+    host.reject(json!({"op":"connect","provider":"codex","target":main_target(&snapshot)}));
+    assert!(lab.controls.read_dir().unwrap().next().is_none());
+    host.quit();
+}
+
 #[cfg(all(feature = "host-fixtures", debug_assertions))]
 #[path = "host_e2e/controlled.rs"]
 mod controlled;

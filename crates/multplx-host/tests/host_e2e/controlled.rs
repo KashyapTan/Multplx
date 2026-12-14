@@ -79,22 +79,10 @@ impl Lab {
             .unwrap()
             .write_all(b"wrong digest")
             .unwrap();
-        for (id, path, expected) in [
-            ("mismatch", bad, "error"),
-            ("adopt", PathBuf::from(peer), "receipt"),
-        ] {
-            let request = json!({"id":id,"op":"adopt_provider","provider":"codex","path":path,"target":target});
-            let start = Instant::now();
-            loop {
-                let frame = host.ask(request.clone());
-                if frame["status"] != "pending" {
-                    assert_eq!(frame["type"], expected, "{frame}");
-                    break;
-                }
-                assert!(start.elapsed() < LIMIT, "adoption did not settle");
-                thread::sleep(STEP);
-            }
-        }
+        host.reject(json!({"op":"adopt_provider","provider":"codex","path":bad,"target":target}));
+        let adopted = host
+            .accept(json!({"op":"adopt_provider","provider":"codex","path":peer,"target":target}));
+        assert_ne!(adopted["status"], "pending");
         assert_ne!(codex(&host.read("snapshot"))["state"], "connected");
         assert!(self.events().is_empty(), "adoption started a provider");
         host
@@ -610,6 +598,18 @@ fn external_provider_loss_during_a_held_edit_fences_recovery_without_replay() {
     host.main(json!({"op":"stop"}));
     let stopped =
         host.until(|s| agent(s, "main")["paused"] == true && main_target(s)["turn_id"].is_null());
+    let trace = lab.events();
+    let matching: Vec<_> = trace
+        .iter()
+        .filter(|event| {
+            event["turn"] == main_target(&running)["turn_id"]
+                && event["session"] == main_target(&running)["session_id"]
+                && matches!(event["event"].as_str(), Some("turn/interrupt" | "terminal"))
+        })
+        .collect();
+    assert_eq!(matching.len(), 2);
+    assert_eq!(matching[0]["event"], "turn/interrupt");
+    assert_eq!(matching[1]["data"], "interrupted");
     assert_eq!(agent(&stopped, "main")["queue"][0]["held"], true);
     host.quit();
     lab.no_children();

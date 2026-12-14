@@ -13,19 +13,28 @@ unset MULTPLX_TEST_CODEX_SHA256 MULTPLX_TEST_CODEX_PEER
 unset MULTPLX_TEST_CLAUDE_SHA256 MULTPLX_TEST_CURSOR_SHA256
 if [[ $# == 0 ]]; then
   cargo build --locked --release -p multplx-host --bin multplx-host
-  cargo test --locked --release -p multplx-host --test host_e2e
 fi
 cargo build --locked -p multplx-host --example host_e2e_peer >&2
 peer="$CARGO_TARGET_DIR/debug/examples/host_e2e_peer"
 host="$CARGO_TARGET_DIR/debug/multplx-host"
+export MULTPLX_TEST_CODEX_PEER="$peer"
+if [[ $# == 0 ]]; then
+  cargo test --locked --release -p multplx-host --test host_e2e
+fi
 pin="$(shasum -a 256 "$peer")"
 export MULTPLX_TEST_CODEX_SHA256="${pin%% *}"
-export MULTPLX_TEST_CODEX_PEER="$peer"
 cargo build --locked -p multplx-host --features host-fixtures --bin multplx-host >&2
 if [[ $# == 1 ]]; then
   printf '%s\n' "$host" "$peer"
 else
   cargo test --locked -p multplx-host --features host-fixtures --test host_e2e -- \
-    --include-ignored --test-threads=1
+    --include-ignored --test-threads=1 --color=never --format=pretty | awk '
+      { print }
+      /^test controlled::failed_target_.* ok$/ { stale = 1 }
+      /^test controlled::stopping_and_steering_.* ok$/ { nested = 1 }
+      /^test controlled::crash_after_.* ok$/ { crash = 1 }
+      /^test controlled::external_provider_loss_.* ok$/ { update = 1 }
+      END { if (!(stale && nested && crash && update)) exit 1 }
+    '
   echo "MX_HOST_E2E ok"
 fi
