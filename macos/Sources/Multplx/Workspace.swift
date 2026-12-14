@@ -84,6 +84,10 @@ extension PortfolioSnapshot {
             tab = .agents
         } else {
             notices.install()
+            host.addObserver { [weak self] _ in
+                guard let self else { return }
+                self.home = self.host.home
+            }
             chat.bind(host: host)
             providerConnections.bind(host: host)
         }

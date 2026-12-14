@@ -48,6 +48,11 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
 
     func register(window: OpenWindowAction) { openWorkspace = window }
 
+    @objc private func revalidateConnection(_ note: Notification) {
+        guard !workspace.demo else { return }
+        Task { await workspace.host.revalidateAfterWake() }
+    }
+
     private var quitting = false
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -57,6 +62,14 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
         guard !workspace.demo, let snapshot = host.snapshot, let main = snapshot.main else { return .terminateNow }
         let affected = snapshot.affectedAttempts
         let background = snapshot.service == "background" && host.isReady
+        if !host.isReady && !affected.isEmpty {
+            let prompt = NSAlert()
+            prompt.messageText = "Work could still be running"
+            prompt.informativeText = "The workspace connection is unverified. Reconnect to check active work before quitting."
+            prompt.addButton(withTitle: "Cancel Quit")
+            prompt.addButton(withTitle: "Quit Without Confirmation")
+            return prompt.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+        }
         if !affected.isEmpty {
             let prompt = NSAlert()
             prompt.messageText = background ? "Keep active work running?" : "Stop active work and quit?"
@@ -94,6 +107,8 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installStatusItem()
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(revalidateConnection),
+                                                         name: NSWorkspace.didWakeNotification, object: nil)
         workspace.start { [weak self] key in
             guard let self else { return }
             workspace.openNotice(task: key)

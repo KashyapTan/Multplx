@@ -12,6 +12,7 @@ import HostBridge
     private(set) var draining = false
     private var expectedCursor: UInt64 = 0
     private var connected = false
+    private var revalidating = false
     private let cache: NativeHostCache?
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var refreshing: Task<Void, Never>?
@@ -110,14 +111,20 @@ import HostBridge
     #endif
 
     var isReady: Bool {
-        guard let snapshot, connected, !draining, problem == nil,
-              snapshot.cursor >= expectedCursor, !snapshot.readOnly else { return false }
+        guard let snapshot, connected, !draining, !revalidating, problem == nil,
+              snapshot.cursor >= expectedCursor, !snapshot.readOnly, snapshot.main != nil else { return false }
         return snapshot.service == "foreground" || snapshot.service == "background"
     }
 
     func addObserver(_ observer: @escaping (NativeHostSnapshot) -> Void) {
         observers.append(observer)
         if let snapshot { observer(snapshot) }
+    }
+
+    func revalidateAfterWake() async {
+        guard connected, !draining else { return }
+        revalidating = true
+        await refresh()
     }
 
     func refresh() async {
@@ -160,6 +167,7 @@ import HostBridge
             }
         }
         self.snapshot = current
+        revalidating = false
         problem = nil
         connected = true
         for observer in observers { observer(current) }
@@ -179,7 +187,10 @@ import HostBridge
               reading || (operation == "open" && agent.archived) || (!agent.archived && Self.allowedStates.contains(agent.state)) else {
             throw problem ?? NativeHostError.stale
         }
-        if operation == "quit" { draining = true }
+        if operation == "quit" {
+            guard current.main?.target == target else { throw NativeHostError.stale }
+            draining = true
+        }
         let frame: NativeFrame
         let response: Data
         do {
@@ -196,6 +207,7 @@ import HostBridge
         }
         let settingsRead = ["settings", "update"].contains(operation) && frame.type == "settings"
         guard settingsRead || frame.type == (reading ? "artifact" : "receipt"),
+              frame.type != "receipt" || frame.cursor != nil,
               let value = try? JSONDecoder().decode(Reply.self, from: response) else {
             draining = false
             invalidate(NativeHostError.invalidFrame)

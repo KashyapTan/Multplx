@@ -26,8 +26,11 @@ final class NativeHostPipe: NativeHostTransport, @unchecked Sendable {
     private var incoming = Data()
     private var outgoing = Data()
     private var observe: (@Sendable (NativeHostChange) -> Void)?
-    private var pending: [String: CheckedContinuation<Data, Error>] = [:]
-    private var connection = UUID()
+    private struct Pending {
+        let token = UUID()
+        let continuation: CheckedContinuation<Data, Error>
+    }
+    private var pending: [String: Pending] = [:]
 
     init(home: URL, executable: URL, timeout: TimeInterval = 15) {
         self.home = home
@@ -46,15 +49,22 @@ final class NativeHostPipe: NativeHostTransport, @unchecked Sendable {
                     return
                 }
                 do {
-                    if reader == nil { try launch() }
+                    if reader == nil {
+                        struct Operation: Decodable { let op: String }
+                        guard try JSONDecoder().decode(Operation.self, from: request).op == "hello" else {
+                            throw NativeHostError.disconnected
+                        }
+                        try launch()
+                    }
                     self.observe = observe
-                    pending[id] = continuation
+                    let call = Pending(continuation: continuation)
+                    let token = call.token
+                    pending[id] = call
                     outgoing.append(request)
                     outgoing.append(10)
                     flush()
-                    let current = connection
                     io.asyncAfter(deadline: .now() + timeout) { [weak self] in
-                        guard let self, self.connection == current, self.pending[id] != nil else { return }
+                        guard let self, self.pending[id]?.token == token else { return }
                         self.disconnect(.timedOut)
                     }
                 } catch {
@@ -143,7 +153,7 @@ final class NativeHostPipe: NativeHostTransport, @unchecked Sendable {
                 if frame.type == "event", let owner = frame.ownerID, let cursor = frame.cursor {
                     observe?(.changed(owner: owner, cursor: cursor))
                 } else if let id = frame.id, let handler = pending.removeValue(forKey: id) {
-                    handler.resume(returning: bytes)
+                    handler.continuation.resume(returning: bytes)
                 } else {
                     disconnect(.invalidFrame)
                     return
@@ -154,7 +164,6 @@ final class NativeHostPipe: NativeHostTransport, @unchecked Sendable {
     }
 
     private func disconnect(_ error: NativeHostError) {
-        connection = UUID()
         reader?.cancel()
         writer?.cancel()
         reader = nil
@@ -167,7 +176,7 @@ final class NativeHostPipe: NativeHostTransport, @unchecked Sendable {
         outgoing.removeAll()
         observe?(.disconnected(error))
         observe = nil
-        for handler in pending.values { handler.resume(throwing: error) }
+        for handler in pending.values { handler.continuation.resume(throwing: error) }
         pending.removeAll()
     }
 

@@ -119,6 +119,60 @@ struct NativeHostTests {
         #expect(await peer.requests() == ["hello", "snapshot"])
     }
 
+    @Test func wakeDoesNotLaunchOrReplayAfterDisconnect() async {
+        let peer = NativePeer()
+        let host = NativeHostStore(transport: peer)
+        await host.revalidateAfterWake()
+        #expect(await peer.requests().isEmpty)
+        await host.refresh()
+        await peer.set("disconnect")
+        await host.revalidateAfterWake()
+        #expect(host.problem == .disconnected)
+        await host.revalidateAfterWake()
+        #expect(await peer.requests() == ["hello", "snapshot"])
+    }
+
+    @Test func offlineCacheIsPrivateReadOnlyAndHomeBound() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let home = folder.appending(path: "Workspace")
+        let cache = NativeHostCache(home: home)
+        let peer = NativePeer()
+        let online = NativeHostStore(home: home, transport: peer)
+        await online.refresh()
+        let snapshot = try #require(online.snapshot)
+        await cache.save(snapshot)
+        let other = NativeHostCache(home: folder.appending(path: "Other"))
+        #expect(await other.load() == nil)
+        await peer.set("disconnect")
+        let offline = NativeHostStore(home: home, transport: peer, cache: cache)
+        await offline.refresh()
+        let saved = try #require(offline.snapshot)
+        #expect(saved.readOnly && !offline.isReady)
+        #expect(saved.service == "recovery")
+        #expect(saved.agents == snapshot.agents)
+        #expect(saved.providers.isEmpty)
+        let file = folder.appending(path: "History/last-workspace.json")
+        let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+        #expect(attributes[.posixPermissions] as? Int == 0o600)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+        #expect(await cache.load() == nil)
+        await peer.set("ready")
+        await offline.refresh()
+        #expect(offline.isReady)
+    }
+
+    @Test func refusesToStopAllWorkFromAWorkerTarget() async throws {
+        let peer = NativePeer()
+        let host = NativeHostStore(transport: peer)
+        await host.refresh()
+        let snapshot = try #require(host.snapshot)
+        #expect(snapshot.affectedAttempts.map(\.id) == ["B"])
+        await #expect(throws: NativeHostError.stale) { try await host.stopForQuit(target: snapshot.agents[2].target) }
+        #expect(await peer.requests() == ["hello"])
+    }
+
     @Test
     func realPipeHandshake() async throws {
         let environment = ProcessInfo.processInfo.environment
