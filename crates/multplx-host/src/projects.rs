@@ -25,6 +25,7 @@ pub struct Projects {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Source {
+    git_identity: Option<(String, String)>,
     name: String,
     binding: ProjectBinding,
 }
@@ -40,6 +41,7 @@ struct Assignment {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Reservation {
+    git_identity: Option<(String, String)>,
     root: PathBuf,
     root_identity: (u64, u64),
     request: String,
@@ -50,6 +52,7 @@ struct Reservation {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Checkout {
+    pub git_identity: Option<(String, String)>,
     pub path: PathBuf,
     pub lease: String,
     pub project_id: String,
@@ -126,7 +129,7 @@ fn bundled(contents: &Path) -> R<Git> {
 }
 
 // Never execute the macOS /usr/bin/git shim, which can display an install dialog.
-fn git() -> R<Git> {
+fn resolve_git() -> R<(Git, PathBuf)> {
     #[cfg(target_os = "macos")]
     {
         let exe = std::env::current_exe().map_err(|_| "Cannot locate the private host.")?;
@@ -134,7 +137,7 @@ fn git() -> R<Git> {
             && contents.ends_with("Contents")
             && contents.join("Helpers/git").symlink_metadata().is_ok()
         {
-            return bundled(contents);
+            return Ok((bundled(contents)?, contents.join("Helpers")));
         }
         for program in [
             "/Library/Developer/CommandLineTools/usr/bin/git",
@@ -143,18 +146,36 @@ fn git() -> R<Git> {
         .map(Path::new)
         {
             if trusted(program, r#"anchor apple and identifier "com.apple.git""#) {
-                return Git::isolated(program, None);
+                return Ok((
+                    Git::isolated(program, None)?,
+                    program
+                        .parent()
+                        .ok_or("Invalid Git executable.")?
+                        .to_owned(),
+                ));
             }
         }
     }
     #[cfg(not(target_os = "macos"))]
     if Path::new("/usr/bin/git").is_file() {
-        return Git::isolated(Path::new("/usr/bin/git"), None);
+        return Ok((
+            Git::isolated(Path::new("/usr/bin/git"), None)?,
+            "/usr/bin".into(),
+        ));
     }
     Err(
         "No verified Git installation is available. Project-free conversations can still run."
             .into(),
     )
+}
+
+fn git() -> R<Git> {
+    resolve_git().map(|(program, _)| program)
+}
+
+/// A provider's search path can use the same qualified Git as the worktree owner.
+pub fn git_directory() -> R<PathBuf> {
+    resolve_git().map(|(_, directory)| directory)
 }
 
 fn inspect(root: &Path, path: &Path, git: &Git) -> R<ProjectBinding> {
@@ -268,10 +289,40 @@ impl Projects {
             .ok_or("A folder name is required.")?
             .to_string_lossy()
             .into_owned();
-        let source = Source { name, binding };
+        let source = Source {
+            name,
+            binding,
+            git_identity: None,
+        };
         let project = source.project();
         self.sources.insert(project.id.clone(), source);
         Ok(project)
+    }
+
+    /// A future implementer's process environment only. Never writes Git
+    /// configuration to the borrowed repository or the user's account.
+    pub fn set_commit_identity(&mut self, project_id: &str, name: &str, email: &str) -> R<()> {
+        let source = self.sources.get_mut(project_id).ok_or("Unknown project.")?;
+        if name.is_empty() && email.is_empty() {
+            source.git_identity = None;
+            return Ok(());
+        }
+        if name.trim() != name
+            || name.is_empty()
+            || name.len() > 128
+            || email.len() > 254
+            || [name, email]
+                .iter()
+                .any(|s| s.contains(['<', '>']) || s.chars().any(char::is_control))
+            || email.chars().any(char::is_whitespace)
+            || !email
+                .split_once('@')
+                .is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && !b.contains('@'))
+        {
+            return Err("Enter a commit author name and email address or clear both.".into());
+        }
+        source.git_identity = Some((name.to_owned(), email.to_owned()));
+        Ok(())
     }
 
     pub fn select(&self, id: &str) -> R<()> {
@@ -429,6 +480,11 @@ impl Projects {
                 return Err("Project conflicts with the private workspace.".into());
             }
             Some(Box::new(Reservation {
+                git_identity: if item.role == "implementer" {
+                    self.source(id)?.git_identity.clone()
+                } else {
+                    None
+                },
                 root_identity: directory(&root)?,
                 root,
                 source,
@@ -562,6 +618,70 @@ impl Projects {
         plan.check(&git, &plan.store(&git)?, active).map(Some)
     }
 
+    /// Read-only local review. Never run repository-supplied diff drivers,
+    /// text converters or shell commands. Untracked files are listed by name.
+    pub fn read_work(&self, target: &Target) -> R<(String, bool)> {
+        let checkout = self
+            .checkout(target)?
+            .ok_or("This agent has no assigned worktree.")?;
+        let git = git()?;
+        let path = &checkout.path;
+        let status = git
+            .run(
+                path,
+                &[
+                    "status",
+                    "--porcelain=v1",
+                    "--untracked-files=normal",
+                    "--ignore-submodules=all",
+                ],
+            )
+            .map_err(|_| "Cannot read local worktree status.")?;
+        let diff = git
+            .run(
+                path,
+                &[
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-color",
+                    "--ignore-submodules=all",
+                    &checkout.base,
+                    "--",
+                ],
+            )
+            .map_err(|_| "Cannot display a bounded UTF-8 diff. Review the worktree in Finder.")?;
+        if self.checkout(target)?.as_ref() != Some(&checkout) {
+            return Err(
+                "The checkout changed while reading. Review the current work again.".into(),
+            );
+        }
+        let mut text = format!(
+            "{}\nBranch {}\nBase {}\nHEAD {}\n\nWorking tree\n{}\n\nTracked changes from base\n{}",
+            path.display(),
+            checkout.branch,
+            checkout.base,
+            checkout.head,
+            if status.is_empty() {
+                "Clean (submodules excluded)"
+            } else {
+                &status
+            },
+            if diff.is_empty() {
+                "No tracked changes (submodules excluded)"
+            } else {
+                &diff
+            }
+        );
+        // Keep the JSON-safe worst case, including escaping, below one frame.
+        const LIMIT: usize = 128 * 1024;
+        let truncated = text.len() > LIMIT;
+        if truncated {
+            text.truncate(text.floor_char_boundary(LIMIT));
+        }
+        Ok((text, truncated))
+    }
+
     pub fn retained(&self, target: &Target) -> bool {
         !matches!(self.reservation(target), Ok(None))
     }
@@ -634,6 +754,7 @@ impl Reservation {
             return Err("The task branch or history changed. Preserve this worktree and review its original base.".into());
         }
         Ok(Checkout {
+            git_identity: self.git_identity.clone(),
             path: path.into(),
             lease: allocation.binding.lease_id.clone(),
             project_id: self.source.checkout_id.clone(),
@@ -662,4 +783,55 @@ fn clean(git: &Git, path: &Path) -> R<bool> {
     )
     .map(|status| status.is_empty())
     .map_err(|_| "Cannot verify worktree contents. Retained for review.".into())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn packaged_tool_requires_matching_signature_layout_and_digest() {
+        // Exercise only the verifier with an ad hoc signed stand-in, never
+        // execute it or mistake this for release-signing proof.
+        let temp = tempfile::tempdir().unwrap();
+        let contents = temp.path().canonicalize().unwrap().join("Contents");
+        let helpers = contents.join("Helpers");
+        fs::create_dir_all(&helpers).unwrap();
+        fs::create_dir_all(contents.join("Resources/Git/share/git-core/templates")).unwrap();
+        let tool = helpers.join("git");
+        let manifest = contents.join("Resources/RuntimeManifest.json");
+        fs::copy(std::env::current_exe().unwrap(), &tool).unwrap();
+        assert!(bundled(&contents).is_err());
+        let status = std::process::Command::new("/usr/bin/codesign")
+            .env_clear()
+            .args([
+                "--force",
+                "--sign",
+                "-",
+                "--identifier",
+                "com.kashyaptan.multplx.tests.git",
+            ])
+            .arg(&tool)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let digest = format!("{:x}", Sha256::digest(fs::read(&tool).unwrap()));
+        let write = |hash: &str| {
+            fs::write(
+                &manifest,
+                serde_json::json!({"files":{"Helpers/git":hash}}).to_string(),
+            )
+            .unwrap()
+        };
+        write("stale");
+        assert!(bundled(&contents).is_err());
+        write(&digest);
+        bundled(&contents).unwrap();
+        let other = helpers.join("another");
+        fs::rename(&tool, &other).unwrap();
+        symlink(other, &tool).unwrap();
+        assert!(bundled(&contents).is_err());
+    }
 }

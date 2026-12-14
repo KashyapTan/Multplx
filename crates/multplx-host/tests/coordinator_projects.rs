@@ -407,3 +407,115 @@ fn unsafe_checkout_filters_and_replaced_worktree_are_retained() {
     assert!(backup.join("tracked").exists());
     assert!(checkout.path.join("unrelated").exists());
 }
+
+#[test]
+fn local_commit_author_and_diff_are_scoped_to_future_assignments() {
+    let Fixture {
+        mut projects,
+        target,
+        task,
+        root,
+        repo,
+        _temp,
+    } = Fixture::new();
+    let id = task.project_id.as_deref().unwrap();
+    assert!(
+        projects
+            .set_commit_identity(id, "bad\nauthor", "x@example.invalid")
+            .is_err()
+    );
+    assert!(projects.set_commit_identity(id, "Name", "invalid").is_err());
+    projects
+        .set_commit_identity(id, "App author", "app@example.invalid")
+        .unwrap();
+    let other = worker("writer");
+    projects.bind(&root, &other, &task).unwrap();
+    projects.set_commit_identity(id, "", "").unwrap();
+    assert!(
+        projects
+            .prepare(&target)
+            .unwrap()
+            .unwrap()
+            .git_identity
+            .is_none()
+    );
+    let checkout = projects.prepare(&other).unwrap().unwrap();
+    let (name, email) = checkout.git_identity.as_ref().unwrap();
+    assert_eq!(name, "App author");
+    assert_eq!(email, "app@example.invalid");
+    assert_eq!(git(&repo, &["config", "user.name"]), "Test");
+    let path = &checkout.path;
+    fs::write(path.join("tracked"), "first change\n").unwrap();
+    let output = Process::new(multplx_host::projects::git_directory().unwrap().join("git"))
+        .arg("-C")
+        .arg(path)
+        .args(["commit", "-am", "Local work"])
+        .env_clear()
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", name)
+        .env("GIT_COMMITTER_NAME", name)
+        .env("GIT_AUTHOR_EMAIL", email)
+        .env("GIT_COMMITTER_EMAIL", email)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        git(path, &["log", "-1", "--format=%an %ae"]),
+        "App author app@example.invalid"
+    );
+    fs::write(path.join("untracked.txt"), "private untracked content").unwrap();
+    let (text, truncated) = projects.read_work(&other).unwrap();
+    assert!(!truncated);
+    assert_eq!(text.lines().next(), path.to_str());
+    assert!(text.contains(&checkout.branch));
+    assert!(text.contains("+first change"));
+    assert!(text.contains("?? untracked.txt"));
+    assert!(!text.contains("private untracked content"));
+    fs::write(path.join("tracked"), "実".repeat(65536)).unwrap();
+    let (text, truncated) = projects.read_work(&other).unwrap();
+    assert!(truncated && text.len() <= 128 * 1024);
+}
+
+#[test]
+fn checkout_hooks_are_disabled_and_occupied_worktrees_block_restart() {
+    let Fixture {
+        mut projects,
+        repo,
+        target,
+        _temp,
+        ..
+    } = Fixture::new();
+    let hooks = repo.join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/false", hooks.join("post-checkout")).unwrap();
+    let checkout = projects.prepare(&target).unwrap().unwrap();
+    let occupied = fs::File::open(checkout.path.join("tracked")).unwrap();
+    assert!(projects.prepare(&target).is_err());
+    assert_eq!(projects.checkout(&target).unwrap().unwrap(), checkout);
+    drop(occupied);
+    assert_eq!(projects.prepare(&target).unwrap().unwrap(), checkout);
+}
+
+#[test]
+fn mismatched_preparation_cannot_overwrite_a_new_assignment() {
+    let Fixture {
+        mut projects,
+        root,
+        repo,
+        target,
+        task,
+        _temp,
+    } = Fixture::new();
+    let mut replacement = Projects::default();
+    replacement.add(&root, &repo).unwrap();
+    replacement.bind(&root, &target, &task).unwrap();
+    let allocated = projects.prepare(&target).unwrap().unwrap();
+    assert!(replacement.adopt(&target, &projects).is_err());
+    assert!(replacement.checkout(&target).is_err());
+    assert_ne!(
+        replacement.prepare(&target).unwrap().unwrap().lease,
+        allocated.lease
+    );
+    assert_eq!(projects.checkout(&target).unwrap().unwrap(), allocated);
+}
