@@ -576,6 +576,63 @@ extension MultplxUITests {
 
 extension MultplxUITests {
     @MainActor @objc
+    func testStaticHTMLScrollAndSourceInNarrowWorkspace() async throws {
+        _ = try await fixtureResponse("reader/1", method: "POST")
+        addTeardownBlock { @MainActor in _ = try await self.fixtureResponse("reader/0", method: "POST") }
+        let app = try launch(demo: false, connectedChat: true, composerGraph: true)
+        let window = app.windows["Multplx"]
+        XCTAssertTrue(window.staticTexts["Previous response"].waitForExistence(timeout: 20))
+        resizeWorkspace(window: window, toWidth: 860)
+        window.buttons["workspace-tab-tasks"].click()
+        let browse = window.buttons["Browse artifacts"]
+        XCTAssertTrue(browse.waitForExistence(timeout: 10))
+        browse.click()
+        let report = app.buttons["artifact-result-/artifact/data/reader.html"]
+        XCTAssertTrue(report.waitForExistence(timeout: 5))
+        report.click()
+
+        let reader = window.sheets.firstMatch
+        let source = reader.buttons["View source"]
+        XCTAssertTrue(source.waitForExistence(timeout: 5))
+        let size = reader.frame.size
+        XCTAssertTrue((0.70...0.90).contains(size.width / window.frame.width))
+        XCTAssertTrue((0.70...0.90).contains(size.height / window.frame.height))
+        // Test the pixels displayed by the signed app. A blank WebKit view,
+        // a source fallback or the embedded script's red page must not pass.
+        @MainActor func expectSection(_ name: String, matching predicate: (NSColor) -> Bool) async throws {
+            let clock = ContinuousClock()
+            let deadline = clock.now.advanced(by: .seconds(8))
+            while clock.now < deadline {
+                let shot = reader.screenshot()
+                let bitmap = try XCTUnwrap(NSBitmapImageRep(data: shot.pngRepresentation))
+                let color = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)?
+                    .usingColorSpace(.sRGB))
+                if predicate(color) {
+                    capture(shot, named: name)
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(150))
+            }
+            XCTFail("Did not render \(name)")
+        }
+        try await expectSection("Checkout summary") { $0.greenComponent > max($0.redComponent, $0.blueComponent) + 0.15 }
+        reader.scroll(byDeltaX: 0, deltaY: -1500)
+        try await expectSection("Payment details") { $0.blueComponent > max($0.redComponent, $0.greenComponent) + 0.2 }
+        source.click()
+        let raw = reader.staticTexts.matching(NSPredicate(format: "value CONTAINS %@", "<section>Payment details</section>")).firstMatch
+        XCTAssertTrue(raw.waitForExistence(timeout: 5))
+        XCTAssertEqual(reader.frame.size, size)
+        reader.buttons["Preview"].click()
+        XCTAssertTrue(raw.waitForNonExistence(timeout: 5))
+        try await expectSection("Restored preview") { $0.greenComponent > max($0.redComponent, $0.blueComponent) + 0.15 }
+        XCTAssertEqual(reader.frame.size, size)
+        reader.buttons["Close preview"].click()
+        XCTAssertTrue(reader.waitForNonExistence(timeout: 5))
+        let calls = String(decoding: try await fixtureResponse("calls"), as: UTF8.self)
+        XCTAssertFalse(calls.contains("unexpected-reader-request"))
+    }
+
+    @MainActor @objc
     func testLargeTaskHistorySearchSelectionAndDelayedArtifactPreview() async throws {
         _ = try await fixtureResponse("large-history/1", method: "POST")
         addTeardownBlock { @MainActor in _ = try await self.fixtureResponse("large-history/0", method: "POST") }

@@ -32,13 +32,12 @@ struct GraphComposeSheet: View {
     }
 
     var body: some View {
-        let available = ConsoleSheetLayout.size(on: NSScreen.main?.visibleFrame.size)
         VStack(alignment: .leading, spacing: 15) {
             header
             Divider()
             if request.mode == .message {
                 if !messages.isEmpty {
-                    transcript(expanded: false).frame(maxHeight: 165)
+                    transcript(expanded: false)
                 } else if let error {
                     AstraLabel(error, icon: "circle-info").font(.callout).foregroundStyle(AstraStyle.muted)
                         .lineLimit(2).help(error)
@@ -56,14 +55,15 @@ struct GraphComposeSheet: View {
                                 .buttonStyle(AstraButtonStyle())
                             }
                         }
-                    }.scrollBounceBehavior(.basedOnSize)
+                    }.scrollBounceBehavior(.basedOnSize).fixedSize(horizontal: false, vertical: true)
                 }
             }
             MessageComposer(
                 placeholder: request.mode.placeholder, editorID: "graph-composer",
                 sendLabel: "Send to \(request.title)",
                 sendActionTitle: request.mode == .task ? "Create task" : "Send message",
-                editorHeight: available.height < 550 ? 72 : 100, focusOnAppear: true,
+                editorHeight: request.mode == .message && !messages.isEmpty ? 96 : nil,
+                expandsEditor: true, focusOnAppear: true,
                 slash: controller.slashContext(for: request.recipient, workspaceHome: workspaceHome),
                 onBusyChanged: { busy = $0 }, onCancel: { dismiss() }, onSent: { dismiss() }
             ) { text, attachments in
@@ -71,22 +71,20 @@ struct GraphComposeSheet: View {
             }.layoutPriority(1)
         }
         .padding(24)
-        .frame(width: min(640, available.width))
-        .frame(maxHeight: available.height)
-        .fixedSize(horizontal: false, vertical: true)
+        .readerFrame()
         .astraPanel()
         .interactiveDismissDisabled()
         .sheet(item: $artifact) { ArtifactReader(artifact: $0, store: store) }
         .sheet(isPresented: $expanded) {
             VStack(spacing: 16) {
                 HStack {
-                    Text(request.title).font(.system(size: 18, weight: .semibold))
+                    Text(request.title).font(.system(size: 18, weight: .semibold)).lineLimit(2).help(request.title)
                     Spacer()
                     Button("Done") { expanded = false }.keyboardShortcut(.cancelAction).buttonStyle(AstraButtonStyle())
                 }
                 transcript(expanded: true)
             }
-            .padding(24).frame(width: min(640, available.width), height: min(500, available.height)).astraPanel()
+            .padding(24).readerFrame().astraPanel()
         }
         .task(id: request.id) {
             guard request.mode == .message, let task, let route = task.chatRoute else { return }

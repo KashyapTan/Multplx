@@ -572,6 +572,11 @@ def serve_composer_viz():
                 if attachment is None or attachment_home not in attachment.parents or not attachment.is_file():
                     return self.send_error(404)
                 return self.send_bytes(attachment.read_bytes())
+            if request.path == "/test-fixture/reader-resource":
+                log("unexpected-reader-request")
+                return self.send_error(404)
+            if request.path == "/artifact/data/reader.html" and flag("reader.html"):
+                return self.send_bytes((root / "reader.html").read_bytes(), "text/html")
             if request.path == "/artifact/data/report-0002.md" and self.server.large_history:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/plain")
@@ -617,6 +622,9 @@ def serve_composer_viz():
                 "portfolio": {"schema": "mx-portfolio.v1", "freshness": {"status": "fresh"},
                               "tasks": [coordinator, worker], "native_children": {"records": [observed]}},
             }}
+            if flag("reader.html"):
+                payload["artifacts"] = [{"label": "Checkout report", "source_path": "/sample/reader.html",
+                                         "url": "/artifact/data/reader.html"}]
             if self.server.large_history:
                 large_task_history(payload)
                 data = json.dumps(payload).encode("utf-8")
@@ -631,6 +639,20 @@ def serve_composer_viz():
 
         def do_POST(self):
             route, _, stage = self.path.rpartition("/")
+            if route == "/test-fixture/reader" and stage in ("0", "1"):
+                page = root / "reader.html"
+                if stage == "0":
+                    page.unlink(missing_ok=True)
+                else:
+                    # Full-height sections make scrolling observable in a signed
+                    # app screenshot without relying on the WebKit AX hierarchy.
+                    page.write_text(f"""<!doctype html>
+<style>body {{ margin: 0; background: #188A49; color: white }}
+section {{ height: 100vh }} section + section {{ background: #214BBC }}</style>
+<section>Checkout summary<img src="http://127.0.0.1:{self.server.server_port}/test-fixture/reader-resource"></section>
+<section>Payment details</section>
+<script>document.body.style.background = "red"</script>""", encoding="utf-8")
+                return self.send_bytes(b"")
             if route == "/test-fixture/large-history" and stage in ("0", "1", "preview", "failed"):
                 self.server.history_failure = stage == "failed"
                 if stage == "1":

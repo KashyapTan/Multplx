@@ -418,11 +418,11 @@ struct NativeCommandReadoutView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(readout.title).font(.system(size: 18, weight: .semibold))
             Divider()
-            if let detail = readout.detail {
-                Text(verbatim: detail).font(.callout).textSelection(.enabled)
-            }
-            if !readout.fields.isEmpty {
-                ScrollView {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    if let detail = readout.detail {
+                        Text(verbatim: detail).textSelection(.enabled).lineSpacing(5)
+                    }
                     Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 14) {
                         ForEach(readout.fields) { field in
                             GridRow(alignment: .top) {
@@ -431,9 +431,9 @@ struct NativeCommandReadoutView: View {
                             }
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(idealHeight: min(CGFloat(readout.fields.count) * 32, 280), maxHeight: 280)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .font(.system(size: 15))
             }
             HStack {
                 Spacer()
@@ -441,9 +441,8 @@ struct NativeCommandReadoutView: View {
             }
         }
         .padding(22)
-        .frame(width: 460)
+        .readerFrame()
         .buttonStyle(AstraButtonStyle()).astraPanel()
-        .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("native-command-readout")
     }

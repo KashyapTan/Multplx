@@ -365,6 +365,7 @@ private struct WorkspaceView: View {
                 }
             }
         }
+        .readerViewport(scale: workspace.zoom.scale)
         .environment(\.chatReadingWidth, chatReadingWidth)
         .environment(\.chatTextSize, CGFloat(min(max(chatTextSize, ChatLayout.textSizes.lowerBound), ChatLayout.textSizes.upperBound)))
     }

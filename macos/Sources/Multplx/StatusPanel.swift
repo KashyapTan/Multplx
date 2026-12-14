@@ -57,6 +57,14 @@ struct StatusPanel: View {
     @State private var refreshingPortfolio = false
 
     var body: some View {
+        if inWorkspace {
+            panel.readerFrame()
+        } else {
+            panel.frame(width: size.width, height: size.height)
+        }
+    }
+
+    private var panel: some View {
         VStack(alignment: .leading, spacing: size.height < 320 ? 5 : 9) {
             HStack {
                 SidebarBrand(scope: "status")
@@ -118,9 +126,8 @@ struct StatusPanel: View {
                 footer
             }
         }
-        .padding(size.width < 370 ? 10 : 15)
-        .frame(width: size.width, height: size.height)
-        .font(.system(size: 13))
+        .padding(inWorkspace ? 22 : size.width < 370 ? 10 : 15)
+        .font(.system(size: inWorkspace ? 15 : 13))
         .foregroundStyle(AstraStyle.text)
         .background(inWorkspace ? AstraStyle.base : AstraStyle.card.opacity(0.82))
         .accessibilityElement(children: .contain)
@@ -193,12 +200,12 @@ struct StatusPanel: View {
     @ViewBuilder
     private func attentionRows(_ snapshot: PortfolioSnapshot) -> some View {
         ForEach(workspace.prompts, id: \.key) { prompt in
-            StatusRow(title: prompt.body, detail: "Orchestrator prompt", icon: "terminal") { reveal(.chat) }
+            StatusRow(title: prompt.body, detail: "Orchestrator prompt", icon: "terminal", expanded: inWorkspace) { reveal(.chat) }
         }
         ForEach(snapshot.attention) { item in
             StatusRow(title: item.title,
                       detail: item.kind == .question ? item.text : "Pull request ready for review",
-                      icon: item.kind == .question ? "circle-help" : "git-pull-request") {
+                      icon: item.kind == .question ? "circle-help" : "git-pull-request", expanded: inWorkspace) {
                 reveal(.tasks, task: item.taskKey)
             }
             .accessibilityIdentifier("status-attention-\(item.id)")
@@ -212,7 +219,7 @@ struct StatusPanel: View {
         if tasks.isEmpty { empty(scope == .active ? "No active tasks" : "No completed tasks") }
         ForEach(tasks) { task in
             StatusRow(title: task.title, detail: "\(task.project.name) · \(task.statusLabel)",
-                      icon: scope == .active ? "circle-dashed" : "circle-check") {
+                      icon: scope == .active ? "circle-dashed" : "circle-check", expanded: inWorkspace) {
                 reveal(.tasks, task: task.id)
             }
             .accessibilityIdentifier("status-task-\(task.id)")
@@ -228,14 +235,16 @@ private struct StatusRow: View {
     let title: String
     let detail: String
     let icon: String
+    var expanded = false
     let action: () -> Void
     var body: some View {
         Button(action: action) {
             HStack(spacing: 10) {
                 AstraIcon(icon)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: title).lineLimit(1)
-                    Text(verbatim: detail).font(.system(size: 12)).foregroundStyle(AstraStyle.muted).lineLimit(3)
+                    Text(verbatim: title).lineLimit(expanded ? nil : 1)
+                    Text(verbatim: detail).font(.system(size: expanded ? 14 : 12))
+                        .foregroundStyle(AstraStyle.muted).lineLimit(expanded ? nil : 3)
                 }
                 Spacer(minLength: 4)
                 AstraIcon("chevron-right", size: 14).foregroundStyle(AstraStyle.muted)

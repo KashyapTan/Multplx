@@ -39,6 +39,7 @@ struct MessageComposer: View {
     var sendLabel = "Send"
     var sendActionTitle = "Send message"
     var editorHeight: CGFloat? = nil
+    var expandsEditor = false
     var focusOnAppear = false
     var slash: ComposerSlashContext? = nil
     var layout: MessageComposerLayout = .inline
@@ -254,7 +255,8 @@ struct MessageComposer: View {
     private var editor: some View {
         ComposerTextInput(text: Binding(get: { draft }, set: { draft = $0 }), placeholder: placeholder, identifier: editorID,
                           focusOnAppear: focusOnAppear, focusRequest: focusRequest, height: editorHeight, textSize: textSize,
-                          onSubmit: submit, onAttachments: importAttachments, onCommand: handleCommand)
+                          onSubmit: submit, onAttachments: importAttachments, onCommand: handleCommand,
+                          expands: expandsEditor)
             .overlay(alignment: .topLeading) {
                 if draft.isEmpty {
                     Text(placeholder)
@@ -265,6 +267,7 @@ struct MessageComposer: View {
                         .accessibilityHidden(true)
                 }
             }
+            .frame(maxHeight: expandsEditor ? (editorHeight ?? .infinity) : nil)
             .disabled(sending)
     }
 
@@ -307,6 +310,7 @@ struct MessageComposer: View {
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 7)
             if !suggestions.isEmpty {
+                let listHeight = CGFloat(min(suggestions.count, 6)) * 26
                 ScrollViewReader { proxy in
                     ScrollView {
                         VStack(spacing: 1) {
@@ -334,7 +338,7 @@ struct MessageComposer: View {
                             }
                         }
                     }
-                    .frame(height: CGFloat(min(suggestions.count, 6)) * 26)
+                    .frame(minHeight: expandsEditor ? 26 : listHeight, idealHeight: listHeight, maxHeight: listHeight)
                     .onChange(of: selectedSuggestion) { _, selection in
                         if let selection { proxy.scrollTo(selection) }
                     }
@@ -665,6 +669,7 @@ private struct ComposerTextInput: NSViewRepresentable {
     let onSubmit: () -> Void
     let onAttachments: ([ChatAttachmentSource]) -> Void
     let onCommand: (Selector) -> Bool
+    let expands: Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -675,7 +680,7 @@ private struct ComposerTextInput: NSViewRepresentable {
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
 
-        let initialHeight = height ?? ComposerMetrics.controlSize
+        let initialHeight = expands ? ComposerMetrics.controlSize : height ?? ComposerMetrics.controlSize
         let editor = Editor(frame: NSRect(x: 0, y: 0, width: 180, height: initialHeight))
         editor.isRichText = false
         editor.importsGraphics = false
@@ -688,7 +693,7 @@ private struct ComposerTextInput: NSViewRepresentable {
         editor.isHorizontallyResizable = false
         editor.minSize = NSSize(width: 0, height: initialHeight)
         editor.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        editor.autoresizingMask = [.width]
+        editor.autoresizingMask = expands ? [.width, .height] : [.width]
         editor.textContainer?.widthTracksTextView = true
         editor.textContainer?.heightTracksTextView = false
         editor.textContainer?.containerSize = NSSize(width: 180, height: CGFloat.greatestFiniteMagnitude)
@@ -730,6 +735,9 @@ private struct ComposerTextInput: NSViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView scroll: NSScrollView, context: Context) -> CGSize? {
         guard let width = proposal.width else { return nil }
+        if expands, let proposed = proposal.height, proposed.isFinite {
+            return CGSize(width: width, height: max(ComposerMetrics.controlSize, min(proposed, height ?? proposed)))
+        }
         if let height { return CGSize(width: width, height: height) }
         // Measure using the proposed width so wrapped lines grow the same way as explicit newlines.
         let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: textSize)]

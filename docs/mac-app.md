@@ -313,7 +313,12 @@ Answering a task question requires a current snapshot so the app can confirm tha
 - **Tasks** filters by project and searches titles, roles, and artifacts.
   Select a task to see its summary, latest update, review link and open questions.
   **View agent** focuses its node in Agents. **Message agent** is available for a verified live route.
-  Use **Browse artifacts** to search files in the selected project. The reader previews catalogued Markdown, text, PNG and JPEG files up to 4 MiB. **View source** shows the original Markdown.
+  Use **Browse artifacts** to search files in the selected project.
+  Briefs and other documents open in a large reader that follows the workspace window and zoom.
+  The reader previews catalogued Markdown, text, HTML, PNG and JPEG files up to 4 MiB.
+  HTML previews are static, with scripts, links and external resources disabled.
+  Use **View source** to read the original HTML or Markdown.
+  Markdown larger than 128 KiB opens directly as source.
   Expand **Recorded state** for the workflow, brief revision, commit and session history when available.
   Drag the sidebar divider to resize it or double-click the divider to return to its original width.
   Expand **Completed & archived** to see task history.

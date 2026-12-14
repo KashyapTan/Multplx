@@ -152,9 +152,16 @@ final class MultplxUITests: WorkspaceUITestCase {
             format: "value CONTAINS %@", "Keep the current purchase flow usable while introducing explicit invoice payment."
         )).firstMatch
         XCTAssertTrue(contents.waitForExistence(timeout: 5))
+        let workspace = app.windows["Multplx"]
+        let reader = workspace.sheets.firstMatch
+        XCTAssertTrue((0.70...0.90).contains(reader.frame.width / workspace.frame.width))
+        XCTAssertTrue((0.70...0.90).contains(reader.frame.height / workspace.frame.height))
+        let previewSize = reader.frame.size
         app.buttons["View source"].click()
         let raw = app.staticTexts.matching(NSPredicate(format: "value CONTAINS %@", "# Checkout task")).firstMatch
         XCTAssertTrue(raw.waitForExistence(timeout: 4))
+        XCTAssertEqual(reader.frame.size, previewSize)
+        XCTAssertTrue(reader.buttons["Done"].isHittable)
         app.buttons["Done"].click()
         XCTAssertFalse(contents.exists)
 

@@ -121,6 +121,12 @@ struct ArtifactReader: View {
     @State private var failure: String?
     @State private var source = false
     @State private var retry = 0
+    @State private var htmlFailed = false
+
+    private struct Request: Hashable {
+        let artifact: PortfolioArtifact
+        let retry: Int
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -129,7 +135,7 @@ struct ArtifactReader: View {
                 Text(verbatim: artifact.displayTitle).font(.system(size: 18, weight: .semibold)).lineLimit(1)
                 if let path = artifact.sourcePath { WorkspacePathButton(path: path, actionLabel: "Copy artifact path") }
                 Spacer()
-                if case .text(let text) = preview, canRenderMarkdown(text) {
+                if case .text(let text) = preview, (isHTML && !htmlFailed) || canRenderMarkdown(text) {
                     Button(source ? "Preview" : "View source") { source.toggle() }
                         .buttonStyle(AstraButtonStyle())
                 }
@@ -138,18 +144,27 @@ struct ArtifactReader: View {
             Divider()
             Group {
                 switch preview {
+                case .text(let text) where isHTML && !source:
+                    ArtifactHTML(source: text) { htmlFailed = true; source = true }
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .accessibilityLabel("Static HTML preview")
                 case .text(let text):
+                    let markdown = !source && canRenderMarkdown(text)
                     ScrollView {
                         Group {
-                            if !source && canRenderMarkdown(text) {
-                                ChatMarkdown(source: text, size: 15)
+                            if markdown {
+                                ChatMarkdown(source: text, size: 16)
+                                    .frame(maxWidth: 880, alignment: .leading)
                                     .environment(\.openURL, OpenURLAction { url in
                                         ["https", "http"].contains(url.scheme?.lowercased() ?? "") ? .systemAction : .discarded
                                     })
                             } else {
-                                Text(verbatim: text).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                                Text(verbatim: text).font(.system(size: 14, design: .monospaced))
+                                    .lineSpacing(4).fixedSize(horizontal: false, vertical: true)
+                                    .textSelection(.enabled)
                             }
-                        }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
+                        }.frame(maxWidth: .infinity, alignment: markdown ? .center : .leading)
+                            .padding(8)
                     }
                 case .image(let image):
                     Image(decorative: image, scale: 1).resizable().scaledToFit()
@@ -166,19 +181,32 @@ struct ArtifactReader: View {
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
             HStack {
+                if case .text = preview, isHTML && (!source || htmlFailed) {
+                    Text(htmlFailed ? "Preview unavailable. Showing HTML source." : "Static preview · Scripts and external resources are disabled.")
+                        .font(.callout).foregroundStyle(AstraStyle.muted)
+                }
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(AstraButtonStyle(primary: true))
             }
         }
-        .padding(22).frame(width: 728, height: 482)
+        .padding(22).readerFrame()
         .foregroundStyle(AstraStyle.text).background(AstraStyle.base)
-        .task(id: retry) {
+        .task(id: Request(artifact: artifact, retry: retry)) {
+            preview = nil
             failure = nil
+            source = false
+            htmlFailed = false
             if retry > 0 { await store.refresh() }
-            do { preview = try await store.artifactPreview(artifact) }
-            catch { failure = error.localizedDescription }
+            do {
+                let loaded = try await store.artifactPreview(artifact)
+                if !Task.isCancelled { preview = loaded }
+            } catch {
+                if !Task.isCancelled { failure = error.localizedDescription }
+            }
         }
     }
+
+    private var isHTML: Bool { ["html", "htm"].contains(artifact.fileExtension) }
 
     private func canRenderMarkdown(_ text: String) -> Bool {
         ["md", "markdown"].contains(artifact.fileExtension) && text.utf8.count <= 128 * 1024

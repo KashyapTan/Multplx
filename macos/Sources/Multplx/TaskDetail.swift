@@ -199,16 +199,22 @@ struct ReplySheet: View {
     @State private var sending = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 12) {
             Text("Answer in conversation").font(.system(size: 18, weight: .semibold))
             Text(item.title).font(.callout).foregroundStyle(AstraStyle.muted).lineLimit(2)
-            ScrollView { Text(item.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
-                .frame(maxHeight: 120)
-            TextField("Your answer", text: $text, axis: .vertical).lineLimit(4...8).textFieldStyle(.plain)
+            Divider()
+            ScrollView {
+                Text(verbatim: item.text).textSelection(.enabled).lineSpacing(5)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            TextField("Your answer", text: $text, axis: .vertical).lineLimit(4...6).textFieldStyle(.plain)
                 .padding(13).background(AstraStyle.card, in: RoundedRectangle(cornerRadius: 11))
                 .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(AstraStyle.line))
                 .disabled(sending).accessibilityIdentifier("task-answer")
-            if let failure { Text(failure).foregroundStyle(AstraStyle.muted).textSelection(.enabled) }
+            if let failure {
+                Text(failure).foregroundStyle(AstraStyle.muted).textSelection(.enabled).lineLimit(2).help(failure)
+            }
             HStack {
                 Spacer()
                 if sending { WorkspaceLoading("Sending answer…") }
@@ -229,7 +235,7 @@ struct ReplySheet: View {
                     .disabled(sending || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
-        .font(.system(size: 15)).padding(24).frame(width: 520).background(AstraStyle.base)
+        .font(.system(size: 15)).padding(24).readerFrame().background(AstraStyle.base)
         .interactiveDismissDisabled(sending).consoleDraft($consoleDraft)
     }
 }
