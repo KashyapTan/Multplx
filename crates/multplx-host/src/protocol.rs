@@ -156,6 +156,14 @@ pub enum Command {
         target: Target,
         provider: String,
     },
+    SignOut {
+        target: Target,
+        provider: String,
+        account: String,
+    },
+    Reconcile {
+        target: Target,
+    },
     CancelLogin {
         target: Target,
         provider: String,
@@ -318,6 +326,8 @@ impl Command {
             | Self::AddProject { target, .. }
             | Self::SelectProject { target, .. }
             | Self::Connect { target, .. }
+            | Self::SignOut { target, .. }
+            | Self::Reconcile { target }
             | Self::CancelLogin { target, .. }
             | Self::Update { target, .. }
             | Self::Settings { target, .. }
@@ -546,6 +556,8 @@ pub struct ProviderInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_display: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connect_id: Option<String>,
@@ -658,6 +670,12 @@ impl Request {
                 if target.task_id != "main" || target.conversation_id != "main" =>
             {
                 return Err("quit requires the main conversation".into());
+            }
+            Command::SignOut {
+                provider, account, ..
+            } => {
+                identifier(provider)?;
+                identifier(account)?;
             }
             Command::CancelLogin { connect_id, .. } => identifier(connect_id)?,
             Command::Batch { items, .. } | Command::InspectBatch { items, .. } => {
