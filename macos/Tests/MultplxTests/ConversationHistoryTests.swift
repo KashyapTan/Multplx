@@ -41,7 +41,8 @@ import Testing
     #expect(selection.selectedWorker?.id == first.id)
     chat.drafts.drafts(for: writer.target).draft.text = "Writer only"
     selection.hasWorkerDraft = true
-    try #require(selection.select(second, in: chat))
+    let switched = selection.select(second, in: chat)
+    try #require(switched)
     #expect(selection.selectedWorker?.id == second.id)
     #expect(!selection.hasWorkerDraft)
     #expect(chat.drafts.drafts(for: other.target).draft.text.isEmpty)
@@ -58,7 +59,8 @@ import Testing
     var primary = false
     let oldPrimary = selection.routeID
     selection.reportDraft(true, route: oldPrimary) { primary = $0 }
-    try #require(selection.select(worker))
+    let selected = selection.select(worker)
+    try #require(selected)
     let oldWorker = selection.routeID
     selection.reportDraft(true, route: oldWorker) { primary = $0 }
     // The hidden primary composer reports disappearance after worker mount.
@@ -73,7 +75,8 @@ import Testing
     let newPrimary = selection.routeID
     selection.reportDraft(false, route: newPrimary) { primary = $0 }
     #expect(!primary && selection.hasWorkerDraft)
-    try #require(selection.select(worker))
+    let restored = selection.select(worker)
+    try #require(restored)
     selection.reportDraft(false, route: oldWorker) { primary = $0 }
     selection.reportDraft(false, route: newPrimary) { primary = $0 }
     #expect(!primary && selection.hasWorkerDraft)
@@ -104,7 +107,8 @@ import Testing
     let current = try #require(next.task.nativeTarget)
     #expect(first.id == next.id && previous.generation != current.generation)
 
-    try #require(workspace.chatSelection.select(first))
+    let selected = workspace.chatSelection.select(first)
+    try #require(selected)
     let original = workspace.chat.drafts.drafts(for: previous)
     original.draft.text = "For the original reviewer only"
     original.draft.deliveryID = "unknown-outcome"
@@ -113,7 +117,8 @@ import Testing
     #expect(!workspace.showConversation(first))
     #expect(workspace.chatSelection.selectedWorker == nil)
     #expect(workspace.chatSelection.interruptedWorker?.task.nativeTarget == previous)
-    #expect(!workspace.chatSelection.select(next))
+    let unverified = workspace.chatSelection.select(next)
+    #expect(!unverified)
     #expect(workspace.chatSelection.interruptedWorker?.task.nativeTarget == previous)
     // A stale picker must not clear the retained recipient. A failed
     // draft save must not allow a fresh attempt to take its place, either.

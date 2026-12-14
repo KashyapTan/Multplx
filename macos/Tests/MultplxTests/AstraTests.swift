@@ -81,7 +81,8 @@ import Testing
 @Test @MainActor func primaryChatRoutesResetOnlyExplicitRecipientChanges() throws {
     let workspace = Workspace(demo: true)
     let preview = try #require(PortfolioSnapshot.preview.tasks.first)
-    #expect(!workspace.chatSelection.select(WorkerChatTarget(task: preview, statePath: nil)))
+    let unbound = workspace.chatSelection.select(WorkerChatTarget(task: preview, statePath: nil))
+    #expect(!unbound)
     let task = try #require(AgentFixture.portfolio().tasks.first)
     let target = WorkerChatTarget(task: task, statePath: nil)
     let selected = workspace.chatSelection.select(target)
