@@ -7,12 +7,14 @@ use std::sync::Arc;
 use thiserror::Error;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Lifetime {
     pub pid: u32,
     pub birth: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Launch {
     pub token: String,
     pub guard: Lifetime,
@@ -22,6 +24,7 @@ pub struct Launch {
 /// Derived inside the owning handler from the verified home lease, reservation
 /// and private handshake. No provider credential belongs in this record.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ExecutionBinding {
     pub target: Target,
     pub root_id: String,
@@ -64,38 +67,22 @@ pub enum Denied {
 
 impl ExecutionBinding {
     fn complete(&self) -> bool {
-        let t = &self.target;
         let l = &self.launch;
-        [
-            &self.root_id,
-            &t.home_id,
-            &t.owner_id,
-            &t.conversation_id,
-            &t.task_id,
-            &t.attempt_id,
-            &t.execution_id,
-            &self.home_lease,
-            &l.token,
-            &l.guard.birth,
-            &l.child.birth,
-            &self.provider,
-            &self.account,
-        ]
-        .iter()
-        .all(|value| !value.trim().is_empty())
-            && t.session_id.as_ref().is_some_and(|s| !s.trim().is_empty())
-            && t.turn_id.as_ref().is_none_or(|s| !s.trim().is_empty())
-            && self
-                .worktree_lease
-                .as_ref()
-                .is_none_or(|s| !s.trim().is_empty())
-            && ![
-                t.epoch,
-                t.generation,
-                t.revision,
-                self.assignment_generation,
+        self.target.validate().is_ok()
+            && self.target.session_id.is_some()
+            && [
+                &self.root_id,
+                &self.home_lease,
+                &l.token,
+                &l.guard.birth,
+                &l.child.birth,
+                &self.provider,
+                &self.account,
             ]
-            .contains(&0)
+            .into_iter()
+            .chain(self.worktree_lease.iter())
+            .all(|value| !value.trim().is_empty())
+            && self.assignment_generation != 0
             && self.workflow_revision != Some(0)
             && l.child.pid != 0
             && l.guard.pid != 0
@@ -138,6 +125,9 @@ impl<C> Custody<C> {
     fn verify(&self, ticket: &Ticket, current: Option<&ExecutionBinding>) -> Result<(), Denied> {
         let binding = self.binding.as_ref().ok_or(Denied::Unverified)?;
         let current = current.ok_or(Denied::Unverified)?;
+        if !current.complete() {
+            return Err(Denied::Unverified);
+        }
         if !Arc::ptr_eq(&ticket.0, binding) || binding.as_ref() != current {
             return Err(Denied::Changed);
         }
@@ -171,9 +161,6 @@ impl<C> Custody<C> {
         next: Option<String>,
     ) -> Result<Ticket, Denied> {
         self.verify(ticket, Some(current))?;
-        if next.as_ref().is_some_and(|s| s.trim().is_empty()) {
-            return Err(Denied::Unverified);
-        }
         if current.target.turn_id == next {
             return Ok(ticket.clone());
         }
@@ -182,6 +169,9 @@ impl<C> Custody<C> {
         }
         let mut updated = current.clone();
         updated.target.turn_id = next;
+        if !updated.complete() {
+            return Err(Denied::Unverified);
+        }
         let binding = Arc::new(updated);
         self.binding = Some(Arc::clone(&binding));
         Ok(Ticket(binding))
@@ -190,5 +180,118 @@ impl<C> Custody<C> {
     /// Revoke without signaling, dropping the transport or releasing a lease.
     pub fn fence(&mut self) {
         self.binding = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn current() -> ExecutionBinding {
+        serde_json::from_value(serde_json::json!({
+            "target":{
+                "home_id":"home","owner_id":"owner","epoch":1,"conversation_id":"chat",
+                "task_id":"task","attempt_id":"attempt","generation":1,"revision":1,
+                "execution_id":"execution","session_id":"session"
+            },
+            "root_id":"root","assignment_generation":1,"home_lease":"lease",
+            "launch":{"token":"launch","guard":{"pid":12,"birth":"guard"},
+                    "child":{"pid":13,"birth":"child"}},
+            "provider":"controlled","account":"test"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn unverifiable_facts_do_not_issue_grants() {
+        let mut binding = current();
+        binding.target.session_id = None;
+        let pending = Custody::bind(binding.clone(), ());
+        assert!(matches!(
+            pending.ticket(&binding.target),
+            Err(Denied::Unverified)
+        ));
+        let mut missing = current();
+        missing.home_lease.clear();
+        assert!(!missing.complete());
+        let mut duplicate = current();
+        duplicate.launch.child.pid = duplicate.launch.guard.pid;
+        assert!(!duplicate.complete());
+        let mut legacy = current();
+        legacy.target.generation = 0;
+        assert!(!legacy.complete());
+        let mut unknown = current();
+        unknown.worktree_lease = Some("  ".into());
+        assert!(!unknown.complete());
+    }
+
+    #[test]
+    fn a_return_to_idle_does_not_restore_an_old_ticket() {
+        let mut binding = current();
+        let mut custody = Custody::bind(binding.clone(), ());
+        let idle = custody.ticket(&binding.target).unwrap();
+        assert_eq!(
+            custody.dispatch(&idle, Some(&binding), Action::Interrupt, |_| ()),
+            Err(Denied::Idle)
+        );
+        assert!(matches!(
+            custody.observe_turn(&idle, &binding, Some("".into())),
+            Err(Denied::Unverified)
+        ));
+        let active = custody
+            .observe_turn(&idle, &binding, Some("one".into()))
+            .unwrap();
+        binding.target.turn_id = Some("one".into());
+        assert_eq!(
+            custody.dispatch(&active, Some(&binding), Action::Send, |_| ()),
+            Err(Denied::Busy)
+        );
+        assert!(matches!(
+            custody.observe_turn(&active, &binding, Some("two".into())),
+            Err(Denied::Busy)
+        ));
+        let repeated = custody
+            .observe_turn(&active, &binding, Some("one".into()))
+            .unwrap();
+        let next = custody.observe_turn(&repeated, &binding, None).unwrap();
+        binding.target.turn_id = None;
+        for old in [idle, active] {
+            assert_eq!(
+                custody.dispatch(&old, Some(&binding), Action::Send, |_| ()),
+                Err(Denied::Changed)
+            );
+        }
+        assert_eq!(
+            custody.dispatch(&next, Some(&binding), Action::Send, |_| ()),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn missing_proof_and_revocation_never_release_or_retarget() {
+        let binding = current();
+        let resource = Arc::new(());
+        let mut custody = Custody::bind(binding.clone(), Arc::clone(&resource));
+        let ticket = custody.ticket(&binding.target).unwrap();
+        assert_eq!(
+            custody.dispatch(&ticket, None, Action::Attach, |_| ()),
+            Err(Denied::Unverified)
+        );
+        for action in [Action::Cleanup, Action::Retire, Action::Replace] {
+            assert_eq!(
+                custody.dispatch(&ticket, Some(&binding), action, |_| ()),
+                Err(Denied::Retained)
+            );
+        }
+        custody.fence();
+        assert!(matches!(
+            custody.ticket(&binding.target),
+            Err(Denied::Unverified)
+        ));
+        assert_eq!(
+            custody.dispatch(&ticket, Some(&binding), Action::Stop, |_| ()),
+            Err(Denied::Unverified)
+        );
+        assert_eq!(Arc::strong_count(&resource), 2);
     }
 }
