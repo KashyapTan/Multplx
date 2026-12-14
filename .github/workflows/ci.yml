@@ -300,6 +300,11 @@ jobs:
           cargo llvm-cov --locked --workspace --all-targets --no-report
           # Add instrumented host runs with the controlled peer. Build the peer
           # separately so its digest stays stable across instrumented builds.
+          MULTPLX_TEST_CODEX_VERSION=0.177.4 cargo build --locked --package multplx-host --example host_e2e_peer
+          export MULTPLX_TEST_CODEX_NEXT="$PWD/target/host_e2e_next"
+          cp "$PWD/target/debug/examples/host_e2e_peer" "$MULTPLX_TEST_CODEX_NEXT"
+          pin=$(sha256sum "$MULTPLX_TEST_CODEX_NEXT")
+          export MULTPLX_TEST_CODEX_NEXT_SHA256="${pin%% *}"
           cargo build --locked --package multplx-host --example host_e2e_peer
           export MULTPLX_TEST_CODEX_PEER="$PWD/target/debug/examples/host_e2e_peer"
           pin=$(sha256sum "$MULTPLX_TEST_CODEX_PEER")
