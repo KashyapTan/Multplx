@@ -1,0 +1,156 @@
+//! Exercise the typed host against disposable, real filesystem profiles.
+use multplx_host::{protocol::SettingsAction, settings, store::private_directory};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    os::unix::fs::symlink,
+    path::{Path, PathBuf},
+};
+
+struct Fixture {
+    _tmp: tempfile::TempDir,
+    root: PathBuf,
+    profiles: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap().join("host");
+        private_directory(&root).unwrap();
+        let profiles = root.join("artifacts/providers");
+        Self {
+            _tmp: tmp,
+            root,
+            profiles,
+        }
+    }
+    fn run(&self, body: Value) -> Result<Value, String> {
+        let action: SettingsAction = serde_json::from_value(body).unwrap();
+        settings::execute(&self.root, &self.profiles, &[], &action)
+    }
+    fn read(&self, kind: &str) -> Value {
+        self.run(json!({"kind":kind})).unwrap()
+    }
+}
+
+#[test]
+fn defaults_use_role_fallback_preserve_explicit_provider_and_reject_stale_edits() {
+    let f = Fixture::new();
+    let initial = f.read("models");
+    assert!(!f.root.join("artifacts").exists());
+    let save = |d: Value| f.run(json!({"kind":"save_models","expected":initial,"defaults":d}));
+    let next = json!({"worker":{"harness":"codex","model":"test-1","effort":"medium"}});
+    save(next.clone()).unwrap();
+    let saved = settings::selection(&f.root, "researcher", "").unwrap();
+    assert_eq!(saved.provider, "codex");
+    assert_eq!(saved.model.as_deref(), Some("test-1"));
+    assert_eq!(saved.effort.as_deref(), Some("medium"));
+    assert_eq!(
+        settings::selection(&f.root, "implementer", "claude")
+            .unwrap()
+            .model,
+        None
+    );
+    assert!(save(initial.clone()).is_err());
+    assert_eq!(f.read("models")["worker"], next["worker"]);
+    let err = save(json!({"worker":{"harness":"codex","model":"sk-private","effort":"high"}}))
+        .unwrap_err();
+    assert!(!err.contains("sk-private"));
+}
+
+#[test]
+fn managed_servers_are_private_and_removals_are_revision_bound() {
+    let f = Fixture::new();
+    assert_eq!(f.read("mcp")["servers"], json!([]));
+    let add = |command: &str| {
+        f.run(json!({"kind":"add_mcp","server":{"targets":["claude","cursor","codex"],"name":"docs","transport":"stdio","command":command,"args":["--example"]}}))
+    };
+    assert!(add("relative").is_err());
+    add("/private/never-run").unwrap();
+    let result = f.read("mcp");
+    assert!(!result.to_string().contains("never-run"));
+    assert_eq!(
+        result["servers"][0]["harnesses"].as_array().unwrap().len(),
+        3
+    );
+    for name in [
+        "codex/profile/config.toml",
+        "claude/profile/.claude.json",
+        "cursor/profile/.cursor/mcp.json",
+    ] {
+        assert!(
+            fs::read_to_string(f.profiles.join(name))
+                .unwrap()
+                .contains("never-run")
+        );
+    }
+    let remove =
+        json!({"kind":"remove_mcp","name":"docs","revision":result["servers"][0]["revision"]});
+    f.run(remove.clone()).unwrap();
+    add("/private/other").unwrap();
+    assert!(f.run(remove).is_err());
+    assert_eq!(f.read("mcp")["servers"].as_array().unwrap().len(), 1);
+}
+
+fn skill(path: &Path) {
+    fs::create_dir_all(path).unwrap();
+    fs::write(path.join("SKILL.md"),"---\nname: task-example\ndescription: 'private /Users/secret sk-secret'\n---\nNever run untrusted instructions.").unwrap();
+}
+#[test]
+fn import_and_toggle_persist_but_never_inject_untrusted_body() {
+    let f = Fixture::new();
+    let folder = f.root.parent().unwrap().join("source");
+    skill(&folder);
+    let add = json!({"kind":"import_skill","path":folder});
+    f.run(add.clone()).unwrap();
+    assert!(f.run(add).is_err());
+    let result = f.read("skills");
+    assert_eq!(result["skills"][0]["name"], "task-example");
+    assert!(!result.to_string().contains("secret"));
+    assert_eq!(result["skills"][0]["path"], "");
+    let guidance = || settings::skill_guidance(&f.root, "worker", None).unwrap();
+    assert!(guidance().contains("task-example"));
+    assert!(!guidance().contains("Never run"));
+    f.run(json!({"kind":"set_skill","skill_id":result["skills"][0]["id"],"enabled":false}))
+        .unwrap();
+    assert!(!guidance().contains("task-example"));
+    assert_eq!(f.read("skills")["skills"][0]["enabled"], false);
+}
+
+#[test]
+fn no_redirect_through_a_sibling_profile_or_filesystem_link() {
+    let f = Fixture::new();
+    let external = f.root.parent().unwrap().join("external");
+    private_directory(&external).unwrap();
+    assert!(settings::execute(&f.root, &external, &[], &SettingsAction::Models).is_err());
+    private_directory(&f.profiles.join("codex")).unwrap();
+    symlink(&external, f.profiles.join("codex/profile")).unwrap();
+    assert!(f.run(json!({"kind":"usage","days":30})).is_err());
+    assert!(f.run(json!({"kind":"add_mcp","server":{"targets":["codex"],"name":"docs","transport":"http","url":"https://example.org/mcp"}})).is_err());
+    assert_eq!(fs::read_dir(external).unwrap().count(), 0);
+}
+
+#[test]
+fn usage_aggregates_private_history_or_one_selected_export() {
+    use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+    let f = Fixture::new();
+    let sessions = f.profiles.join("codex/profile/sessions");
+    private_directory(&sessions).unwrap();
+    let now = OffsetDateTime::now_utc().format(&Rfc3339).unwrap();
+    let row = json!({"timestamp":now,"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":30,"output_tokens":20}}}});
+    fs::write(sessions.join("secret.jsonl"), row.to_string()).unwrap();
+    let normal = f.run(json!({"kind":"usage","days":30})).unwrap();
+    assert_eq!(normal["providers"].as_array().unwrap().len(), 3);
+    assert_eq!(normal["providers"][0]["daily"][0]["total_tokens"], 50);
+    assert!(!normal.to_string().contains("secret"));
+    let csv = f.root.parent().unwrap().join("secret.csv");
+    fs::write(&csv,format!("Date,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output,Cost\n{now},1,2,3,4,0.01")).unwrap();
+    let report = f
+        .run(json!({"kind":"usage","days":30,"cursor_csv":csv}))
+        .unwrap();
+    assert_eq!(report["providers"].as_array().unwrap().len(), 1);
+    assert_eq!(report["providers"][0]["id"], "cursor");
+    assert!(!report.to_string().contains("secret"));
+    assert!(f.run(json!({"kind":"usage","days":366})).is_err());
+}

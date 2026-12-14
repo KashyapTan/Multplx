@@ -133,3 +133,49 @@ fn guidance(catalog: &Catalog, role: &str) -> Result<String, String> {
     }
     Ok(result)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    #[test]
+    fn only_enabled_role_appropriate_bundled_instructions_reach_launch() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let runtime = root.join("Runtime");
+        let home = root.join("settings");
+        fs::create_dir_all(home.join("config")).unwrap();
+        for name in ["task-dispatch", "task-delivery"] {
+            let skill = runtime.join(".agents/skills").join(name);
+            fs::create_dir_all(&skill).unwrap();
+            fs::write(
+                skill.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: Description\n---\nBody for {name}"),
+            )
+            .unwrap();
+        }
+        let read = || Catalog::private(&runtime, &home, &[], &[]).unwrap();
+        let mut catalog = read();
+        let root = guidance(&catalog, "orchestrator").unwrap();
+        assert!(root.contains("Body for task-dispatch"));
+        assert!(!root.contains("task-delivery"));
+        assert!(
+            guidance(&catalog, "worker")
+                .unwrap()
+                .contains("Body for task-delivery")
+        );
+        let id = catalog
+            .skills
+            .iter()
+            .find(|row| row.name == "task-delivery")
+            .unwrap()
+            .id
+            .clone();
+        catalog.set_enabled(&home, &id, false).unwrap();
+        assert!(
+            !guidance(&read(), "worker")
+                .unwrap()
+                .contains("task-delivery")
+        );
+    }
+}
