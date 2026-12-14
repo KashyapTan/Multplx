@@ -96,6 +96,19 @@ pub enum Command {
     Cancel {
         target: Target,
     },
+    AddAttachment {
+        target: Target,
+        path: String,
+    },
+    RemoveAttachment {
+        target: Target,
+        attachment_id: String,
+    },
+    AdoptProvider {
+        target: Target,
+        provider: String,
+        path: String,
+    },
     AddProject {
         target: Target,
         path: String,
@@ -144,6 +157,9 @@ impl Command {
             | Self::Cleanup { target }
             | Self::Retire { target }
             | Self::Cancel { target }
+            | Self::AddAttachment { target, .. }
+            | Self::RemoveAttachment { target, .. }
+            | Self::AdoptProvider { target, .. }
             | Self::AddProject { target, .. }
             | Self::SelectProject { target, .. }
             | Self::Connect { target, .. }
@@ -174,6 +190,8 @@ pub enum Reply {
         cursor: u64,
         status: String,
         message: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        attachment_id: Option<String>,
     },
     Error {
         id: String,
