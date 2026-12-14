@@ -19,9 +19,52 @@ struct BridgeTests {
                 #expect(status.allowsForeground == (state == .notRegistered && choice == .off))
                 #expect(status.allowsConnection == (state == .enabled && choice == .on))
                 if choice == .foreign { #expect(!status.canDisable) }
+                let signed = BackgroundStatus.resolve(state, choice: choice, verifiedAgent: true)
+                let fresh = choice == .off && (state == .notRegistered || state == .notFound)
+                #expect(signed.canEnable == fresh)
+                #expect(signed.allowsForeground == fresh)
+                #expect(signed.allowsConnection == (state == .enabled && choice == .on))
+                if choice == .foreign { #expect(!signed.canDisable) }
             }
         }
         #expect(BackgroundStatus.resolve(.requiresApproval, choice: .on).requiresApproval)
+    }
+
+    @Test func testMissingOrAlteredJobCannotQualifyForFirstRun() throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let label = ServiceIdentity.development + ".service"
+        func valid(_ overrides: [String: Any]) throws -> Bool {
+            var job: [String: Any] = ["Label": label, "BundleProgram": "Contents/MacOS/MultplxService",
+                                     "MachServices": [label: true], "LimitLoadToSessionType": "Aqua"]
+            job.merge(overrides) { _, replacement in replacement }
+            try PropertyListSerialization.data(fromPropertyList: job, format: .xml, options: 0).write(to: file)
+            return ServiceIdentity.validAgent(file, label: label)
+        }
+        #expect(!ServiceIdentity.validAgent(file, label: label))
+        #expect(try valid([:]))
+        for change: [String: Any] in [["Label": "foreign"], ["BundleProgram": "/tmp/untrusted"],
+                                      ["MachServices": ["foreign": true]], ["MachServices": [label: false]],
+                                      ["MachServices": [label: 1]], ["LimitLoadToSessionType": "LoginWindow"],
+                                      ["KeepAlive": true], ["RunAtLoad": true]] {
+            #expect(try valid(change) == false)
+        }
+        #expect(!BackgroundStatus.resolve(.notFound, choice: .off).canEnable)
+    }
+
+    @Test func testRunningProcessUsesOnlyItsOwnSealedImage() throws {
+        let app = URL(filePath: "/Applications/Multplx.app", directoryHint: .isDirectory)
+        let bin = app.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        let gui = bin.appendingPathComponent("Multplx")
+        let agent = bin.appendingPathComponent("MultplxService")
+        #expect(try BundleManifest.runningImage(in: app, executable: gui) == app)
+        #expect(try BundleManifest.runningImage(in: app, executable: agent) == agent)
+        for other: URL? in [nil, bin.appendingPathComponent("multplx-host"),
+                           URL(filePath: "/tmp/Other.app/Contents/MacOS/MultplxService")] {
+            #expect(throws: (any Error).self) {
+                try BundleManifest.runningImage(in: app, executable: other)
+            }
+        }
     }
 
     @Test func testRequirementsCompileAndRejectAdHocRegistration() async throws {

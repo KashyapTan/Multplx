@@ -40,6 +40,21 @@ struct ServiceIdentity: Sendable {
             && audit.ai_asid > 0 && connection.auditSessionIdentifier == audit.ai_asid
     }
 
+    // Match the exact on-demand job sealed by this application. A missing
+    // service registration is different from a missing or altered plist.
+    static func validAgent(_ plist: URL, label: String) -> Bool {
+        guard let data = try? Data(contentsOf: plist), data.count <= 16_384,
+              let job = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              Set(job.keys) == ["Label", "BundleProgram", "MachServices", "LimitLoadToSessionType"],
+              job["Label"] as? String == label,
+              job["BundleProgram"] as? String == "Contents/MacOS/MultplxService",
+              job["LimitLoadToSessionType"] as? String == "Aqua",
+              let services = job["MachServices"] as? [String: Any], services.count == 1,
+              let enabled = services[label] as? NSNumber
+        else { return false }
+        return CFGetTypeID(enabled) == CFBooleanGetTypeID() && enabled.boolValue
+    }
+
     // Run independently in both executables. Never take the bundle or the home from IPC.
     static func load(service: Bool) throws -> Self {
         let mainURL = Bundle.main.bundleURL
@@ -60,7 +75,7 @@ struct ServiceIdentity: Sendable {
         let plist = url.appending(path: "Contents/Library/LaunchAgents/\(appID).service.plist")
         guard [app, host, agent, plist].allSatisfy({
             manager.fileExists(atPath: $0.path) && $0.path == $0.resolvingSymlinksInPath().path
-        }) else { throw BridgeFailure.signature }
+        }), validAgent(plist, label: appID + ".service") else { throw BridgeFailure.signature }
 
         let appRule = try pinnedRule(url: url, identifier: appID, team: team, dev: appID == development)
         let agentRule = try pinnedRule(url: agent, identifier: appID + ".service", team: team, dev: appID == development)

@@ -19,12 +19,17 @@ public struct BackgroundStatus: Sendable {
         canDisable = disable
     }
 
-    static func resolve(_ state: SMAppService.Status, choice: Choice) -> Self {
+    static func resolve(_ state: SMAppService.Status, choice: Choice, verifiedAgent: Bool = false) -> Self {
         // Unknown registrations must never be adopted or unregistered by another copy.
         if choice == .foreign {
             return Self("A different Multplx installation owns background work. Reopen it to turn that off.")
         }
         switch (state, choice) {
+        // On macOS 27 a new signed app may have no registration record
+        // until the first explicit register(). This grants no connection.
+        // The foreground Rust owner still has to acquire its exclusive lease.
+        case (.notFound, .off) where verifiedAgent:
+            return Self("No background registration found. Runs while Multplx is open.", foreground: true, enable: true)
         case (.notRegistered, .off):
             return Self("Runs while Multplx is open.", foreground: true, enable: true)
         case (.enabled, .on):
@@ -102,7 +107,11 @@ struct Registration: Sendable {
     let identity: ServiceIdentity
     var preference: Preference { Preference(identity) }
     private var service: SMAppService { .agent(plistName: identity.label + ".plist") }
-    var status: BackgroundStatus { .resolve(service.status, choice: preference.choice) }
+    var status: BackgroundStatus {
+        // ServiceIdentity.load has validated the signed job, team, binaries
+        // and stable location. Verify again before registration and hello.
+        .resolve(service.status, choice: preference.choice, verifiedAgent: true)
+    }
 
     func enable() throws {
         try identity.verifyInstallation(service: false)

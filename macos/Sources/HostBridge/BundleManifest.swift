@@ -23,7 +23,17 @@ public enum BundleManifest {
         }
     }
 
-    private static func validate(_ url: URL, id: String, team: String?, release: Bool) throws {
+    // An embedded LaunchAgent can have the enclosing app as Bundle.main.
+    // Check the process against its own sealed image in that same bundle.
+    static func runningImage(in app: URL, executable: URL?) throws -> URL {
+        let macOS = app.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        guard let executable else { throw Failure.invalid }
+        if executable == macOS.appendingPathComponent("Multplx") { return app }
+        if executable == macOS.appendingPathComponent("MultplxService") { return executable }
+        throw Failure.invalid
+    }
+
+    private static func validate(_ url: URL, id: String, team: String?, release: Bool, running: URL?) throws {
         var code: SecStaticCode?
         var requirement: SecRequirement?
         var rule = "identifier \"\(id)\""
@@ -45,7 +55,7 @@ public enum BundleManifest {
         else { throw Failure.invalid }
 
         // An app updated in place must reopen before using a different set of helpers.
-        if url == Bundle.main.bundleURL {
+        if url == running {
             var selfCode: SecCode?
             var info: CFDictionary?
             var exact: SecRequirement?
@@ -86,7 +96,9 @@ public enum BundleManifest {
 
         let team = bundle.infoDictionary?["MultplxTeamIdentifier"] as? String
         let release = manifest.channel == "release"
-        try validate(bundle.bundleURL, id: manifest.identifier, team: team, release: release)
+        let running = bundle.bundleURL == Bundle.main.bundleURL
+            ? try runningImage(in: bundle.bundleURL, executable: Bundle.main.executableURL) : nil
+        try validate(bundle.bundleURL, id: manifest.identifier, team: team, release: release, running: running)
         var roles = ["MacOS/multplx-host": "host", "MacOS/MultplxService": "service"]
         if manifest.channel != "homebrew" { roles["Helpers/git"] = "git" }
         guard Set(manifest.files.keys) == Set(roles.keys) else { throw Failure.invalid }
@@ -97,7 +109,7 @@ public enum BundleManifest {
                 let contents = try? Data(contentsOf: binary, options: .mappedIfSafe),
                 SHA256.hash(data: contents).map({ String(format: "%02x", $0) }).joined() == manifest.files[path]
             else { throw Failure.invalid }
-            try validate(binary, id: manifest.identifier + "." + role, team: team, release: release)
+            try validate(binary, id: manifest.identifier + "." + role, team: team, release: release, running: running)
         }
     }
 }
