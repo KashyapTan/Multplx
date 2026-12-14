@@ -527,6 +527,10 @@ pub struct Agent {
     pub archived: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub history_truncated: bool,
+    /// Computed from the full chat and its isolation receipts before clipping.
+    /// Absent on older frames and stored chat records, never proof of idleness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_pending_effects: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

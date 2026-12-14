@@ -126,6 +126,7 @@ impl State {
             paused: false,
             archived: false,
             history_truncated: false,
+            has_pending_effects: None,
         };
         Self {
             upgrades: crate::upgrade::Upgrades::default(),
@@ -193,6 +194,7 @@ impl From<String> for Fault {
 impl Chat {
     fn project(&self, state: &State) -> Agent {
         let mut agent = self.agent.clone();
+        agent.has_pending_effects = Some(self.has_pending_effects());
         agent.queue = self.queue.items();
         agent.paused = self.queue.paused();
         agent.state = self.queue.state().into();

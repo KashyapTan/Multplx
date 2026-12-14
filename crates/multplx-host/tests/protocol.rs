@@ -325,8 +325,11 @@ fn history_truncation_is_explicit_and_legacy_snapshots_decode() {
     };
     let mut agent = snapshot.agents[0].clone();
     assert!(!agent.history_truncated);
+    assert_eq!(agent.has_pending_effects, None);
+    agent.has_pending_effects = Some(false);
     agent.history_truncated = true;
     let wire = serde_json::to_value(&agent).unwrap();
     assert_eq!(wire["history_truncated"], true);
+    assert_eq!(wire["has_pending_effects"], false);
     assert_eq!(serde_json::from_value::<Agent>(wire).unwrap(), agent);
 }

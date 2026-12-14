@@ -175,6 +175,7 @@ fn approval_loss_preserves_uncertainty_without_replaying_or_retargeting() {
     let mut host = open(&tmp);
     let target = host.store.state().chats[MAIN].agent.target.clone();
     assert_ne!(target.owner_id, lost.owner_id);
+    assert_eq!(host.snapshot().agents[0].has_pending_effects, Some(true));
     assert!(
         host.handle(&req(
             "stale",
@@ -217,6 +218,9 @@ fn approval_loss_preserves_uncertainty_without_replaying_or_retargeting() {
     assert_eq!(state.tree.active(), 0);
     assert_eq!(chat.recovery.len(), 1);
     assert!(!chat.has_pending_effects());
+    let projected = &host.snapshot().agents[0];
+    assert_eq!(projected.has_pending_effects, Some(false));
+    assert!(projected.messages.iter().any(|m| m.status == "uncertain"));
     let prior = &chat.recovery[0];
     assert_eq!(prior.permissions[0].target, lost);
     assert!(prior.interrupted_quits.contains("lost-quit"));
@@ -315,4 +319,34 @@ fn worker_recovery_preserves_prior_question_and_rejects_obsolete_answer() {
         ))
         .is_err()
     );
+}
+
+#[test]
+fn only_an_acknowledged_answer_survives_restart_as_settled_history() {
+    let tmp = TempDir::new().unwrap();
+    let mut host = open(&tmp);
+    let mut state = host.store.state().clone();
+    let main = state.chats[MAIN].agent.target.clone();
+    state.tree.ask(&main, "Q", "Use Monday?").unwrap();
+    assert!(state.tree.quiescent(&main).is_err());
+    let answer = state.tree.answer(&main, "A", "Q", "yes").unwrap();
+    assert_eq!(state.tree.questions()[0].status, "saved");
+    assert!(state.tree.quiescent(&main).is_err());
+    state.tree.submitted(&main, &answer.id).unwrap();
+    assert_eq!(state.tree.questions()[0].status, "sent");
+    assert!(state.tree.quiescent(&main).is_err());
+    state.tree.reply(&main, &answer.id, "Monday").unwrap();
+    host.store.commit(state).unwrap();
+    drop(host);
+
+    let host = open(&tmp);
+    let snapshot = host.snapshot();
+    let current = &snapshot.agents[0];
+    assert_ne!(current.target.owner_id, main.owner_id);
+    assert_eq!(snapshot.questions[0].target, current.target);
+    assert_eq!(snapshot.questions[0].status, "answered");
+    assert_eq!(current.has_pending_effects, Some(false));
+    let state = host.store.state();
+    state.idle(&current.target).unwrap();
+    state.tree.quiescent(&current.target).unwrap();
 }

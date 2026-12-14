@@ -179,6 +179,7 @@ impl State {
                 paused: false,
                 archived: false,
                 history_truncated: false,
+                has_pending_effects: None,
             };
             if self.chats.contains_key(cid) {
                 return Err("Conversation already exists.".into());
