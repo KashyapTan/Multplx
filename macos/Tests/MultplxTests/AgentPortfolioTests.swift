@@ -312,3 +312,42 @@ private actor AgentPeer: NativeHostTransport {
     #expect(StatusScope.attention.tasks(in: archived).isEmpty)
     #expect(StatusScope.attention.tasks(in: try AgentFixture.portfolio()).isEmpty)
 }
+
+@Test @MainActor func cancelledQueueDiscardOnlyRemovesReviewedUnsentItem() async throws {
+    let main = ChatFixture.agent(state: "idle", turn: nil)
+    var cancelled = ChatFixture.agent("cancelled-worker", state: "cancelled", turn: nil)
+    let draft = NativeQueueItem(id: "draft@2", text: "same text", held: true)
+    let retained = NativeQueueItem(id: "other@1", text: draft.text, held: false)
+    cancelled.queue = [draft, retained]
+    let snapshot = ChatFixture.projection([main, cancelled])
+    let peer = ChatPeer(snapshot)
+    let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + "/Workspace")
+    let host = NativeHostStore(home: home, transport: peer)
+    let chat = ChatController()
+    chat.bind(host: host)
+    await host.refresh()
+    #expect(!chat.canManageQueue(cancelled.target))
+    #expect(!chat.canSend(cancelled))
+    let discard = CancelledQueueDiscard(target: cancelled.target, item: draft)
+    #expect(discard.available(in: snapshot))
+    let stale = NativeQueueItem(id: "draft@1", text: draft.text, held: true)
+    await #expect(throws: NativeHostError.self) {
+        try await CancelledQueueDiscard(target: cancelled.target, item: stale).perform(host: host)
+    }
+    let wrong = CancelledQueueDiscard(target: main.target, item: draft)
+    #expect(!wrong.available(in: snapshot))
+    var live = ChatFixture.agent("cancelled-worker", state: "idle", turn: nil)
+    live.queue = cancelled.queue
+    #expect(!discard.available(in: ChatFixture.projection([main, live])))
+    #expect(await peer.writes.isEmpty)
+    cancelled.queue = [retained]
+    await peer.afterWrite(ChatFixture.projection([main, cancelled]))
+    try await discard.perform(host: host)
+    await #expect(throws: NativeHostError.self) { try await discard.perform(host: host) }
+    let writes = await peer.writes
+    #expect(writes.map(\.op) == ["delete"])
+    #expect(writes.first?.itemID == draft.id)
+    #expect(writes.first?.target == cancelled.target)
+    #expect(host.snapshot?.agents.last == cancelled)
+    #expect(!chat.canSend(cancelled))
+}

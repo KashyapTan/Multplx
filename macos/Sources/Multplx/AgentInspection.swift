@@ -106,6 +106,7 @@ private struct AgentLifecycle: View {
     let readOnly: Bool
     @Environment(NativeHostStore.self) private var host
     @State private var confirmation: Intent?
+    @State private var discard: CancelledQueueDiscard?
     @State private var working = false
     @State private var result: String?
 
@@ -123,6 +124,17 @@ private struct AgentLifecycle: View {
             Divider()
             if agent.state == "uncertain" {
                 Text("The last operation is unconfirmed. Checking delivery only refreshes the record. Saved work stays paused until the host can verify the result.")
+            } else if agent.state == "cancelled" && !agent.queue.isEmpty {
+                Text("This assignment is cancelled. You can copy unsent text or discard an individual draft. Routed messages are protected.")
+                ForEach(agent.queue) { item in
+                    let request = CancelledQueueDiscard(target: agent.target, item: item)
+                    Text(verbatim: item.text).textSelection(.enabled)
+                    if !item.attachments.isEmpty { Text("Attachments · \(item.attachments.count)") }
+                    Button("Discard unsent draft…") { discard = request }
+                        .disabled(working || readOnly || !host.isReady || !request.available(in: host.snapshot))
+                }
+            } else if !agent.queue.isEmpty && agent.target.taskID != "main" && agent.allowsConversation {
+                Text("Before cancelling, send or delete your queued drafts in Chat.")
             } else if actions.isEmpty && !agent.allowsConversation {
                 Text("This entry is read-only. The current record does not allow changes.")
             }
@@ -134,6 +146,23 @@ private struct AgentLifecycle: View {
             }
             .buttonStyle(AstraButtonStyle())
             .disabled(working)
+        }
+        .alert("Discard this unsent draft?", isPresented: Binding(presenting: $discard), presenting: discard) { request in
+            Button("Discard Draft", role: .destructive) {
+                guard !working, !readOnly, agent.target == request.target else { return }
+                working = true
+                Task {
+                    defer { working = false }
+                    do {
+                        try await request.perform(host: host)
+                        result = "Draft discarded. The assignment remains cancelled."
+                    } catch { result = error.localizedDescription }
+                }
+            }
+            .disabled(!request.available(in: host.snapshot) || agent.target != request.target || readOnly || !host.isReady)
+            Button("Cancel", role: .cancel) {}
+        } message: { request in
+            Text("This permanently removes the queued draft and its attachment references. Nothing will be sent.\n\n\(request.item.text.prefix(200))")
         }
         .sheet(item: $confirmation) { intent in
             VStack(alignment: .leading, spacing: 14) {

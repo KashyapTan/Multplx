@@ -151,3 +151,33 @@ enum AgentAction: String, CaseIterable, Identifiable {
         return try await host.request(rawValue, NativeTargetPayload(target: target), id: id)
     }
 }
+
+/// Older cancelled assignments can still contain unsent input. Allow only
+/// removal of the single reviewed token. The host excludes routed records.
+struct CancelledQueueDiscard: Identifiable, Sendable {
+    let id = UUID().uuidString
+    let target: NativeTarget
+    let item: NativeQueueItem
+
+    func available(in snapshot: NativeHostSnapshot?) -> Bool {
+        guard let snapshot, !snapshot.readOnly, target.ownerID == snapshot.ownerID,
+              target.turnID == nil, target.taskID != "main", !item.id.isEmpty,
+              let agent = snapshot.agents.first(where: { $0.target == target }),
+              agent.state == "cancelled", !agent.archived else { return false }
+        return agent.queue.filter { $0.id == item.id } == [item]
+    }
+
+    @MainActor func perform(host: NativeHostStore) async throws {
+        struct Payload: Encodable {
+            let target: NativeTarget
+            let itemID: String
+        }
+        guard host.isReady, available(in: host.snapshot) else { throw NativeHostError.stale }
+        let receipt: NativeReceipt = try await host.request("delete", Payload(target: target, itemID: item.id), id: id)
+        guard receipt.status == "saved", host.isReady,
+              let current = host.snapshot?.agents.first(where: { $0.target == target }),
+              current.state == "cancelled", !current.queue.contains(where: { $0.id == item.id }) else {
+            throw WorkspaceFailure("Removal is unconfirmed. Check delivery before trying again.")
+        }
+    }
+}
