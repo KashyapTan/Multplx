@@ -2,8 +2,17 @@ import SwiftUI
 import Testing
 @testable import Multplx
 
-@MainActor
+// Each mounted case requests AppKit focus and drives an editor on the same
+// application run loop. Finish its host round trip before mounting the next.
+@MainActor @Suite(.serialized)
 struct ComposerQueueTests {
+    private func editor<Content: View>(in view: HostedView<Content>) -> NSTextView? {
+        view.views(NSTextView.self).first {
+            $0.window === view.window && $0.accessibilityIdentifier() == "chat-composer" &&
+                $0.isEditable && !$0.isHiddenOrHasHiddenAncestor && !$0.visibleRect.isEmpty
+        }
+    }
+
     private func target(_ chat: String = "main", revision: UInt64 = 1, turn: String = "one") -> NativeTarget {
         NativeTarget(homeID: "home-\(chat)", ownerID: "owner", epoch: 1, conversationID: chat, taskID: chat,
                      attemptID: "attempt", generation: 1, revision: revision, executionID: "run-\(turn)",
@@ -106,23 +115,27 @@ struct ComposerQueueTests {
                                                      onDraftStateChanged: { _ in })
                 .environment(host).defaultAppStorage(settings), width: 460, height: 250)
             defer { view.close() }
-            try await view.wait(for: "recipient editor") { !view.views(NSTextView.self).isEmpty }
-            let field = try #require(view.views(NSTextView.self).first)
+            try await view.wait(for: "recipient editor") { editor(in: view) != nil }
+            let field = try #require(editor(in: view))
             field.insertText("Stop and use the updated name.", replacementRange: NSRange(location: 0, length: 0))
             field.doCommand(by: #selector(NSResponder.insertNewline(_:)))
             let draft = controller.drafts.drafts(for: main.target).draft
             #expect(draft.sending && draft.unconfirmed)
             let submittedID = try #require(draft.deliveryID)
-            try await view.wait(for: "saved message") { !draft.sending }
+            try await view.wait(for: "saved message and cleared editor") {
+                !draft.sending && editor(in: view)?.string == ""
+            }
             #expect(!draft.hasContent && !draft.unconfirmed)
             let request = try #require(await peer.writes.last)
             #expect(request.id == submittedID)
             #expect(request.mode == mode)
             #expect(request.target == target())
             #expect(request.op == "send")
+            #expect(request.text == "Stop and use the updated name.")
         }
         #expect(await peer.writes.count == 2)
     }
+
     @Test(arguments: ["edit", "cancel_edit"])
     func mountedEditorRestoresThePreviousDraftAfterReturnOrEscape(_ operation: String) async throws {
         defer { try? FileManager.default.removeItem(at: root) }
@@ -140,14 +153,17 @@ struct ComposerQueueTests {
         let view = HostedView(ChatQueueComposer(controller: controller, agent: agent, canSend: true,
                                                onDraftStateChanged: { _ in }).environment(host), width: 460, height: 340)
         defer { view.close() }
-        func field() -> NSTextView? { view.views(NSTextView.self).first }
+        func field() -> NSTextView? { self.editor(in: view) }
         try await view.wait(for: "held message") { field()?.string == queue[1].text }
         let editor = try #require(field())
         editor.insertText("Edited", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
         editor.doCommand(by: operation == "edit" ? #selector(NSResponder.insertNewline(_:))
                                                 : #selector(NSResponder.cancelOperation(_:)))
-        try await view.wait(for: "earlier draft") { field()?.string == "Saved independently" }
-        #expect(drafts.heldID == nil)
+        try #require(operation == "edit" ? drafts.current.sending : drafts.managing)
+        try await view.wait(for: "earlier draft") {
+            drafts.heldID == nil && field()?.string == "Saved independently"
+        }
+        #expect(drafts.current.text == "Saved independently")
         let sent = await peer.writes
         #expect(sent.count == 1)
         let request = try #require(sent.first)
