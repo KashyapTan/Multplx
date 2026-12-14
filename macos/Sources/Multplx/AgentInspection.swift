@@ -134,7 +134,7 @@ private struct AgentLifecycle: View {
                         .disabled(working || readOnly || !host.isReady || !request.available(in: host.snapshot))
                 }
             } else if !agent.queue.isEmpty && agent.target.taskID != "main" && agent.allowsConversation {
-                Text("Before cancelling, send or delete your queued drafts in Chat.")
+                Text("Unsent drafts block cancellation. Send or delete your drafts in Chat first.")
             } else if actions.isEmpty && !agent.allowsConversation {
                 Text("This entry is read-only. The current record does not allow changes.")
             }
@@ -168,6 +168,9 @@ private struct AgentLifecycle: View {
             VStack(alignment: .leading, spacing: 14) {
                 Text("\(intent.action.title) for \(intent.label)?").font(.headline)
                 Text(intent.action.detail)
+                if intent.action == .cancel && !agent.queue.isEmpty {
+                    Text("Routed messages will stay in the assignment history. If any unsent drafts remain, cancellation will stop without deleting them.")
+                }
                 if let review = intent.resume?.review { Text(verbatim: review) }
                 let children = host.snapshot?.agents.filter { $0.parentID == intent.target.conversationID } ?? []
                 if !children.isEmpty {

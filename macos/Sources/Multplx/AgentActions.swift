@@ -123,7 +123,15 @@ enum AgentAction: String, CaseIterable, Identifiable {
         let child = snapshot.agents.contains { $0.parentID == target.conversationID && $0.state != "retired" }
         var actions = [Self]()
         if agent.canResumeQueue && !pending { actions.append(.resume) }
-        guard !pending, agent.queue.isEmpty else { return actions }
+        guard !pending else { return actions }
+        if !agent.queue.isEmpty {
+            // Only the host knows whether an unheld item is a routed assignment
+            // or a user draft. Cancel never requests deletion of any item.
+            if worker, ["blocked", "interrupted"].contains(agent.state), !agent.queue.contains(where: \.held) {
+                actions.append(.cancel)
+            }
+            return actions
+        }
         if ["idle", "interrupted", "completed"].contains(agent.state), target.sessionID?.isEmpty == false,
            !target.executionID.hasPrefix("ended:") {
             actions.append(.endSession)

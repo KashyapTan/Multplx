@@ -166,10 +166,13 @@ extension NativeAgent {
             let receipt: NativeReceipt = try await host.request("reconcile", NativeTargetPayload(target: target))
             guard receipt.status == "saved", host.isReady,
                   let current = self.snapshot?.agents.first(where: { $0.id == target.conversationID }),
-                  current.state == "interrupted", current.paused, !current.archived,
-                  current.target.isRecovery(of: target) else {
+                  current.paused, !current.archived, current.target.isRecovery(of: target),
+                  current.state == "interrupted" || (current.state == "cancelled" && target.taskID != "main"
+                      && current.target.belongsToAssignment(target)) else {
                 throw ChatFailure.uncertain("Recovery is unconfirmed. Check the conversation before continuing.")
             }
+            // A closed assignment never moves its drafts or opens a new attempt.
+            if current.state == "cancelled" { return receipt }
             let prior = self.recoveredSelections[current.id]
             let original = prior?.current.belongsToAssignment(target) == true ? prior?.original : nil
             self.recoveredSelections[current.id] = (original ?? target, current.target)
@@ -365,8 +368,12 @@ extension NativeAgent {
             case "saved", "sent", "acknowledged", "answered", "queued", "held", "completed", "interrupted":
                 let label = receipt.status.capitalized
                 let detail = receipt.message.isEmpty || label == receipt.message ? label : label + " · " + receipt.message
-                let destination = recovery ? displayedAgent(for: target)?.target ?? target : target
-                outcomes[key] = (destination, recovery ? "Previous session closed. Review pending messages before resuming." : detail)
+                if recovery, let current = displayedAgent(for: target) {
+                    let message = current.state == "cancelled"
+                        ? "Previous session closed. The assignment remains cancelled."
+                        : "Previous session closed. Review pending messages before resuming."
+                    outcomes[key] = (current.target, message)
+                } else { outcomes[key] = (target, detail) }
             default: throw ChatFailure.uncertain("Check delivery. The workspace returned an unknown receipt.")
             }
         } catch {

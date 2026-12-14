@@ -351,3 +351,29 @@ private actor AgentPeer: NativeHostTransport {
     #expect(host.snapshot?.agents.last == cancelled)
     #expect(!chat.canSend(cancelled))
 }
+
+@Test @MainActor func queuedWorkerCancellationSendsOnlyAnExplicitCancel() async throws {
+    var snapshot = AgentFixture.snapshot()
+    let target = AgentFixture.target("leaf")
+    let queued = NativeQueueItem(id: "saved@0", text: "Unsubmitted", held: false)
+    snapshot.agents[2].queue = [queued]
+    #expect(!AgentAction.available(for: target, in: snapshot).contains(.cancel)) // pending question
+    snapshot.questions = []
+    #expect(AgentAction.available(for: target, in: snapshot) == [.cancel])
+    let peer = AgentPeer(snapshot)
+    let host = NativeHostStore(home: AgentFixture.home, transport: peer)
+    await host.refresh()
+    _ = try await AgentAction.cancel.perform(on: target, host: host, id: "reviewed")
+    let writes = await peer.writes
+    try #require(writes.count == 1)
+    let request = try #require(JSONSerialization.jsonObject(with: writes[0]) as? [String: Any])
+    #expect(request["op"] as? String == "cancel")
+    #expect(request["item_id"] == nil)
+    #expect(try JSONDecoder().decode(NativeTargetPayload.self, from: writes[0]).target == target)
+    snapshot.agents[2] = NativeAgent(target: target, name: "Details", role: "reviewer", provider: "claude",
+                                     state: "interrupted", parentID: "scope", paused: true)
+    snapshot.agents[2].queue = [queued]
+    #expect(AgentAction.available(for: target, in: snapshot) == [.resume, .cancel])
+    snapshot.agents[2].queue.append(NativeQueueItem(id: "held@1", text: "Draft", held: true))
+    #expect(!AgentAction.available(for: target, in: snapshot).contains(.cancel))
+}

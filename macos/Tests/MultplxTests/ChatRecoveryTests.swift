@@ -108,3 +108,40 @@ import Testing
         }
     }
 }
+
+extension ChatRecoveryTests {
+    @Test(arguments: ["closed", "successor", "session", "unpaused", "unverified"])
+    func cancelledRecoveryClosesOnlyTheCurrentAttempt(_ result: String) async throws {
+        let main = ChatFixture.agent()
+        let worker = ChatFixture.agent("worker", state: "uncertain")
+        let snapshot = ChatFixture.projection([main, worker])
+        let (chat, peer) = try await ChatFixture.open(snapshot)
+        let portfolio = try PortfolioSnapshot(native: snapshot, home: AgentFixture.home)
+        let rows = ChatSidebarRow.rows(snapshot: portfolio, project: nil, collapsed: [])
+        let task = try #require(rows.first { $0.node.task?.nativeTarget == worker.target }?.node.task)
+        var selection = ChatSelection()
+        #expect(selection.select(WorkerChatTarget(task: task, statePath: nil), in: chat))
+        #expect(chat.canReconcile(worker.target))
+
+        let next = NativeTarget(homeID: "worker", ownerID: "owner", epoch: 1, conversationID: "worker",
+            taskID: "task", attemptID: result == "successor" ? "new" : "a", generation: result == "successor" ? 4 : 3,
+            revision: 2, executionID: result == "unverified" ? "exec" : "recovered-1",
+            sessionID: result == "session" ? "still-open" : nil, turnID: nil)
+        var closed = NativeAgent(target: next, name: "Worker", role: "researcher", provider: "codex", state: "cancelled")
+        closed.paused = result != "unpaused"
+        closed.queue = [NativeQueueItem(id: "first@0", text: "Unsent", held: true)]
+        await peer.afterWrite(ChatFixture.projection([main, closed]))
+        if result == "closed" {
+            try await chat.reconcile(worker.target)
+            #expect(chat.displayedAgent(for: worker.target) == closed)
+            #expect(chat.outcome(for: closed)?.contains("remains cancelled") == true)
+            #expect(!closed.canResumeQueue)
+            #expect(!chat.canManageQueue(next))
+            #expect(!chat.canSend(closed))
+            #expect(!chat.canReconcile(next))
+        } else {
+            await #expect(throws: ChatFailure.self) { try await chat.reconcile(worker.target) }
+        }
+        #expect(await peer.writes.map(\.op) == ["reconcile"])
+    }
+}
