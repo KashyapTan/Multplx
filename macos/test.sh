@@ -3,6 +3,17 @@ set -euo pipefail
 # Standalone Command Line Tools place Swift Testing outside the SDK search path.
 frameworks="$(xcode-select -p)/Library/Developer/Frameworks"
 arguments=(test --package-path "$(dirname "$0")" --disable-xctest --enable-swift-testing)
+# AppKit fixtures share the application, main run loop and keyboard focus.
+# Run cases in sequence by default. Each test keeps its own concurrent tasks.
+default_schedule=true
+for option in "$@"; do
+  case "$option" in
+    --parallel|--no-parallel) default_schedule=false ;;
+  esac
+done
+if [[ "$default_schedule" == true ]]; then
+  arguments+=(--no-parallel)
+fi
 if [[ -d "$frameworks/Testing.framework" ]]; then
   arguments+=(-Xswiftc -F -Xswiftc "$frameworks" -Xlinker -F -Xlinker "$frameworks" -Xlinker -rpath -Xlinker "$frameworks")
   arguments+=(-Xlinker -rpath -Xlinker "$frameworks/../usr/lib")
