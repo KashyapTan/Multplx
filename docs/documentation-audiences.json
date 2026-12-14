@@ -421,6 +421,38 @@
       "audience": "maintainer-verification"
     },
     {
+      "path": "macos/Runtime/.agents/skills/create-workflow/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": "macos/Runtime/.agents/skills/subagent-recovery/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": "macos/Runtime/.agents/skills/task-delivery/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": "macos/Runtime/.agents/skills/task-dispatch/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": "macos/Runtime/.agents/skills/task-supervision/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": "macos/Runtime/AGENTS.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": "macos/Runtime/workflows/new-feature.workflow.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": "macos/Runtime/workflows/upstream-sync.workflow.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": "workflows/new-feature.workflow.md",
       "audience": "operator-example"
     },
