@@ -7,7 +7,7 @@ enum SetupSection: String, CaseIterable, Identifiable {
     case usage = "Usage"
     case mcp = "MCP"
     case skills = "Skills"
-    case tools = "Local tools"
+    case tools = "Updates & recovery"
     case appearance = "Chat appearance"
     case notifications = "Notifications"
     case menuBar = "Menu bar"
@@ -27,7 +27,7 @@ enum SetupSection: String, CaseIterable, Identifiable {
         case .usage: "chart-pie"
         case .mcp: "network"
         case .skills: "file-code"
-        case .tools: "square-terminal"
+        case .tools: "rotate-cw"
         case .appearance: "messages-square"
         case .notifications: "bell"
         case .menuBar: "panel-top"
@@ -44,16 +44,9 @@ struct RuntimeSetup: View {
     let displayLimit: CGSize?
     @State private var displaySize: CGSize?
     @FocusState private var focusedSection: SetupSection?
-    @State private var command: ConsoleCommand?
-    @State private var commandTitle = ""
-    @State private var finished = false
-    @State private var confirmUpgrade = false
-    @State private var diagnostics = false
     @State private var statusItemResult: String?
-    @State private var installationError: String?
-    private var environment: [String: String] { workspace.settingsEnvironment }
-    private var installed: URL? { try? ChatRuntime.launcherURL(environment: environment) }
-    private func tool(_ name: String) -> URL? { ChatRuntime.findExecutable(name, environment: environment) }
+    @State private var exportResult: String?
+    @AppStorage("busyFollowUp") private var busyMode = "queue"
 
     init(workspace: Workspace, restoreStatusItem: @escaping () -> String,
          section: SetupSection = .workspace, projects: ProjectSettingsModel? = nil, displayLimit: CGSize? = nil) {
@@ -79,55 +72,32 @@ struct RuntimeSetup: View {
             HStack(spacing: 12) {
                 Image(nsImage: AppBrand.workspaceMark).renderingMode(.template).resizable()
                     .scaledToFit().frame(width: 31, height: 22).accessibilityHidden(true)
-                Text(command == nil ? "Workspace settings" : commandTitle)
+                Text("Workspace settings")
                     .font(.system(size: 19, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
-                if command != nil && finished {
-                    Button("Back") { command = nil; finished = false }
-                }
                 Button("Done") { dismiss() }
-                    .keyboardShortcut(.cancelAction).disabled(command != nil && !finished)
+                    .keyboardShortcut(.cancelAction)
             }
             .buttonStyle(AstraButtonStyle())
             .padding(.horizontal, inset)
             .frame(height: compact ? 50 : 60)
             Divider()
-            if let command {
-                ConsolePane(command: command, onExit: { _ in
-                    finished = true
-                    Task { await workspace.reconcile(); await workspace.store.refresh(); workspace.chat.reconnect() }
-                }).padding(inset)
-            } else {
-                HStack(alignment: .top, spacing: 0) {
-                    navigation(compact: compact)
-                    Divider()
-                    page
-                        .id(section)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .buttonStyle(AstraButtonStyle())
-                        .padding(.horizontal, inset).padding(.vertical, compact ? 10 : 16)
-                }
+            HStack(alignment: .top, spacing: 0) {
+                navigation(compact: compact)
+                Divider()
+                page
+                    .id(section)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .buttonStyle(AstraButtonStyle())
+                    .padding(.horizontal, inset).padding(.vertical, compact ? 10 : 16)
             }
         }
         .font(.system(size: 14))
         .frame(width: size.width, height: size.height)
         .workspaceScale(workspace.zoom.scale)
-        .background(ConsoleDisplayReader { displaySize = $0 }.allowsHitTesting(false))
+        .background(SettingsDisplayReader { displaySize = $0 }.allowsHitTesting(false))
         .astraPanel()
-        .interactiveDismissDisabled(command != nil && !finished)
-        .sheet(isPresented: $confirmUpgrade) {
-            VStack(alignment: .leading, spacing: 18) {
-                Text("Review upgrade and cleanup?").font(.system(size: 18, weight: .semibold))
-                Text("Save active work first. This installs the runtime included with Multplx. The installer will ask before stopping managed sessions or cleaning up stale records.")
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack {
-                    Spacer()
-                    Button("Cancel") { confirmUpgrade = false }.keyboardShortcut(.cancelAction)
-                    Button("Review upgrade") { confirmUpgrade = false; install("upgrade") }
-                        .buttonStyle(AstraButtonStyle(primary: true))
-                }
-            }.padding(24).frame(width: 465).buttonStyle(AstraButtonStyle()).astraPanel()
-        }
+        .environment(workspace.host)
     }
 
     @ViewBuilder private var page: some View {
@@ -140,8 +110,12 @@ struct RuntimeSetup: View {
         case .mcp: MCPSettings(workspace: workspace).id(workspace.home)
         case .skills: SkillsSettings(workspace: workspace).id(workspace.home)
         case .workspace:
-            options(diagnostics ? "Workspace checks" : "Local workspace") { workspaceOptions }
-        case .tools: options { tools }
+            options("Local workspace") { workspaceOptions }
+        case .tools:
+            options {
+                UpdateSettings(host: workspace.host)
+                LegacySettings(host: workspace.host)
+            }
         case .appearance: options { ChatAppearanceSettings() }
         case .notifications:
             options {
@@ -165,7 +139,6 @@ struct RuntimeSetup: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text(title ?? section.rawValue)
                     .font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                if let installationError { warning(installationError) }
                 content()
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -173,7 +146,6 @@ struct RuntimeSetup: View {
 
     private func select(_ item: SetupSection) {
         section = item
-        diagnostics = false
     }
 
     private func navigation(compact: Bool) -> some View {
@@ -233,157 +205,118 @@ struct RuntimeSetup: View {
     }
 
     @ViewBuilder private var workspaceOptions: some View {
-        if let error = workspace.startupError { warning(error) }
-        if let warningMessage = workspace.diagnosticsWarning { warning(warningMessage) }
-        if diagnostics {
-            diagnosticsReport
-        } else if let installed {
-            HStack {
-                AstraLabel("Multplx installed", icon: "circle-check").fixedSize()
-                Spacer()
-                WorkspacePathButton(path: installed.path, actionLabel: "Copy launcher path")
-            }.padding(14).astraCard()
-            VStack(spacing: 0) {
-                OrchestratorModelSetting(workspace: workspace)
-                ConversationSetting(controller: workspace.chat, available: workspace.home != nil)
-                AstraSettingRow(title: "Workspace checks", detail: "Check projects and local services.") {
-                    Button("Run diagnostics") {
-                        diagnostics = true
-                        Task { await workspace.checkWorkspace(full: true) }
-                    }.disabled(workspace.checking || workspace.home == nil)
-                }
-                if workspace.checking { WorkspaceLoading("Running workspace checks…") }
-                if let count = workspace.report?.problems.count, count > 0 {
-                    Button("Startup checks · \(count) to review") { diagnostics = true }
-                        .padding(.bottom, 12)
-                }
-                reconciliation
-                AstraSettingRow(title: "Runtime", detail: "Included with this app.") {
-                    Button("Review upgrade and cleanup…") { confirmUpgrade = true }
-                }
-                AstraSettingRow(title: "Terminal workspace", detail: "Manage projects and providers.") {
-                    Button("Open Multplx CLI") { launch(installed, [], title: "Terminal workspace") }
-                }
-            }
-            Text("Allow folder access if macOS asks to include registered projects in diagnostics.")
-                .foregroundStyle(AstraStyle.muted)
-            if let path = workspace.store.snapshot?.home ?? workspace.home?.path {
-                workspaceLocation(path)
-            }
-        } else {
-            runtimeInstall
-            Button("Local tools") { select(.tools) }
+        let host = workspace.host
+        let snapshot = host.snapshot
+        if let problem = host.problem {
+            AstraLabel(problem.message, icon: "circle-alert").textSelection(.enabled).padding(12).astraCard()
         }
-    }
-
-    private func workspaceLocation(_ path: String) -> some View {
-        HStack(spacing: 6) {
-            AstraLabel("Workspace folder", icon: "folder")
-            WorkspacePathButton(path: path, actionLabel: "Copy workspace path")
-        }.foregroundStyle(AstraStyle.muted)
-    }
-
-    @ViewBuilder private var diagnosticsReport: some View {
-        if workspace.checking {
-            WorkspaceLoading("Running workspace checks…")
-            Text("Allow folder access if macOS asks to include registered projects in diagnostics.")
-        } else if let report = workspace.report, workspace.diagnosticsWarning == nil {
-            AstraLabel(report.problems.isEmpty ? "Workspace checks passed" : "\(report.problems.count) to review",
-                       icon: report.problems.isEmpty ? "circle-check" : "circle-alert")
-                .frame(maxWidth: .infinity, alignment: .leading).padding(14).astraCard()
-            if let snapshot = workspace.store.snapshot {
-                workspaceLocation(snapshot.home)
-                Text("Registered projects · \(snapshot.projects.filter(\.registered).count)")
-                    .foregroundStyle(AstraStyle.muted)
-            }
-            reconciliation
-            ForEach(report.findings.indices, id: \.self) { index in
-                let item = report.findings[index]
-                Divider()
-                AstraLabel(item.isPreviousSessionLock ? "Previous session lock" : item.name,
-                           icon: ["WARN", "FAIL"].contains(item.severity) ? "circle-alert" : "circle-check")
-                    .fontWeight(.medium)
-                Text(verbatim: item.message).textSelection(.enabled).foregroundStyle(AstraStyle.muted)
-                if item.isPreviousSessionLock {
-                    Text("Start or resume a managed conversation to claim the workspace during startup.")
-                }
-            }
-        }
-        Button("Back") { diagnostics = false }
-    }
-
-    @ViewBuilder private var reconciliation: some View {
-        let tasks = workspace.store.snapshot?.tasks.filter(\.isReconciliation) ?? []
-        if !tasks.isEmpty {
-            DisclosureGroup("Inspect work needing reconciliation (\(tasks.count))") {
-                ForEach(tasks) { task in
-                    Button {
-                        workspace.showTask(task.id)
-                        dismiss()
-                    } label: {
-                        AstraLabel(task.title, icon: "arrow-up-right")
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-            }.padding(.bottom, 12)
-        }
-    }
-
-    private var tools: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if installed == nil { runtimeInstall }
-            else { AstraLabel("Multplx installed", icon: "circle-check").padding(.bottom, 14) }
-            let missing = ["tmux", "jq", "gh"].filter { tool($0) == nil }
-            AstraSettingRow(title: "tmux, jq and GitHub CLI", detail: missing.isEmpty ? "Available" : "Missing " + missing.joined(separator: ", ")) {
-                if missing.isEmpty { AstraIcon("circle-check") }
-                else if let brew = tool("brew") {
-                    Button("Install missing tools with Homebrew") {
-                        launch(brew, ["install"] + missing, title: "Install local tools")
-                    }
-                } else if let url = URL(string: "https://brew.sh") { Link("Get Homebrew", destination: url) }
+            AstraSettingRow(title: "Multplx · " + Self.version,
+                            detail: host.isReady ? "Workspace connected · " + (snapshot?.service ?? "") :
+                                snapshot == nil ? "Workspace offline" : "Read-only · last known state") {
+                Button("Check again") { Task { await host.refresh() } }
+                    .disabled(workspace.demo)
             }
-            AstraSettingRow(title: "Model providers", detail: "Manage provider tools and accounts in Models.") {
+            AstraSettingRow(title: "Busy follow-ups", detail: busyMode == "steer"
+                ? "Steer stops the entire turn in this chat, then starts your message once the stop is verified. The queue stays intact."
+                : "Queue sends your messages in order when this chat is free. Stop interrupts without sending another message.") {
+                HStack(spacing: 1) {
+                    ForEach(["queue", "steer"], id: \.self) { mode in
+                        AstraSegment(title: mode.capitalized, selected: mode == (busyMode == "steer" ? "steer" : "queue")) {
+                            busyMode = mode
+                        }.accessibilityIdentifier("settings-busy-\(mode)")
+                    }
+                }.padding(3).astraCard(radius: 11).accessibilityElement(children: .contain)
+                    .accessibilityLabel("Queue or Steer")
+            }
+            AstraSettingRow(title: "Providers and models", detail: "Connect an account or choose models for Chat and new assignments.") {
                 Button("Open Models") { select(.models) }
             }
-            Text("Installation uses your macOS user account.").foregroundStyle(AstraStyle.muted).padding(.top, 12)
+            AstraSettingRow(title: "Project access", detail: "Review registered folders and choose local projects.") {
+                Button("Open Projects") { select(.projects) }
+            }
+            if !workspace.demo { BackgroundSettings(host: host) }
+            AstraSettingRow(title: "Updates & recovery", detail: "Review app, runtime and provider compatibility.") {
+                Button("Review") { select(.tools) }
+            }
+            if !workspace.demo {
+                AstraSettingRow(title: "Workspace folder", detail: host.home.path) {
+                    WorkspacePathButton(path: host.home.path, actionLabel: "Copy workspace path")
+                }
+                AstraSettingRow(title: "Diagnostics", detail: "Includes versions, health and counts. Excludes accounts, labels, paths and messages.") {
+                    Button("Export…") { exportDiagnostics() }
+                }
+                if let exportResult { Text(exportResult).textSelection(.enabled) }
+            }
         }
     }
 
-    private var runtimeInstall: some View {
-        AstraSettingRow(title: "Multplx runtime", detail: "Create a shared workspace for the app and CLI.") {
-            if workspace.installing { WorkspaceLoading("Installing Multplx…") }
-            else { Button("Install Multplx") { install("install") }.buttonStyle(AstraButtonStyle(primary: true)) }
+    static var version: String {
+        let info = Bundle.main.infoDictionary
+        guard let version = info?["CFBundleShortVersionString"] as? String,
+              let build = info?["CFBundleVersion"] as? String else { return "Development build" }
+        return "\(version) (\(build))"
+    }
+
+    static func diagnostics(snapshot: NativeHostSnapshot?, ready: Bool) throws -> Data {
+        var summary: [String: Any] = ["version": version, "ready": ready]
+        if let snapshot {
+            summary["service"] = ["foreground", "background", "recovery"].contains(snapshot.service) ? snapshot.service : "unknown"
+            summary["observed_at_ms"] = snapshot.observedAtMs
+            summary["agents"] = snapshot.agents.count
+            summary["projects"] = snapshot.projects.count
+            summary["connections"] = ChatHarness.allCases.map { provider in
+                let account = ProviderAccount(snapshot.providers.first { $0.id == provider.rawValue })
+                return ["provider": provider.rawValue, "status": account.status.label]
+            }
         }
+        return try JSONSerialization.data(withJSONObject: summary, options: [.prettyPrinted, .sortedKeys])
     }
 
-    private func warning(_ message: String) -> some View {
-        AstraLabel(message, icon: "circle-alert").textSelection(.enabled).padding(12).astraCard()
-    }
-
-    private func install(_ action: String) {
-        guard let script = Bundle.main.url(forResource: "RuntimeSetup", withExtension: "sh") else {
-            installationError = "The bundled installer is missing. Reopen the packaged Multplx app."
-            return
-        }
-        installationError = nil
-        launch(URL(fileURLWithPath: "/bin/bash"), [script.path, action], title: action == "install" ? "Install Multplx" : "Upgrade Multplx")
-    }
-
-    private func launch(_ executable: URL, _ arguments: [String], title: String) {
-        commandTitle = title
-        command = (executable, arguments, environment)
+    private func exportDiagnostics() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "Multplx diagnostics.json"
+        guard panel.runModal() == .OK, let path = panel.url else { return }
+        do {
+            let host = workspace.host
+            try Self.diagnostics(snapshot: host.snapshot, ready: host.isReady).write(to: path, options: .atomic)
+            exportResult = "Diagnostics exported."
+        } catch { exportResult = "Couldn’t save diagnostics. Choose another location." }
     }
 }
 
-private struct ConversationSetting: View {
-    @ObservedObject var controller: ChatController
-    let available: Bool
+private struct SettingsDisplayReader: NSViewRepresentable {
+    let onChange: (CGSize) -> Void
 
-    var body: some View {
-        let detail = [controller.primaryProvider?.displayName, controller.status.label].compactMap { $0 }.joined(separator: " · ")
-        AstraSettingRow(title: "Conversation", detail: detail) {
-            Button("Reconnect Chat", action: controller.reconnectFromWorkspace)
-                .disabled(!available || controller.changingConversation)
+    func makeNSView(context: Context) -> Reader { Reader(onChange: onChange) }
+    func updateNSView(_ reader: Reader, context: Context) { reader.onChange = onChange }
+
+    @MainActor final class Reader: NSView {
+        var onChange: (CGSize) -> Void
+
+        init(onChange: @escaping (CGSize) -> Void) {
+            self.onChange = onChange
+            super.init(frame: .zero)
+            let notifications = NotificationCenter.default
+            notifications.addObserver(self, selector: #selector(displayChanged),
+                                      name: NSWindow.didChangeScreenNotification, object: nil)
+            notifications.addObserver(self, selector: #selector(displayChanged),
+                                      name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            displayChanged()
+        }
+
+        @objc private func displayChanged() {
+            // A sheet binds to its parent window after AppKit attaches it.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let window, let screen = window.sheetParent?.screen ?? window.screen else { return }
+                onChange(screen.visibleFrame.size)
+            }
         }
     }
 }
