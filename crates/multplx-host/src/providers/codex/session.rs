@@ -86,7 +86,7 @@ impl Adapter {
             "cwd":self.config.cwd,"model":self.model,"modelProvider":"openai",
             "allowProviderModelFallback":false,"developerInstructions":self.config.instructions,
             "approvalPolicy":"on-request","approvalsReviewer":"user",
-            "sandbox":if self.config.writable{"workspace-write"}else{"read-only"},
+            "permissions":crate::providers::policy::profile(&self.config),
             "dynamicTools":self.config.tools
         });
         if let Some(effort) = &self.config.effort {
@@ -114,14 +114,7 @@ impl Adapter {
             return Err(Error::Model);
         }
         let s = &v[field];
-        let valid = if self.config.writable {
-            s["type"] == "workspaceWrite"
-                && s["writableRoots"] == json!([])
-                && s["excludeTmpdirEnvVar"] == true
-                && s["excludeSlashTmp"] == true
-        } else {
-            s["type"] == "readOnly"
-        };
+        let valid = crate::providers::policy::active(&self.config, v, field);
         if !valid
             || s["networkAccess"] != false
             || v["cwd"] != json!(self.config.cwd)

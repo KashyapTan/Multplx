@@ -23,6 +23,7 @@ pub struct Config {
     pub sha256: String,
     pub version: String,
     pub cwd: PathBuf,
+    pub git_scope: Option<super::policy::GitScope>,
     pub home: PathBuf, // dedicated isolated provider home
     pub role: String,
     pub instructions: String,

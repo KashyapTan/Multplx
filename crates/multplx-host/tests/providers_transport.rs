@@ -52,7 +52,8 @@ for line in sys.stdin:
         cwd=p["cwd"]
         reply(config=dict(agents=dict(enabled=False),features=dict(hooks=False,apps=False,plugins=False,goals=False,multi_agent=False,multi_agent_v2=False),
             model_provider="openai",forced_login_method="chatgpt",cli_auth_credentials_store="file",approval_policy="on-request",
-            approvals_reviewer="user",sandbox_mode="read-only",mcp_servers={},projects={cwd:dict(trust_level="untrusted")}))
+            approvals_reviewer="user",sandbox_mode=None,default_permissions="multplx-read-only",
+            permissions={"multplx-read-only":dict(network={"enabled":False},filesystem={":minimal":"read",cwd:"read"})},mcp_servers={},projects={cwd:dict(trust_level="untrusted")}))
     elif method=="configRequirements/read": reply(requirements=None)
     elif method=="account/read":
         if account: reply(account=dict(type="chatgpt",email="test@example.invalid",planType="plus"),userId="u1",workspaceRouting=dict(chatgptAccountId="personal-1"),requiresOpenaiAuth=True)
@@ -78,7 +79,7 @@ for line in sys.stdin:
             loaded=True
         else: assert p["cwd"]==cwd
         reply(thread=thread(),model="fixture",modelProvider="openai",cwd=cwd,runtimeWorkspaceRoots=[cwd],instructionSources=[],
-            approvalPolicy="on-request",approvalsReviewer="user",sandbox=dict(type="readOnly",networkAccess=False))
+            approvalPolicy="on-request",approvalsReviewer="user",activePermissionProfile=dict(id="multplx-read-only",extends=None),sandbox=dict(type="readOnly",networkAccess=False))
     elif method=="turn/start":
         assert p["threadId"]==session
         if scenario=="lost": break

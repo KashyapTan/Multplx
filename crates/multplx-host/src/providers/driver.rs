@@ -7,7 +7,10 @@ use crate::protocol::MAX_FRAME_BYTES;
 use std::{collections::HashSet, io, path::Path, process::Command, time::Duration};
 
 fn adapter(config: &Config) -> Result<Box<dyn AdapterProtocol>, Error> {
-    if (config.logout || config.usage_only || !config.mcp_servers.is_empty())
+    if (config.logout
+        || config.usage_only
+        || config.git_scope.is_some()
+        || !config.mcp_servers.is_empty())
         && config.provider != "codex"
     {
         return Err(Error::Unsupported);
@@ -20,7 +23,7 @@ fn adapter(config: &Config) -> Result<Box<dyn AdapterProtocol>, Error> {
     })
 }
 
-fn command(config: &Config, adapter: &dyn AdapterProtocol) -> Result<Command, Error> {
+pub(super) fn command(config: &Config, adapter: &dyn AdapterProtocol) -> Result<Command, Error> {
     for path in [&config.executable, &config.home, &config.cwd] {
         if !path.is_absolute() || path.canonicalize().as_ref().ok() != Some(path) {
             return Err(Error::InvalidConfig);
@@ -64,9 +67,9 @@ fn command(config: &Config, adapter: &dyn AdapterProtocol) -> Result<Command, Er
     Ok(cmd)
 }
 
-// Only the host's verified tool directory is searchable. Keep project author
+// Search the verified tool directory first. Keep project author
 // metadata scoped to this child and never read or write global Git settings.
-fn git_env(
+pub(super) fn git_env(
     cmd: &mut Command,
     directory: &Path,
     identity: Option<(String, String)>,
@@ -74,7 +77,19 @@ fn git_env(
     if !directory.is_absolute() || directory.as_os_str().as_encoded_bytes().contains(&b':') {
         return Err(Error::InvalidConfig);
     }
-    cmd.env("PATH", directory);
+    // Preserve essential system tools without searching caller-controlled
+    // paths. Prefer the assignment's private Git for repository commands.
+    cmd.env(
+        "PATH",
+        format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", directory.display()),
+    )
+    .env("GIT_CONFIG_NOSYSTEM", "1")
+    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+    .env("GIT_CONFIG_COUNT", "2")
+    .env("GIT_CONFIG_KEY_0", "gc.auto")
+    .env("GIT_CONFIG_VALUE_0", "0")
+    .env("GIT_CONFIG_KEY_1", "core.hooksPath")
+    .env("GIT_CONFIG_VALUE_1", "/dev/null");
     if let Some((name, email)) = identity {
         if !id(&name)
             || !id(&email)
@@ -398,7 +413,20 @@ impl Driver {
     ) -> Result<Self, Error> {
         let adapter = adapter(&config)?;
         let mut command = command(&config, adapter.as_ref())?;
-        if config.writable && !config.probe && config.role == "implementer" {
+        if let Some(scope) = &config.git_scope {
+            if git_identity.is_some() && !(config.writable && config.role == "implementer") {
+                return Err(Error::Policy);
+            }
+            let directory = crate::projects::git_directory().map_err(|_| Error::Policy)?;
+            if directory.join("git") != scope.program() {
+                return Err(Error::Policy);
+            }
+            git_env(&mut command, &directory, git_identity)?;
+        } else if config.provider != "codex"
+            && config.writable
+            && !config.probe
+            && config.role == "implementer"
+        {
             let directory = crate::projects::git_directory().map_err(|_| Error::Policy)?;
             git_env(&mut command, &directory, git_identity)?;
         } else if git_identity.is_some() {
@@ -698,8 +726,9 @@ mod tests {
             .get_envs()
             .map(|(k, v)| (k.to_str().unwrap(), v.unwrap().to_str().unwrap()))
             .collect();
-        assert_eq!(env.len(), 5);
-        assert_eq!(env["PATH"], "/test");
+        assert_eq!(env["GIT_CONFIG_GLOBAL"], "/dev/null");
+        assert_eq!(env["GIT_CONFIG_KEY_1"], "core.hooksPath");
+        assert_eq!(env["PATH"], "/test:/usr/bin:/bin:/usr/sbin:/sbin");
         assert_eq!(env["GIT_AUTHOR_NAME"], "Author");
         assert_eq!(env["GIT_COMMITTER_EMAIL"], "dev@example.invalid");
     }

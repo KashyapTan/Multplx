@@ -57,6 +57,8 @@ struct Reservation {
 #[non_exhaustive]
 pub struct Checkout {
     pub git_identity: Option<(String, String)>,
+    pub(crate) git_common: PathBuf,
+    pub(crate) git_dir: PathBuf,
     pub path: PathBuf,
     pub lease: String,
     pub project_id: String,
@@ -823,6 +825,11 @@ impl Reservation {
             return Err("The task branch or history changed. Preserve this worktree and review its original base.".into());
         }
         Ok(Checkout {
+            git_common: self.source.common_git_dir.clone(),
+            git_dir: PathBuf::from(
+                git.run(path, &["rev-parse", "--absolute-git-dir"])
+                    .map_err(|_| "Cannot verify the linked worktree metadata.")?,
+            ),
             git_identity: self.git_identity.clone(),
             path: path.into(),
             lease: allocation.binding.lease_id.clone(),

@@ -75,6 +75,22 @@ impl Peer {
         self.controls.join(&self.session)
     }
 
+    fn profile(&self) -> (&'static str, Value) {
+        let name = if self.writable {
+            "multplx-workspace-write"
+        } else {
+            "multplx-read-only"
+        };
+        let prefix = format!("permissions.{name}.filesystem=");
+        let rules = env::args()
+            .find_map(|arg| {
+                arg.strip_prefix(&prefix)
+                    .map(|s| s.replace("\"=\"", "\":\""))
+            })
+            .unwrap();
+        (name, serde_json::from_str(&rules).unwrap())
+    }
+
     fn handle(&mut self, request: Value) {
         let id = &request["id"];
         let p = &request["params"];
@@ -89,18 +105,15 @@ impl Peer {
             "config/read" => {
                 self.cwd = PathBuf::from(p["cwd"].as_str().unwrap());
                 assert!(self.cwd.is_absolute());
-                let mode = if self.writable {
-                    "workspace-write"
-                } else {
-                    "read-only"
-                };
+                let (profile, files) = self.profile();
                 let mut response = json!({"config":{"agents":{"enabled":false},
                     "projects":{(self.cwd.to_str().unwrap()):{"trust_level":"untrusted"}},
                     "features":{"hooks":false,"apps":false,"plugins":false,"goals":false,
                         "multi_agent":false,"multi_agent_v2":false},
                     "model_provider":"openai","forced_login_method":"chatgpt",
                     "cli_auth_credentials_store":"file","approval_policy":"on-request",
-                    "approvals_reviewer":"user","sandbox_mode":mode,"mcp_servers":{}}});
+                    "approvals_reviewer":"user","sandbox_mode":null,"default_permissions":profile,"permissions":{
+                        (profile):{"network":{"enabled":false},"filesystem":files}},"mcp_servers":{}}});
                 if let Some(arg) = env::args().find(|arg| arg.starts_with("mcp_servers=")) {
                     assert_eq!(
                         arg,
@@ -211,15 +224,24 @@ impl Peer {
                     }
                 }
                 self.loaded = true;
+                let (profile, files) = self.profile();
+                let roots = files
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|(key, value)| {
+                        (value == "write" && std::path::Path::new(key) != self.cwd).then_some(key)
+                    })
+                    .collect::<Vec<_>>();
                 let sandbox = if self.writable {
-                    json!({"type":"workspaceWrite","writableRoots":[],"networkAccess":false,
+                    json!({"type":"workspaceWrite","writableRoots":roots,"networkAccess":false,
                         "excludeTmpdirEnvVar":true,"excludeSlashTmp":true})
                 } else {
                     json!({"type":"readOnly","networkAccess":false})
                 };
                 json!({"thread":self.thread(),"model":"fixture","modelProvider":"openai",
                     "cwd":self.cwd,"runtimeWorkspaceRoots":[self.cwd],"instructionSources":[],
-                    "approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":sandbox})
+                    "approvalPolicy":"on-request","approvalsReviewer":"user","activePermissionProfile":{"id":profile,"extends":null},"sandbox":sandbox})
             }
             "turn/start" => return self.start(id, p),
             "turn/interrupt" => {
@@ -491,7 +513,7 @@ fn main() {
     let mut peer = Peer {
         cwd: PathBuf::new(),
         controls,
-        writable: env::args().any(|arg| arg.contains("workspace-write")),
+        writable: env::args().any(|arg| arg == r#"default_permissions="multplx-workspace-write""#),
         loaded: false,
         session: format!("thread{pid}"),
         turn: format!("turn{pid}"),

@@ -37,7 +37,10 @@ fn defaults(method: &str, loaded: bool) -> Value {
         "config/read" => json!({"config":{"model_provider":"openai","agents":{"enabled":false},
             "features":{"multi_agent":false,"multi_agent_v2":false,"apps":false,"plugins":false,"hooks":false,"goals":false},
             "forced_login_method":"chatgpt","cli_auth_credentials_store":"file",
-            "approval_policy":"on-request","approvals_reviewer":"user","sandbox_mode":"workspace-write",
+            "approval_policy":"on-request","approvals_reviewer":"user","sandbox_mode":null,"default_permissions":"multplx-workspace-write",
+            "permissions":{"multplx-workspace-write":{"network":{"enabled":false},"filesystem":{
+             ":minimal":"read","/checkout":"write","/checkout/.git":"read","/checkout/.agents":"read",
+             "/checkout/.codex":"read","/checkout/.aws":"read"}}},
             "projects":{"/checkout":{"trust_level":"untrusted"}},"mcp_servers":{}}}),
         "configRequirements/read" => json!({"requirements":{"allowedLoginMethods":["chatgpt"]}}),
         "account/read" => auth(),
@@ -51,7 +54,7 @@ fn defaults(method: &str, loaded: bool) -> Value {
         "thread/start" | "thread/resume" => {
             json!({"thread":thread(true),"modelProvider":"openai","model":"fixture","approvalPolicy":"on-request",
             "approvalsReviewer":"user","runtimeWorkspaceRoots":["/checkout"],"cwd":"/checkout","instructionSources":["/checkout/AGENTS.md"],
-            "sandbox":{"type":"workspaceWrite","networkAccess":false,"writableRoots":[],"excludeTmpdirEnvVar":true,"excludeSlashTmp":true}})
+            "activePermissionProfile":{"id":"multplx-workspace-write","extends":null},"sandbox":{"type":"workspaceWrite","networkAccess":false,"writableRoots":[],"excludeTmpdirEnvVar":true,"excludeSlashTmp":true}})
         }
         "thread/read" => json!({"thread":thread(loaded)}),
         "thread/loaded/list" | "thread/queue/list" | "thread/backgroundTerminals/list" => empty(),
@@ -779,11 +782,12 @@ fn readonly_policy_preserves_account_default_and_does_not_expand_access() {
     assert!(
         p.adapter
             .args()
-            .contains(&"sandbox_mode=\"read-only\"".into())
+            .contains(&"default_permissions=\"multplx-read-only\"".into())
     );
     p.until("config/read");
     let mut policy = defaults("config/read", false);
-    policy["config"]["sandbox_mode"] = json!("read-only");
+    policy["config"]["default_permissions"] = json!("multplx-read-only");
+    policy["config"]["permissions"] = json!({"multplx-read-only":{"network":{"enabled":false},"filesystem":{":minimal":"read","/checkout":"read"}}});
     p.result(policy).unwrap();
     p.until("model/list");
     let mut m = defaults("model/list", false);
@@ -799,6 +803,7 @@ fn readonly_policy_preserves_account_default_and_does_not_expand_access() {
     p.until("thread/start");
     let mut opened = defaults("thread/start", true);
     opened["sandbox"] = json!({"type":"readOnly","networkAccess":false});
+    opened["activePermissionProfile"]["id"] = json!("multplx-read-only");
     p.result(opened).unwrap();
     p.notify("thread/started", json!({"thread":thread(true)}))
         .unwrap();

@@ -6,6 +6,7 @@ pub mod codex;
 pub mod common;
 pub mod cursor;
 mod driver;
+pub mod policy;
 pub mod registry;
 
 pub use common::*;

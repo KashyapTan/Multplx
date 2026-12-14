@@ -39,15 +39,7 @@ pub(super) fn validate(c: &Config) -> Result<()> {
             return Err(Error::InvalidConfig);
         }
     }
-    Ok(())
-}
-
-fn sandbox(c: &Config) -> &'static str {
-    if c.writable {
-        "workspace-write"
-    } else {
-        "read-only"
-    }
+    crate::providers::policy::validate(c)
 }
 
 pub(super) fn args(c: &Config) -> Vec<String> {
@@ -59,10 +51,9 @@ pub(super) fn args(c: &Config) -> Vec<String> {
         "projects={{{}={{trust_level=\"untrusted\"}}}}",
         json!(c.cwd)
     );
-    let mode = format!("sandbox_mode=\"{}\"", sandbox(c));
+    crate::providers::policy::args(c, &mut args);
     for flag in [
         &trust[..],
-        &mode,
         "agents.enabled=false",
         "features.multi_agent=false",
         "features.multi_agent_v2=false",
@@ -81,9 +72,6 @@ pub(super) fn args(c: &Config) -> Vec<String> {
         "cli_auth_credentials_store=\"file\"",
         "approval_policy=\"on-request\"",
         "approvals_reviewer=\"user\"",
-        "sandbox_workspace_write.network_access=false",
-        "sandbox_workspace_write.exclude_tmpdir_env_var=true",
-        "sandbox_workspace_write.exclude_slash_tmp=true",
     ] {
         args.extend(["-c".into(), flag.into()]);
     }
@@ -118,7 +106,7 @@ fn policy(c: &Config, v: &Value) -> Result<()> {
         || v["cli_auth_credentials_store"] != "file"
         || v["approval_policy"] != "on-request"
         || v["approvals_reviewer"] != "user"
-        || v["sandbox_mode"] != sandbox(c)
+        || !crate::providers::policy::effective(c, v)
         || v["projects"][c.cwd.to_str().ok_or(Error::InvalidConfig)?]["trust_level"] != "untrusted"
         || !v["notify"].is_null()
         || !v["openai_base_url"].is_null()
