@@ -424,6 +424,9 @@ impl Host {
 
     fn observed(&mut self, id: &str, observation: Observation) -> Result<(), Fault> {
         self.store.verify()?;
+        if self.upgrade_run(id) {
+            return self.upgrade_event(id, observation);
+        }
         if matches!(observation, Observation::Event(Event::Ready { .. })) {
             self.recheck()?;
         }
