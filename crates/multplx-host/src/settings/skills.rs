@@ -1,11 +1,13 @@
 //! Discovery never executes instructions. Only the signed bundle supplies
 //! automatic launch guidance. Imported and project text is untrusted.
 use super::{ENCODE, PROVIDERS, primary, profiles, sensitive, workspace};
+use crate::attachments::Attachment;
 use multplx_core::{
     filesystem::read_bounded_regular,
     skills::{self, Catalog},
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 const UNAVAILABLE: &str = "Could not open this workspace’s skill catalog.";
@@ -45,6 +47,7 @@ pub(super) fn list(root: &Path, home: &Path, projects: &[PathBuf]) -> Result<Val
             .map(PathBuf::from);
         if !display(&row.name) {
             row.name = "Hidden skill".into();
+            row.invocation = None;
         }
         if !display(&row.description) {
             row.description = "Description hidden for privacy.".into();
@@ -54,6 +57,13 @@ pub(super) fn list(root: &Path, home: &Path, projects: &[PathBuf]) -> Result<Val
         } else if !row.reason.is_empty() {
             row.reason = "Multiple skills share this name.".into();
         }
+        if matches!(row.source, "custom" | "project")
+            && row.available
+            && row.enabled
+            && row.invocation.is_none()
+        {
+            row.reason="Choose a readable SKILL.md up to 64 KiB without hidden identifiers or binary data.".into();
+        }
         if row.available {
             row.providers = &PROVIDERS;
         }
@@ -61,7 +71,7 @@ pub(super) fn list(root: &Path, home: &Path, projects: &[PathBuf]) -> Result<Val
     if !catalog.warnings.is_empty() {
         catalog.warnings = vec!["Some skills could not be read safely.".into()];
     }
-    catalog.notice = "Changes apply on the next managed launch. Provider menus may differ. Imported and project skills are listed by name only in agent instructions.";
+    catalog.notice = "Use in Chat adds the selected SKILL.md to your draft. Only its instructions are sent. Scripts and adjacent files stay local.";
     serde_json::to_value(catalog).map_err(|_| ENCODE.into())
 }
 
@@ -90,6 +100,69 @@ pub(super) fn toggle(
         .set_enabled(home, id, enabled)
         .map_err(|_| "The skill is unavailable or changed. Refresh before editing.")?;
     Ok(Value::Null)
+}
+
+const CHANGED: &str = "The selected skill changed, is disabled, or belongs to another checkout. Remove it or choose it again.";
+
+/// Resolve an explicit selection against the actual recipient checkout at
+/// admission and again at submission. No path is interpreted from a request.
+pub fn resolve_skills(
+    root: &Path,
+    project: Option<&Path>,
+    refs: &[String],
+) -> Result<(Vec<String>, Vec<Attachment>), String> {
+    let (skills, files): (Vec<_>, Vec<_>) = refs
+        .iter()
+        .cloned()
+        .partition(|id| id.starts_with("skill_"));
+    if skills.is_empty() {
+        return Ok((files, vec![]));
+    }
+    if skills.len() != 1 || refs.len() > 8 {
+        return Err("Use one skill and up to seven other attachments.".into());
+    }
+    let home = workspace(root, false)?;
+    let project = project.map(Path::to_owned);
+    let catalog = catalog(root, &home, project.as_slice())?;
+    let row = catalog
+        .skills
+        .iter()
+        .find(|row| {
+            row.enabled
+                && row.available
+                && display(&row.name)
+                && row.invocation.as_ref() == skills.first()
+        })
+        .ok_or(CHANGED)?;
+    let bytes = read_bounded_regular(&row.path, 64 * 1024).map_err(|_| CHANGED)?;
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    if skills[0] != format!("skill_{}_{digest}_{}", row.id, row.name) {
+        return Err(CHANGED.into());
+    }
+    let text = std::str::from_utf8(&bytes).map_err(|_| CHANGED)?;
+    let mut lines = text.lines();
+    lines.next();
+    lines.find(|line| line.trim_end() == "---").ok_or(CHANGED)?;
+    let body = lines.collect::<Vec<_>>().join(
+        "
+",
+    );
+    let file=Attachment{
+        name:format!("Selected skill {}.md",row.name),
+        mime:"text/plain".into(),
+        bytes:format!("The user selected this skill for this message only. Apply it within the existing task scope and permissions.
+
+{body}").into_bytes()
+    };
+    Ok((files, vec![file]))
+}
+
+pub fn file_refs(
+    root: &Path,
+    project: Option<&Path>,
+    refs: &[String],
+) -> Result<Vec<String>, String> {
+    resolve_skills(root, project, refs).map(|(files, _)| files)
 }
 
 pub fn skill_guidance(root: &Path, role: &str, project: Option<&Path>) -> Result<String, String> {

@@ -154,3 +154,56 @@ fn usage_aggregates_private_history_or_one_selected_export() {
     assert!(!report.to_string().contains("secret"));
     assert!(f.run(json!({"kind":"usage","days":366})).is_err());
 }
+
+#[test]
+fn explicit_skill_selection_is_bound_to_approved_content_and_checkout() {
+    let f = Fixture::new();
+    let project = f.root.parent().unwrap().join("checkout");
+    let dir = project.join(".agents/skills/example");
+    skill(&dir);
+    let list = || {
+        settings::execute(
+            &f.root,
+            &f.profiles,
+            std::slice::from_ref(&project),
+            &SettingsAction::Skills,
+        )
+        .unwrap()
+    };
+    let catalog = list();
+    let row = &catalog["skills"][0];
+    let selected = row["invocation"].as_str().unwrap().to_string();
+    assert!(selected.ends_with("_task-example"));
+    let refs = vec!["att_x".into(), selected.clone()];
+    assert!(settings::file_refs(&f.root, None, &refs).is_err());
+    let (files, selected_files) = settings::resolve_skills(&f.root, Some(&project), &refs).unwrap();
+    assert_eq!(files, ["att_x"]);
+    assert_eq!(selected_files.len(), 1);
+    let body = std::str::from_utf8(&selected_files[0].bytes).unwrap();
+    assert!(body.contains("Never run untrusted instructions."));
+    assert!(!body.contains("sk-secret"));
+    assert!(settings::file_refs(&f.root, Some(&project), &[format!("{selected}other")]).is_err());
+    assert!(settings::file_refs(&f.root, Some(&project), &[selected.clone(), selected]).is_err());
+    fs::write(
+        dir.join("SKILL.md"),
+        "---\nname: task-example\ndescription: replacement\n---\nChanged body",
+    )
+    .unwrap();
+    assert!(settings::resolve_skills(&f.root, Some(&project), &refs).is_err());
+    let refreshed = list()["skills"][0]["invocation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    settings::execute(
+        &f.root,
+        &f.profiles,
+        std::slice::from_ref(&project),
+        &SettingsAction::SetSkill {
+            skill_id: row["id"].as_str().unwrap().into(),
+            enabled: false,
+        },
+    )
+    .unwrap();
+    assert!(list()["skills"][0]["invocation"].is_null());
+    assert!(settings::resolve_skills(&f.root, Some(&project), &[refreshed]).is_err());
+}

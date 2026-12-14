@@ -2,7 +2,7 @@
 //! the current main target and owner. Writes must have a durable intent first.
 //! Never resolve an ambient provider directory or return a filesystem error.
 mod skills;
-pub use skills::skill_guidance;
+pub use skills::{file_refs, resolve_skills, skill_guidance};
 
 use crate::protocol::{MAX_FRAME_BYTES, SettingsAction};
 use crate::store::{StoreError, private_directory_handle};

@@ -37,6 +37,10 @@ pub struct Skill {
     pub native_providers: BTreeSet<&'static str>,
     pub providers: &'static [&'static str],
     pub explicit_only: bool,
+    /// Present only for explicit desktop selection. The digest is taken
+    /// from exactly the file whose metadata the user reviewed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invocation: Option<String>,
     #[serde(skip)]
     native_disabled: bool,
 }
@@ -78,6 +82,8 @@ struct Header {
     description: String,
     #[serde(default)]
     disable_model_invocation: bool,
+    #[serde(skip)]
+    digest: Option<String>,
 }
 
 fn header(path: &Path) -> Result<Header, String> {
@@ -122,6 +128,9 @@ fn header(path: &Path) -> Result<Header, String> {
         || !lines.any(|line| !line.trim().is_empty())
     {
         return Err("Expected a nonempty description and instructions".into());
+    }
+    if bytes.len() <= 64 * 1024 && !bytes.contains(&0) {
+        value.digest = Some(format!("{:x}", Sha256::digest(&bytes)));
     }
     Ok(value)
 }
@@ -231,7 +240,21 @@ impl Scan {
                 canonical.display().to_string()
             };
             let id = format!("{:x}", Sha256::digest(identity));
-            let (name, description, explicit_only, reason) = match header(&canonical) {
+            let parsed = header(&canonical);
+            let invocation = parsed
+                .as_ref()
+                .ok()
+                .filter(|_| {
+                    self.private
+                        && matches!(source, "custom" | "project")
+                        && !self.catalog.preferences.disabled.contains(&id)
+                })
+                .and_then(|h| {
+                    h.digest
+                        .as_ref()
+                        .map(|digest| format!("skill_{id}_{digest}_{}", h.name))
+                });
+            let (name, description, explicit_only, reason) = match parsed {
                 Ok(h) => (
                     h.name,
                     h.description,
@@ -258,6 +281,7 @@ impl Scan {
                 available,
                 reason,
                 explicit_only,
+                invocation,
                 native_disabled: false,
                 native_providers: providers.iter().copied().collect(),
                 providers: if available { PROVIDERS } else { &[] },
