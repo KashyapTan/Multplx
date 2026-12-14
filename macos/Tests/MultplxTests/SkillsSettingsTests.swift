@@ -7,10 +7,7 @@ private struct SkillsFixture {
     var home: URL { root.appendingPathComponent("Workspace with spaces") }
     var file: URL { root.appendingPathComponent("Local tools/SKILL.md") }
     var global: URL { root.appendingPathComponent(".agents/skills/accessibility/SKILL.md") }
-    var environment: [String: String] {
-        ["HOME": root.path, "MX_MACOS_EXECUTABLE": root.appendingPathComponent("mx").path,
-         "PATH": "/bin:/usr/bin", "FIXTURE_FILE": file.path, "FIXTURE_HOME": home.path]
-    }
+    private(set) var list = "", disabled = "", added = ""
 
     init(namesakes: Bool = false) throws {
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
@@ -21,7 +18,7 @@ private struct SkillsFixture {
             ["id": "id-\(name)", "name": name, "source": source, "description": description,
              "enabled": enabled, "available": reason.isEmpty, "reason": reason, "explicitOnly": source == "custom",
              "path": source == "global" ? global.path : home.appendingPathComponent("\(name)/SKILL.md").path,
-             "providers": ["codex", "claude", "cursor", "pi"], "nativeProviders": source == "global" ? ["codex", "cursor"] : [],
+             "providers": ["codex", "claude", "cursor"], "nativeProviders": source == "global" ? ["codex", "cursor"] : [],
              "project": root.appendingPathComponent("Storefront").path,
              "aliases": source == "global" ? ["/linked/other-name/SKILL.md"] : []]
         }
@@ -46,50 +43,22 @@ private struct SkillsFixture {
                 return skill
             }
         }
-        func write(_ name: String, warnings: [String] = []) throws {
+        func catalog(warnings: [String] = []) throws -> String {
             let data = try JSONSerialization.data(withJSONObject: [
                 "skills": skills, "warnings": warnings,
-                "notice": "Changes apply on next managed launch. Project skills apply in their own checkout. Provider menus, trust settings and existing sessions may differ."
+                "notice": "Changes apply on next managed launch. Project skills apply in their own checkout."
             ])
-            try data.write(to: root.appendingPathComponent(name))
+            return String(decoding: data, as: UTF8.self)
         }
-        try write("list")
+        list = try catalog()
         skills[0]["enabled"] = false
-        try write("disabled")
+        disabled = try catalog()
         skills.append(item("local-tools", "custom", "Check development dependencies."))
-        try write("added", warnings: ["One skill folder could not be read."])
-        let script = #"""
-        #!/bin/sh
-        set -eu
-        test "$1" = skills
-        test "$MX_HOME" = "$FIXTURE_HOME"
-        action=$2
-        shift 2
-        case "$action" in
-          list) result=list ;;
-          enable|disable)
-            test "$1" = id-accessibility || test "$1" = east
-            shift
-            if test "$action" = enable; then result=list; else result=disabled; fi ;;
-          add)
-            if test "$1" != "$FIXTURE_FILE"; then echo "Missing SKILL.md" >&2; exit 1; fi
-            shift
-            result=added ;;
-        esac
-        test "$#" = 3
-        test "$1" = --json
-        test "$2" = --home
-        test "$3" = "$MX_HOME"
-        cat "$HOME/$result"
-        """#
-        let executable = root.appendingPathComponent("mx")
-        try script.write(to: executable, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        added = try catalog(warnings: ["One skill folder could not be read."])
     }
 }
 
-@MainActor
-extension NativeSessionTests {
+extension ExtensionSettingsTests {
     private func captureSkills(_ name: String, host: NSView) async throws {
         guard let path = ProcessInfo.processInfo.environment["MX_SKILLS_SCREENSHOTS"] else { return }
         try await Task.sleep(for: .milliseconds(250))
@@ -103,10 +72,10 @@ extension NativeSessionTests {
     @Test func skillsSettingsFilterAndRejectStaleMutations() async throws {
         let fixture = try SkillsFixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
-        let model = SkillsSettingsModel(environment: fixture.environment)
-        await model.run(home: nil)
-        #expect(model.error?.contains("Connect") == true)
-        await model.run(home: fixture.home)
+        let peer = ExtensionSettingsPeer([.catalog(fixture.list), .rejected, .catalog(fixture.list)])
+        let host = await peer.connect()
+        let model = SkillsSettingsModel()
+        await model.refresh(host: host)
         try #require(model.error == nil)
         #expect(model.catalog?.enabledCount == 7)
         #expect(model.visible.filter { $0.explicitOnly == true }.map(\.name) == ["release-checklist"])
@@ -125,28 +94,57 @@ extension NativeSessionTests {
         #expect(model.visible.map(\.name) == ["migration-guide"])
         model.filter = .disabled
         #expect(model.visible.map(\.name) == ["design-review"])
-        await model.run(home: fixture.home, action: .add(fixture.root))
+        await model.update(.importSkill(fixture.root), host: host, expected: model.target)
         #expect(model.error == "Missing SKILL.md")
-        #expect(model.catalog?.skills.count == 9)
-        await model.run(home: fixture.root, action: .set("id-accessibility", false))
+        #expect(model.catalog == nil)
+        await model.refresh(host: host)
+        let original = model.target
+        await peer.advance()
+        await host.refresh()
+        await model.update(.setSkill("id-accessibility", false), host: host, expected: original)
         #expect(model.error?.contains("Refresh") == true)
         #expect(model.catalog == nil)
-        await model.run(home: fixture.home, action: .add(fixture.file))
+        await model.update(.importSkill(fixture.file), host: host, expected: original)
         #expect(model.catalog == nil && !model.busy)
+        #expect(await peer.kinds == ["skills", "import_skill", "skills"])
+    }
+
+    @Test func skillsReadOnlyAndUncertainChangesDoNotRetry() async throws {
+        let fixture = try SkillsFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let peer = ExtensionSettingsPeer([.catalog(fixture.list), .uncertain, .catalog(fixture.disabled)])
+        let host = await peer.connect()
+        let model = SkillsSettingsModel()
+        await model.refresh(host: host)
+        let original = model.target
+        await model.update(.setSkill("id-accessibility", false), host: host, expected: original)
+        #expect(model.error?.contains("unconfirmed") == true && model.catalog == nil)
+        await model.update(.setSkill("id-accessibility", false), host: host, expected: original)
+        await model.refresh(host: host)
+        #expect(model.catalog?.skills.first?.enabled == false)
+        await peer.advance(readOnly: true)
+        await host.refresh()
+        await model.refresh(host: host)
+        #expect(model.catalog == nil && model.target == nil)
+        #expect(await peer.kinds == ["skills", "set_skill", "skills"])
     }
 
     @Test func skillsSettingsDistinguishSameNamedSkillsAndCheckouts() async throws {
         let fixture = try SkillsFixture(namesakes: true)
         defer { try? FileManager.default.removeItem(at: fixture.root) }
-        let model = SkillsSettingsModel(environment: fixture.environment)
-        await model.run(home: fixture.home)
+        let peer = ExtensionSettingsPeer([.catalog(fixture.list), .saved, .catalog(fixture.disabled)])
+        let host = await peer.connect()
+        let model = SkillsSettingsModel()
+        await model.refresh(host: host)
         let labels = model.checkoutLabels
         #expect(Set(labels.values).count == 2)
         #expect(labels.values.allSatisfy { $0.hasPrefix("Storefront · ") && !$0.contains("/") })
         model.search = "east"
         let selected = try #require(model.visible.first)
         #expect(selected.id == "east" && model.visible.count == 1)
-        await model.run(home: fixture.home, action: .set(selected.id, false))
+        await model.update(.setSkill(selected.id, false), host: host, expected: model.target)
+        let change = try extensionAction(await peer.calls[1])
+        #expect(change["skill_id"] as? String == "east" && change["enabled"] as? Bool == false)
         #expect(model.error == nil)
         model.resetFilters()
         #expect(model.checkoutLabels == labels)
@@ -158,12 +156,13 @@ extension NativeSessionTests {
     @Test func skillsSettingsToggleCopyAndImport() async throws {
         let fixture = try SkillsFixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
-        let workspace = Workspace(demo: false, settingsEnvironment: fixture.environment)
-        workspace.home = fixture.home
-        let model = SkillsSettingsModel(environment: workspace.settingsEnvironment)
+        let peer = ExtensionSettingsPeer([.catalog(fixture.list), .saved, .catalog(fixture.disabled),
+                                           .saved, .catalog(fixture.list), .saved, .catalog(fixture.added), .catalog(fixture.list)])
+        let host = await peer.connect()
+        let model = SkillsSettingsModel()
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
-        let view = HostedView(SkillsSettings(workspace: workspace, model: model, pasteboard: board, chooseSkill: { fixture.file })
+        let view = HostedView(SkillsSettingsPane(host: host, model: model, pasteboard: board, chooseSkill: { fixture.file })
             .buttonStyle(AstraButtonStyle()).astraPanel().font(.system(size: 14)), width: 970, height: 770)
         defer { view.close() }
         view.window.appearance = NSAppearance(named: .aqua)
@@ -179,7 +178,7 @@ extension NativeSessionTests {
         let rowY = frame.minY + 32
         try view.click(CGPoint(x: frame.maxX - 37, y: rowY))
         try await view.wait(for: "disabled global skill") { model.catalog?.skills.first?.enabled == false }
-        // Let SwiftUI re-enable the control after the asynchronous command.
+        // Let SwiftUI re-enable the control after the host request.
         try await Task.sleep(for: .milliseconds(80))
         try view.click(CGPoint(x: frame.maxX - 37, y: rowY))
         try await view.wait(for: "enabled global skill") { model.catalog?.skills.first?.enabled == true }
@@ -196,9 +195,11 @@ extension NativeSessionTests {
         try view.click(CGPoint(x: view.host.bounds.maxX - 52, y: 16))
         try await view.wait(for: "imported skill") { model.catalog?.skills.count == 10 }
         #expect(model.search.isEmpty && model.catalog?.warnings.count == 1)
+        let change = try extensionAction(await peer.calls[5])
+        #expect(change["kind"] as? String == "import_skill" && change["path"] as? String == fixture.file.path)
         #expect(try String(contentsOf: fixture.file, encoding: .utf8) == "Existing skill")
 
-        let compact = HostedView(SkillsSettings(workspace: workspace).buttonStyle(AstraButtonStyle()).astraPanel(),
+        let compact = HostedView(SkillsSettingsPane(host: host).buttonStyle(AstraButtonStyle()).astraPanel(),
                                  width: 535, height: 340)
         defer { compact.close() }
         try await compact.wait(for: "compact catalog") {
@@ -208,5 +209,69 @@ extension NativeSessionTests {
         let smallList = try #require(compact.views(NSScrollView.self).max(by: { $0.bounds.height < $1.bounds.height }))
         #expect(smallList.bounds.height > 120)
         #expect(smallList.bounds.width <= 535)
+    }
+}
+
+extension ExtensionSettingsTests {
+    /// Cross both Settings panes through the real pipe, with no provider session.
+    @Test func privateSettingsRoundTripAndRestart() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let path = try #require(environment["MX_TEST_PRIVATE_HOST"]
+            ?? environment["MX_MAC_TEST_BUNDLE"].map { $0 + "/Contents/MacOS/multplx-host" })
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        let home = root.appending(path: "Workspace")
+        let source = root.appending(path: "local-proof/SKILL.md")
+        let instructions = "---\nname: local-proof\ndescription: Check the draft.\n---\nReview the draft."
+        for dir in [home, source.deletingLastPathComponent()] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+        }
+        defer { try? FileManager.default.removeItem(at: root) }
+        try instructions.write(to: source, atomically: true, encoding: .utf8)
+        func connect() async -> NativeHostStore {
+            let transport = NativeHostPipe(home: home, executable: URL(filePath: path).resolvingSymlinksInPath())
+            let host = NativeHostStore(home: home, transport: transport)
+            await host.refresh()
+            return host
+        }
+
+        let host = await connect()
+        let main = try #require(host.snapshot?.main)
+        let skills = SkillsSettingsModel()
+        await skills.refresh(host: host)
+        try #require(skills.error == nil)
+        await skills.update(.importSkill(source), host: host, expected: skills.target)
+        try #require(skills.error == nil)
+        let skill = try #require(skills.catalog?.skills.first { $0.name == "local-proof" })
+        #expect(skill.path.isEmpty && skill.aliases.isEmpty && skill.enabled)
+        await skills.update(.setSkill(skill.id, false), host: host, expected: skills.target)
+        #expect(skills.error == nil)
+        #expect(try String(contentsOf: source, encoding: .utf8) == instructions)
+
+        let mcp = MCPSettingsModel()
+        await mcp.refresh(host: host)
+        try #require(mcp.error == nil)
+        mcp.show(.add)
+        mcp.draft = MCPDraft(name: "team-docs", address: "https://example.invalid/mcp")
+        mcp.review()
+        await mcp.confirm(host: host)
+        try #require(mcp.error == nil)
+        let saved = try #require(mcp.inventory?.servers.first)
+        #expect(saved.name == "team-docs" && saved.managed)
+        #expect(Set(saved.harnesses.map(\.harness)) == ["codex", "claude", "cursor"])
+        try await host.stopForQuit(target: main.target)
+
+        let reopened = await connect()
+        let restored = try #require(reopened.snapshot?.main)
+        #expect(restored.target.ownerID != main.target.ownerID)
+        await skills.refresh(host: reopened)
+        #expect(skills.catalog?.skills.first { $0.id == skill.id }?.enabled == false)
+        await mcp.refresh(host: reopened)
+        let server = try #require(mcp.inventory?.servers.first)
+        #expect(server.revision == saved.revision)
+        mcp.show(.remove(server))
+        await mcp.confirm(host: reopened)
+        #expect(mcp.inventory?.servers.isEmpty == true)
+        try await reopened.stopForQuit(target: restored.target)
     }
 }

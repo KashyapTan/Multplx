@@ -2,21 +2,35 @@ import SwiftUI
 
 struct SkillsSettings: View {
     let workspace: Workspace
-    @State private var model: SkillsSettingsModel
-    let pasteboard: NSPasteboard
-    let chooseSkill: @MainActor () -> URL?
-    @State private var showNotice = false
-    private var home: URL? { workspace.demo ? nil : workspace.home }
 
-    init(workspace: Workspace, model: SkillsSettingsModel? = nil, pasteboard: NSPasteboard = .general,
-         chooseSkill: (@MainActor () -> URL?)? = nil) {
-        self.workspace = workspace
-        _model = State(initialValue: model ?? SkillsSettingsModel(environment: workspace.settingsEnvironment))
-        self.pasteboard = pasteboard
-        self.chooseSkill = chooseSkill ?? Self.pickSkill
+    var body: some View {
+        if !workspace.demo, workspace.home == workspace.host.home {
+            SkillsSettingsPane(host: workspace.host).id(workspace.host.home)
+        } else {
+            Text("Connect a workspace to manage skills.").foregroundStyle(AstraStyle.muted)
+        }
+    }
+}
+
+struct SkillsSettingsPane: View {
+    let host: NativeHostStore
+    @State var model = SkillsSettingsModel()
+    var pasteboard: NSPasteboard = .general
+    var chooseSkill: (@MainActor () -> URL?)?
+    @State private var showNotice = false
+    @State private var panel: NSOpenPanel?
+
+    private var editable: Bool {
+        !model.busy && model.target != nil && model.target == ExtensionSettings.current(host)
     }
 
-    private static func pickSkill() -> URL? {
+    private func addSkill() {
+        guard editable, panel == nil, let expected = model.target else { return }
+        func selected(_ url: URL?) {
+            guard let url else { return }
+            Task { await model.update(.importSkill(url), host: host, expected: expected) }
+        }
+        if let chooseSkill { selected(chooseSkill()); return }
         let panel = NSOpenPanel()
         panel.title = "Add skill"
         panel.prompt = "Add skill"
@@ -24,7 +38,18 @@ struct SkillsSettings: View {
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
         panel.canCreateDirectories = false
-        return panel.runModal() == .OK ? panel.url : nil
+        self.panel = panel
+        panel.begin { response in
+            guard self.panel === panel else { return }
+            self.panel = nil
+            if response == .OK { selected(panel.url) }
+        }
+    }
+
+    private func dismissPicker() {
+        let previous = panel
+        panel = nil
+        previous?.cancel(nil)
     }
 
     var body: some View {
@@ -54,7 +79,11 @@ struct SkillsSettings: View {
                 }
             }
         }
-        .task(id: home) { await model.run(home: home) }
+        .task(id: host.snapshot?.main?.target) {
+            dismissPicker()
+            await model.refresh(host: host)
+        }
+        .onDisappear(perform: dismissPicker)
     }
 
     private var header: some View {
@@ -66,19 +95,19 @@ struct SkillsSettings: View {
             }
             Spacer()
             if model.busy { ProgressView().controlSize(.small) }
-            Button { Task { await model.run(home: home) } } label: { AstraIcon("rotate-cw") }
-                .accessibilityIdentifier("skills-refresh")
-                .accessibilityLabel("Refresh skills").help("Refresh skills").disabled(home == nil || model.busy)
             Button {
-                let destination = home
-                if let url = chooseSkill(), destination == home {
-                    Task { await model.run(home: destination, action: .add(url)) }
+                Task {
+                    if !host.isReady { await host.refresh() }
+                    await model.refresh(host: host)
                 }
-            } label: { AstraLabel("Add skill", icon: "plus") }
+            } label: { AstraIcon("rotate-cw") }
+                .accessibilityIdentifier("skills-refresh")
+                .accessibilityLabel("Refresh skills").help("Refresh skills").disabled(panel != nil || model.busy)
+            Button(action: addSkill) { AstraLabel("Add skill", icon: "plus") }
             .buttonStyle(AstraButtonStyle(primary: true))
             .accessibilityIdentifier("skills-add")
             .help("Import a local SKILL.md file or skill folder")
-            .disabled(model.catalog == nil || model.busy)
+            .disabled(!editable || panel != nil)
         }
     }
 
@@ -94,8 +123,8 @@ struct SkillsSettings: View {
             .popover(isPresented: $showNotice) {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("How skills work").fontWeight(.semibold)
-                    Text("Multplx looks for skills in the workspace, ~/.agents/skills, registered projects and provider folders.")
-                    Text("The list includes registered projects. Agents decide when to use eligible skills.")
+                    Text("Multplx shows the skills discovered by this workspace.")
+                    Text("Project skills apply only in their own checkout.")
                     Text(verbatim: catalog.notice)
                     Text("Turning a skill off here keeps its files intact. Providers can still find it independently.")
                 }.fixedSize(horizontal: false, vertical: true).padding(16).frame(width: 340).astraPanel()
@@ -157,9 +186,10 @@ struct SkillsSettings: View {
                 }
             }.foregroundStyle(AstraStyle.muted).padding(22).frame(maxWidth: .infinity)
         }
+        let expected = model.target
         ForEach(skills) { skill in
-            SkillSettingsRow(skill: skill, checkout: model.checkoutLabels[skill.id], pasteboard: pasteboard, busy: model.busy) { enabled in
-                Task { await model.run(home: home, action: .set(skill.id, enabled)) }
+            SkillSettingsRow(skill: skill, checkout: model.checkoutLabels[skill.id], pasteboard: pasteboard, busy: !editable || panel != nil) { enabled in
+                Task { await model.update(.setSkill(skill.id, enabled), host: host, expected: expected) }
             }
             if skill.id != skills.last?.id { Divider().padding(.horizontal, 14) }
         }
@@ -198,7 +228,9 @@ private struct SkillSettingsRow: View {
                 .accessibilityLabel(rowLabel)
                 .accessibilityValue(expanded ? "Expanded" : "Collapsed")
                 .accessibilityHint(expanded ? "Hide skill details" : "Show skill details")
-                WorkspacePathButton(path: skill.path, actionLabel: "Copy \(title) path", pasteboard: pasteboard)
+                if !skill.path.isEmpty {
+                    WorkspacePathButton(path: skill.path, actionLabel: "Copy \(title) path", pasteboard: pasteboard)
+                }
                 Toggle("Enable \(title)", isOn: Binding(get: { skill.enabled && skill.available }, set: { setEnabled($0) }))
                     .labelsHidden().toggleStyle(SkillSwitchStyle()).disabled(!skill.available || busy)
                     .accessibilityIdentifier("skills-toggle-" + skill.controlID)
@@ -234,13 +266,13 @@ private struct SkillSettingsRow: View {
             if !skill.nativeProviders.isEmpty {
                 Text("May also be discovered independently by \(skill.nativeProviderNames).")
             }
-            if skill.source == "global" {
-                Text("Discovered in ~/.agents/skills.")
-            } else if skill.source == "project" {
+            if skill.source == "project" {
                 if let project = skill.project, let checkout {
                     HStack {
                         Text("Only for assignments in the \(checkout) checkout")
-                        WorkspacePathButton(path: project, actionLabel: "Copy \(checkout) checkout path", pasteboard: pasteboard)
+                        if project.hasPrefix("/") {
+                            WorkspacePathButton(path: project, actionLabel: "Copy \(checkout) checkout path", pasteboard: pasteboard)
+                        }
                     }
                 } else {
                     Text("Only applies to agents working in this checkout.")

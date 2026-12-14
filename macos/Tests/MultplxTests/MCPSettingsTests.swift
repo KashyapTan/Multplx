@@ -7,42 +7,29 @@ private let inventoryFixture = """
  {"name":"team-docs","transport":"http","source":"Multplx","managed":true,"revision":"r1","tools":[],"harnesses":[
   {"harness":"codex","status":"configured","detail":""},
   {"harness":"claude","status":"configured","detail":"Restart existing sessions to apply changes."},
-  {"harness":"cursor","status":"configured","detail":"Restart existing sessions to apply changes."},
-  {"harness":"pi","status":"configured","detail":"Reload or restart Pi to apply changes."}]},
+  {"harness":"cursor","status":"configured","detail":"Restart existing sessions to apply changes."}]},
  {"name":"local-search","transport":"stdio","source":"Claude","managed":false,"tools":[],"harnesses":[
   {"harness":"claude","status":"configured","detail":""}]}
 ],"warnings":[]}
 """
 
-private let liveFixture = MCPLiveSnapshot(servers: [
-    .init(harness: .codex, name: "team-docs", status: "connected", detail: "",
-          tools: ["search_pages", "get_page", "list_collections"]),
-    .init(harness: .codex, name: "design", status: "auth_required", detail: "Sign in with Codex.", tools: [])
-], detail: "Live status reflects the main Codex conversation.")
+private let emptyInventory = #"{"servers":[],"warnings":[]}"#
 
-@Test func mcpSettingsMatchOnlyProviderSpecificConnections() throws {
-    let inventory = try JSONDecoder().decode(MCPInventory.self, from: Data(inventoryFixture.utf8))
-    var live = liveFixture
-    live.servers.append(.init(harness: .codex, name: "local-search", status: "connected", detail: "", tools: []))
-    let rows = inventory.rows(live: live)
-    try #require(rows.count == 4)
-    #expect(rows[0].summary == "Connected · Codex")
-    #expect(rows[0].matches("PAGE"))
-    #expect(rows[0].tools == ["get_page", "list_collections", "search_pages"])
-    #expect(rows[1].summary == "Configured")
-    #expect(rows[2].summary == "Sign-in required")
-    #expect(rows[3].server == nil)
-    live.matchesProfile = false
-    #expect(inventory.rows(live: live).allSatisfy { $0.server == nil || $0.live.isEmpty })
-    let pi = MCPLiveServer(harness: .pi, name: "design", status: "unknown", detail: "", tools: ["search"])
-    #expect(MCPServerRow(server: nil, live: [pi]).summary == "Registered · Pi")
-    let ambiguous = MCPInventory(servers: inventory.servers + inventory.servers, warnings: [])
-    #expect(ambiguous.rows(live: liveFixture).allSatisfy { $0.server == nil || $0.live.isEmpty })
+@Test func mcpSettingsDoNotInferLiveStatusFromTools() throws {
+    let raw = inventoryFixture.replacingOccurrences(of: #""tools":[]"#, with:
+        #""tools":["read","query","read","sk-secret","/private/file"]"#)
+    let inventory = try JSONDecoder().decode(MCPInventory.self, from: Data(raw.utf8))
+    let row = try #require(inventory.rows.first)
+    #expect(row.summary == "Configured")
+    #expect(row.tools == ["query", "read"])
+    #expect(row.matches("QUERY") && row.matches("Codex"))
+    #expect(!row.matches("secret"))
+    #expect(MCPServerRow.status("connected") == "Unavailable")
 }
 
 @Test func mcpSettingsValidateAndSeparateTransportInputs() throws {
     func payload(_ value: MCPDraft) throws -> [String: Any] {
-        let decoded = try JSONSerialization.jsonObject(with: value.request(existing: []))
+        let decoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value.request(existing: [])))
         return try #require(decoded as? [String: Any])
     }
     var draft = MCPDraft(name: "team-docs", address: "https://example.invalid/mcp", command: "/opt/local tool",
@@ -56,29 +43,29 @@ private let liveFixture = MCPLiveSnapshot(servers: [
     draft.address = "http://localhost:8080/mcp"
     let http = try payload(draft)
     #expect(http["command"] == nil && http["args"] == nil)
-    #expect(http["targets"] as? [String] == ["codex", "claude", "cursor", "pi"])
+    #expect(http["targets"] as? [String] == ["codex", "claude", "cursor"])
     draft.remote = false
-    draft.targets = [.pi]
+    draft.targets = [.cursor]
     let local = try payload(draft)
     #expect(local["url"] == nil)
     #expect(local["command"] as? String == draft.command)
     #expect(local["args"] as? [String] == draft.arguments.map(\.value))
-    #expect(local["targets"] as? [String] == ["pi"])
+    #expect(local["targets"] as? [String] == ["cursor"])
     draft.targets = []
     #expect(throws: WorkspaceFailure.self) { try draft.request(existing: []) }
     draft.targets = [.codex]
-    for command in ["", "abc --arg", "${HOME}/bin", "tool\n"] {
+    for command in ["", "tool", "abc --arg", "${HOME}/bin", "tool\n"] {
         draft.command = command
         #expect(throws: WorkspaceFailure.self) { try draft.request(existing: []) }
     }
-    draft.command = "tool"
+    draft.command = "/private/test"
     for name in ["", "bad name", "Multplx-status", "/a", String(repeating: "x", count: 65)] {
         draft.name = name
         #expect(throws: WorkspaceFailure.self) { try draft.request(existing: []) }
     }
 }
 
-@MainActor extension NativeSessionTests {
+extension ExtensionSettingsTests {
     private func captureMCP(_ name: String, _ host: NSView) async throws {
         guard let path = ProcessInfo.processInfo.environment["MX_MCP_SCREENSHOTS"] else { return }
         try await Task.sleep(for: .milliseconds(200))
@@ -90,33 +77,13 @@ private let liveFixture = MCPLiveSnapshot(servers: [
     }
 
     @Test func mcpSettingsClickReviewAndApplyInDisposableHome() async throws {
-        let files = FileManager.default
-        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try files.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? files.removeItem(at: root) }
-        let mx = root.appendingPathComponent("mx")
-        let script = """
-        #!/bin/sh
-        [ "$1" = mcp ] && [ "$3" = --json ] && [ "$#" = 3 ] && [ "$HOME" = "$MX_HOME" ] || exit 2
-        if [ -f "$HOME/failure" ]; then echo '/secret/path' >&2; exit 1; fi
-        if [ "$2" != list ]; then /bin/cat > "$HOME/$2"; fi
-        if [ "$2" = add ]; then
-            echo '\(inventoryFixture.replacingOccurrences(of: "team-docs", with: "calendar"))'
-        else
-            echo '\(inventoryFixture)'
-        fi
-        """
-        try script.write(to: mx, atomically: true, encoding: .utf8)
-        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: mx.path)
-        let environment = ["HOME": root.path, "MX_MACOS_EXECUTABLE": mx.path]
-        let model = MCPSettingsModel(environment: environment)
-        var reloads = [Bool]()
-        var pendingPi: [String: String]?
+        let updated = inventoryFixture.replacingOccurrences(of: "team-docs", with: "calendar")
+        let peer = ExtensionSettingsPeer([.catalog(inventoryFixture), .saved, .catalog(updated), .saved,
+                                           .catalog(inventoryFixture), .catalog(inventoryFixture), .lost])
+        let host = await peer.connect()
+        let model = MCPSettingsModel()
         func pane(_ model: MCPSettingsModel) -> some View {
-            MCPSettingsPane(model: model, home: root, live: liveFixture, canReload: true, canReloadPi: false) {
-                reloads.append($0.reloadCodex)
-                pendingPi = $0.piAdd
-            }
+            MCPSettingsPane(model: model, host: host)
                 .buttonStyle(AstraButtonStyle()).font(.system(size: 14)).padding(24).astraPanel()
         }
         let view = HostedView(pane(model), width: 924, height: 768)
@@ -124,7 +91,7 @@ private let liveFixture = MCPLiveSnapshot(servers: [
         view.window.appearance = NSAppearance(named: .aqua)
         try await view.wait(for: "MCP list") { model.inventory != nil || model.error != nil }
         try #require(model.error == nil)
-        #expect(reloads == [false])
+        #expect(await peer.kinds == ["mcp"])
         try await view.wait(for: "search field") { view.views(NSTextField.self).contains { $0.isEditable } }
         try await captureMCP("light", view.host)
         try view.click(CGPoint(x: 90, y: 188))
@@ -146,29 +113,21 @@ private let liveFixture = MCPLiveSnapshot(servers: [
             return false
         }
         try await captureMCP("review", view.host)
-        let add = root.appendingPathComponent("add")
-        #expect(!files.fileExists(atPath: add.path))
+        #expect(await peer.kinds == ["mcp"])
         try await Task.sleep(for: .milliseconds(60))
         try view.click(submit)
-        try await view.wait(for: "add and live reload") { reloads == [false, true] }
-        let dataSent = try JSONSerialization.jsonObject(with: Data(contentsOf: add))
-        let request = try #require(dataSent as? [String: Any])
-        #expect(pendingPi == ["name": "calendar", "revision": "r1"])
-        #expect(request["name"] as? String == "calendar")
+        try await view.wait(for: "add and refresh") { model.result == "Added calendar." && !model.busy }
+        let request = try extensionAction(await peer.calls[1])
+        let serverBody = try #require(request["server"] as? [String: Any])
+        #expect(serverBody["name"] as? String == "calendar")
         let server = try #require(model.inventory?.servers.first)
         model.show(.remove(server))
-        await model.submit(home: root.appendingPathComponent("other"), live: liveFixture) { _ in Issue.record("Reloaded the wrong workspace") }
-        #expect(model.error?.contains("changed") == true)
-        await model.submit(home: root, live: liveFixture) { change in
-            #expect(change.piRemove == pendingPi)
-            reloads.append(change.reloadCodex)
-        }
-        let data = try Data(contentsOf: root.appendingPathComponent("remove"))
-        let removed = try JSONDecoder().decode([String: String].self, from: data)
-        #expect(removed == ["name": "calendar", "revision": "r1"])
-        #expect(reloads.last == true)
+        await model.confirm(host: host)
+        let removed = try extensionAction(await peer.calls[3])
+        #expect(removed as? [String: String] == ["kind": "remove_mcp", "name": "calendar", "revision": "r1"])
+        #expect(await peer.kinds == ["mcp", "add_mcp", "mcp", "remove_mcp", "mcp"])
 
-        let small = MCPSettingsModel(environment: environment)
+        let small = MCPSettingsModel()
         let compact = HostedView(pane(small), width: 565, height: 400)
         defer { compact.close() }
         try await compact.wait(for: "compact server list") { small.inventory != nil }
@@ -182,40 +141,25 @@ private let liveFixture = MCPLiveSnapshot(servers: [
         }
         #expect(!compact.views(NSTextField.self).contains { $0.stringValue.contains("/private/") })
         try await captureMCP("local", compact.host)
-        try Data().write(to: root.appendingPathComponent("failure"))
-        model.show(.list)
-        await model.submit(home: root, live: liveFixture) { _ in }
+        await model.refresh(host: host)
         #expect(model.error != nil && model.inventory == nil)
-        #expect(model.error?.contains("/secret") == false)
+        #expect(model.error?.contains("fixture-secret") == false)
     }
-}
 
-@MainActor extension NativeSessionTests {
     @Test func mcpSettingsExpandedLocalReviewSavesOnceAndReopens() async throws {
-        let files = FileManager.default
-        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try files.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? files.removeItem(at: root) }
-        let mx = root.appendingPathComponent("mx")
         let inventory = inventoryFixture.replacingOccurrences(of: "team-docs", with: "local-proof")
             .replacingOccurrences(of: "http", with: "stdio")
-        let script = """
-        #!/bin/sh
-        echo "$2" >> "$HOME/calls"
-        if [ "$2" = add ]; then /bin/cat > "$HOME/request"; fi
-        if [ -f "$HOME/request" ]; then echo '\(inventory)'; else echo '{"servers":[],"warnings":[]}'; fi
-        """
-        try script.write(to: mx, atomically: true, encoding: .utf8)
-        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: mx.path)
-        let environment = ["HOME": root.path, "MX_MACOS_EXECUTABLE": mx.path]
-        let model = MCPSettingsModel(environment: environment)
-        await model.submit(home: root, live: .init()) { _ in }
+        let peer = ExtensionSettingsPeer([.catalog(emptyInventory), .saved, .catalog(inventory), .catalog(inventory)])
+        let host = await peer.connect()
+        let model = MCPSettingsModel()
+        await model.refresh(host: host)
         model.show(.add)
-        model.draft = MCPDraft(name: "local-proof", remote: false, command: "/usr/bin/false",
-                               arguments: [.init("--verbose")])
-        await model.submit(home: root, live: .init()) { _ in Issue.record("Review performed a write") }
+        model.draft = MCPDraft(name: "local-proof", remote: false, command: "/private/inert",
+                               arguments: [.init("--verbose"), .init("--verbose")])
+        model.review()
+        model.draft.arguments.removeAll()
         func pane(_ model: MCPSettingsModel) -> some View {
-            MCPSettingsPane(model: model, home: root, live: .init(), canReload: false, canReloadPi: false) { _ in }
+            MCPSettingsPane(model: model, host: host)
                 .buttonStyle(AstraButtonStyle()).font(.system(size: 14)).padding(24).astraPanel()
         }
         let view = HostedView(pane(model), width: 924, height: 400)
@@ -233,15 +177,85 @@ private let liveFixture = MCPLiveSnapshot(servers: [
             model.result == "Added local-proof." && view.views(NSTextField.self).contains { $0.isEditable }
         }
         #expect(model.draft.arguments.isEmpty)
-        let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("request")))
-        let request = try #require(saved as? [String: Any])
-        #expect(request["args"] as? [String] == ["--verbose"])
-        #expect(request["targets"] as? [String] == ["codex", "claude", "cursor", "pi"])
-        let fresh = MCPSettingsModel(environment: environment)
+        let saved = try extensionAction(await peer.calls[1])
+        let request = try #require(saved["server"] as? [String: Any])
+        #expect(request["args"] as? [String] == ["--verbose", "--verbose"])
+        #expect(request["targets"] as? [String] == ["codex", "claude", "cursor"])
+        let fresh = MCPSettingsModel()
         let reopened = HostedView(pane(fresh), width: 924, height: 400)
         defer { reopened.close() }
         try await reopened.wait(for: "saved local server") { fresh.inventory?.servers.first?.name == "local-proof" }
-        let calls = try String(contentsOf: root.appendingPathComponent("calls"), encoding: .utf8)
-        #expect(calls == "list\nadd\nlist\n")
+        #expect(await peer.kinds == ["mcp", "add_mcp", "mcp", "mcp"])
+    }
+
+    @Test func mcpRejectsStaleReviewAndUnmanagedRemoval() async throws {
+        let peer = ExtensionSettingsPeer([.catalog(inventoryFixture), .catalog(inventoryFixture)])
+        let host = await peer.connect()
+        let model = MCPSettingsModel()
+        await model.refresh(host: host)
+        let server = try #require(model.inventory?.servers.first)
+        model.show(.remove(server))
+        await peer.advance()
+        await host.refresh()
+        await model.confirm(host: host)
+        #expect(model.error?.contains("changed") == true && model.inventory == nil)
+        await model.refresh(host: host)
+        let unmanaged = try #require(model.inventory?.servers.last)
+        model.show(.remove(unmanaged))
+        await model.confirm(host: host)
+        #expect(model.error != nil && model.target == nil)
+        #expect(await peer.kinds == ["mcp", "mcp"])
+    }
+
+    @Test func mcpLostConfirmationRetainsDraftAndRefreshNeverReplays() async throws {
+        let peer = ExtensionSettingsPeer([.catalog(emptyInventory), .lost, .catalog(inventoryFixture)])
+        let host = await peer.connect()
+        let model = MCPSettingsModel()
+        await model.refresh(host: host)
+        model.show(.add)
+        model.draft = MCPDraft(name: "team-docs", address: "https://example.invalid/mcp")
+        model.review()
+        await model.confirm(host: host)
+        #expect(model.error?.contains("unconfirmed") == true)
+        #expect(model.result == nil && model.inventory == nil && model.draft.name == "team-docs")
+        await host.refresh()
+        await model.refresh(host: host)
+        model.show(.add)
+        model.review()
+        #expect(model.error?.contains("already") == true)
+        #expect(await peer.kinds == ["mcp", "add_mcp", "mcp"])
+    }
+}
+
+extension ExtensionSettingsTests {
+    @Test func mcpConfirmedWriteSurvivesRefreshFailureWithoutReplay() async throws {
+        let peer = ExtensionSettingsPeer([.catalog(emptyInventory), .saved, .lost, .catalog(inventoryFixture)])
+        let host = await peer.connect()
+        let model = MCPSettingsModel()
+        await model.refresh(host: host)
+        model.show(.add)
+        model.draft = MCPDraft(name: "team-docs", address: "https://example.invalid/mcp")
+        model.review()
+        await model.confirm(host: host)
+        #expect(model.result == "Added team-docs.")
+        #expect(model.error != nil && model.target == nil && model.draft.name.isEmpty)
+        await host.refresh()
+        await model.refresh(host: host)
+        #expect(model.inventory?.servers.first?.name == "team-docs")
+        #expect(await peer.kinds == ["mcp", "add_mcp", "mcp", "mcp"])
+    }
+
+    @Test func mcpCancellingAReviewClearsAllTransportFields() async throws {
+        let peer = ExtensionSettingsPeer([.catalog(emptyInventory)])
+        let host = await peer.connect()
+        let model = MCPSettingsModel()
+        await model.refresh(host: host)
+        model.show(.add)
+        model.draft = MCPDraft(name: "local", remote: false, command: "/private/test", arguments: [.init("--flag")])
+        model.review()
+        model.show(.list)
+        await model.confirm(host: host)
+        #expect(model.draft.command.isEmpty && model.draft.arguments.isEmpty && model.draft.name.isEmpty)
+        #expect(await peer.kinds == ["mcp"])
     }
 }

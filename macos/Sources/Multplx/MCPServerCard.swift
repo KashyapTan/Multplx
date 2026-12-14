@@ -11,7 +11,7 @@ struct MCPServerCard: View {
         VStack(alignment: .leading, spacing: 14) {
             Button(action: toggle) {
                 HStack(spacing: 12) {
-                    AstraIcon(row.server?.transport == "stdio" ? "square-terminal" : "network", size: 19)
+                    AstraIcon(row.server.transport == "stdio" ? "square-terminal" : "network", size: 19)
                         .frame(width: 34, height: 34).background(AstraStyle.hover, in: RoundedRectangle(cornerRadius: 9))
                     VStack(alignment: .leading, spacing: 4) {
                         Text(verbatim: row.name).fontWeight(.semibold).lineLimit(expanded ? nil : 1)
@@ -22,7 +22,7 @@ struct MCPServerCard: View {
                     Spacer(minLength: 0)
                     VStack(alignment: .trailing, spacing: 4) {
                         HStack(spacing: 6) {
-                            AstraIcon(row.live.contains { $0.status == "connected" } ? "circle-check" : "circle-dashed", size: 14)
+                            AstraIcon("circle-dashed", size: 14)
                             Text(row.summary).fontWeight(.medium)
                         }
                         if !row.tools.isEmpty {
@@ -38,13 +38,9 @@ struct MCPServerCard: View {
             .accessibilityIdentifier("mcp-server-" + row.name)
             if expanded {
                 Divider()
-                ForEach(row.live, id: \.harness) { provider in
-                    detail(provider.harness.displayName + " session", MCPServerRow.status(provider.status), provider.detail)
-                }
-                if let server = row.server {
-                    ForEach(server.harnesses, id: \.harness) { provider in
-                        detail(provider.name, MCPServerRow.status(provider.status), provider.detail)
-                    }
+                let server = row.server
+                ForEach(server.harnesses, id: \.harness) { provider in
+                    detail(provider.name, MCPServerRow.status(provider.status), provider.detail)
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Tools").fontWeight(.medium)
@@ -55,7 +51,7 @@ struct MCPServerCard: View {
                             .font(.system(size: 13, design: .monospaced)).textSelection(.enabled)
                     }
                 }
-                if let server = row.server, server.managed, server.revision != nil {
+                if server.managed, server.revision?.isEmpty == false {
                     Button("Remove server…") { remove(server) }.disabled(busy)
                         .accessibilityLabel("Remove \(server.name)")
                 }

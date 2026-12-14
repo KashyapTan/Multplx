@@ -2,22 +2,10 @@ import SwiftUI
 
 struct MCPSettings: View {
     let workspace: Workspace
-    @ObservedObject private var chat: ChatController
-
-    init(workspace: Workspace) {
-        self.workspace = workspace
-        chat = workspace.chat
-    }
 
     var body: some View {
-        if !workspace.demo, let home = workspace.home {
-            MCPSettingsPane(model: MCPSettingsModel(environment: workspace.settingsEnvironment),
-                            home: home, live: chat.liveMCP, canReload: chat.canReloadMCP,
-                            canReloadPi: chat.canReloadPiMCP) { change in
-                guard workspace.home == home else { return }
-                await chat.refreshMCP(home: home, reload: change.reloadCodex,
-                                      piAdd: change.piAdd, piRemove: change.piRemove)
-            }.id(home)
+        if !workspace.demo, workspace.home == workspace.host.home {
+            MCPSettingsPane(model: MCPSettingsModel(), host: workspace.host).id(workspace.host.home)
         } else {
             VStack(alignment: .leading, spacing: 16) {
                 Text("MCP tools").font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
@@ -29,11 +17,7 @@ struct MCPSettings: View {
 
 struct MCPSettingsPane: View {
     @State var model: MCPSettingsModel
-    let home: URL
-    let live: MCPLiveSnapshot
-    let canReload: Bool
-    let canReloadPi: Bool
-    let refresh: @MainActor (MCPRefresh) async -> Void
+    let host: NativeHostStore
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -42,13 +26,20 @@ struct MCPSettingsPane: View {
                     title("MCP tools")
                     Spacer(minLength: 0)
                     if model.busy { ProgressView().controlSize(.small) }
-                    Button(action: submit) { AstraIcon("rotate-cw") }
+                    Button {
+                        Task {
+                            if !host.isReady { await host.refresh() }
+                            await model.refresh(host: host)
+                        }
+                    } label: { AstraIcon("rotate-cw") }
                         .help("Refresh servers and tools")
                         .accessibilityLabel("Refresh servers and tools")
                         .accessibilityIdentifier("mcp-refresh")
-                    Button { model.show(.add) } label: { AstraLabel("Add server", icon: "plus") }
+                    Button { model.show(.add) } label: {
+                        AstraLabel(model.draft.name.isEmpty ? "Add server" : "Resume draft", icon: "plus")
+                    }
                         .buttonStyle(AstraButtonStyle(primary: true))
-                        .disabled(model.inventory == nil)
+                        .disabled(model.target == nil || model.target != ExtensionSettings.current(host))
                         .accessibilityIdentifier("mcp-add")
                 }.disabled(model.busy)
                 ScrollView { inventory.frame(maxWidth: .infinity, alignment: .leading) }
@@ -56,14 +47,13 @@ struct MCPSettingsPane: View {
                 edit
             }
         }
-        .task {
-            guard case .list = model.screen else { return }
-            await model.submit(home: home, live: live, refresh: refresh)
+        .task(id: host.snapshot?.main?.target) {
+            if case .list = model.screen {
+                await model.refresh(host: host)
+            } else if model.target != ExtensionSettings.current(host) {
+                await model.refresh(host: host)
+            }
         }
-    }
-
-    private func submit() {
-        Task { await model.submit(home: home, live: live, refresh: refresh) }
     }
 
     private func title(_ text: String) -> some View {
@@ -84,34 +74,29 @@ struct MCPSettingsPane: View {
 
     private var inventory: some View {
         @Bindable var model = model
-        let rows = (model.inventory ?? MCPInventory(servers: [], warnings: [])).rows(live: live)
+        let rows = model.inventory?.rows ?? []
         let visible = rows.indices.filter { rows[$0].matches(model.search) }
         return VStack(alignment: .leading, spacing: 14) {
             error
             if let result = model.result {
                 AstraLabel(result, icon: "circle-check").fontWeight(.medium)
             }
-            if !live.detail.isEmpty { note(live.detail) }
+            if model.inventory != nil {
+                note("Saved for this workspace. Live connections and reload are unavailable in this session.")
+            }
             ForEach(model.inventory?.warnings ?? [], id: \.self) { warning in
                 AstraLabel(warning, icon: "triangle-alert").font(.system(size: 13))
             }
             if !rows.isEmpty {
-                HStack(spacing: 12) {
-                    HStack {
-                        AstraIcon("search").foregroundStyle(AstraStyle.muted)
-                        TextField("Search servers or tools", text: $model.search)
-                            .accessibilityIdentifier("mcp-search")
-                        if !model.search.isEmpty {
-                            Button { model.search = "" } label: { AstraIcon("circle-x") }
-                                .buttonStyle(.plain).accessibilityLabel("Clear search")
-                        }
-                    }.astraField()
-                    if canReload {
-                        Button("Reload Codex…") { model.show(.reload) }
-                            .help("Reload MCP configuration for all threads on the connected Codex app server.")
-                            .disabled(model.busy)
+                HStack {
+                    AstraIcon("search").foregroundStyle(AstraStyle.muted)
+                    TextField("Search servers or tools", text: $model.search)
+                        .accessibilityIdentifier("mcp-search")
+                    if !model.search.isEmpty {
+                        Button { model.search = "" } label: { AstraIcon("circle-x") }
+                            .buttonStyle(.plain).accessibilityLabel("Clear search")
                     }
-                }
+                }.astraField()
                 if visible.isEmpty { note("No matching servers or tools.") }
                 LazyVStack(spacing: 10) {
                     ForEach(visible, id: \.self) { index in
@@ -125,11 +110,11 @@ struct MCPSettingsPane: View {
                 VStack(spacing: 8) {
                     AstraIcon("network", size: 28)
                     Text("No servers found").fontWeight(.semibold)
-                    note("Add a local command or a server URL to make its tools available to your agents.")
+                    note("Add a local command or a server URL for this workspace.")
                 }.frame(maxWidth: .infinity).padding(24).astraCard()
             }
             if model.inventory != nil {
-                note("New agents inherit their provider settings. Existing coordinators and workers may need a restart.")
+                note("New sessions can use saved servers when supported by the provider. Existing sessions keep their current settings.")
             }
         }
     }
@@ -140,7 +125,7 @@ struct MCPSettingsPane: View {
         case .add:
             title("Add MCP server")
             ScrollView { MCPServerForm(draft: $model.draft) }
-            controls("Review")
+            controls("Review", reviewing: true)
         case .confirmAdd(let draft):
             // SwiftUI may still render disclosure rows after the editable draft has been cleared.
             // Render and submit the same immutable snapshot, including repeated argument values.
@@ -174,12 +159,11 @@ struct MCPSettingsPane: View {
                         }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
                     }
                     let names = draft.providers.map(\.displayName).formatted()
-                    Text("Add to \(names) for your user account?").fontWeight(.medium)
-                    Text("This includes the main agent, coordinators, workers and future sessions, even outside Multplx.")
+                    Text("Add to \(names) for this workspace?").fontWeight(.medium)
+                    Text("These settings apply only to agents using this workspace’s private provider profiles.")
                     Text(draft.remote
                          ? "Only add servers you trust. The server receives data your agents send when using its tools."
                          : "Only add commands you trust. Providers can run this command with your account’s access.")
-                    reloadNote(draft.providers.map(\.rawValue))
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             controls("Add server", back: true)
@@ -189,18 +173,10 @@ struct MCPSettingsPane: View {
                 VStack(alignment: .leading, spacing: 14) {
                     Text("Remove \(server.name) from \(server.harnesses.map(\.name).formatted())?")
                         .fontWeight(.semibold)
-                    Text("This removes the Multplx configuration for your user account, including sessions outside Multplx.")
-                    reloadNote(server.harnesses.map(\.harness))
+                    Text("This removes the saved server from this workspace’s private provider profiles.")
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             controls("Remove server")
-        case .reload:
-            title("Reload Codex")
-            ScrollView {
-                Text("Reload MCP settings for all threads on the connected Codex app server? This can start newly configured commands and contact remote servers.")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            controls("Reload Codex")
         }
     }
 
@@ -216,20 +192,7 @@ struct MCPSettingsPane: View {
         }.font(.system(size: 13, design: .monospaced))
     }
 
-    private func reloadNote(_ targets: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if targets.contains("codex") {
-                note("When available, Codex reloads MCP settings for all threads on the connected app server. This can start other commands or contact remote servers.")
-            }
-            if targets.contains("pi") {
-                note(canReloadPi ? "Pi can apply servers added in this session. Use /reload in Pi for older entries."
-                    : "Compatible Pi sessions can apply new servers. Otherwise, use /reload in Pi.")
-            }
-            note("Running sessions may require a restart or provider approval.")
-        }
-    }
-
-    private func controls(_ action: String, back: Bool = false) -> some View {
+    private func controls(_ action: String, back: Bool = false, reviewing: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             error
             HStack {
@@ -237,7 +200,11 @@ struct MCPSettingsPane: View {
                 Spacer()
                 if model.busy { ProgressView().controlSize(.small) }
                 if back { Button("Edit") { model.show(.add) } }
-                Button(action, action: submit).buttonStyle(AstraButtonStyle(primary: true))
+                Button(action) {
+                    if reviewing { model.review() }
+                    else { Task { await model.confirm(host: host) } }
+                }.buttonStyle(AstraButtonStyle(primary: true))
+                    .id(action)
                     .accessibilityIdentifier("mcp-submit")
             }
         }.disabled(model.busy)
