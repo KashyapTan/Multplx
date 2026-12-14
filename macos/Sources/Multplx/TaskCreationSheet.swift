@@ -1,0 +1,263 @@
+import SwiftUI
+
+struct TaskCreationButton: View {
+    @Environment(NativeHostStore.self) private var host
+    @State private var presenting = false
+
+    var body: some View {
+        Button("New Task", systemImage: "plus") { presenting = true }
+            .accessibilityIdentifier("taskCreation.open")
+            .sheet(isPresented: $presenting) { TaskCreationSheet().environment(host) }
+    }
+}
+
+@MainActor
+struct TaskCreationSheet: View {
+    @Environment(NativeHostStore.self) private var host
+    @Environment(\.dismiss) private var dismiss
+    @State private var model = TaskCreationModel()
+    @State private var selectedID: String?
+    @State private var confirmDiscard = false
+    @State private var confirmClose = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 15) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(model.selectedRequest == nil ? "New Task" : "Task delivery").font(.title2.bold())
+                    Text("Main chat · \(host.snapshot?.main?.name ?? "Orchestrator")")
+                        .foregroundStyle(AstraStyle.muted).lineLimit(1)
+                }
+                Spacer()
+                if !model.pending.isEmpty, model.receipt == nil {
+                    Menu("Check delivery (\(model.pending.count))") {
+                        ForEach(model.pending) { batch in
+                            Button(batch.items.first?.title ?? "Tasks") { model.show(batch.id) }
+                        }
+                    }.fixedSize().disabled(model.sending)
+                }
+            }
+            Divider()
+            if let batch = model.displayed, let snapshot = host.snapshot {
+                if model.selectedRequest != nil {
+                    delivery(batch, snapshot)
+                } else if let item = batch.items.first(where: { $0.id == selectedID }) ?? batch.items.first {
+                    editor(batch, item, snapshot)
+                }
+            } else {
+                ContentUnavailableView("New Task unavailable", systemImage: "exclamationmark.triangle",
+                    description: Text(host.problem?.message ?? "Waiting for the workspace."))
+            }
+            if let message = model.storageProblem ?? model.problem {
+                Text(message).foregroundStyle(.red).lineLimit(3).help(message).textSelection(.enabled)
+            }
+            Divider()
+            footer
+        }
+        .padding(22).frame(width: 660, height: 570).astraPanel()
+        .interactiveDismissDisabled()
+        .task(id: host.snapshot?.homeID) { model.open(host) }
+        .confirmationDialog("Discard this draft?", isPresented: $confirmDiscard) {
+            Button("Discard Draft", role: .destructive) {
+                if let snapshot = host.snapshot { model.discardDraft(snapshot) }
+            }
+        }
+        .confirmationDialog("Close without saving your latest changes?", isPresented: $confirmClose) {
+            Button("Close Without Saving", role: .destructive) { dismiss() }
+        }
+    }
+
+    private func editor(_ batch: TaskCreationBatch, _ item: TaskCreationItem, _ snapshot: NativeHostSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                if batch.items.count > 1 {
+                    Menu {
+                        ForEach(Array(batch.items.enumerated()), id: \.element.id) { i, entry in
+                            Button("\(i + 1) · \(entry.title)") { selectedID = entry.id }
+                        }
+                    } label: {
+                        Text("Task \((batch.items.firstIndex(of: item) ?? 0) + 1) of \(batch.items.count)")
+                    }.fixedSize()
+                    Button("Remove", role: .destructive) {
+                        var next = batch
+                        next.items.removeAll { $0.id == item.id }
+                        selectedID = nil
+                        model.edit(next)
+                    }
+                } else {
+                    Text("Assignment").font(.headline)
+                }
+                Spacer()
+                Button("Duplicate", systemImage: "plus.square.on.square") {
+                    var copy = item
+                    copy.id = UUID().uuidString
+                    copy.name = "\(item.title) \(batch.items.count + 1)"
+                    append(copy)
+                }
+                Button("Add Task", systemImage: "plus") { append(TaskCreationItem(projectID: item.projectID, provider: item.provider, model: item.model)) }
+                    .accessibilityIdentifier("taskCreation.add")
+            }
+            ScrollView {
+                TaskCreationEditor(item: Binding(get: {
+                    model.draft?.items.first { $0.id == item.id } ?? item
+                }, set: { value in
+                    guard var current = model.draft, let i = current.items.firstIndex(where: { $0.id == value.id })
+                    else { return }
+                    current.items[i] = value
+                    model.edit(current)
+                }), snapshot: snapshot).id(item.id)
+            }.scrollBounceBehavior(.basedOnSize)
+            if let issue = model.issue(host) {
+                HStack {
+                    Text(issue).lineLimit(2).help(issue).foregroundStyle(AstraStyle.muted)
+                    if let main = snapshot.main, batch.target != main.target, host.isReady {
+                        Button("Use Current Main Chat") { model.review(main.target) }
+                    }
+                }
+            }
+        }
+    }
+
+    private func append(_ item: TaskCreationItem) {
+        guard var current = model.draft else { return }
+        current.items.append(item)
+        model.edit(current)
+        selectedID = item.id
+    }
+
+    private var deliveryStatus: String {
+        if model.checking { return "Checking delivery…" }
+        if model.sending { return "Sending…" }
+        return model.receipt == nil ? "Delivery unconfirmed" : "Saved"
+    }
+
+    private func delivery(_ batch: TaskCreationBatch, _ snapshot: NativeHostSnapshot) -> some View {
+        VStack(alignment: .leading) {
+            HStack {
+                if model.sending { ProgressView().controlSize(.small) }
+                Text(deliveryStatus)
+                    .font(.headline).accessibilityIdentifier("taskCreation.receipt")
+            }
+            Text(model.receipt == nil ? "Your original request is saved locally." :
+                 "Open Tasks to follow each assignment. Saved confirms intake only.")
+                .foregroundStyle(AstraStyle.muted)
+            ScrollView {
+                VStack(spacing: 9) {
+                    ForEach(batch.items) { item in
+                        let agent = model.receipt != nil && host.isReady ? batch.observation(for: item, in: snapshot) : nil
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(item.title).font(.headline).lineLimit(2)
+                                Spacer()
+                                Text(agent?.state.capitalized ?? (model.receipt == nil ? "Unconfirmed" : "Saved"))
+                            }
+                            Text("\(item.role.rawValue.capitalized) · \(agent?.provider ?? (item.provider.isEmpty ? "Role default" : item.provider)) · Requested \(agent?.requestedModel ?? (item.model.isEmpty ? "default" : item.model)) · Actual \(agent?.actualModel ?? "unverified")")
+                                .font(.callout).foregroundStyle(AstraStyle.muted)
+                            DisclosureGroup("Brief and task ID") {
+                                Text(item.text).textSelection(.enabled)
+                                Text(item.id).font(.caption.monospaced()).textSelection(.enabled)
+                            }
+                        }.padding(12).astraCard()
+                    }
+                }
+            }
+        }
+    }
+
+    private var footer: some View {
+        HStack {
+            if !host.isReady || model.displayed == nil {
+                Button("Reconnect") { Task { await host.refresh(); model.open(host) } }
+            } else if model.selectedRequest == nil {
+                Button("Discard Draft", role: .destructive) { confirmDiscard = true }
+            } else if model.receipt == nil {
+                Button("Back to Draft") { model.show(nil) }
+            }
+            Spacer()
+            Button(model.selectedRequest != nil || model.draft == nil ? "Done" : "Save & Close") {
+                if model.finish() { dismiss() } else { confirmClose = true }
+            }.keyboardShortcut(.cancelAction).accessibilityIdentifier("taskCreation.done")
+            if model.selectedRequest == nil, let draft = model.draft {
+                Button(draft.items.count == 1 ? "Create Task" : "Create \(draft.items.count) Tasks") {
+                    Task { await model.submit(host) }
+                }.keyboardShortcut(.return, modifiers: .command)
+                    .disabled(model.issue(host) != nil || model.storageProblem != nil)
+                    .accessibilityIdentifier("taskCreation.submit")
+                    .buttonStyle(AstraButtonStyle(primary: true))
+            } else if model.selectedRequest != nil, model.receipt == nil {
+                Button("Check Receipt") { Task { await model.inspect(host) } }
+                    .accessibilityIdentifier("taskCreation.inspect")
+            }
+        }.disabled(model.sending)
+    }
+}
+
+private struct TaskCreationEditor: View {
+    @Binding var item: TaskCreationItem
+    let snapshot: NativeHostSnapshot
+    @FocusState private var writing: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            TextField("Name (optional)", text: $item.name).astraField()
+                .accessibilityIdentifier("taskCreation.name")
+            TextEditor(text: $item.text).scrollContentBackground(.hidden)
+                .focused($writing).frame(minHeight: 104).padding(8).astraCard()
+                .accessibilityLabel("Brief").accessibilityIdentifier("taskCreation.brief")
+                .overlay(alignment: .topLeading) {
+                    if item.text.isEmpty {
+                        Text("What should the agent do?").foregroundStyle(.secondary)
+                            .padding(.horizontal, 13).padding(.vertical, 9).allowsHitTesting(false)
+                    }
+                }
+            HStack {
+                Picker("Role", selection: $item.role) {
+                    ForEach(TaskCreationRole.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                }.accessibilityIdentifier("taskCreation.role")
+                    .onChange(of: item.role) { if item.role != .researcher { item.holdSeconds = 0 } }
+                Picker("Project", selection: $item.projectID) {
+                    Text("No project").tag(String?.none)
+                    ForEach(snapshot.projects) { project in
+                        Text("\(project.name) · \(project.path)").tag(Optional(project.id))
+                    }
+                    if let id = item.projectID, !snapshot.projects.contains(where: { $0.id == id }) {
+                        Text("Unavailable").tag(Optional(id))
+                    }
+                }.accessibilityIdentifier("taskCreation.project")
+            }
+            if let project = snapshot.projects.first(where: { $0.id == item.projectID }) {
+                Text("\(project.path) · Uses the latest commit. Uncommitted changes stay in place.")
+                    .font(.callout).foregroundStyle(AstraStyle.muted).textSelection(.enabled)
+            }
+            HStack {
+                Picker("Provider", selection: $item.provider) {
+                    Text("Role default").tag("")
+                    ForEach(snapshot.providers) { provider in
+                        Text(provider.id.capitalized).tag(provider.id)
+                            .disabled(provider.state != "connected" || provider.models.isEmpty)
+                    }
+                }.accessibilityIdentifier("taskCreation.provider")
+                    .onChange(of: item.provider) {
+                        item.model = snapshot.providers.first { $0.id == item.provider }?.models.first ?? ""
+                    }
+                Picker("Model", selection: $item.model) {
+                    Text("Default").tag("")
+                    ForEach(snapshot.providers.first { $0.id == item.provider }?.models ?? [], id: \.self) {
+                        Text($0).tag($0)
+                    }
+                }.disabled(item.provider.isEmpty).accessibilityIdentifier("taskCreation.model")
+            }
+            if item.role == .researcher {
+                HStack {
+                    Text("Timed wait")
+                    TextField("Seconds", value: $item.holdSeconds, format: .number.grouping(.never))
+                        .frame(width: 76).accessibilityIdentifier("taskCreation.wait")
+                    Stepper("Adjust by 30 seconds", value: $item.holdSeconds, in: 0...86_400, step: 30).labelsHidden()
+                    Text(item.holdSeconds == 0 ? "seconds · Off" : "seconds after acknowledgement")
+                        .foregroundStyle(AstraStyle.muted)
+                }
+            }
+            Text("Use Chat to include attachments.").font(.callout).foregroundStyle(AstraStyle.muted)
+        }.pickerStyle(.menu).padding(2).onAppear { writing = true }
+    }
+}
