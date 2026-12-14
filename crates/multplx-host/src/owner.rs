@@ -315,6 +315,16 @@ impl Guard {
     }
 
     pub fn send(&mut self, line: &[u8]) -> io::Result<()> {
+        self.send_line(b'+', line)
+    }
+
+    /// Only for a driver-authorized interrupt of the current exact turn
+    /// and its ordered, same-thread stop confirmations. Never for a prompt.
+    pub fn send_stop(&mut self, line: &[u8]) -> io::Result<()> {
+        self.send_line(b'-', line)
+    }
+
+    fn send_line(&mut self, kind: u8, line: &[u8]) -> io::Result<()> {
         if !self.ready || self.input_closed {
             return Err(ErrorKind::PermissionDenied.into());
         }
@@ -322,7 +332,7 @@ impl Guard {
             return Err(ErrorKind::InvalidInput.into());
         }
         let mut command = Vec::with_capacity(line.len() + 1);
-        command.push(b'+');
+        command.push(kind);
         command.extend_from_slice(line);
         self.command(&command)
     }

@@ -110,6 +110,10 @@ fn owner_loss() {
             wait_file(Path::new("release"));
             fs::write("escaped-done", b"").unwrap();
         }
+        Ok("echo") => {
+            println!("peer-ready");
+            io::copy(&mut io::stdin(), &mut io::stdout()).unwrap();
+        }
         Ok("huge") => {
             println!("peer-ready");
             io::stdout().write_all(&vec![b'x'; MAX + 1]).unwrap();
@@ -295,4 +299,58 @@ fn changing_the_installation_fences_input_without_signalling_the_owned_peer() {
     let exit = guard.stop().unwrap();
     assert_eq!(exit.code, Some(0));
     assert!(!exit.escalated);
+}
+
+#[test]
+fn moved_binary_can_only_interrupt_and_confirm_the_same_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("provider");
+    fs::copy(env::current_exe().unwrap(), &image).unwrap();
+    let mut cmd = Command::new(&image);
+    cmd.current_dir(dir.path())
+        .env_clear()
+        .env("MULTPLX_GUARD_TEST_ROLE", "echo")
+        .args(["--exact", "owner_loss", "--nocapture", "--quiet"]);
+    let digest = format!("{:x}", Sha256::digest(fs::read(&image).unwrap()));
+    let mut guard = Guard::spawn_verified(binary(), cmd, &digest).unwrap();
+    guard.ready().unwrap();
+    assert!((0..6).any(|_| guard.recv(TIMEOUT).unwrap().unwrap() == b"peer-ready"));
+    guard.send(b"before").unwrap();
+    assert_eq!(guard.recv(TIMEOUT).unwrap().unwrap(), b"before");
+    let initial = guard.proof().clone();
+    fs::rename(&image, dir.path().join("moved")).unwrap();
+    fs::copy("/bin/echo", &image).unwrap();
+    let interrupt = br#"{"id":1,"method":"turn/interrupt","params":{"threadId":"s","turnId":"t"}}"#;
+    let read = br#"{"id":2,"method":"thread/read","params":{"threadId":"s"}}"#;
+    let queue = br#"{"id":3,"method":"thread/queue/list","params":{"threadId":"s"}}"#;
+    let background =
+        br#"{"id":4,"method":"thread/backgroundTerminals/list","params":{"threadId":"s"}}"#;
+    assert!(guard.send(interrupt).is_err());
+    assert!(guard.send_stop(read).is_err());
+    assert!(
+        guard
+            .send_stop(br#"{"id":1,"method":"turn/start","params":{"threadId":"s","turnId":"t"}}"#)
+            .is_err()
+    );
+    assert!(guard.send_stop(br#"{"id":1,"method":"turn/interrupt","params":{"threadId":"s","turnId":"t","input":"unsafe"}}"#).is_err());
+    guard.send_stop(interrupt).unwrap();
+    assert!(guard.send_stop(interrupt).is_err());
+    assert!(guard.send_stop(queue).is_err());
+    assert!(
+        guard
+            .send_stop(br#"{"id":2,"method":"thread/read","params":{"threadId":"wrong"}}"#)
+            .is_err()
+    );
+    guard.send_stop(read).unwrap();
+    guard.send_stop(queue).unwrap();
+    guard.send_stop(background).unwrap();
+    assert!(guard.send_stop(read).is_err());
+    assert!(guard.send(b"new effect").is_err());
+    for frame in [interrupt.as_slice(), read, queue, background] {
+        assert_eq!(guard.recv(TIMEOUT).unwrap().unwrap(), frame);
+    }
+    assert!(guard.recv(Duration::from_millis(20)).unwrap().is_none());
+    let exit = guard.stop().unwrap();
+    assert_eq!(exit.process, initial);
+    assert_eq!(exit.code, Some(0));
 }

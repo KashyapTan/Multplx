@@ -53,9 +53,84 @@ fn same_file(before: &fs::Metadata, after: &fs::Metadata) -> bool {
         && before.len() == after.len()
 }
 
+// Only the driver can select this channel, after authorizing the exact
+// active turn. Do not allow arbitrary protocol traffic under stop authority.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Control {
+    #[serde(rename = "id")]
+    _id: u64,
+    method: String,
+    params: StopTarget,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct StopTarget {
+    thread_id: String,
+    turn_id: Option<String>,
+}
+
+#[derive(Default)]
+struct StopSequence(Option<(String, usize)>);
+
+impl StopSequence {
+    fn accept(&mut self, line: &[u8]) -> bool {
+        const CHECKS: [&str; 3] = [
+            "thread/read",
+            "thread/queue/list",
+            "thread/backgroundTerminals/list",
+        ];
+        let Ok(Control { method, params, .. }) = serde_json::from_slice(line) else {
+            return false;
+        };
+        match &mut self.0 {
+            None if method == "turn/interrupt"
+                && !params.thread_id.is_empty()
+                && params.turn_id.as_ref().is_some_and(|turn| !turn.is_empty()) =>
+            {
+                self.0 = Some((params.thread_id, 0));
+            }
+            Some((thread, step))
+                if method == CHECKS[*step]
+                    && *thread == params.thread_id
+                    && params.turn_id.is_none() =>
+            {
+                *step += 1;
+                if *step == CHECKS.len() {
+                    self.0 = None;
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+// On macOS proc_pidpath follows a renamed executable. Only an interrupt
+// may tolerate that path change. Both kernel birth and the observed image
+// must still agree with the original held file. Never execute or signal by
+// this path. A missing or ambiguous observation leaves the request fenced.
+#[cfg(target_os = "macos")]
+fn moved_image(expected: &str, current: &str, pinned: &fs::Metadata) -> bool {
+    fn split(marker: &str) -> Option<(&str, &str)> {
+        marker
+            .strip_prefix("launch-executable-v1=macos:")?
+            .split_once(':')
+    }
+    let (Some((before, _)), Some((now, path))) = (split(expected), split(current)) else {
+        return false;
+    };
+    before == now
+        && path.starts_with('/')
+        && fs::metadata(path)
+            .is_ok_and(|image| image.dev() == pinned.dev() && image.ino() == pinned.ino())
+}
+
 struct Pinned {
     child: Child,
     image: fs::Metadata,
+    image_handle: File,
 }
 
 impl Pinned {
@@ -91,6 +166,7 @@ impl Pinned {
         let result = Self {
             child,
             image: before,
+            image_handle: file,
         };
         if !same_file(&result.image, &fs::metadata(&launch.executable)?) {
             return Err(ErrorKind::PermissionDenied.into());
@@ -99,13 +175,33 @@ impl Pinned {
         Ok(result)
     }
 
-    fn verify(&mut self, expected: &str) -> io::Result<()> {
+    fn verify(&mut self, expected: &str, stopping_moved: bool) -> io::Result<()> {
         let pid = Pid::from_child(&self.child);
         if self.child.try_wait()?.is_some()
-            || lifetime(self.child.id())? != expected
             || getpgid(Some(pid))? != pid
             || getsid(Some(pid))? != rustix::process::getpid()
         {
+            return Err(ErrorKind::NotConnected.into());
+        }
+        let current = lifetime(self.child.id())?;
+        if stopping_moved {
+            let pinned = self.image_handle.metadata()?;
+            // Renaming changes ctime, but must not change file contents.
+            if self.image.len() != pinned.len()
+                || self.image.mtime() != pinned.mtime()
+                || self.image.mtime_nsec() != pinned.mtime_nsec()
+            {
+                return Err(ErrorKind::NotConnected.into());
+            }
+            #[cfg(target_os = "macos")]
+            if moved_image(expected, &current, &pinned) {
+                return Ok(());
+            }
+            #[cfg(target_os = "macos")]
+            return Err(ErrorKind::NotConnected.into());
+        }
+        // Linux markers include both the start tick and image dev/inode.
+        if current != expected {
             return Err(ErrorKind::NotConnected.into());
         }
         Ok(())
@@ -147,6 +243,7 @@ impl Pinned {
     ) -> io::Result<(ExitStatus, bool)> {
         let mut ready = false;
         let mut changed = false;
+        let mut stopping = StopSequence::default();
         loop {
             if let Some(status) = self.child.try_wait()? {
                 return Ok((status, false));
@@ -160,18 +257,20 @@ impl Pinned {
             // A moved or upgraded binary never inherits the prior route.
             // Keep observing the existing child, and allow explicit EOF stop,
             // but fence new submissions until the host reconciles the update.
-            if changed
-                || !fs::metadata(&proof.executable).is_ok_and(|now| same_file(&self.image, &now))
+            changed |=
+                !fs::metadata(&proof.executable).is_ok_and(|now| same_file(&self.image, &now));
+            let stop = request.starts_with(b"-");
+            if (changed && !stop)
+                || self.verify(&proof.child_lifetime, changed && stop).is_err()
+                || (stop && !stopping.accept(&request[1..]))
             {
-                changed = true;
                 receipt(Receipt::Changed)?;
                 continue;
             }
-            self.verify(&proof.child_lifetime)?;
             match request.as_slice() {
                 b"!" if !ready => ready = true,
                 b"." if ready && self.child.stdin.is_some() => drop(self.child.stdin.take()),
-                [b'+', line @ ..] if ready && line.len() <= MAX => {
+                [b'+' | b'-', line @ ..] if ready && line.len() <= MAX => {
                     let stdin = self.child.stdin.as_ref().ok_or(ErrorKind::BrokenPipe)?;
                     let deadline = Instant::now() + COMMAND / 2;
                     send(stdin, line, deadline)?;
@@ -221,7 +320,7 @@ pub(super) fn serve() -> io::Result<()> {
     launch.validate()?;
     let mut pinned = Pinned::spawn(&launch)?;
     let child_lifetime = lifetime(pinned.child.id())?;
-    pinned.verify(&child_lifetime)?;
+    pinned.verify(&child_lifetime, false)?;
     let proof = ProcessProof {
         guard_pid: process::id(),
         guard_lifetime,
@@ -253,4 +352,39 @@ pub(super) fn serve() -> io::Result<()> {
         escalated,
         output_closed,
     }))
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn moved_image_requires_original_kernel_birth_and_pinned_inode() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("old");
+    let moved = dir.path().join("moved:name");
+    fs::write(&original, b"peer").unwrap();
+    let pinned = File::open(&original).unwrap();
+    let marker = |birth: &str, path: &std::path::Path| {
+        format!("launch-executable-v1=macos:{birth}:{}", path.display())
+    };
+    let expected = marker("1.000001", &original);
+    fs::rename(&original, &moved).unwrap();
+    fs::write(&original, b"peer").unwrap();
+    let metadata = pinned.metadata().unwrap();
+    assert!(moved_image(
+        &expected,
+        &marker("1.000001", &moved),
+        &metadata
+    ));
+    assert!(!moved_image(
+        &expected,
+        &marker("2.000001", &moved),
+        &metadata
+    ));
+    assert!(!moved_image(&expected, &expected, &metadata));
+    assert!(!moved_image(&expected, "unknown", &metadata));
+    fs::remove_file(&moved).unwrap();
+    assert!(!moved_image(
+        &expected,
+        &marker("1.000001", &moved),
+        &metadata
+    ));
 }
