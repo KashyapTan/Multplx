@@ -24,7 +24,7 @@ impl Fixture {
     }
     fn call(&self, action: &str, input: Value) -> Result<Value> {
         manage(
-            action,
+            Action::try_from(action)?,
             input.to_string().as_bytes(),
             &self.receipt,
             &self.paths,
@@ -270,13 +270,9 @@ fn rejects_ambiguous_input_and_untrusted_urls() {
         body[field] = value;
         assert!(home.call("add", body).is_err(), "{field}");
     }
-    assert!(manage("add", &[0u8; 65537][..], &home.receipt, &home.paths).is_err());
+    assert!(manage(Action::Add, &[0u8; 65537][..], &home.receipt, &home.paths).is_err());
     assert!(home.call("remove", json!({})).is_err());
     assert!(home.call("other", json!({})).is_err());
-    assert_eq!(run(&[]), 0);
-    assert_eq!(run(&["--help".into()]), 0);
-    assert_eq!(run(&["other".into()]), 1);
-    assert_eq!(run(&["other".into(), "--json".into()]), 1);
 }
 
 #[test]

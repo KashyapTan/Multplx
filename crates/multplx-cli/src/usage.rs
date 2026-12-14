@@ -1,20 +1,8 @@
-//! Local provider telemetry. Only aggregates leave the process. Never log
-//! source records, paths, model identifiers or parse errors.
-mod ingest;
-mod rates;
-mod records;
-#[cfg(test)]
-mod tests;
-
+//! Compatibility adapter for the shared aggregate usage reader.
 use clap::Parser;
-use serde::Serialize;
-use std::{
-    collections::{BTreeMap, HashMap},
-    ffi::OsString,
-    path::PathBuf,
-};
-use time::{Date, OffsetDateTime};
-
+use multplx_core::usage::{cursor_export, report};
+use std::{ffi::OsString, path::PathBuf};
+use time::OffsetDateTime;
 #[derive(Parser)]
 #[command(
     name = "mx usage",
@@ -58,16 +46,13 @@ fn run_with(args: &[OsString], path: impl Fn(&str) -> Option<PathBuf>) -> i32 {
     };
     let now = OffsetDateTime::now_utc();
     let report = if opts.cursor_only {
-        let mut scan = Scan::new("cursor", opts.days, now);
-        if !path("MX_USAGE_CURSOR_CSV").is_some_and(|file| scan.selected_cursor(&file).is_ok()) {
+        let Some(report) =
+            path("MX_USAGE_CURSOR_CSV").and_then(|file| cursor_export(opts.days, now, &file).ok())
+        else {
             eprintln!("Choose a readable Cursor usage CSV with dated token rows, up to 16 MiB.");
             return 1;
-        }
-        Report {
-            generated_at: now.unix_timestamp(),
-            days: opts.days,
-            providers: vec![scan.finish("Cursor usage export")],
-        }
+        };
+        report
     } else {
         report(opts.days, now, |name, default| {
             path(name)
@@ -86,255 +71,75 @@ fn run_with(args: &[OsString], path: impl Fn(&str) -> Option<PathBuf>) -> i32 {
     0
 }
 
-#[derive(Serialize)]
-struct Report {
-    generated_at: i64,
-    days: u16,
-    providers: Vec<Provider>,
-}
-
-#[derive(Serialize)]
-struct Provider {
-    id: &'static str,
-    source: &'static str,
-    status: &'static str,
-    note: String,
-    plan: Option<&'static str>,
-    observed_at: Option<i64>,
-    has_tools: bool,
-    has_tokens: bool,
-    limits: Vec<Limit>,
-    daily: Vec<Day>,
-}
-
-#[derive(Serialize)]
-struct Limit {
-    window_minutes: u64,
-    used_percent: f64,
-    resets_at: Option<i64>,
-    observed_at: i64,
-}
-
-#[derive(Default, Serialize)]
-struct Day {
-    date: String,
-    input_tokens: u64,
-    output_tokens: u64,
-    cache_read_tokens: u64,
-    cache_write_tokens: u64,
-    total_tokens: u64,
-    estimated_usd: Option<f64>,
-    reported_usd: Option<f64>,
-    unpriced_tokens: u64,
-    tools: u64,
-}
-
-impl Report {
-    fn text(&self) -> String {
-        use std::fmt::Write;
-        let usd = |cost: Option<f64>| cost.map_or_else(|| "—".into(), |x| format!("${:.4}", x));
-        let mut out = String::from(
-            "Local history · UTC · API equivalents and reported usage are not invoices\n",
-        );
-        for p in &self.providers {
-            let _ = writeln!(
-                out,
-                "\n{} · {} · {}\n{}",
-                p.source,
-                p.plan.unwrap_or("plan unknown"),
-                p.status,
-                p.note
-            );
-            for l in &p.limits {
-                let _ = writeln!(
-                    out,
-                    "{} min · {}% used · observed {} · reset {} (Unix seconds)",
-                    l.window_minutes,
-                    l.used_percent,
-                    l.observed_at,
-                    l.resets_at
-                        .map_or_else(|| "unknown".into(), |v| v.to_string())
-                );
-            }
-            if !p.daily.is_empty() {
-                out.push_str("Date        Tokens  Unpriced  API estimate  Reported  Tool calls\n");
-            }
-            for d in &p.daily {
-                let _ = writeln!(
-                    out,
-                    "{}  {}  {}  {}  {}  {}",
-                    d.date,
-                    d.total_tokens,
-                    d.unpriced_tokens,
-                    usd(d.estimated_usd),
-                    usd(d.reported_usd),
-                    if p.has_tools {
-                        d.tools.to_string()
-                    } else {
-                        "—".into()
-                    }
-                );
-            }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::symlink};
+    use tempfile::tempdir;
+    #[test]
+    fn arguments() {
+        assert_eq!(run(&["--help".into()]), 0);
+        for d in ["0", "366", "-2", "x"] {
+            assert_eq!(run(&["--days".into(), d.into()]), 2);
         }
-        out
-    }
-}
-
-fn report(days: u16, now: OffsetDateTime, root: impl Fn(&str, &str) -> PathBuf) -> Report {
-    let mut providers = Vec::new();
-    for (id, source, home) in [
-        ("codex", "Codex session logs", root("CODEX_HOME", ".codex")),
-        (
-            "claude",
-            "Claude Code session logs",
-            root("CLAUDE_CONFIG_DIR", ".claude"),
-        ),
-        (
-            "cursor",
-            "Cursor usage export",
-            root("CURSOR_CONFIG_DIR", ".cursor"),
-        ),
-        (
-            "pi",
-            "Pi session logs",
-            root("PI_CODING_AGENT_DIR", ".pi/agent"),
-        ),
-    ] {
-        let mut scan = Scan::new(id, days, now);
-        scan.read(&home);
-        providers.push(scan.finish(source));
-    }
-    Report {
-        generated_at: now.unix_timestamp(),
-        days,
-        providers,
-    }
-}
-
-struct Scan {
-    id: &'static str,
-    start: OffsetDateTime,
-    now: OffsetDateTime,
-    partial: bool,
-    latest_limit: Option<OffsetDateTime>,
-    valid_export: bool,
-    observed_at: Option<i64>,
-    plan: Option<&'static str>,
-    limits: Vec<Limit>,
-    events: BTreeMap<String, Event>,
-    codex_counters: HashMap<(String, u64), String>,
-}
-
-#[derive(Default, Copy, Clone)]
-struct Tokens {
-    input: u64,
-    output: u64,
-    read: u64,
-    write: u64,
-}
-
-impl Tokens {
-    fn total(self) -> u64 {
-        self.input + self.output + self.read + self.write
-    }
-}
-
-struct Event {
-    at: OffsetDateTime,
-    tokens: Tokens,
-    reported: Option<f64>,
-    estimated: Option<f64>,
-    tools: u64,
-}
-
-impl Scan {
-    fn new(id: &'static str, days: u16, now: OffsetDateTime) -> Self {
-        Self {
-            id,
-            start: (now.date() - time::Duration::days(i64::from(days) - 1))
-                .midnight()
-                .assume_utc(),
-            now,
-            partial: false,
-            latest_limit: None,
-            valid_export: false,
-            observed_at: None,
-            plan: None,
-            limits: vec![],
-            events: BTreeMap::new(),
-            codex_counters: HashMap::new(),
-        }
+        let opts = Options::try_parse_from(["usage", "--days", "90", "--json"]).unwrap();
+        assert_eq!(opts.days, 90);
+        assert!(opts.json);
     }
 
-    fn observe(&mut self, at: OffsetDateTime) {
-        self.observed_at = self.observed_at.max(Some(at.unix_timestamp()));
-    }
-
-    fn finish(mut self, source: &'static str) -> Provider {
-        let mut daily = BTreeMap::<Date, Day>::new();
-        for e in std::mem::take(&mut self.events).into_values() {
-            let t = e.tokens;
-            if t.total() == 0 && e.tools == 0 && e.reported.is_none() {
-                continue;
-            }
-            self.observe(e.at);
-            let d = daily.entry(e.at.date()).or_default();
-            d.input_tokens += t.input;
-            d.output_tokens += t.output;
-            d.cache_read_tokens += t.read;
-            d.cache_write_tokens += t.write;
-            d.total_tokens += t.total();
-            d.tools += e.tools;
-            if let Some(cost) = e.reported {
-                *d.reported_usd.get_or_insert(0.) += cost;
-            } else if let Some(cost) = e.estimated {
-                *d.estimated_usd.get_or_insert(0.) += cost;
-            } else {
-                d.unpriced_tokens += t.total();
-            }
-        }
-        let has_tokens = daily.values().any(|d| d.total_tokens > 0);
-        let has_tools = self.id != "cursor" && !daily.is_empty();
-        let mut note = match self.id {
-            "cursor" if daily.is_empty() && self.valid_export => {
-                "No exported events in this period."
-            }
-            "cursor" if daily.is_empty() => "Import a dashboard usage CSV to see Cursor activity.",
-            "cursor" => "Only exported events are included. Cursor exports omit tool calls.",
-            _ if self.observed_at.is_none() => "No recorded usage in this period.",
-            "codex" if !self.limits.is_empty() => {
-                "Limits reflect the last recorded snapshot. Local history may span accounts."
-            }
-            _ => "Local history may span accounts. No subscription limits recorded.",
-        }
-        .to_owned();
-        if self.partial {
-            note.push_str(" Some records could not be included.");
-        }
-        let status = if self.observed_at.is_none() {
-            "unavailable"
-        } else if self.partial || !has_tokens {
-            "partial"
-        } else {
-            "available"
+    #[test]
+    fn cli_uses_only_its_configured_sources() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path();
+        fs::create_dir_all(home.join("custom/sessions")).unwrap();
+        fs::write(
+            home.join("custom/sessions/live.jsonl"),
+            r#"{"type":"turn_context","payload":{"model":"gpt-6.3-astra"}}"#,
+        )
+        .unwrap();
+        let configured = |key: &str| match key {
+            "HOME" => Some(home.to_owned()),
+            "CODEX_HOME" => Some(home.join("custom")),
+            _ => None,
         };
-        Provider {
-            id: self.id,
-            source,
-            status,
-            note,
-            plan: self.plan,
-            observed_at: self.observed_at,
-            has_tools,
-            has_tokens,
-            limits: self.limits,
-            daily: daily
-                .into_iter()
-                .map(|(date, mut d)| {
-                    d.date = date.to_string();
-                    d
-                })
-                .collect(),
-        }
+        assert_eq!(run_with(&["--json".into()], configured), 0);
+        assert_eq!(run_with(&[], configured), 0);
+        assert_eq!(run_with(&[], |_| None), 1);
+    }
+
+    #[test]
+    fn selected_cursor_csv_is_read_once_in_isolation_and_never_copied() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path();
+        let file = home.join("Private name.CSV");
+        let command = || {
+            run_with(
+                &["--cursor-only".into(), "--json".into()],
+                |name| match name {
+                    "HOME" => Some(home.to_owned()),
+                    "MX_USAGE_CURSOR_CSV" => Some(file.clone()),
+                    _ => panic!("unrelated provider read"),
+                },
+            )
+        };
+        assert_eq!(command(), 1);
+        fs::write(&file, "Date,Model\n2025-01-01T00:00:00Z,secret").unwrap();
+        assert_eq!(command(), 1);
+        let data = "Date,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output,Cost\n2025-01-01T00:00:00Z,1,2,3,4,0.01";
+        fs::write(&file, data).unwrap();
+        assert_eq!(command(), 0);
+        assert_eq!(fs::read_to_string(&file).unwrap(), data);
+        assert_eq!(fs::read_dir(home).unwrap().count(), 1);
+        fs::rename(&file, home.join("original.csv")).unwrap();
+        symlink(home.join("original.csv"), &file).unwrap();
+        assert_eq!(command(), 1);
+        assert_eq!(
+            run_with(&["--cursor-only".into()], |name| if name == "HOME" {
+                Some(home.to_owned())
+            } else {
+                Some("relative.csv".into())
+            }),
+            1
+        );
     }
 }

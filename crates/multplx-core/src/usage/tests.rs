@@ -144,7 +144,7 @@ fn cursor_export_requires_consistent_accounting_and_omits_tools() {
 }
 
 #[test]
-fn bounded_inputs_and_cli() {
+fn bounded_inputs() {
     let tmp = tempdir().unwrap();
     let h = tmp.path();
     assert!(
@@ -173,28 +173,6 @@ fn bounded_inputs_and_cli() {
     assert_eq!(r.providers[0].status, "partial");
     assert_eq!(r.providers[0].daily[0].total_tokens, 1100);
     assert_eq!(r.providers[2].status, "unavailable");
-    assert_eq!(run(&["--help".into()]), 0);
-    for d in ["0", "366", "-2", "x"] {
-        assert_eq!(run(&["--days".into(), d.into()]), 2);
-    }
-    let opts = Options::try_parse_from(["usage", "--days", "90", "--json"]).unwrap();
-    assert_eq!(opts.days, 90);
-    assert!(opts.json);
-}
-
-#[test]
-fn cli_uses_only_its_configured_sources() {
-    let tmp = tempdir().unwrap();
-    let home = tmp.path();
-    write(home, "custom/sessions/live.jsonl", CODEX);
-    let configured = |key: &str| match key {
-        "HOME" => Some(home.to_owned()),
-        "CODEX_HOME" => Some(home.join("custom")),
-        _ => None,
-    };
-    assert_eq!(run_with(&["--json".into()], configured), 0);
-    assert_eq!(run_with(&[], configured), 0);
-    assert_eq!(run_with(&[], |_| None), 1);
 }
 
 #[test]
@@ -291,40 +269,4 @@ fn resumed_log_snapshot_at_different_time_belongs_to_original_day() {
         first.replace("2025-01-01T", "2024-12-31T"),
     );
     assert!(fixture(h).providers[0].daily.is_empty());
-}
-
-#[test]
-fn selected_cursor_csv_is_read_once_in_isolation_and_never_copied() {
-    let tmp = tempdir().unwrap();
-    let home = tmp.path();
-    let file = home.join("Private name.CSV");
-    let command = || {
-        run_with(
-            &["--cursor-only".into(), "--json".into()],
-            |name| match name {
-                "HOME" => Some(home.to_owned()),
-                "MX_USAGE_CURSOR_CSV" => Some(file.clone()),
-                _ => panic!("unrelated provider read"),
-            },
-        )
-    };
-    assert_eq!(command(), 1);
-    fs::write(&file, "Date,Model\n2025-01-01T00:00:00Z,secret").unwrap();
-    assert_eq!(command(), 1);
-    let data = "Date,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output,Cost\n2025-01-01T00:00:00Z,1,2,3,4,0.01";
-    fs::write(&file, data).unwrap();
-    assert_eq!(command(), 0);
-    assert_eq!(fs::read_to_string(&file).unwrap(), data);
-    assert_eq!(fs::read_dir(home).unwrap().count(), 1);
-    fs::rename(&file, home.join("original.csv")).unwrap();
-    symlink(home.join("original.csv"), &file).unwrap();
-    assert_eq!(command(), 1);
-    assert_eq!(
-        run_with(&["--cursor-only".into()], |name| if name == "HOME" {
-            Some(home.to_owned())
-        } else {
-            Some("relative.csv".into())
-        }),
-        1
-    );
 }

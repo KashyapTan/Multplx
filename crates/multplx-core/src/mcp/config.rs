@@ -7,13 +7,14 @@ use toml_edit::{DocumentMut, Item, Table};
 
 #[derive(Clone, Copy, Debug, PartialOrd, Ord, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(super) enum Provider {
+pub enum Provider {
     Codex,
     Claude,
     Cursor,
     Pi,
 }
 
+#[cfg(test)]
 pub(super) const PROVIDERS: [Provider; 4] = [
     Provider::Codex,
     Provider::Claude,

@@ -56,6 +56,11 @@ struct Preferences {
     disabled: BTreeSet<String>,
 }
 
+fn private_skill(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.nlink() == 1)
+}
+
 fn optional_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -122,6 +127,7 @@ fn header(path: &Path) -> Result<Header, String> {
 }
 
 struct Scan {
+    private: bool,
     catalog: Catalog,
     seen: BTreeMap<PathBuf, usize>,
     remaining: usize,
@@ -136,6 +142,14 @@ impl Scan {
         project: Option<&Path>,
         providers: &'static [&'static str],
     ) {
+        // App roots must be exact. A provider link or a checkout alias must
+        // never import files from another profile or a different project.
+        if self.private && root.canonicalize().is_ok_and(|path| path != root) {
+            self.catalog
+                .warnings
+                .push("Skipped a linked skill directory".into());
+            return;
+        }
         let directory = match fs::read_dir(root) {
             Ok(entries) => entries,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && !root.is_symlink() => return,
@@ -169,6 +183,10 @@ impl Scan {
                     .push(format!("Cannot resolve {}", path.display()));
                 continue;
             };
+            if self.private && (canonical != path || !private_skill(&canonical)) {
+                self.catalog.warnings.push("Skipped a linked skill".into());
+                continue;
+            }
             if canonical.file_name().is_none_or(|n| n != "SKILL.md") {
                 self.catalog
                     .warnings
@@ -265,7 +283,9 @@ impl Scan {
         );
         self.root(&path.join(".cursor/skills"), source, project, &["cursor"]);
         self.root(&path.join(".codex/skills"), source, project, &["cursor"]);
-        self.root(&path.join(".pi/skills"), source, project, &["pi"]);
+        if !self.private {
+            self.root(&path.join(".pi/skills"), source, project, &["pi"]);
+        }
     }
 }
 
@@ -354,6 +374,31 @@ impl Catalog {
         Ok(catalog)
     }
 
+    /// App-owned profiles only. The desktop app does not inherit global
+    /// configuration, environment overrides or the system-wide catalog.
+    pub fn private(
+        runtime: &Path,
+        home: &Path,
+        projects: &[PathBuf],
+        profiles: &[(&'static str, PathBuf)],
+    ) -> Result<Self, String> {
+        let mut roots = Vec::new();
+        for (provider, dir) in profiles {
+            let providers = match *provider {
+                "codex" => &["codex"][..],
+                "claude" => &["claude"][..],
+                "cursor" => &["cursor"][..],
+                _ => return Err("Unsupported skill profile".into()),
+            };
+            let skills = dir.join("skills");
+            if *provider == "codex" {
+                roots.push((skills.join(".system"), *provider, providers));
+            }
+            roots.push((skills, *provider, providers));
+        }
+        Self::scan_sources(runtime, home, projects, roots, None, true)
+    }
+
     fn scan(
         runtime: &Path,
         home: &Path,
@@ -361,12 +406,24 @@ impl Catalog {
         globals: Vec<(PathBuf, &'static str, &'static [&'static str])>,
         origin: Option<PathBuf>,
     ) -> Result<Self, String> {
+        Self::scan_sources(runtime, home, projects, globals, origin, false)
+    }
+
+    fn scan_sources(
+        runtime: &Path,
+        home: &Path,
+        projects: &[PathBuf],
+        globals: Vec<(PathBuf, &'static str, &'static [&'static str])>,
+        origin: Option<PathBuf>,
+        private: bool,
+    ) -> Result<Self, String> {
         let preferences = optional_file(&home.join(PREFERENCES))?
             .map(|bytes| serde_json::from_slice(&bytes))
             .transpose()
             .map_err(|_| "Invalid config/skills.json. Settings were retained.")?
             .unwrap_or_default();
         let mut scan = Scan {
+            private,
             catalog: Catalog {
                 skills: vec![],
                 warnings: vec![],
@@ -377,9 +434,13 @@ impl Catalog {
             remaining: MAX_ENTRIES,
             origin,
         };
-        scan.local(runtime, "builtin");
+        if private {
+            scan.root(&runtime.join(".agents/skills"), "builtin", None, &[]);
+        } else {
+            scan.local(runtime, "builtin");
+        }
         scan.root(&home.join("config/skills"), "custom", None, &[]);
-        if runtime != home {
+        if !private && runtime != home {
             scan.local(home, "home");
         }
         for (root, source, providers) in globals {

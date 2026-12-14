@@ -5,7 +5,7 @@ use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 
-use multplx_core::filesystem::read_bounded_regular;
+use crate::filesystem::read_bounded_regular;
 use rustix::fs::{CWD, OFlags, RenameFlags, renameat_with};
 use tempfile::NamedTempFile;
 
