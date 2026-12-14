@@ -22,7 +22,7 @@ import Combine
     @Published private(set) var active: ChatHarness?
     @Published private var messages: [ChatHarness: String] = [:]
     private weak var host: NativeHostStore?
-    private let consent: @MainActor (ChatHarness, Bool) async -> Consent
+    private let consent: @MainActor (ChatHarness, Bool, Bool) async -> Consent
     private let open: @MainActor (URL) -> Bool
     private let loginTimeout: Duration
     private var preparation: Task<Void, Never>?
@@ -31,7 +31,7 @@ import Combine
     private var cancelled = false
 
     init(loginTimeout: Duration = .seconds(300),
-         consent: (@MainActor (ChatHarness, Bool) async -> Consent)? = nil,
+         consent: (@MainActor (ChatHarness, Bool, Bool) async -> Consent)? = nil,
          open: @escaping @MainActor (URL) -> Bool = { NSWorkspace.shared.open($0) }) {
         self.loginTimeout = loginTimeout
         self.consent = consent ?? Self.prompt
@@ -69,14 +69,15 @@ import Combine
         if active == nil { messages.removeAll() }
     }
 
-    private static func prompt(_ provider: ChatHarness, acquire: Bool) async -> Consent {
+    private static func prompt(_ provider: ChatHarness, acquire: Bool, update: Bool) async -> Consent {
         guard let window = NSApp.keyWindow else { return .cancel }
         let alert = NSAlert()
-        alert.messageText = "Connect \(provider.displayName)?"
+        alert.messageText = update ? "Update Codex and reconnect?" : "Connect \(provider.displayName)?"
         let intro = acquire
-            ? "Download Codex 0.174.0 for Apple silicon (167 MB) from OpenAI’s GitHub release or select an existing copy. Multplx verifies and stores it privately. "
+            ? "Download Codex \(ProviderDownload.version) for Apple silicon (171 MB) from OpenAI’s GitHub release or select an existing copy. Multplx verifies and stores it privately. "
             : ""
-        alert.informativeText = intro + "Multplx will check the account and available models. If sign-in is needed, it opens in your browser. Your provider’s usage limits and charges apply."
+        let replacement = update ? "This replaces the private copy after workspace checks. Saved sessions may need recovery. " : ""
+        alert.informativeText = intro + replacement + "Multplx will check the account and available models. If sign-in is needed, it opens in your browser. Your provider’s usage limits and charges apply."
         if acquire {
             #if arch(arm64)
             alert.addButton(withTitle: "Download and Connect")
@@ -96,7 +97,7 @@ import Combine
         #endif
         let panel = NSOpenPanel()
         panel.title = "Choose Codex"
-        panel.message = "Select the codex executable in an official macOS package. Multplx checks the package before connecting."
+        panel.message = "Select an official macOS release archive or the codex executable inside its package. Multplx checks the package before connecting."
         panel.prompt = "Verify and Connect"
         panel.canCreateDirectories = false
         panel.allowsMultipleSelection = false
@@ -105,9 +106,20 @@ import Combine
     }
 
     func connect(_ provider: ChatHarness) {
+        prepare(provider, update: false)
+    }
+
+    func updateCodex() {
+        prepare(.codex, update: true)
+    }
+
+    private func prepare(_ provider: ChatHarness, update: Bool) {
         guard active == nil, let host, host.isReady, let target = host.snapshot?.main?.target,
               let original = info(provider) else { return }
-        let acquire = original.state == "missing" || (original.state == "failed" && original.version == nil)
+        if update {
+            guard original.version == "0.174.0", ["installed", "connected", "signed_out"].contains(original.state) else { return }
+        }
+        let acquire = update || original.state == "missing" || (original.state == "failed" && original.version == nil)
         guard acquire ? provider == .codex : ["installed", "signed_out", "failed", "connected"].contains(original.state)
         else { return }
         active = provider
@@ -116,7 +128,7 @@ import Combine
         preparation = Task {
             defer { preparation = nil }
             do {
-                let choice = await consent(provider, acquire)
+                let choice = await consent(provider, acquire, update)
                 guard !cancelled, choice != .cancel else { throw CancellationError() }
                 var download: URL?
                 defer {
@@ -138,7 +150,8 @@ import Combine
                     messages[provider] = "Verifying the provider package…"
                     let receipt: NativeReceipt = try await host.request("adopt_provider",
                         Request(target: target, provider: provider.rawValue, path: path.path))
-                    guard receipt.status == "saved", info(provider)?.state == "installed" else {
+                    guard receipt.status == "saved", info(provider)?.state == "installed",
+                          download == nil || info(provider)?.version == ProviderDownload.version else {
                         throw NativeHostError.stale
                     }
                 }

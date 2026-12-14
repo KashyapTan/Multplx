@@ -166,6 +166,11 @@ struct ModelsPane: View {
                         .accessibilityIdentifier("models-provider-\(provider.rawValue)")
                 }
             }
+            if provider == .codex, account.version == "0.174.0", [.installed, .signedOut, .connected].contains(status) {
+                Button("Update Codex…") { connections.updateCodex() }
+                    .disabled(!host.isReady || connections.active != nil)
+                    .accessibilityIdentifier("models-update-codex")
+            }
             if status == .connected, let binding = account.account {
                 Text("Account · …\(binding.suffix(8))   ·   \(account.models.count) models available")
             }

@@ -14,8 +14,10 @@ actor SettingsPeer: NativeHostTransport {
     private var defaults: [String: Any] = [:]
     private(set) var changes: [String] = []
     private var revision = 1
+    private var version: String
 
-    init(_ state: String = "installed", loginURL: String? = nil) {
+    init(_ state: String = "installed", loginURL: String? = nil, version: String = "1.2.3") {
+        self.version = version
         self.state = state
         self.loginURL = loginURL
     }
@@ -40,7 +42,7 @@ actor SettingsPeer: NativeHostTransport {
         }
         if ["hello", "snapshot"].contains(operation) {
             var provider: [String: Any] = ["id": "codex", "state": state]
-            if state != "missing" { provider["version"] = "1.2.3" }
+            if state != "missing" { provider["version"] = version }
             if state == "connected" {
                 provider["models"] = ["base", "base", "custom/v2", "--invalid"]
                 provider["efforts"] = ["base": ["low", "high"]]
@@ -69,6 +71,7 @@ actor SettingsPeer: NativeHostTransport {
         case "adopt_provider":
             #expect(body["path"] as? String == "/fixture/codex")
             state = "installed"
+            version = ProviderDownload.version
         case "cancel_login":
             #expect(body["connect_id"] as? String == connectID)
             state = "signed_out"
@@ -107,7 +110,8 @@ actor SettingsPeer: NativeHostTransport {
     let peer = SettingsPeer("missing", loginURL: "https://auth.openai.com/authorize?private=secret")
     let host = await settingsHost(peer)
     var opened = 0
-    let connections = ProviderConnections(consent: { _, acquire in
+    let connections = ProviderConnections(consent: { _, acquire, update in
+        #expect(!update)
         #expect(acquire)
         return .existing(URL(fileURLWithPath: "/fixture/codex"))
     }, open: { _ in opened += 1; return true })
@@ -142,4 +146,26 @@ actor SettingsPeer: NativeHostTransport {
     """.utf8))
     #expect(component.actions.map(\.kind) == ["defer", "rollback"])
     #expect(component.actions.allSatisfy { $0.expected == "observed" && $0.component == "codex" })
+}
+
+@MainActor @Test func providerUpdateRequiresConsentThenRechecksTheNewBuild() async throws {
+    let peer = SettingsPeer("connected", version: "0.174.0")
+    let host = await settingsHost(peer)
+    var prompts = 0
+    let connections = ProviderConnections(consent: { provider, acquire, update in
+        #expect(provider == .codex && acquire && update)
+        prompts += 1
+        return prompts == 1 ? .cancel : .existing(URL(fileURLWithPath: "/fixture/codex"))
+    }, open: { _ in Issue.record("Unsolicited login"); return false })
+    connections.bind(host: host)
+    connections.updateCodex()
+    try await waitForSettings { connections.active == nil }
+    #expect(await peer.changes.isEmpty)
+    connections.updateCodex()
+    try await waitForSettings { connections.active == nil }
+    #expect(await peer.changes == ["adopt_provider", "connect"])
+    #expect(connections.status(.codex) == .connected)
+    #expect(host.snapshot?.providers.first?.version == ProviderDownload.version)
+    connections.updateCodex()
+    #expect(connections.active == nil)
 }

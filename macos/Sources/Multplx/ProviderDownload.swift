@@ -4,10 +4,12 @@ import Foundation
 /// A download is temporary input. Only the workspace owner can verify the
 /// extracted package, install it or designate a build for execution.
 struct ProviderDownload: Sendable {
+    // Mirror the supported macOS package in providers/registry/package.rs.
+    static let version = "0.177.4"
     static let codex = Self(
-        url: URL(string: "https://github.com/openai/codex/releases/download/rust-v0.174.0/codex-package-aarch64-apple-darwin.tar.gz")!,
-        size: 167_025_079,
-        digest: "60613f4f92d319ffc3065b8c07bb1339069eaec7b8e29050c69aed1f59224ef5"
+        url: URL(string: "https://github.com/openai/codex/releases/download/rust-v\(version)/codex-package-aarch64-apple-darwin.tar.gz")!,
+        size: 170_807_262,
+        digest: "3bde8796924a26ba7a424aca76c739634bad495517d605b712dbf0a1c565c32c"
     )
     let url: URL
     let size: Int64

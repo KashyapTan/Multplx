@@ -6,7 +6,7 @@ import Testing
     for revise in [false, true] {
         let peer = SettingsPeer()
         let host = await settingsHost(peer)
-        let connections = ProviderConnections(consent: { _, _ in
+        let connections = ProviderConnections(consent: { _, _, _ in
             guard revise else { return .cancel }
             await peer.revise()
             await host.refresh()
@@ -28,7 +28,7 @@ import Testing
         let host = await settingsHost(peer)
         var opened = 0
         let connections = ProviderConnections(loginTimeout: mode == "timeout" ? .milliseconds(20) : .seconds(60),
-                                               consent: { _, _ in .connect }, open: { _ in opened += 1; return true })
+                                               consent: { _, _, _ in .connect }, open: { _ in opened += 1; return true })
         connections.bind(host: host)
         connections.connect(.codex)
         if mode == "cancel" {
