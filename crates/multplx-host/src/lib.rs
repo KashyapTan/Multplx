@@ -7,6 +7,7 @@ pub mod identity;
 pub mod owner;
 pub mod projects;
 pub mod protocol;
+pub mod providers;
 pub mod queue;
 pub mod settings;
 pub mod store;
