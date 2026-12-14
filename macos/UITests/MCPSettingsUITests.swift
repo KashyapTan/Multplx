@@ -2,30 +2,32 @@ import Foundation
 import XCTest
 
 extension MultplxUITests {
+    @MainActor
+    private func openMCP(in app: XCUIApplication) {
+        let sheet = app.windows["Multplx"].sheets.firstMatch
+        app.typeKey(",", modifierFlags: .command)
+        let tab = sheet.buttons["settings-mcp"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 5))
+        tab.click()
+        let addServer = sheet.buttons["mcp-add"]
+        XCTAssertTrue(addServer.waitForExistence(timeout: 10))
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: addServer)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
+    }
+
     @MainActor @objc
     func testMCPSettingsPersistOnlyTheReviewedProviderAndConfirmRemoval() throws {
         let app = try launchSettings("mcp")
         let window = app.windows["Multplx"]
         let sheet = window.sheets.firstMatch
-        let addServer = sheet.buttons["mcp-add"]
         let submit = sheet.buttons["mcp-submit"]
         let archive = sheet.buttons["mcp-server-archive"]
         let retire = sheet.buttons["mcp-server-retire"]
 
-        func openMCP() {
-            app.typeKey(",", modifierFlags: .command)
-            let tab = sheet.buttons["settings-mcp"]
-            XCTAssertTrue(tab.waitForExistence(timeout: 5))
-            tab.click()
-            XCTAssertTrue(addServer.waitForExistence(timeout: 10))
-            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: addServer)
-            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
-        }
-
-        openMCP()
+        openMCP(in: app)
         XCTAssertTrue(retire.waitForExistence(timeout: 5))
         XCTAssertFalse(archive.exists)
-        addServer.click()
+        sheet.buttons["mcp-add"].click()
         let name = sheet.textFields["mcp-name"]
         let url = sheet.textFields["mcp-url"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
@@ -62,7 +64,7 @@ extension MultplxUITests {
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
 
         // Recreate the pane and read the saved inventory before removing a different managed server.
-        openMCP()
+        openMCP(in: app)
         XCTAssertTrue(archive.waitForExistence(timeout: 5))
         XCTAssertEqual(archive.value as? String, "Collapsed")
         archive.click()
@@ -89,5 +91,56 @@ extension MultplxUITests {
         XCTAssertTrue(retire.waitForNonExistence(timeout: 5))
         XCTAssertTrue(archive.waitForExistence(timeout: 5))
         XCTAssertTrue(sheet.buttons["mcp-server-manual"].exists)
+    }
+
+    @MainActor @objc
+    func testMCPSettingsSaveLocalServerWhileArgumentReviewIsExpanded() throws {
+        let root = try settingsRoot("mcp-local")
+        let app = try launchSettings("mcp-local")
+        let sheet = app.windows["Multplx"].sheets.firstMatch
+        openMCP(in: app)
+        sheet.buttons["mcp-add"].click()
+        let name = sheet.textFields["mcp-name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.click()
+        name.typeText("local-proof")
+        sheet.buttons["Local command"].click()
+        let command = sheet.textFields["mcp-command"]
+        XCTAssertTrue(command.waitForExistence(timeout: 5))
+        command.click()
+        command.typeText("/usr/bin/false")
+        sheet.buttons["Add argument"].click()
+        sheet.buttons["Choose…"].click()
+        chooseSettingsItem("inert-server", in: root + "/commands", app: app)
+        XCTAssertTrue(sheet.staticTexts["inert-server"].waitForExistence(timeout: 5))
+        let first = sheet.textFields["mcp-argument-1"]
+        first.click()
+        first.typeText("--verbose")
+        sheet.buttons["Add argument"].click()
+        let second = sheet.textFields["mcp-argument-2"]
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        sheet.buttons["Remove argument 2"].click()
+        XCTAssertTrue(second.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(first.value as? String, "--verbose")
+
+        let submit = sheet.buttons["mcp-submit"]
+        submit.click()
+        let disclosure = sheet.disclosureTriangles["Review command and arguments"]
+        XCTAssertTrue(disclosure.waitForExistence(timeout: 5))
+        disclosure.click()
+        XCTAssertTrue(sheet.staticTexts["Argument 1"].waitForExistence(timeout: 5))
+        XCTAssertFalse(sheet.staticTexts["Argument 2"].exists)
+        // Saving used to clear the array while SwiftUI was still rendering these rows.
+        submit.click()
+        XCTAssertTrue(sheet.staticTexts["Added local-proof."].waitForExistence(timeout: 10))
+        sheet.buttons["Done"].click()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+        openMCP(in: app)
+        let servers = sheet.buttons.matching(identifier: "mcp-server-local-proof")
+        XCTAssertEqual(servers.count, 1)
+        servers.firstMatch.click()
+        for provider in ["Codex", "Claude", "Cursor", "Pi"] {
+            XCTAssertTrue(sheet.staticTexts[provider].waitForExistence(timeout: 5))
+        }
     }
 }
