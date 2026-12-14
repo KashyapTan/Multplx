@@ -14,27 +14,15 @@
 # in bin/mx-supervise-daemon.sh, so its unit tests (tests/mx-daemon.test.sh)
 # keep exercising the same names after the daemon sources this file.
 
-# Default supervisor pane target/backend when nothing is configured or detected.
-# "broker:0" is a tmux session:window name, so the bare fallback (nothing
-# configured, nothing detected) assumes tmux - matching the daemon's pre-herdr
-# behavior byte-for-byte when run outside both tmux and herdr.
+# Legacy tmux fallback for an unconfigured supervisor.
 MX_SUPERVISOR_TARGET_DEFAULT="broker:0"
 MX_SUPERVISOR_BACKEND_DEFAULT="tmux"
 
 # discover_supervisor_target: resolve the pane running broker. Priority:
-#   1. MX_SUPERVISOR_TARGET env (explicit override) - may be a tmux target or a
-#      herdr "<session>:<pane-id>" target (paired with discover_supervisor_backend
-#      to know which).
-#   2. $TMUX_PANE - tmux sets this in every pane's environment; inherited by a
-#      process launched from broker's own pane.
-#   3. $HERDR_ENV=1 + $HERDR_PANE_ID - herdr injects both into every process it
-#      manages a pane for; compose the "<session>:<pane-id>" target from
-#      $HERDR_SESSION (defaulting to "default", mirroring bin/backends/herdr.sh's
-#      mx_backend_herdr_session) and $HERDR_PANE_ID. Checked after $TMUX_PANE so a
-#      tmux pane nested inside herdr still resolves to tmux, matching
-#      mx_backend_detect's innermost-first rule.
-#   4. MX_SUPERVISOR_TARGET_DEFAULT - legacy tmux fallback (may not resolve if the
-#      session is named differently). Returns 1 so the caller can warn.
+#   1. Explicit MX_SUPERVISOR_TARGET paired with discover_supervisor_backend.
+#   2. TMUX_PANE inherited from the supervisor.
+#   3. MX_SUPERVISOR_TARGET_DEFAULT for the legacy tmux session.
+#      Returns 1 so the caller can warn.
 discover_supervisor_target() {
   if [ -n "${MX_SUPERVISOR_TARGET:-}" ]; then
     printf '%s' "$MX_SUPERVISOR_TARGET"
@@ -44,22 +32,12 @@ discover_supervisor_target() {
     printf '%s' "$TMUX_PANE"
     return 0
   fi
-  if [ "${HERDR_ENV:-}" = "1" ] && [ -n "${HERDR_PANE_ID:-}" ]; then
-    printf '%s:%s' "${HERDR_SESSION:-default}" "$HERDR_PANE_ID"
-    return 0
-  fi
   printf '%s' "$MX_SUPERVISOR_TARGET_DEFAULT"
   return 1
 }
 
-# discover_supervisor_backend: resolve the supervisor pane's BACKEND, independent
-# of the target string so an explicit MX_SUPERVISOR_TARGET override still knows
-# which primitives (tmux vs herdr) to dispatch through. Priority mirrors
-# discover_supervisor_target and bin/mx-backend.sh's mx_backend_detect:
-#   1. MX_SUPERVISOR_BACKEND env (explicit override).
-#   2. $TMUX_PANE set - tmux.
-#   3. $HERDR_ENV=1 (with $HERDR_PANE_ID present) - herdr.
-#   4. MX_SUPERVISOR_BACKEND_DEFAULT (tmux) - matches the target fallback. Returns 1.
+# Preserve explicit backend names for validation. Never coerce an unsupported
+# override into a tmux target. With no override or pane, signal the fallback.
 discover_supervisor_backend() {
   if [ -n "${MX_SUPERVISOR_BACKEND:-}" ]; then
     printf '%s' "$MX_SUPERVISOR_BACKEND"
@@ -67,10 +45,6 @@ discover_supervisor_backend() {
   fi
   if [ -n "${TMUX_PANE:-}" ]; then
     printf 'tmux'
-    return 0
-  fi
-  if [ "${HERDR_ENV:-}" = "1" ] && [ -n "${HERDR_PANE_ID:-}" ]; then
-    printf 'herdr'
     return 0
   fi
   printf '%s' "$MX_SUPERVISOR_BACKEND_DEFAULT"

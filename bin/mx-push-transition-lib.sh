@@ -106,9 +106,9 @@ handle_push_transition() {  # <backend> <session> <record>
       ;;
   esac
   if status_is_paused "$last"; then
-    reason="stale: $window (native-event=$to; herdr: agent $to - native event overruled declared pause, waiting on human)"
+    reason="stale: $window (native-event=$to; $backend: agent $to - native event overruled declared pause, waiting on human)"
   else
-    reason="stale: $window (native-event=$to; herdr: agent $to - waiting on human, escalated immediately, not via wedge timer)"
+    reason="stale: $window (native-event=$to; $backend: agent $to - waiting on human, escalated immediately, not via wedge timer)"
   fi
   mx_wake_append stale "$window" "$reason" || exit 1
   mx_backend_commit_transition "$backend" "$STATE" "$session" "$record" || exit 1

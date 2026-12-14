@@ -1,43 +1,16 @@
 #!/usr/bin/env bash
 # mx-backend.sh - runtime-backend selection, meta helpers, selector resolution,
-# and dispatch for broker's session-provider abstraction.
+# and dispatch for the legacy CLI session providers.
+# Usage: source bin/mx-backend.sh
 #
-# Design: data/mx-backend-design-d7/report.md ("Backend Interface") and
-# data/mx-backend-design-d7/herdr-addendum.md ("Events as the core
-# abstraction"). P1 extracted the tmux command sequences that mx-send.sh,
-# mx-peek.sh, mx-watch.sh, mx-spawn.sh, and mx-teardown.sh already ran inline
-# into bin/backends/tmux.sh, with those SAME command sequences, so the default
-# (tmux) path stays byte-identical. P2 adds bin/backends/herdr.sh, an
-# EXPERIMENTAL spawn-capable backend behind `--backend herdr`/`MX_BACKEND=herdr`/
-# `config/backend`, and behind runtime auto-detection when broker itself is
-# running inside herdr with no explicit backend setting; see herdr-addendum.md and
-# data/mx-backend-design-d7/herdr-verification-p2.md for its empirical basis.
-# P5 adds bin/backends/cmux.sh, also
-# EXPERIMENTAL and spawn-capable, behind `--backend cmux`/`MX_BACKEND=cmux`/
-# `config/backend`, and behind runtime auto-detection when broker itself is
-# running inside a cmux-spawned terminal (primary CMUX_WORKSPACE_ID marker, or
-# the documented macOS fallback signals when cmux's claude wrapper strips that
-# marker) with no explicit backend setting; see
-# docs/cmux-backend.md for its empirical basis.
-# Codex App is intentionally not in the known set yet.
-# docs/codex-app-backend.md owns that blocked backend contract.
+# tmux is the default. cmux is experimental. See docs/cmux-backend.md.
+# Keep explicit settings and recorded backend names intact for validation.
+# An unsupported name must never silently redirect work to another provider.
 #
 # Compatibility contract: a task's meta may omit `backend=`; every reader here
 # treats that as `tmux` (mx_backend_of_meta), and mx-spawn.sh does not write
 # `backend=tmux` for a default-backend task, so existing and newly spawned
-# default-path metas stay byte-identical. Only a task spawned on a non-tmux
-# spawn-capable backend, currently experimental herdr or cmux,
-# carries an explicit `backend=` line.
-#
-# Event-source framing (herdr-addendum "Events as the core abstraction"): a
-# backend's supervision surface is conceptually an EVENT SOURCE - it produces
-# task events (status-changed, went-stale, exited) that map onto broker's
-# existing signal/stale/check/heartbeat wake vocabulary. The tmux adapter has
-# no native event push, so mx-watch.sh's poll loop over the pull primitives
-# below (capture, list-live, busy-state via regex) IS the default event-source
-# implementation that synthesizes those events; P1 only names that seam, it
-# does not change the loop's behavior. The pull primitives also stay available
-# on their own for on-demand reads (mx-peek.sh, mx-actor-state.sh).
+# default-path metas stay byte-identical. A cmux task records its backend.
 
 MX_BACKEND_SCRIPT=${BASH_SOURCE[0]:-$0}
 MX_BACKEND_LIB_DIR="$(cd "$(dirname "$MX_BACKEND_SCRIPT")" && pwd)"
@@ -49,17 +22,9 @@ MX_BACKEND_CONFIG_DIR="${MX_CONFIG_OVERRIDE:-$MX_HOME/config}"
 # shellcheck source=bin/mx-rust-runtime.sh
 . "$MX_BACKEND_LIB_DIR/mx-rust-runtime.sh"
 
-# Verified backend adapters. Extend only after a backend gets its own
-# bin/backends/<name>.sh and empirical verification, mirroring AGENTS.md
-# section 4's harness-verification discipline. herdr is EXPERIMENTAL (P2;
-# data/mx-backend-design-d7/herdr-addendum.md) - verified against the real
-# v0.7.1/protocol-14 binary (data/mx-backend-design-d7/herdr-verification-p2.md)
-# but newer than tmux's long-proven default path.
-# cmux is EXPERIMENTAL and spawn-capable, session-provider-only like
-# herdr - verified against the real 0.64.17 binary (docs/cmux-backend.md).
-# codex-app remains deliberately absent; see docs/codex-app-backend.md.
-MX_BACKEND_KNOWN="tmux herdr cmux"
-MX_BACKEND_SPAWN="tmux herdr cmux"
+# Verify adapters independently before adding to these lists.
+MX_BACKEND_KNOWN="tmux cmux"
+MX_BACKEND_SPAWN="tmux cmux"
 
 # mx_backend_list_contains: whitespace-delimited membership without relying on
 # shell word splitting. mx-backend.sh is normally sourced by bash scripts, but
@@ -83,28 +48,19 @@ mx_backend_is_known() {  # <name>
 # inside, from verified environment markers (mirrors bin/mx-harness.sh's
 # env-marker detection layer for harnesses). Prints the detected backend name
 # and returns 0, or returns 1 when nothing is detected. Nesting resolves
-# INNERMOST-first: tmux sets $TMUX in every process running inside it, even a
-# tmux started inside a herdr pane, so $TMUX is checked first and wins over
-# HERDR_ENV=1 in that nested case. herdr injects HERDR_ENV=1 (plus
-# HERDR_SOCKET_PATH/HERDR_PANE_ID) into every process it manages a pane for;
-# HERDR_ENV=1 alone (no $TMUX) selects herdr. cmux injects CMUX_WORKSPACE_ID
+# innermost first. A tmux process can run inside a cmux terminal.
+# cmux injects CMUX_WORKSPACE_ID
 # (plus CMUX_SURFACE_ID/CMUX_SOCKET_PATH and the legacy CMUX_TAB_ID/
 # CMUX_PANEL_ID aliases) into every terminal surface it spawns - verified from
 # the delivered source (`TerminalSurface+StartupEnvironment.swift`'s
 # `applyManagedCmuxContextEnvironment`, which marks all five keys
 # `protectedKeys`, i.e. non-overridable) and corroborated by cmux's own CLI
 # (`cmux_open.swift`) reading `CMUX_WORKSPACE_ID`/`CMUX_SURFACE_ID` as its own
-# ambient-target fallback, exactly how `$TMUX` and `HERDR_ENV` work for their
-# backends. CMUX_WORKSPACE_ID, not CMUX_SOCKET_PATH, is the chosen marker:
+# ambient-target fallback. CMUX_WORKSPACE_ID is the chosen marker.
 # CMUX_SOCKET_PATH is independently documented as a user-settable override for
 # pointing the CLI at a non-default socket, so its mere presence would not
 # reliably mean "running inside a cmux-spawned terminal" the way
-# CMUX_WORKSPACE_ID does. cmux is checked LAST because it is a terminal
-# application (the outermost layer, like iTerm2/Terminal.app), not a session
-# multiplexer - both tmux and herdr can run nested inside a cmux-provided
-# shell, but cmux cannot run nested inside either of them, so a tmux or herdr
-# marker set alongside CMUX_WORKSPACE_ID always means that multiplexer is the
-# innermost, currently-executing layer and must win.
+# CMUX_WORKSPACE_ID does. Check the inner tmux layer first.
 #
 # cmux FALLBACK signals (docs/cmux-backend.md "Runtime auto-detection" owns
 # the empirical record): cmux's bundled `claude` PATH shim routes through
@@ -125,7 +81,7 @@ mx_backend_is_known() {  # <name>
 #      tmux, where the tmux server reparents to launchd and the chain never
 #      reaches cmux - which is fine, because $TMUX already won there.
 # Callers needing the winning signal read MX_BACKEND_DETECT_SIGNAL (set to
-# TMUX, HERDR_ENV, CMUX_WORKSPACE_ID, bundle-id, or ancestry) and
+# TMUX, CMUX_WORKSPACE_ID, bundle-id, or ancestry) and
 # MX_BACKEND_DETECTED after a direct (non-command-substitution) call.
 MX_BACKEND_CMUX_BUNDLE_ID="com.cmuxterm.app"
 
@@ -136,12 +92,6 @@ mx_backend_detect() {
     MX_BACKEND_DETECTED=tmux
     MX_BACKEND_DETECT_SIGNAL=TMUX
     printf 'tmux'
-    return 0
-  fi
-  if [ "${HERDR_ENV:-}" = "1" ]; then
-    MX_BACKEND_DETECTED=herdr
-    MX_BACKEND_DETECT_SIGNAL=HERDR_ENV
-    printf 'herdr'
     return 0
   fi
   if [ -n "${CMUX_WORKSPACE_ID:-}" ]; then
@@ -226,9 +176,8 @@ mx_backend_detect_cmux_app_is_ancestor() {
 # per-task `--backend` flag is parsed by the caller (mx-spawn.sh) and takes
 # precedence over this resolution entirely; it is not read here. Auto-detect
 # fires only when nothing was explicitly configured, so an explicit setting
-# always wins. Selecting herdr or cmux via auto-detect prints one loud stderr
-# notice (both are experimental); auto-detecting tmux stays silent - it is
-# today's default-path behavior and callers must see zero change. The cmux
+# always wins. Auto-detected cmux prints one experimental notice on stderr.
+# Auto-detected tmux stays silent. The cmux
 # notice names the winning signal, so a fallback-detected cmux (bundle id or
 # ancestry, after the claude wrapper stripped CMUX_WORKSPACE_ID) is visibly
 # distinct from the primary-marker case.
@@ -252,9 +201,6 @@ mx_backend_name() {
   # globals survive into the notice below.
   if mx_backend_detect >/dev/null; then
     detected=$MX_BACKEND_DETECTED
-    if [ "$detected" = herdr ]; then
-      echo "NOTICE: auto-detected herdr runtime (HERDR_ENV=1) - spawning into the EXPERIMENTAL herdr backend. Set config/backend or pass --backend tmux to opt out." >&2
-    fi
     if [ "$detected" = cmux ]; then
       case "$MX_BACKEND_DETECT_SIGNAL" in
         bundle-id) marker="FALLBACK signal __CFBundleIdentifier=$MX_BACKEND_CMUX_BUNDLE_ID; CMUX_WORKSPACE_ID absent, stripped by cmux's bundled claude wrapper" ;;
@@ -292,10 +238,8 @@ mx_backend_validate_spawn() {  # <name>
 # docs/configuration.md "Toolchain" and bootstrap's COMMON list). This is the
 # single owner of the per-backend dependency delta, so bootstrap follows the
 # RESOLVED backend instead of demanding an inactive backend's tools. Each set is:
-#   - the session-provider CLI itself (tmux/herdr/cmux);
-#   - jq, for the JSON-emitting experimental adapters (herdr, cmux) whose
-#     spawn/liveness paths parse the backend's JSON output (see each adapter's
-#     tool check, e.g. mx_backend_herdr_tool_check);
+#   - the session-provider CLI itself (tmux/cmux)
+#   - jq for the cmux adapter's JSON responses
 # Worktree acquisition belongs to the built-in Git lifecycle and is independent
 # of each session backend toolchain.
 # Prints a single space-separated line and returns 0 for a known backend; returns
@@ -303,7 +247,6 @@ mx_backend_validate_spawn() {  # <name>
 mx_backend_required_tools() {  # <backend>
   case "$1" in
     tmux)   printf '%s' 'tmux' ;;
-    herdr)  printf '%s' 'herdr jq' ;;
     cmux)   printf '%s' 'cmux jq' ;;
     *) return 1 ;;
   esac
@@ -403,7 +346,7 @@ mx_backend_expected_label_of_selector() {  # <raw-target> <state-dir>
 
 # mx_backend_source: source the named backend's adapter file, once per shell.
 # Each adapter is an independently linted canonical root. The /dev/null source
-# boundaries keep runtime dispatch from importing all three adapter ASTs into
+# boundaries keep runtime dispatch from importing both adapter ASTs into
 # every dispatcher consumer while preserving the runtime source operations.
 mx_backend_source() {  # <name>
   local name=$1
@@ -414,13 +357,6 @@ mx_backend_source() {  # <name>
         # shellcheck source=/dev/null
         . "$MX_BACKEND_LIB_DIR/backends/tmux-rust.sh" || return 1
         _MX_BACKEND_TMUX_SOURCED=1
-      fi
-      ;;
-    herdr)
-      if [ -z "${_MX_BACKEND_HERDR_SOURCED:-}" ]; then
-        # shellcheck source=/dev/null
-        . "$MX_BACKEND_LIB_DIR/backends/herdr-rust.sh" || return 1
-        _MX_BACKEND_HERDR_SOURCED=1
       fi
       ;;
     cmux)
@@ -497,7 +433,6 @@ mx_backend_capture() {  # <backend> <target> <lines> [expected-label]
   mx_backend_source "$backend" || return 1
   case "$backend" in
     tmux) mx_backend_tmux_capture "$@" ;;
-    herdr) mx_backend_herdr_capture "$@" ;;
     cmux) mx_backend_cmux_capture "$@" ;;
     *) echo "error: no capture implementation for backend '$backend'" >&2; return 1 ;;
   esac
@@ -510,7 +445,6 @@ mx_backend_send_key() {  # <backend> <target> <key> [expected-label]
   mx_backend_source "$backend" || return 1
   case "$backend" in
     tmux) mx_backend_tmux_send_key "$@" ;;
-    herdr) mx_backend_herdr_send_key "$@" ;;
     cmux) mx_backend_cmux_send_key "$@" ;;
     *) echo "error: no send-key implementation for backend '$backend'" >&2; return 1 ;;
   esac
@@ -525,7 +459,6 @@ mx_backend_send_text_submit() {  # <backend> <target> <text> <retries> <enter-sl
   mx_backend_source "$backend" || return 1
   case "$backend" in
     tmux) mx_backend_tmux_send_text_submit "$@" ;;
-    herdr) mx_backend_herdr_send_text_submit "$@" ;;
     cmux) mx_backend_cmux_send_text_submit "$@" ;;
     *) echo "error: no send-text implementation for backend '$backend'" >&2; return 1 ;;
   esac
@@ -540,60 +473,29 @@ mx_backend_kill() {  # <backend> <target>
   mx_backend_source "$backend" || return 1
   case "$backend" in
     tmux) mx_backend_tmux_kill "$@" ;;
-    herdr) mx_backend_herdr_kill "$@" ;;
     cmux) mx_backend_cmux_kill "$@" ;;
     *) echo "error: no kill implementation for backend '$backend'" >&2; return 1 ;;
   esac
 }
 
-# mx_backend_busy_state: semantic busy/idle/unknown for backends that expose
-# native agent-state (herdr-addendum "busy state" row - the first backend
-# where this gets real semantics beyond pane-regex). Backends with no such
-# primitive (tmux) report unknown. Callers own the fallback policy: mx-watch.sh
-# uses unknown as the cue for its pane-hash + MX_BUSY_REGEX detection, while
-# mx-actor-state.sh also corroborates native idle verdicts before treating a
-# no-run actors as not busy.
-mx_backend_busy_state() {  # <backend> <target>
-  local backend=$1
-  shift
-  mx_backend_source "$backend" || { printf 'unknown'; return 0; }
-  case "$backend" in
-    herdr) mx_backend_herdr_busy_state "$@" ;;
-    *) printf 'unknown' ;;
-  esac
-}
-
-# mx_backend_native_state: the exact harness-native task state used by the
-# shared signal-precedence resolver. Backends without a semantic state
-# primitive contribute `unknown`; today only Herdr exposes this level read.
-mx_backend_native_state() {  # <backend> <target>
-  local backend=$1
-  shift
-  mx_backend_source "$backend" || { printf 'unknown'; return 0; }
-  case "$backend" in
-    herdr) mx_backend_herdr_native_state "$@" ;;
-    *) printf 'unknown' ;;
-  esac
-}
+# Neither legacy provider supplies semantic harness state. Consumers may
+# corroborate activity separately, but must never mistake unknown for idle.
+mx_backend_busy_state() { printf 'unknown'; }
+mx_backend_native_state() { printf 'unknown'; }
 
 # mx_backend_composer_state: classify the composer/input row of <target> as
 # empty|pending|unknown for callers that need a pre-submit pending-input guard
 # or an adapter's conservative submit fallback. It is exposed generically so a
 # caller other than the send path (the away-mode daemon's supervisor-pane
 # pending-input guard, bin/mx-supervise-daemon.sh) can ask the same question
-# without duplicating per-backend composer-reading logic. tmux and herdr both
-# expose a named classifier already (mx_tmux_composer_state,
-# mx_backend_herdr_composer_state), as does cmux
-# (mx_backend_cmux_composer_state); a backend with no named classifier
-# reports unknown here - callers fall back to their own
-# policy, exactly as an unknown mx_backend_busy_state already does.
+# without duplicating per-backend composer-reading logic. Unknown means
+# the adapter cannot establish a safe submission target.
 mx_backend_composer_state() {  # <backend> <target> -> empty|pending|unknown
   local backend=$1
   shift
   mx_backend_source "$backend" || { printf 'unknown'; return 0; }
   case "$backend" in
     tmux) mx_tmux_composer_state "$@" ;;
-    herdr) mx_backend_herdr_composer_state "$@" ;;
     cmux) mx_backend_cmux_composer_state "$@" ;;
     *) printf 'unknown' ;;
   esac
@@ -601,37 +503,16 @@ mx_backend_composer_state() {  # <backend> <target> -> empty|pending|unknown
 
 # mx_backend_target_exists: cheap, READ-ONLY existence check - does the
 # recorded TARGET endpoint still exist on BACKEND? Never starts a server or
-# session: for herdr this deliberately queries the pane directly instead of
-# going through mx_backend_herdr_target_ready (which auto-starts the herdr
-# server as a side effect via mx_backend_herdr_server_ensure - fine for an
-# operation that is about to use the pane, wrong for a passive liveness
-# probe). A gone tmux window or an unqueryable herdr pane (server down, pane
-# closed) simply fails, which
-# IS "does not exist" for this purpose.
+# session. Failure alone does not establish that a task is dead.
 # Mirrors mx-actor-state.sh's pane_readable check; exists here as one shared
 # primitive so callers that only need a fast alive/dead read (recovery
 # digests, the session-start system digest) do not re-derive it inline.
 mx_backend_target_exists() {  # <backend> <target> [expected-label]
-  local backend=$1 target=$2 expected_label=${3:-} session pane
+  local backend=$1 target=$2 expected_label=${3:-}
   case "$backend" in
     tmux)
       mx_backend_source tmux >/dev/null 2>&1 || return 1
       mx_backend_tmux_target_ready "$target" >/dev/null 2>&1
-      ;;
-    herdr)
-      mx_backend_source herdr || return 1
-      session=${target%%:*}
-      pane=${target#*:}
-      [ -n "$session" ] && [ -n "$pane" ] && [ "$pane" != "$target" ] || return 1
-      # mx_backend_herdr_cli (not a raw HERDR_SESSION-only call): verified
-      # empirically (docs/herdr-backend.md "Session targeting") that the bare
-      # env var alone is NOT reliably honored once another herdr server is
-      # already bound on the machine - it silently queries whatever server IS
-      # running instead. mx_backend_herdr_cli appends the required --session
-      # flag on top, so this check is correctly scoped even when the caller's
-      # own ambient session (e.g. the primary broker's default session) is
-      # a DIFFERENT one than the target's.
-      mx_backend_herdr_cli "$session" pane get "$pane" >/dev/null 2>&1
       ;;
     cmux)
       mx_backend_source cmux || return 1
@@ -654,14 +535,12 @@ mx_backend_target_exists() {  # <backend> <target> [expected-label]
 #   unverified - this backend has no recovery classifier.
 # Only `dead` and `missing` license recovery. The tmux adapter requires a
 # successful session inventory and returns `missing` only when it omits the
-# exact window; the Herdr adapter reuses its husk
-# classifier. cmux does not support daemon spawns.
+# exact window. cmux does not support daemon spawns.
 mx_backend_agent_state() {  # <backend> <target>
   local backend=$1 target=$2
   mx_backend_source "$backend" || { printf 'unverified'; return 0; }
   case "$backend" in
     tmux) mx_backend_tmux_agent_state "$target" ;;
-    herdr) mx_backend_herdr_agent_state "$target" ;;
     *) printf 'unverified' ;;
   esac
 }
@@ -678,75 +557,11 @@ mx_backend_agent_alive() {  # <backend> <target>
 }
 
 # --- native event push (backend-extensible) ---------------------------------
-#
-# The watcher's event-wait splice (bin/mx-watch.sh) is backend-agnostic: it asks
-# mx_backend_has_push whether a window's backend can push semantic state changes,
-# and for those backends replaces its blind `sleep POLL` with a bounded wait on
-# mx_backend_wait_transition. Every push-capable backend reuses the shared
-# normalized-transition shape and policy table (bin/mx-transition-lib.sh); today
-# only herdr implements the surface (docs/herdr-backend.md "Native
-# pane.agent_status_changed push escalation"). A backend with no native push
-# reports has-push false and returns 2 from the dispatchers below, so the
-# watcher falls back to its poll loop - the permanent fail-closed backstop.
-
-# mx_backend_has_push: 0 if <backend> exposes a native transition push stream.
-mx_backend_has_push() {  # <backend>
-  case "$1" in
-    herdr) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-
-# mx_backend_events_capable: 0 if <backend>'s push path is usable for <session>
-# right now (version/schema/reader gate). Non-push backends are never capable.
-# The watcher memoizes this per session so the potentially heavy capability
-# probe is not repeated every poll.
-mx_backend_events_capable() {  # <backend> <session>
-  local backend=$1
-  shift
-  mx_backend_has_push "$backend" || return 1
-  mx_backend_source "$backend" || return 1
-  case "$backend" in
-    herdr) mx_backend_herdr_events_capable "$@" ;;
-    *) return 1 ;;
-  esac
-}
-
-# mx_backend_wait_transition: bounded wait for a fresh actionable (blocked)
-# transition on one of <pane_window...> in <session>, up to <timeout_secs>.
-# Prints the normalized transition record and returns 0 on a fresh actionable
-# edge; returns 1 on a clean timeout (the caller has effectively already slept);
-# returns 2 when the event path is unusable (the caller sleeps the budget
-# itself). Non-push backends always return 2.
-mx_backend_wait_transition() {  # <backend> <session> <timeout_secs> <state_dir> <pane_window...>
-  local backend=$1
-  shift
-  mx_backend_has_push "$backend" || return 2
-  mx_backend_source "$backend" || return 2
-  case "$backend" in
-    herdr) mx_backend_herdr_wait_transition "$@" ;;
-    *) return 2 ;;
-  esac
-}
-
-mx_backend_commit_transition() {  # <backend> <state_dir> <session> <record>
-  local backend=$1
-  shift
-  mx_backend_has_push "$backend" || return 1
-  mx_backend_source "$backend" || return 1
-  case "$backend" in
-    herdr) mx_backend_herdr_commit_transition "$@" ;;
-    *) return 1 ;;
-  esac
-}
-
-mx_backend_clear_transition() {  # <backend> <state_dir> <window>
-  local backend=$1
-  shift
-  mx_backend_has_push "$backend" || return 0
-  mx_backend_source "$backend" || return 1
-  case "$backend" in
-    herdr) mx_backend_herdr_clear_transition "$@" ;;
-    *) return 0 ;;
-  esac
-}
+# Retain the watcher callback interface for source compatibility. Neither
+# legacy provider has a push stream. Unavailable waits return 2 to tell the
+# watcher to sleep the remaining budget and keep polling durable state.
+mx_backend_has_push() { return 1; }
+mx_backend_events_capable() { return 1; }
+mx_backend_wait_transition() { return 2; }
+mx_backend_commit_transition() { return 1; }
+mx_backend_clear_transition() { return 0; }

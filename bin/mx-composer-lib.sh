@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # bin/mx-composer-lib.sh - the ONE system-wide owner of composer-content
 # classification, shared by every session-provider adapter: the tmux path
-# through bin/mx-tmux-lib.sh, and bin/backends/{herdr,cmux}.sh directly.
+# through bin/mx-tmux-lib.sh, and bin/backends/cmux.sh directly.
 #
-# WHY THIS EXISTS (task mx-composer-shellglyph-safety): the four adapters each
+# WHY THIS EXISTS (task mx-composer-shellglyph-safety): adapters each
 # carried their own copy of the "is this composer row empty / pending / not an
 # agent composer" decision, and the copies drifted. The dangerous drift: a BARE
 # shell prompt glyph (`>`, `$`, `%`, `#`) - what a pane shows once its agent has
@@ -22,8 +22,7 @@
 # injection target). The AGENT prompt glyphs `❯` (claude) and `›` (codex) are a
 # genuine empty agent composer either way, bordered or bare.
 #
-# GHOST/PLACEHOLDER TEXT is the other half of this owner (task
-# afk-herdr-false-pending): a harness fills an otherwise-empty composer with
+# GHOST/PLACEHOLDER TEXT: a harness fills an otherwise-empty composer with
 # de-emphasized ghost text - claude's rotating prompt suggestion, codex's idle
 # suggestion, another harness's placeholder - which a plain capture cannot tell apart from
 # text a human typed, so the away-mode injector reads the idle pane as "pending
@@ -32,15 +31,11 @@
 # "real typed content": it drops every de-emphasized run - dim/faint (SGR 2, how
 # claude and codex render ghost text) AND a dark/muted TRUECOLOR foreground (how
 # some harnesses render placeholder/hint text) - and keeps only normal-intensity,
-# normally-coloured text. Consolidating it here means the two ANSI-capable
-# adapters (tmux via bin/mx-tmux-lib.sh, herdr via bin/backends/herdr.sh) cannot
-# drift into per-harness one-off strips again; the previous herdr-only faint
-# byte-pattern check missed claude's own dim ghost (its prompt glyph is not
-# bold-wrapped) and no adapter covered a truecolor placeholder at all.
+# normally-coloured text.
 #
 # Each adapter still owns its own CAPTURE and structural row-finding, because
-# those use genuinely different primitives (tmux's cursor-row read, herdr's ANSI
-# tail scan, cmux's plain read-screen). Once an adapter has a candidate
+# those use different primitives (tmux's cursor-row read, cmux's plain
+# read-screen). Once an adapter has a candidate
 # composer row it hands the RAW styled row to mx_composer_strip_ghost for the
 # real-typed-content extraction, strips the box borders, trims, and hands the
 # result plus a <bordered> flag to mx_composer_classify_content for the shared
@@ -63,7 +58,7 @@ mx_composer_strip_ansi() {
 
 # mx_composer_strip_ghost: the ONE system-wide ANSI-aware extractor of "real typed
 # content" from a captured, styled composer row. Reads the styled line on stdin
-# (from `tmux capture-pane -e` or `herdr pane read --format ansi`) and prints the
+# (from `tmux capture-pane -e`) and prints the
 # plain, non-ghost text on stdout, dropping:
 #   - dim/faint runs (SGR 2): how claude and codex render ghost/suggestion text.
 #     A reset (SGR 0) or normal-intensity (SGR 22) ends a dim run.

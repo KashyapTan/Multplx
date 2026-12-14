@@ -46,8 +46,8 @@
 # advertised by this watcher's singleton lock. The main process traps that
 # payload-free nudge after publishing its identity; only non-native terminal
 # poll sleeps are interruptible, and every early return runs the ordinary scan.
-# Native Herdr waits remain bounded and unchanged, SIGNAL_GRACE remains a plain
-# coalescing sleep, and polling remains the permanent durable-state backstop.
+# SIGNAL_GRACE remains a plain coalescing sleep. Polling remains the
+# durable-state backstop.
 set -u
 
 # Rust owns executable behavior. Keep the body below only as the documented
@@ -69,9 +69,7 @@ MX_HOME="${MX_HOME:-${MX_ROOT_OVERRIDE:-$MX_ROOT}}"
 STATE="${MX_STATE_OVERRIDE:-$MX_HOME/state}"
 mkdir -p "$STATE"
 
-# The native event fast-path and only its true dependencies have one narrow
-# production owner. The Herdr event-wait smoke test consumes this same owner
-# without sourcing the entire watcher graph.
+# Keep event handling separate for sourced callback tests.
 # shellcheck source=bin/mx-push-transition-lib.sh
 . "$SCRIPT_DIR/mx-push-transition-lib.sh"
 # shellcheck source=bin/mx-pr-lib.sh
@@ -148,13 +146,9 @@ STALE_ESCALATE_SECS=${MX_STALE_ESCALATE_SECS:-240}  # idle secs before a provabl
 PAUSE_RESURFACE_SECS=${MX_PAUSE_RESURFACE_SECS:-$MX_PAUSE_RESURFACE_SECS_DEFAULT}
 # Consecutive event-path failures (mx_backend_wait_transition returning 2 -
 # connect/subscribe failure) before the push fast-path is disabled for the rest
-# of this watcher process and the loop reverts to pure polling (report section
-# 5c trigger 3: proven-unreliable-at-runtime). A watcher restart re-probes
-# capability, so a transient herdr hiccup self-heals on the next cycle chain.
+# of this watcher process and the loop reverts to pure polling.
 EVENT_CAP_FAIL_MAX=${MX_EVENT_CAP_FAIL_MAX:-3}
-# Per-process memo for the push-capability probe (mx_backend_events_capable runs
-# a ~220KB `herdr api schema` read, too heavy to repeat every poll). Keyed by
-# "<backend>:<session>"; re-probed only when that key changes.
+# Cache the push capability per backend and session for this process.
 _event_cap_key=""
 _event_cap_ok=0
 _event_cap_fails=0
@@ -171,9 +165,7 @@ hash_pane() {
 }
 
 # window_is_busy: 0 (busy) iff the task's harness is actively working. Prefers
-# a backend's native semantic busy state (mx_backend_busy_state - herdr's
-# agent.get; herdr-addendum "busy state" row, "the first backend where
-# mx_session_busy_state gets real semantics"); falls back to the existing
+# a backend's native busy state (mx_backend_busy_state) and falls back to the
 # pane-tail regex ONLY when the backend reports unknown (tmux always does, so
 # its path is unchanged byte-for-byte). <tail40> is the same bounded capture
 # already read for hashing, so this adds no extra backend calls on the
@@ -570,7 +562,7 @@ mx_interruptible_sleep() {  # <seconds>
 }
 
 # event_wait_or_sleep: the terminal wait of each supervision cycle. For a home
-# with push-capable windows (herdr), it replaces the blind `sleep POLL` with a
+# with push-capable windows, it replaces the blind `sleep POLL` with a
 # bounded wait on the backend's native transition stream, so an actor going
 # `blocked` wakes the supervisor sub-second instead of after the stale-pane
 # wedge timer. For every other home - no push-capable window, backend not
@@ -593,8 +585,7 @@ event_wait_or_sleep() {
     [ "$(window_kind "$w")" = daemon ] && continue
     session=${w%%:*}
     if [ -z "$first_backend" ]; then first_backend=$b; first_session=$session; fi
-    # One socket connection covers one backend+session; a home normally has a
-    # single herdr session. A window in a different backend/session stays on the
+    # One wait covers one backend and session. Other windows stay on the
     # poll path this cycle.
     if [ "$b" != "$first_backend" ] || [ "$session" != "$first_session" ]; then
       continue
@@ -842,16 +833,14 @@ EOF
     # check includes current-state reconciliation, so the || ordering evaluates
     # it ONLY for a non-afk, no-maintainer-verb signal.
     signal_actionable=0
+    # shellcheck disable=SC2086  # $files is a space-separated status-path list (ids carry no spaces)
     if afk_present; then
       signal_actionable=1
-    # shellcheck disable=SC2086  # $files is a space-separated status-path list (ids carry no spaces)
     elif signal_reason_is_actionable $files; then
-      # shellcheck disable=SC2086
       journal_signal_classifications $files
       signal_actionable=1
     # signal_actor_provably_working invokes mx-actor-state itself, which emits
     # the classification projection from the exact observations it resolved.
-    # shellcheck disable=SC2086
     elif ! signal_actor_provably_working $files; then
       signal_actionable=1
     fi
@@ -911,7 +900,7 @@ EOF
     if [ "$h" = "$prev" ]; then
       n=$(( $(cat "$cf" 2>/dev/null || echo 0) + 1 ))
       echo "$n" > "$cf"
-      # Busy match: a backend's native semantic state when available (herdr),
+      # Busy match: a backend's native semantic state when available,
       # else the last 6 non-blank lines only (the TUI footer area, where every
       # verified harness renders its busy indicator) so busy-looking strings
       # in displayed content cannot suppress stale detection.
@@ -944,10 +933,7 @@ EOF
           # BEFORE that validation started for the run's entire (possibly
           # many-minutes) duration, while stale_is_terminal - which has no
           # run-step awareness - keeps reporting it as still-current on every
-          # poll. Root cause of the 2026-07 herdr false-surface incidents: a
-          # validating actors was surfaced as stale every few minutes despite an
-          # actively-running pipeline, purely because of this stale leftover
-          # line. On a NEW hash, route all available observations through the
+          # poll. On a NEW hash, route all available observations through the
           # authoritative mx-actor-state.sh result before trusting the log.
           if [ "$(cat "$sf" 2>/dev/null || true)" != "$h" ]; then
             if actor_is_provably_working "$(window_to_task "$w" "$STATE")"; then
@@ -1074,7 +1060,7 @@ EOF
     fi
   fi
 
-  # Terminal wait: a bounded native-event wait for push-capable homes (herdr),
+  # Terminal wait: a bounded native-event wait for push-capable homes,
   # else the blind poll sleep. See event_wait_or_sleep.
   event_wait_or_sleep
 done

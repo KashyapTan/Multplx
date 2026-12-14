@@ -22,7 +22,9 @@ config/backend
 config/calm
 config/cmux-socket-password
 config/wedge-alarm
-config/herdr-presentation-spaces
+# Keep retired presentation settings private in existing checkouts.
+config/*-presentation-spaces
+config/*-workspace-layout
 
 # Local generated audit timing artifacts (summaries live in the issue log).
 /plans/lean_redesign/phase12-postmerge-audit-behavior.json

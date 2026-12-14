@@ -8,7 +8,6 @@
 #
 # mx_probe_tool_records <backend> prints tab-separated structured records:
 #   MISSING<TAB><tool><TAB><install command>
-#   MISSING_MANUAL<TAB><tool><TAB><instructions URL>
 #   BACKEND_INVALID<TAB><backend><TAB><known backend list>
 #
 # mx_probe_tangle_record <root> prints:
@@ -39,20 +38,10 @@ mx_probe_install_cmd() {
   esac
 }
 
-mx_probe_manual_install_url() {
-  case "$1" in
-    herdr) echo "https://herdr.dev" ;;
-    *) return 1 ;;
-  esac
-}
-
 mx_probe_missing_tool_record() {
-  local tool=$1 instructions
-  if instructions=$(mx_probe_manual_install_url "$tool"); then
-    printf 'MISSING_MANUAL\t%s\t%s\n' "$tool" "$instructions"
-    return 0
-  fi
-  printf 'MISSING\t%s\t%s\n' "$tool" "$(mx_probe_install_cmd "$tool")"
+  local instructions
+  instructions=$(mx_probe_install_cmd "$1") || return 1
+  printf 'MISSING\t%s\t%s\n' "$1" "$instructions"
 }
 
 mx_probe_tool_records() {
@@ -76,9 +65,6 @@ mx_probe_render_bootstrap_tool_record() {
   case "$code" in
     MISSING)
       printf 'MISSING: %s (install: %s)\n' "$subject" "$detail"
-      ;;
-    MISSING_MANUAL)
-      printf 'MISSING_MANUAL: %s (instructions: %s)\n' "$subject" "$detail"
       ;;
     BACKEND_INVALID)
       printf 'BACKEND_INVALID: %s (known: %s)\n' "$subject" "$detail"
