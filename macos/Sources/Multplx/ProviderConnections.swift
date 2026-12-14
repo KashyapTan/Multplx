@@ -125,7 +125,7 @@ import Combine
         active = provider
         cancelled = false
         messages[provider] = nil
-        preparation = Task {
+        preparation = Task { [self] in
             defer { preparation = nil }
             do {
                 let choice = await consent(provider, acquire, update)

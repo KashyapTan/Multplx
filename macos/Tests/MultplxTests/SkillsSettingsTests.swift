@@ -259,7 +259,8 @@ extension ExtensionSettingsTests {
         let saved = try #require(mcp.inventory?.servers.first)
         #expect(saved.name == "team-docs" && saved.managed)
         #expect(Set(saved.harnesses.map(\.harness)) == ["codex", "claude", "cursor"])
-        try await host.stopForQuit(target: main.target)
+        let reviewed = try #require(host.snapshot)
+        try await host.stopForQuit(target: main.target, cursor: reviewed.cursor)
 
         let reopened = await connect()
         let restored = try #require(reopened.snapshot?.main)
@@ -272,6 +273,7 @@ extension ExtensionSettingsTests {
         mcp.show(.remove(server))
         await mcp.confirm(host: reopened)
         #expect(mcp.inventory?.servers.isEmpty == true)
-        try await reopened.stopForQuit(target: restored.target)
+        let reviewedAfterRestart = try #require(reopened.snapshot)
+        try await reopened.stopForQuit(target: restored.target, cursor: reviewedAfterRestart.cursor)
     }
 }
