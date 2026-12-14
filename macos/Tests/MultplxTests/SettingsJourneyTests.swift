@@ -52,7 +52,7 @@ actor SettingsPeer: NativeHostTransport {
             var provider: [String: Any] = ["id": "codex", "state": state]
             if state != "missing" { provider["version"] = version }
             if state == "connected" {
-                provider["models"] = ["base", "base", "custom/v2", "--invalid"]
+                provider["models"] = usageMode == "no-models" ? [] : ["base", "base", "custom/v2", "--invalid"]
                 provider["efforts"] = ["base": ["low", "high"]]
                 provider["usage"] = usage
                 provider["account"] = binding

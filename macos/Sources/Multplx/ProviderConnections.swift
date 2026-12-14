@@ -97,7 +97,7 @@ import Combine
     func reviewSignOut() -> AccountReview? { reviewAccount() }
 
     func canRefreshUsage(_ provider: ChatHarness) -> Bool {
-        provider == .codex && reviewAccount() != nil
+        provider == .codex && status(provider) == .connected && reviewAccount() != nil
     }
 
     func usageMessage(_ provider: ChatHarness) -> String? {
@@ -105,7 +105,7 @@ import Combine
     }
 
     func refreshUsage(_ provider: ChatHarness) async {
-        guard provider == .codex, let host, let current = reviewAccount() else { return }
+        guard provider == .codex, status(provider) == .connected, let host, let current = reviewAccount() else { return }
         let review = pendingUsage ?? current
         guard matches(review) else {
             pendingUsage = nil
