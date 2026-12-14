@@ -159,12 +159,35 @@ pub(super) struct Disk {
     dir: File,
     writers: BTreeMap<String, File>,
     current: Option<Metadata>,
+    pid: u32,
     fenced: bool,
     #[cfg(test)]
     pub(super) boundary: fn(&str) -> Result<()>,
 }
 
+impl Drop for Disk {
+    fn drop(&mut self) {
+        if self.pid == std::process::id() {
+            // CLOEXEC takes effect at exec, not at fork. A concurrently
+            // spawning child may still hold duplicate open descriptions
+            // after our close. Explicitly unlock, releasing the root last.
+            for writer in self.writers.values() {
+                let _ = writer.unlock();
+            }
+            let _ = self.dir.unlock();
+        }
+    }
+}
+
 impl Disk {
+    #[cfg(test)]
+    pub(super) fn duplicate_descriptors(&self) -> Vec<File> {
+        std::iter::once(&self.dir)
+            .chain(self.writers.values())
+            .map(|file| file.try_clone().unwrap())
+            .collect()
+    }
+
     pub(super) fn open<S: Domain>(path: &Path) -> Result<(Self, Option<Image<S>>)> {
         let dir = directory(path, true)?;
         lock(&dir)?;
@@ -229,6 +252,7 @@ impl Disk {
             writers,
             current,
             fenced: false,
+            pid: std::process::id(),
             #[cfg(test)]
             boundary: |_| Ok(()),
         };

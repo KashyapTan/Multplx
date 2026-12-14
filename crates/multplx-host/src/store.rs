@@ -20,7 +20,7 @@ use thiserror::Error;
 use crate::protocol::VERSION;
 use disk::{Disk, Root};
 
-const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = 1;
 const REPLAY_LIMIT: u64 = 128;
 
 #[derive(Debug, Error)]

@@ -141,6 +141,7 @@ fn root_and_children_are_fenced_together() {
     let held = File::open(locks(&path).first().unwrap()).unwrap();
     held.try_lock().unwrap();
     assert!(matches!(open(&path), Err(StoreError::Busy)));
+    held.unlock().unwrap();
     drop(held);
     assert_eq!(
         open(&path)
@@ -376,4 +377,18 @@ fn interrupted_enrollment_never_unlinks_unrelated_files() {
     fs::remove_file(unrelated).unwrap();
     assert_eq!(open(&path).unwrap().cursor(), 0);
     assert_eq!(locks(&path).len(), 1);
+}
+
+#[test]
+fn pre_exec_descriptor_copies_cannot_extend_writer_lifetime() {
+    let (_dir, path) = fixture();
+    let store = open(&path).unwrap();
+    let copies = store.disk.duplicate_descriptors();
+    assert_eq!(copies.len(), 2);
+    assert!(matches!(open(&path), Err(StoreError::Busy)));
+    drop(store);
+    let replacement = open(&path).unwrap();
+    drop(copies);
+    assert!(matches!(open(&path), Err(StoreError::Busy)));
+    replacement.verify().unwrap();
 }
