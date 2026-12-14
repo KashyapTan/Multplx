@@ -174,6 +174,12 @@ pub enum Command {
         provider: String,
         model: String,
     },
+    InspectBatch {
+        target: Target,
+        request_id: String,
+        original_target: Target,
+        items: Vec<BatchItem>,
+    },
     Batch {
         target: Target,
         items: Vec<BatchItem>,
@@ -289,6 +295,7 @@ impl Command {
             | Self::Update { target, .. }
             | Self::Settings { target, .. }
             | Self::SetModel { target, .. }
+            | Self::InspectBatch { target, .. }
             | Self::Batch { target, .. }
             | Self::Quit { target }
             | Self::ReadEvidence { target, .. } => Some(target),
@@ -596,7 +603,23 @@ impl Request {
             Command::RemoveAttachment { attachment_id, .. } => identifier(attachment_id)?,
             Command::ReadEvidence { evidence_id, .. } => identifier(evidence_id)?,
             Command::CancelLogin { connect_id, .. } => identifier(connect_id)?,
-            Command::Batch { items, .. } => {
+            Command::Batch { items, .. } | Command::InspectBatch { items, .. } => {
+                if let Command::InspectBatch {
+                    target,
+                    request_id,
+                    original_target,
+                    ..
+                } = &self.command
+                {
+                    identifier(request_id)?;
+                    original_target.validate()?;
+                    if target.home_id != original_target.home_id
+                        || target.conversation_id != original_target.conversation_id
+                        || target.task_id != original_target.task_id
+                    {
+                        return Err("batch lookup target changed".into());
+                    }
+                }
                 if items.is_empty() {
                     return Err("empty batch".into());
                 }

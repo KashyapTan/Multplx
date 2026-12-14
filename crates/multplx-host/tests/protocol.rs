@@ -31,7 +31,7 @@ fn request_goldens_are_lossless_and_only_reads_omit_targets() {
             matches!(req.command, Command::Hello | Command::Snapshot)
         );
     }
-    assert_eq!(ids.len(), 36);
+    assert_eq!(ids.len(), 37);
 }
 
 #[test]
@@ -280,4 +280,18 @@ fn debug_never_contains_login_url_or_account() {
     }))
     .unwrap();
     assert!(!format!("{provider:?}").contains("private"));
+}
+
+#[test]
+fn uncertain_batch_lookup_keeps_the_original_recipient_across_owner_changes() {
+    for field in ["home_id", "task_id", "conversation_id"] {
+        let mut input = request("inspect_batch");
+        assert_ne!(
+            input["target"]["owner_id"],
+            input["original_target"]["owner_id"]
+        );
+        decode(input.clone()).unwrap();
+        input["original_target"][field] = json!("another");
+        assert!(decode(input).is_err());
+    }
 }
