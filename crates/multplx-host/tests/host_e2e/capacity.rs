@@ -125,6 +125,20 @@ fn burst(host: &mut Host, requests: &[Value]) -> Vec<f64> {
     samples
 }
 
+fn background_slots(cap: usize) -> usize {
+    // At one the primary and workers take turns. Otherwise the last slot
+    // belongs to Chat and still counts against the same global limit.
+    (cap - 1).max(1)
+}
+
+fn parent_answered(s: &Value) -> bool {
+    agent(s, "main")["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["role"] == "assistant" && m["text"] == "Received: check parent")
+}
+
 fn measurements(lab: &Lab, s: &Value, scenario: &str, n: usize, cap: usize, started: u64) -> Value {
     let trace = lab.events();
     let mut live = BTreeSet::new();
@@ -150,6 +164,10 @@ fn measurements(lab: &Lab, s: &Value, scenario: &str, n: usize, cap: usize, star
                 }
             } else {
                 workers += 1;
+                assert!(
+                    workers <= background_slots(cap),
+                    "worker consumed Chat's slot"
+                );
                 worker_peak = worker_peak.max(workers);
                 assert!(
                     input.insert(session, (turn, &e["data"])).is_none(),
@@ -253,8 +271,9 @@ fn measurements(lab: &Lab, s: &Value, scenario: &str, n: usize, cap: usize, star
             "dependency released before predecessor settled"
         );
     }
-    if scenario == "active" {
-        assert_eq!(worker_peak, n);
+    if matches!(scenario, "active" | "burst" | "idle") {
+        assert_eq!(worker_peak, background_slots(cap));
+        assert_eq!(peak, cap, "Chat and workers never filled the shared limit");
     }
     json!({"peak_turns":peak,"peak_worker_turns":worker_peak,"unique_worker_inputs":input.len(),
         "worker_terminals":terminals.len(),"parent_reports":main_notices.len(),
@@ -344,10 +363,11 @@ fn probe() {
     };
     let scenario = scenario.as_str();
     let cap = match scenario {
-        "active" if matches!(n, 1 | 5 | 10 | 20) => n,
+        "active" if matches!(n, 1 | 2 | 5 | 10 | 20) => n,
         "independent" | "chain" if matches!(n, 1 | 5 | 10 | 20) => 8,
         "idle" | "burst" if n == 50 => 4,
-        "faults" if n == 5 => 2,
+        // One unacknowledged input, one healthy worker and the Chat reserve.
+        "faults" if n == 5 => 3,
         _ => panic!("unknown workload or tier"),
     };
     let lab = Lab::new();
@@ -412,12 +432,22 @@ fn probe() {
     assert_eq!(conflict["code"], "conflict");
     let accepted = sample(&mut host, &mut snapshots, |s| rows(s).len() == n + 1);
     let accepted_ms = elapsed(start);
+    let expected = if chain || fault {
+        1
+    } else {
+        background_slots(cap).min(n)
+    };
     let peak = sample(&mut host, &mut snapshots, |s| {
         let workers = rows(s)
             .iter()
             .filter(|a| a["target"]["task_id"] != "main" && a["state"] == "busy")
             .count();
-        workers == if chain || fault { 1 } else { cap.min(n) }
+        assert!(
+            workers <= expected,
+            "background limit exceeded: {:?}",
+            groups(s)
+        );
+        workers == expected
             && (!fault || lab.inputs().contains(&"no-ack".to_owned()))
             && (!chain || agent(s, "main")["state"] == "idle")
     });
@@ -425,7 +455,23 @@ fn probe() {
     let plateau_rss = owner_usage(&host).1;
     assert_eq!(rows(&accepted).len(), n + 1);
     let reservations = limit(&mut host, &peak);
-    assert!(reservations["active"].as_u64().unwrap() <= cap as u64);
+    assert_eq!(reservations["active"], expected + usize::from(fault));
+    if !chain && cap > 1 && n > background_slots(cap) {
+        let waiting = rows(&peak)
+            .iter()
+            .filter(|a| !a["queue"].as_array().unwrap().is_empty())
+            .collect::<Vec<_>>();
+        assert_eq!(waiting.len(), n - background_slots(cap));
+        for worker in waiting {
+            assert_eq!(worker["state"], "blocked");
+            assert!(
+                worker["reason"]
+                    .as_str()
+                    .is_some_and(|r| r.contains("reserved for main Chat")),
+                "missing capacity explanation: {worker}"
+            );
+        }
+    }
     println!(
         "MX_CAPACITY_PLATEAU {}",
         json!({"scenario":scenario,"tier":n,"reservations":reservations,"groups":plateau})
@@ -434,12 +480,44 @@ fn probe() {
     stale["owner_id"] = json!("stale");
     stale_actions(&mut host, &stale);
     let mut queue_ms = Value::Null;
+    let mut held_response_ms = None;
     if !fault {
         let send = json!({"op":"send","mode":"queue","target":main_target(&peak),"text":"check parent","id":"parent"});
         let started = Instant::now();
         let saved = host.accept(send.clone());
         queue_ms = json!(elapsed(started));
         assert_eq!(host.accept(send), saved);
+        if cap == 1 {
+            let snapshot = host.read("snapshot");
+            let main = agent(&snapshot, "main");
+            assert_eq!(main["state"], "blocked");
+            assert_eq!(main["queue"][0]["text"], "check parent");
+            assert!(
+                main["reason"]
+                    .as_str()
+                    .is_some_and(|r| r.contains("Waiting for an active turn slot"))
+            );
+            assert_eq!(limit(&mut host, &snapshot)["active"], 1);
+            assert!(!parent_answered(&snapshot));
+        } else if expected == background_slots(cap) {
+            // Never unlock the workers to help the primary succeed. The
+            // answer must arrive while the same background turns are held.
+            let observed = sample(&mut host, &mut snapshots, |s| {
+                assert!(
+                    started.elapsed() < LIMIT,
+                    "Chat blocked behind held workers: {:?}",
+                    groups(s)
+                );
+                for worker in rows(&peak).iter().filter(|a| a["state"] == "busy") {
+                    let current = agent(s, worker["target"]["task_id"].as_str().unwrap());
+                    assert_eq!(current["target"], worker["target"]);
+                    assert_eq!(current["state"], "busy");
+                }
+                parent_answered(s)
+            });
+            held_response_ms = Some(elapsed(started));
+            assert!(limit(&mut host, &observed)["active"].as_u64().unwrap() <= cap as u64);
+        }
     }
     let released = Instant::now();
     lab.mark(if reports {
@@ -454,13 +532,9 @@ fn probe() {
         let before = Instant::now();
         final_snapshot = host.read("snapshot");
         snapshots.push(elapsed(before));
-        let main = agent(&final_snapshot, "main");
-        if parent_response.is_none()
-            && main["messages"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|m| m["role"] == "assistant" && m["text"] == "Received: check parent")
+        if held_response_ms.is_none()
+            && parent_response.is_none()
+            && parent_answered(&final_snapshot)
         {
             parent_response = Some(elapsed(released));
         }
@@ -490,7 +564,10 @@ fn probe() {
     }
     let drain_ms = elapsed(released);
     if !fault {
-        assert!(parent_response.is_some(), "missing parent response");
+        assert!(
+            held_response_ms.is_some() || parent_response.is_some(),
+            "missing parent response"
+        );
     }
     let counts = measurements(&lab, &final_snapshot, scenario, n, cap, started);
     let drained_rss = owner_usage(&host).1;
@@ -546,6 +623,7 @@ fn probe() {
             "scenario":scenario,"accepted_workers":n,"limit":cap,"receipt_ms":distribution(intake_times),
             "receipt_kind":if chain {"main_request"} else {"batch"},
             "visible_in_host_ms":accepted_ms,"parent_enqueue_ms":queue_ms,
+            "parent_response_while_workers_held_ms":held_response_ms,
             "parent_response_after_release_ms":parent_response,"drain_ms":drain_ms,
             "snapshot_ms":distribution(snapshots),"rehydrate_ms":reconnect_ms,
             "accepted_groups":groups(&accepted),"peak_groups":plateau,"recovered_groups":groups(&stable),"idle":parked,

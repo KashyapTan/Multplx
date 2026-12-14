@@ -4,9 +4,9 @@
 set -euo pipefail
 case "${1:-}:${2:-}" in
   independent:1|independent:5|independent:10|independent:20|\
-  chain:1|chain:5|chain:10|chain:20|active:1|active:5|active:10|active:20|\
+  chain:1|chain:5|chain:10|chain:20|active:1|active:2|active:5|active:10|active:20|\
   burst:50|idle:50|faults:5) ;;
-  *) echo "usage: $0 independent|chain|active 1|5|10|20, burst|idle 50, or faults 5" >&2; exit 2 ;;
+  *) echo "usage: $0 independent|chain 1|5|10|20, active 1|2|5|10|20, burst|idle 50, or faults 5" >&2; exit 2 ;;
 esac
 [[ $# == 2 ]] || exit 2
 export CARGO_BUILD_JOBS=2
