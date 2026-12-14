@@ -1,9 +1,14 @@
 import SwiftUI
 
+extension PortfolioDecision {
+    var isSettled: Bool { state == "answered" || state == "superseded" }
+}
+
 struct AgentInspection: View {
     let agent: NativeAgent
     let snapshot: PortfolioSnapshot
     let readOnly: Bool
+    var showsTaskContext = true
 
     var body: some View {
         let target = agent.target
@@ -13,9 +18,9 @@ struct AgentInspection: View {
                 let parent = snapshot.tasks.first { $0.nativeTarget?.conversationID == parentID }
                 value("Parent", parent?.title ?? (parentID == snapshot.primary?.nativeTarget?.conversationID
                       ? "Orchestrator" : "Unavailable"))
-                value("Parent conversation", parentID)
             }
-            value("Provider", agent.provider)
+            if showsTaskContext { value("State", agent.portfolioLabel) }
+            value("Provider", GraphModel.display(agent.provider))
             if agent.historyTruncated { value("History", "Only recent messages are available") }
             if agent.messages.isEmpty { value("Transcript", "No public messages reported") }
             value("Requested model", agent.requestedModel ?? "No request recorded")
@@ -23,18 +28,23 @@ struct AgentInspection: View {
             if let actual = agent.actualModel, let requested = agent.requestedModel, actual != requested {
                 Label("Reported model differs from the request", systemImage: "exclamationmark.triangle")
             }
-            value("Queue", "\(agent.queue.count) saved · \(agent.queue.filter(\.held).count) held")
-            if let usage = agent.usage {
-                value("Tokens", "\(usage.inputTokens.formatted()) in · \(usage.outputTokens.formatted()) out")
+            if !agent.queue.isEmpty || agent.paused {
+                value("Queue", "\(agent.queue.count) saved · \(agent.queue.filter(\.held).count) held")
             }
-            if let reason = agent.reason { Text(verbatim: reason).textSelection(.enabled) }
+            if showsTaskContext, let reason = agent.reason {
+                AgentDisclosure(text: reason, subject: "details")
+            }
             if let task = snapshot.tasks.first(where: { $0.nativeTarget == target }) {
-                ForEach(task.decisions) { decision in
-                    value(decision.question, GraphModel.display(decision.state))
-                }
+                decisions(task.decisions)
             }
             DisclosureGroup("Identity and ownership") {
                 VStack(alignment: .leading, spacing: 8) {
+                    if let parentID = agent.parentID { value("Parent conversation", parentID) }
+                    if let usage = agent.usage {
+                        value("Tokens", "\(usage.inputTokens.formatted()) in · \(usage.outputTokens.formatted()) out")
+                    }
+                    value("Recorded state", agent.state)
+                    value("Provider ID", agent.provider)
                     value("Home", target.homeID)
                     value("Owner", target.ownerID)
                     value("Epoch", String(target.epoch))
@@ -59,6 +69,27 @@ struct AgentInspection: View {
             }
         }
         .font(.system(size: 13))
+    }
+
+    @ViewBuilder
+    private func decisions(_ items: [PortfolioDecision]) -> some View {
+        let history = items.filter(\.isSettled)
+        let current = items.filter { !$0.isSettled && (showsTaskContext || !$0.isOpen) }
+        ForEach(current) { decision($0) }
+        if !history.isEmpty {
+            DisclosureGroup("Decision history (\(history.count))") {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(history) { decision($0) }
+                }.padding(.top, 10)
+            }
+        }
+    }
+
+    private func decision(_ item: PortfolioDecision) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Question · \(GraphModel.display(item.state))").fontWeight(.medium)
+            AgentDisclosure(text: item.question, subject: "question")
+        }
     }
 
     private func value(_ title: String, _ value: String) -> some View {
@@ -95,7 +126,7 @@ private struct AgentLifecycle: View {
                 Text("This entry is read-only. The current record does not allow changes.")
             }
             if let result { Text(verbatim: result).textSelection(.enabled) }
-            if let issue = host.problem { Text(verbatim: issue.message).textSelection(.enabled) }
+            if let issue = host.problem { AgentDisclosure(text: issue.message, subject: "error") }
             ViewThatFits(in: .horizontal) {
                 HStack { controls(actions) }
                 VStack(alignment: .leading) { controls(actions) }

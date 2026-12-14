@@ -221,7 +221,7 @@ struct StatusPanel: View {
             .accessibilityIdentifier("status-attention-\(item.id)")
         }
         ForEach(StatusScope.attention.tasks(in: snapshot)) { task in
-            StatusRow(title: task.title, detail: task.summary ?? task.statusLabel,
+            StatusRow(title: task.title, detail: task.summary.map { task.statusLabel + " · " + $0 } ?? task.statusLabel,
                       icon: "circle-alert", expanded: inWorkspace) {
                 reveal(.tasks, task: task.id)
             }.accessibilityIdentifier("status-recovery-\(task.id)")
@@ -258,9 +258,9 @@ private struct StatusRow: View {
             HStack(spacing: 10) {
                 AstraIcon(icon)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: title).lineLimit(expanded ? nil : 1)
+                    Text(verbatim: title).lineLimit(expanded ? 2 : 1)
                     Text(verbatim: detail).font(.system(size: expanded ? 14 : 12))
-                        .foregroundStyle(AstraStyle.muted).lineLimit(expanded ? nil : 3)
+                        .foregroundStyle(AstraStyle.muted).lineLimit(3)
                 }
                 Spacer(minLength: 4)
                 AstraIcon("chevron-right", size: 14).foregroundStyle(AstraStyle.muted)
@@ -292,14 +292,12 @@ struct NotificationOptions: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            AstraSettingRow(title: "Questions and pull requests", detail: "Show a notification when a task needs you.") {
+            AstraSettingRow(title: "Questions and pull requests", detail: "Alerts include task titles while Multplx is running.") {
                 Toggle("Notify me about questions and pull requests", isOn: Binding(
                     get: { notices.enabled }, set: { value in Task { await notices.setEnabled(value) } }))
                     .toggleStyle(.switch).labelsHidden()
                     .accessibilityIdentifier("notification-preference")
             }
-            Text("Alerts include task titles. Click an alert to open its task. Keep Multplx running in the menu bar to receive updates.")
-                .fixedSize(horizontal: false, vertical: true).foregroundStyle(AstraStyle.muted)
             if let issue = notices.issue {
                 AstraLabel(issue, icon: "circle-alert").padding(12).astraCard()
             }

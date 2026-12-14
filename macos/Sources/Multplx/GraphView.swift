@@ -244,7 +244,10 @@ struct GraphNodeCard: View {
                             Text(card.status).lineLimit(1).layoutPriority(1)
                             Spacer(minLength: 2)
                             if !showingHistory && placement.hiddenHistory == 0 {
-                                Text(card.detail).lineLimit(1).truncationMode(.middle)
+                                ViewThatFits(in: .horizontal) {
+                                    Text(card.detail).fixedSize()
+                                    Color.clear.frame(width: 0, height: 0)
+                                }
                             }
                         }
                         .font(.system(size: 12))

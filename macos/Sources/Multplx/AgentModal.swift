@@ -194,8 +194,12 @@ struct AgentModal: View {
                     Text(["·", task.statusLabel, task.briefRevision.map { "· Brief revision \($0)" }]
                         .compactMap { $0 }.joined(separator: " "))
                 }.foregroundStyle(AstraStyle.muted)
-                if let summary = task.summary, summary != task.title { Text(summary).textSelection(.enabled) }
-                if let scope = task.scope, scope != task.summary { Text(scope).textSelection(.enabled) }
+                if let summary = task.summary, summary != task.title {
+                    AgentDisclosure(text: summary, subject: "details")
+                }
+                if let scope = task.scope, scope != task.summary {
+                    AgentDisclosure(text: scope, subject: "scope")
+                }
                 ForEach(changed ? [] : model.byID[task.id]?.attention ?? []) { item in
                     if item.kind == .question {
                         let key = GraphQuestionIdentity(item)
@@ -221,11 +225,11 @@ struct AgentModal: View {
     }
 
     @ViewBuilder private var details: some View {
-        fact("Role", node.role)
-        fact("Status", status)
-        if let agent = node.hostAgent {
-            AgentInspection(agent: agent, snapshot: snapshot, readOnly: readOnly || stale || changed || !sameWorkspace)
-        } else { fact("Provider", provider) }
+        if node.hostAgent == nil {
+            fact("Role", node.role)
+            fact("Status", status)
+            fact("Provider", provider)
+        }
         if let parent = node.parentID.flatMap({ model.byID[$0] }), node.hostAgent == nil {
             fact("Parent", parent.title)
         }
@@ -233,7 +237,10 @@ struct AgentModal: View {
         if let project = context?.project {
             folder(node.native == nil ? "Project" : "Parent project", name: project.name, path: projectPath(project))
         }
-        if let task = node.task {
+        folder("Workspace", path: snapshot.home)
+        if let agent = node.hostAgent {
+            AgentInspection(agent: agent, snapshot: snapshot, readOnly: readOnly || stale || changed || !sameWorkspace)
+        } else if let task = node.task {
             fact("Task", task.taskID)
             fact("Attempt", task.attemptID)
             fact("Workflow", task.workflowName)
@@ -243,8 +250,7 @@ struct AgentModal: View {
             fact("Last update", task.updatedAt?.formatted())
         }
         fact("Parent attempt", node.native?.attemptID)
-        folder("Workspace", path: snapshot.home)
-        fact("Connection", node.primary?.reason)
+        if node.hostAgent == nil { fact("Connection", node.primary?.reason) }
     }
 
     private func projectPath(_ project: PortfolioProject) -> String? {
@@ -276,7 +282,7 @@ struct AgentModal: View {
     @ViewBuilder private var activity: some View {
         if let agent = node.hostAgent {
             Text(verbatim: agent.portfolioLabel).font(.headline)
-            if let reason = agent.reason { Text(verbatim: reason).textSelection(.enabled) }
+            if let reason = agent.reason { AgentDisclosure(text: reason, subject: "details") }
             if agent.historyTruncated { EarlierMessagesNotice() }
             ChatMessageRows(messages: ChatTranscript.rows(for: agent), assistant: agent.name)
                 .chatConversationColumn(inset: 0)

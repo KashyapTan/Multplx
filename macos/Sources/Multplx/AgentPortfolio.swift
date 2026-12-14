@@ -155,7 +155,7 @@ extension PortfolioSnapshot {
                 summary: agent.reason, artifacts: files, unavailableEvidence: unavailable, reviewURL: nil,
                 isHistory: history, isReconciliation: agent.needsReconciliation, briefRevision: revision,
                 scope: nil, attemptID: target.attemptID, workflowName: nil, workflowStage: nil,
-                latestChange: latest.map { String($0.text.prefix(2_000)) }, observationState: agent.state,
+                latestChange: latest?.text, observationState: agent.state,
                 observationQuality: live ? "current" : "historical", completionKind: nil, dependencies: [],
                 sessions: sessions, deliveryCommit: nil, deliveryStatus: nil, recordedPRURL: nil,
                 attemptGeneration: Int(exactly: target.generation), harness: ChatHarness(rawValue: agent.provider),
