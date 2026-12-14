@@ -552,3 +552,154 @@ fn sign_out_is_bound_to_the_account_the_user_reviewed() {
     assert!(host.runs.is_empty());
     assert!(host.store.state().operations.is_empty());
 }
+
+#[test]
+fn project_admission_preserves_slots_and_never_reuses_a_previous_batch_check() {
+    use std::{fs, os::unix::fs::symlink, process::Command as Process};
+    let temp = TempDir::new().unwrap();
+    let git = crate::projects::git_directory().unwrap().join("git");
+    let run = |repo: &Path, args: &[&str]| {
+        let out = Process::new(&git)
+            .env_clear()
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{:?}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    let mut host = Host::open(&temp.path().join("workspace")).unwrap();
+    let parent = connect(&mut host).target;
+    let mut state = host.store.state().clone();
+    let mut create = |name: &str| {
+        let path = temp.path().join(name);
+        fs::create_dir(&path).unwrap();
+        run(&path, &["init", "-b", "main"]);
+        run(&path, &["config", "user.name", "Fixture"]);
+        run(&path, &["config", "user.email", "fixture@example.invalid"]);
+        run(&path, &["commit", "--allow-empty", "-m", name]);
+        let id = state.projects.add(&host.home, &path).unwrap().id;
+        (path, id)
+    };
+    let (first, one) = create("first");
+    let (last, two) = create("last");
+    let alias = temp.path().join("alias");
+    symlink(&first, &alias).unwrap();
+    let via_alias = state.projects.add(&host.home, &alias).unwrap().id;
+    assert_eq!(one, via_alias);
+    let before = host.store.commit(state).unwrap();
+    let item = |name: &str, project_id: Option<String>| BatchItem {
+        id: name.into(),
+        name: name.into(),
+        text: format!("Check {name}"),
+        project_id,
+        role: "researcher".into(),
+        provider: "codex".into(),
+        model: "test".into(),
+        hold_seconds: 0,
+    };
+    let items = vec![
+        item("zulu", Some(one.clone())),
+        item("free", None),
+        item("alpha", Some(via_alias)),
+        item("middle", Some(two)),
+    ];
+    let batch = request(
+        "many",
+        Command::Batch {
+            target: parent.clone(),
+            items: items.clone(),
+        },
+    );
+
+    // Invalid later source must reject even the valid earlier slots.
+    run(&last, &["config", "filter.untrusted.clean", "unused"]);
+    assert!(matches!(
+        host.handle(&batch),
+        Err(Fault("invalid_state", _))
+    ));
+    assert_eq!(host.store.cursor(), before);
+    assert!(host.store.lookup("app:many", &batch).unwrap().is_none());
+    assert_eq!(host.store.state().chats.len(), 1);
+    run(&last, &["config", "--unset", "filter.untrusted.clean"]);
+    run(&first, &["commit", "--allow-empty", "-m", "latest"]);
+    let head = run(&first, &["rev-parse", "HEAD"]);
+    let saved = host.handle(&batch).unwrap_or_else(|e| panic!("{}", e.1));
+    assert_eq!(host.store.cursor(), before + 1);
+    let mut accepted = host.store.state().clone();
+    let slots = accepted
+        .tree
+        .batch(&parent, "app:many", &items, now())
+        .unwrap();
+    let bindings = serde_json::to_value(&accepted.projects).unwrap();
+    let mut requests = std::collections::BTreeSet::new();
+    for (target, item) in slots.iter().zip(&items) {
+        assert_eq!(target.task_id, item.id);
+        let chat = &accepted.chats[&target.conversation_id];
+        assert_eq!(chat.agent.project_id, item.project_id);
+        assert_eq!(chat.queue.items()[0].text, item.text);
+        let reservation = &bindings["assignments"][&target.conversation_id]["reservation"];
+        if let Some(id) = &item.project_id {
+            assert_eq!(reservation["source"]["checkout_id"], *id);
+            assert!(requests.insert(reservation["request"].as_str().unwrap()));
+            assert!(reservation["allocation"].is_null());
+            if id == &one {
+                assert_eq!(reservation["source"]["starting_revision"], head);
+            }
+        } else {
+            assert!(reservation.is_null());
+        }
+    }
+    assert_eq!(requests.len(), 3);
+
+    // Old receipts remain idempotent, but an unrelated batch must revalidate.
+    run(&first, &["config", "filter.new.clean", "unused"]);
+    assert_eq!(host.handle(&batch).ok(), Some(saved));
+    let another = request(
+        "fresh",
+        Command::Batch {
+            target: parent,
+            items: vec![item("new", Some(one))],
+        },
+    );
+    assert!(matches!(
+        host.handle(&another),
+        Err(Fault("invalid_state", _))
+    ));
+    assert_eq!(host.store.cursor(), before + 1);
+}
+
+#[test]
+fn project_admission_rejects_an_oversized_projection_before_publication() {
+    let tmp = TempDir::new().unwrap();
+    let mut host = Host::open(&tmp.path().join("workspace")).unwrap();
+    let target = connect(&mut host).target;
+    let before = host.store.cursor();
+    let items = (0..12)
+        .map(|n| BatchItem {
+            id: format!("task-{n}"),
+            name: "Test".into(),
+            role: "researcher".into(),
+            text: "a".repeat(60_000),
+            project_id: None,
+            provider: "codex".into(),
+            model: "test".into(),
+            hold_seconds: 0,
+        })
+        .collect();
+    let batch = request("many", Command::Batch { target, items });
+    assert!(Request::decode(&serde_json::to_vec(&batch).unwrap()).is_ok());
+    assert!(
+        matches!(host.handle(&batch),Err(Fault("invalid_state",message)) if message.contains("Pending conversations"))
+    );
+    assert!(host.store.lookup("app:many", &batch).unwrap().is_none());
+    assert_eq!(host.store.cursor(), before);
+    assert_eq!(host.store.state().chats.len(), 1);
+}

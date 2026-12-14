@@ -8,7 +8,7 @@ use multplx_domain::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::Read,
     os::unix::fs::MetadataExt,
@@ -257,6 +257,45 @@ impl Source {
     }
 }
 
+/// Keep both the number of readers and the number of simultaneous Git
+/// processes bounded. Each group is joined in input order before proceeding.
+/// Only the writer can create reservations, publish receipts or start work.
+fn check_sources<'a>(sources: &[(&'a str, &Source)]) -> R<BTreeMap<&'a str, ProjectBinding>> {
+    const READERS: usize = 5;
+    let mut checked = BTreeMap::new();
+    if sources.is_empty() {
+        return Ok(checked);
+    }
+    let git = git()?;
+    for group in sources.chunks(READERS) {
+        let (&(first, source), rest) = group.split_first().expect("nonempty group");
+        if rest.is_empty() {
+            checked.insert(first, source.current(&git)?);
+            continue;
+        }
+        std::thread::scope(|scope| -> R<()> {
+            let mut pending = Vec::with_capacity(rest.len());
+            let git = &git;
+            for &(id, source) in rest {
+                let job = std::thread::Builder::new()
+                    .spawn_scoped(scope, move || source.current(git))
+                    .map_err(|_| "Could not start project verification.")?;
+                pending.push((id, job));
+            }
+            checked.insert(first, source.current(git)?);
+            for (id, job) in pending {
+                checked.insert(
+                    id,
+                    job.join()
+                        .map_err(|_| "Project verification did not complete.")??,
+                );
+            }
+            Ok(())
+        })?;
+    }
+    Ok(checked)
+}
+
 impl Projects {
     pub fn list(&self) -> Vec<Project> {
         self.sources.values().map(Source::project).collect()
@@ -467,53 +506,87 @@ impl Projects {
 
     /// Freeze repository and base before host acceptance. No allocation here.
     pub fn bind(&mut self, root: &Path, target: &Target, item: &BatchItem) -> R<()> {
-        if target.task_id != item.id
-            || target.task_id == "main"
-            || target.home_id.is_empty()
-            || target.conversation_id.is_empty()
-            || target.conversation_id == "main"
-            || target.attempt_id.is_empty()
-            || target.generation == 0
-            || self.assignments.contains_key(&target.conversation_id)
-        {
-            return Err("Expected a fresh, matching worker assignment.".into());
+        self.bind_batch(
+            root,
+            std::slice::from_ref(target),
+            std::slice::from_ref(item),
+        )
+    }
+
+    /// One immutable checkout snapshot per distinct ID, scoped only to this
+    /// admission. No Git process or binding survives as a validation cache.
+    pub(crate) fn bind_batch(
+        &mut self,
+        root: &Path,
+        targets: &[Target],
+        items: &[BatchItem],
+    ) -> R<()> {
+        if targets.len() != items.len() {
+            return Err("Incomplete project batch.".into());
         }
-        let reservation = if let Some(id) = &item.project_id {
-            let source = self.source(id)?.current(&git()?)?;
-            let root = fs::canonicalize(root).map_err(|_| "Workspace unavailable.")?;
-            if source.canonical_path.starts_with(&root) || root.starts_with(&source.canonical_path)
+        let mut conversations = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        let mut sources = Vec::new();
+        for (target, item) in targets.iter().zip(items) {
+            if target.task_id != item.id
+                || target.task_id == "main"
+                || target.home_id.is_empty()
+                || target.conversation_id.is_empty()
+                || target.conversation_id == "main"
+                || target.attempt_id.is_empty()
+                || target.generation == 0
+                || self.assignments.contains_key(&target.conversation_id)
+                || !conversations.insert(&target.conversation_id)
             {
-                return Err("Project conflicts with the private workspace.".into());
+                return Err("Expected a fresh, matching worker assignment.".into());
             }
-            Some(Box::new(Reservation {
-                git_identity: if item.role == "implementer" {
-                    self.source(id)?.git_identity.clone()
-                } else {
-                    None
-                },
-                root_identity: directory(&root)?,
-                root,
-                source,
-                request: nonce()?,
-                handoff: None,
-                allocation: None,
-            }))
-        } else {
-            if item.role == "implementer" {
+            if let Some(id) = item.project_id.as_deref() {
+                if seen.insert(id) {
+                    sources.push((id, self.source(id)?));
+                }
+            } else if item.role == "implementer" {
                 return Err("Implementation requires a project and starting commit.".into());
             }
-            None
-        };
-        self.assignments.insert(
-            target.conversation_id.clone(),
-            Assignment {
-                home_id: target.home_id.clone(),
-                task_id: target.task_id.clone(),
-                attempt_id: target.attempt_id.clone(),
-                generation: target.generation,
-                reservation,
-            },
-        );
+        }
+        let checked = check_sources(&sources)?;
+        let mut staged = BTreeMap::new();
+        for (target, item) in targets.iter().zip(items) {
+            let reservation = if let Some(id) = &item.project_id {
+                let source = checked[id.as_str()].clone();
+                let root = fs::canonicalize(root).map_err(|_| "Workspace unavailable.")?;
+                if source.canonical_path.starts_with(&root)
+                    || root.starts_with(&source.canonical_path)
+                {
+                    return Err("Project conflicts with the private workspace.".into());
+                }
+                Some(Box::new(Reservation {
+                    git_identity: if item.role == "implementer" {
+                        self.source(id)?.git_identity.clone()
+                    } else {
+                        None
+                    },
+                    root_identity: directory(&root)?,
+                    root,
+                    source,
+                    request: nonce()?,
+                    handoff: None,
+                    allocation: None,
+                }))
+            } else {
+                None
+            };
+            staged.insert(
+                target.conversation_id.clone(),
+                Assignment {
+                    home_id: target.home_id.clone(),
+                    task_id: target.task_id.clone(),
+                    attempt_id: target.attempt_id.clone(),
+                    generation: target.generation,
+                    reservation,
+                },
+            );
+        }
+        self.assignments.extend(staged);
         Ok(())
     }
 

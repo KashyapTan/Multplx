@@ -159,8 +159,8 @@ impl State {
             }
         }
         let targets = self.tree.batch(parent, id, &items, now())?;
+        self.projects.bind_batch(home, &targets, &items)?;
         for ((target, item), account) in targets.iter().zip(items).zip(accounts) {
-            self.projects.bind(home, target, &item)?;
             let cid = &target.conversation_id;
             let agent = Agent {
                 target: target.clone(),
@@ -205,7 +205,8 @@ impl State {
                 },
             )?;
         }
-        self.check_space()?;
+        // Both publication paths check the final projection immediately
+        // before acceptance, including any scheduling changes after this batch.
         Ok(targets)
     }
 
