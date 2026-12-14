@@ -1,0 +1,188 @@
+import Foundation
+
+struct Wire: Decodable {
+    static let limit = 1_048_576
+    let v: Int
+    let id: String?
+    let op: String?
+    let type: String?
+    let cursor: UInt64?
+    let owner_id: String?
+
+    static func decode(_ data: Data, request: Bool) throws -> Wire {
+        guard !data.isEmpty, data.count <= limit, !data.contains(10), !data.contains(13),
+              let frame = try? JSONDecoder().decode(Self.self, from: data), frame.v == 1,
+              request ? frame.op != nil && frame.type == nil : frame.type != nil && frame.op == nil
+        else { throw BridgeFailure.invalid }
+        if frame.type == "event" {
+            guard frame.id == nil, frame.cursor != nil, frame.owner_id?.isEmpty == false
+            else { throw BridgeFailure.invalid }
+        } else if frame.id?.isEmpty != false {
+            throw BridgeFailure.invalid
+        }
+        return frame
+    }
+
+    // Only an authenticated relay can upgrade a foreground snapshot. Preserve
+    // recovery mode and all host-issued IDs, epochs, receipts and read-only flags.
+    static func present(_ data: Data) throws -> Data {
+        guard var frame = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              var snapshot = frame["snapshot"] as? [String: Any],
+              let owner = snapshot["owner_id"] as? String, !owner.isEmpty,
+              let home = snapshot["home_id"] as? String, !home.isEmpty,
+              let service = snapshot["service"] as? String else { throw BridgeFailure.invalid }
+        if service == "recovery" { return data }
+        guard service == "foreground" else { throw BridgeFailure.invalid }
+        snapshot["service"] = "background"
+        frame["snapshot"] = snapshot
+        let result = try JSONSerialization.data(withJSONObject: frame, options: [.withoutEscapingSlashes])
+        guard result.count <= limit else { throw BridgeFailure.invalid }
+        return result
+    }
+}
+
+struct HostLaunch: Sendable {
+    let executable: URL
+    let home: URL
+    let lease: ModeLock?
+}
+
+// The serial queue owns the process, pending requests and shutdown fence.
+// Blocking reads and writes run elsewhere. Neither a viewer leaving nor a
+// missing reply signals EOF to a potentially busy Rust owner.
+final class HostRelay: @unchecked Sendable {
+    typealias Reply = @Sendable (Data?) -> Void
+    private struct Call {
+        let size: Int
+        let quit: Bool
+        let reply: Reply
+    }
+    private let launch: @Sendable () throws -> HostLaunch
+    private let changed: @Sendable (String, UInt64) -> Void
+    private let lost: @Sendable () -> Void
+    private let io = DispatchQueue(label: "Multplx.Relay")
+    private let writer = DispatchQueue(label: "Multplx.Relay.writer")
+    private var child: Process?
+    private var lease: ModeLock?
+    private var input: FileHandle?
+    private var pending = [String: Call]()
+    private var bytes = 0
+    private var closing = false
+    private var shutdown: (Reply, Data)?
+
+    init(launch: @escaping @Sendable () throws -> HostLaunch, changed: @escaping @Sendable (String, UInt64) -> Void,
+         lost: @escaping @Sendable () -> Void) {
+        self.launch = launch
+        self.changed = changed
+        self.lost = lost
+    }
+
+    func exchange(_ request: Data, reply: @escaping Reply) {
+        // Synchronous admission prevents the dispatch queue itself from
+        // becoming an unbounded buffer. A stalled child cannot block this queue.
+        io.sync {
+            guard !closing, let frame = try? Wire.decode(request, request: true), let id = frame.id,
+                  pending[id] == nil, pending.count < 32, bytes + request.count <= 4 * Wire.limit
+            else { return reply(nil) }
+            if child == nil {
+                guard frame.op == "hello" else { return reply(nil) }
+                do { try start(launch()) }
+                catch { return reply(nil) }
+            }
+            guard let input else { return reply(nil) }
+            closing = frame.op == "quit"
+            pending[id] = Call(size: request.count, quit: closing, reply: reply)
+            bytes += request.count
+            writer.async { [weak self] in
+                do { try input.write(contentsOf: request + [10]) }
+                catch { self?.fail(input) }
+            }
+        }
+    }
+
+    private func start(_ config: HostLaunch) throws {
+        let process = Process()
+        let stdin = Pipe()
+        let stdout = Pipe()
+        guard fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) != -1
+        else { throw BridgeFailure.unavailable }
+        process.executableURL = config.executable
+        process.arguments = ["--home", config.home.path, "--stdio"]
+        process.currentDirectoryURL = config.executable.deletingLastPathComponent()
+        process.environment = ["HOME": FileManager.default.homeDirectoryForCurrentUser.path,
+                               "TMPDIR": FileManager.default.temporaryDirectory.path, "LANG": "en_US.UTF-8"]
+        process.standardInput = stdin
+        process.standardOutput = stdout
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        child = process
+        lease = config.lease
+        input = stdin.fileHandleForWriting
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            read(stdout.fileHandleForReading)
+            io.sync { closeInput() }
+            process.waitUntilExit()
+            io.sync { finished(success: process.terminationReason == .exit && process.terminationStatus == 0) }
+        }
+    }
+
+    private func read(_ output: FileHandle) {
+        var buffer = Data()
+        defer { try? output.close() }
+        while let chunk = try? output.read(upToCount: 65_536), !chunk.isEmpty {
+            buffer.append(chunk)
+            while let newline = buffer.firstIndex(of: 10) {
+                let line = buffer[..<newline]
+                guard let frame = try? Wire.decode(line, request: false),
+                      io.sync(execute: { consume(frame, data: line) }) else { return }
+                buffer.removeSubrange(...newline)
+            }
+            if buffer.count > Wire.limit { return }
+        }
+    }
+
+    private func consume(_ frame: Wire, data: Data) -> Bool {
+        if frame.type == "event", let owner = frame.owner_id, let cursor = frame.cursor {
+            changed(owner, cursor)
+            return true
+        }
+        guard let id = frame.id, let call = pending.removeValue(forKey: id) else { return false }
+        bytes -= call.size
+        if call.quit && frame.type == "receipt" {
+            shutdown = (call.reply, data)
+            closeInput()
+        } else {
+            if call.quit { closing = false }
+            call.reply(data)
+        }
+        return true
+    }
+
+    private func fail(_ handle: FileHandle) {
+        io.async { [self] in
+            if input === handle { closeInput() }
+        }
+    }
+
+    private func closeInput() {
+        closing = true
+        if let input { writer.async { try? input.close() } }
+        input = nil
+    }
+
+    private func finished(success: Bool) {
+        child = nil
+        lease = nil
+        closing = false
+        for call in pending.values { call.reply(nil) }
+        pending.removeAll()
+        bytes = 0
+        if let (reply, receipt) = shutdown, success {
+            reply(receipt)
+        } else {
+            shutdown?.0(nil)
+            lost()
+        }
+        shutdown = nil
+    }
+}
