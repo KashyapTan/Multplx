@@ -457,6 +457,29 @@ class WorkspaceUITestCase: XCTestCase {
     }
 
     @MainActor
+    func settingsRoot(_ pane: String) throws -> String {
+        let fixture = try XCTUnwrap(Bundle(for: MultplxUITests.self)
+            .object(forInfoDictionaryKey: "MultplxFixturePath") as? String)
+        return fixture + "/settings-" + pane
+    }
+
+    @MainActor
+    func launchSettings(_ pane: String) throws -> XCUIApplication {
+        let root = try settingsRoot(pane)
+        let user = root + "/user"
+        let workspace = root + "/data/multplx/home"
+        return try launch(demo: false, extraEnvironment: [
+            "HOME": user, "CFFIXED_USER_HOME": user,
+            "PATH": root + "/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+            "XDG_BIN_HOME": root + "/bin", "XDG_CONFIG_HOME": root + "/config",
+            "XDG_DATA_HOME": root + "/data", "CODEX_HOME": user + "/.codex",
+            "CLAUDE_CONFIG_DIR": user + "/.claude", "PI_CODING_AGENT_DIR": user + "/.pi/agent",
+            "MX_MACOS_EXECUTABLE": root + "/bin/mx", "MX_HOME": workspace,
+            "MX_TEST_CHAT_HOME": workspace, "MX_TEST_CHAT_ROOT": root
+        ])
+    }
+
+    @MainActor
     func launch(demo: Bool, connectedChat: Bool = false, composerGraph: Bool = false, freshWorkspace: Bool = false,
                 managedChat: Bool = false, extraEnvironment: [String: String] = [:],
                 extraArguments: [String] = [], alertsInitiallyEnabled: Bool = false) throws -> XCUIApplication {
