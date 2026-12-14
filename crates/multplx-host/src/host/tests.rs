@@ -149,3 +149,74 @@ fn held_edit_and_receipt_survive_lost_connection_without_resubmitting() {
     assert!(!edited.queue[0].held);
     assert!(edited.messages.is_empty());
 }
+
+#[test]
+fn routed_delivery_is_not_an_editable_draft() {
+    let tmp = TempDir::new().unwrap();
+    let mut host = Host::open(&tmp.path().join("workspace")).unwrap();
+    let target = connect(&mut host).target;
+    let mut next = host.store.state().clone();
+    next.route(
+        &target,
+        queue::Message {
+            id: "answer-1".into(),
+            text: "Brief 1".into(),
+            attachments: vec![],
+        },
+    )
+    .unwrap();
+    host.store.commit(next).unwrap();
+    let item_id = connect(&mut host).queue[0].id.clone();
+    for command in [
+        Command::Delete {
+            target: target.clone(),
+            item_id: item_id.clone(),
+        },
+        Command::Hold {
+            target: target.clone(),
+            item_id: item_id.clone(),
+        },
+    ] {
+        assert!(matches!(
+            host.handle(&request("change", command)),
+            Err(Fault("invalid_state", _))
+        ));
+    }
+    assert_eq!(connect(&mut host).queue[0].text, "Brief 1");
+}
+
+#[test]
+fn read_only_settings_run_outside_the_writer_and_leave_no_receipt() {
+    let tmp = TempDir::new().unwrap();
+    let mut host = Host::open(&tmp.path().join("workspace")).unwrap();
+    let target = connect(&mut host).target;
+    let before = host.store.cursor();
+    let read = request(
+        "inspect",
+        Command::Settings {
+            target,
+            action: SettingsAction::Models,
+        },
+    );
+    assert!(matches!(host.handle(&read),Ok(Reply::Receipt{status,..}) if status=="pending"));
+    assert!(matches!(host.handle(&read), Err(Fault("busy", _))));
+    let end = Instant::now() + Duration::from_secs(5);
+    while host.results.is_empty() && Instant::now() < end {
+        host.pump().unwrap_or_else(|e| panic!("{}", e.1));
+        std::thread::yield_now();
+    }
+    assert!(matches!(host.results.pop(),Some(Reply::Settings{id,..}) if id=="inspect"));
+    assert_eq!(host.store.cursor(), before);
+}
+
+#[test]
+fn quit_receipt_is_final_only_after_settlement() {
+    let tmp = TempDir::new().unwrap();
+    let mut host = Host::open(&tmp.path().join("workspace")).unwrap();
+    let target = connect(&mut host).target;
+    let quit = request("quit", Command::Quit { target });
+    assert!(matches!(host.handle(&quit),Ok(Reply::Receipt{status,..}) if status=="uncertain"));
+    host.drain().unwrap_or_else(|e| panic!("{}", e.1));
+    assert!(matches!(host.settle_quit("quit"), Ok(true)));
+    assert!(matches!(host.handle(&quit),Ok(Reply::Receipt{status,..}) if status=="saved"));
+}

@@ -22,6 +22,7 @@ use std::{
 };
 
 mod actions;
+mod inspection;
 mod provider;
 mod setup;
 mod transport;
@@ -50,6 +51,8 @@ struct State {
     attachments: Attachments,
     providers: BTreeMap<String, setup::Account>,
     operations: BTreeMap<String, setup::Operation>,
+    #[serde(default)]
+    pending_quits: std::collections::BTreeSet<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -126,6 +129,7 @@ impl State {
             attachments: Attachments::default(),
             providers: BTreeMap::new(),
             operations: BTreeMap::new(),
+            pending_quits: Default::default(),
             chats: BTreeMap::from([(
                 MAIN.into(),
                 Chat {
@@ -271,7 +275,7 @@ impl Chat {
                 ));
             }
         };
-        Ok(self.queue.apply(id, operation)?)
+        Ok(self.queue.apply(&format!("command:{id}"), operation)?)
     }
 }
 
@@ -289,6 +293,8 @@ struct Host {
     schedule: bool,
     diagnostics: BTreeMap<String, String>,
     deferred: BTreeMap<String, Request>,
+    readers: BTreeMap<String, Target>,
+    results: Vec<Reply>,
 }
 
 impl Host {
@@ -338,6 +344,8 @@ impl Host {
             schedule: false,
             diagnostics: BTreeMap::new(),
             deferred: BTreeMap::new(),
+            readers: BTreeMap::new(),
+            results: vec![],
             store,
             connected: false,
             quitting: false,
@@ -490,15 +498,7 @@ impl Host {
                     .ok_or_else(|| Fault("unconfirmed", "Batch receipt not found".into()))?;
                 return Ok(receipt(id, prior));
             }
-            Command::ReadWork { .. } => {
-                let (text, truncated) = next.projects.read_work(target)?;
-                return Ok(Reply::Artifact {
-                    id,
-                    evidence_id: "work".into(),
-                    text,
-                    truncated,
-                });
-            }
+            Command::ReadWork { .. } => return self.inspect(req, target),
             Command::SetCommitIdentity {
                 project_id,
                 name,
@@ -595,6 +595,7 @@ impl Host {
             }
             Command::Quit { .. } if main => {
                 quit = true;
+                next.pending_quits.insert(id.clone());
                 next.fence()?;
             }
             Command::SetModel {
@@ -620,7 +621,7 @@ impl Host {
                 agent.requested_model = Some(model.clone());
             }
             Command::Settings { action, .. } if main && action.is_read() => {
-                return self.settings_read(&id, action);
+                return self.inspect(req, target);
             }
             Command::AdoptProvider { .. }
             | Command::Connect { .. }
@@ -690,7 +691,15 @@ impl Host {
         }
         if setup {
             self.begin_setup(req)?;
-            if matches!(req.command, Command::AdoptProvider { .. }) {
+            if matches!(
+                req.command,
+                Command::AdoptProvider { .. }
+                    | Command::Settings {
+                        action: SettingsAction::ImportLegacy { .. }
+                            | SettingsAction::RollbackLegacy { .. },
+                        ..
+                    }
+            ) {
                 self.deferred.insert(id.clone(), req.clone());
             }
         }

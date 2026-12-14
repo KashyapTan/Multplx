@@ -13,6 +13,12 @@ use std::{
 /// Open exactly one owner, serving bounded NDJSON over inherited private pipes.
 /// A prospective owner cannot substitute a second writer on lock refusal.
 pub fn serve(home: &Path) -> Result<(), String> {
+    use rustix::fs::{FileType, fstat};
+    for mode in [fstat(io::stdin()), fstat(io::stdout())] {
+        if !mode.is_ok_and(|m| FileType::from_raw_mode(m.st_mode) == FileType::Fifo) {
+            return Err("The private host requires inherited application pipes.".into());
+        }
+    }
     let mut host = Host::open(home)?;
     let stop = Arc::new(AtomicBool::new(false));
     for signal in [
@@ -45,7 +51,11 @@ pub fn serve(home: &Path) -> Result<(), String> {
     let mut quit = None;
     while !host.quitting && !stop.load(Ordering::Acquire) {
         match rx.recv_timeout(Duration::from_millis(
-            if host.runs.is_empty() && host.deferred.is_empty() && !host.schedule {
+            if host.runs.is_empty()
+                && host.readers.is_empty()
+                && host.deferred.is_empty()
+                && !host.schedule
+            {
                 100
             } else {
                 10
@@ -57,7 +67,7 @@ pub fn serve(home: &Path) -> Result<(), String> {
                     quit = Some(reply);
                     break;
                 }
-                let pending = matches!(&reply,Reply::Receipt{id,status,..} if status=="pending" && host.deferred.contains_key(id));
+                let pending = matches!(&reply,Reply::Receipt{id,status,..} if status=="pending" && (host.deferred.contains_key(id)||host.readers.contains_key(id)));
                 if !pending && !send(&out, reply) {
                     break;
                 }
@@ -66,6 +76,12 @@ pub fn serve(home: &Path) -> Result<(), String> {
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         host.pump().map_err(|e| e.1)?;
+        for reply in host.results.drain(..) {
+            if !send(&out, reply) {
+                stop.store(true, Ordering::Release);
+                break;
+            }
+        }
         let settled: Vec<_> = host
             .deferred
             .keys()
@@ -89,6 +105,7 @@ pub fn serve(home: &Path) -> Result<(), String> {
                     retryable: false,
                 });
             if !send(&out, reply) {
+                stop.store(true, Ordering::Release);
                 break;
             }
         }
@@ -105,7 +122,18 @@ pub fn serve(home: &Path) -> Result<(), String> {
         }
     }
     host.drain().map_err(|e| e.1)?;
-    if let Some(reply) = quit {
+    if let Some(mut reply) = quit {
+        if let Reply::Receipt {
+            id,
+            status,
+            message,
+            ..
+        } = &mut reply
+            && host.settle_quit(id).map_err(|e| e.1)?
+        {
+            *status = "saved".into();
+            *message = "Stopped".into();
+        }
         send(&out, reply);
     }
     drop(out);

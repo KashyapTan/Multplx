@@ -31,6 +31,7 @@ pub(super) enum Update {
     Observed(String, Observation),
     Prepared(Box<(Target, Result<Projects, String>)>),
     Setup(setup::Finished),
+    Inspection(String, Result<Reply, String>),
 }
 
 impl Chat {
@@ -661,6 +662,7 @@ impl Host {
                 }
             }
             Update::Setup(done) => self.setup_done(done)?,
+            Update::Inspection(id, result) => self.finish_inspection(id, result)?,
         }
         Ok(())
     }
@@ -679,6 +681,30 @@ impl Host {
         Ok(())
     }
 
+    fn effects_in_flight(&self) -> bool {
+        !self.runs.is_empty()
+            || self
+                .store
+                .state()
+                .operations
+                .values()
+                .any(|op| !op.completed)
+            || self.store.state().chats.values().any(|c| {
+                c.execution.as_ref().is_some_and(|d| d.proof.is_none())
+                    && c.queue.state() != "uncertain"
+            })
+    }
+
+    pub(super) fn settle_quit(&mut self, id: &str) -> Result<bool, Fault> {
+        let mut state = self.store.state().clone();
+        if self.effects_in_flight() || state.chats.values().any(|c| c.execution.is_some()) {
+            return Ok(false);
+        }
+        state.pending_quits.remove(id);
+        self.store.commit(state)?;
+        Ok(true)
+    }
+
     pub(super) fn drain(&mut self) -> Result<(), Fault> {
         self.quitting = true;
         let mut next = self.store.state().clone();
@@ -693,7 +719,7 @@ impl Host {
             let _ = run.execution.send(&run.target, control);
         }
         let end = Instant::now() + Duration::from_secs(7);
-        while !self.runs.is_empty() && Instant::now() < end {
+        while self.effects_in_flight() && Instant::now() < end {
             if let Ok(update) = self.inbox.recv_timeout(Duration::from_millis(50)) {
                 self.update(update)?;
             }

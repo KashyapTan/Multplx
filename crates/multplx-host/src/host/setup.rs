@@ -82,35 +82,21 @@ impl Host {
             }
         }
         let mut reply = receipt(id, prior);
+        if matches!(req.command, Command::Quit { .. })
+            && self.store.state().pending_quits.contains(&req.id)
+            && let Reply::Receipt {
+                status, message, ..
+            } = &mut reply
+        {
+            *status = "uncertain".into();
+            *message = "Stop requested. Some work still needs reconciliation.".into();
+        }
         if let Reply::Receipt { attachment_id, .. } = &mut reply
             && matches!(req.command, Command::AddAttachment { .. })
         {
             *attachment_id = self.store.state().attachments.receipt(&req.id);
         }
         Ok(reply)
-    }
-
-    fn settings(&self, action: &SettingsAction) -> Result<serde_json::Value, String> {
-        let projects: Vec<_> = self
-            .store
-            .state()
-            .projects
-            .list()
-            .into_iter()
-            .map(|p| PathBuf::from(p.path))
-            .collect();
-        settings::execute(
-            &self.home,
-            &self.home.join("artifacts/providers"),
-            &projects,
-            action,
-        )
-    }
-    pub(super) fn settings_read(&self, id: &str, action: &SettingsAction) -> Result<Reply, Fault> {
-        Ok(Reply::Settings {
-            id: id.to_owned(),
-            value: self.settings(action)?,
-        })
     }
 
     pub(super) fn stage_setup(&self, state: &mut State, req: &Request) -> Result<(), Fault> {
@@ -157,6 +143,15 @@ impl Host {
                 }
                 return Ok(());
             }
+            Command::Settings {
+                action: SettingsAction::ImportLegacy { .. } | SettingsAction::RollbackLegacy { .. },
+                ..
+            } if !self.deferred.is_empty() => {
+                return Err(Fault(
+                    "busy",
+                    "Another setup operation is still running.".into(),
+                ));
+            }
             Command::Settings { .. } => {}
             _ => return Err("Unknown setup action.".to_owned().into()),
         }
@@ -202,7 +197,22 @@ impl Host {
                 }
                 return Ok(());
             }
-            Command::Settings { action, .. } => self.settings(action).map(|_| ()),
+            Command::Settings { action, .. } => {
+                let prepared = inspection::Settings::capture(self);
+                if matches!(
+                    action,
+                    SettingsAction::ImportLegacy { .. } | SettingsAction::RollbackLegacy { .. }
+                ) {
+                    let action = action.clone();
+                    let updates = self.updates.clone();
+                    thread::spawn(move || {
+                        let result = prepared.execute(&action, &id).map(|_| ());
+                        let _ = updates.send(Update::Setup(Finished { id, result }));
+                    });
+                    return Ok(());
+                }
+                prepared.execute(action, &id).map(|_| ())
+            }
             _ => return Err("Unexpected action".to_owned().into()),
         };
         if result.is_ok() && matches!(req.command, Command::Connect { .. }) {
