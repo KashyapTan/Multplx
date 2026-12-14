@@ -261,6 +261,7 @@ impl Host {
             evidence: vec![],
             providers: vec![],
             projects: vec![],
+            groups: vec![],
         }
     }
 
