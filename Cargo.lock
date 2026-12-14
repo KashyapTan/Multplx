@@ -873,6 +873,9 @@ dependencies = [
 name = "multplx-core"
 version = "0.1.0"
 dependencies = [
+ "csv",
+ "getrandom",
+ "http",
  "libproc",
  "regex",
  "rustix",
@@ -882,7 +885,9 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror",
+ "time",
  "toml_edit",
+ "zstd",
 ]
 
 [[package]]

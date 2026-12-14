@@ -129,6 +129,20 @@ pub enum Command {
         project_id: String,
         member: bool,
     },
+    RenameProject {
+        target: Target,
+        project_id: String,
+        name: String,
+    },
+    ReviewProject {
+        target: Target,
+        project_id: String,
+    },
+    LocateProject {
+        target: Target,
+        project_id: String,
+        path: String,
+    },
     AddProject {
         target: Target,
         path: String,
@@ -232,6 +246,9 @@ impl Command {
             | Self::RenameGroup { target, .. }
             | Self::DeleteGroup { target, .. }
             | Self::SetGroupMember { target, .. }
+            | Self::RenameProject { target, .. }
+            | Self::ReviewProject { target, .. }
+            | Self::LocateProject { target, .. }
             | Self::AddProject { target, .. }
             | Self::SelectProject { target, .. }
             | Self::Connect { target, .. }
