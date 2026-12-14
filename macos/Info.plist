@@ -8,5 +8,6 @@
   <!-- Packaging supplies the channel, version, signing identity and bundle ID. -->
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSDocumentsFolderUsageDescription</key><string>Multplx accesses registered projects and their worktrees in your Documents folder to show workspace status and coordinate work.</string>
+  <key>MultplxUpdateProtocol</key><string>1</string>
   <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict></plist>

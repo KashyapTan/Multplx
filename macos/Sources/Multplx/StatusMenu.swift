@@ -56,6 +56,8 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
     private var quitting = false
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if MacAppUpdateLaunch.handingOff { return .terminateNow }
+        if MacAppUpdateLaunch.installing { return .terminateCancel }
         guard !quitting else { return .terminateLater }
         guard workspace.companionTools.confirmClosingShells() else { return .terminateCancel }
         let host = workspace.host
@@ -105,6 +107,10 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        guard MacAppUpdateLaunch.mayOpenWorkspace() else {
+            NSApp.terminate(nil)
+            return
+        }
         installStatusItem()
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(revalidateConnection),
                                                          name: NSWorkspace.didWakeNotification, object: nil)

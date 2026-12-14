@@ -1,0 +1,159 @@
+import AppKit
+import SwiftUI
+
+struct MacAppUpdateScope: Equatable, Sendable {
+    let target: NativeTarget
+    let cursor: UInt64
+    let expected: String
+
+    init(_ snapshot: NativeHostSnapshot, rows: [UpdateComponent], current: MacAppRelease) throws {
+        guard snapshot.service == "foreground", !snapshot.readOnly,
+              let main = snapshot.main, main.target.ownerID == snapshot.ownerID,
+              main.target.homeID == snapshot.homeID else { throw UpdateIssue.ownership }
+        let idle = ["idle", "interrupted", "failed", "completed", "cancelled", "unavailable"]
+        guard snapshot.questions.isEmpty, snapshot.agents.allSatisfy({ agent in
+            agent.target.turnID == nil && idle.contains(agent.state) && agent.queue.isEmpty &&
+                !agent.messages.contains { $0.status == "uncertain" }
+        }), snapshot.providers.allSatisfy({ $0.connectID == nil && $0.state != "connecting" }) else {
+            throw UpdateIssue.busy
+        }
+        let pair = rows.filter { $0.component == "app" || $0.component == "runtime" }
+        guard pair.count == 2, let app = pair.first(where: { $0.component == "app" }),
+              pair.contains(where: { $0.component == "runtime" }), LegacyAction.valid(app.expected),
+              pair.allSatisfy({ $0.expected == app.expected && $0.state == "current"
+                  && $0.version == current.label && $0.candidate == nil }) else { throw UpdateIssue.changed }
+        target = main.target
+        cursor = snapshot.cursor
+        expected = app.expected
+    }
+
+    @MainActor static func review(_ host: NativeHostStore, current: MacAppRelease) async throws -> Self {
+        struct Reply: Decodable, Sendable {
+            struct Status: Decodable, Sendable { let components: [UpdateComponent] }
+            let value: Status
+        }
+        await host.refresh()
+        guard host.isReady, let snapshot = host.snapshot, let target = snapshot.main?.target,
+              snapshot.service == "foreground", host.background.status.allowsForeground,
+              MacAppUpdateLaunch.onlyCopy() else { throw UpdateIssue.ownership }
+        let reply: Reply = try await host.request("update",
+            UpdateRequest(target: target, action: .init(kind: "status")))
+        guard host.isReady, host.snapshot?.cursor == snapshot.cursor,
+              host.snapshot?.main?.target == target else { throw UpdateIssue.changed }
+        return try Self(snapshot, rows: reply.value.components, current: current)
+    }
+}
+
+@MainActor
+struct MacAppUpdateView: View {
+    let workspace: Workspace
+    @State private var message: String?
+    @State private var busy = false
+
+    private var supported: Bool {
+        !workspace.demo && Bundle.main.bundleIdentifier == MacAppRelease.product &&
+            Bundle.main.infoDictionary?["MultplxChannel"] as? String == "release" &&
+            (try? MacAppRelease.installation(Bundle.main.bundleURL)) != nil
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            AstraSettingRow(title: "Update Multplx",
+                detail: supported ? "Choose a downloaded Multplx app. Your workspace stays in place and the previous build is kept."
+                                  : UpdateIssue.unsupported.localizedDescription) {
+                Button("Choose Update…") { choose() }
+                    .disabled(!supported || busy || !workspace.host.isReady)
+            }
+            if busy { ProgressView().controlSize(.small) }
+            if let message { Text(verbatim: message).textSelection(.enabled) }
+        }
+    }
+
+    private func choose() {
+        guard supported, !MacAppUpdateLaunch.installing else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Choose a newer Multplx app"
+        panel.prompt = "Review Update"
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.resolvesAliases = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await review(url) }
+    }
+
+    private func review(_ source: URL) async {
+        guard !MacAppUpdateLaunch.installing else { return }
+        busy = true
+        MacAppUpdateLaunch.installing = true
+        defer {
+            busy = false
+            MacAppUpdateLaunch.installing = false
+        }
+        let host = workspace.host
+        let app = Bundle.main.bundleURL
+        do {
+            message = "Checking both releases…"
+            let (current, candidate) = try await Task.detached {
+                try MacAppRelease.installation(app)
+                let current = try MacAppRelease.validated(app, running: true)
+                let candidate = try MacAppRelease.validated(source)
+                try current.accepts(candidate)
+                return (current, candidate)
+            }.value
+            let scope = try await MacAppUpdateScope.review(host, current: current)
+            let prompt = NSAlert()
+            prompt.messageText = "Install Multplx \(candidate.label) and reopen?"
+            prompt.informativeText = "This replaces \(current.label) and its private runtime at \(app.path). The previous build is retained. Your messages, projects and settings stay in place.\n\nVerified developer team \(candidate.team)\n\(source.path)"
+            prompt.addButton(withTitle: "Install and Reopen")
+            prompt.addButton(withTitle: "Later")
+            message = nil
+            guard prompt.runModal() == .alertFirstButtonReturn else { return }
+            let record = MacAppUpdateTransaction(id: UUID(), app: app, current: current, candidate: candidate,
+                                                 target: scope.target, cursor: scope.cursor, parent: getpid())
+            message = "Preparing the verified app…"
+            try await Task.detached {
+                try record.stage(from: source) { try MacAppRelease.validated($0) }
+            }.value
+            do {
+                guard try await MacAppUpdateScope.review(host, current: current) == scope else {
+                    throw UpdateIssue.changed
+                }
+                guard workspace.companionTools.confirmClosingShells() else {
+                    try record.archiveRecord()
+                    message = "Update deferred."
+                    return
+                }
+                message = "Waiting for the workspace to close…"
+                let receipt = try await host.stopForQuit(target: scope.target, cursor: scope.cursor,
+                                                       id: record.id.uuidString, forUpdate: true)
+                try await replace(record, receipt: receipt)
+            } catch {
+                if host.isReady { try? record.archiveRecord() }
+                throw error
+            }
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    private func replace(_ staged: MacAppUpdateTransaction, receipt: NativeReceipt) async throws {
+        var record = staged
+        try record.confirm(receipt)
+        guard MacAppUpdateLaunch.onlyCopy(), workspace.host.background.status.allowsForeground else {
+            throw UpdateIssue.interrupted
+        }
+        try MacAppRelease.installation(record.app)
+        message = "Opening the new version…"
+        let read: MacAppUpdateTransaction.Reader = { try MacAppRelease.read($0) }
+        try record.exchange(rollback: false, read: read)
+        do {
+            try record.check(installed: true, read: read)
+            try await MacAppUpdateLaunch.launch(record)
+        } catch {
+            guard MacAppUpdateLaunch.onlyCopy() else { throw UpdateIssue.interrupted }
+            try record.exchange(rollback: true, read: read)
+            try record.check(installed: false, read: read)
+            try record.archiveRecord()
+            throw UpdateIssue.restored
+        }
+    }
+}

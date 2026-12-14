@@ -113,6 +113,7 @@ struct RuntimeSetup: View {
             options("Local workspace") { workspaceOptions }
         case .tools:
             options {
+                MacAppUpdateView(workspace: workspace)
                 UpdateSettings(host: workspace.host)
                 LegacySettings(host: workspace.host)
             }
