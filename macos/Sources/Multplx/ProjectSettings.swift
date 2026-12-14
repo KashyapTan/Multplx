@@ -29,6 +29,7 @@ struct ProjectSettings: View {
             .disabled(model.edit != nil)
             if let error = model.error {
                 AstraLabel(error, icon: "circle-alert").lineLimit(4).textSelection(.enabled)
+                    .accessibilityIdentifier("projects-error")
                     .help(error).padding(10).astraCard()
             }
             if let edit = model.edit {
@@ -52,6 +53,7 @@ struct ProjectSettings: View {
                 HStack {
                     AstraIcon("search")
                     TextField("Find by project, alias or path", text: $model.search).textFieldStyle(.plain)
+                        .accessibilityIdentifier("projects-search")
                     Text("\(catalog.projects.count) registered").foregroundStyle(AstraStyle.muted)
                 }.padding(10).astraCard(radius: 9)
                 ScrollView {
@@ -92,6 +94,7 @@ struct ProjectSettings: View {
                             AstraSegment(title: "\(group.name)  ·  \(group.checkoutIds.count)", selected: group.name == model.selection) {
                                 model.selection = group.name
                             }
+                            .accessibilityIdentifier("projects-group-\(group.name)")
                         }
                     }
                 }.scrollBounceBehavior(.basedOnSize)
@@ -155,6 +158,7 @@ struct ProjectSettings: View {
             default:
                 HStack {
                     TextField(edit == .register ? "Absolute path to a Git repository" : "Group name", text: $model.input)
+                        .accessibilityIdentifier("projects-input")
                         .astraField().onSubmit { Task { await model.submit(home: home) } }
                     if edit == .register {
                         Button("Browse…") {
