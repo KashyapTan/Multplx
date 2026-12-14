@@ -156,6 +156,11 @@ pub enum Command {
         target: Target,
         provider: String,
     },
+    RefreshUsage {
+        target: Target,
+        provider: String,
+        account: String,
+    },
     SignOut {
         target: Target,
         provider: String,
@@ -326,6 +331,7 @@ impl Command {
             | Self::AddProject { target, .. }
             | Self::SelectProject { target, .. }
             | Self::Connect { target, .. }
+            | Self::RefreshUsage { target, .. }
             | Self::SignOut { target, .. }
             | Self::Reconcile { target }
             | Self::CancelLogin { target, .. }
@@ -548,6 +554,18 @@ pub struct Evidence {
     pub target: Option<Target>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountUsage {
+    pub observed_at_ms: u64,
+    pub allowed: Option<bool>,
+    pub primary: Option<u64>,
+    pub secondary: Option<u64>,
+    pub primary_reset_at: Option<u64>,
+    pub secondary_reset_at: Option<u64>,
+    pub primary_minutes: Option<u64>,
+    pub secondary_minutes: Option<u64>,
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderInfo {
     /// Ephemeral. Send only on the active connection. Never persist this URL.
@@ -557,6 +575,8 @@ pub struct ProviderInfo {
     pub account: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_display: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<AccountUsage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -671,7 +691,10 @@ impl Request {
             {
                 return Err("quit requires the main conversation".into());
             }
-            Command::SignOut {
+            Command::RefreshUsage {
+                provider, account, ..
+            }
+            | Command::SignOut {
                 provider, account, ..
             } => {
                 identifier(provider)?;
