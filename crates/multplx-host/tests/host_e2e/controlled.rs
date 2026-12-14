@@ -22,6 +22,7 @@ fn codex(snapshot: &Value) -> &Value {
         .unwrap()
 }
 
+#[path = "controlled/usage.rs"]
 mod usage;
 
 impl Lab {
