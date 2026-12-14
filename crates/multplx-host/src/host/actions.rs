@@ -193,6 +193,7 @@ impl State {
                     routed: Default::default(),
                     account,
                     exits: Default::default(),
+                    recovery: vec![],
                 },
             );
             self.route(
