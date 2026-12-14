@@ -59,7 +59,11 @@ def check_install(source, scratch, verifier):
     sentinels = {p.name: p.read_bytes() for p in poison.iterdir()}
     (account / ".zshrc").write_text('echo invoked >> "$HOME/tripped"\n')
     env = dict(HOME=str(account), PATH=str(poison), MX_MACOS_EXECUTABLE=str(poison / "mx"),
-               MULTPLX_HOME=str(account / "foreign"), TMPDIR=str(scratch))
+               MULTPLX_HOME=str(account / "foreign"), TMPDIR=str(scratch),
+               HERDR_ENV="1", HERDR_MANAGED="1", HERDR_SESSION="test", HERDR_PANE_ID="w1:p2",
+               MX_HERDR_BIN=str(poison / "herdr"), MX_BACKEND="herdr",
+               TMUX=str(account / "missing.sock") + ",1,0", TMUX_PANE="%42",
+               CMUX_SOCKET_PATH=str(account / "missing-cmux.sock"))
     project = account / "Café project"
     project.mkdir()
     git_env = dict(env, GIT_EXEC_PATH=str(git.parent), GIT_CONFIG_NOSYSTEM="1",
