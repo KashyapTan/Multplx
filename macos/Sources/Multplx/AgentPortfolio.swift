@@ -30,6 +30,7 @@ extension NativeAgent {
         case "queued": "Queued"
         case "busy": "Working"
         case "waiting": "Waiting"
+        case "blocked" where !queue.isEmpty && target.turnID == nil: "Waiting · \(queue.count) queued"
         case "blocked": "Blocked"
         case "stopping": "Stopping"
         case "interrupted": "Interrupted"

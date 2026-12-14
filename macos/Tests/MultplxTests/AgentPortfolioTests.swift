@@ -119,8 +119,8 @@ enum AgentFixture {
     #expect(actions("failed") == [.archive, .retire])
     #expect(actions("failed", archived: true) == [.open])
     #expect(actions("retired", archived: true).isEmpty)
-    #expect(actions("idle") == [.cancel])
-    #expect(AgentAction.available(for: AgentFixture.target("main"), in: snapshot).isEmpty)
+    #expect(actions("idle") == [.endSession, .cancel])
+    #expect(AgentAction.available(for: AgentFixture.target("main"), in: snapshot) == [.endSession])
 }
 
 private actor AgentPeer: NativeHostTransport {
@@ -231,4 +231,84 @@ private actor AgentPeer: NativeHostTransport {
     #expect(old.isHistory)
     #expect(!old.canMessage)
     #expect(AgentAction.available(for: native.agents[3].target, in: native).isEmpty)
+}
+
+@Test @MainActor func transferRequiresCurrentParentAndNeverSelectsItsOwnSubtree() async throws {
+    var snapshot = AgentFixture.snapshot()
+    let worker = AgentFixture.target("other")
+    let normal = AgentTransfer.choices(for: worker, in: snapshot)
+    #expect(normal.count == 1)
+    let transfer = try #require(normal.first)
+    #expect(transfer.parent == AgentFixture.target("scope"))
+    #expect(AgentTransfer.choices(for: AgentFixture.target("main"), in: snapshot).isEmpty)
+    #expect(AgentTransfer.choices(for: AgentFixture.target("leaf"), in: snapshot).isEmpty)
+    snapshot.agents[1].parentID = "other"
+    #expect(AgentTransfer.choices(for: worker, in: snapshot).isEmpty)
+    snapshot.agents[1] = NativeAgent(target: AgentFixture.target("scope", execution: "changed"), name: "Launch",
+                                     role: "coordinator", provider: "codex", state: "idle", parentID: "main")
+    #expect(!transfer.isCurrent(in: snapshot))
+    let stalePeer = AgentPeer(snapshot)
+    let staleHost = NativeHostStore(home: AgentFixture.home, transport: stalePeer)
+    await staleHost.refresh()
+    await #expect(throws: NativeHostError.self) { try await transfer.submit(host: staleHost, drafts: ChatDrafts()) }
+    #expect(await stalePeer.writes.isEmpty)
+
+    let peer = AgentPeer(AgentFixture.snapshot())
+    let host = NativeHostStore(home: AgentFixture.home, transport: peer)
+    await host.refresh()
+    let drafts = ChatDrafts()
+    drafts.draft.text = "Keep this draft"
+    await #expect(throws: WorkspaceFailure.self) { try await transfer.submit(host: host, drafts: drafts) }
+    #expect(drafts.draft.text == "Keep this draft")
+    #expect(await peer.writes.isEmpty)
+    drafts.draft.text = ""
+    _ = try await transfer.submit(host: host, drafts: drafts)
+    _ = try await AgentAction.endSession.perform(on: worker, host: host, id: "end-test")
+    let writes = await peer.writes
+    #expect(writes.count == 2)
+    struct TransferRequest: Decodable { let target, parent: NativeTarget; let op: String }
+    let wire = try JSONDecoder().decode(TransferRequest.self, from: writes[0])
+    #expect(wire.op == "transfer")
+    #expect(wire.target == worker)
+    #expect(wire.parent == AgentFixture.target("scope"))
+    let end = try #require(JSONSerialization.jsonObject(with: writes[1]) as? [String: Any])
+    #expect(end["op"] as? String == "end_session")
+    #expect(end["parent"] == nil)
+    #expect(end["text"] == nil)
+    #expect(try JSONDecoder().decode(NativeTargetPayload.self, from: writes[1]).target == worker)
+}
+
+@Test func endingSessionPreservesQueueAndNeedsSavedIdleSession() throws {
+    var native = AgentFixture.snapshot()
+    let target = AgentFixture.target("other")
+    #expect(AgentAction.available(for: target, in: native).contains(.endSession))
+    native.agents[3].queue = [NativeQueueItem(id: "pending@1", text: "Retained", held: true)]
+    #expect(AgentAction.available(for: target, in: native).isEmpty)
+    #expect(AgentTransfer.choices(for: target, in: native).isEmpty)
+    native.agents[3].queue = []
+    native.agents[3].paused = true
+    #expect(AgentAction.available(for: target, in: native).contains(.resume))
+    let ended = AgentFixture.target("other", execution: "ended:execution-other")
+    native.agents[3] = NativeAgent(target: ended, name: "Dates", role: "researcher", provider: "codex", state: "idle")
+    #expect(!AgentAction.available(for: ended, in: native).contains(.endSession))
+    let noSession = NativeTarget(homeID: target.homeID, ownerID: target.ownerID, epoch: target.epoch,
+        conversationID: target.conversationID, taskID: target.taskID, attemptID: target.attemptID,
+        generation: target.generation, revision: target.revision, executionID: target.executionID,
+        sessionID: nil, turnID: nil)
+    native.agents[3] = NativeAgent(target: noSession, name: "Dates", role: "researcher", provider: "codex", state: "idle")
+    #expect(!AgentAction.available(for: noSession, in: native).contains(.endSession))
+}
+
+@Test func activityShowsCurrentRecoveryWithoutReopeningResolvedOrArchivedFailures() throws {
+    var native = AgentFixture.snapshot()
+    native.agents[3] = NativeAgent(target: AgentFixture.target("other"), name: "Dates", role: "researcher",
+                                   provider: "codex", state: "failed", reason: "Provider unavailable")
+    let failed = try PortfolioSnapshot(native: native, home: AgentFixture.home)
+    #expect(StatusScope.attention.tasks(in: failed).map(\.title) == ["Dates"])
+    #expect(!StatusScope.active.tasks(in: failed).contains { $0.title == "Dates" })
+    #expect(!StatusScope.completed.tasks(in: failed).contains { $0.title == "Dates" })
+    native.agents[3].archived = true
+    let archived = try PortfolioSnapshot(native: native, home: AgentFixture.home)
+    #expect(StatusScope.attention.tasks(in: archived).isEmpty)
+    #expect(StatusScope.attention.tasks(in: try AgentFixture.portfolio()).isEmpty)
 }

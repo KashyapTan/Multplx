@@ -54,10 +54,12 @@ extension Workspace {
 
 enum AgentAction: String, CaseIterable, Identifiable {
     case stop, resume, cancel, archive, open, retire
+    case endSession = "end_session"
     var id: Self { self }
     var title: String {
         switch self {
         case .stop: "Stop turn"
+        case .endSession: "End session"
         case .resume: "Resume saved work"
         case .cancel: "Cancel assignment"
         case .archive: "Archive entry"
@@ -67,6 +69,7 @@ enum AgentAction: String, CaseIterable, Identifiable {
     }
     var detail: String {
         switch self {
+        case .endSession: "End this session without starting a replacement. Keep the conversation and pause its queue until you explicitly resume it."
         case .stop: "Stop this turn and pause queued messages. No replacement will start."
         case .resume: "Resume this conversation’s saved queue in order. Held edits will stay on hold."
         case .cancel: "Cancel this assignment. Its history stays available."
@@ -90,7 +93,12 @@ enum AgentAction: String, CaseIterable, Identifiable {
         let child = snapshot.agents.contains { $0.parentID == target.conversationID && $0.state != "retired" }
         var actions = [Self]()
         if agent.canResumeQueue && !pending { actions.append(.resume) }
-        guard worker, !pending, agent.queue.isEmpty else { return actions }
+        guard !pending, agent.queue.isEmpty else { return actions }
+        if ["idle", "interrupted", "completed"].contains(agent.state), target.sessionID?.isEmpty == false,
+           !target.executionID.hasPrefix("ended:") {
+            actions.append(.endSession)
+        }
+        guard worker else { return actions }
         if ["completed", "failed", "cancelled"].contains(agent.state) {
             actions.append(.archive)
             if !child { actions.append(.retire) }

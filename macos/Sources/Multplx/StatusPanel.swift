@@ -14,7 +14,12 @@ enum StatusScope: String, CaseIterable, Identifiable {
     func tasks(in snapshot: PortfolioSnapshot?) -> [PortfolioTask] {
         guard let snapshot else { return [] }
         switch self {
-        case .attention: return []
+        case .attention:
+            return snapshot.tasks.filter { task in
+                guard let agent = task.nativeAgent, !agent.archived, task.observationQuality == "current",
+                      !task.decisions.contains(where: \.isOpen) else { return false }
+                return ["failed", "interrupted", "uncertain", "unavailable"].contains(agent.state)
+            }
         case .active: return snapshot.active.filter { !$0.isCompletedForStatus }
         case .completed: return snapshot.tasks.filter(\.isCompletedForStatus)
         }
@@ -39,7 +44,7 @@ struct StatusPanel: View {
     let openWorkspace: () -> Void
     @State private var scope: StatusScope?
 
-    private var selection: StatusScope { scope ?? (workspace.attentionCount > 0 ? .attention : .active) }
+    private var selection: StatusScope { scope ?? (count(for: .attention) > 0 ? .attention : .active) }
 
     private func reveal(_ tab: SectionTab, task: String? = nil) {
         if let task { workspace.showTask(task) }
@@ -49,7 +54,8 @@ struct StatusPanel: View {
     }
 
     private func count(for section: StatusScope) -> Int {
-        section == .attention ? workspace.attentionCount : section.tasks(in: workspace.store.snapshot).count
+        let tasks = section.tasks(in: workspace.store.snapshot)
+        return section == .attention ? workspace.attentionCount + tasks.count : tasks.count
     }
 
     @State private var confirmQuit = false
@@ -214,7 +220,13 @@ struct StatusPanel: View {
             }
             .accessibilityIdentifier("status-attention-\(item.id)")
         }
-        if workspace.attentionCount == 0 { empty("Nothing needs your attention") }
+        ForEach(StatusScope.attention.tasks(in: snapshot)) { task in
+            StatusRow(title: task.title, detail: task.summary ?? task.statusLabel,
+                      icon: "circle-alert", expanded: inWorkspace) {
+                reveal(.tasks, task: task.id)
+            }.accessibilityIdentifier("status-recovery-\(task.id)")
+        }
+        if count(for: .attention) == 0 { empty("Nothing needs your attention") }
     }
 
     @ViewBuilder
