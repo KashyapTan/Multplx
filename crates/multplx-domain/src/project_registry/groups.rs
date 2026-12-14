@@ -19,7 +19,7 @@ pub enum GroupChange<'a> {
     Remove(&'a str),
 }
 
-fn valid_name(name: &str) -> Result<(), String> {
+pub fn valid_name(name: &str) -> Result<(), String> {
     if name.trim() != name
         || name.is_empty()
         || name.starts_with('-')

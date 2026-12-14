@@ -211,7 +211,9 @@ mod tests {
 pub const PROJECT_SCHEMA_VERSION: u32 = 2;
 
 mod groups;
-pub use groups::{GroupChange, ProjectGroup, change_group, resolve_group};
+pub use groups::{
+    GroupChange, ProjectGroup, change_group, resolve_group, valid_name as validate_group_name,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -301,9 +303,14 @@ fn stable_id(prefix: &str, value: &str) -> String {
     format!("{prefix}-{:x}", Sha256::digest(value.as_bytes()))
 }
 
+use crate::lifecycle::worktree::Git;
 fn git_value(path: &Path, args: &[&str]) -> Result<String, String> {
+    git_value_with(&Git::default(), path, args)
+}
+
+fn git_value_with(git: &Git, path: &Path, args: &[&str]) -> Result<String, String> {
     let output = crate::lifecycle::worktree::command_output(
-        std::process::Command::new("git")
+        git.command()
             // Registry inspection is read-only. Suppress optional Git locks and
             // index refreshes so observing a checkout cannot mutate its home.
             .env("GIT_OPTIONAL_LOCKS", "0")
@@ -326,22 +333,41 @@ fn git_value(path: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 pub(crate) fn inspect_checkout(path: &Path) -> Result<ProjectBinding, String> {
+    inspect_checkout_with_git(path, &Git::default())
+}
+
+/// Inspect a local checkout without updating any persisted catalog.
+pub fn inspect_checkout_with_git(path: &Path, git: &Git) -> Result<ProjectBinding, String> {
     let selected = fs::canonicalize(path).map_err(|e| {
         format!(
             "checkout unavailable at {}: {e}; repair its recorded location",
             path.display()
         )
     })?;
-    let canonical_path = fs::canonicalize(git_value(&selected, &["rev-parse", "--show-toplevel"])?)
-        .map_err(|e| e.to_string())?;
-    let common_git_dir = fs::canonicalize(git_value(
+    let canonical_path = fs::canonicalize(git_value_with(
+        git,
+        &selected,
+        &["rev-parse", "--show-toplevel"],
+    )?)
+    .map_err(|e| e.to_string())?;
+    let common_git_dir = fs::canonicalize(git_value_with(
+        git,
         &canonical_path,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )?)
     .map_err(|e| e.to_string())?;
     let checkout_identity = identity(&canonical_path)?;
     let common_git_identity = identity(&common_git_dir)?;
-    let starting_revision = git_value(&canonical_path, &["rev-parse", "--verify", "HEAD^{commit}"]).map_err(|e| format!("checkout requires a named starting commit (unborn repositories cannot dispatch): {e}"))?;
+    let starting_revision = git_value_with(
+        git,
+        &canonical_path,
+        &["rev-parse", "--verify", "HEAD^{commit}"],
+    )
+    .map_err(|e| {
+        format!(
+            "checkout requires a named starting commit (unborn repositories cannot dispatch): {e}"
+        )
+    })?;
     Ok(ProjectBinding {
         project_id: stable_id("project", &common_git_identity),
         checkout_id: stable_id(
@@ -790,7 +816,11 @@ pub fn validate_publication_location(
 /// Validate a durable resource's source identity even when its home registry is
 /// unavailable. This does not register, adopt or change checkout ownership.
 pub fn verify_location(binding: &ProjectBinding) -> Result<(), String> {
-    let actual = inspect_checkout(&binding.canonical_path)?;
+    verify_location_with_git(binding, &Git::default())
+}
+
+pub fn verify_location_with_git(binding: &ProjectBinding, git: &Git) -> Result<(), String> {
+    let actual = inspect_checkout_with_git(&binding.canonical_path, git)?;
     if actual.canonical_path != binding.canonical_path
         || actual.project_id != binding.project_id
         || actual.checkout_id != binding.checkout_id
@@ -808,7 +838,8 @@ pub fn verify_location(binding: &ProjectBinding) -> Result<(), String> {
     {
         return Err("starting revision must be a full commit identity".to_owned());
     }
-    git_value(
+    git_value_with(
+        git,
         &binding.canonical_path,
         &[
             "cat-file",

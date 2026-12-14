@@ -1,0 +1,665 @@
+//! Exact checkout selection, persistent project reservations and worktree review.
+//! The host authenticates the live target. Only the stable assignment survives a
+//! host restart or a new turn. Every Git effect uses the same domain owner.
+use crate::protocol::{BatchItem, Command, Project, ProjectGroup, Target};
+use multplx_domain::{
+    lifecycle::worktree::{Acquire, Allocation, Git, State, Store},
+    project_registry::{ProjectBinding, inspect_checkout_with_git, validate_group_name},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Read,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+};
+type R<T> = Result<T, String>;
+
+#[derive(Default, Debug, Clone, Serialize, Deserialize)]
+pub struct Projects {
+    sources: BTreeMap<String, Source>,
+    groups: Vec<ProjectGroup>,
+    assignments: BTreeMap<String, Assignment>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Source {
+    name: String,
+    binding: ProjectBinding,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Assignment {
+    home_id: String,
+    task_id: String,
+    attempt_id: String,
+    generation: u64,
+    reservation: Option<Box<Reservation>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Reservation {
+    root: PathBuf,
+    root_identity: (u64, u64),
+    request: String,
+    source: ProjectBinding,
+    allocation: Option<Allocation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Checkout {
+    pub path: PathBuf,
+    pub lease: String,
+    pub project_id: String,
+    pub base: String,
+    pub head: String,
+    pub branch: String,
+}
+
+fn nonce() -> R<String> {
+    let mut bytes = [0; 16];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|_| "Cannot reserve a unique project identity.")?;
+    Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
+}
+
+fn directory(path: &Path) -> R<(u64, u64)> {
+    let meta = fs::symlink_metadata(path).map_err(
+        |_| "Folder access is unavailable. Review access or locate the original folder.",
+    )?;
+    if !meta.is_dir() || fs::canonicalize(path).as_deref().ok() != Some(path) {
+        return Err("The folder location changed. Locate the original folder.".into());
+    }
+    Ok((meta.dev(), meta.ino()))
+}
+
+#[cfg(target_os = "macos")]
+fn trusted(path: &Path, requirement: &str) -> bool {
+    use std::process::{Command, Stdio};
+    fs::canonicalize(path).as_deref().ok() == Some(path)
+        && path.is_file()
+        && Command::new("/usr/bin/codesign")
+            .env_clear()
+            .args(["--verify", "--strict", "-R", &format!("={requirement}")])
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+}
+
+#[cfg(target_os = "macos")]
+fn bundled(contents: &Path) -> R<Git> {
+    use sha2::{Digest, Sha256};
+    const INVALID: &str =
+        "The app's Git installation could not be verified. Repair the app before using projects.";
+    let program = contents.join("Helpers/git");
+    let support = contents.join("Resources/Git");
+    let manifest = contents.join("Resources/RuntimeManifest.json");
+    if !trusted(
+        &program,
+        r#"identifier "com.kashyaptan.multplx.git" or identifier "com.kashyaptan.multplx.dev.git" or identifier "com.kashyaptan.multplx.tests.git""#,
+    ) || fs::canonicalize(&manifest).as_ref().ok() != Some(&manifest)
+        || !manifest
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() <= 1024 * 1024)
+        || directory(&support.join("share/git-core/templates")).is_err()
+    {
+        return Err(INVALID.into());
+    }
+    let value: serde_json::Value =
+        serde_json::from_slice(&fs::read(manifest).map_err(|_| INVALID)?).map_err(|_| INVALID)?;
+    let mut digest = Sha256::new();
+    std::io::copy(
+        &mut fs::File::open(&program).map_err(|_| INVALID)?,
+        &mut digest,
+    )
+    .map_err(|_| INVALID)?;
+    if value["files"]["Helpers/git"] != format!("{:x}", digest.finalize()) {
+        return Err(INVALID.into());
+    }
+    Git::isolated(&program, Some(&support))
+}
+
+// Never execute the macOS /usr/bin/git shim, which can display an install dialog.
+fn git() -> R<Git> {
+    #[cfg(target_os = "macos")]
+    {
+        let exe = std::env::current_exe().map_err(|_| "Cannot locate the private host.")?;
+        if let Some(contents) = exe.parent().and_then(Path::parent)
+            && contents.ends_with("Contents")
+            && contents.join("Helpers/git").symlink_metadata().is_ok()
+        {
+            return bundled(contents);
+        }
+        for program in [
+            "/Library/Developer/CommandLineTools/usr/bin/git",
+            "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
+        ]
+        .map(Path::new)
+        {
+            if trusted(program, r#"anchor apple and identifier "com.apple.git""#) {
+                return Git::isolated(program, None);
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    if Path::new("/usr/bin/git").is_file() {
+        return Git::isolated(Path::new("/usr/bin/git"), None);
+    }
+    Err(
+        "No verified Git installation is available. Project-free conversations can still run."
+            .into(),
+    )
+}
+
+fn inspect(root: &Path, path: &Path, git: &Git) -> R<ProjectBinding> {
+    let root = fs::canonicalize(root).map_err(|_| "The workspace is unavailable.")?;
+    if !path.is_absolute()
+        || path
+            .to_str()
+            .is_none_or(|s| s.chars().any(char::is_control))
+    {
+        return Err("Choose an absolute checkout folder.".into());
+    }
+    let selected = fs::canonicalize(path).map_err(|_| "Review access to the project folder.")?;
+    if selected.starts_with(&root)
+        || root.starts_with(&selected)
+        || selected.components().any(|part| {
+            part.as_os_str()
+                .as_encoded_bytes()
+                .starts_with(b".multplx-worktrees-")
+        })
+    {
+        return Err(
+            "Choose a user checkout outside the private workspace and managed worktrees.".into(),
+        );
+    }
+    directory(&selected)?;
+    let b = inspect_checkout_with_git(&selected, git)
+        .map_err(|_| "Choose an accessible local Git checkout with an existing commit.")?;
+    if b.canonical_path != selected
+        || b.common_git_dir.starts_with(&root)
+        || b.common_git_dir.to_str().is_none()
+        || b.canonical_path.to_str().is_none()
+    {
+        return Err("Choose the exact Git checkout root.".into());
+    }
+    directory(&b.common_git_dir)?;
+    Ok(b)
+}
+
+// Local filters and external monitors must never execute implicitly during setup.
+fn local_only(git: &Git, path: &Path) -> R<()> {
+    let keys = git
+        .run(path, &["config", "--null", "--name-only", "--list"])
+        .map_err(|_| "Cannot verify this checkout's Git settings.")?;
+    if keys.split('\0').any(|key| {
+        key.starts_with("filter.") || key == "core.worktree" || key == "extensions.worktreeconfig"
+    }) {
+        return Err("Review Git settings. External checkout filters and custom worktree configuration are unsupported.".into());
+    }
+    Ok(())
+}
+
+impl Source {
+    fn project(&self) -> Project {
+        Project {
+            id: self.binding.checkout_id.clone(),
+            name: self.name.clone(),
+            path: self.binding.canonical_path.to_string_lossy().into_owned(),
+        }
+    }
+    fn current(&self, git: &Git) -> R<ProjectBinding> {
+        let b = &self.binding;
+        let actual = inspect_checkout_with_git(&b.canonical_path, git)
+            .map_err(|_| "Project unavailable. Review access or locate the original folder.")?;
+        let mut expected = b.clone();
+        expected
+            .starting_revision
+            .clone_from(&actual.starting_revision);
+        if actual != expected {
+            return Err("Checkout identity changed. Locate the original folder.".into());
+        }
+        local_only(git, &actual.canonical_path)?;
+        Ok(actual)
+    }
+}
+
+impl Projects {
+    pub fn list(&self) -> Vec<Project> {
+        self.sources.values().map(Source::project).collect()
+    }
+
+    pub fn groups(&self) -> Vec<ProjectGroup> {
+        self.groups.clone()
+    }
+
+    fn source(&self, id: &str) -> R<&Source> {
+        self.sources
+            .get(id)
+            .ok_or_else(|| "Unknown project. Select a checkout again.".into())
+    }
+
+    pub fn add(&mut self, root: &Path, path: &Path) -> R<Project> {
+        let git = git()?;
+        let binding = inspect(root, path, &git)?;
+        local_only(&git, &binding.canonical_path)?;
+        if let Some(source) = self.sources.get(&binding.checkout_id) {
+            source.current(&git)?;
+            return Ok(source.project());
+        }
+        if self
+            .sources
+            .values()
+            .any(|s| s.binding.canonical_path == binding.canonical_path)
+        {
+            return Err(
+                "This path now points to a different checkout. Locate the original first.".into(),
+            );
+        }
+        let name = binding
+            .canonical_path
+            .file_name()
+            .ok_or("A folder name is required.")?
+            .to_string_lossy()
+            .into_owned();
+        let source = Source { name, binding };
+        let project = source.project();
+        self.sources.insert(project.id.clone(), source);
+        Ok(project)
+    }
+
+    pub fn select(&self, id: &str) -> R<()> {
+        self.source(id)?.current(&git()?)?;
+        Ok(())
+    }
+
+    pub fn change_project(&mut self, root: &Path, command: &Command) -> R<String> {
+        match command {
+            Command::ReviewProject { project_id, .. } => {
+                let source = self.source(project_id)?.current(&git()?)?;
+                Ok(format!(
+                    "Access verified at commit {}.",
+                    source.starting_revision
+                ))
+            }
+            Command::RenameProject {
+                project_id, name, ..
+            } => {
+                if name.is_empty()
+                    || name.trim() != name
+                    || name.chars().count() > 80
+                    || name.chars().any(char::is_control)
+                {
+                    return Err(
+                        "Use a display name of 1 to 80 characters without surrounding spaces."
+                            .into(),
+                    );
+                }
+                self.sources
+                    .get_mut(project_id)
+                    .ok_or("Unknown project.")?
+                    .name
+                    .clone_from(name);
+                Ok("Display name saved.".into())
+            }
+            Command::LocateProject {
+                project_id, path, ..
+            } => {
+                let git = git()?;
+                let binding = inspect(root, Path::new(path), &git)?;
+                let previous = &self.source(project_id)?.binding;
+                if binding.checkout_id != *project_id
+                    || binding.common_git_identity != previous.common_git_identity
+                    || self.sources.values().any(|s| {
+                        s.binding.checkout_id != *project_id
+                            && s.binding.canonical_path == binding.canonical_path
+                    })
+                {
+                    return Err(
+                        "Choose the original folder. A different checkout cannot replace this one."
+                            .into(),
+                    );
+                }
+                local_only(&git, &binding.canonical_path)?;
+                self.sources
+                    .get_mut(project_id)
+                    .ok_or("Unknown project.")?
+                    .binding = binding;
+                Ok("Project location saved for new tasks. Existing assignments keep their recorded paths.".into())
+            }
+            _ => Err("Unsupported project operation.".into()),
+        }
+    }
+
+    pub fn change_group(&mut self, command: &Command) -> R<()> {
+        let validate = |name: &str| -> R<()> {
+            validate_group_name(name)?;
+            if self
+                .groups
+                .iter()
+                .any(|g| g.name.to_lowercase() == name.to_lowercase())
+            {
+                return Err("A group with that name already exists.".into());
+            }
+            Ok(())
+        };
+        let index = |id: &str| {
+            self.groups
+                .iter()
+                .position(|g| g.id == id)
+                .ok_or("Unknown group.")
+        };
+        match command {
+            Command::CreateGroup { name, .. } => {
+                validate(name)?;
+                self.groups.push(ProjectGroup {
+                    id: nonce()?,
+                    name: name.clone(),
+                    project_ids: vec![],
+                });
+            }
+            Command::RenameGroup { group_id, name, .. } => {
+                let i = index(group_id)?;
+                if self.groups[i].name.to_lowercase() == name.to_lowercase() {
+                    validate_group_name(name)?;
+                } else {
+                    validate(name)?;
+                }
+                self.groups[i].name.clone_from(name);
+            }
+            Command::DeleteGroup { group_id, .. } => {
+                self.groups.remove(index(group_id)?);
+            }
+            Command::SetGroupMember {
+                group_id,
+                project_id,
+                member,
+                ..
+            } => {
+                let i = index(group_id)?;
+                let id = &self.source(project_id)?.binding.project_id;
+                if *member {
+                    if self.groups[i].project_ids.iter().any(|other| {
+                        self.sources
+                            .get(other)
+                            .is_some_and(|s| s.binding.project_id == *id)
+                    }) {
+                        return Err("A checkout of this repository is already in the group.".into());
+                    }
+                    self.select(project_id)?;
+                    self.groups[i].project_ids.push(project_id.clone());
+                } else {
+                    let ids = &mut self.groups[i].project_ids;
+                    let n = ids
+                        .iter()
+                        .position(|id| id == project_id)
+                        .ok_or("This checkout is not in the group.")?;
+                    ids.remove(n);
+                }
+            }
+            _ => return Err("Unsupported group operation.".into()),
+        }
+        Ok(())
+    }
+
+    /// Freeze repository and base before host acceptance. No allocation here.
+    pub fn bind(&mut self, root: &Path, target: &Target, item: &BatchItem) -> R<()> {
+        if target.task_id != item.id
+            || target.task_id == "main"
+            || target.home_id.is_empty()
+            || target.conversation_id.is_empty()
+            || target.conversation_id == "main"
+            || target.attempt_id.is_empty()
+            || target.generation == 0
+            || self.assignments.contains_key(&target.conversation_id)
+        {
+            return Err("Expected a fresh, matching worker assignment.".into());
+        }
+        let reservation = if let Some(id) = &item.project_id {
+            let source = self.source(id)?.current(&git()?)?;
+            let root = fs::canonicalize(root).map_err(|_| "Workspace unavailable.")?;
+            if source.canonical_path.starts_with(&root) || root.starts_with(&source.canonical_path)
+            {
+                return Err("Project conflicts with the private workspace.".into());
+            }
+            Some(Box::new(Reservation {
+                root_identity: directory(&root)?,
+                root,
+                source,
+                request: nonce()?,
+                allocation: None,
+            }))
+        } else {
+            if item.role == "implementer" {
+                return Err("Implementation requires a project and starting commit.".into());
+            }
+            None
+        };
+        self.assignments.insert(
+            target.conversation_id.clone(),
+            Assignment {
+                home_id: target.home_id.clone(),
+                task_id: target.task_id.clone(),
+                attempt_id: target.attempt_id.clone(),
+                generation: target.generation,
+                reservation,
+            },
+        );
+        Ok(())
+    }
+
+    fn assignment(&self, target: &Target) -> R<&Assignment> {
+        self.assignments
+            .get(&target.conversation_id)
+            .filter(|a| {
+                a.home_id == target.home_id
+                    && a.task_id == target.task_id
+                    && a.attempt_id == target.attempt_id
+                    && a.generation == target.generation
+            })
+            .ok_or_else(|| {
+                "Project assignment changed or missing. Retain the original worktree.".into()
+            })
+    }
+
+    fn reservation(&self, target: &Target) -> R<Option<&Reservation>> {
+        if target.task_id == "main" && target.conversation_id == "main" {
+            return Ok(None);
+        }
+        Ok(self.assignment(target)?.reservation.as_deref())
+    }
+
+    /// Called after the reservation is durable. A crash between Git and host
+    /// commit replays the same acquisition request and checks its exact receipt.
+    pub fn prepare(&mut self, target: &Target) -> R<Option<Checkout>> {
+        let Some(plan) = self.reservation(target)? else {
+            return Ok(None);
+        };
+        let git = git()?;
+        let store = plan.store(&git)?;
+        let active = if let Some(allocation) = &plan.allocation {
+            allocation.clone()
+        } else {
+            let request = Acquire {
+                request_id: &plan.request,
+                owner_home: &plan.root,
+                project: &plan.source,
+                task_id: &target.task_id,
+                attempt_id: &target.attempt_id,
+                persistent: true,
+            };
+            store.acquire(&request, None).map_err(|_| {
+                "Cannot reserve the assigned worktree. Review folder access or retry this same assignment."
+            })?
+        };
+        plan.verify(&store, &active)?;
+        store
+            .verify_launch_allocation(&active.binding, &plan.root)
+            .map_err(
+                |_| "Worktree occupied or ownership uncertain. Review the original allocation.",
+            )?;
+        let path = Path::new(&active.binding.path);
+        local_only(&git, path)?;
+        if plan.allocation.is_none() {
+            let head = head(&git, path)?;
+            if head != plan.source.starting_revision || !clean(&git, path)? {
+                return Err("The unfinished worktree has changed. Retained for review.".into());
+            }
+            let branch = git
+                .run(path, &["branch", "--show-current"])
+                .map_err(|_| "Cannot inspect the worktree branch.")?;
+            if branch.is_empty() {
+                git.run(path, &["switch", "--no-track", "-c", &plan.branch(), &head])
+                    .map_err(|_| "Unable to create the task branch. Existing work retained.")?;
+            }
+        }
+        let checkout = plan.check(&git, &store, &active)?;
+        self.assignments
+            .get_mut(&target.conversation_id)
+            .and_then(|a| a.reservation.as_mut())
+            .ok_or("Unknown assignment.")?
+            .allocation = Some(active);
+        Ok(Some(checkout))
+    }
+
+    /// Merge just this worker's completed asynchronous seed into fresh host state.
+    pub fn adopt(&mut self, target: &Target, prepared: &Self) -> R<()> {
+        let mut current = self.assignment(target)?.clone();
+        let result = prepared.assignment(target)?;
+        if let Some(plan) = current.reservation.as_mut()
+            && plan.allocation.is_none()
+        {
+            let active = result
+                .reservation
+                .as_ref()
+                .and_then(|r| r.allocation.clone())
+                .ok_or("No completed allocation to adopt.")?;
+            plan.allocation = Some(active);
+        }
+        if current != *result {
+            return Err("Reservation changed before adoption. Retained for review.".into());
+        }
+        self.assignments
+            .insert(target.conversation_id.clone(), current);
+        Ok(())
+    }
+
+    pub fn checkout(&self, target: &Target) -> R<Option<Checkout>> {
+        let Some(plan) = self.reservation(target)? else {
+            return Ok(None);
+        };
+        let active = plan
+            .allocation
+            .as_ref()
+            .ok_or("Worktree setup has not completed.")?;
+        let git = git()?;
+        plan.check(&git, &plan.store(&git)?, active).map(Some)
+    }
+
+    pub fn retained(&self, target: &Target) -> bool {
+        !matches!(self.reservation(target), Ok(None))
+    }
+
+    /// A review does not dispose of a standing agent's lease, remove files,
+    /// infer remote landing or transfer the assignment to another task.
+    pub fn cleanup(&self, target: &Target) -> R<String> {
+        let Some(checked) = self.checkout(target)? else {
+            return Ok("No assigned worktree.".into());
+        };
+        let reason = if !clean(&git()?, &checked.path)? {
+            "Modified, untracked or ignored files are present."
+        } else if checked.head != checked.base {
+            "Local commits have no verified landing evidence."
+        } else {
+            "No local changes found. This standing assignment still owns the lease."
+        };
+        Ok(format!(
+            "Worktree retained at {}. {reason}",
+            checked.path.display()
+        ))
+    }
+}
+
+impl Reservation {
+    fn store(&self, git: &Git) -> R<Store> {
+        if directory(&self.root)? != self.root_identity {
+            return Err("The owning workspace was replaced. Worktree retained.".into());
+        }
+        let store = Store::with_git(&self.source, git.clone())
+            .map_err(|_| "Project location or base changed. Restore the original checkout.")?;
+        local_only(git, &self.source.canonical_path)?;
+        Ok(store)
+    }
+
+    fn branch(&self) -> String {
+        format!("multplx/{}", self.request)
+    }
+
+    fn verify(&self, store: &Store, allocation: &Allocation) -> R<()> {
+        let observation = store
+            .observe(&allocation.binding)
+            .map_err(|_| "Cannot verify the worktree lease. Retained for review.")?;
+        if observation.error.is_some()
+            || observation.allocation.as_ref() != Some(allocation)
+            || allocation.owner_home != self.root
+            || allocation.state != State::Active
+            || allocation.project != self.source
+            || allocation.request_id != self.request
+            || !allocation.binding.persistent
+        {
+            return Err("Worktree identity or lease changed. Retained for review.".into());
+        }
+        Ok(())
+    }
+
+    fn check(&self, git: &Git, store: &Store, allocation: &Allocation) -> R<Checkout> {
+        self.verify(store, allocation)?;
+        let path = Path::new(&allocation.binding.path);
+        local_only(git, path)?;
+        let branch = self.branch();
+        let base = self.source.starting_revision.clone();
+        let head = head(git, path)?;
+        if git.run(path, &["symbolic-ref", "--quiet", "HEAD"]).ok()
+            != Some(format!("refs/heads/{branch}"))
+            || git
+                .run(path, &["merge-base", "--is-ancestor", &base, &head])
+                .is_err()
+        {
+            return Err("The task branch or history changed. Preserve this worktree and review its original base.".into());
+        }
+        Ok(Checkout {
+            path: path.into(),
+            lease: allocation.binding.lease_id.clone(),
+            project_id: self.source.checkout_id.clone(),
+            base,
+            head,
+            branch,
+        })
+    }
+}
+
+fn head(git: &Git, path: &Path) -> R<String> {
+    git.run(path, &["rev-parse", "--verify", "HEAD^{commit}"])
+        .map_err(|_| "Cannot verify the task commit.".into())
+}
+
+fn clean(git: &Git, path: &Path) -> R<bool> {
+    git.run(
+        path,
+        &[
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=all",
+            "--ignored",
+            "--ignore-submodules=none",
+        ],
+    )
+    .map(|status| status.is_empty())
+    .map_err(|_| "Cannot verify worktree contents. Retained for review.".into())
+}
