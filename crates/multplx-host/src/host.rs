@@ -84,6 +84,7 @@ impl State {
             usage: None,
             paused: false,
             archived: false,
+            history_truncated: false,
         };
         Self {
             chats: BTreeMap::from([(
