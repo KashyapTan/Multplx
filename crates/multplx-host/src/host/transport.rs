@@ -1,0 +1,145 @@
+use super::*;
+use std::{
+    io::{self, BufRead, Read, Write},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, SyncSender},
+    },
+    thread,
+    time::Duration,
+};
+
+/// Open exactly one owner, serving bounded NDJSON over inherited private pipes.
+/// A prospective owner cannot substitute a second writer on lock refusal.
+pub fn serve(home: &Path) -> Result<(), String> {
+    let mut host = Host::open(home)?;
+    let stop = Arc::new(AtomicBool::new(false));
+    for signal in [
+        signal_hook::consts::SIGINT,
+        signal_hook::consts::SIGTERM,
+        signal_hook::consts::SIGHUP,
+    ] {
+        signal_hook::flag::register(signal, stop.clone()).map_err(|e| e.to_string())?;
+    }
+    let (tx, rx) = mpsc::sync_channel(16);
+    thread::spawn(move || read_requests(io::stdin().lock(), tx));
+    let (out, output) = mpsc::sync_channel::<Vec<u8>>(16);
+    let (done, wait) = mpsc::channel();
+    let disconnected = stop.clone();
+    thread::spawn(move || {
+        let mut stream = io::stdout().lock();
+        for bytes in output {
+            if stream
+                .write_all(&bytes)
+                .and_then(|_| stream.flush())
+                .is_err()
+            {
+                disconnected.store(true, Ordering::Release);
+                break;
+            }
+        }
+        let _ = done.send(());
+    });
+    let mut cursor = host.store.cursor();
+    while !host.quitting && !stop.load(Ordering::Acquire) {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(bytes) => {
+                let reply = process(&mut host, &bytes);
+                if !send(&out, reply) {
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if host.connected && !host.quitting && cursor != host.store.cursor() {
+            cursor = host.store.cursor();
+            let event = Reply::Event {
+                cursor,
+                owner_id: host.store.lease().owner_id.clone(),
+                kind: "changed".into(),
+            };
+            if !send(&out, event) {
+                break;
+            }
+        }
+    }
+    drop(out);
+    let _ = wait.recv_timeout(Duration::from_secs(1));
+    Ok(())
+}
+
+fn read_requests(mut stream: impl BufRead, tx: SyncSender<Vec<u8>>) {
+    loop {
+        let mut line = Vec::new();
+        let mut bounded = stream.by_ref().take(MAX_FRAME_BYTES as u64 + 2);
+        if bounded.read_until(b'\n', &mut line).is_err() {
+            break;
+        }
+        if line.pop() != Some(b'\n') {
+            break;
+        }
+        if tx.send(line).is_err() {
+            break;
+        }
+    }
+}
+
+fn process(host: &mut Host, bytes: &[u8]) -> Reply {
+    match Request::decode(bytes) {
+        Ok(req) => host
+            .handle(&req)
+            .unwrap_or_else(|Fault(code, message)| Reply::Error {
+                id: req.id,
+                code: code.into(),
+                message,
+                retryable: code == "storage",
+            }),
+        Err(message) => {
+            let id = serde_json::from_slice::<serde_json::Value>(bytes)
+                .ok()
+                .and_then(|v| {
+                    v.get("id")?
+                        .as_str()
+                        .filter(|id| id.len() <= 512)
+                        .map(str::to_owned)
+                })
+                .unwrap_or_default();
+            Reply::Error {
+                id,
+                code: "invalid_request".into(),
+                message,
+                retryable: false,
+            }
+        }
+    }
+}
+
+fn send(out: &SyncSender<Vec<u8>>, reply: Reply) -> bool {
+    let frame = Frame::new(reply);
+    let mut bytes = match frame.encode() {
+        Ok(bytes) => bytes,
+        Err(message) => {
+            let id = match frame.body {
+                Reply::Snapshot { id, .. }
+                | Reply::Artifact { id, .. }
+                | Reply::Receipt { id, .. }
+                | Reply::Error { id, .. } => id,
+                _ => return false,
+            };
+            let Ok(bytes) = Frame::new(Reply::Error {
+                id,
+                code: "frame_limit".into(),
+                message,
+                retryable: false,
+            })
+            .encode() else {
+                return false;
+            };
+            bytes
+        }
+    };
+    bytes.push(b'\n');
+    out.try_send(bytes).is_ok()
+}
