@@ -11,7 +11,30 @@ struct ProviderAccount: Equatable, Sendable {
     var models: [String] = []
     var detail: String?
     var version: String?
-    var account: String?
+    var display = "Account details unavailable"
+
+    // The wire also carries a private binding. Never use it as a display
+    // fallback, even partially. Accept only the adapter's masked projection.
+    static func maskedLabel(_ value: String?) -> String? {
+        guard let value, value.utf8.count < 160 else { return nil }
+        let parts = value.components(separatedBy: " · ")
+        guard parts.count == 3 else { return nil }
+        func masked(_ field: String, limit: Int) -> Bool {
+            guard field.hasSuffix("…") else { return false }
+            let prefix = field.dropLast().unicodeScalars
+            return (1...limit).contains(prefix.count) && prefix.allSatisfy(CharacterSet.alphanumerics.contains)
+        }
+        let email = parts[0].components(separatedBy: "@")
+        guard parts[0] == "ChatGPT" || (email.count == 2 && email.allSatisfy { masked($0, limit: 2) }),
+              ["Personal", "Workspace"].contains(parts[1]) || masked(parts[1], limit: 4) else { return nil }
+        let plans = ["free", "go", "plus", "pro", "prolite", "promax", "team", "self serve business prolite",
+                     "self serve business usage based", "business", "ent26", "hc consumption", "law", "finserv",
+                     "enterprise cbp automation", "enterprise cbp usage based", "enterprise", "edu", "edu plus",
+                     "edu pro", "sci", "sci plus"]
+        let plan = plans.contains(parts[2]) ? parts[2].capitalized : "Unknown"
+        let workspace = parts[1] == "Workspace" ? "Unavailable" : parts[1]
+        return "\(parts[0]) · Workspace \(workspace) · Plan \(plan)"
+    }
 
     init(_ info: NativeProviderInfo?) {
         guard let info else {
@@ -34,10 +57,10 @@ struct ProviderAccount: Equatable, Sendable {
                 detail = "Check the account, installed version and available models again."
                 return
             }
-            account = binding
+            if let masked = Self.maskedLabel(info.accountDisplay) { display = masked }
             models = ids
             status = .connected
-        case "unavailable": status = .unavailable
+        case "unavailable", "changed": status = .unavailable
         default: status = .unknown
         }
     }

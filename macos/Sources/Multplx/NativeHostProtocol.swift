@@ -131,14 +131,35 @@ struct NativeEvidence: Codable, Equatable, Sendable, Identifiable {
     let target: NativeTarget?
 }
 
+struct NativeAccountUsage: Codable, Equatable, Sendable {
+    let observedAtMs: UInt64
+    let allowed: Bool?
+    let primary, secondary, primaryResetAt, secondaryResetAt, primaryMinutes, secondaryMinutes: UInt64?
+
+    enum CodingKeys: String, CodingKey {
+        case primary, secondary, allowed, observedAtMs = "observed_at_ms"
+        case primaryResetAt = "primary_reset_at", secondaryResetAt = "secondary_reset_at"
+        case primaryMinutes = "primary_minutes", secondaryMinutes = "secondary_minutes"
+    }
+
+    var allowance: String {
+        switch allowed {
+        case true: "Included usage available at last check"
+        case false: "Included usage limit reached"
+        case nil: "Included usage unverified"
+        }
+    }
+}
+
 struct NativeProviderInfo: Codable, Equatable, Sendable, Identifiable {
     let id, state: String
     @NativeList var models: [String] = []
-    var reason, loginURL, account, version, connectID: String?
+    var reason, loginURL, account, version, connectID, accountDisplay: String?
+    var usage: NativeAccountUsage?
     var efforts: [String: [String]] = [:]
     enum CodingKeys: String, CodingKey {
-        case id, state, models, reason, account, version, efforts
-        case loginURL = "login_url", connectID = "connect_id"
+        case id, state, models, reason, account, version, efforts, usage
+        case loginURL = "login_url", connectID = "connect_id", accountDisplay = "account_display"
     }
 }
 
@@ -149,6 +170,8 @@ extension NativeProviderInfo {
         state = try fields.decode(String.self, forKey: .state)
         reason = try fields.decodeIfPresent(String.self, forKey: .reason)
         account = try fields.decodeIfPresent(String.self, forKey: .account)
+        accountDisplay = try fields.decodeIfPresent(String.self, forKey: .accountDisplay)
+        usage = try fields.decodeIfPresent(NativeAccountUsage.self, forKey: .usage)
         version = try fields.decodeIfPresent(String.self, forKey: .version)
         connectID = try fields.decodeIfPresent(String.self, forKey: .connectID)
         loginURL = try fields.decodeIfPresent(String.self, forKey: .loginURL)
@@ -156,7 +179,7 @@ extension NativeProviderInfo {
         efforts = try fields.decodeIfPresent([String: [String]].self, forKey: .efforts) ?? [:]
     }
 
-    // Authorization links and ephemeral connection IDs never leave memory.
+    // Authorization links, connection IDs, usage and masked account labels stay in memory.
     func encode(to encoder: Encoder) throws {
         var fields = encoder.container(keyedBy: CodingKeys.self)
         try fields.encode(id, forKey: .id)

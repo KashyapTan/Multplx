@@ -44,6 +44,7 @@ struct ModelsPane: View {
     @State private var error: String?
     @State private var refreshing = false
     @State private var editing: Edit?
+    @State private var signOut: ProviderConnections.AccountReview?
 
     private struct Edit: Identifiable {
         let role: ModelRole
@@ -106,6 +107,12 @@ struct ModelsPane: View {
             }
         }
         .task { await refresh() }
+        .alert(item: $signOut) { review in
+            Alert(title: Text("Sign out of Codex?"),
+                  message: Text(verbatim: review.display + "\n\nThis signs out the private Codex profile in Multplx. Saved chats still require this account and workspace. Choose Connect separately to sign in again."),
+                  primaryButton: .destructive(Text("Sign Out")) { Task { await connections.signOut(review) } },
+                  secondaryButton: .cancel())
+        }
         .sheet(item: $editing) { edit in
             ModelEditor(role: edit.role, host: host, target: edit.target, defaults: defaults ?? ModelDefaults()) { confirmed in
                 if edit.role != .current { defaults = confirmed }
@@ -155,29 +162,53 @@ struct ModelsPane: View {
                         .foregroundStyle(AstraStyle.muted)
                 }
                 Spacer(minLength: 4)
-                if connections.active == provider {
+                if provider == .codex && connections.signingOut {
+                    ProgressView().controlSize(.small).accessibilityLabel("Signing out")
+                } else if provider == .codex, let pending = connections.pendingSignOut {
+                    Button("Check sign-out") { Task { await connections.signOut(pending) } }
+                        .disabled(!host.isReady)
+                        .accessibilityIdentifier("models-check-sign-out")
+                } else if connections.active == provider {
                     Button("Cancel") { connections.cancel() }
                         .accessibilityLabel("Cancel " + provider.displayName)
+                } else if provider == .codex, let review = connections.reviewSignOut() {
+                    Button("Sign Out…") { signOut = review }
+                        .accessibilityLabel("Sign Out of Codex")
+                        .accessibilityIdentifier("models-sign-out-codex")
                 } else if status == .installed || status == .signedOut || (status == .missing && provider == .codex)
-                            || info?.state == "failed" || status == .connected {
-                    Button(status == .connected ? "Verify account" : "Connect") { connections.connect(provider) }
-                        .disabled(!host.isReady || connections.active != nil)
-                        .accessibilityLabel((status == .connected ? "Verify " : "Connect ") + provider.displayName)
+                            || info?.state == "failed" {
+                    Button("Connect") { connections.connect(provider) }
+                        .disabled(!host.isReady || connections.active != nil || connections.signingOut || connections.pendingSignOut != nil)
+                        .accessibilityLabel("Connect " + provider.displayName)
                         .accessibilityIdentifier("models-provider-\(provider.rawValue)")
                 }
             }
             if provider == .codex, account.version == "0.174.0", [.installed, .signedOut, .connected].contains(status) {
                 Button("Update Codex…") { connections.updateCodex() }
-                    .disabled(!host.isReady || connections.active != nil)
+                    .disabled(!host.isReady || connections.active != nil || connections.signingOut || connections.pendingSignOut != nil)
                     .accessibilityIdentifier("models-update-codex")
             }
-            if status == .connected, let binding = account.account {
-                Text("Account · …\(binding.suffix(8))   ·   \(account.models.count) models available")
+            if status == .connected {
+                Text(verbatim: account.display)
+                    .fontWeight(.medium).accessibilityIdentifier("models-account-\(provider.rawValue)")
+                Text("\(account.models.count) models available").foregroundStyle(AstraStyle.muted)
+                if provider == .codex {
+                    HStack {
+                        Text(verbatim: connections.usageMessage(provider) ?? info?.usage?.allowance ?? "Included usage unverified")
+                            .foregroundStyle(AstraStyle.muted)
+                        Spacer()
+                        Button(connections.refreshingUsage == provider ? "Checking…" : "Refresh usage") {
+                            Task { await connections.refreshUsage(provider) }
+                        }
+                        .disabled(!connections.canRefreshUsage(provider))
+                        .accessibilityIdentifier("models-refresh-usage")
+                    }
+                }
             }
             if let message = connections.message(provider) ?? account.detail {
                 Text(verbatim: message).textSelection(.enabled).foregroundStyle(AstraStyle.muted)
                     .fixedSize(horizontal: false, vertical: true)
-            } else if provider == .codex {
+            } else if provider == .codex && status != .connected {
                 Text("Requires an eligible ChatGPT account. Plan limits apply.").foregroundStyle(AstraStyle.muted)
             } else if status != .connected {
                 Text("Account and session support is unverified for this build.").foregroundStyle(AstraStyle.muted)

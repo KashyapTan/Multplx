@@ -185,8 +185,9 @@ struct NativeChatConversation: View {
                             Text(agent.target.taskID == "main" ? "What would you like to work on?" : "No messages yet")
                                 .font(.system(size: 23, weight: .semibold))
                             if let account = controller.snapshot?.providers.first(where: { $0.id == agent.provider }),
-                               controller.providerReady(agent), let binding = account.account {
-                                Text(verbatim: "\(binding) · \(agent.requestedModel ?? "Account default")")
+                               controller.providerReady(agent) {
+                                let display = ProviderAccount(account).display
+                                Text(verbatim: "\(display) · \(agent.requestedModel ?? "Account default")")
                                     .font(.callout).foregroundStyle(.secondary).lineLimit(2)
                             }
                         }

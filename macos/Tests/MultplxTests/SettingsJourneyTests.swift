@@ -14,6 +14,14 @@ actor SettingsPeer: NativeHostTransport {
     private var defaults: [String: Any] = [:]
     private(set) var changes: [String] = []
     private var revision = 1
+    private var usageMode = "allowed"
+    private var usage: [String: Any]?
+    private(set) var usageIDs: [String] = []
+    func setUsageMode(_ mode: String) { usageMode = mode }
+    private var signOutMode = "saved"
+    private(set) var signOutIDs: [String] = []
+
+    func setSignOutMode(_ mode: String) { signOutMode = mode }
     private var version: String
 
     init(_ state: String = "installed", loginURL: String? = nil, version: String = "1.2.3") {
@@ -46,7 +54,9 @@ actor SettingsPeer: NativeHostTransport {
             if state == "connected" {
                 provider["models"] = ["base", "base", "custom/v2", "--invalid"]
                 provider["efforts"] = ["base": ["low", "high"]]
+                provider["usage"] = usage
                 provider["account"] = binding
+                provider["account_display"] = "te…@ex… · Acme… · plus"
             } else if state == "connecting" {
                 provider["login_url"] = loginURL
                 provider["connect_id"] = connectID
@@ -68,6 +78,34 @@ actor SettingsPeer: NativeHostTransport {
         case "connect":
             connectID = id
             state = loginURL == nil ? "connected" : "connecting"
+        case "refresh_usage":
+            #expect(body["provider"] as? String == "codex")
+            #expect(body["account"] as? String == binding)
+            usageIDs.append(id)
+            switch usageMode {
+            case "pending":
+                usageMode = "allowed"
+                return try reply("receipt", ["cursor": cursor, "status": "pending", "message": "Pending"])
+            case "denied":
+                return try reply("error", ["code": "invalid_state", "message": "private-account"])
+            default:
+                usage = ["observed_at_ms": 1_800_000_000_000 + cursor, "primary": 40, "primary_minutes": 300,
+                         "primary_reset_at": 1_800_010_000, "secondary": 20, "secondary_minutes": 10_080]
+                if usageMode != "unknown" { usage?["allowed"] = usageMode == "allowed" }
+            }
+        case "sign_out":
+            #expect(body["provider"] as? String == "codex")
+            #expect(body["account"] as? String == binding)
+            signOutIDs.append(id)
+            switch signOutMode {
+            case "pending":
+                signOutMode = "saved"
+                return try reply("receipt", ["cursor": cursor, "status": "pending", "message": "Pending"])
+            case "denied":
+                return try reply("error", ["code": "invalid_state", "message": "private-account"])
+            case "contradictory": break
+            default: state = "installed"
+            }
         case "adopt_provider":
             #expect(body["path"] as? String == "/fixture/codex")
             state = "installed"

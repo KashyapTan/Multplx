@@ -9,6 +9,15 @@ import Combine
         let provider: String
         var path: String?
         var connectID: String?
+        var account: String?
+    }
+
+    struct AccountReview: Identifiable, Equatable {
+        let id = UUID().uuidString
+        fileprivate let target: NativeTarget
+        fileprivate let account: String
+        fileprivate let version: String
+        let display: String
     }
 
     private struct Login {
@@ -19,6 +28,11 @@ import Combine
         var openedBrowser = false
     }
 
+    @Published private(set) var refreshingUsage: ChatHarness?
+    @Published private var usageFailure: String?
+    private var pendingUsage: AccountReview?
+    @Published private(set) var signingOut = false
+    @Published private(set) var pendingSignOut: AccountReview?
     @Published private(set) var active: ChatHarness?
     @Published private var messages: [ChatHarness: String] = [:]
     private weak var host: NativeHostStore?
@@ -44,6 +58,7 @@ import Combine
         host.addObserver { [weak self] _ in
             self?.objectWillChange.send()
             self?.observeLogin()
+            self?.reconcileSignOut()
         }
     }
 
@@ -66,7 +81,107 @@ import Combine
 
     func refresh() async {
         await host?.refresh()
-        if active == nil { messages.removeAll() }
+        if active == nil && !signingOut && pendingSignOut == nil { messages.removeAll() }
+    }
+
+    private func reviewAccount() -> AccountReview? {
+        guard !signingOut, active == nil, pendingSignOut == nil, refreshingUsage == nil,
+              let host, host.isReady,
+              let target = host.snapshot?.main?.target, let original = info(.codex),
+              original.state == "connected", let account = original.account, !account.isEmpty,
+              let version = original.version, !version.isEmpty else { return nil }
+        return AccountReview(target: target, account: account, version: version,
+                             display: ProviderAccount(original).display)
+    }
+
+    func reviewSignOut() -> AccountReview? { reviewAccount() }
+
+    func canRefreshUsage(_ provider: ChatHarness) -> Bool {
+        provider == .codex && reviewAccount() != nil
+    }
+
+    func usageMessage(_ provider: ChatHarness) -> String? {
+        provider == .codex ? usageFailure : nil
+    }
+
+    func refreshUsage(_ provider: ChatHarness) async {
+        guard provider == .codex, let host, let current = reviewAccount() else { return }
+        let review = pendingUsage ?? current
+        guard matches(review) else {
+            pendingUsage = nil
+            usageFailure = "The account or workspace changed. Check usage again."
+            return
+        }
+        refreshingUsage = provider
+        defer { refreshingUsage = nil }
+        let previous = info(provider)?.usage?.observedAtMs
+        do {
+            let response: NativeReceipt = try await host.request("refresh_usage",
+                Request(target: review.target, provider: provider.rawValue, account: review.account), id: review.id)
+            if response.status == "pending" {
+                pendingUsage = review
+                usageFailure = "Usage refresh is pending. Check again for the result."
+                return
+            }
+            pendingUsage = nil
+            guard response.status == "saved", matches(review), let sample = info(provider)?.usage,
+                  sample.observedAtMs >= (previous ?? 0) else { throw NativeHostError.stale }
+            usageFailure = nil
+        } catch {
+            pendingUsage = nil
+            usageFailure = "Usage couldn’t be verified. Any earlier reading may be out of date."
+        }
+    }
+
+    private func matches(_ review: AccountReview) -> Bool {
+        guard let host, host.isReady, review.target == host.snapshot?.main?.target,
+              let current = info(.codex), current.version == review.version else { return false }
+        return current.account == review.account && ProviderAccount(current).display == review.display
+    }
+
+    private func reconcileSignOut() {
+        guard !signingOut, let pendingSignOut, let host, host.isReady else { return }
+        if pendingSignOut.target != host.snapshot?.main?.target ||
+           info(.codex)?.account.map({ $0 != pendingSignOut.account }) == true {
+            self.pendingSignOut = nil
+            messages[.codex] = "The workspace or account changed. Check the current account before continuing."
+        }
+    }
+
+    /// Only an explicit pending receipt permits checking the same request again.
+    /// Never create a second operation to check an uncertain result.
+    func signOut(_ review: AccountReview) async {
+        guard !signingOut, active == nil, refreshingUsage == nil, let host, host.isReady else { return }
+        if let pendingSignOut {
+            guard review == pendingSignOut, host.snapshot?.main?.target == review.target else { return }
+        } else {
+            guard matches(review), info(.codex)?.state == "connected" else {
+                messages[.codex] = "The workspace or account changed. Review the current account before signing out."
+                return
+            }
+        }
+        pendingUsage = nil
+        usageFailure = nil
+        signingOut = true
+        defer { signingOut = false }
+        messages[.codex] = "Checking sign-out…"
+        do {
+            let response: NativeReceipt = try await host.request("sign_out",
+                Request(target: review.target, provider: "codex", account: review.account), id: review.id)
+            if response.status == "pending" {
+                pendingSignOut = review
+                messages[.codex] = "Sign-out is pending. Check again before connecting another account."
+                return
+            }
+            pendingSignOut = nil
+            guard response.status == "saved", host.isReady, let current = info(.codex),
+                  current.account == nil, current.models.isEmpty, ["signed_out", "installed"].contains(current.state)
+            else { throw NativeHostError.stale }
+            messages[.codex] = "Signed out. Choose Connect to sign in again. Existing chats still require their original account."
+        } catch {
+            pendingSignOut = nil
+            messages[.codex] = "Sign-out couldn’t be confirmed. Check the current account and finish any active work before trying again."
+        }
     }
 
     private static func prompt(_ provider: ChatHarness, acquire: Bool, update: Bool) async -> Consent {
@@ -114,14 +229,17 @@ import Combine
     }
 
     private func prepare(_ provider: ChatHarness, update: Bool) {
-        guard active == nil, let host, host.isReady, let target = host.snapshot?.main?.target,
+        guard active == nil, !signingOut, refreshingUsage == nil, pendingSignOut == nil, let host, host.isReady,
+              let target = host.snapshot?.main?.target,
               let original = info(provider) else { return }
         if update {
             guard original.version == "0.174.0", ["installed", "connected", "signed_out"].contains(original.state) else { return }
         }
         let acquire = update || original.state == "missing" || (original.state == "failed" && original.version == nil)
-        guard acquire ? provider == .codex : ["installed", "signed_out", "failed", "connected"].contains(original.state)
+        guard acquire ? provider == .codex : ["installed", "signed_out", "failed"].contains(original.state)
         else { return }
+        pendingUsage = nil
+        usageFailure = nil
         active = provider
         cancelled = false
         messages[provider] = nil

@@ -6,11 +6,16 @@ import Foundation
 struct ProviderDownload: Sendable {
     // Mirror the supported macOS package in providers/registry/package.rs.
     static let version = "0.177.4"
-    static let codex = Self(
-        url: URL(string: "https://github.com/openai/codex/releases/download/rust-v\(version)/codex-package-aarch64-apple-darwin.tar.gz")!,
-        size: 170_807_262,
-        digest: "3bde8796924a26ba7a424aca76c739634bad495517d605b712dbf0a1c565c32c"
-    )
+    static var codex: Self {
+        get throws {
+            let origin = "https://github.com/openai/codex/releases/download/rust-v\(version)"
+            guard let url = URL(string: origin + "/codex-package-aarch64-apple-darwin.tar.gz") else {
+                throw Failure.invalid
+            }
+            return Self(url: url, size: 170_807_262,
+                        digest: "3bde8796924a26ba7a424aca76c739634bad495517d605b712dbf0a1c565c32c")
+        }
+    }
     let url: URL
     let size: Int64
     let digest: String
