@@ -478,22 +478,77 @@ esac
 }
 
 #[test]
-fn herdr_repository_launch_preserves_real_allocation_and_nested_owner_routes() {
+fn retired_backend_refuses_spawn_before_git_allocation_or_fallback() {
+    let f = Fixture::new();
+    let output = run(f
+        .spawn(&["--backend", "herdr", "--harness", "codex"])
+        .env("MX_HERDR_BIN", f.fake.join("herdr"))
+        .env("MX_BACKEND_CMUX_BIN", f.fake.join("tmux"))
+        .env("MX_TMUX_BIN", f.fake.join("tmux")));
+    f.refused(output, "unsupported");
+    assert!(!f.home.join("state/launch-actions").exists());
+}
+
+#[test]
+fn repository_launch_preserves_real_allocation_and_nested_owner_routes() {
+    use multplx_domain::lifecycle::subagent_model::write_meta;
     use std::ffi::OsString;
     let f = Fixture::new();
-    let herdr = f.fake.join("herdr");
+    // One controlled server carries the human's session, the root's two
+    // workers and a separate session for the nested worker.
+    let tmux = f.fake.join("tmux");
     fs::write(
-        &herdr,
-        include_str!("../../../tests/fixtures/herdr-project-cli.py"),
+        &tmux,
+        r#"#!/usr/bin/env python3
+import json, os, pathlib, subprocess, sys
+path = pathlib.Path(os.environ['MX_INVENTORY'])
+items = json.loads(path.read_text())
+args = sys.argv[1:]
+def arg(flag): return args[args.index(flag)+1]
+def selected(): return next(w for w in items if arg('-t') in (w['id'],w['endpoint']))
+op = args[0]
+if op == '-V': print('tmux 3.5')
+elif op == 'display-message':
+    if args[-1]=='#S': print(os.environ['MX_TEST_SESSION'])
+    else: print(selected()['id'])
+elif op == 'list-windows':
+    for item in items:
+        session, title = item['endpoint'].split(':')
+        if '-a' in args: print(item['endpoint'])
+        elif arg('-t') == session: print(title)
+elif op == 'new-window':
+    assert '-dP' in args
+    item=dict(id='@'+str(len(items)),endpoint=arg('-t')+arg('-n'),cwd=arg('-c'))
+    items.append(item)
+    path.write_text(json.dumps(items))
+    print(item['id'])
+elif op == 'set-window-option': selected()
+elif op == 'send-keys':
+    item=selected()
+    if '-l' in args:
+        item['launch']=arg('-l')
+        path.write_text(json.dumps(items))
+    else:
+        assert args[-1] == 'Enter'
+        subprocess.run(['bash',os.environ['MX_INERT_START'],item['launch']],check=True)
+elif op == 'kill-window':
+    items.remove(selected())
+    path.write_text(json.dumps(items))
+else: sys.exit(99)
+"#,
     )
     .unwrap();
-    fs::set_permissions(&herdr, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&tmux, fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(f.fake.join("codex"), "#!/bin/sh\necho fixture-codex\n").unwrap();
     fs::set_permissions(f.fake.join("codex"), fs::Permissions::from_mode(0o755)).unwrap();
-    let state = f.home.join("herdr.json");
-    fs::write(&state, r#"{"next":0,"workspaces":[{"workspace_id":"human","label":"human","focused":true,"active_tab_id":"human:t"}],"tabs":[{"workspace_id":"human","tab_id":"human:t","label":"human","focused":true}],"panes":[{"workspace_id":"human","tab_id":"human:t","pane_id":"human:p","foreground_cwd":"/"}]}"#).unwrap();
+    let state = f.home.join("inventory.json");
+    fs::write(
+        &state,
+        r#"[{"id":"@0","endpoint":"human:shell","focused":true}]"#,
+    )
+    .unwrap();
     let command = |id: &str, project: &std::path::Path, options: &[&str]| {
-        let base = f.spawn(&["--backend", "herdr", "--harness", "codex"]);
+        let base = f.spawn(&["--harness", "codex"]);
         let mut command = Command::new(base.get_program());
         command.current_dir(base.get_current_dir().unwrap());
         for (name, value) in base.get_envs() {
@@ -509,9 +564,10 @@ fn herdr_repository_launch_preserves_real_allocation_and_nested_owner_routes() {
         command
             .args(args)
             .args(options)
-            .env("MX_HERDR_BIN", &herdr)
-            .env("HERDR_SESSION", "project-fixture")
-            .env("MX_HERDR_FIXTURE", &state)
+            .env("MX_TMUX_BIN", &tmux)
+            .env("TMUX", "controlled")
+            .env("MX_TEST_SESSION", "root")
+            .env("MX_INVENTORY", &state)
             .env("MX_INERT_START", f.fake.join("inert-terminal-start.sh"))
             .env("MX_TEST_INERT_PID_LOG", f.home.join("inert-pids"));
         command
@@ -528,9 +584,9 @@ fn herdr_repository_launch_preserves_real_allocation_and_nested_owner_routes() {
     };
     success(&mut command("task", &f.project, &[]));
     let first = meta(&f.home, "task");
-    assert!(first.contains("herdr_project_workspace=1"));
+    assert_eq!(read_meta("task", &first).unwrap().runtime.provider, "tmux");
     assert!(std::path::Path::new(&field(&first, "worktree=")).is_dir());
-    let workspace = field(&first, "herdr_workspace_id=");
+    let endpoint = field(&first, "window=");
     let private = f.home.parent().unwrap().join("legacy-standing");
     for directory in ["state", "data", "config", "projects", "bin"] {
         fs::create_dir_all(private.join(directory)).unwrap();
@@ -553,7 +609,7 @@ fn herdr_repository_launch_preserves_real_allocation_and_nested_owner_routes() {
         &["--persistent", "--role", "researcher", "--output", "report"],
     ));
     let parent_text = meta(&f.home, "standing");
-    assert_eq!(field(&parent_text, "herdr_workspace_id="), workspace);
+    let parent_endpoint = field(&parent_text, "window=");
     let parent = read_meta("standing", &parent_text).unwrap();
     fs::create_dir_all(private.join("data/nested")).unwrap();
     fs::write(
@@ -564,6 +620,7 @@ fn herdr_repository_launch_preserves_real_allocation_and_nested_owner_routes() {
     let attempt = parent.attempt.as_ref().unwrap();
     success(
         command("nested", &f.project, &[])
+            .env("MX_TEST_SESSION", "child")
             .env("MX_HOME", &private)
             .env("MX_STATE_OVERRIDE", private.join("state"))
             .env("MX_DATA_OVERRIDE", private.join("data"))
@@ -579,98 +636,97 @@ fn herdr_repository_launch_preserves_real_allocation_and_nested_owner_routes() {
             ),
     );
     let nested_text = meta(&private, "nested");
-    assert_eq!(field(&nested_text, "herdr_workspace_id="), workspace);
+    let nested_endpoint = field(&nested_text, "window=");
     let nested = read_meta("nested", &nested_text).unwrap();
     assert_eq!(nested.root_id, parent.root_id);
     assert_eq!(nested.owner_home.as_deref(), private.to_str());
     assert_ne!(nested.owner_home, parent.owner_home);
-    let inventory: serde_json::Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
-    assert_eq!(inventory["workspaces"].as_array().unwrap().len(), 2);
-    assert_eq!(inventory["panes"].as_array().unwrap().len(), 4);
-    let live = |home: &std::path::Path| {
-        let base = command("task", &f.project, &[]);
-        let mut cli = Command::new(base.get_program());
-        for (name, value) in base.get_envs() {
-            if let Some(value) = value {
-                cli.env(name, value);
-            } else {
-                cli.env_remove(name);
-            }
-        }
-        cli.current_dir(home)
-            .env("MX_HOME", home)
-            .args(["herdr", "list-live", "project-fixture"]);
-        String::from_utf8(success(&mut cli).stdout).unwrap()
-    };
-    let root_live = live(&f.home);
-    assert!(root_live.contains(&field(&first, "herdr_task_label=")));
-    assert!(root_live.contains(&field(&parent_text, "herdr_task_label=")));
-    assert!(!root_live.contains(&field(&nested_text, "herdr_task_label=")));
-    let child_live = live(&private);
-    assert!(child_live.contains(&field(&nested_text, "herdr_task_label=")));
-    assert!(!child_live.contains(&field(&first, "herdr_task_label=")));
-
-    // Automatic cleanup cannot erase a human's restored active shell. Only
-    // canonical explicit teardown may close its own active endpoint, and must
-    // preserve every sibling and private-home endpoint in the shared workspace.
-    let tab = field(&first, "herdr_tab_id=");
-    let pane = field(&first, "herdr_pane_id=");
-    let mut active = inventory.clone();
-    for space in active["workspaces"].as_array_mut().unwrap() {
-        space["focused"] = (space["workspace_id"] == workspace).into();
-        if space["workspace_id"] == workspace {
-            space["active_tab_id"] = tab.clone().into();
-        }
+    let inventory =
+        || serde_json::from_slice::<Vec<serde_json::Value>>(&fs::read(&state).unwrap()).unwrap();
+    let before = inventory();
+    assert_eq!(before.len(), 4);
+    assert_eq!(before[0]["focused"], true);
+    for (row, target) in before
+        .iter()
+        .skip(1)
+        .zip([&endpoint, &parent_endpoint, &nested_endpoint])
+    {
+        assert_eq!(row["endpoint"], target.as_str());
     }
-    for item in active["tabs"].as_array_mut().unwrap() {
-        item["focused"] = (item["tab_id"] == tab).into();
-    }
-    fs::write(&state, serde_json::to_vec(&active).unwrap()).unwrap();
-    let cli = |args: &[&str]| {
-        let base = command("task", &f.project, &[]);
-        let mut cli = Command::new(base.get_program());
-        cli.current_dir(&f.home);
-        for (name, value) in base.get_envs() {
-            if let Some(value) = value {
-                cli.env(name, value);
-            } else {
-                cli.env_remove(name);
-            }
-        }
-        cli.args(args);
-        cli
+    let cli = |home: &std::path::Path, args: &[&str]| {
+        let mut cmd = isolated_mx(home);
+        cmd.env("MX_ROOT_OVERRIDE", &f.home)
+            .env("TMPDIR", f.home.join("tmp"))
+            .env("MX_TMUX_BIN", &tmux)
+            .env("TMUX", "controlled")
+            .env("MX_TEST_SESSION", "root")
+            .env("MX_INVENTORY", &state)
+            .env(
+                "PATH",
+                format!("{}:{}", f.fake.display(), std::env::var("PATH").unwrap()),
+            )
+            .env("MX_SENTINEL_LOG", f.home.join("sentinel.log"))
+            .args(args);
+        cmd
     };
-    success(&mut cli(&["herdr", "kill", &field(&first, "window=")]));
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&fs::read(&state).unwrap()).unwrap(),
-        active
-    );
-    assert!(f.home.join("state/task.meta").exists());
-    success(&mut cli(&["teardown", "task"]));
-    assert!(!f.home.join("state/task.meta").exists());
-    let after: serde_json::Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
-    assert_eq!(after["workspaces"], active["workspaces"]);
-    assert_eq!(after["panes"].as_array().unwrap().len(), 3);
-    assert!(
-        !after["panes"]
-            .as_array()
+    let live = |home: &std::path::Path, session: &str| {
+        let out = success(&mut cli(
+            home,
+            &["backend", "list-live", "--container", session],
+        ));
+        String::from_utf8(out.stdout)
             .unwrap()
-            .iter()
-            .any(|item| item["pane_id"] == pane)
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        live(&f.home, "root"),
+        [&endpoint, &parent_endpoint].map(String::as_str)
     );
-    for retained in [
-        "human:p".to_owned(),
-        field(&parent_text, "herdr_pane_id="),
-        field(&nested_text, "herdr_pane_id="),
+    assert_eq!(live(&private, "child"), [nested_endpoint.as_str()]);
+    for (owner, other, id) in [
+        (&f.home, &private, "task"),
+        (&f.home, &private, "standing"),
+        (&private, &f.home, "nested"),
     ] {
-        assert!(
-            after["panes"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|item| item["pane_id"] == retained)
-        );
+        let args = ["task-model", "inspect", id, "--compact"];
+        success(&mut cli(owner, &args));
+        assert!(!run(&mut cli(other, &args)).status.success());
     }
+
+    // A stale record names the exact same address as the live worker.
+    // Even explicit teardown cannot retarget it or release the checkout.
+    let mut old = read_meta("task", &first).unwrap();
+    old.runtime.provider = "herdr".into();
+    let stale = write_meta(&format!("backend=herdr\n{first}"), &old).unwrap();
+    let path = f.home.join("state/task.meta");
+    fs::write(&path, &stale).unwrap();
+    let trap = f.fake.join("herdr");
+    for args in [&["send", "task", "private"][..], &["teardown", "task"]] {
+        let refused = run(cli(&f.home, args)
+            .env("MX_HERDR_BIN", &trap)
+            .env("MX_TMUX_BIN", &trap)
+            .env("MX_BACKEND_CMUX_BIN", &trap));
+        assert!(!refused.status.success(), "{args:?}: {refused:?}");
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("unsupported"),
+            "{args:?}: {refused:?}"
+        );
+        assert!(!f.home.join("sentinel.log").exists());
+        assert_eq!(meta(&f.home, "task"), stale);
+        assert!(std::path::Path::new(&field(&first, "worktree=")).is_dir());
+        assert_eq!(inventory(), before);
+    }
+    // Restore the exact current binding. Only the intended surface may close.
+    fs::write(&path, &first).unwrap();
+    success(&mut cli(&f.home, &["teardown", "task"]));
+    assert!(!path.exists());
+    let mut remaining = before;
+    remaining.remove(1);
+    assert_eq!(inventory(), remaining);
+    assert_eq!(meta(&f.home, "standing"), parent_text);
+    assert_eq!(meta(&private, "nested"), nested_text);
 }
 
 fn evidence_request(record: &TaskRecord, commit: &str, evidence_id: &str) -> serde_json::Value {

@@ -59,7 +59,7 @@ fn snapshot_fixture(home: &Path) -> serde_json::Value {
                 "backlog":{"state":"in_flight","id":"actor-1","title":"Actor","repo":"demo","kind":"delivery"}
             },
             {
-                "id":"daemon-1","kind":"daemon","project":"demo","backend":"herdr",
+                "id":"daemon-1","kind":"daemon","project":"demo","backend":"cmux",
                 "current_state":{"state":"paused","source":"report"},
                 "endpoint":{"target":"pane-2","exists":false,"agent_alive":"dead"},
                 "pr":{"url":"https://example.invalid/pr/2"},
@@ -613,9 +613,7 @@ fn native_system_view_ignores_shell_bodies_and_preserves_rendering_contract() {
     let parsed = multplx_domain::snapshot::parse_system_snapshot(&bytes).expect("typed snapshot");
     let text = multplx_domain::snapshot::render_system_view(&parsed);
     assert!(text.contains("| actor-1 | working / native | delivery | demo | tmux | present |"));
-    assert!(
-        text.contains("| daemon-1 | paused / report | daemon | demo | herdr | absent / dead |")
-    );
+    assert!(text.contains("| daemon-1 | paused / report | daemon | demo | cmux | absent / dead |"));
     assert!(text.contains("| next | Next task | demo | delivery | hold-1 - approval | - |"));
     assert!(
         text.contains(

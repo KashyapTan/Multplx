@@ -19,14 +19,14 @@ fn exact_native_hook_owner_registers_and_nested_provider_cannot_replace_it() {
         root.path().to_str().unwrap().into(),
     );
     task.briefs[0].scope = "inert native hook fixture".into();
-    task.runtime.provider = "herdr".into();
-    task.runtime.endpoint = Some("mx-lab-fixture:w1:p2".into());
+    task.runtime.provider = "tmux".into();
+    task.runtime.endpoint = Some("fixture:worker".into());
     let meta = write_meta(
         &format!("harness=codex\nworktree={}\n", root.path().display()),
         &task,
     )
     .unwrap();
-    fs::write(state.join("worker.meta"), meta).unwrap();
+    fs::write(state.join("worker.meta"), &meta).unwrap();
     let tmp = task_temp_path_for_record(&task).unwrap();
     fs::create_dir_all(&tmp).unwrap();
     let attempt = task.attempt.as_ref().unwrap();
@@ -123,6 +123,32 @@ e=dict(os.environ,NESTED='1'); subprocess.run([sys.executable,__file__,mx,str(ro
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&unavailable.stdout).unwrap()["transcript_available"],
         false
+    );
+    // Matching historical metadata and a provider receipt establish history
+    // only. Even an exact old task/attempt/endpoint match cannot imply authority.
+    let path = std::path::Path::new(value["retained_receipt"].as_str().unwrap());
+    let mut receipt = value["provider_session"].clone();
+    receipt["backend"] = serde_json::json!("herdr");
+    let bytes = serde_json::to_vec(&receipt).unwrap();
+    fs::write(path, &bytes).unwrap();
+    task.runtime.provider = "herdr".into();
+    let retired = write_meta(&meta, &task).unwrap();
+    fs::write(state.join("worker.meta"), &retired).unwrap();
+    let observation: serde_json::Value =
+        serde_json::from_slice(&inspect("inspect").stdout).unwrap();
+    assert_eq!(observation["binding"], "retained-after-retirement");
+    assert_eq!(observation["provider_session"], receipt);
+    assert_eq!(observation["resumability_proven"], false);
+    let history: serde_json::Value = serde_json::from_slice(&inspect("history").stdout).unwrap();
+    let item = &history["retained_sessions"][0];
+    assert_eq!(item["binding"], "retained-historical-or-retired");
+    assert_eq!(item["current_attempt_bound"], false);
+    assert_eq!(item["live_execution_proven"], false);
+    assert_eq!(item["resumability_proven"], false);
+    assert_eq!(fs::read(path).unwrap(), bytes);
+    assert_eq!(
+        fs::read_to_string(state.join("worker.meta")).unwrap(),
+        retired
     );
     fs::remove_file(state.join("worker.meta")).unwrap();
     let history = inspect("history");
