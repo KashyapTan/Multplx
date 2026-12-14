@@ -48,14 +48,48 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
 
     func register(window: OpenWindowAction) { openWorkspace = window }
 
-    func applicationWillFinishLaunching(_ notification: Notification) {
-        let environment = ProcessInfo.processInfo.environment
-        guard environment["MX_TEST_CONSOLE_FIXTURE"] == "1" else { return }
-        switch environment["MX_TEST_CONSOLE_APPEARANCE"] {
-        case "light": NSApp.appearance = NSAppearance(named: .aqua)
-        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
-        default: break
+    private var quitting = false
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !quitting else { return .terminateLater }
+        guard workspace.companionTools.confirmClosingShells() else { return .terminateCancel }
+        let host = workspace.host
+        guard !workspace.demo, let snapshot = host.snapshot, let main = snapshot.main else { return .terminateNow }
+        let affected = snapshot.affectedAttempts
+        let background = snapshot.service == "background" && host.isReady
+        if !affected.isEmpty {
+            let prompt = NSAlert()
+            prompt.messageText = background ? "Keep active work running?" : "Stop active work and quit?"
+            let details = affected.map { "\($0.name) · \($0.target.attemptID)" }.joined(separator: "\n")
+            let explanation = background
+                ? "The background service will continue these attempts after Quit."
+                : "Quit & Stop will pause admission and checkpoint these attempts. Unconfirmed work will need review."
+            prompt.informativeText = explanation + "\n\n" + details
+            prompt.addButton(withTitle: "Cancel Quit")
+            if background { prompt.addButton(withTitle: "Quit") }
+            prompt.addButton(withTitle: "Quit & Stop")
+            let answer = prompt.runModal()
+            if answer == .alertFirstButtonReturn { return .terminateCancel }
+            if background && answer == .alertSecondButtonReturn { return .terminateNow }
+        } else if background || !host.isReady { return .terminateNow }
+        quitting = true
+        Task {
+            do {
+                try await host.stopForQuit(target: main.target)
+                sender.reply(toApplicationShouldTerminate: true)
+            } catch {
+                quitting = false
+                let failure = NSAlert()
+                failure.messageText = "Couldn’t confirm that work stopped"
+                failure.informativeText = error.localizedDescription
+                failure.addButton(withTitle: "Return to Workspace")
+                failure.addButton(withTitle: "Quit Without Confirmation")
+                let quit = failure.runModal() == .alertSecondButtonReturn
+                if !quit { showWorkspace() }
+                sender.reply(toApplicationShouldTerminate: quit)
+            }
         }
+        return .terminateLater
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -228,6 +262,9 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
             StatusPanel(workspace: workspace, notices: workspace.notices, size: frame.size) { [weak self] in
                 self?.showWorkspace()
             }
+            .environment(workspace.host)
+            .environment(workspace.store)
+            .environmentObject(workspace.chat)
         }
     }
 

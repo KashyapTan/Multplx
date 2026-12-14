@@ -119,9 +119,11 @@ struct NativeHostTests {
         #expect(await peer.requests() == ["hello", "snapshot"])
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["MX_TEST_PRIVATE_HOST"] != nil))
+    @Test
     func realPipeHandshake() async throws {
-        let path = try #require(ProcessInfo.processInfo.environment["MX_TEST_PRIVATE_HOST"])
+        let environment = ProcessInfo.processInfo.environment
+        let path = try #require(environment["MX_TEST_PRIVATE_HOST"]
+            ?? environment["MX_MAC_TEST_BUNDLE"].map { $0 + "/Contents/MacOS/multplx-host" })
         let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
@@ -134,7 +136,7 @@ struct NativeHostTests {
         #expect(main.target.turnID == nil)
         await host.refresh()
         #expect(host.isReady)
-        let result: NativeReceipt = try await host.request("quit", NativeTargetPayload(target: main.target))
-        #expect(result.status == "saved")
+        try await host.stopForQuit(target: main.target)
+        #expect(!host.isReady)
     }
 }

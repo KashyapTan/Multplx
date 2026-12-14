@@ -117,10 +117,7 @@ struct PortfolioTests {
         #expect(task.unavailableEvidence.map(\.sourcePath) == ["/external/research.md"])
     }
 
-    @Test func constrainsArtifactRoutesToTheVizCatalogSurface() {
-        #expect(PortfolioEndpoint.serviceURL("http://127.0.0.1:4891/") != nil)
-        #expect(PortfolioEndpoint.serviceURL("http://127.0.0.1:4891/?redirect=true") == nil)
-        #expect(PortfolioEndpoint.serviceURL("http://localhost:4891/") == nil)
+    @Test func constrainsArchivedArtifactRoutes() {
         #expect(PortfolioEndpoint.isArtifactRoute("/artifact/data/brief%20with%20spaces.md"))
         #expect(PortfolioEndpoint.isArtifactRoute("/artifact/ref/" + String(repeating: "a", count: 64)))
         #expect(!PortfolioEndpoint.isArtifactRoute("/artifact/data/../state/private"))
@@ -131,7 +128,7 @@ struct PortfolioTests {
         #expect(!PortfolioEndpoint.isArtifactRoute("//example.com/artifact/data/task.md"))
     }
 
-    @Test @MainActor func previewArtifactsCanBeReadWithoutStartingViz() async throws {
+    @Test @MainActor func previewArtifactsCanBeReadOffline() async throws {
         let store = PortfolioStore(preview: true)
         let artifact = try #require(store.snapshot?.artifacts.first)
         let text = try await store.readArtifact(artifact)

@@ -171,7 +171,7 @@ import HostBridge
     ) async throws -> Reply {
         try Task.checkCancellation()
         let data = try NativeRequest(id: id, operation: operation, payload: payload).bytes()
-        let reading = operation == "read_evidence"
+        let reading = operation == "read_evidence" || operation == "read_work"
         guard let current = snapshot, isReady || (reading && connected && problem == nil),
               let target = try? JSONDecoder().decode(NativeTargetPayload.self, from: data).target,
               target.ownerID == current.ownerID,

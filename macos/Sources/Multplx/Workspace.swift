@@ -33,31 +33,15 @@ struct WorkspaceFailure: LocalizedError {
 extension PortfolioSnapshot {
     var active: [PortfolioTask] { tasks.filter { !$0.isHistory } }
 
-    func answerMessage(for original: PortfolioAttention, text: String) throws -> String {
-        guard let item = attention.first(where: { $0.id == original.id && $0.taskKey == original.taskKey }),
-              item.kind == .question, WorkspaceNotice.attention(item).key == WorkspaceNotice.attention(original).key,
-              let task = tasks.first(where: { $0.id == item.taskKey }) else {
-            throw WorkspaceFailure("This question changed or closed. Check the current task before answering.")
-        }
-        let reply = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !reply.isEmpty else { throw WorkspaceFailure("Enter an answer first.") }
-        var context = ["Task \(task.taskID)", "owning home \(task.ownerHome ?? home)"]
-        if let decision = item.decision { context.append("decision \(decision.id)") }
-        if let revision = item.decision?.briefRevision ?? task.briefRevision { context.append("brief \(revision)") }
-        if let revision = item.decision?.workflowRevision { context.append("workflow revision \(revision)") }
-        return """
-        My reply concerns \(context.joined(separator: ", ")).
-        Verify the open question and revision through Multplx. Record my answer with the owning parent before relaying it. If the question changed, ask me first.
-        Question: \(item.decision?.question ?? item.text)
-        My answer: \(reply)
-        """
-    }
 }
 
 @MainActor
 @Observable final class Workspace {
     let demo: Bool
     let store: PortfolioStore
+    let host: NativeHostStore
+    let companionTools = CompanionToolsState()
+    let github = CompanionGitHubReader()
     let settingsEnvironment: [String: String]
     let usageCache = UsageCache()
     let providerConnections: ProviderConnections
@@ -71,57 +55,54 @@ extension PortfolioSnapshot {
     var history = false
     var sheet: WorkspaceSheet?
     private var promptSubscription: AnyCancellable?
-    private var providerSubscription: AnyCancellable?
-    private var primarySubscription: AnyCancellable?
     private(set) var prompts: [WorkspaceNotice] = []
     var attentionCount: Int { prompts.count + (store.snapshot?.attention.count ?? 0) }
-    private var run: Task<Void, Never>?
     private var started = false
     var home: URL?
     var opening = false
-    var installing = false
-    var checking = false
-    var report: StartupReport?
-    var startupError: String?
-    var diagnosticsWarning: String?
+    var startupError: String? {
+        guard let problem = host.problem else { return nil }
+        guard let current = host.snapshot else { return problem.localizedDescription }
+        let date = Date(timeIntervalSince1970: Double(current.observedAtMs) / 1000)
+        return "Read-only history from \(date.formatted()). \(problem.localizedDescription)"
+    }
 
     init(demo: Bool = CommandLine.arguments.contains("--demo"),
-         settingsEnvironment: [String: String] = PortfolioRuntime.environment) {
+         settingsEnvironment: [String: String] = [:], host: NativeHostStore? = nil) {
+        let host = host ?? NativeHostStore()
+        self.host = host
         self.settingsEnvironment = settingsEnvironment
-        chat = ChatController(environment: settingsEnvironment)
-        providerConnections = ProviderConnections(environment: settingsEnvironment)
+        chat = ChatController()
+        #if MULTPLX_UI_TESTS
+        providerConnections = ProviderConnections(open: { _ in true })
+        #else
+        providerConnections = ProviderConnections()
+        #endif
         self.demo = demo
-        store = PortfolioStore(preview: demo)
-        if demo { tab = .agents }
-        else { notices.install() }
+        store = PortfolioStore(preview: demo, host: host)
+        if demo {
+            tab = .agents
+        } else {
+            notices.install()
+            chat.bind(host: host)
+            providerConnections.bind(host: host)
+        }
     }
 
     func start(navigate: @escaping (String?) -> Void) {
         notices.navigate = navigate
         guard !started, !demo else { return }
         started = true
-        providerSubscription = providerConnections.$active.dropFirst().sink { [weak self] active in
-            if active == nil { self?.chat.refreshLaunchChoices() }
-        }
         promptSubscription = chat.$pendingPrompts.sink { [weak self] pending in
             guard let self else { return }
-            prompts = pending.map { WorkspaceNotice.prompt($0, home: self.home) }
+            prompts = host.isReady ? pending.map { WorkspaceNotice.prompt($0, home: self.home) } : []
             notices.update((store.snapshot?.attention.map(WorkspaceNotice.attention) ?? []) + prompts)
-        }
-        primarySubscription = chat.$primaryProvider.compactMap { $0 }.sink { [weak self] _ in
-            guard let self, self.report?.hasPreviousSessionLock == true else { return }
-            Task { await self.refreshPreviousSessionLock() }
         }
         store.onSnapshot = { [weak self] snapshot in
             guard let self else { return }
             notices.update(snapshot.attention.map(WorkspaceNotice.attention) + prompts)
         }
         Task { await reconcile() }
-    }
-
-    func startPortfolio() {
-        guard run == nil else { return }
-        run = Task { [store] in await store.run() }
     }
 
     func showTask(_ key: String) {
@@ -136,56 +117,41 @@ extension PortfolioSnapshot {
         tab = .chat
     }
 
+    func showConversation(_ worker: WorkerChatTarget?) {
+        guard let worker else { return showPrimaryChat() }
+        if chatSelection.select(worker) { tab = .chat }
+    }
+
     func openNotice(task key: String?) {
-        if let key { showTask(key) } else { showPrimaryChat() }
+        guard let key else { return showPrimaryChat() }
+        if github.openNotice(key, in: self) { return }
+        if prompts.contains(where: { $0.task == key }),
+           let task = store.snapshot?.tasks.first(where: { $0.key == key }) {
+            showConversation(WorkerChatTarget(task: task, statePath: store.snapshot?.statePath))
+        } else {
+            showTask(key)
+        }
     }
 
     func resumeConversation(in provider: ChatHarness) {
-        if provider == .codex {
-            sheet = .conversations(provider)
-        } else {
-            showPrimaryChat()
-            chat.resume(provider: provider)
-        }
+        sheet = .conversations(provider)
     }
 
     func send(_ text: String, to recipient: ChatRecipient, attachments: [ChatAttachment]) async throws {
-        guard !demo else { throw WorkspaceFailure("Sample workspace is read-only.") }
-        guard let home, let path = store.snapshot?.home,
-              URL(fileURLWithPath: path).resolvingSymlinksInPath() == home else {
-            throw WorkspaceFailure("The dashboard and chat are connected to different homes. Check Workspace settings.")
+        guard !demo, host.isReady, home == host.home, !store.isStale,
+              let snapshot = store.snapshot, snapshot.home == host.home.path else {
+            throw WorkspaceFailure("Reconnect to confirm the current workspace before sending.")
         }
         switch recipient {
         case .orchestrator:
-            if !chat.status.canSend && chat.status.needsTerminal {
-                let input = try ChatInput(text, attachments: attachments)
-                throw ConsoleDraft(text: try input.renderedText(nativeImages: false))
-            }
             try await chat.send(text, attachments: attachments)
         case .managedTask(let selected):
-            guard let route = selected.chatRoute else {
-                throw WorkspaceFailure("The selected agent has no verified message route.")
+            guard let target = selected.nativeTarget,
+                  snapshot.tasks.filter({ $0.key == selected.key }).map(\.nativeTarget) == [target] else {
+                throw WorkspaceFailure("The selected agent changed. Reopen its conversation before sending.")
             }
-            await store.refresh()
-            guard let snapshot = store.snapshot, store.error == nil, !store.isStale,
-                  URL(fileURLWithPath: snapshot.home).resolvingSymlinksInPath() == home else {
-                throw WorkspaceFailure("Reconnect to confirm the selected agent before sending.")
-            }
-            let candidates = snapshot.tasks.filter { $0.key == selected.key }
-            guard candidates.count == 1, candidates.first?.chatRoute == route else {
-                throw WorkspaceFailure("The selected agent’s assignment or session changed. Reopen its conversation before sending.")
-            }
-            try await chat.send(text, attachments: attachments, to: route, home: home)
+            try await chat.send(text, attachments: attachments, to: selected)
         }
-    }
-
-    func answer(_ item: PortfolioAttention, _ text: String) async throws {
-        guard !demo else { throw WorkspaceFailure("Sample workspace is read-only.") }
-        await store.refresh()
-        guard let snapshot = store.snapshot, store.error == nil, !store.isStale else {
-            throw WorkspaceFailure("Reconnect to confirm the current question before answering.")
-        }
-        try await send(snapshot.answerMessage(for: item, text: text), to: .orchestrator, attachments: [])
     }
 }
 
@@ -233,8 +199,8 @@ struct MultplxApp: App {
                     .keyboardShortcut("m", modifiers: [.command, .shift])
                 Button("Refresh workspace") { Task { await workspace.store.refresh() } }
                     .keyboardShortcut("r").disabled(workspace.demo)
-                Button("Reconnect Chat", action: workspace.chat.reconnectFromWorkspace)
-                    .disabled(workspace.home == nil || workspace.chat.changingConversation)
+                Button("Reconnect Chat") { Task { await workspace.reconcile() } }
+                    .disabled(workspace.demo || workspace.opening)
             }
         }
     }
@@ -274,7 +240,6 @@ private struct WorkspaceView: View {
                     Spacer()
                     Button("Retry") { Task {
                         await workspace.reconcile()
-                        if workspace.home != nil { await workspace.store.refresh() }
                     } }
                 }.buttonStyle(AstraButtonStyle()).padding(12).background(AstraStyle.card)
             }
@@ -318,14 +283,14 @@ private struct WorkspaceView: View {
                         .visibleTab(workspace.tab == .tasks)
                 } else if workspace.tab != .chat || workspace.home == nil {
                     if workspace.startupError == nil && workspace.store.error == nil {
-                        WorkspaceLoading(workspace.installing ? "Installing Multplx…" : "Opening workspace…")
+                        WorkspaceLoading("Opening workspace…")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         ContentUnavailableView {
                             AstraIcon("network", size: 32)
                             Text("Workspace unavailable")
                         } description: {
-                            Text("Check the installed Multplx CLI and retry.")
+                            Text("Open Settings to check the workspace connection.")
                         }.astraPanel()
                     }
                 }
@@ -336,6 +301,7 @@ private struct WorkspaceView: View {
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
             if size.width > 0, size.height > 0 { settingsViewport = size }
         }
+        .companionPanel(workspace: workspace)
         .environmentObject(workspace.chat)
         .environment(workspace.store)
         .tint(.primary)
@@ -378,16 +344,15 @@ private struct WorkspaceView: View {
                 StatusPanel(workspace: workspace, notices: workspace.notices, inWorkspace: true) {
                     workspace.sheet = nil
                 }
-            case .conversations(let provider):
-                if provider != .codex {
-                    ProviderHistory(provider: provider, controller: workspace.chat, hasDraft: hasAnyDraft,
-                                    revealChat: workspace.showPrimaryChat)
-                } else if let home = workspace.home {
+            case .conversations:
+                if let home = workspace.home {
                     ConversationHistory(home: home, controller: workspace.chat, hasDraft: hasAnyDraft,
-                                        revealChat: workspace.showPrimaryChat)
+                                        revealChat: workspace.showPrimaryChat, select: workspace.showConversation)
                 }
             }
         }
+        .environment(workspace)
+        .environment(workspace.host)
         .readerViewport(scale: workspace.zoom.scale)
         .environment(\.chatReadingWidth, chatReadingWidth)
         .environment(\.chatTextSize, CGFloat(min(max(chatTextSize, ChatLayout.textSizes.lowerBound), ChatLayout.textSizes.upperBound)))
@@ -408,6 +373,7 @@ private struct WorkspaceView: View {
     private var workspaceToolbar: some View {
         HStack(spacing: 0) {
             if !workspace.demo {
+                CompanionTools(workspace: workspace)
                 WorkspaceToolbarButton(symbol: "history", label: "Conversation history") {
                     workspace.sheet = .conversations(workspace.chat.primaryProvider ?? workspace.chat.suggestedHarness ?? .codex)
                 }
