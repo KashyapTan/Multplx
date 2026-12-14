@@ -193,6 +193,11 @@ fn racers_converge_and_child_exec_does_not_hold_lock() {
 fn stopped_writer_does_not_retain_a_lock_or_invent_a_commit() {
     if let Ok(point) = std::env::var("MX_STORE_FIXTURE_BOUNDARY") {
         let path = std::env::current_dir().unwrap().join("private");
+        assert!(path.parent().unwrap().join("store-fixture").is_file());
+        if point == "compete" {
+            assert!(matches!(open(&path), Err(StoreError::Busy)));
+            std::process::exit(73);
+        }
         let mut store = open(&path).unwrap();
         store.disk.boundary = |at| {
             if at == std::env::var("MX_STORE_FIXTURE_BOUNDARY").unwrap() {
@@ -208,8 +213,10 @@ fn stopped_writer_does_not_retain_a_lock_or_invent_a_commit() {
             .unwrap();
         panic!("fault not reached {point}");
     }
-    for point in ["header", "flush", "locks", "rename", "sync"] {
+    for point in ["compete", "header", "flush", "locks", "rename", "sync"] {
         let (dir, path) = fixture();
+        fs::write(dir.path().join("store-fixture"), []).unwrap();
+        let owner = (point == "compete").then(|| open(&path).unwrap());
         let status = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -219,6 +226,11 @@ fn stopped_writer_does_not_retain_a_lock_or_invent_a_commit() {
             .env("MX_STORE_FIXTURE_BOUNDARY", point)
             .status()
             .unwrap();
+        if let Some(owner) = owner {
+            assert_eq!(status.code(), Some(73));
+            owner.verify().unwrap();
+            continue;
+        }
         assert_eq!(status.code(), Some(74));
         let store = open(&path).unwrap();
         let published = matches!(point, "rename" | "sync");
@@ -391,4 +403,28 @@ fn pre_exec_descriptor_copies_cannot_extend_writer_lifetime() {
     drop(copies);
     assert!(matches!(open(&path), Err(StoreError::Busy)));
     replacement.verify().unwrap();
+}
+
+#[test]
+fn orphaned_provider_files_cannot_seed_a_new_workspace() {
+    let (_dir, path) = fixture();
+    private_directory(&path.join("artifacts/providers")).unwrap();
+    assert!(matches!(open(&path), Err(StoreError::Corrupt)));
+    assert!(!path.join("host.state").exists());
+    assert!(locks(&path).is_empty());
+}
+
+#[test]
+fn invalidation_replay_is_bounded_and_resets_on_a_gap() {
+    let (_dir, path) = fixture();
+    let mut store = open(&path).unwrap();
+    let owner = store.lease().owner_id.clone();
+    for _ in 0..=REPLAY_LIMIT {
+        store.commit(store.state().clone()).unwrap();
+    }
+    assert!(store.replay(&owner, 0).unwrap().is_none());
+    let events = store.replay(&owner, 1).unwrap().unwrap();
+    assert_eq!(events.len() as u64, REPLAY_LIMIT);
+    assert_eq!(events.last(), Some(&store.cursor()));
+    assert!(store.replay("old owner", 1).unwrap().is_none());
 }

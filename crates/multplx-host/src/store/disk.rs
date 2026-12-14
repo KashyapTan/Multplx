@@ -126,11 +126,17 @@ fn entries(dir: &File) -> Result<BTreeSet<String>> {
             ARTIFACTS => {
                 let file = directory_at(dir, ARTIFACTS.as_ref())?;
                 private(&file.metadata()?, 0o700)?;
+                names.insert(name.to_owned());
             }
             _ => {
                 names.insert(name.to_owned());
             }
         }
+    }
+    // Provider configuration and retained files from an unidentifiable
+    // installation must never become inputs to a newly initialized root.
+    if names.remove(ARTIFACTS) && !names.contains(CURRENT) {
+        return Err(StoreError::Corrupt);
     }
     Ok(names)
 }
