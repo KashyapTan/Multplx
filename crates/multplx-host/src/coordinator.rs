@@ -1,0 +1,413 @@
+//! Assignment authority inside the serialized host transaction.
+//!
+//! The host stages this tree, its per-chat queues, artifact references and the
+//! caller's receipt **together**. Discard that staged state on any error. Never
+//! send a returned message directly to a provider. Enqueue it once, before the
+//! same commit. External effects and provider observations are separate steps.
+//! A provider turn ending releases a reservation only after owner verification.
+//! It never constitutes a task result.
+
+mod admission;
+mod channel;
+pub mod evidence;
+mod lifecycle;
+pub mod timing;
+
+use crate::protocol::{BatchItem, Evidence, Target};
+use admission::Scheduler;
+use channel::Inbox;
+pub use channel::{Disposition, Receipt, Wake};
+use multplx_domain::lifecycle::subagent_model::{
+    ArtifactKind, AssignmentRole, DomainBinding, TaskRecord,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+
+type Result<T> = std::result::Result<T, String>;
+const MAX_RECORD: usize = 64 * 1024;
+const MAX_OPEN: usize = 4096;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Tree {
+    root: String,
+    nodes: BTreeMap<String, Node>,
+    batches: BTreeMap<String, Batch>,
+    events: BTreeMap<String, Wake>,
+    artifacts: BTreeMap<String, Evidence>,
+    artifact_order: Vec<String>,
+    scheduler: Scheduler,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Batch {
+    intent: String,
+    slots: Vec<Target>,
+    accepted_ms: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Node {
+    target: Target,
+    parent: Option<String>,
+    assignment: Option<Assignment>,
+    inbox: Inbox,
+    dependencies: Vec<Target>,
+    phase: Phase,
+    admitted: bool,
+    accepted_ms: u64,
+    last_run: u64,
+    last_slot: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Assignment {
+    item: BatchItem,
+    task: TaskRecord,
+    /// Retain the root of authority even if the reporting parent changes.
+    authority_home: String,
+    batch: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+enum Phase {
+    Open,
+    Done(String),
+    Delivered(String),
+    Failed,
+    Cancelled,
+    Retired,
+}
+
+fn check_text(text: &str) -> Result<()> {
+    if text.trim().is_empty() || text.len() > MAX_RECORD || text.contains('\0') {
+        return Err("missing or oversized coordination text".into());
+    }
+    Ok(())
+}
+
+fn check_id(id: &str) -> Result<()> {
+    if id.is_empty() || id.len() > 512 || id.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("invalid coordination identifier".into());
+    }
+    Ok(())
+}
+
+/// Hash length-delimited parts so arbitrary caller-local IDs cannot collide
+/// by introducing a separator. These keys are identifiers, never capabilities.
+fn key(prefix: &str, parts: &[&str]) -> String {
+    let mut hash = Sha256::new();
+    for part in parts {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part.as_bytes());
+    }
+    format!("{prefix}-{:x}", hash.finalize())
+}
+
+fn same_assignment(a: &Target, b: &Target) -> bool {
+    a.home_id == b.home_id
+        && a.conversation_id == b.conversation_id
+        && a.task_id == b.task_id
+        && a.attempt_id == b.attempt_id
+        && a.generation == b.generation
+        && a.revision == b.revision
+}
+
+impl Node {
+    fn new(
+        target: Target,
+        parent: Option<String>,
+        assignment: Option<Assignment>,
+        accepted_ms: u64,
+    ) -> Self {
+        Self {
+            target,
+            parent,
+            assignment,
+            inbox: Inbox::default(),
+            dependencies: vec![],
+            phase: Phase::Open,
+            admitted: false,
+            accepted_ms,
+            last_run: 0,
+            last_slot: 0,
+        }
+    }
+
+    fn accepts(&self, item: &BatchItem) -> Result<()> {
+        if self.phase != Phase::Open {
+            return Err("assignment closed".into());
+        }
+        if let Some(parent) = &self.assignment
+            && item.project_id.is_some()
+            && item.project_id != parent.item.project_id
+        {
+            return Err("project outside accepted parent scope".into());
+        }
+        Ok(())
+    }
+}
+
+impl Tree {
+    pub fn new(root: &Target, capacity: usize, reserve: usize) -> Self {
+        let id = root.conversation_id.clone();
+        Self {
+            root: id.clone(),
+            nodes: BTreeMap::from([(id, Node::new(root.clone(), None, None, 0))]),
+            batches: BTreeMap::new(),
+            events: BTreeMap::new(),
+            artifacts: BTreeMap::new(),
+            artifact_order: vec![],
+            scheduler: Scheduler::new(capacity, reserve),
+        }
+    }
+
+    fn node(&self, target: &Target) -> Result<&Node> {
+        let node = self
+            .nodes
+            .get(&target.conversation_id)
+            .ok_or("unknown conversation")?;
+        if node.target != *target {
+            return Err("stale assignment or execution".into());
+        }
+        Ok(node)
+    }
+
+    fn open(&self, target: &Target) -> Result<&Node> {
+        let node = self.node(target)?;
+        if node.phase != Phase::Open {
+            return Err("assignment closed".into());
+        }
+        Ok(node)
+    }
+
+    fn edit(&mut self, target: &Target) -> &mut Node {
+        self.nodes
+            .get_mut(&target.conversation_id)
+            .expect("validated conversation")
+    }
+
+    pub fn item(&self, target: &Target) -> Result<Option<&BatchItem>> {
+        Ok(self.node(target)?.assignment.as_ref().map(|a| &a.item))
+    }
+
+    pub fn task(&self, target: &Target) -> Result<Option<&TaskRecord>> {
+        Ok(self.node(target)?.assignment.as_ref().map(|a| &a.task))
+    }
+
+    pub fn parent(&self, target: &Target) -> Result<Option<&Target>> {
+        Ok(self
+            .node(target)?
+            .parent
+            .as_ref()
+            .map(|p| &self.nodes[p].target))
+    }
+
+    /// Trusted host-only synchronization after verifying provider custody or
+    /// reacquiring the owner lease. No routing or task change is allowed here.
+    pub fn update_target(&mut self, target: &Target) -> Result<()> {
+        target.validate()?;
+        let node = self
+            .nodes
+            .get_mut(&target.conversation_id)
+            .ok_or("unknown conversation")?;
+        let old = &node.target;
+        if !same_assignment(old, target)
+            || target.epoch < old.epoch
+            || (target.epoch == old.epoch && old.owner_id != target.owner_id)
+        {
+            return Err("invalid owner or assignment transition".into());
+        }
+        if let Some(a) = &mut node.assignment {
+            a.task.runtime.session_id.clone_from(&target.session_id);
+        }
+        node.target = target.clone();
+        Ok(())
+    }
+
+    pub fn brief(&self, target: &Target) -> Result<String> {
+        let node = self.node(target)?;
+        let pending = node.inbox.digest(target);
+        let Some(a) = &node.assignment else {
+            return Ok(format!(
+                "You are the main orchestrator. Delegate substantive work, validate results and deliver to the user. Only humans merge.\n{pending}"
+            ));
+        };
+        let role = match a.task.role {
+            AssignmentRole::SubOrchestrator => {
+                "Scoped coordinator. Delegate substantive work and return a coordination report."
+            }
+            AssignmentRole::Researcher => {
+                "Researcher. Return a report with sources and limitations."
+            }
+            AssignmentRole::Reviewer => {
+                "Reviewer. Return a report with findings and supporting evidence."
+            }
+            AssignmentRole::Implementer => {
+                "Implementer. Record the actual commit, checks, results, limitations and original artifacts."
+            }
+        };
+        let project = a.item.project_id.as_deref().unwrap_or("none");
+        let hold = if a.item.hold_seconds == 0 {
+            String::new()
+        } else {
+            format!(
+                "\nAccept the {} second hold through the hold tool and yield. The service records expiry.",
+                a.item.hold_seconds
+            )
+        };
+        Ok(format!(
+            "{role}\nTask {}. Attempt {}. Accepted revision {}. Project {project}. Parent {}.\nUse the authenticated reporting tools. Only humans merge. End work after delivery and await explicit direction.{hold}\n{pending}\n\n{}",
+            target.task_id,
+            target.attempt_id,
+            target.revision,
+            node.parent.as_deref().unwrap_or_default(),
+            a.item.text
+        ))
+    }
+
+    /// Generate the entire manifest first. No partially validated slot becomes
+    /// visible. Project resolution and capability checks belong to the host
+    /// transaction before publication. No provider action occurs here.
+    pub fn batch(
+        &mut self,
+        parent: &Target,
+        request_id: &str,
+        items: &[BatchItem],
+        now_ms: u64,
+    ) -> Result<Vec<Target>> {
+        parent.validate()?;
+        check_id(request_id)?;
+        let owner = self.node(parent)?;
+        let id = key("batch", &[&parent.home_id, request_id]);
+        let intent = key(
+            "intent",
+            &[
+                &parent.attempt_id,
+                &parent.revision.to_string(),
+                &serde_json::to_string(items).map_err(|e| e.to_string())?,
+            ],
+        );
+        if let Some(previous) = self.batches.get(&id) {
+            if previous.intent != intent {
+                return Err("batch request conflict".into());
+            }
+            return Ok(previous.slots.clone());
+        }
+        if items.is_empty()
+            || items.len()
+                + self
+                    .nodes
+                    .values()
+                    .filter(|n| n.phase == Phase::Open)
+                    .count()
+                > MAX_OPEN
+        {
+            return Err("empty batch or admission backlog full".into());
+        }
+        let mut names = BTreeSet::new();
+        let mut pending = Vec::with_capacity(items.len());
+        for (slot, item) in items.iter().enumerate() {
+            owner.accepts(item)?;
+            if item.id == "main" || !names.insert(&item.id) {
+                return Err("reserved or duplicate task id in batch".into());
+            }
+            let (role, artifact) = validate_item(item)?;
+            let child = key("chat", &[&id, &slot.to_string()]);
+            if self.nodes.contains_key(&child) {
+                return Err("conversation already assigned".into());
+            }
+            let mut task = TaskRecord::new(
+                item.id.clone(),
+                role,
+                artifact,
+                true,
+                parent.conversation_id.clone(),
+                self.nodes[&self.root].target.home_id.clone(),
+                parent.home_id.clone(),
+            );
+            // The private service resolves opaque home identities through the
+            // store, never through paths inferred by the legacy CLI.
+            task.owner_state = None;
+            task.parent_state = None;
+            task.runtime.provider.clone_from(&item.provider);
+            task.briefs[0].scope.clone_from(&item.text);
+            if role == AssignmentRole::SubOrchestrator {
+                task.domain = Some(DomainBinding {
+                    domain_id: key("domain", &[&child]),
+                    coordinator_id: child.clone(),
+                    scope_revision: 1,
+                    assignment_generation: 1,
+                    projects: item.project_id.iter().cloned().collect(),
+                    idea_id: item.project_id.is_none().then(|| child.clone()),
+                    scope: item.text.clone(),
+                });
+            }
+            task.validate()?;
+            let target = Target {
+                home_id: key("home", &[&child]),
+                owner_id: parent.owner_id.clone(),
+                epoch: parent.epoch,
+                conversation_id: child.clone(),
+                task_id: item.id.clone(),
+                attempt_id: task.attempt.as_ref().expect("new task attempt").id.clone(),
+                generation: 1,
+                revision: 1,
+                execution_id: key("pending", &[&child]),
+                session_id: None,
+                turn_id: None,
+            };
+            let assignment = Assignment {
+                item: item.clone(),
+                task,
+                authority_home: parent.home_id.clone(),
+                batch: id.clone(),
+            };
+            pending.push(Node::new(
+                target,
+                Some(parent.conversation_id.clone()),
+                Some(assignment),
+                now_ms,
+            ));
+        }
+        let slots: Vec<_> = pending.iter().map(|n| n.target.clone()).collect();
+        for mut node in pending {
+            node.last_run = self.scheduler.sequence();
+            node.last_slot = node.last_run;
+            self.nodes.insert(node.target.conversation_id.clone(), node);
+        }
+        self.batches.insert(
+            id,
+            Batch {
+                intent,
+                slots: slots.clone(),
+                accepted_ms: now_ms,
+            },
+        );
+        Ok(slots)
+    }
+}
+
+fn validate_item(item: &BatchItem) -> Result<(AssignmentRole, ArtifactKind)> {
+    check_text(&item.name)?;
+    check_text(&item.text)?;
+    check_id(&item.provider)?;
+    check_id(&item.model)?;
+    if let Some(project) = &item.project_id {
+        check_id(project)?;
+    }
+    if item.hold_seconds > 0 && (item.role != "researcher" || item.hold_seconds > 86400) {
+        return Err("invalid researcher hold".into());
+    }
+    match item.role.as_str() {
+        "researcher" => Ok((AssignmentRole::Researcher, ArtifactKind::Report)),
+        "reviewer" => Ok((AssignmentRole::Reviewer, ArtifactKind::Report)),
+        "coordinator" | "sub-orchestrator" => {
+            Ok((AssignmentRole::SubOrchestrator, ArtifactKind::Coordination))
+        }
+        "implementer" if item.project_id.is_some() => {
+            Ok((AssignmentRole::Implementer, ArtifactKind::Implementation))
+        }
+        _ => Err("invalid role or missing implementation project".into()),
+    }
+}
