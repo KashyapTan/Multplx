@@ -75,8 +75,9 @@ struct LegacyAction: Encodable, Sendable {
     }
 
     @MainActor
-    func perform(_ host: NativeHostStore) async throws -> Status {
-        guard host.isReady, let target = host.snapshot?.main?.target, let digest, Self.valid(digest) else {
+    func perform(_ host: NativeHostStore, target: NativeTarget?) async throws -> Status {
+        guard host.isReady, let target, target == host.snapshot?.main?.target,
+              let digest, Self.valid(digest) else {
             throw NativeHostError.stale
         }
         if kind != "legacy_status" {
@@ -103,6 +104,7 @@ struct LegacySettings: View {
     @State private var archiveID = ""
     @State private var confirm = false
     @State private var proposed: LegacyAction?
+    @State private var selected: NativeTarget?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -133,6 +135,7 @@ struct LegacySettings: View {
                 if preview.eligible && host.isReady && status?.status != "archived" {
                     Button("Archive history…") {
                         proposed = LegacyAction(kind: "import_legacy", path: preview.path, digest: preview.digest)
+                        selected = host.snapshot?.main?.target
                         confirm = true
                     }
                 }
@@ -141,7 +144,9 @@ struct LegacySettings: View {
                 HStack {
                     TextField("Archive ID from report", text: $archiveID)
                         .onChange(of: archiveID) { _, id in if status?.digest != id { status = nil } }
-                    Button("Check archive") { run(.init(kind: "legacy_status", digest: archiveID)) }
+                    Button("Check archive") {
+                        run(.init(kind: "legacy_status", digest: archiveID), target: host.snapshot?.main?.target)
+                    }
                         .disabled(!LegacyAction.valid(archiveID))
                 }
                 if let status, status.digest == archiveID {
@@ -149,6 +154,7 @@ struct LegacySettings: View {
                     if status.status == "archived" {
                         Button("Undo archive…") {
                             proposed = .init(kind: "rollback_legacy", digest: archiveID)
+                            selected = host.snapshot?.main?.target
                             confirm = true
                         }
                     }
@@ -158,7 +164,7 @@ struct LegacySettings: View {
         }
         .disabled(busy)
         .confirmationDialog("Confirm history change", isPresented: $confirm, presenting: proposed) { action in
-            Button(action.kind == "import_legacy" ? "Save private copy" : "Undo archive") { run(action) }
+            Button(action.kind == "import_legacy" ? "Save private copy" : "Undo archive") { run(action, target: selected) }
             Button("Cancel", role: .cancel) {}
         } message: { action in
             Text(action.kind == "import_legacy"
@@ -173,6 +179,8 @@ struct LegacySettings: View {
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.resolvesAliases = false
+        panel.showsHiddenFiles = true
+        panel.message = "Select a workspace or a backup folder inside state/.migration-backups. Only historical backup records can be archived."
         guard panel.runModal() == .OK, let path = panel.url?.path else { return }
         busy = true
         preview = nil
@@ -189,14 +197,14 @@ struct LegacySettings: View {
         }
     }
 
-    private func run(_ action: LegacyAction) {
+    private func run(_ action: LegacyAction, target: NativeTarget?) {
         busy = true
         message = ""
         status = nil
         archiveID = action.digest ?? ""
         Task {
             defer { busy = false }
-            do { status = try await action.perform(host) }
+            do { status = try await action.perform(host, target: target) }
             catch { message = error.localizedDescription + " Check archive status before trying again." }
         }
     }
