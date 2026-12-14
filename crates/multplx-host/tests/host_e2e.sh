@@ -34,7 +34,7 @@ if [[ $# == 1 ]]; then
   printf '%s\n' "$host" "$peer"
 else
   cargo test --locked -p multplx-host --features host-fixtures --test host_e2e -- \
-    --include-ignored --test-threads=1 --color=never --format=pretty | awk '
+    --include-ignored --skip controlled::capacity:: --test-threads=1 --color=never --format=pretty | awk '
       { print }
       /^test controlled::failed_target_.* ok$/ { stale = 1 }
       /^test controlled::stopping_and_steering_.* ok$/ { nested = 1 }

@@ -248,6 +248,28 @@ impl Peer {
                     "answer_message_id":p["clientUserMessageId"], "text":"Decision understood"
                 }),
             ),
+            text if text.starts_with("capacity-chain-") => {
+                let count = text
+                    .strip_prefix("capacity-chain-")
+                    .unwrap()
+                    .parse::<usize>()
+                    .unwrap();
+                assert!((1..=20).contains(&count));
+                let items: Vec<_> = (0..count)
+                    .map(|i| {
+                        let mut item = json!({"id":format!("r{i}"),"name":format!("Research {i}"),
+                        "text":format!("capacity-item-{i}"),"role":"researcher",
+                        "provider":"codex","model":"fixture"});
+                        if i > 0 {
+                            item["depends_on"] = json!([format!("r{}", i - 1)]);
+                        }
+                        item
+                    })
+                    .collect();
+                self.tool("mx_delegate", json!({"items":items}));
+            }
+            text if text.starts_with("capacity-item-") => self.waiting = Some("finish-leaf"),
+            text if text.starts_with("capacity-stall-") => self.waiting = Some("finish-wait"),
             "wait" => self.waiting = Some("finish-wait"),
             "fail" => self.finish("failed"),
             "ignore-stop" => (),

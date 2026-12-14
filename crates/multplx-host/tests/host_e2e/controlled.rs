@@ -16,6 +16,9 @@ fn agent<'a>(snapshot: &'a Value, task: &str) -> &'a Value {
     find(snapshot, task).unwrap_or_else(|| panic!("missing {task} in {snapshot}"))
 }
 
+#[path = "capacity.rs"]
+mod capacity;
+
 fn codex(snapshot: &Value) -> &Value {
     snapshot["providers"]
         .as_array()
