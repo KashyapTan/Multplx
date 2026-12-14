@@ -127,7 +127,7 @@ impl State {
         };
         Self {
             upgrades: crate::upgrade::Upgrades::default(),
-            tree: Tree::new(&agent.target, 8, 1),
+            tree: Tree::new(&agent.target, usize::from(DEFAULT_ACTIVE_TURNS), 1),
             timing: Timing::default(),
             ledger: Ledger::default(),
             projects: Projects::default(),
@@ -203,11 +203,18 @@ impl Chat {
             && status != "idle"
         {
             agent.state = status.into();
+            if status == "blocked" && agent.reason.is_none() {
+                agent.reason = state.tree.waiting_reason(&agent.target).map(str::to_owned);
+            }
         } else if self.queue.ready() {
             agent.state = "blocked".into();
             agent.reason.get_or_insert_with(|| {
                 if state.providers.contains_key(&agent.provider) {
-                    "Waiting for capacity or prerequisites.".into()
+                    state
+                        .tree
+                        .waiting_reason(&agent.target)
+                        .unwrap_or("Waiting for provider or prerequisite verification.")
+                        .into()
                 } else {
                     "Connect a verified provider to start saved messages.".into()
                 }
@@ -654,6 +661,32 @@ impl Host {
             }
             Command::EndSession { .. } | Command::Transfer { .. } => {
                 control = self.lifecycle(&mut next, req)?;
+            }
+            Command::Settings {
+                action: SettingsAction::Concurrency,
+                ..
+            } if main => {
+                return Ok(Reply::Settings {
+                    id,
+                    value: serde_json::json!({
+                        "limit": next.tree.concurrency(), "active": next.tree.active(),
+                        "min": MIN_ACTIVE_TURNS, "max": MAX_ACTIVE_TURNS
+                    }),
+                });
+            }
+            Command::Settings {
+                action: SettingsAction::SaveConcurrency { expected, limit },
+                ..
+            } if main => {
+                if usize::from(*expected) != next.tree.concurrency() {
+                    return Err(Fault(
+                        "conflict",
+                        "The active turn limit changed. Refresh settings.".into(),
+                    ));
+                }
+                // This setting lives in the tree. Publish it with the app
+                // receipt, then let normal scheduling recheck pending work.
+                next.tree.set_concurrency(*limit)?;
             }
             Command::Settings { action, .. } if main && action.is_read() => {
                 return self.inspect(req, target);

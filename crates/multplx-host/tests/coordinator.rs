@@ -769,3 +769,85 @@ fn failed_child_needs_explicit_recovery_and_one_verified_successor() {
     t.release(&resumed).unwrap();
     assert!(t.retire(&resumed).is_err());
 }
+
+#[test]
+fn concurrency_drains_without_losing_queued_identity_or_uncertain_descendants() {
+    let (mut t, c, w, s) = nested();
+    let ready = [root(), s.clone()];
+    assert!(t.admit(&c, 1).unwrap());
+    assert!(t.admit(&w, 2).unwrap());
+    t.startup(&w, "missing", "uncertain", "Provider receipt missing")
+        .unwrap();
+    for invalid in [0, 21, u16::MAX] {
+        assert!(t.set_concurrency(invalid).is_err());
+        assert_eq!(t.concurrency(), 2);
+    }
+    t.set_concurrency(1).unwrap();
+    let mut t = restored(&t);
+    assert_eq!(t.active(), 2);
+    assert_eq!(t.concurrency(), 1);
+    assert_eq!(t.next(&ready, 3), None);
+    t.release(&c).unwrap();
+    assert_eq!(t.next(&ready, 4), None);
+    assert!(!t.admit(&s, 5).unwrap());
+    t.set_concurrency(20).unwrap();
+    assert_eq!(t.next(&ready, 6), Some(root()));
+    assert!(t.admit(&root(), 6).unwrap());
+    assert_eq!(t.next(&ready, 7), Some(s.clone()));
+    assert!(t.admit(&s, 7).unwrap());
+    assert_eq!(t.active(), 3);
+    assert!(!t.admit(&w, 8).unwrap());
+    assert_eq!(t.children(&c).unwrap(), [w]);
+}
+
+#[test]
+fn concurrency_one_alternates_primary_and_workers_across_nested_homes() {
+    let (mut t, c, w, s) = nested();
+    t.set_concurrency(1).unwrap();
+    let ready = [root(), w.clone(), s.clone()];
+    let mut workers = vec![];
+    for i in 0..12 {
+        let selected = t.next(&ready, i).unwrap();
+        assert_eq!(selected == root(), i % 2 == 0);
+        if selected != root() {
+            workers.push(selected.clone());
+        }
+        assert!(t.admit(&selected, i).unwrap());
+        assert_eq!(t.next(&ready, i), None);
+        t.release(&selected).unwrap();
+        t = restored(&t);
+    }
+    assert!(workers.windows(2).all(|pair| pair[0] != pair[1]));
+    t.set_concurrency(2).unwrap();
+    assert!(t.admit(&c, 14).unwrap());
+    assert_ne!(t.next(&ready, 15).unwrap(), root());
+    t.set_provider_limit("codex", 0);
+    assert_eq!(t.next(&ready, 16), Some(root()));
+    assert!(t.admit(&root(), 16).unwrap());
+    assert!(t.next(&ready, 17).is_none());
+    t.release(&root()).unwrap();
+    t.release(&c).unwrap();
+    t.set_provider_limit("codex", 2);
+    assert!(t.admit(&root(), 18).unwrap());
+    assert!(!t.admit(&c, 19).unwrap());
+}
+
+#[test]
+fn concurrency_respects_human_provider_and_project_gates_after_raising() {
+    let (mut t, c, w, s) = nested();
+    t.set_concurrency(1).unwrap();
+    t.ask(&w, "decision", "Which rows?").unwrap();
+    assert!(t.admit(&s, 2).unwrap());
+    t.set_provider_limit("codex", 1);
+    t.set_concurrency(20).unwrap();
+    assert!(!t.admit(&c, 3).unwrap());
+    t.release(&s).unwrap();
+    assert_eq!(t.next(&[w.clone(), c.clone()], 4), Some(c));
+    let mut b = item("other", "researcher");
+    b.project_id = Some("other".into());
+    let other = t.batch(&root(), "later", &[b], 5).unwrap().remove(0);
+    t.set_project_limit("other", 0);
+    assert!(t.next(&[w.clone(), other.clone()], 6).is_none());
+    t.set_project_limit("other", 1);
+    assert_eq!(t.next(&[w, other.clone()], 7), Some(other));
+}

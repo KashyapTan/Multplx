@@ -1,4 +1,5 @@
 use super::*;
+use crate::protocol::{MAX_ACTIVE_TURNS, MIN_ACTIVE_TURNS};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Scheduler {
@@ -16,8 +17,8 @@ impl Scheduler {
 
     pub(super) fn new(capacity: usize, worker_reserve: usize) -> Self {
         Self {
-            capacity: capacity.min(50),
-            worker_reserve: worker_reserve.min(capacity.min(50).saturating_sub(1)),
+            capacity: capacity.min(usize::from(MAX_ACTIVE_TURNS)),
+            worker_reserve,
             provider_limits: BTreeMap::new(),
             project_limits: BTreeMap::new(),
             dispatches: 0,
@@ -50,13 +51,38 @@ impl Tree {
         self.nodes.values().filter(|n| n.admitted).count()
     }
 
-    fn can_run(&self, node: &Node) -> bool {
-        if node.admitted
-            || node.phase != Phase::Open
-            || node.inbox.waiting_for_human(&node.target)
-            || !node.dependencies.iter().all(|d| self.current_completion(d))
-        {
-            return false;
+    pub fn concurrency(&self) -> usize {
+        self.scheduler.capacity
+    }
+
+    /// Resize the existing admission pool in place. A lower cap drains
+    /// naturally, including reservations retained for uncertain launches.
+    pub fn set_concurrency(&mut self, limit: u16) -> Result<()> {
+        if !(MIN_ACTIVE_TURNS..=MAX_ACTIVE_TURNS).contains(&limit) {
+            return Err(format!(
+                "Choose between {MIN_ACTIVE_TURNS} and {MAX_ACTIVE_TURNS} active turns."
+            ));
+        }
+        self.scheduler.capacity = usize::from(limit);
+        Ok(())
+    }
+
+    pub(crate) fn waiting_reason(&self, target: &Target) -> Option<&'static str> {
+        self.node(target).ok().and_then(|node| self.blocker(node))
+    }
+
+    fn blocker(&self, node: &Node) -> Option<&'static str> {
+        if node.admitted {
+            return Some("Waiting for the current execution to settle.");
+        }
+        if node.phase != Phase::Open {
+            return Some("This assignment is closed.");
+        }
+        if node.inbox.waiting_for_human(&node.target) {
+            return Some("Waiting for a decision on this assignment.");
+        }
+        if !node.dependencies.iter().all(|d| self.current_completion(d)) {
+            return Some("Waiting for verified prerequisite results.");
         }
         let mut running = 0;
         let mut coordinators = 0;
@@ -77,10 +103,14 @@ impl Tree {
             }
         }
         let limits = &self.scheduler;
-        if running >= limits.capacity
-            || (node.coordinator() && coordinators >= limits.capacity - limits.worker_reserve)
-        {
-            return false;
+        if running >= limits.capacity {
+            return Some("Waiting for an active turn slot. Unconfirmed stops still count.");
+        }
+        // Keep worker headroom except at capacity one, where the main
+        // conversation and workers must be able to take turns.
+        let coordinator_slots = limits.capacity.saturating_sub(limits.worker_reserve).max(1);
+        if node.parent.is_some() && node.coordinator() && coordinators >= coordinator_slots {
+            return Some("Waiting for a coordinator slot. Capacity is reserved for workers.");
         }
         if let Some(assignment) = &node.assignment {
             let item = &assignment.item;
@@ -88,25 +118,45 @@ impl Tree {
                 .provider_limits
                 .get(&item.provider)
                 .is_some_and(|v| same_provider >= *v)
-                || item
-                    .project_id
-                    .as_ref()
-                    .and_then(|p| limits.project_limits.get(p))
-                    .is_some_and(|v| same_project >= *v)
             {
-                return false;
+                return Some("Waiting for provider capacity.");
+            }
+            if item
+                .project_id
+                .as_ref()
+                .and_then(|p| limits.project_limits.get(p))
+                .is_some_and(|v| same_project >= *v)
+            {
+                return Some("Waiting for project capacity.");
             }
         }
-        true
+        None
     }
 
     /// Rotate eligible parent homes first. Age priority by dispatch count so
     /// repeated high priority work cannot starve a waiting sibling.
     pub fn next(&self, ready: &[Target], now_ms: u64) -> Option<Target> {
+        // Give a waiting primary the next available slot, but never two
+        // consecutive admissions while any eligible descendant is waiting.
+        let last_primary = self.scheduler.dispatches > 0
+            && self.nodes[&self.root].last_run == self.scheduler.dispatches;
+        // Scoped coordinators cannot consume the worker reserve. If a
+        // coordinator stalls, let the primary use otherwise idle headroom
+        // only when this pass has no eligible worker.
+        let slots = self
+            .concurrency()
+            .saturating_sub(self.scheduler.worker_reserve)
+            .max(1);
+        let reserve_only = self
+            .nodes
+            .values()
+            .filter(|n| n.admitted && n.coordinator())
+            .count()
+            >= slots;
         ready
             .iter()
             .filter_map(|t| self.node(t).ok())
-            .filter(|n| self.can_run(n))
+            .filter(|n| self.blocker(n).is_none())
             .min_by_key(|node| {
                 let group = node.parent.as_ref().unwrap_or(&self.root);
                 let priority = node
@@ -114,6 +164,7 @@ impl Tree {
                     .as_ref()
                     .map_or(0, |a| a.task.schedule.priority);
                 (
+                    node.parent.is_none() == (last_primary || reserve_only),
                     self.nodes[group].last_slot,
                     i128::from(node.last_run) - i128::from(priority),
                     node.accepted_ms.min(now_ms),
@@ -124,7 +175,7 @@ impl Tree {
     }
 
     pub fn admit(&mut self, target: &Target, now_ms: u64) -> Result<bool> {
-        if !self.can_run(self.node(target)?) {
+        if self.blocker(self.node(target)?).is_some() {
             return Ok(false);
         }
         self.scheduler.dispatches = self
@@ -137,8 +188,10 @@ impl Tree {
         node.admitted = true;
         node.last_run = seq;
         node.accepted_ms = now_ms;
-        let group = node.parent.clone().unwrap_or_else(|| self.root.clone());
-        self.nodes.get_mut(&group).expect("known home").last_slot = seq;
+        // A primary turn does not spend its direct workers' rotation.
+        if let Some(group) = node.parent.clone() {
+            self.nodes.get_mut(&group).expect("known home").last_slot = seq;
+        }
         Ok(true)
     }
 

@@ -185,6 +185,187 @@ fn routed_delivery_is_not_an_editable_draft() {
     assert_eq!(connect(&mut host).queue[0].text, "Brief 1");
 }
 
+fn concurrency_request(target: &Target, id: &str, action: SettingsAction) -> Request {
+    request(
+        id,
+        Command::Settings {
+            target: target.clone(),
+            action,
+        },
+    )
+}
+
+#[test]
+fn concurrency_wire_requires_bounded_main_settings() {
+    let tmp = TempDir::new().unwrap();
+    let mut host = Host::open(&tmp.path().join("workspace")).unwrap();
+    let mut target = connect(&mut host).target;
+    let save = |target: &Target, expected: u16, limit: u16| {
+        concurrency_request(
+            target,
+            "change",
+            SettingsAction::SaveConcurrency { expected, limit },
+        )
+    };
+    let req = save(&target, 8, 20);
+    let mut wire = serde_json::to_value(&req).unwrap();
+    assert_eq!(wire["action"]["kind"], "save_concurrency");
+    assert_eq!(
+        Request::decode(&serde_json::to_vec(&wire).unwrap()).unwrap(),
+        req
+    );
+    let before = host.store.cursor();
+    for value in [
+        serde_json::json!(0),
+        serde_json::json!(-1),
+        serde_json::json!(21),
+        serde_json::json!(3.5),
+        serde_json::json!("8"),
+        serde_json::json!(null),
+    ] {
+        wire["action"]["limit"] = value;
+        assert!(Request::decode(&serde_json::to_vec(&wire).unwrap()).is_err());
+    }
+    assert!(save(&target, 0, 1).validate().is_err());
+    assert!(host.handle(&save(&target, 8, 0)).is_err());
+    target.turn_id = Some("stale".into());
+    assert!(matches!(
+        host.handle(&save(&target, 8, 1)),
+        Err(Fault("stale_target", _))
+    ));
+    target.task_id = "child".into();
+    assert!(save(&target, 8, 1).validate().is_err());
+    assert_eq!(host.store.cursor(), before);
+}
+
+#[test]
+fn concurrency_receipt_and_limit_survive_restart_without_resubmission() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("workspace");
+    let mut host = Host::open(&home).unwrap();
+    let target = connect(&mut host).target;
+    let read = |t: &Target| concurrency_request(t, "inspect", SettingsAction::Concurrency);
+    assert!(SettingsAction::Concurrency.is_read());
+    let before = host.store.cursor();
+    let Ok(Reply::Settings { value, .. }) = host.handle(&read(&target)) else {
+        panic!()
+    };
+    assert_eq!(
+        value,
+        serde_json::json!({"min":1,"max":20,"limit":8,"active":0})
+    );
+    assert_eq!(host.store.cursor(), before);
+    let saved = concurrency_request(
+        &target,
+        "change",
+        SettingsAction::SaveConcurrency {
+            expected: 8,
+            limit: 1,
+        },
+    );
+    let Ok(receipt) = host.handle(&saved) else {
+        panic!()
+    };
+    assert!(matches!(&receipt,Reply::Receipt{status,..} if status=="saved"));
+    assert!(host.store.state().operations.is_empty());
+    drop(host);
+    let mut host = Host::open(&home).unwrap();
+    let current = connect(&mut host).target;
+    assert_ne!(target.epoch, current.epoch);
+    let before = host.store.cursor();
+    assert_eq!(host.handle(&saved).ok(), Some(receipt));
+    assert!(matches!(
+        host.handle(&concurrency_request(
+            &current,
+            "change",
+            SettingsAction::SaveConcurrency {
+                expected: 1,
+                limit: 2
+            }
+        )),
+        Err(Fault("conflict", _))
+    ));
+    assert!(matches!(
+        host.handle(&concurrency_request(
+            &current,
+            "stale",
+            SettingsAction::SaveConcurrency {
+                expected: 8,
+                limit: 2
+            }
+        )),
+        Err(Fault("conflict", _))
+    ));
+    let Ok(Reply::Settings { value, .. }) = host.handle(&read(&current)) else {
+        panic!()
+    };
+    assert_eq!(value["limit"], 1);
+    assert_eq!(host.store.cursor(), before);
+}
+
+#[test]
+fn concurrency_increase_schedules_queued_worker_without_releasing_uncertainty() {
+    let tmp = TempDir::new().unwrap();
+    let mut host = Host::open(&tmp.path().join("workspace")).unwrap();
+    let target = connect(&mut host).target;
+    let mut state = host.store.state().clone();
+    state.tree.set_concurrency(1).unwrap();
+    let items = ["first", "waiting"].map(|id| BatchItem {
+        id: id.into(),
+        name: id.into(),
+        role: "researcher".into(),
+        text: "Review".into(),
+        provider: "codex".into(),
+        model: "fixture".into(),
+        project_id: None,
+        hold_seconds: 0,
+    });
+    let children = state.batch(&host.home, &target, "batch", &items).unwrap();
+    let first = &children[0];
+    let waiting = &children[1];
+    assert!(state.tree.admit(first, 0).unwrap());
+    state.chat(first).unwrap().queue.release().unwrap();
+    state
+        .tree
+        .startup(first, "missing", "uncertain", "Awaiting a receipt")
+        .unwrap();
+    state
+        .providers
+        .insert("codex".into(), setup::Account::default());
+    let ready = std::slice::from_ref(waiting);
+    assert_eq!(state.tree.next(ready, 1), None);
+    let projection = state.chats[&waiting.conversation_id].project(&state);
+    assert!(projection.reason.unwrap().contains("active turn slot"));
+    host.store.commit(state).unwrap();
+    let save = |t: &Target, id: &str, expected, limit| {
+        concurrency_request(t, id, SettingsAction::SaveConcurrency { expected, limit })
+    };
+    assert!(host.handle(&save(first, "wrong", 1, 20)).is_err());
+    host.schedule = false;
+    assert!(host.handle(&save(&target, "raise", 1, 2)).is_ok());
+    assert!(host.schedule);
+    let state = host.store.state();
+    assert_eq!(state.tree.next(ready, 2), Some(waiting.clone()));
+    assert_eq!(
+        state.chats[&waiting.conversation_id].queue.items(),
+        projection.queue
+    );
+    assert_eq!(state.tree.active(), 1);
+    let Ok(Reply::Settings { value, .. }) = host.handle(&concurrency_request(
+        &target,
+        "read",
+        SettingsAction::Concurrency,
+    )) else {
+        panic!()
+    };
+    assert_eq!(value["active"], 1);
+    assert!(host.handle(&save(&target, "lower", 2, 1)).is_ok());
+    let state = host.store.state();
+    assert_eq!(state.tree.next(ready, 3), None);
+    assert_eq!(state.tree.active(), 1);
+    assert!(state.chats[&first.conversation_id].queue.active().is_some());
+}
+
 #[test]
 fn read_only_settings_run_outside_the_writer_and_leave_no_receipt() {
     let tmp = TempDir::new().unwrap();

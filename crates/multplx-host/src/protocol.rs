@@ -10,6 +10,10 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 pub const VERSION: u32 = 1;
+/// Pilot limits for the shared root, including the main conversation.
+pub const MIN_ACTIVE_TURNS: u16 = 1;
+pub const MAX_ACTIVE_TURNS: u16 = 20;
+pub const DEFAULT_ACTIVE_TURNS: u16 = 8;
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 pub const MAX_ARTIFACT_BYTES: usize = 512 * 1024;
 
@@ -249,6 +253,11 @@ pub enum SettingsAction {
     LegacyStatus {
         digest: String,
     },
+    Concurrency,
+    SaveConcurrency {
+        expected: u16,
+        limit: u16,
+    },
     Models,
     SaveModels {
         defaults: serde_json::Value,
@@ -290,7 +299,8 @@ impl SettingsAction {
     pub fn is_read(&self) -> bool {
         matches!(
             self,
-            Self::Models
+            Self::Concurrency
+                | Self::Models
                 | Self::Skills
                 | Self::Mcp
                 | Self::Usage { .. }
@@ -767,6 +777,12 @@ impl Request {
                     return Err("settings require the main conversation".into());
                 }
                 match action {
+                    SettingsAction::SaveConcurrency { expected, limit } => {
+                        let supported = MIN_ACTIVE_TURNS..=MAX_ACTIVE_TURNS;
+                        if !supported.contains(expected) || !supported.contains(limit) {
+                            return Err("invalid active turn limit".into());
+                        }
+                    }
                     SettingsAction::Usage { days, cursor_csv } => {
                         if !(1..=365).contains(days) {
                             return Err("invalid usage interval".into());
