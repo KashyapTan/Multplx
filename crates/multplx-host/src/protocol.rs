@@ -275,6 +275,10 @@ pub enum SettingsAction {
     AddMcp {
         server: serde_json::Value,
     },
+    ReviewMcp {
+        name: String,
+        revision: String,
+    },
     SetMcpEnabled {
         name: String,
         revision: String,
@@ -308,6 +312,7 @@ impl SettingsAction {
                 | Self::Models
                 | Self::Skills
                 | Self::Mcp
+                | Self::ReviewMcp { .. }
                 | Self::Usage { .. }
                 | Self::InspectLegacy { .. }
                 | Self::LegacyStatus { .. }
@@ -782,7 +787,8 @@ impl Request {
                     return Err("settings require the main conversation".into());
                 }
                 match action {
-                    SettingsAction::SetMcpEnabled { name, revision, .. } => {
+                    SettingsAction::ReviewMcp { name, revision }
+                    | SettingsAction::SetMcpEnabled { name, revision, .. } => {
                         identifier(name)?;
                         identifier(revision)?;
                     }
