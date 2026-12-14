@@ -30,11 +30,10 @@ import HostBridge
         guard let path = ProcessInfo.processInfo.environment["MX_UI_TEST_HOME"] else {
             return temporary.appending(path: "mx-ui-" + UUID().uuidString + "/Workspace")
         }
-        let directory = URL(filePath: path).resolvingSymlinksInPath()
-        let parent = directory.deletingLastPathComponent().lastPathComponent
-        precondition(directory.path.hasPrefix(temporary.path + "/") && directory.lastPathComponent == "Workspace"
-            && parent.hasPrefix("mx-ui-") && UUID(uuidString: String(parent.dropFirst(6))) != nil)
-        return directory
+        guard let home = NativeUITestHome.validate(path, temporary: temporary) else {
+            preconditionFailure("Expected a private, disposable XCTest workspace")
+        }
+        return home
         #else
         let folder = Bundle.main.bundleIdentifier == "com.kashyaptan.multplx.dev"
             ? "Multplx Development/Workspace" : "Multplx/Workspace"
