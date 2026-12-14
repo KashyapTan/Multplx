@@ -34,8 +34,8 @@ test_candidate_and_exclusion_partition() {
   all=$("$RUNNER" --list --all | LC_ALL=C sort)
   union=$(printf '%s\n' "$candidates" "$exclusions" | LC_ALL=C sort)
   [ "$union" = "$all" ] || fail "proof candidates plus explicit exclusions must equal inventory"
-  printf '%s\n' "$candidates" | grep -Fq 'mx-backend-herdr-presentation-e2e' \
-    && fail "real Herdr must remain outside portable stress rounds"
+  printf '%s\n' "$candidates" | grep -Fq 'mx-backend-retired.test.sh' \
+    || fail "retired backend rejection must run in portable stress rounds"
   printf '%s\n' "$candidates" | grep -Fq 'mx-test-run.test.sh' \
     && fail "global runner self-contract must not recurse into the proof"
   printf '%s\n' "$exclusions" | grep -Fq 'tests/mx-test-run.test.sh' \

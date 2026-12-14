@@ -48,21 +48,42 @@ class CoverageTests(unittest.TestCase):
             coverage.lines_from_lcov("SF:/tmp/Tests.swift\nDA:1,1\nend_of_record\n")
 
     def test_an_early_exit_or_skipped_runtime_cannot_pass(self):
-        runtime = "packagedRuntimeFeedsPortfolioAndRecoversVizConnection()"
-        discovery = f"MultplxTests.{runtime}\nMultplxTests.Suite/viewTest()"
-        result = f'<testsuite><testcase classname="MultplxTests" name="{runtime}">{{}}</testcase>'
-        partial = result.format("") + "</testsuite>"
-        complete = result + '<testcase classname="MultplxTests.Suite" name="viewTest()"/></testsuite>'
+        def result(tests, problem=""):
+            xml = "<testsuite>"
+            for test in tests:
+                suite, name = test.rsplit(".", 1)
+                xml += f'<testcase classname="{suite}" name="{name}">{problem}</testcase>'
+            return io.StringIO(xml + "</testsuite>")
+
+        def discover(tests):
+            return "\n".join(test if test.count(".") == 1
+                              else "/".join(test.rsplit(".", 1)) for test in tests)
+
+        tests = sorted(coverage.REQUIRED_TESTS) + ["MultplxTests.Suite.viewTest()"]
+        discovery = discover(tests)
         with redirect_stdout(io.StringIO()):
-            coverage.verify_swift_tests(discovery, io.StringIO(complete.format("")))
-        skipped = partial.replace("</testsuite>", '<testcase classname="MultplxTests" name="installedCodexHistory()">'
-                                                  '<skipped/></testcase></testsuite>')
-        with redirect_stdout(io.StringIO()):
-            coverage.verify_swift_tests(discovery.replace("Suite/viewTest", "installedCodexHistory"), io.StringIO(skipped))
-        unplanned = complete.format("").replace('name="viewTest()"/>', 'name="viewTest()"><skipped/></testcase>')
-        for invalid in (partial, unplanned, complete.format("<skipped/>"), complete.format("<failure/>")):
+            coverage.verify_swift_tests(discovery, result(tests))
+        for invalid in (result(tests[:-1]), result(tests, "<skipped/>"), result(tests, "<failure/>"),
+                        result(tests, "<error/>"), result(tests + [tests[-1]])):
             with self.assertRaises(ValueError):
-                coverage.verify_swift_tests(discovery, io.StringIO(invalid))
+                coverage.verify_swift_tests(discovery, invalid)
+        for missing in coverage.REQUIRED_TESTS:
+            incomplete = [test for test in tests if test != missing]
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, "Missing private host"):
+                coverage.verify_swift_tests(discover(incomplete), result(incomplete))
+
+    def test_service_executable_is_measured_in_every_suite(self):
+        for suite in coverage.SUITES:
+            binary = Path("/products/MultplxPackageTests.xctest/Contents/MacOS/MultplxPackageTests"
+                          if suite == "unit" else "/products/Multplx")
+            source = "MultplxService/main.swift"
+            lcov = f"SF:{coverage.SOURCES}/{source}\nDA:1,1\nend_of_record\n"
+            with self.subTest(suite=suite), TemporaryDirectory() as tmp, patch.object(
+                coverage, "inventory", return_value=("revision", {source: 1})
+            ), patch.object(coverage.subprocess, "check_output", side_effect=[lcov, "Swift"]) as export:
+                coverage.collect(suite, binary, "profile", Path(tmp) / "coverage.json")
+                command = export.call_args_list[0].args[0]
+                self.assertEqual(command[command.index("-object") + 1], Path("/products/MultplxService"))
 
     def test_requires_all_suites_and_does_not_round_up_to_threshold(self):
         with TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()), patch.object(

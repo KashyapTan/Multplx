@@ -2,19 +2,80 @@
 require "json"
 require "yaml"
 
-jobs = YAML.safe_load(File.read(".github/workflows/ci.yml"), aliases: true).fetch("jobs")
+workflow = YAML.safe_load(File.read(".github/workflows/ci.yml"), aliases: true)
+jobs = workflow.fetch("jobs")
+abort "CI must default to read-only" unless workflow["permissions"] == { "contents" => "read" }
+# Psych in YAML 1.1 mode parses the plain "on" key as true.
+triggers = workflow.fetch("on") { workflow.fetch(true) }
+abort "Unexpected CI trigger" unless triggers == { "push" => { "branches" => ["main"] }, "pull_request" => nil }
 publication = %w[homebrew publish-platform release-homebrew publish-homebrew]
 tests = jobs.keys - publication - ["homebrew-pr"]
 main = jobs.fetch("homebrew")
 abort "Every CI job must gate the bottle upload" unless main.fetch("needs").sort == tests.sort
-abort "Missing Swift or Rust checks" unless (%w[mac-app swift-coverage rust invariants] - tests).empty?
+# If a job is removed from both jobs and needs, a dynamic comparison alone
+# would allow the smaller graph to pass.
+required = %w[
+  mac-app mac-distribution swift-coverage host-e2e mac-pi
+  rust rust-advisories rust-coverage test-coverage invariants
+  tests-portable-parallel-1 tests-portable-parallel-2 tests-portable-serial tests-timing-aggregate
+]
+abort "Missing checks: #{required - tests}" unless (required - tests).empty?
+abort "Compatibility package must run on PRs" unless jobs.fetch("homebrew-pr")["if"] == "github.event_name == 'pull_request'"
+jobs.each do |name, job|
+  abort "Failure ignored in #{name}" if job["continue-on-error"] || job.fetch("steps").any? { |step| step["continue-on-error"] }
+  if name == "release-homebrew"
+    abort "Unexpected release permissions" unless job["permissions"] == { "contents" => "write" }
+  else
+    abort "Unexpected permissions on #{name}" if job["permissions"]
+  end
+  unless %w[release-homebrew publish-homebrew].include?(name)
+    abort "Unexpected credentials in #{name}" if job["environment"] || job.to_json.match?(/secrets(?:\.|\[)|github\.token/i)
+  end
+  job.fetch("steps").each do |step|
+    next unless step["uses"].to_s.start_with?("actions/checkout@")
+    abort "Persisted credentials in #{name}" unless step.dig("with", "persist-credentials") == false
+  end
+end
+
+%w[rust host-e2e publish-platform].each do |name|
+  abort "Missing platform in #{name}" unless jobs[name].dig("strategy", "matrix") == { "os" => %w[ubuntu-latest macos-latest] }
+end
+host = jobs.fetch("host-e2e")
+abort "Missing private host proof" unless host.fetch("steps").any? { |step|
+  !step["if"] && step["run"].to_s.include?("bash crates/multplx-host/tests/host_e2e.sh | tee") &&
+    step["run"].include?("grep -Fx 'MX_HOST_E2E ok'") && step["run"].include?("set -euo pipefail")
+}
+standalone = jobs.fetch("mac-distribution")
+abort "Missing standalone Mac checks" unless standalone["runs-on"] == "macos-latest" && standalone.fetch("steps").any? { |step|
+  !step["if"] && step["run"].to_s.include?("git clone ") &&
+    step["run"].lines.map(&:strip).last(2) == %w[./macos/build.sh ./macos/test-bundle.sh]
+}
 # A matrix is a single dependency in needs. Require both native test suites.
 native = jobs.fetch("mac-app")
 abort "Incomplete native UI gate" unless native.dig("strategy", "matrix") == { "ui" => %w[workspace chat] } &&
   !native["continue-on-error"] && native.fetch("steps").any? { |step|
-    step["id"] == "native_ui" && !step["continue-on-error"] &&
+    step["id"] == "native_ui" && step["if"] == "${{ !cancelled() && steps.mac_build.outcome == 'success' }}" &&
       step["run"].to_s.start_with?('./macos/test-ui.sh --suite "${{ matrix.ui }}" ')
   }
+abort "Missing signed coverage build" unless native.fetch("steps").any? { |step|
+  !step["if"] && step["id"] == "mac_build" && step["run"] == "./macos/build.sh --ui-coverage"
+}
+abort "Missing packaged Swift tests" unless native.fetch("steps").any? { |step|
+  step["id"] == "swift_tests" && step["if"] == "matrix.ui == 'workspace'" &&
+    step["run"].to_s.start_with?("./macos/test-bundle.sh --swift-tests macos/dist/coverage/Multplx.app ")
+}
+abort "Missing Swift coverage gate" unless jobs["swift-coverage"]["needs"] == "mac-app" &&
+  jobs["swift-coverage"].fetch("steps").any? { |step|
+    !step["if"] && step["shell"] == "bash" && step["run"].to_s.start_with?("python3 macos/swift_coverage.py check ")
+  }
+abort "Missing Rust coverage gate" unless jobs["rust-coverage"].fetch("steps").any? { |step|
+  !step["if"] && step["id"] == "coverage" && step["run"].to_s.include?("cargo llvm-cov --locked --workspace --all-targets") &&
+    step["run"].include?("--features host-fixtures --test host_e2e -- --include-ignored") &&
+    step["run"].strip.end_with?("--fail-under-lines 93")
+}
+abort "Missing UI result check" unless native.fetch("steps").any? { |step|
+  step["run"].to_s.include?('python3 macos/check-ui-results.py "${{ matrix.ui }}"')
+}
 abort "Missing gate test" unless jobs.fetch("invariants").fetch("steps").any? { |step| step["run"] == "ruby packaging/homebrew/test-gate.rb" }
 
 gate = "success() && !cancelled() && github.event_name == 'push' && github.repository == 'KashyapTan/Multplx' && github.ref == 'refs/heads/main'"
@@ -29,8 +90,8 @@ abort "Tap must follow verified release" unless jobs["publish-homebrew"]["needs"
 diagnostics = %w[
   multplx-swift-unit.json multplx-swift-coverage.json
   multplx-native-ui.xcresult multplx-native-ui-tests.json
-  multplx-native-ui-attachments rust-coverage-failure mx-herdr/sessions-before.json
-  mx-herdr/default-server.log mx-test/mx-test-timing-aggregate.json mx-test/mx-test-timing-herdr.json
+  multplx-native-ui-attachments rust-coverage-failure
+  mx-test/mx-test-timing-aggregate.json
   mx-test/mx-test-timing-portable-parallel-1.json mx-test/mx-test-timing-portable-parallel-2.json
   mx-test/mx-test-timing-portable-serial.json
 ].push('multplx-swift-${{ matrix.ui }}.json').map { |path| '${{ runner.temp }}/' + path }
