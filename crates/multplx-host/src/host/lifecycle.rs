@@ -37,11 +37,7 @@ impl Host {
                 .readers
                 .values()
                 .any(|r| r.conversation_id == target.conversation_id)
-            || chat
-                .agent
-                .messages
-                .iter()
-                .any(|m| matches!(m.status.as_str(), "uncertain" | "sent" | "pending"))
+            || chat.has_pending_effects()
             || matches!(
                 state.tree.state(target)?,
                 "retired" | "cancelled" | "blocked"

@@ -330,6 +330,46 @@ impl Tree {
         Ok(node.target.clone())
     }
 
+    /// The host has verified the previous lifetime and isolated local effects.
+    /// A submitted turn keeps its old correlations historical. Parent routes,
+    /// children and existing revision-bound dependency edges are not redirected.
+    pub(crate) fn recover_orphan(&mut self, target: &Target, submitted: bool) -> Result<Target> {
+        let node = self.node(target)?;
+        if !node.admitted || !matches!(node.phase, Phase::Open | Phase::Failed) {
+            return Err("Resolve the assignment's terminal disposition first.".into());
+        }
+        let execution = key(
+            "recovered",
+            &[&target.home_id, &target.owner_id, &target.execution_id],
+        );
+        let node = self.edit(target);
+        if submitted {
+            if let Some(a) = &mut node.assignment {
+                a.task.replace_attempt(&target.attempt_id, true)?;
+                let attempt = a.task.attempt.as_ref().ok_or("No successor attempt.")?;
+                node.target.attempt_id.clone_from(&attempt.id);
+                node.target.generation = attempt.generation;
+                if let Some(domain) = &mut a.task.domain {
+                    domain.assignment_generation = attempt.generation;
+                }
+            } else {
+                node.target.attempt_id = key("main", &[&execution]);
+                node.target.generation = target
+                    .generation
+                    .checked_add(1)
+                    .ok_or("Generation exhausted.")?;
+            }
+        } else if let Some(a) = &mut node.assignment {
+            a.task.runtime.session_id = None;
+        }
+        node.admitted = false;
+        node.target.execution_id = execution;
+        node.target.session_id = None;
+        node.target.turn_id = None;
+        node.phase = Phase::Open;
+        Ok(node.target.clone())
+    }
+
     /// Requires prior host reconciliation of provider effects and worktree
     /// leases. No ordinary timeout, terminal event or steering action calls
     /// this. A transfer retains the task authority and fences the prior route.

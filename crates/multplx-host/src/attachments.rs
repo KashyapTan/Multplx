@@ -201,6 +201,37 @@ fn mime(data: &[u8]) -> &'static str {
 }
 
 impl Attachments {
+    /// Keep unsent drafts and queued file references usable only in this
+    /// same home's recovered conversation. Prior sent files stay historical.
+    pub(crate) fn recover_pending(
+        &mut self,
+        old: &Target,
+        new: &Target,
+        pending: &[crate::protocol::QueueItem],
+    ) -> Result<()> {
+        if old.home_id != new.home_id
+            || old.task_id != new.task_id
+            || old.conversation_id != new.conversation_id
+            || old.revision != new.revision
+            || old.generation.checked_add(1) != Some(new.generation)
+        {
+            return Err("Attachment assignment changed.".into());
+        }
+        let prior = recipient(old)?;
+        let next = recipient(new)?;
+        let mut carry = std::collections::BTreeSet::new();
+        for item in pending {
+            self.validate(old, &item.attachments)?;
+            carry.extend(item.attachments.iter().cloned());
+        }
+        for (id, file) in &mut self.files {
+            if file.recipient == prior && (!file.pinned || carry.contains(id)) {
+                file.recipient.clone_from(&next);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn has_drafts(&self, target: &Target) -> Result<bool> {
         let key = recipient(target)?;
         Ok(self

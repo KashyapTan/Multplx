@@ -282,6 +282,60 @@ impl QueueState {
         }
     }
 
+    /// Called only after the host independently proves custody separation.
+    /// Preserve a definitely unsent input, never replay an uncertain one.
+    pub(crate) fn isolate(
+        &mut self,
+        submitted: bool,
+        routed: &BTreeSet<String>,
+    ) -> Result<(ActiveTurn, Vec<Message>), String> {
+        let active = self
+            .active
+            .as_ref()
+            .filter(|a| a.owner_lost && a.uncertain.is_some())
+            .ok_or("Reconciliation requires a previous owner's active turn.")?;
+        if !submitted {
+            if active.provider_turn_id.is_some()
+                || active.terminal.is_some()
+                || active.blocked.is_some()
+            {
+                return Err("Submission evidence is contradictory.".into());
+            }
+            let index = usize::from(
+                self.pending
+                    .front()
+                    .is_some_and(|p| p.replaces.as_ref() == Some(&active.turn_id)),
+            );
+            self.pending.insert(
+                index,
+                Pending {
+                    message: active.message.clone(),
+                    mode: active.mode,
+                    revision: advance(active.revision)?,
+                    held: false,
+                    replaces: None,
+                },
+            );
+        }
+        // Correlated replies belong to the old attempt. Keep a historical copy
+        // instead of injecting instructions into a successor's first turn.
+        let mut history = Vec::new();
+        self.pending.retain_mut(|p| {
+            p.replaces = None;
+            if submitted && routed.contains(&p.message.id) {
+                history.push(p.message.clone());
+                false
+            } else {
+                true
+            }
+        });
+        self.pause(
+            false,
+            "Previous execution isolated. Review history and resume explicitly.",
+        );
+        Ok((self.active.take().expect("checked active turn"), history))
+    }
+
     fn check_target(&self, id: &Option<String>) -> Result<(), String> {
         if self
             .active

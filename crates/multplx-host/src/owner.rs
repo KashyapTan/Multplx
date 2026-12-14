@@ -35,6 +35,41 @@ pub struct ProcessProof {
     pub session: u32,
 }
 
+impl ProcessProof {
+    /// Never signal a process. Signal-zero probes must report ESRCH for
+    /// both processes and both private process groups. Permission errors,
+    /// reused PIDs and an unverified launch all leave custody unresolved.
+    pub(crate) fn verify_absent(&self) -> Result<(), String> {
+        use rustix::process::{Pid, test_kill_process, test_kill_process_group};
+        if self.guard_pid == self.child_pid
+            || self.group != self.child_pid
+            || self.session != self.guard_pid
+            || self.launch_id.trim().is_empty()
+            || !self.executable.is_absolute()
+            || self.guard_lifetime.is_empty()
+            || self.child_lifetime.is_empty()
+            || self.guard_lifetime == self.child_lifetime
+        {
+            return Err("The original process receipt is incomplete.".into());
+        }
+        for raw in [self.guard_pid, self.child_pid] {
+            let pid = i32::try_from(raw)
+                .ok()
+                .filter(|id| *id > 1)
+                .and_then(Pid::from_raw)
+                .ok_or("Invalid process identity.")?;
+            for probe in [test_kill_process, test_kill_process_group] {
+                if probe(pid) != Err(rustix::io::Errno::SRCH) {
+                    return Err(
+                        "The former execution or its process group may still be running.".into(),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Only records the direct child's wait status. Even clean output EOF cannot
 /// settle independent descendants, remote actions, or outstanding tools.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
