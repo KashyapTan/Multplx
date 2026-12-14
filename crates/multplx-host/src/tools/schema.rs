@@ -113,7 +113,7 @@ pub fn schemas(role: &str) -> Vec<Value> {
         ),
         tool(
             "mx_wait",
-            "Register a wait on an event id in this inbox with optional UTC deadline in milliseconds. End your turn after registration unless already triggered.",
+            "Wait for any inbox event with the given correlation ID. An answer can trigger the wait before the asking agent acknowledges it with mx_reply. The optional deadline is UTC epoch milliseconds. End your turn unless already triggered.",
             object(
                 json!({
                     "trigger":text(512),"deadline_ms":{"type":"integer","minimum":1}

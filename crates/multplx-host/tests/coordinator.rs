@@ -233,7 +233,17 @@ fn nested_question_reaches_both_hops_and_accepts_one_revision_bound_answer() {
     let q = t.ask(&root(), "root-q", "Decision?").unwrap();
     let m = t.answer(&root(), "root-answer", &q.id, "yes").unwrap();
     t.submitted(&root(), &m.id).unwrap();
-    assert!(t.questions().iter().any(|q| q.status == "sent"));
+    assert!(t.wait(&root(), "root-wait", &m.id, None).unwrap());
+    let status = |t: &Tree| {
+        t.questions()
+            .into_iter()
+            .find(|v| v.id == q.id)
+            .unwrap()
+            .status
+    };
+    assert_eq!(status(&t), "sent");
+    t.reply(&root(), &m.id, "Understood").unwrap();
+    assert_eq!(status(&t), "answered");
 }
 
 #[test]
