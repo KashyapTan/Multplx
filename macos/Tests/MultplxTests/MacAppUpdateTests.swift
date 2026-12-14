@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import Multplx
@@ -184,5 +185,83 @@ extension MacAppUpdateTests {
         #expect(host.draining && !host.isReady)
         #expect(receipt.id == lab.record.id.uuidString)
         #expect(await peer.calls == ["hello", "quit_for_update"])
+    }
+}
+
+// Use copied test manifests around the actual Mach-O host. The synthetic
+// generation reader does not stand in for Developer ID or notarization.
+extension MacAppUpdateTests {
+    @Test @MainActor func privateHostExitsBeforeExchangeAndRequiresExplicitRecovery() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let binary = try #require(env["MX_TEST_PRIVATE_HOST"]
+            ?? env["MX_MAC_TEST_BUNDLE"].map { $0 + "/Contents/MacOS/multplx-host" })
+        let lab = try Lab()
+        defer { lab.remove() }
+        let manager = FileManager.default
+        let home = lab.root.appending(path: "test-home")
+        try manager.createDirectory(at: home, withIntermediateDirectories: false,
+                                    attributes: [.posixPermissions: 0o700])
+        for (app, build) in [(lab.app, 1), (lab.download, 2)] {
+            let contents = app.appending(path: "Contents")
+            let mac = contents.appending(path: "MacOS")
+            let resources = contents.appending(path: "Resources")
+            try manager.createDirectory(at: mac, withIntermediateDirectories: true)
+            try manager.createDirectory(at: resources, withIntermediateDirectories: true)
+            try manager.copyItem(at: URL(fileURLWithPath: binary).resolvingSymlinksInPath(),
+                                 to: mac.appending(path: "multplx-host"))
+            for entry in ["MultplxService", "Multplx"] {
+                try Data("test fixture \(build)".utf8).write(to: mac.appending(path: entry))
+            }
+            func digest(_ name: String) throws -> String {
+                let data = try Data(contentsOf: mac.appending(path: name))
+                return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            }
+            let manifest: [String: Any] = [
+                "identifier": "com.kashyaptan.multplx.tests", "channel": "testing", "version": "1.0", "build": build,
+                "protocolMin": 1, "protocolMax": 1, "schemaMin": 1, "schemaMax": 1,
+                "files": ["MacOS/multplx-host": try digest("multplx-host"), "MacOS/MultplxService": try digest("MultplxService")]
+            ]
+            try JSONSerialization.data(withJSONObject: manifest).write(to: resources.appending(path: "RuntimeManifest.json"))
+        }
+        struct Status: Decodable, Sendable {
+            struct Rows: Decodable, Sendable { let components: [UpdateComponent] }
+            let value: Rows
+        }
+        let executable = lab.app.appending(path: "Contents/MacOS/multplx-host")
+        func connected() async throws -> (NativeHostStore, NativeHostSnapshot, [UpdateComponent]) {
+            let host = NativeHostStore(home: home, transport: NativeHostPipe(home: home, executable: executable))
+            await host.refresh()
+            guard host.isReady, let snapshot = host.snapshot, let main = snapshot.main else {
+                throw host.problem ?? NativeHostError.disconnected
+            }
+            let rows: Status = try await host.request("update", UpdateRequest(target: main.target, action: .init(kind: "status")))
+            return (host, snapshot, rows.value.components)
+        }
+        let (first, old, rows) = try await connected()
+        let scope = try MacAppUpdateScope(old, rows: rows, current: image(1))
+        var record = MacAppUpdateTransaction(id: UUID(), app: lab.app, current: image(1), candidate: image(2),
+                                              target: scope.target, cursor: scope.cursor, parent: getpid())
+        try record.stage(from: lab.download, read: lab.reader)
+        let receipt = try await first.stopForQuit(target: scope.target, cursor: scope.cursor,
+                                                  id: record.id.uuidString, forUpdate: true)
+        try record.confirm(receipt)
+        #expect(!first.isReady)
+        try record.exchange(rollback: false, read: lab.reader)
+        try Data("45".utf8).write(to: record.ready)
+        try record.activate(pid: 45, read: lab.reader)
+        let (second, newer, updates) = try await connected()
+        #expect(newer.ownerID != old.ownerID)
+        #expect(newer.homeID == old.homeID)
+        let main = try #require(newer.main)
+        #expect(main.target.conversationID == scope.target.conversationID && main.messages.isEmpty)
+        let app = try #require(updates.first { $0.component == "app" })
+        #expect(app.canRecover && app.candidate == "1.0 (2)")
+        let recovery: NativeReceipt = try await second.request("update", UpdateRequest(target: main.target,
+            action: .init(kind: "recover", component: "app", expected: app.expected)))
+        #expect(recovery.status == "saved")
+        let final = try #require(second.snapshot)
+        #expect(final.main?.messages.isEmpty == true && final.main?.target.turnID == nil)
+        try await second.stopForQuit(target: main.target, cursor: final.cursor, forUpdate: true)
+        try lab.validate()
     }
 }

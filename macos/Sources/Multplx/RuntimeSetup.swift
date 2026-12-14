@@ -53,7 +53,7 @@ struct RuntimeSetup: View {
         self.workspace = workspace
         self.restoreStatusItem = restoreStatusItem
         self.displayLimit = displayLimit
-        _section = State(initialValue: section)
+        _section = State(initialValue: MacAppUpdateLaunch.reviewAfterLaunch && section == .workspace ? .tools : section)
         _projects = State(initialValue: projects ?? ProjectSettingsModel(environment: workspace.settingsEnvironment))
     }
 
@@ -114,6 +114,7 @@ struct RuntimeSetup: View {
         case .tools:
             options {
                 MacAppUpdateView(workspace: workspace)
+                    .onAppear { MacAppUpdateLaunch.reviewAfterLaunch = false }
                 UpdateSettings(host: workspace.host)
                 LegacySettings(host: workspace.host)
             }

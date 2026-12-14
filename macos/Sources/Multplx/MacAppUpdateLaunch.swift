@@ -6,6 +6,7 @@ enum MacAppUpdateLaunch {
     private static let key = "MULTPLX_UPDATE_ID"
     static var installing = false
     static var handingOff = false
+    static var reviewAfterLaunch = false
 
     static func onlyCopy() -> Bool {
         NSRunningApplication.runningApplications(withBundleIdentifier: MacAppRelease.product)
@@ -69,6 +70,7 @@ enum MacAppUpdateLaunch {
                     if kill(record.parent, 0) == -1, errno == ESRCH {
                         guard try MacAppUpdateTransaction.load(app, archived: record.id) == record,
                               try MacAppRelease.read(app) == record.candidate else { return false }
+                        reviewAfterLaunch = true
                         return true
                     }
                     Thread.sleep(forTimeInterval: 0.1)
@@ -87,6 +89,7 @@ enum MacAppUpdateLaunch {
             prompt.addButton(withTitle: "Open Verified Build")
             guard prompt.runModal() == .alertSecondButtonReturn else { return false }
             try record.archiveRecord()
+            reviewAfterLaunch = true
             return true
         } catch {
             guard supplied == nil else { return false }

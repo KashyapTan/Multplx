@@ -6,7 +6,7 @@ import Security
 enum UpdateIssue: String, LocalizedError {
     case unsupported = "Local updates require a signed standalone release in Applications that you own. Managed installations use their original installer."
     case identity = "Couldn’t verify the release, its notarization or the bundled runtime. Choose an intact release from the same developer."
-    case order = "Choose a newer compatible release. The build number and version must advance together or the version must stay the same."
+    case order = "Choose a higher build of the same or a newer version."
     case changed = "The installation or update changed. Check both copies again."
     case busy = "Finish active work, queued messages, approvals and sign-in before updating. Review any uncertain deliveries first."
     case ownership = "Close other copies and turn off background work in Settings before updating."

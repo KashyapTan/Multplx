@@ -119,6 +119,12 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
             workspace.openNotice(task: key)
             showWorkspace()
         }
+        if MacAppUpdateLaunch.reviewAfterLaunch {
+            Task {
+                await workspace.host.refresh()
+                workspace.sheet = .setup
+            }
+        }
     }
 
     private func installStatusItem() {
