@@ -120,7 +120,8 @@ extension ChatRecoveryTests {
         let rows = ChatSidebarRow.rows(snapshot: portfolio, project: nil, collapsed: [])
         let task = try #require(rows.first { $0.node.task?.nativeTarget == worker.target }?.node.task)
         var selection = ChatSelection()
-        #expect(selection.select(WorkerChatTarget(task: task, statePath: nil), in: chat))
+        let selected = selection.select(WorkerChatTarget(task: task, statePath: nil), in: chat)
+        #expect(selected)
         #expect(chat.canReconcile(worker.target))
 
         let next = NativeTarget(homeID: "worker", ownerID: "owner", epoch: 1, conversationID: "worker",
