@@ -169,7 +169,7 @@ private extension HostedView {
     }
 
     func includes(_ text: String) -> Bool {
-        views(NSTextField.self).contains { !$0.isEditable && $0.stringValue.contains(text) }
+        displayedText(matching: { $0.contains(text) }) != nil
     }
 
     func see(_ text: String) async throws {
