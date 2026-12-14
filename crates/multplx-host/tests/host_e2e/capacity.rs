@@ -1,4 +1,4 @@
-//! Opt-in controlled workload. Never included in the normal host_e2e.sh run.
+//! The controlled suite exercises one child. Larger workloads require host_capacity.sh.
 //! One disposable root per process. Print a machine-readable sample only
 //! after identities, effect counts, parent routing and rehydration agree.
 
@@ -329,11 +329,20 @@ fn task_targets(s: &Value) -> BTreeMap<String, Value> {
 }
 
 #[test]
-#[ignore = "run tests/host_capacity.sh explicitly for one approved workload"]
+#[ignore = "requires the controlled host fixture and pinned peer"]
 fn probe() {
-    let scenario = std::env::var("MX_CAPACITY_CASE").unwrap();
+    let (scenario, n): (String, usize) = match (
+        std::env::var_os("MX_CAPACITY_CASE"),
+        std::env::var_os("MX_CAPACITY_COUNT"),
+    ) {
+        (None, None) => ("chain".into(), 1),
+        (Some(case), Some(count)) => (
+            case.into_string().unwrap(),
+            count.to_str().unwrap().parse().unwrap(),
+        ),
+        _ => panic!("set both MX_CAPACITY_CASE and MX_CAPACITY_COUNT"),
+    };
     let scenario = scenario.as_str();
-    let n: usize = std::env::var("MX_CAPACITY_COUNT").unwrap().parse().unwrap();
     let cap = match scenario {
         "active" if matches!(n, 1 | 5 | 10 | 20) => n,
         "independent" | "chain" if matches!(n, 1 | 5 | 10 | 20) => 8,

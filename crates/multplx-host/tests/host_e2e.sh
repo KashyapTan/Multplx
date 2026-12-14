@@ -33,15 +33,17 @@ cargo build --locked -p multplx-host --features host-fixtures --bin multplx-host
 if [[ $# == 1 ]]; then
   printf '%s\n' "$host" "$peer"
 else
+  unset MX_CAPACITY_CASE MX_CAPACITY_COUNT
   cargo test --locked -p multplx-host --features host-fixtures --test host_e2e -- \
-    --include-ignored --skip controlled::capacity:: --test-threads=1 --color=never --format=pretty | awk '
+    --include-ignored --test-threads=1 --color=never --format=pretty | awk '
       { print }
+      /^test controlled::capacity::probe .* ok$/ { capacity = 1 }
       /^test controlled::failed_target_.* ok$/ { stale = 1 }
       /^test controlled::stopping_and_steering_.* ok$/ { nested = 1 }
       /^test controlled::crash_after_.* ok$/ { crash = 1 }
       /^test controlled::external_provider_loss_.* ok$/ { update = 1 }
       /^test controlled::continuity::.* ok$/ { continuity++ }
-      END { if (!(stale && nested && crash && update && continuity >= 4)) exit 1 }
+      END { if (!(capacity && stale && nested && crash && update && continuity >= 4)) exit 1 }
     '
   echo "MX_HOST_E2E ok"
 fi
