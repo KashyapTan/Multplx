@@ -1,0 +1,214 @@
+import SwiftUI
+import Testing
+@testable import Multplx
+
+/// Intercept selected settings operations on an otherwise connected synthetic workspace.
+private actor ReviewPeer: NativeHostTransport {
+    let workspace = SettingsPeer("connected")
+    private(set) var operations: [String] = []
+
+    func exchange(_ data: Data, id: String, observe: @escaping @Sendable (NativeHostChange) -> Void) async throws -> Data {
+        let request = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        guard request["op"] as? String == "settings", let action = request["action"] as? [String: Any],
+              let kind = action["kind"] as? String else {
+            return try await workspace.exchange(data, id: id, observe: observe)
+        }
+        operations.append(kind)
+        var reply: [String: Any] = ["id": id, "v": 1]
+        switch kind {
+        case "models" where operations.count == 1:
+            reply["type"] = "error"
+            reply["code"] = "unavailable"
+            reply["message"] = "private-account"
+        case "legacy_status":
+            // The status belongs to someone else's archive and must never unlock rollback.
+            reply["type"] = "settings"
+            reply["value"] = ["digest": String(repeating: "b", count: 64), "status": "archived",
+                              "message": "Wrong archive"]
+        case "rollback_legacy":
+            reply["type"] = "receipt"
+            reply["status"] = "pending"
+            reply["cursor"] = 1
+            reply["message"] = "Rollback is awaiting verification."
+        default: return try await workspace.exchange(data, id: id, observe: observe)
+        }
+        return try JSONSerialization.data(withJSONObject: reply)
+    }
+
+    @MainActor func connectedHost() async -> NativeHostStore {
+        let host = NativeHostStore(home: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString),
+                                   transport: self)
+        await host.refresh()
+        return host
+    }
+}
+
+@MainActor
+@Suite(.serialized)
+struct SettingsSurfaceTests {
+    private func models(_ host: NativeHostStore, connections: ProviderConnections) -> HostedView<some View> {
+        connections.bind(host: host)
+        return HostedView(ModelsPane(host: host, connections: connections).buttonStyle(AstraButtonStyle()),
+                          width: 1080, height: 760)
+    }
+
+    @Test func modelsRefreshReplacesTheFriendlyFailureWithoutLeakingDetails() async throws {
+        let peer = ReviewPeer()
+        let host = await peer.connectedHost()
+        let view = models(host, connections: ProviderConnections())
+        defer { view.close() }
+        let failure = "Couldn’t load model defaults. Check again to retry."
+        try await view.wait(for: "model read failure") { view.displayedText(failure) != nil }
+        #expect(view.displayedText { $0.contains("private-account") } == nil)
+        try view.click(CGPoint(x: view.host.bounds.maxX - 55, y: 16))
+        try await view.wait(for: "refreshed model list") { view.displayedText(failure) == nil }
+        #expect(await peer.operations == ["models", "models"])
+        #expect(await peer.workspace.changes.isEmpty)
+    }
+
+    @Test func missingProviderRequiresConsentBeforeAnyDownloadOrSignIn() async throws {
+        let peer = SettingsPeer("missing")
+        let host = await settingsHost(peer)
+        var prompts = 0
+        let connections = ProviderConnections(consent: { provider, acquire, update in
+            #expect(provider == .codex && acquire && !update)
+            prompts += 1
+            return .cancel
+        }, open: { _ in Issue.record("A cancelled connection opened a browser"); return false })
+        let view = models(host, connections: connections)
+        defer { view.close() }
+        try await view.wait(for: "providers") { !view.views(NSScrollView.self).isEmpty }
+        let scroll = try #require(view.views(NSScrollView.self).first)
+        let area = scroll.convert(scroll.bounds, to: view.host)
+        try view.click(CGPoint(x: area.maxX - 55, y: area.minY + 58))
+        try await view.wait(for: "declined consent") { prompts == 1 && connections.active == nil }
+        #expect(await peer.changes.isEmpty)
+        #expect(connections.status(.codex) == .missing)
+    }
+
+    @Test func verifyChecksUsageWithoutChangingAccounts() async throws {
+        let peer = SettingsPeer("connected")
+        let host = await settingsHost(peer)
+        let connections = ProviderConnections()
+        let view = models(host, connections: connections)
+        defer { view.close() }
+        try await view.wait(for: "connected provider") { !view.views(NSScrollView.self).isEmpty }
+        let scroll = try #require(view.views(NSScrollView.self).first)
+        let area = scroll.convert(scroll.bounds, to: view.host)
+        // Open details, then use the independent Verify action on the same row.
+        try view.click(CGPoint(x: area.minX + 50, y: area.minY + 60))
+        await Task.yield()
+        try view.click(CGPoint(x: area.maxX - 48, y: area.minY + 60))
+        try await view.wait(for: "verified usage") { host.snapshot?.providers.first?.usage?.primary == 40 }
+        #expect(await peer.changes == ["refresh_usage"])
+        #expect(connections.status(.codex) == .connected)
+        #expect(connections.reviewSignOut()?.display == "te…@ex… · Workspace Acme… · Plan Plus")
+    }
+
+    @Test func currentModelEditorSavesTheConfirmedModelOnly() async throws {
+        let peer = SettingsPeer("connected")
+        let host = await settingsHost(peer)
+        let target = try #require(host.snapshot?.main?.target)
+        var confirmation: ModelDefaults?
+        let editor = ModelEditor(role: .current, host: host, target: target, defaults: ModelDefaults()) { confirmation = $0 }
+        let view = HostedView(editor.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom))
+        defer { view.close() }
+        try await view.wait(for: "model and provider menus") { view.views(NSPopUpButton.self).count >= 2 }
+        try view.click(CGPoint(x: view.host.bounds.midX + 172, y: view.host.bounds.maxY - 38))
+        try await view.wait(for: "confirmed selection") { confirmation != nil }
+        #expect(confirmation == ModelDefaults())
+        #expect(await peer.changes == ["set_model"])
+        #expect(host.snapshot?.main?.requestedModel == "base")
+    }
+
+    @Test func roleEditorDisplaysAConflictInsteadOfOverwritingNewerDefaults() async throws {
+        let peer = SettingsPeer("connected")
+        let host = await settingsHost(peer)
+        let target = try #require(host.snapshot?.main?.target)
+        let reviewed = ModelDefaults(worker: ModelChoice(harness: .codex, model: "base", effort: "high"))
+        let editor = ModelEditor(role: .worker, host: host, target: target, defaults: reviewed) { _ in
+            Issue.record("Unconfirmed defaults accepted")
+        }
+        let view = HostedView(editor.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom))
+        defer { view.close() }
+        try await view.wait(for: "effort menu") { view.views(NSPopUpButton.self).count >= 3 }
+        try view.click(CGPoint(x: view.host.bounds.midX + 172, y: view.host.bounds.maxY - 38))
+        try await view.wait(for: "visible conflict") { view.displayedText("Settings changed.") != nil }
+        #expect(await peer.changes.isEmpty)
+    }
+
+    @Test func archiveLookupRejectsAResponseForAnotherArchive() async throws {
+        let peer = ReviewPeer()
+        let host = await peer.connectedHost()
+        let pane = LegacySettings(host: host)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            .transaction { $0.animation = nil }
+        let view = HostedView(pane)
+        defer { view.close() }
+        view.window.displayIfNeeded()
+        await Task.yield()
+        try view.click(CGPoint(x: 6, y: view.host.bounds.maxY - 9))
+        try await view.wait(for: "archive ID field") { view.views(NSTextField.self).contains { $0.isEditable } }
+        let field = try #require(view.views(NSTextField.self).first { $0.isEditable })
+        try #require(view.window.makeFirstResponder(field))
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        editor.insertText(String(repeating: "a", count: 64), replacementRange: NSRange(location: 0, length: 0))
+        view.window.makeFirstResponder(view.host)
+        try await view.wait(for: "archive ID committed") {
+            view.host.layoutSubtreeIfNeeded()
+            return field.stringValue.count == 64 && field.convert(field.bounds, to: view.host).maxY <= view.host.bounds.maxY + 1
+        }
+        // The Check archive button shares the trailing end of the field's row.
+        let row = field.convert(field.bounds, to: view.host)
+        try view.click(CGPoint(x: (row.maxX + view.host.bounds.maxX) / 2, y: row.midY))
+        try await view.wait(for: "archive verification error") {
+            view.displayedText(NativeHostError.invalidFrame.message + " Check archive status before trying again.") != nil
+        }
+        #expect(await peer.operations == ["legacy_status"])
+    }
+
+    @Test func recoveryNeverRetriesUnconfirmedRollback() async throws {
+        let peer = ReviewPeer()
+        let host = await peer.connectedHost()
+        let action = LegacyAction(kind: "rollback_legacy", digest: String(repeating: "a", count: 64))
+        do {
+            _ = try await action.perform(host, target: host.snapshot?.main?.target)
+            Issue.record("Pending rollback reported as completed")
+        } catch {
+            #expect((error as? NativeHostError)?.code == "pending")
+        }
+        #expect(await peer.operations == ["rollback_legacy"])
+    }
+
+    @Test func notificationSwitchRespectsDenialAndPersistsOnlyAuthorizedChanges() async throws {
+        let suite = "SettingsSurfaceTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var attempts = 0
+        let delivery = Notices.Delivery(available: true, authorize: {
+            attempts += 1
+            return attempts == 2
+        }, add: { _ in Issue.record("Unexpected delivery") }, remove: { _ in })
+        let notices = Notices(defaults: defaults, delivery: delivery)
+        let view = HostedView(NotificationOptions(notices: notices))
+        defer { view.close() }
+        try await view.wait(for: "notification switch") { !view.views(NSSwitch.self).isEmpty }
+        func toggle() throws {
+            let control = try #require(view.views(NSSwitch.self).first)
+            let rect = control.convert(control.bounds, to: view.host)
+            try view.click(CGPoint(x: rect.midX, y: rect.midY))
+        }
+        try toggle()
+        try await view.wait(for: "permission denied") { notices.issue != nil }
+        #expect(notices.issue == "Allow Multplx in System Settings → Notifications.")
+        #expect(!Notices(defaults: defaults, delivery: delivery).enabled)
+        try toggle()
+        try await view.wait(for: "permission granted") { notices.enabled }
+        #expect(notices.issue == nil)
+        #expect(Notices(defaults: defaults, delivery: delivery).enabled)
+        try toggle()
+        try await view.wait(for: "notifications disabled") { !notices.enabled }
+        #expect(!Notices(defaults: defaults, delivery: delivery).enabled)
+        #expect(attempts == 2)
+    }
+}
