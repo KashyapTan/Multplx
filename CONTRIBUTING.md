@@ -25,11 +25,13 @@ Deep-review is an optional tool under that target, and PR merges belong to human
   Everything personal to one maintainer's system (`.env`, `data/`, `state/`, `config/`, `projects/`) is gitignored; never commit it.
   The in-repo backlog library owns `data/backlog.md`, its parser, retention defaults, and routine mutations as documented in [`docs/configuration.md`](docs/configuration.md) ("Backlog backend").
   A local `config/backlog-backend=manual` opt-out forces the orchestrator's routine backlog updates to hand-editing and stays gitignored; validated persistent sub-agent handoffs still route through the owned atomic move.
-  A local `config/backend` file explicitly overrides runtime auto-detection for new task endpoints and stays gitignored; spawn-supported values are `tmux` plus experimental `herdr` and `cmux`, while `codex-app` is documented only in `docs/codex-app-backend.md`.
+  A local `config/backend` file explicitly overrides runtime auto-detection for new task endpoints and stays gitignored.
+  The CLI supports `tmux` and experimental `cmux`.
+  The [Codex App boundary](docs/codex-app-backend.md) describes why that host cannot serve as a CLI backend.
   It does not make `data/` tracked.
 - Public helper entry points in `bin/` are compatibility transports to the release Rust binary where a script pathname is part of the public contract.
   Each starts with a usage header comment; keep it accurate when you change behavior.
-  The Rust workspace builds one `mx` multicall binary, and transferred backend, harness, lifecycle, supervision, session, authority, and workflow operations select it by default after their numbered portion.
+  The compatibility CLI builds the `mx` multicall binary, and transferred backend, harness, lifecycle, supervision, session, authority, and workflow operations select it by default after their numbered portion.
   Test scripts and helpers in `tests/` remain plain Bash, with Rust-native fixtures and self-tests in the Rust workspace.
 - Changes to harness adapters (detection in the Rust harness layer, launch and hook mechanics in the Rust lifecycle layer, busy signatures in `bin/mx-watch.sh` and the Rust backend facade, cleanup in the Rust teardown lifecycle, and facts in `.agents/skills/harness-adapters/SKILL.md`) must be verified empirically against the real harness, never written from documentation alone.
 - Changes to runtime session backends (`bin/mx-backend.sh`, `bin/backends/`, and the scripts that dispatch through them) keep current setup and limits in the relevant backend guide and active empirical evidence in [`docs/verification/runtime-backends.md`](docs/verification/runtime-backends.md).
@@ -93,12 +95,44 @@ The performance baseline, current accepted proof, and local/CI targets live in `
 The deep-review test step stays intent-targeted and must not wire `.deep-review.yaml` `commands.test` to `--all` or a `tests/*.test.sh` walk.
 Family selection is the ordinary focused path; `--all` is the accelerated complete regression.
 Use `--jobs 1` whenever a failure needs serial reproduction.
-CI owns broad regression across required portable parallel shards, the portable serial lane, the Herdr lane, invariants, and the coverage guard in [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+CI owns broad regression across required portable parallel shards, the portable serial lane, invariants, and the coverage guard in [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 Use `target/release/mx test-run --help` for lane names, resource-aware `--jobs` rules, and required gate-skip flags when reproducing a lane locally.
 Discover tests by listing `tests/*.test.sh`: each is a self-contained bash script named `<subject>.test.sh`, and its header comment describes what it covers, so pass one to `target/release/mx test-run` to focus on a subject with canonical timing output.
-Tests that need a real optional backend or an explicit opt-in (real herdr/cmux smoke tests, the live Pi regression) skip themselves and print the tool or environment gate needed to enable them, so the portable suite remains safe on machines without those tools.
+Tests that need a real optional backend or an explicit opt-in (cmux smoke tests, the live Pi regression) skip themselves and print the tool or environment gate needed to enable them, so the portable suite remains safe on machines without those tools.
 Timeout increases, reduced fault matrices, retries, and new skips are not test-performance fixes.
-The [Herdr backend guide](docs/herdr-backend.md#destructive-lab-safety) owns the lane's isolation boundary, while [runtime backend verification](docs/verification/runtime-backends.md#herdr) owns active empirical evidence; live harness credential tests remain opt-in.
+[Runtime backend verification](docs/verification/runtime-backends.md) distinguishes historical runs from current checks.
+Live credential tests remain opt-in.
+
+## Native Mac builds
+
+Use a Mac with current Xcode and SDK, Swift, Rust, Python 3 and the system developer tools.
+Build dependencies include the locked Swift packages and hash-checked Git source.
+The app's deployment target is macOS 14.
+The source build can require a newer SDK than the deployment target.
+From the checkout root, run these focused checks against disposable data.
+
+```sh
+CARGO_BUILD_JOBS=2 cargo test --locked -p multplx-host
+bash crates/multplx-host/tests/host_e2e.sh
+swift build --package-path macos --jobs 2 --force-resolved-versions
+./macos/build.sh
+./macos/test-bundle.sh
+```
+
+The default development build creates `macos/dist/Multplx.app` with an ad hoc signature and separate workspace.
+For a first development install only, `./macos/build.sh --install` targets the user's Applications folder and refuses a running or existing copy.
+The [Mac guide](docs/mac-app.md) describes the standalone user experience.
+Its private host uses typed requests and a signed resource envelope.
+Keep global configuration, CLI assets and test peers out of distribution builds.
+Keep [the private assignment contract](macos/Runtime/AGENTS.md) aligned with the host's role-specific tool inventory.
+
+Controlled host tests, a copied development bundle, Xcode UI tests and signed system tests cover different boundaries.
+CI's private-host and Mac distribution checks use controlled providers or development signing.
+They do not qualify live account access, an installed background service or an automatic upgrade.
+The protected candidate script `macos/release.sh` requires Developer ID signing, a valid team and provisioning profile, an advancing build number and notarization credentials.
+Keep signing credentials out of pull requests.
+The script prepares a candidate without publishing it.
+Verify the downloaded, quarantined app from Finder, offline startup, installed-system recovery and background behavior separately.
 
 ## Homebrew releases
 

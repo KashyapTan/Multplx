@@ -19,8 +19,8 @@ The proof checks these guarantees:
 - Global git configuration is byte-identical before and after.
 - No process referring to the proof-owned root survives completion.
 
-Real Herdr, cmux, live harnesses, the load-sensitive PR publication race, and the global runner/proof self-contracts remain explicit exclusions from portable stress.
-The dedicated backend and harness lanes retain their real environment coverage.
+Live cmux, live harnesses, the load-sensitive PR publication race and global runner contracts remain outside portable stress.
+Exercise the relevant harness and backend checks separately.
 The Plan-06 feature-branch merge-base conformance exit is read from the committed performance baseline and counted separately when it appears.
 No other nonzero script exit is accepted.
 

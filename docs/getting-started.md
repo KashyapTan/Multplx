@@ -1,6 +1,10 @@
 # Getting started
 
-Install the full runtime once, register a repository and start one orchestrator conversation.
+For the standalone app, start with [Multplx for Mac](mac-app.md).
+It uses a private workspace and needs no command-line installation.
+The rest of this page covers the separate compatibility CLI.
+
+Install the CLI runtime once, register a repository and start one orchestrator conversation.
 You do not need a prebuilt release archive.
 [Documentation index](README.md) · [Human command reference](commands.md) · [User guide](user-guide.md).
 
@@ -42,7 +46,7 @@ This preserves the operational home and repositories.
 Use [the original installation options](#uninstall) for custom paths.
 Start a fresh shell after switching and check `type -a multplx mx` again.
 A Homebrew installation uses the default home under `~/.local/share/multplx/home` or the corresponding `XDG_DATA_HOME` location.
-Finder and your shell must use the same XDG locations.
+The native Mac workspace uses Application Support and does not read this CLI home.
 
 ### Use the short command
 
@@ -78,9 +82,9 @@ multplx paths
 ```
 
 The formula tracks successful builds of `main`.
-The first app or terminal launch after a change runs the bundled transactional installer and preserves your projects and home.
+The compatibility launcher checks the packaged command-line assets after a change.
 It refuses to adopt a different installation or run mismatched assets.
-If an upgrade needs confirmation, review it in the terminal or use **Workspace settings** in the app.
+Review compatibility launcher upgrade prompts in the terminal.
 Homebrew owns both public commands and the bundle.
 Per-user executables live under the data directory in `multplx/brew-bin` and do not need to be added to your shell path.
 
@@ -317,7 +321,10 @@ The lifecycle owner stores the original metadata and status bytes in a recoverab
 Repeated upgrades recognize the exact reconciled launch as historical, and bootstrap skips its detached endpoint rather than reusing or relaunching it.
 Malformed or unmatched intents and orphan launch receipts require explicit owner reconciliation; upgrade never deletes these records.
 Uncertain inventory, malformed or foreign ownership, transferred authority and unknown native executions remain refused with exact inspection guidance.
-Switch away from an active Herdr projected task tab before retrying, so its presentation owner can preserve focus while closing the exact task pane.
+Herdr has been retired.
+An unsupported recorded endpoint requires manual reconciliation.
+Retain its original assignment, pending decisions, workspace and unlanded work.
+Never substitute a new endpoint for an unresolved one.
 Extra tmux panes, a changed execution directory, or missing stable backend ownership evidence also remain refused.
 Use `MX_HOME=/exact/owner/home multplx task-model inspect TASK_ID` to inspect a refused record, then reconcile through that home's lifecycle owner.
 For a noninteractive upgrade, pass `--recover-stale-launch` and/or `--allow-stopped-agents` with `--upgrade` to confirm the corresponding verified cases.
@@ -328,7 +335,7 @@ It does not authorize live stops or remove ambiguous work.
 Each flag confirms only its named case; none overrides uncertain or foreign ownership.
 A partial or uncertain stop leaves the runtime unchanged and retains task records and stop receipts; rerun the same upgrade to review remaining users.
 Keep the listed terminal windows unchanged until upgrade finishes; backend UI replacement cannot be serialized by Multplx lifecycle locks.
-The installer rechecks immutable terminal identities and process lifetimes immediately before stopping each endpoint, but Herdr exposes no atomic compare-and-close API.
+The installer rechecks immutable terminal identities and process lifetimes immediately before stopping each endpoint.
 Finish spawn/replacement commands before upgrade and do not start new ones until it completes, particularly commands using an older installed binary.
 The installer holds the existing lifecycle locks for recorded tasks, and current spawn rechecks the installed binary and asset generation under its task lock.
 Uninstall still requires explicit retirement and refuses retained task records, including stopped workers.

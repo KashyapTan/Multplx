@@ -1,10 +1,43 @@
 # Runtime backend verification
 
-Audience: maintainer verification.
+## Native Mac app
 
-This record contains reusable version-scoped evidence for active runtime guarantees.
-The backend guides own current setup, safety boundaries, and limitations.
-Exact task chronology, branch names, temporary homes, local paths, process ids, thread ids, and delivery transcripts remain in private reports or PR evidence.
+[Multplx for Mac](../mac-app.md) describes the private host and supported user actions.
+The [contributor guide](../../CONTRIBUTING.md#native-mac-builds) lists the developer checks.
+The app owns its workspace separately from the compatibility CLI.
+Treat the following as evidence for specific boundaries.
+
+| Check | What it establishes | What remains outside its scope |
+| --- | --- | --- |
+| `cargo test --locked -p multplx-host --test native_guidance` | Role inventory, first-turn context, stale revision and read-only refusal, private catalog and workflow parsing | Provider instruction delivery and automatic workflow execution |
+| `cargo test --locked -p multplx-host --test host_shutdown` | Old clients, replaced generations and newly arrived work prevent a stale shutdown | Signed updates and system service registration |
+| `cargo test --locked -p multplx-host --lib host::lifecycle::` | Session identity, selected-chat pause, parent transfer, lease recovery and refusal of unresolved work | Live provider continuation |
+| `bash crates/multplx-host/tests/host_e2e.sh` | Controlled provider exchanges over private pipes | Live accounts, billing and production provider permissions |
+| `./macos/build.sh` followed by `./macos/test-bundle.sh` | Development bundle, local signatures, copied resources and helper integrity | Developer ID distribution, notarization, Finder quarantine and installed service continuity |
+
+At the December 2026 Mac integration checkpoint, the Xcode build passed with Swift 6.4.4.
+Seven host unit checks and two shutdown pipe checks passed at `c71f974`.
+Five selected lifecycle tests and an incremental Xcode build passed at `49d2ab6`.
+The earlier controlled packaging probes used a verification executable in place of the GUI.
+The later `c71f974` UI test bundle passed `macos/test-bundle.sh` with the real GUI binary, host and controlled provider fixture.
+That check verified copied resources and tamper refusal without starting a provider session.
+A test bundle cannot establish the full Finder journey.
+The isolated app-updater tests exercise two local generations and conditional shutdown.
+The production signing, notarization and Launch Services handoff still require separate verification.
+The three focused guidance checks used synthetic assignments and a disposable private catalog.
+Any later combined release needs its own checks at the actual candidate revision.
+
+Account verification requires the selected provider build, current account and negotiated model.
+The production registry gates Claude and Cursor separately from controlled test adapters.
+No protocol fixture verifies a real subscription, cost, permission to redistribute, sustained capacity or work continuing across Quit.
+An ad hoc signature cannot establish the protected distribution or authenticated background-service path.
+
+## CLI and historical results
+
+The sections below describe the CLI and version-specific observations made before the standalone Mac cutover.
+Historical test names, tool versions, commands and counts refer to the recorded revisions.
+Use the [current lane map](../mx-test-portable-shards.md) and [installation guide](../getting-started.md) for supported paths.
+The CLI supports [tmux](../tmux-backend.md) and experimental [cmux](../cmux-backend.md).
 
 ## Viz and vplan Rust services
 
@@ -80,7 +113,7 @@ target/release/mx test-run --jobs 2 tests/mx-actor-state.test.sh tests/mx-headro
 MX_TEST_SUMMARY total=2 failed=0 skipped_gate=0 duration_ms=4195
 ```
 
-The Herdr fixture rejects server starts and covers stopped-server diagnostics, capture fallback, daemon liveness, and snapshot capacity reads.
+The historical fixture rejected server starts and covered stopped-server diagnostics, capture fallback, daemon liveness and snapshot capacity reads.
 The cmux fixture replaces the recorded surface and requires actor-state, doctor, and snapshot to resolve the same task workspace.
 
 ## tmux
@@ -99,8 +132,8 @@ Original metadata, launch history, home leases, dirty files and an unrelated sen
 Real process probes also verify registered-primary stopping and exact launch-reservation reconciliation while retaining connection history.
 The tmux proof uses printable field separators because `LC_ALL=C` converts control separators to underscores.
 
-The same installer suite separately uses a response-shaped Herdr mock to verify stable terminal identity, `pane process-info` shell ownership, private execution-home scope and allocation-null research records.
-Those deterministic checks do not claim a live Herdr stop; the [upgrade guide](../getting-started.md#upgrade) documents the compare-and-close limitation.
+The earlier installer suite also used a response-shaped Herdr mock to verify stable terminal identity, `pane process-info` shell ownership, private execution-home scope and allocation-null research records.
+That fixture is historical and does not establish current stop support.
 
 ### Rust Portion 04 shadow-period evidence
 
@@ -165,256 +198,14 @@ tests/mx-tmux-submit-busy.test.sh
 
 Expected matrix: pending plus busy is accepted as queued; pending plus idle remains pending; a cleared composer succeeds in either state.
 
-## Herdr
+## Retired backend evidence
 
-### Explicit unknown registration compatibility (2026-10-09)
-
-Isolated real-Herdr diagnostics on installed `herdr 0.9.3` returned a successful `agent_info` response for an inert Codex fixture with `agent_status: "unknown"`, a nonempty agent name and the exact requested `pane_id`.
-The corresponding pane response remained valid; the registered fixture had not produced activity that Herdr could classify as idle or working.
-The baseline adapter rejected that registration as an unreadable endpoint during command-submission checks, reproducing the presentation and workspace-per-home fixture failures before this compatibility correction.
-The adapter now accepts only that exact successful registration shape as present while retaining unknown activity and an ambiguous agent-liveness projection; mismatched identity, absent registration fields, unexpected status values and malformed responses remain unreadable.
-The separate spawn process-start proof remains required and unchanged.
-This diagnostic used an isolated named lab, an inert provider executable and the default-session safety tripwire; it does not qualify authenticated Codex execution.
-Deterministic regression coverage verifies endpoint readiness, registered-agent presence, unknown native activity and rejection of mismatched or malformed registration.
-
-
-The compatibility floor is protocol 14.
-The latest repository-grouping verification uses Herdr 0.9.3 protocol 22 on macOS aarch64, with earlier 0.7.5, 0.7.4, protocol-14, and 0.7.3 evidence retained where they define current behavior or fallbacks.
-The required CI pin remains 0.7.4, and the runtime protocol floor remains 14.
-
-On 2026-10-12, `tests/herdr-project-grouping-e2e.sh` passed against installed Herdr 0.9.3 in a guarded non-default named lab using inert Python harnesses.
-The fixture used an isolated `XDG_CONFIG_HOME`, a PID-owned temporary default server for the tripwire, and guarded named-session teardown; no user session or private operational state was changed.
-The test proved default grouping despite the old presentation flag, preservation of a foreign same-title workspace, detached-worktree reuse, separate same-basename repositories, seeded standing and validated nested-worker grouping, concurrent convergence, unchanged human focus and exact cleanup preserving every sibling and foreign pane.
-The seventeen deterministic repository tests additionally cover private binding and inventory corruption, contradictory create responses, uncertain-create nonce reconciliation without adoption seed pruning, root isolation, repository replacement at the same path, explicit active-pane teardown, incomplete and foreign-session inventory records, checkout drift, agent liveness changes before recovery close, and exact shared restart replacement versus foreign, renamed, split or active targets.
-Legacy per-home topology remains verified through its explicitly selected `home` layout.
-The legacy presentation test injects one historical focus drift after closing an exact lab pane, using real guarded tab-focus calls, and retains every original restoration and locking assertion.
-Herdr 0.9.3 can preserve focus natively; this particular assertion proves fault recovery and does not claim that the current version naturally reproduces the older focus-steal bug.
-Primary upstream contracts are the [Herdr CLI reference](https://herdr.dev/docs/cli-reference/) and [agent automation guide](https://herdr.dev/docs/agent-automation/); live version evidence takes precedence over assuming every current documented capability exists in the older CI pin.
-
-On 2026-10-03, Herdr 0.7.4 on macOS arm64 was tested through guarded named labs with an inert Python harness and a synthetic long PATH.
-An 18,024-byte direct launch submission returned transport success but left unfinished shell input and no inert startup receipt; a short owned script invocation executed.
-The changed integrated spawn submitted an 85-byte script path, matched an exact task/attempt/brief/endpoint/nonce receipt to its live harness PID, and only then recorded Running.
-A missing executable retained waiting state and its endpoint; the same request was refused as uncertain on retry, while an already successful request converged through the existing admission receipt.
-The lab exercised a synthetic native Codex SessionStart hook on the exact launched PID and rejected a nested provider process inheriting the task environment.
-These are inert transport, process-start and hook-schema fixtures, not paid-provider authentication, model acceptance, live native hook trust or resumability verification.
-Every provisioned lab was removed through the guarded lifecycle helper and its default-session tripwire passed.
-The maintained [audit follow-up verification](transcript-audit-followups.md) records the related scope and checks.
-
-On 2026-12-01, a direct-provider launch prototype was verified with Codex CLI 0.171.0 and Herdr 0.9.5 protocol 22 on macOS 26.6.2 arm64.
-The launch script used POSIX `unset` and `export`, then directly executed the configured provider instead of passing environment assignments and the complete provider command through an intermediate `env` executable.
-The captured provider arguments, including the native hook and reporter configuration, and all 24 environment assignments were preserved in a version-only reproduction.
-An exact-PID process observation in the same retained diagnostic terminal reached the Codex executable and exited zero without the earlier startup stall.
-This is a real executable-start smoke check, not model acceptance, hook execution, managed delivery or a completed worker assignment.
-The launcher regression additionally checks argument quoting, empty and multiline arguments, explicit provider-home restoration after inherited session cleanup, unrelated environment inheritance, private output permissions and receipt-to-provider PID continuity.
-
-The installed candidate subsequently completed one managed `gpt-6-luna` medium worker, then three independent concurrent workers on the same work laptop with Codex 0.172.0.
-Exact native receipts, concurrent process observations beyond 13 seconds, validated task-bound completion and original HTML artifacts establish the actual workload.
-The [reviewed managed-workload record](../../debug/work-mac-startup/results/2026-12-01-direct-provider-launch.md) preserves build/output hashes and the remaining late-start CLI accounting warning, with raw private material retained outside the repository.
-This qualifies the Codex/Herdr workload only; it does not establish every adapter or configured-capacity scale.
-
-The Portion 05 Rust-selected required family was reverified on 2026-08-11 with Herdr 0.7.4 protocol 16 on macOS aarch64.
-The command below records the current direct native family invocation.
-The run used the release `mx` binary, a short isolated `XDG_CONFIG_HOME`, a PID-owned temporary default server, and the guarded lab and CI cleanup tools.
-No real-Herdr test reported the `herdr not found` gate skip, and the pre-suite snapshot plus post-suite teardown found no unowned session eligible for cleanup.
-
-```sh
-cargo build --workspace --release --locked
-MX_RUST_BIN="$PWD/target/release/mx" \
-bin/mx-test-run.sh --family real-herdr-gated \
-  --fail-on-gate-skip 'herdr not found'
-```
-
-Observed Rust and client/server evidence:
-
-```text
-mx 0.1.0
-herdr 0.7.4
-client protocol 16
-server protocol 16
-MX_TEST_SUMMARY total=10 failed=0 skipped_gate=0 duration_ms=332732
-MX_TEST_SUMMARY_FAMILY family=real-herdr-gated count=10 duration_ms=332418 failed=0
-```
-
-Core read-only probes:
-
-```sh
-herdr --version
-herdr status --json | jq -c '{client:.client.protocol,server:.server.protocol}'
-herdr api schema --json | jq -c '.schemas.subscription_event["$defs"].SubscriptionEventKind.enum'
-```
-
-Observed current shapes:
-
-```text
-herdr 0.7.5
-{"client":16,"server":16}
-["pane.output_matched","pane.agent_status_changed","pane.scroll_changed"]
-```
-
-The CLI matrix was checked directly:
-
-| Guarantee | Command shape | Result |
-| --- | --- | --- |
-| Explicit session routing | `herdr <verb> ... --session <name>` | Reached the named session even while another server was running. |
-| Literal send | `herdr pane send-text <pane> <text> --session <name>` | Left text unsubmitted until Enter. |
-| Keys | `herdr pane send-keys <pane> enter|escape|ctrl+c --session <name>` | Enter and Escape worked; Ctrl-C interrupted foreground work. |
-| Capture | `herdr pane read <pane> --source recent --lines N` | Small N could return empty below viewport height; a 200-line request plus local trim was stable. |
-| Native state | `herdr agent get <pane>` | Working and done transitions were visible; long foreground tool waits required rendered-busy corroboration. |
-| Restart | guarded named-session stop then start | Workspace, tab, pane, and labels persisted; the agent process and registration did not. |
-| Close | `herdr pane close <pane> --session <name>` | The exact one-pane task tab closed; closing a final tab could remove the workspace. |
-
-All destructive verification used `bin/mx-herdr-lab.sh` with a non-default `mx-lab-` name and a byte-identical default-session tripwire.
-No ambient `herdr server stop` command is a supported test operation.
-
-### Prune and respawn
-
-The real label-collision reproduction is owned by:
-
-```sh
-HERDR_LAB_HELPER=bin/mx-herdr-lab.sh \
-  tests/mx-backend-herdr-prune-safety-e2e.test.sh
-```
-
-Observed guarantee: a pre-existing maintainer-owned workspace with a seed-shaped tab was adopted for routing but its tab was never eligible for prune because the current create call did not return that seed id.
-
-Restart-husk replacement is owned by:
-
-```sh
-HERDR_LAB_HELPER=bin/mx-herdr-lab.sh \
-  tests/mx-backend-herdr-respawn-idem-e2e.test.sh
-```
-
-Observed guarantee: a restored no-agent tab was replaced create-before-close, while a registered live agent caused refusal.
-
-### Per-home and presentation topology
-
-Per-home behavior is owned by:
-
-```sh
-HERDR_LAB_HELPER=bin/mx-herdr-lab.sh \
-  tests/mx-backend-herdr-workspace-per-home-e2e.test.sh
-```
-
-Observed guarantee: the primary and daemon used distinct home workspaces, a child launched by the daemon stayed in that daemon workspace, list-live remained home-scoped, and exact cleanup did not affect sibling homes.
-
-The standing-agent workspace naming change was verified on 2026-10-03 against the installed Herdr 0.7.4 client in guarded, non-default lab sessions:
-
-```sh
-target/release/mx test-run tests/mx-backend-herdr-smoke.test.sh tests/mx-backend-herdr-workspace-per-home-e2e.test.sh
-```
-
-Both scripts passed without gate skips (`total=2 failed=0 skipped_gate=0 duration_ms=14497`).
-The real workspace list showed `agent-<id>` for a newly created standing-agent home.
-An independently created historical `daemon-<id>` workspace was adopted with the same workspace id, label, focus, and empty seed-pruning authority, with a byte-identical before/after workspace list.
-The per-home spawn, child routing, list-live isolation, exact cleanup, and named-session restart checks passed with the default-session tripwire intact.
-These tests use synthetic task harnesses and native pane registration; they do not establish new live provider credential or busy-state evidence.
-Focused Rust fixtures additionally cover current and historical label lookup, mixed-prefix presentation ordering, and concise child labels.
-
-The complete isolated presentation suite also passed on 2026-10-03 against Herdr 0.7.4 (`total=1 failed=0 skipped_gate=0 duration_ms=192701`):
-
-```sh
-target/release/mx test-run tests/mx-backend-herdr-presentation-e2e.test.sh
-```
-
-The suite retained its historical `daemon-alpha` and `daemon-bravo` parent labels and verified all three concurrent create/order/cleanup waves, cross-home recovery, exact focus restoration, and unmigrated legacy spaces.
-Its command logger now appends each complete TSV record in one write so concurrent read-only calls cannot corrupt the serialized creation-order evidence.
-An eight-process, 640-record local logger stress check reproduced 629 malformed records with the old argument-at-a-time logger and zero with the complete-record logger.
-This fixes the test evidence path; the exact workspace-order and focus assertions remain unchanged.
-
-The complete projection suite ran on 2026-07-21 against Herdr 0.7.4 protocol 16:
-
-```sh
-HERDR_LAB_HELPER=bin/mx-herdr-lab.sh \
-  tests/mx-backend-herdr-presentation-e2e.test.sh
-```
-
-Observed guarantees included:
-
-```text
-ok - real Herdr lab: primary and two daemon homes each own a top-level contiguous child block
-ok - real Herdr lab: concurrent primary/A/B spawns stay session-locked with zero focus drift
-ok - real Herdr lab: session lock contention from a daemon home falls back flat with no journal
-ok - real Herdr lab: legacy projection labels and flat daemon tabs are left unmigrated
-ok - real Herdr lab: multi-home exact-pane teardowns restore maintainer focus without workspace close authority
-ok - real Herdr lab validation completed on Herdr 0.7.4 with the default-session tripwire intact
-```
-
-The suite also covers lost or failed move responses, active-tab refusal, restart husks, missing and duplicate tokens, manual renames, concurrent cleanup, and exact focus restoration.
-
-The mandatory projection suite ran again on 2026-07-24 against Herdr 0.7.5 protocol 16:
-
-```sh
-HERDR_LAB_HELPER=bin/mx-herdr-lab.sh \
-  tests/mx-backend-herdr-presentation-e2e.test.sh
-```
-
-Observed restart-reclaim guarantees:
-
-```text
-ok - real Herdr lab: Hi Bit and Wheelhouse-style same-identity restarts reclaim one nested space with exact focus and idempotence
-ok - real Herdr lab: daemon restart binding and reclaim stay isolated to the exact child home and parent
-ok - real Herdr lab: concurrent cross-home recoveries replace exact husks under one session lock with no focus drift
-ok - real Herdr lab: missing, renamed, and duplicate tokens trigger zero destructive or adoptive calls, and live duplicate risk refuses launch
-ok - real Herdr lab validation completed on Herdr 0.7.5 with the default-session tripwire intact
-```
-
-The restored-shell session-start cleanup ran on 2026-07-24 against Herdr 0.7.5 protocol 17:
-
-```sh
-HERDR_LAB_HELPER=bin/mx-herdr-lab.sh \
-  tests/mx-herdr-session-cleanup-e2e.test.sh
-```
-
-Observed guarantee: one exact home-local, journal-correlated, one-tab and one-pane childless idle shell was closed after restoration while the exact non-target focus and default system session remained unchanged, and a repeat run was a no-op.
-
-### Composer and operational input
-
-Real captures verified these active distinctions:
-
-- Claude and Codex use bare `❯` and `›` agent composers.
-- Pi uses content between complete separator rows and requires exact native Pi identity.
-- Dim or faint suggestion text is ghost content, while normally styled text is pending input.
-- Dark truecolor placeholders are ghost content, while bright truecolor typed input remains pending.
-- A bare shell prompt has no safe agent-composer container and is unknown.
-
-`tests/mx-composer-ghost.test.sh`, `tests/mx-composer-lib.test.sh`, and the Herdr composer cases pin the exact captured ANSI bytes.
-The U+2063 operational and routed-request separators were exercised through a real Pi-on-Herdr path; the byte-exact active regression is:
-
-```sh
-MX_SEND_MARKER_HERDR_E2E=1 \
-  tests/mx-send-daemon-marker-herdr-e2e.test.sh
-```
-
-### Native blocked event
-
-The protocol-16 event path was measured on 2026-07-11 with Herdr 0.7.3 and Python 3.13:
-
-```sh
-HERDR_LAB_HELPER=bin/mx-herdr-lab.sh \
-  tests/mx-backend-herdr-eventwait-smoke.test.sh
-```
-
-Observed output:
-
-```text
-ok - real herdr: events.subscribe capability gate passes
-ok - real herdr: a driven idle->blocked transition returns the blocked record in 0.129s
-ok - real herdr: the watcher fast-path enqueues a stale wake naming the task window
-```
-
-Polling remained active and is covered as the fallback for capability, connect, subscribe, and repeated reader failure.
-
-### Away-mode transport
-
-The Pi/Herdr return and injection path was reverified on Herdr 0.7.3 and Pi 0.80.7:
-
-```sh
-MX_AFK_PI_HERDR_E2E=1 HERDR_LAB_HELPER=bin/mx-herdr-lab.sh \
-  tests/mx-afk-pi-herdr-return-e2e.test.sh
-```
-
-Observed guarantees: pending composer input refused injection and raised one alert; idle Pi accepted one marked escalation; the return gate refused ordinary work while a live blocker remained; resolving the blocker allowed the return flow.
-The dedicated Herdr daemon workspace topology is covered by `tests/mx-afk-launch.test.sh` and preserves the maintainer tab's pane count.
+Herdr support, installer, lab, automatic detection and dedicated test lane were retired together.
+An existing record from that backend confers no authority to attach, send, retry, stop or delete through another backend.
+Preserve the original work and reconcile ownership before replacing the execution.
+The implementation history retains the original versions, probes and incident evidence in the pre-retirement tree at `49d2ab6` under `docs/herdr-backend.md` and this page.
+The [managed-workload record](../../debug/work-mac-startup/results/2026-12-01-direct-provider-launch.md) documents the earlier Codex terminal experiment.
+It establishes neither private-host support nor current throughput.
 
 ## cmux
 
@@ -513,12 +304,7 @@ Pi unavailable
 The focused contracts covered environment-first and bounded-ancestry detection, actor and daemon fallback tokens, literal launcher argv and environment, child-only cwd, lock refusal, recursive-shim refusal, Cursor sandbox refusal, malformed candidate refusal, candidate deduplication independent of array order, configured global and per-harness budgets, queue contention, FIFO, at-limit persistence, cancellation, failed-launch recovery, private record modes, and ignored unpublished temporary records.
 The pinned Treehouse Rust module additionally exercised the four supported platform assets, wrong-platform refusal, exact checksum acceptance and mismatch, stale-version refusal, missing-lease refusal, and the installed real `v2.0.1` lease surface.
 
-The complete portable repository manifest passed with the Rust release binary and the Plan 06 defaults active.
-
-```sh
-MX_RUST_BIN="$PWD/target/release/mx" \
-  bin/mx-test-run.sh --all --exclude-family real-herdr-gated --jobs auto
-```
+The historical portable run excluded the separate backend lane and used the Rust release binary with the Plan 06 defaults.
 
 Observed summary:
 
@@ -528,7 +314,7 @@ MX_TEST_SUMMARY total=115 failed=0 skipped_gate=9 duration_ms=340048
 
 The nine declared skips were optional live-tool or opt-in harness gates.
 The separate ten-test real-Herdr family was attempted without mutation and stopped at its system-state tripwire because the host did not have exactly one running default session.
-That current environmental refusal does not replace or weaken the completed Portion 05 Rust evidence recorded above.
+That result describes the test environment at the time.
 
 Release-path timing used 100 warm interleaved iterations with deterministic inputs on the same local checkout.
 
@@ -565,33 +351,11 @@ App-server partial methods and raw socket experiments do not satisfy that bridge
 The installer and external worktree dependency described in earlier measurements above are retired.
 The [Phase 03 implementation evidence](../../plans/lean_redesign/phase03-implementation.md) records replacement checks and their current validation status.
 
-## Backend selection consistency - 2026-10-14
+## Historical backend selection
 
-Herdr 0.9.3 protocol 22 was exercised in a guarded `mx-lab-` named session with the live default session unchanged.
-An actual Herdr shell exposed `HERDR_ENV=1`, `HERDR_PANE_ID`, and `HERDR_SESSION`, but no `HERDR_MANAGED` marker.
-A real tmux server created from that pane supplied its own `TMUX` and `TMUX_PANE` while inheriting the Herdr markers.
-Running bootstrap inside those two real processes selected Herdr directly and tmux when nested, respectively.
-The reverse nesting probe launched a separate guarded Herdr server from that tmux pane; its new shell retained the exact Herdr identifiers and removed the outer `TMUX` markers, agreeing with the same precedence.
-The bootstrap dependency/notice path now uses the same Rust resolver as new task spawn; explicit environment/home configuration remains ahead of ambient markers, and `auto` advances to the next selection source.
-The shell compatibility resolver follows the same `auto` semantics.
-
-```sh
-target/release/mx test-run tests/mx-bootstrap.test.sh tests/mx-backend.test.sh
-target/release/mx test-run tests/mx-launcher.test.sh
-target/release/mx test-run tests/mx-backend-autodetect-smoke.test.sh tests/mx-backend-herdr-smoke.test.sh
-```
-
-All five focused scripts passed without gate skips.
-The native Herdr suites used inert synthetic harnesses to establish exact endpoint startup, capture, send, and cleanup; they do not establish paid provider execution or idle wake delivery.
-The launcher regression separately records `herdr` and the exact named-session pane from `HERDR_ENV=1` without the historical `HERDR_MANAGED` marker.
-The public upstream reference at `33503ab33737b76d1ec7d891b95d44ce020a1579` was inspected for selection mechanics; its existing marker order agrees with the retained Multplx precedence, and no source was imported.
-
-Authenticated Codex CLI 0.162.1 subsequently ran five isolated project primaries and ten actual managed workers in the guarded Herdr session, with no explicit backend-selection flag.
-Native turn contexts verify `gpt-6-luna` with high effort for all fifteen sessions, while process bindings identify the exact lab session/panes and distinct operational homes.
-Budget and habit used integrated source `ef6cb15`; the later three used final integrated code `77a449d407f91f8e40249a31b9f7f340030dc14b` from a separate immutable sandbox installation.
-These integrated candidates include the backend changes here and separately recorded Codex readiness/idle fixes; the final candidate's naturally timed researcher completion after an ended primary turn produced an automatic native turn within a measured 7.1-second upper bound.
-That provider wake observation belongs to the integrated supervision evidence, not to the inert backend fixtures above.
-The native trial ledger, exact binary hashes and full rollouts remain under `/tmp/multplx-herdr-five-rerun-20261014/evidence`; the user's default session and global installed runtime were preserved.
+The October 2026 nested-terminal trials used a backend that has since been removed.
+Their original results remain in this page's history at `49d2ab6`.
+For present behavior use [CLI runtime selection](../configuration.md#runtime-backend-configbackend--mx_backend).
 
 ## Codex shared hook consent verification - 2026-10-08
 
@@ -676,103 +440,10 @@ The evidence retains exact native item IDs, canonical event IDs, command results
 No private operational state, historical lab queue, provider credentials, or global runtime was changed.
 Native notification text now labels its sequence/revision keys as internal and directs callers to `mx wake list --unfinished` for stable `event_id` arguments, preserving the legacy drain row format.
 
-## macOS MCP session evidence - 2026-12-13
+## Retired Mac frontend evidence
 
-The Mac app distinguishes saved provider configuration, tool registration and a provider-confirmed connection.
-A primary session's observation cannot establish a worker's connection, even for a matching name and provider.
-Neither discovery nor registration grants approval or completes a provider login.
-
-### Codex
-
-[Codex app server](https://developers.openai.com/codex/app-server/) supports thread-bound discovery, startup notifications and configuration reload.
-The client uses the existing verified chat connection and the active thread ID for each page of `mcpServerStatus/list`.
-It requests tools and authentication metadata without resources and keeps only filtered names and local status text.
-It checks the current chat owner and workspace, drops stale replies and never retries with an unscoped query.
-The minimum supported version for this read is [0.162.1](https://github.com/openai/codex/blob/rust-v0.162.1/codex-rs/app-server-protocol/schema/typescript/v2/ListMcpServerStatusParams.ts).
-The [0.174.0 response](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/app-server-protocol/schema/typescript/v2/McpServerStatus.ts) includes the current runtime state.
-When the state is unavailable, a cached catalog alone cannot confirm a live connection.
-Older responses that omit the runtime state can report initialization through server capabilities.
-The client handles startup and login events for the verified thread and discards observations on disconnect.
-
-After a confirmed edit targeting the active Codex profile, `config/mcpServer/reload` asks Codex to refresh all loaded threads on that app server.
-The same operation is available on request in Settings.
-An acknowledgement means Codex accepted the reload.
-It does not guarantee that every server started, or affect independent app servers and terminal processes.
-
-The [Codex fixture](../../macos/Tests/Fixtures/codex-mcp.py) ran with Codex CLI 0.174.0, a disposable home, an ephemeral thread and a [local stdio server](../../macos/Tests/Fixtures/mcp-stdio.py).
-The test added a server on disk, reloaded, observed `connected` and `fixture_search` on three successive reads, removed the server and checked the empty catalog after another reload.
-The first read observed two server process starts and the next two observed no additional starts.
-No model turn or authenticated remote server was involved.
-
-### Pi and other terminals
-
-The [Pi extension API](https://pi.dev/docs/latest/extensions) exposes registered tools and can register or unregister an extension's own MCP servers during a session.
-A trusted primary Pi session returns names of visible tools in MCP namespaces over its verified native controls socket.
-These names describe registration only.
-A newly added server can be registered while idle if its name and revision match the Multplx ownership record and both the profile and entry fingerprints match.
-The socket never accepts executable configuration.
-Only a matching registration made by this extension can be unregistered through it.
-Pi's [MCP settings](https://pi.dev/docs/latest/mcp) can take precedence, and other changes require `/reload` in Pi or a new launch.
-The [Pi fixture](../../macos/Tests/Fixtures/pi-native-controls.py) passed with Pi 1.9.0 and `MX_MAC_PI_MCP_FIXTURE=1`.
-The test read the configured server's advertised tool, rejected a stale token and a stale installation revision, registered a second local server in the same session and observed its tool appear.
-It refused premature removal, then unregistered only that second server and observed its tool disappear.
-This fixture supplies synthetic ownership records and makes no model request.
-The native Pi API does not expose connection health through the tool catalog.
-
-The installed Claude Code and Cursor Agent MCP command help exposed standalone inventory commands.
-A standalone probe can establish an independent connection and cannot establish the state of a running terminal session.
-MCP Settings issues no such probes and sends no terminal keystrokes.
-Managed worker and coordinator terminals without a verified provider control channel may need to be reopened before changes take effect.
-
-## macOS native provider controls - 2026-12-09
-
-The installed Claude Code 2.1.332, Cursor Agent 2026.10.01-e373342, and Pi 1.9.0 executed version checks with a Finder-equivalent PATH.
-Pi ran from the local user executable directory through Homebrew Node.
-Claude Code's real isolated terminal exposed its completion menu and verified a session-only model and effort change by reopening its model picker.
-A separate Claude Agent SDK probe returned the installed provider's command and model inventory and acknowledged `setModel` under a disposable configuration with a loopback-only endpoint.
-The Mac app uses the verified live terminal for Claude settings on the tested version.
-
-The real Cursor CLI reached the normal composer with synthetic file-based credentials, a loopback-only fixture service, and native consent in a disposable workspace.
-Its completion menu listed live commands and correctly returned to an empty composer when the owned slash was erased.
-The styled tmux capture distinguished the ghost cursor text from an identical user-entered draft.
-The real ACP route created a fixture session and advertised Agent, Plan and Ask modes plus an available command update.
-The ACP fixture returned no selectable models or reasoning levels, and full authenticated ACP settings and saved-session adoption remain unverified.
-The real Cursor terminal accepted a selection from a separate two-model loopback catalog, showed the change in its footer, and identified the effective selection in a freshly opened picker.
-The Mac app uses that terminal-side feedback to confirm model changes and leaves reasoning parameters in Cursor’s own picker.
-Sandbox, Auto-review, and Run Everything status came from Cursor's exact command completions without submitting any of the commands.
-Claude’s permissions command exposed rule categories and editable rules, so permission changes stay in Claude’s console.
-
-The [Pi fixture](../../macos/Tests/Fixtures/pi-native-controls.py) verified native command discovery, stale selection refusal, effective model and thinking changes, one loopback model turn, and exact CLI resume with retained history and settings and a fresh control identity.
-Verified package installation and upgrade included the same extension bytes, and Pi loaded those bytes by project discovery only when trusted in the fixture.
-The Pi CI job pins Pi 0.81.1 and 1.9.0 for Calm checks.
-It exercises native controls on Pi 1.9.0 and verifies a trusted Pi 0.81.1 session can load the extension and continue using its terminal.
-The separate Mac app CI job checks that its bundle contains those exact extension bytes.
-The Pi fixture supplies the primary process lock and leaves existing Multplx wake and approval behavior to their established tests.
-Provider probes used disposable homes and synthetic credentials and did not request paid inference.
-
-### Managed task transcript checks, 2026-12-13
-
-Disposable homes on macOS used synthetic launch receipts and the real provider processes with isolated configuration.
-Claude Code 2.1.332 supplied a SessionStart path before a successful response was available.
-Inspection verified the resulting JSONL session and checkout with the model endpoint pointed at a closed loopback port.
-Pi 0.81.1 and 1.9.0 ran the worker extension against a local model fixture and advanced the active leaf across two turns in each session.
-Cursor Agent 2026.10.01-e373342 supplied its exact conversation and workspace root through a task plugin using the [startup fixture](../../macos/Tests/Fixtures/cursor-loopback.py).
-That fixture does not stream model responses.
-[CLI tests](../../crates/multplx-cli/tests/task_session_runtime.rs) use inert providers to verify Cursor public-event projection, thought exclusion, nested ownership and stale or mismatched receipts.
-
-### Guarded primary terminal messages, 2026-12-13
-
-`mx send --workspace-primary HOME` accepts a message for a selected Claude or Cursor primary session.
-It verifies the home, live primary owner and generation, provider activity, tmux socket, pane and foreground process before writing.
-Only an idle, empty prompt and ordinary single-line text that fits within 512 bytes and the visible prompt width qualify for a paste.
-The CLI checks the entire staged text and session identity again before pressing Enter.
-A `manual` result means no input was attempted.
-An `uncertain` result can mean a draft was staged or a message was sent, so never retry automatically.
-A `submitted` result requires a new matching terminal echo in the same session.
-The app still needs the corresponding public prompt record to confirm the message.
-
-Disposable macOS sessions used synthetic launch receipts and credentials, with Claude Code 2.1.332 pointed at a closed loopback port and Cursor Agent 2026.10.01-e373342 using the [startup fixture](../../macos/Tests/Fixtures/cursor-loopback.py).
-Both preserved an existing draft, echoed one literal message at an empty prompt and refused another message while busy.
-Claude's JSONL transcript contained the exact user message.
-Cursor did not produce a public prompt event while reconnecting to this fixture, so confirmation through Cursor's hook remains unverified.
-[CLI tests](../../crates/multplx-cli/tests/workspace_message.rs) exercise stale targets, a session change during paste, collapsed drafts and missing echoes with inert providers in isolated tmux sessions.
+The December 9–13, 2026 frontend trials inspected a launcher-owned Codex server, provider consoles, Pi controls and terminal-specific transcript handling.
+The old frontend used different provider profiles, startup and delivery mechanisms.
+Those observations do not qualify the new app for provider access, permission routing, terminal-based controls or recovery.
+Historical methods, fixture names, local MCP probes and limitations remain in the pre-cutover version of this record at `49d2ab6`.
+Use the [native checks](#native-mac-app) above for the replacement.

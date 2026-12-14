@@ -1,5 +1,7 @@
 # Active dashboard verification
 
+> Historical suite counts and measurements predate the [backend retirement](runtime-backends.md#retired-backend-evidence).
+
 The October 2026 repair addresses completed work mixed with active assignments, machine IDs and full worker prompts as titles, competing status badges, stale ready-PR receipts, and missing ordinary worker descendants.
 The source observations were human screenshots and supplied transcripts; private task IDs, paths and transcript contents are not reproduced here.
 All retained browser examples use synthetic portfolios, including an owned canonical fixture read by the real Rust service.

@@ -34,7 +34,7 @@ A `FAIL` does not authorize teardown, process termination, hold resolution, gate
 | `watcher-beacon` | `OK` while the home is idle or the supervision beacon is fresh, and `WARN` when in-flight task metadata exists without a fresh beacon. |
 | `orphan-worktrees` | `FAIL` when task metadata names a missing worktree; `WARN` for corrupt, retained or incomplete canonical allocations and unavailable Git inventory. |
 | `dangling-pids` | `FAIL` when a persisted task, watcher, away-mode, or sub-supervisor PID is dead, reused, or missing its required identity. |
-| `stateless-sessions` | Uses the recorded tmux, Herdr, or cmux backend without starting a session; `FAIL` distinguishes an absent recorded endpoint from an unreadable or unsupported observation and retains failure details. Records without a target are skipped. |
+| `stateless-sessions` | Checks recorded tmux or cmux targets without starting sessions and distinguishes missing endpoints from unreadable or unsupported observations. |
 | `wake-queue-orphans` | `FAIL` when a task-scoped queue row has no task metadata or a queue row is malformed, while global watcher rows remain valid without task metadata. |
 | `open-holds` | `FAIL` when the backlog is invalid or an open maintainer hold has no live task, completed decision attestation, archived report, or backlog origin. |
 | `dispatch-queue-age` | `WARN` when a valid parked request under `state/.dispatch-queue/` exceeds the configured age, and `FAIL` when a request is malformed. |

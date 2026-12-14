@@ -1,5 +1,7 @@
 # Transcript audit follow-up repairs
 
+> Historical suite counts and measurements predate the [backend retirement](runtime-backends.md#retired-backend-evidence).
+
 This repair follows the 2026-10-03 transcript audit against `15646bc6cd498b034742fcaed33fefbc45fb1df1` after PRs #52-#55 merged.
 The original transcripts and task-specific audit remain private, untracked local artifacts.
 This record contains sanitized findings and reproducible validation, without publishing conversation content.
@@ -78,7 +80,7 @@ This narrow HTTP follow-up is verified separately and included in the final host
 
 ## Evidence limits
 
-Real Herdr tests use isolated guarded labs.
+The retired Herdr tests used isolated labs.
 The long-command transport experiment explicitly binds an inert harness without provider credentials or model calls.
 Earlier presentation test passes did not establish which executable ran; owned inert executable provenance is verified only after the explicit binding follow-up described above.
 The original long-command failure was reproduced with a synthetic PATH of approximately 18 KB; the short script launches the inert worker and a repeated stable request does not launch a second worker.

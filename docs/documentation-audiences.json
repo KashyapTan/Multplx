@@ -91,7 +91,7 @@
       "target": "docs/verification/runtime-backends.md"
     },
     {
-      "source": "docs/herdr-backend.md",
+      "source": "docs/mac-app.md",
       "target": "docs/verification/runtime-backends.md"
     },
     {
@@ -275,10 +275,6 @@
     {
       "path": "docs/mx-test-portable-shards.md",
       "audience": "maintainer-verification"
-    },
-    {
-      "path": "docs/herdr-backend.md",
-      "audience": "operator-current"
     },
     {
       "path": "docs/journal-events.md",

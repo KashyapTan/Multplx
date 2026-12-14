@@ -1,5 +1,7 @@
 # Session, bootstrap, health, and snapshot verification
 
+> Historical suite counts and measurements predate the [backend retirement](runtime-backends.md#retired-backend-evidence).
+
 This is the dated Rust-port Portion 09 shadow-period record from 2026-08-12.
 Plan 13 supersedes its selector and rollback notes with the final installed Rust command boundary.
 

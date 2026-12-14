@@ -10,6 +10,10 @@ The discoverable [operational skills](../.agents/skills/) include task dispatch,
 
 ## Start here
 
+- [Multplx for Mac](mac-app.md) covers the standalone app, private host, provider limits and update recovery.
+
+## Command-line workspace
+
 - [Getting Started](getting-started.md) takes a new operator from installation to a safe first orchestrator request.
 - [Human command reference](commands.md) collects install, workspace, project, task, coordinator, workflow, dashboard and recovery commands.
 - [User guide](user-guide.md) explains practical project, task, scoped coordinator, workflow, delivery, visualization, and recovery operations.
@@ -31,10 +35,9 @@ The discoverable [operational skills](../.agents/skills/) include task dispatch,
 - [The `bin/` toolbelt](scripts.md) is a concise compatibility-path index; release-command `--help` and the named Rust modules own exact mechanics.
 - [Task journal events](journal-events.md) defines the best-effort event vocabulary used by `mx-timeline`.
 
-## Runtime backends
+## CLI runtime backends
 
 - [tmux](tmux-backend.md) is the verified reference backend and the baseline for persistent sub-agent homes.
-- [Herdr](herdr-backend.md) is an experimental agent-native backend with native state and push events.
 - [cmux](cmux-backend.md) is an experimental macOS GUI backend.
 - [Codex App](codex-app-backend.md) is not a selectable runtime backend; its page records the missing bridge and acceptance boundary.
 

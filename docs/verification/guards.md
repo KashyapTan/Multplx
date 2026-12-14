@@ -1,5 +1,7 @@
 # Guard and decision-lifecycle verification
 
+> Historical suite counts and measurements predate the [backend retirement](runtime-backends.md#retired-backend-evidence).
+
 Audience: maintainer verification.
 
 This record contains current dated, version-scoped evidence for the primary-session watcher-arm and persistent-directory guards plus the decision-hold completion gate. Its delegation-guard section is retained as explicitly superseded history.

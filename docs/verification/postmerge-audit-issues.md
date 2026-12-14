@@ -1,5 +1,7 @@
 # Post-merge audit issue log
 
+> Historical suite counts and measurements predate the [backend retirement](runtime-backends.md#retired-backend-evidence).
+
 Audited on 2026-09-28 against `5326a8eb2510590444278225ac3af6fc11026cae` on `main`.
 Scope: all twelve lean-redesign plans, their A1-A11 contracts and 39 acceptance scenarios, prerequisite implementation/evidence, the subsequent installer and terminal repairs, and the predecessor roadmap accounting.
 The [acceptance ledger](../../plans/lean_redesign/phase12-acceptance.md#post-merge-audit-2026-09-28) contains the phase-by-phase source/test mapping and exact validation results.

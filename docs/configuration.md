@@ -1,5 +1,8 @@
 # Configuration
 
+This reference covers the CLI home.
+Use [Workspace settings](mac-app.md#workspace-settings) for the standalone app.
+
 The files and environment variables used by the orchestrator and its sub-agents.
 
 [Back to the documentation index](README.md).
@@ -62,7 +65,7 @@ A supported recorded endpoint permits connection; otherwise the launcher shows t
 An unavailable attachment never authorizes a second owner.
 Recovery preserves runtime state without claiming unsupported transcript restoration.
 Harness, worker model/effort, backend and request project remain independent choices.
-Ambient tmux, Herdr and cmux identifiers pass through unless explicitly overridden by the launcher's backend option.
+Ambient tmux and cmux identifiers pass through unless explicitly overridden by the launcher's backend option.
 [Launcher verification](verification/launcher.md) records deterministic, terminal and real-provider evidence separately.
 
 ## Managed skills
@@ -143,25 +146,27 @@ Build the runtime with `cargo build --release --workspace --locked` when running
 ## Runtime backend (config/backend / MX_BACKEND)
 
 For spawn-capable adapters, the runtime session-provider backend controls where task windows/endpoints are created, captured, sent to, watched, and killed.
-`tmux` is the verified reference backend (see [`docs/tmux-backend.md`](tmux-backend.md)); `herdr` and `cmux` are experimental spawn backends (see [`docs/herdr-backend.md`](herdr-backend.md) and [`docs/cmux-backend.md`](cmux-backend.md)).
-The [built-in Git allocation owner](worktrees.md) supplies exact working paths to tmux, Herdr and cmux.
-New spawns choose the backend in this order: an explicit `--backend` flag the orchestrator passes when it spawns a task, then `MX_BACKEND`, then the first non-empty line of local gitignored `config/backend`, then runtime auto-detection from `$TMUX`, `HERDR_ENV=1`, or cmux runtime signals, then default `tmux`.
+[tmux](tmux-backend.md) is the reference CLI backend.
+[cmux](cmux-backend.md) is experimental and available on macOS.
+The [built-in Git allocation owner](worktrees.md) supplies exact working paths to tmux and cmux.
+New spawns check `--backend`, then `MX_BACKEND`, then the first non-empty line of local gitignored `config/backend`.
+If none selects a backend, detection checks the environment and defaults to tmux.
 The value `auto` in `MX_BACKEND` or `config/backend` leaves selection to the next source in that order.
 Bootstrap diagnostics use the same resolver as task spawn, so dependency checks follow the selected runtime.
-If more than one runtime marker is present, detection resolves innermost-first: `$TMUX` is checked before `HERDR_ENV=1`, which is checked before cmux's primary `CMUX_WORKSPACE_ID` marker and its documented fallback signals - tmux or herdr started from inside a cmux terminal is the innermost, currently-executing layer, while cmux itself (a terminal application, not a nestable multiplexer) is always checked last.
+Detection checks `$TMUX` before cmux's `CMUX_WORKSPACE_ID` and documented fallback signals.
 See [`docs/cmux-backend.md`](cmux-backend.md#runtime-detection) for why cmux can be selected when `CMUX_WORKSPACE_ID` is absent.
-Auto-detected herdr or cmux prints a stderr notice naming `config/backend` and `--backend tmux` as opt-outs; auto-detected tmux stays silent to preserve existing default behavior.
-Any value other than `tmux`, `herdr`, or `cmux` is rejected until another adapter is implemented and verified.
-`mx-spawn.sh` accepts `tmux`, `herdr`, and `cmux` for implementation and research tasks; `backend=cmux` still refuses `--persistent` and its legacy `--daemon` alias until persistent-sub-agent launch semantics are designed.
+Auto-detected cmux prints a notice explaining how to select tmux.
+Unknown adapters are rejected.
+A task recorded under a retired backend remains unresolved until its ownership and work have been reconciled.
+Use tmux for persistent workers.
+cmux refuses `--persistent` and the legacy `--daemon` alias.
 `codex-app` is not an accepted runtime backend yet; [`docs/codex-app-backend.md`](codex-app-backend.md) owns the Codex App boundary.
 The session-start persistent-sub-agent liveness sweep uses the recovery-grade `mx_backend_agent_state` classifier where verified.
 The comment above that function in `bin/mx-backend.sh` is the single owner of its detailed state contract and recovery authorization.
 The compatibility helper `mx_backend_agent_alive` continues to collapse those detailed results to `alive`, `dead`, or `unknown` for older callers.
-A herdr spawn additionally version-gates against the installed `herdr` binary's protocol and requires `jq`, refusing loudly on an incompatible or missing installation.
 A cmux spawn additionally version-gates against the installed `cmux` binary's version, requires `jq`, and requires the control socket to be reachable and accessible (see [`docs/cmux-backend.md`](cmux-backend.md) "Setup" for the one-time socket-access configuration this needs; Automation mode is the recommended socket control mode, with Password mode supported via `config/cmux-socket-password`), refusing loudly and non-retryably on a `cmuxOnly`/unauthenticated socket.
 A backend spawn refusal from a missing dependency, version gate, or unauthenticated socket is terminal for that selected backend; the orchestrator surfaces it as a blocker instead of silently retrying another backend.
 Task meta records `backend=` only for a non-default backend; an absent `backend=` means `tmux`, preserving existing default-path meta files.
-A herdr task additionally records `herdr_session=`, `herdr_workspace_id=`, `herdr_tab_id=`, and `herdr_pane_id=`.
 A cmux task additionally records `cmux_workspace_id=` and `cmux_surface_id=`.
 Task selectors for `mx-peek.sh`, `mx-send.sh`, and `mx-actor-state.sh` resolve centrally through `mx_backend_resolve_selector`.
 A selector containing `:` is passed through as an explicit backend endpoint escape hatch.
@@ -170,15 +175,6 @@ A metadata-routed selector returns the recorded backend target (`window=`), and 
 Only metadata-routed task selectors carry persistent-home-marker and Codex-harness context; explicit endpoint escape hatches do not.
 These five sentences are the single owner of the task-selector vocabulary; backend guides and other documents point here instead of restating the resolution order.
 `mx-teardown.sh <id>` takes a task id directly and uses the same recorded backend target fields after loading `state/<id>.meta`.
-By default, fresh Herdr Git tasks share a repository workspace across linked worktrees, standing homes and nested workers within their validated root operational context.
-The primary conversation remains a separate control workspace, and repository-free tasks retain home-based placement.
-Local gitignored `config/herdr-workspace-layout` accepts `repository` (default) or `home` (explicit legacy layout); invalid values refuse launches.
-The optional local `config/herdr-presentation-spaces` presence flag enables disposable single-task projection for repository-free tasks or explicit `home` layout.
-Default repository grouping takes precedence for fresh Git tasks, while existing exact endpoint recovery preserves placement.
-[The Herdr backend guide](herdr-backend.md#watching-and-task-containers) owns binding, concurrency, focus and cleanup safety; [Optional presentation spaces](herdr-backend.md#optional-presentation-spaces) owns the legacy projection contract.
-The flag is default-off and inherited into persistent-sub-agent homes under the primary-authoritative contract owned by [inherited configuration](configuration.md#persistent-home-inheritance).
-For normal herdr operations, `HERDR_SESSION` selects the named session, but destructive test cleanup must not rely on `HERDR_SESSION` alone.
-Use the explicit guarded cleanup path described in [`docs/herdr-backend.md`](herdr-backend.md) instead of `herdr server stop`.
 cmux has no session layer at all - one workspace per task, in whatever cmux window is open - and its socket password (when configured) is read from local, gitignored `config/cmux-socket-password` under the effective config directory, never committed.
 The caller-facing label remains `mx-<id>`, but the actual cmux workspace title is scoped by the active `MX_HOME` readable label plus a short hash of the resolved `MX_ROOT` path as `mx-<home-label>-<id>`.
 Test cleanup must use the guarded path in [`docs/cmux-backend.md`](cmux-backend.md#current-operation-and-safety), never enumerate-and-close every workspace.
@@ -187,11 +183,9 @@ The `config/backend` file is not inherited by persistent-sub-agent homes.
 ## Away-mode supervisor backend (MX_SUPERVISOR_BACKEND / MX_SUPERVISOR_TARGET)
 
 The `/afk` service daemon injects escalation digests into the orchestrator's own pane independently of where new task endpoints are spawned.
-It currently supports only `tmux` and `herdr` supervisor panes.
-Set `MX_SUPERVISOR_BACKEND=tmux|herdr` and `MX_SUPERVISOR_TARGET=<target>` to override both axes explicitly; for herdr the target is `"<session>:<pane-id>"`.
-Without overrides, backend detection uses `$TMUX_PANE` first, then `HERDR_ENV=1` with `HERDR_PANE_ID`, then falls back to `tmux`.
-That keeps a tmux pane nested inside herdr on the tmux transport, matching the runtime backend's innermost-first rule.
-Target detection uses `MX_SUPERVISOR_TARGET`, then `$TMUX_PANE`, then `"${HERDR_SESSION:-default}:${HERDR_PANE_ID}"` under herdr, then the legacy `broker:0` tmux fallback with a warning.
+Only tmux supervisor panes are supported.
+Use `MX_SUPERVISOR_BACKEND=tmux` and `MX_SUPERVISOR_TARGET=<target>` to override detection.
+Target detection uses `MX_SUPERVISOR_TARGET`, then `$TMUX_PANE`, then the legacy `broker:0` fallback with a warning.
 Selecting any other supervisor backend, including `cmux`, refuses when the service daemon starts instead of trying tmux injection primitives against a non-tmux pane.
 
 ## Away-mode wedge alarm channels (config/wedge-alarm)
@@ -200,7 +194,8 @@ When away-mode injection wedges past `MX_MAX_DEFER_SECS`, the sub-supervisor rai
 Beyond the durable `state/.subsuper-inject-wedged` marker and the tmux status-line flash, it attempts a configured backend-independent active alert that can reach the human even when every pane and its backend status-line is unreadable.
 `config/wedge-alarm` (local, gitignored) lists channel directives, one per non-empty, non-comment line; every listed non-`off` channel fires, best-effort.
 `MX_WEDGE_ALARM_CHANNEL` overrides the file with a single directive.
-Directives are `off` (a position-independent kill switch that disables every active alert), `auto`/`default`, `herdr` (herdr UI notification), and `command:<cmd>` (run `<cmd>` via `sh -c`, summary on `$1` and stdin).
+The `off` directive disables all active alerts.
+Use `auto` or `default` for default behavior, or `command:<cmd>` to run a trusted command with the summary as `$1` and on standard input.
 An absent file means `auto`: no platform has a built-in OS channel, so the durable marker is the only signal until a channel is configured; the alarm fires at most once per max-defer window after a genuine wedge.
 A missing or failing channel logs and falls through to the next, never crashing the service daemon.
 See [`verification/supervision.md`](verification/supervision.md#wedge-alarm-channels) for active evidence and [`examples/wedge-alarm`](examples/wedge-alarm) for a copyable config.
@@ -215,7 +210,7 @@ The reviewed branch may supply cosmetic fields, but its commands are inert unles
 The Multplx default keeps repository commands empty, relies on the optional pipeline's focused fallback validation, and keeps evidence in private `state/<id>.gate/` records rather than the branch.
 It must not set `commands.test` to a complete `tests/*.test.sh` walk or `bin/mx-test-run.sh --all`.
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for the Multplx-specific local test policy and entry points.
-Portable shard evidence and coverage rules are in [mx-test-portable-shards.md](mx-test-portable-shards.md); [herdr-backend.md](herdr-backend.md#destructive-lab-safety) owns the real-Herdr lane's isolation boundary, and [runtime-backends.md](verification/runtime-backends.md#herdr) owns active evidence.
+[Portable shard evidence](mx-test-portable-shards.md) explains the current test lanes.
 
 ## Maintainer Preferences (data/maintainer.md / data/maintainer-shared.md)
 
@@ -274,7 +269,6 @@ When `MX_HOME` is unset, it also behaves as the old whole-root override.
 `bin/mx-send.sh` is intentionally stricter than that general fallback: it requires `MX_HOME` to be set before resolving a target, so operator steers cannot silently resolve against the wrong home.
 `MX_STATE_OVERRIDE`, `MX_DATA_OVERRIDE`, `MX_PROJECTS_OVERRIDE`, and `MX_CONFIG_OVERRIDE` override individual operational directories for tests and specialized harness setup.
 Scoped parent routing accepts a root state override outside its home only while a live watcher lock proves the exact root home and process identity; accepted child facts remain queued when that proof is unavailable.
-For Herdr, `MX_HOME` determines legacy/control workspace labels; repository task grouping uses the canonical root admission context and Git common-directory identity.
 For the cmux backend, `MX_CONFIG_OVERRIDE` overrides where `config/cmux-socket-password` is read from, while `MX_HOME` determines the default config path and readable home prefix embedded in workspace titles.
 The full cmux home label also includes a short hash of the resolved `MX_ROOT` path, and there is no per-home container split.
 
@@ -513,10 +507,11 @@ Authentication, repeat-safe publication and the human-only merge boundary are do
 The in-repo vplan module covers explicitly requested rich-review operations and validates its vendored assets lazily when created, reviewed or explicitly self-checked.
 Backlog mutations and dispatch capacity are owned by the repository's typed backlog and headroom modules behind their existing shell entry points.
 The per-backend delta is required only for the backend resolved from `MX_BACKEND`, then `config/backend`, then runtime auto-detection, then default `tmux`, so a home is never told to install a tool an inactive backend or feature would need.
-That delta is owned in code by `mx_backend_required_tools` in `bin/mx-backend.sh`: the resolved backend's own session-provider CLI (`tmux`, `herdr`, or `cmux`) plus the compatibility `jq` requirement for the JSON-emitting experimental adapters (`herdr`, `cmux`).
+The selected backend requires its own provider executable.
+cmux additionally requires `jq`.
 Backend tool availability uses the adapter's own executable resolver, so bootstrap and spawn agree on supported non-`PATH` locations such as cmux's bundled CLI.
 An unknown resolved backend emits `BACKEND_INVALID` and blocks dispatch instead of silently dropping its dependency delta or falling back to tmux.
-A Herdr or cmux home is therefore never told `tmux` is missing; every supported backend uses built-in worktree acquisition.
+A cmux home uses the shared worktree owner without requiring tmux.
 Bootstrap validates canonical dispatch profiles and the legacy alias in the Rust owner; `jq` remains part of the current general toolchain.
 Bootstrap self-checks that `bin/mx-headroom.sh --json` succeeds and emits valid JSON.
 An unreadable running-agent count or malformed configured concurrency budget reports `HEADROOM_INVALID` and blocks dispatch.
@@ -539,7 +534,7 @@ When a running home advances and its loaded instruction surface (`AGENTS.md`, `b
 If that send fails, bootstrap keeps an idempotent retry marker and emits `NUDGE_AGENTS:` with the failure reason.
 The same bootstrap run emits `AGENT_LIVENESS:` only when a registered persistent sub-agent is skipped or its relaunch fails; already-live and successfully relaunched persistent sub-agents are handled silently.
 For a mid-session inherited local-material edit where tracked-file sync is not needed, run `bin/mx-config-push.sh`.
-It uses the same live persistent-sub-agent discovery and propagation helper as bootstrap, prints each live home's `actor-dispatch.json`, `actor-harness`, `backlog-backend`, `herdr-presentation-spaces`, and `data/maintainer-shared.md` result as `pushed`, `unchanged`, `skipped`, or `error`, and exits non-zero for real propagation errors or config-reread send failures.
+It uses the same live persistent-sub-agent discovery and propagation helper as bootstrap, prints each live home's `actor-dispatch.json`, `actor-harness`, `backlog-backend`, and `data/maintainer-shared.md` result as `pushed`, `unchanged`, `skipped`, or `error`, and exits non-zero for real propagation errors or config-reread send failures.
 When an allowlisted config item changes for an already-running home, it sends the literal-content reread pointer described in [inherited configuration](configuration.md#persistent-home-inheritance); unchanged allowlisted config sends no pointer unless a previous delivery is pending.
 The locked bootstrap inheritance pass uses the same per-home changed-set and reread path for already-running homes; see `daemon-provisioning` for the compatibility contract owner.
 That live discovery starts from `state/*.meta` records with `kind=daemon`; the selected registry (`data/agents.md`, or an existing `data/daemons.md` layout) only backfills `home=` for older or incomplete meta records.
@@ -557,15 +552,7 @@ MX_DATA_OVERRIDE=        # alternate data dir, mainly for tests
 MX_PROJECTS_OVERRIDE=    # alternate projects dir, mainly for tests
 MX_CONFIG_OVERRIDE=      # alternate config dir, mainly for tests
 MX_PROC_ROOT_OVERRIDE=   # alternate /proc root for the Linux process-identity read in mx-wake-lib.sh, mainly for tests
-MX_BACKEND=             # optional runtime backend override for new spawns; tmux/herdr/cmux support implementation/research spawns, codex-app is not accepted
-HERDR_SESSION=default  # herdr-only: named session for normal backend ops; not enough for destructive cleanup (docs/herdr-backend.md)
-MX_BACKEND_HERDR_COMPOSER_LINES=20  # herdr-only: tail lines scanned by composer-state guard/fallback paths; idle-baseline submit confirmation uses agent-state
-MX_BACKEND_HERDR_IDLE_RE='^Type a message\.\.\.$'  # herdr-only: empty-composer placeholder regex after shared ghost extraction plus border and prompt stripping
-MX_BACKEND_HERDR_BARE_PROMPT_RE='^[❯›]'  # herdr-only: verified agent glyphs recognized as an UNBORDERED (bare) composer row, e.g. Claude's ❯ or Codex's ›; shell glyphs remain unknown rather than empty, and de-emphasised ghost/placeholder text reads empty through shared mx_composer_strip_ghost (docs/herdr-backend.md "Composer and injection safety")
-MX_BACKEND_HERDR_PI_COMPOSER_MAX_LINES=8  # herdr-only: maximum rows admitted between Pi's native-identity-corroborated separator pair; taller or ambiguous candidates stay unknown (docs/herdr-backend.md "Composer and injection safety")
-MX_BACKEND_HERDR_SUBMIT_POLLS=6  # herdr-only: agent-state samples spread across each Enter attempt's budget when confirming a submit (docs/herdr-backend.md "Current transport behavior")
-MX_BACKEND_HERDR_SUBMIT_MIN_SLEEP=0.6  # herdr-only: minimum per-Enter confirmation budget before polling agent-state after an idle baseline
-MX_BACKEND_CMUX_COMPOSER_LINES=20  # cmux-only: tail lines scanned to locate the composer row for submit verification
+MX_BACKEND=             # CLI spawn backend override, tmux or cmux
 MX_BACKEND_CMUX_IDLE_RE='^Type a message\.\.\.$'  # cmux-only: empty-composer placeholder regex after border/prompt stripping
 CMUX_SOCKET_PASSWORD=   # cmux-only: socket password fallback when config/cmux-socket-password is absent (docs/cmux-backend.md)
 MX_SESSION_START_STATUS_TAIL=5   # state/*.status lines printed per task in the session-start digest
@@ -619,20 +606,20 @@ MX_SYSTEM_SYNC_PACKED_REFS_LOCK_RETRY_WAIT_SECS=1 # seconds mx-system-sync.sh wa
 MX_SYSTEM_SYNC_PACKED_REFS_LOCK_AGE_SECS=30       # min mtime age before mx-system-sync.sh treats a leftover packed-refs.lock as provably stale
 MX_BUSY_REGEX='esc (to )?interrupt|Working\.\.\.|Ctrl\+c:cancel'   # busy-pane signatures, shared by watcher, mx-actor-state pane fallback, and tmux helper
 MX_COMPOSER_IDLE_RE=    # optional empty-composer regex, applied after ghost and border stripping
-MX_COMPOSER_GHOST_LUMA_MAX=128   # system-wide: max perceived luminance (0.299R+0.587G+0.114B, 0-255) for a TRUECOLOR foreground to count as de-emphasised ghost/placeholder text and be stripped; dim/faint (SGR 2) is stripped regardless. Assumes a dark terminal theme (bin/mx-composer-lib.sh's mx_composer_strip_ghost, shared by the tmux and herdr composer readers)
+MX_COMPOSER_GHOST_LUMA_MAX=128   # Dark-theme luminance threshold for de-emphasized truecolor composer text
 MX_SEND_RETRIES=3       # mx-send Enter-retry attempts after typing the line once
 MX_SEND_SLEEP=0.4       # seconds between mx-send submit checks
 MX_SEND_SETTLE=1        # seconds mx-send waits after a successful text submit; 0 disables
 MX_PENDING_REPLY_GRACE_SECS=120   # seconds after marked-request delivery before a completed turn without a correlated parent report is eligible for its one recovery repost
 # service daemon (bin/mx-supervise-daemon.sh); presence-gated via /afk
-MX_SUPERVISOR_BACKEND=             # optional supervisor pane backend override; tmux/herdr only, otherwise detects $TMUX_PANE then HERDR_ENV/HERDR_PANE_ID before tmux fallback
-MX_SUPERVISOR_TARGET=              # optional supervisor pane target override; tmux target or herdr <session>:<pane-id>, otherwise auto-detected
+MX_SUPERVISOR_BACKEND=             # tmux only
+MX_SUPERVISOR_TARGET=              # explicit tmux target, otherwise auto-detected
 MX_INJECT_SKIP=heartbeat           # |-prefixes force-self-handled bypassing classification; empty disables
 MX_ESCALATE_BATCH_SECS=90          # buffer window for batched escalation digests; 0 = flush immediately
 MX_MAX_DEFER_SECS=300              # max buffered escalation age before retry plus wedge alarm; 0 disables
-MX_WEDGE_ALARM_CHANNEL=            # override config/wedge-alarm with one active-alert directive for the wedge alarm; off|auto|herdr|command:<cmd>; absent = auto (no built-in channel; the durable marker is the only signal)
-MX_WEDGE_ALARM_EXEC=              # notifier seam: route every channel (herdr, command:) through this command as `<cmd> <channel> <summary>`; "discard" fires nothing; unset in production; the service daemon defaults it to "discard" when sourced so no test posts a real notification
-MX_WEDGE_ALARM_TIMEOUT_SECS=10    # maximum seconds for each herdr, override, or command: notifier before its watchdog terminates it and continues to the next channel; invalid or zero values use 10
+MX_WEDGE_ALARM_CHANNEL=            # Use off, auto or command:<cmd> to override config/wedge-alarm
+MX_WEDGE_ALARM_EXEC=              # Leave unset in production, use discard to suppress test alerts
+MX_WEDGE_ALARM_TIMEOUT_SECS=10    # Per-notifier limit, defaulting to 10 on zero or invalid input
 MX_INJECT_FAIL_SLEEP=30            # seconds to back off when the supervisor pane is unavailable
 MX_INJECT_CONFIRM_RETRIES=3        # service-daemon Enter-retry attempts after typing a digest once
 MX_INJECT_CONFIRM_SLEEP=0.5        # seconds between service-daemon submit checks
@@ -662,7 +649,7 @@ The shared staleness proof lives in `multplx-core`; the Rust teardown and system
 ## Persistent-home inheritance
 
 The [inheritance module](../crates/multplx-domain/src/inheritance.rs) owns the allowlist, byte validation, per-home lock and generation publication.
-The current allowlist contains `config/models.json`, `config/subagent-dispatch.json`, `config/subagent-harness`, `config/standing-agent-harness`, `config/persistent-subagent-harness`, the legacy `config/actor-dispatch.json` and `config/actor-harness` aliases, `config/backlog-backend`, `config/herdr-presentation-spaces`, `config/herdr-workspace-layout` and `data/maintainer-shared.md`.
+The current allowlist contains `config/models.json`, `config/subagent-dispatch.json`, `config/subagent-harness`, `config/standing-agent-harness`, `config/persistent-subagent-harness`, the legacy `config/actor-dispatch.json` and `config/actor-harness` aliases, `config/backlog-backend`, and `data/maintainer-shared.md`.
 `config/daemon-harness` and `data/learnings.md` remain home-local.
 An inherited literal `default` harness resolves against the child's own harness, not the parent's effective choice.
 Shared preference copies are read-only in children; divergent bytes are quarantined before replacement and are never copied back to the parent.
@@ -681,7 +668,10 @@ New managed homes use `.mx-agent-home`, `data/agents.md`, and `config/standing-a
 
 Canonical and historical identity markers must contain the same exact ID after trimming surrounding whitespace. Internal whitespace, empty IDs, linked files and conflicting IDs refuse use. This tightens the historical whitespace-stripping reader; `wor ker` never identifies `worker`. Route registries with differing bytes refuse reads, and two registry copies refuse mutation even when equal. Keep the original files and pending seed journals for reconciliation; do not delete either copy or copy routes by hand. There is no supported automatic layout-consolidation operation in this release. An operator must resolve the duplicate-layout condition before using a writer; `mx-home-seed.sh validate` checks the selected route ownership without migrating a home.
 
-Existing Herdr and cmux containers are adopted only through the exact historical label for the same resolved home and agent identity. New containers receive current labels. Pi writes `multplx-*` presentation keys; historical presentation entries and already-installed patch guards remain readable without rewriting transcripts. Versioned `kind=daemon` projections, historical migration inputs, compatibility filenames and past verification evidence are retained as data, not agent roles or approval ranks.
+Existing cmux containers require an exact historical label for the same resolved home and agent identity.
+New containers receive current labels.
+Pi writes `multplx-*` presentation keys and retains historical entries without rewriting transcripts.
+Compatibility filenames and previous verification records remain historical data.
 
 `bin/mx-operator-override.sh` is the current human policy-exception command, with `--operator-words` for an exact grant or denial. The historical command and `--maintainer-words` remain aliases for the same single-use, state-bound store; passing both word options is rejected. Stored `maintainer-overrides` paths, human preference filenames and typed human-hold values remain compatibility data. This naming change grants no agent merge authority and creates no new approval rank.
 

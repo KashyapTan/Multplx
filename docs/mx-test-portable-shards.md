@@ -11,11 +11,10 @@ Unknown or newly added scripts receive a conservative one-second estimate until 
 | `portable-parallel-1` | Generated half of portable scheduler pool | `--jobs auto` with resource conflicts |
 | `portable-parallel-2` | Generated complementary half | `--jobs auto` with resource conflicts |
 | `portable-serial` | `global` and live-harness opt-in owners | Same scheduler, where `global` overlaps nothing |
-| `real-herdr-gated` | Real Herdr family | Dedicated owned lab lane, serial |
 
-The portable scheduler pool excludes the real-Herdr family, live-harness owners, and global self-contracts.
+The portable scheduler pool excludes live harnesses and global self-contracts.
 The resource scheduler may overlap disjoint scripts inside either generated shard.
-Scripts sharing `herdr-session`, `tmux-server`, `watcher-process`, `process-signal`, `cmux-app`, or another declared resource never overlap.
+Scripts sharing `tmux-server`, `watcher-process`, `process-signal`, `cmux-app`, or another declared resource never overlap.
 
 ## Generation
 
@@ -39,7 +38,7 @@ Do not maintain a second hand-written shard list.
 
 1. Every `tests/*.test.sh` path has exactly one explicit resource declaration.
 2. The two generated accelerated shards are disjoint and equal the portable scheduler pool.
-3. The accelerated shards, global/live remainder, and real-Herdr family are pairwise disjoint.
+3. Both accelerated shards and the serial remainder are pairwise disjoint.
 4. Their union equals the complete inventory exactly once.
 
 CI runs this guard before behavior jobs.
@@ -56,5 +55,4 @@ The performance owner and accepted run history are in [mx-test-performance.md](m
 CI timeouts are failure tripwires rather than expected healthy durations.
 The portable accelerated jobs retain a fifteen-minute tripwire.
 The global/live remainder retains a twenty-minute tripwire until three green main-branch measurements justify lowering it.
-The dedicated real-Herdr lane retains its forty-minute tripwire.
 Tripwire adjustments do not replace performance fixes; retries, new skips, and reduced fault matrices are not acceptable performance strategies.

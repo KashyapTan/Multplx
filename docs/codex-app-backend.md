@@ -19,7 +19,7 @@ A visible thread that cannot report into Multplx's normal lifecycle is not a com
 
 ## Current blocker
 
-Multplx backend scripts are shell entry points and can call tmux, Herdr, and cmux directly.
+Multplx backend scripts are shell entry points and can call tmux and cmux directly.
 Codex Desktop host tools are available to a Desktop conversation, not to arbitrary Multplx subprocesses.
 The missing component is a Codex Desktop-supported shell-callable transport, not another local ledger.
 

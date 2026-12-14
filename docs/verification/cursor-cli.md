@@ -92,7 +92,7 @@ Using Cursor would therefore risk loading target rules or hooks into a gate sess
 
 `tests/mx-cursor-adapter.test.sh` covers launcher capture, alias safety, sandbox enforcement, refused blanket modes, hook translation, stop bounds, spawn profile axes, turn-end plugin isolation, composer detection, and busy detection.
 `MX_CURSOR_LIVE_TESTS=1 tests/mx-cursor-live-e2e.test.sh` rechecks installed executable, authentication, version, and CLI surface without remote writes or user-config mutation.
-The full Multplx suite keeps Claude, Codex, Pi, tmux, Herdr, and cmux default paths under their existing regression coverage.
+The full Multplx suite keeps Claude, Codex, Pi, tmux and cmux default paths under their existing regression coverage.
 
 ## Worker permission-hook protocol recheck, 2026-10-14
 

@@ -69,7 +69,8 @@ An unavailable attachment route is reported rather than replaced with another ma
 
 ## Configure models, usage, MCP and skills
 
-These commands share the settings used by the [Mac app](mac-app.md#workspace-settings).
+These commands manage CLI settings.
+The [Mac app](mac-app.md#workspace-settings) keeps separate provider profiles.
 Run them from any folder with the installed launcher.
 
 | Command | Purpose |

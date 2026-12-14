@@ -1,5 +1,7 @@
 # Review, delivery, and PR-security verification
 
+> Historical suite counts and measurements predate the [backend retirement](runtime-backends.md#retired-backend-evidence).
+
 This historical record covers Rust-port Portion 11 on 2026-08-12.
 Its approval and credential-suppression assertions are superseded by [Lean Phase 06 evidence](../../plans/lean_redesign/phase06-implementation.md); the original results below remain historical evidence.
 

@@ -1,5 +1,7 @@
 # Decision, override, and workflow verification
 
+> Historical suite counts and measurements predate the [backend retirement](runtime-backends.md#retired-backend-evidence).
+
 This record covers Rust-port Portion 10 on 2026-08-12.
 
 The production entry points route directly to Rust authority and workflow owners.

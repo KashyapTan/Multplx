@@ -1,5 +1,8 @@
 # Multplx test performance
 
+Historical script counts, removed backends and old lane names describe their original measurements.
+Use [the current lane map](mx-test-portable-shards.md) for present coverage.
+
 This is the maintainer-verification owner for the Plan 6.5 baseline, targets, reproduction commands, and latest accepted proof.
 The runner owns execution and machine-readable timing.
 This document records evidence and does not redefine scheduler behavior.
@@ -105,7 +108,7 @@ Re-run the resource proof:
 target/release/mx test-isolation-proof --jobs 4 --repeats 2 --json /tmp/mx-isolation-proof.json
 ```
 
-The accepted local runs used Herdr 0.7.4 with the same headless default-session precondition as the required CI lane.
+The accepted measurements used a historical backend that has since been retired.
 Each run verified that no `mx-lab-*` session survived and stopped only the default server process started for that run.
 
 ## Accepted proof
