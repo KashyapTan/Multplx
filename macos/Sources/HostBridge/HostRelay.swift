@@ -8,6 +8,17 @@ struct Wire: Decodable {
     let type: String?
     let cursor: UInt64?
     let owner_id: String?
+    struct Owner: Decodable {
+        let owner_id: String
+    }
+    let snapshot: Owner?
+    let target: Owner?
+
+    // Preserve the original request bytes. The Rust owner validates the
+    // reviewed cursor, main conversation and complete target at commit.
+    var isShutdown: Bool {
+        op == "quit" || op == "quit_confirmed" || op == "quit_for_update"
+    }
 
     static func decode(_ data: Data, request: Bool) throws -> Wire {
         guard !data.isEmpty, data.count <= limit, !data.contains(10), !data.contains(13),
@@ -54,7 +65,7 @@ final class HostRelay: @unchecked Sendable {
     typealias Reply = @Sendable (Data?) -> Void
     private struct Call {
         let size: Int
-        let quit: Bool
+        let shutdownOwner: String?
         let reply: Reply
     }
     private let launch: @Sendable () throws -> HostLaunch
@@ -67,6 +78,7 @@ final class HostRelay: @unchecked Sendable {
     private var input: FileHandle?
     private var pending = [String: Call]()
     private var bytes = 0
+    private var owner: String?
     private var closing = false
     private var shutdown: (Reply, Data)?
 
@@ -90,8 +102,10 @@ final class HostRelay: @unchecked Sendable {
                 catch { return reply(nil) }
             }
             guard let input else { return reply(nil) }
-            closing = frame.op == "quit"
-            pending[id] = Call(size: request.count, quit: closing, reply: reply)
+            if frame.isShutdown && frame.target == nil { return reply(nil) }
+            closing = frame.isShutdown
+            pending[id] = Call(size: request.count, shutdownOwner: closing ? frame.target?.owner_id : nil,
+                               reply: reply)
             bytes += request.count
             writer.async { [weak self] in
                 do { try input.write(contentsOf: request + [10]) }
@@ -152,12 +166,20 @@ final class HostRelay: @unchecked Sendable {
         }
         guard let id = frame.id, let call = pending.removeValue(forKey: id) else { return false }
         bytes -= call.size
-        if call.quit && frame.type == "receipt" {
-            // A replayed receipt alone cannot prove the live owner
-            // stopped. Do not force EOF on an otherwise healthy child.
+        if frame.type == "snapshot" { owner = frame.snapshot?.owner_id }
+        if let target = call.shutdownOwner, frame.type == "receipt" {
+            // Receipt lookup can return a prior generation's saved shutdown.
+            // Never acknowledge it or wait for the current owner to exit.
+            guard target == owner else {
+                closing = false
+                call.reply(nil)
+                return true
+            }
+            // Both saved and uncertain are terminal. Forward the original
+            // result only once this exact process exits and releases its lease.
             shutdown = (call.reply, data)
         } else {
-            if call.quit { closing = false }
+            if call.shutdownOwner != nil { closing = false }
             call.reply(data)
         }
         return true
@@ -177,6 +199,7 @@ final class HostRelay: @unchecked Sendable {
 
     private func finished(success: Bool) {
         child = nil
+        owner = nil
         lease = nil
         closing = false
         for call in pending.values { call.reply(nil) }

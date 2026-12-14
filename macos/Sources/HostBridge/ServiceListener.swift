@@ -45,9 +45,15 @@ final class Viewer: NSObject, HostRPC, @unchecked Sendable {
         else { return reply(nil) }
         let responder = XPCReply(send: reply)
         relay.exchange(request) { [weak self] data in
-            if frame.op == "hello", let data, let response = try? Wire.decode(data, request: false),
-               response.type == "snapshot" {
-                self?.lock.withLock { self?.greeted = true }
+            if let self, let data, frame.op == "hello" || frame.isShutdown,
+               let response = try? Wire.decode(data, request: false) {
+                self.lock.withLock {
+                    if frame.op == "hello", response.type == "snapshot" { self.greeted = true }
+                    if frame.isShutdown, response.type == "receipt" {
+                        self.greeted = false
+                        self.identified = false
+                    }
+                }
             }
             responder.send(data)
         }

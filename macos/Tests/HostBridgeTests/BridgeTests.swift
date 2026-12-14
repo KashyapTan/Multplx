@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import ServiceManagement
 import Testing
@@ -161,7 +162,34 @@ extension BridgeTests {
         #expect(preference.choice == .off)
     }
 
-    @Test func testRealProcessReconnectAndScopedQuit() throws {
+    // Match the Rust shutdown fixture. Update shutdown needs a known app
+    // generation even when the test host is a standalone Cargo binary.
+    private func bundledHost(_ path: String, in directory: URL) throws -> URL {
+        let contents = directory.appending(path: "Private.app/Contents")
+        let mac = contents.appending(path: "MacOS")
+        let resources = contents.appending(path: "Resources")
+        try FileManager.default.createDirectory(at: mac, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+        let host = mac.appending(path: "multplx-host")
+        try FileManager.default.copyItem(at: URL(filePath: path).resolvingSymlinksInPath(), to: host)
+        try Data("test client".utf8).write(to: mac.appending(path: "Multplx"))
+        try Data("test service".utf8).write(to: mac.appending(path: "MultplxService"))
+        var files = [String: String]()
+        for name in ["multplx-host", "MultplxService"] {
+            let data = try Data(contentsOf: mac.appending(path: name), options: .mappedIfSafe)
+            files["MacOS/" + name] = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        }
+        let manifest: [String: Any] = [
+            "identifier": "com.kashyaptan.multplx.tests", "version": "1", "build": 1, "channel": "testing",
+            "protocolMin": 1, "protocolMax": 1, "schemaMin": 1, "schemaMax": 1, "files": files
+        ]
+        try JSONSerialization.data(withJSONObject: manifest)
+            .write(to: resources.appending(path: "RuntimeManifest.json"))
+        return host
+    }
+
+    @Test(.serialized, arguments: ["quit", "quit_confirmed", "quit_for_update"])
+    func testRealProcessReconnectAndScopedQuit(operation: String) throws {
         let env = ProcessInfo.processInfo.environment
         guard let path = env["MX_TEST_PRIVATE_HOST"]
                 ?? env["MX_MAC_TEST_BUNDLE"].map({ $0 + "/Contents/MacOS/multplx-host" })
@@ -171,9 +199,9 @@ extension BridgeTests {
         let home = parent.appending(path: "Workspace")
         let mode = parent.appending(path: "Background")
         defer { try? FileManager.default.removeItem(at: parent) }
+        let executable = try bundledHost(path, in: parent)
         let relay = HostRelay(launch: {
-            HostLaunch(executable: URL(filePath: path).resolvingSymlinksInPath(),
-                       home: home, lease: try ModeLock(mode))
+            HostLaunch(executable: executable, home: home, lease: try ModeLock(mode))
         }, changed: { _, _ in }, lost: {})
         // Exercise real NSXPC serialization and lifetime without registering
         // anything. Anonymous endpoints do not prove distribution signatures.
@@ -195,21 +223,24 @@ extension BridgeTests {
             remote.identify(proof) { result.send($0) }
             return try result.wait()
         }
-        func exchange(_ remote: HostRPC, _ op: String, target: [String: Any]? = nil) throws -> Data? {
-            var body: [String: Any] = ["id": UUID().uuidString, "v": 1, "op": op]
+        func exchange(_ remote: HostRPC, _ op: String, target: [String: Any]? = nil,
+                      cursor: UInt64? = nil, id: String = UUID().uuidString) throws -> Data? {
+            var body: [String: Any] = ["id": id, "v": 1, "op": op]
             body["target"] = target
+            body["cursor"] = cursor
             let bytes = try JSONSerialization.data(withJSONObject: body)
             let result = Answer<Data?>()
             remote.exchange(bytes) { result.send($0) }
             return try result.wait()
         }
-        func hello(_ remote: HostRPC) throws -> [String: Any] {
+        func hello(_ remote: HostRPC) throws -> (target: [String: Any], cursor: UInt64?) {
             guard let data = try exchange(remote, "hello"),
                   let object = try JSONSerialization.jsonObject(with: Wire.present(data)) as? [String: Any],
                   let snapshot = object["snapshot"] as? [String: Any],
                   let agents = snapshot["agents"] as? [[String: Any]],
-                  let target = agents.first?["target"] as? [String: Any] else { throw BridgeFailure.invalid }
-            return target
+                  let target = agents.first?["target"] as? [String: Any],
+                  let cursor = snapshot["cursor"] as? UInt64 else { throw BridgeFailure.invalid }
+            return (target, operation == "quit" ? nil : cursor)
         }
         let (first, firstPeer) = try connect()
         #expect(try verify(firstPeer, "other-install") == false)
@@ -225,14 +256,37 @@ extension BridgeTests {
         defer { second.invalidate() }
         #expect(try verify(secondPeer, "installed"))
         let after = try hello(secondPeer)
-        #expect(before["owner_id"] as? String == after["owner_id"] as? String)
-        var stale = after
+        #expect(before.target["owner_id"] as? String == after.target["owner_id"] as? String)
+        var stale = after.target
         stale["owner_id"] = "another-owner"
-        guard let rejected = try exchange(secondPeer, "quit", target: stale) else { throw BridgeFailure.invalid }
+        let rejected = try #require(try exchange(secondPeer, operation, target: stale, cursor: after.cursor))
         #expect(try Wire.decode(rejected, request: false).type == "error")
+        if let cursor = after.cursor {
+            let moved = try #require(try exchange(secondPeer, operation, target: after.target, cursor: cursor + 1))
+            let refused = try JSONSerialization.jsonObject(with: moved) as? [String: Any]
+            #expect(refused?["code"] as? String == "stale_target")
+        }
         #expect(throws: (any Error).self) { try ModeLock(mode) }
-        guard let accepted = try exchange(secondPeer, "quit", target: after) else { throw BridgeFailure.invalid }
-        #expect(try Wire.decode(accepted, request: false).type == "receipt")
+        let id = UUID().uuidString
+        let accepted = try #require(try exchange(secondPeer, operation, target: after.target, cursor: after.cursor, id: id))
+        let receipt = try JSONSerialization.jsonObject(with: accepted) as? [String: Any]
+        #expect(receipt?["id"] as? String == id)
+        #expect(receipt?["status"] as? String == "saved")
+        #expect(try exchange(secondPeer, "hello") == nil)
+        _ = try ModeLock(mode)
+
+        // A new authorized viewer can reopen the workspace. Replaying the
+        // old receipt must neither stop the new owner nor wedge admissions.
+        let (third, thirdPeer) = try connect()
+        defer { third.invalidate() }
+        #expect(try verify(thirdPeer, "installed"))
+        let reopened = try hello(thirdPeer)
+        #expect(reopened.target["owner_id"] as? String != after.target["owner_id"] as? String)
+        let replay = try exchange(thirdPeer, operation, target: after.target, cursor: after.cursor, id: id)
+        if let replay { #expect(try Wire.decode(replay, request: false).type == "error") }
+        #expect(throws: (any Error).self) { try ModeLock(mode) }
+        let final = try #require(try exchange(thirdPeer, operation, target: reopened.target, cursor: reopened.cursor))
+        #expect(try Wire.decode(final, request: false).type == "receipt")
         _ = try ModeLock(mode)
     }
 }

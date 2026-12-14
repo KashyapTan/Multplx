@@ -101,7 +101,7 @@ private actor Connection {
             }
             let response = try Wire.decode(result, request: false)
             guard nonce == token, response.id == frame.id else { throw BridgeFailure.invalid }
-            if frame.op == "quit", response.type == "receipt" { disconnect() }
+            if frame.isShutdown, response.type == "receipt" { disconnect(nonce) }
             if response.type == "snapshot" {
                 let data = try Wire.present(result)
                 ready = true
