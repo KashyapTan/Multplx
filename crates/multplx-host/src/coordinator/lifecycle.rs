@@ -249,7 +249,7 @@ impl Tree {
         let node = self.node(target)?;
         if node.parent.is_none()
             || node.admitted
-            || node.inbox.pending(target)
+            || node.live_inbox().is_some_and(|inbox| inbox.pending(target))
             || !matches!(
                 node.phase,
                 Phase::Delivered(_) | Phase::Cancelled | Phase::Failed

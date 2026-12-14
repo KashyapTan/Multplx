@@ -227,7 +227,10 @@ impl Tree {
 
     pub fn brief(&self, target: &Target) -> Result<String> {
         let node = self.node(target)?;
-        let pending = node.inbox.digest(target);
+        let pending = node
+            .live_inbox()
+            .map(|inbox| inbox.digest(target))
+            .unwrap_or_default();
         let Some(a) = &node.assignment else {
             return Ok(format!(
                 "You are the main orchestrator. Delegate substantive work, validate results and deliver to the user. Only humans merge.\n{pending}"

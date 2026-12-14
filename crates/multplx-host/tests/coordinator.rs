@@ -516,6 +516,55 @@ fn event_arriving_before_wait_is_not_lost_and_deadlines_fire_once() {
 }
 
 #[test]
+fn cancellation_supersedes_only_its_own_decisions_and_waits_across_restart() {
+    let (mut t, c, mut w, s) = nested();
+    t.ask(&s, "sibling", "Keep working?").unwrap();
+    t.ask(&w, "ack", "Previous decision?").unwrap();
+    let acknowledged = t.answer(&w, "first", "ack", "yes").unwrap();
+    t.reply(&w, &acknowledged.id, "Understood").unwrap();
+    t.ask(&w, "sent", "Publish?").unwrap();
+    let answer = t.answer(&w, "second", "sent", "no").unwrap();
+    t.submitted(&w, &answer.id).unwrap();
+    t.ask(&w, "pending", "More input?").unwrap();
+    assert!(!t.wait(&w, "park", "release", Some(42)).unwrap());
+    assert!(t.quiescent(&w).is_err());
+    let decisions = t.task(&w).unwrap().unwrap().schedule.decisions.clone();
+    t.cancel(&w).unwrap();
+    t.quiescent(&w).unwrap();
+    assert!(t.reply(&w, &answer.id, "Late acknowledgement").is_err());
+    assert!(t.answer(&w, "late", "pending", "yes").is_err());
+
+    let mut t = restored(&t);
+    let previous = w.clone();
+    w.owner_id = "restarted".into();
+    w.epoch += 1;
+    t.update_target(&w).unwrap();
+    assert!(t.reply(&previous, &answer.id, "Late").is_err());
+    assert!(t.reply(&w, &answer.id, "Still late").is_err());
+    assert!(t.due(100).is_empty());
+    assert!(!t.brief(&w).unwrap().contains(&answer.id));
+    t.quiescent(&w).unwrap();
+    t.quiescent(&c).unwrap();
+    t.retire(&w).unwrap();
+    t.quiescent(&w).unwrap();
+    assert_eq!(t.task(&w).unwrap().unwrap().schedule.decisions, decisions);
+    let questions = t.questions();
+    for (id, status) in [
+        ("ack", "answered"),
+        ("sent", "superseded"),
+        ("pending", "superseded"),
+        ("sibling", "pending"),
+    ] {
+        assert_eq!(
+            questions.iter().find(|q| q.id == id).unwrap().status,
+            status
+        );
+    }
+    assert!(t.quiescent(&s).is_err());
+    assert!(t.answer(&s, "continue", "sibling", "yes").is_ok());
+}
+
+#[test]
 fn cancellation_fences_late_work_without_releasing_ambiguous_reservation() {
     let (mut t, c, w, s) = nested();
     assert!(t.admit(&w, 1).unwrap());
@@ -524,6 +573,7 @@ fn cancellation_fences_late_work_without_releasing_ambiguous_reservation() {
     assert!(t.startup(&w, "late", "started", "late receipt").is_ok());
     assert!(t.record(&w, artifact(&w, "late")).is_err());
     assert_eq!(t.state(&w).unwrap(), "cancelled");
+    assert!(t.quiescent(&w).is_err());
     assert!(t.retire(&w).is_err());
     assert_eq!(t.active(), 1);
     assert!(t.admit(&s, 2).unwrap());

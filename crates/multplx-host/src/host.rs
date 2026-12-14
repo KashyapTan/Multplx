@@ -346,6 +346,15 @@ impl Host {
                 chat.queue.recover();
                 state.tree.update_target(&chat.agent.target)?;
                 state.timing.recover(&previous, &chat.agent.target);
+                // Earlier hosts paused unsent internal messages on cancellation.
+                // Never infer disposition for a running or uncertain execution.
+                if state.tree.state(&chat.agent.target)? == "cancelled"
+                    && chat.no_execution_effects()
+                    && !state.timing.active(&chat.agent.target)
+                    && state.tree.quiescent(&chat.agent.target).is_ok()
+                {
+                    chat.retain_cancelled_routes();
+                }
                 for question in &mut chat.permissions {
                     question.status = "uncertain".into();
                 }
@@ -611,17 +620,7 @@ impl Host {
                 next.chat(target)?.agent.archived = true;
             }
             Command::Cancel { .. } if !main => {
-                next.tree.cancel(target)?;
-                next.timing.cancel(target);
-                control = next
-                    .chat(target)?
-                    .apply(
-                        &key,
-                        &Command::Stop {
-                            target: target.clone(),
-                        },
-                    )?
-                    .map(|_| Control::Interrupt);
+                control = next.cancel(target, &key)?.map(|_| Control::Interrupt);
             }
             Command::Quit { .. }
             | Command::QuitConfirmed { .. }

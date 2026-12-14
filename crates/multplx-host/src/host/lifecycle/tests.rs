@@ -114,6 +114,228 @@ fn fixture() -> (TempDir, Host, Target, Target) {
 }
 
 #[test]
+fn cancellation_preserves_sent_decision_and_allows_retirement_after_restart() {
+    let (tmp, mut host, child, sibling) = fixture();
+    let mut state = host.store.state().clone();
+    state.tree.ask(&child, "q", "Use the archive?").unwrap();
+    let answer = state.tree.answer(&child, "a", "q", "No").unwrap();
+    state.tree.submitted(&child, &answer.id).unwrap();
+    assert!(state.tree.quiescent(&child).is_err());
+    assert_eq!(state.tree.questions()[0].status, "sent");
+    host.store.commit(state).unwrap();
+    let cancel = request(
+        "cancel",
+        Command::Cancel {
+            target: child.clone(),
+        },
+    );
+    assert!(host.handle(&cancel).is_ok());
+    drop(host);
+
+    let mut host = open(&tmp);
+    let state = host.store.state();
+    let current = state.chats[&child.conversation_id].agent.target.clone();
+    assert_ne!(child.owner_id, current.owner_id);
+    assert_eq!(state.tree.questions()[0].status, "superseded");
+    assert_eq!(
+        state
+            .tree
+            .state(&state.chats[&sibling.conversation_id].agent.target)
+            .unwrap(),
+        "idle"
+    );
+    state.tree.quiescent(&current).unwrap();
+    assert!(
+        host.handle(&request(
+            "retire",
+            Command::Retire {
+                target: current.clone()
+            }
+        ))
+        .is_ok()
+    );
+    host.store.state().tree.quiescent(&current).unwrap();
+    assert_eq!(host.store.state().tree.questions()[0].status, "superseded");
+}
+
+#[test]
+fn cancellation_archives_unsent_answer_only_after_user_resolves_draft() {
+    let (tmp, mut host, child, _) = fixture();
+    let target = || child.clone();
+    let mut state = host.store.state().clone();
+    state.tree.ask(&child, "q", "Skip appendix?").unwrap();
+    host.store.commit(state).unwrap();
+    let answer = request(
+        "answer",
+        Command::Answer {
+            target: target(),
+            question_id: "q".into(),
+            text: "Yes".into(),
+        },
+    );
+    assert!(host.handle(&answer).is_ok());
+    assert!(
+        host.handle(&request(
+            "draft",
+            Command::Send {
+                target: target(),
+                text: "Separate work".into(),
+                attachments: vec![],
+                mode: BusyMode::Queue,
+            }
+        ))
+        .is_ok()
+    );
+    let queue = || {
+        host.store.state().chats[&child.conversation_id]
+            .queue
+            .items()
+    };
+    let original = queue();
+    assert_eq!(original.len(), 2);
+    let cancel = request("cancel", Command::Cancel { target: target() });
+    assert!(matches!(host.handle(&cancel), Err(Fault(_, reason)) if reason.contains("drafts")));
+    assert_eq!(
+        host.store.state().chats[&child.conversation_id]
+            .queue
+            .items(),
+        original
+    );
+    assert_eq!(host.store.state().tree.questions()[0].status, "saved");
+    assert!(
+        host.handle(&request(
+            "remove",
+            Command::Delete {
+                target: target(),
+                item_id: original[1].id.clone(),
+            }
+        ))
+        .is_ok()
+    );
+    assert!(host.handle(&cancel).is_ok());
+    assert!(host.handle(&answer).is_ok());
+    drop(host);
+    let host = open(&tmp);
+    let state = host.store.state();
+    let chat = &state.chats[&child.conversation_id];
+    assert!(chat.queue.items().is_empty());
+    assert_eq!(state.tree.questions()[0].status, "superseded");
+    let saved = chat
+        .agent
+        .messages
+        .iter()
+        .filter(|m| m.status == "cancelled")
+        .collect::<Vec<_>>();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].text, original[0].text);
+    assert_eq!(saved[0].role, "system");
+    state.idle(&chat.agent.target).unwrap();
+    state.tree.quiescent(&chat.agent.target).unwrap();
+}
+
+#[test]
+fn cancellation_preserves_active_reservations_and_refuses_uncertain_starts() {
+    let (_tmp, host, mut child, _) = fixture();
+    let mut state = host.store.state().clone();
+    state.tree.ask(&child, "q", "Next step?").unwrap();
+    let answer = state.tree.answer(&child, "a", "q", "Stop here").unwrap();
+    state.route(&child, answer.clone()).unwrap();
+    assert!(state.tree.admit(&child, now()).unwrap());
+    let chat = state.chat(&child).unwrap();
+    let Some(QueueEffect::Start { turn_id, .. }) = chat.queue.release().unwrap() else {
+        panic!()
+    };
+    chat.execution = Some(provider::Dispatch::default());
+    assert!(state.cancel(&child, "starting").is_err());
+    let chat = state.chat(&child).unwrap();
+    assert_eq!(chat.queue.active().unwrap().message.id, answer.id);
+    chat.execution.as_mut().unwrap().submitted = true;
+    chat.queue
+        .observe(
+            &turn_id,
+            TurnEvent::Started {
+                provider_turn_id: "live".into(),
+            },
+        )
+        .unwrap();
+    child.turn_id = Some("live".into());
+    chat.agent.target = child.clone();
+    state.tree.update_target(&child).unwrap();
+    state.tree.submitted(&child, &answer.id).unwrap();
+    let mut uncertain = state.clone();
+    uncertain.chat(&child).unwrap().queue.recover();
+    assert!(uncertain.cancel(&child, "uncertain").is_err());
+    assert_eq!(uncertain.tree.questions()[0].status, "sent");
+    assert_eq!(uncertain.tree.active(), 1);
+
+    assert!(
+        matches!(state.cancel(&child, "live"), Ok(Some(QueueEffect::Interrupt { provider_turn_id, .. })) if provider_turn_id == "live")
+    );
+    assert_eq!(state.tree.questions()[0].status, "superseded");
+    assert_eq!(state.tree.active(), 1);
+    assert!(state.tree.quiescent(&child).is_err());
+    assert!(state.tree.retire(&child).is_err());
+    assert!(state.idle(&child).is_err());
+    assert!(state.tree.reply(&child, &answer.id, "Too late").is_err());
+}
+
+#[test]
+fn cancellation_recovery_only_moves_proven_internal_unsent_items_once() {
+    let (tmp, mut host, child, _) = fixture();
+    let mut state = host.store.state().clone();
+    let target = state
+        .batch(&host.home, &child, "pending", &[item("review", "reviewer")])
+        .unwrap()
+        .remove(0);
+    let chat = state.chat(&target).unwrap();
+    let token = chat.queue.items()[0].id.clone();
+    chat.apply(
+        "draft",
+        &Command::Send {
+            target: target.clone(),
+            text: "My draft".into(),
+            attachments: vec![],
+            mode: BusyMode::Queue,
+        },
+    )
+    .unwrap_or_else(|e| panic!("{}", e.1));
+    let draft = chat.queue.items()[1].clone();
+    chat.apply(
+        "hold",
+        &Command::Hold {
+            target: target.clone(),
+            item_id: draft.id,
+        },
+    )
+    .unwrap_or_else(|e| panic!("{}", e.1));
+    let held = chat.queue.items()[1].clone();
+    // Reproduce the exact paused queue from the previous cancellation path.
+    state.tree.cancel(&target).unwrap();
+    state
+        .chat(&target)
+        .unwrap()
+        .apply(
+            "old",
+            &Command::Stop {
+                target: target.clone(),
+            },
+        )
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    host.store.commit(state).unwrap();
+    drop(host);
+    for _ in 0..2 {
+        let host = open(&tmp);
+        let state = host.store.state();
+        let chat = &state.chats[&target.conversation_id];
+        assert_eq!(chat.queue.items(), [held.clone()]);
+        assert!(state.idle(&chat.agent.target).is_err());
+        assert_eq!(chat.agent.messages.len(), 1);
+        assert_eq!(chat.agent.messages[0].status, "cancelled");
+        assert_eq!(chat.agent.messages[0].id, token.rsplit_once('@').unwrap().0);
+    }
+}
+
+#[test]
 fn end_pauses_only_the_selected_chat_and_reopens_the_same_thread() {
     let (tmp, mut host, child, parent) = fixture();
     let end = request(

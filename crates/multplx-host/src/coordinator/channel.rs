@@ -94,6 +94,15 @@ impl Inbox {
     }
 }
 
+impl Node {
+    // Cancellation supersedes the inbox, including waits that can no longer
+    // fire. Keep the facts intact, even for records saved by earlier hosts.
+    // Provider reservations and unfinished children are independent fences.
+    pub(super) fn live_inbox(&self) -> Option<&Inbox> {
+        (!matches!(self.phase, Phase::Cancelled | Phase::Retired)).then_some(&self.inbox)
+    }
+}
+
 pub(super) fn message(id: String, text: String) -> Message {
     Message {
         id,
@@ -108,12 +117,13 @@ impl Tree {
     pub fn quiescent(&self, target: &Target) -> Result<()> {
         let node = self.node(target)?;
         if node.admitted
-            || node.inbox.pending(target)
-            || node
-                .inbox
-                .waits
-                .values()
-                .any(|wait| !wait.resolved && same_assignment(&wait.target, target))
+            || node.live_inbox().is_some_and(|inbox| {
+                inbox.pending(target)
+                    || inbox
+                        .waits
+                        .values()
+                        .any(|wait| !wait.resolved && same_assignment(&wait.target, target))
+            })
         {
             return Err("An execution, answer or scheduled action remains pending.".into());
         }
@@ -297,8 +307,7 @@ impl Tree {
 
     fn question(&self, node: &Node, id: &str) -> Question {
         let q = &node.inbox.questions[id];
-        let live = same_assignment(&q.original, &node.target)
-            && !matches!(node.phase, Phase::Cancelled | Phase::Retired);
+        let live = node.live_inbox().is_some() && same_assignment(&q.original, &node.target);
         let status = match &q.answer {
             Some(a) if a.reply.is_some() => "answered",
             _ if !live => "superseded",

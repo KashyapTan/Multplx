@@ -282,6 +282,30 @@ impl QueueState {
         }
     }
 
+    /// An assignment may close with an unsent brief, decision or notice.
+    /// Move only proven internal queue entries into history. Neither the
+    /// active ticket nor user drafts, edits and retry receipts are consumed.
+    pub(crate) fn take_unsent_routes(&mut self, routed: &BTreeSet<String>) -> Vec<Message> {
+        let mut history = Vec::new();
+        self.pending.retain(|p| {
+            if !p.held
+                && p.mode == Mode::Queue
+                && p.replaces.is_none()
+                && p.message.attachments.is_empty()
+                && routed.contains(&p.message.id)
+                && self
+                    .requests
+                    .contains_key(&format!("routed:{}", p.message.id))
+            {
+                history.push(p.message.clone());
+                false
+            } else {
+                true
+            }
+        });
+        history
+    }
+
     /// Called only after the host independently proves custody separation.
     /// Preserve a definitely unsent input, never replay an uncertain one.
     pub(crate) fn isolate(

@@ -16,6 +16,30 @@ pub(super) struct Completion {
     evidence: String,
 }
 
+impl Chat {
+    pub(super) fn no_execution_effects(&self) -> bool {
+        self.queue.active().is_none()
+            && self.execution.is_none()
+            && self.agent.target.turn_id.is_none()
+            && self.permissions.is_empty()
+            && !self.has_pending_effects()
+    }
+
+    pub(super) fn retain_cancelled_routes(&mut self) {
+        for message in self.queue.take_unsent_routes(&self.routed) {
+            self.agent.messages.push(Message {
+                timestamp_ms: Some(now()),
+                actual_model: None,
+                id: message.id,
+                role: "system".into(),
+                text: message.text,
+                status: "cancelled".into(),
+                attachments: message.attachments,
+            });
+        }
+    }
+}
+
 impl State {
     pub(super) fn settle_completion(
         &mut self,
@@ -236,6 +260,43 @@ impl State {
         Ok(())
     }
 
+    /// Both app and parent cancellations run on a staged state. Never strand
+    /// a user draft on a closed assignment or turn an uncertain start into an
+    /// unsent message. A live turn remains reserved until verified exit.
+    pub(super) fn cancel(
+        &mut self,
+        target: &Target,
+        id: &str,
+    ) -> Result<Option<QueueEffect>, String> {
+        let chat = self.chat(target)?;
+        if !chat.permissions.is_empty() {
+            return Err("Resolve the live permission before cancelling.".into());
+        }
+        let interruptible = chat.queue.state() == "busy"
+            && target.turn_id.is_some()
+            && chat
+                .execution
+                .as_ref()
+                .is_some_and(|run| run.submitted && run.lost.is_none() && run.failure.is_none());
+        if !interruptible && !chat.no_execution_effects() {
+            return Err("Stop the turn and verify its exit or reconcile the previous execution before cancelling.".into());
+        }
+        chat.retain_cancelled_routes();
+        if !chat.queue.items().is_empty() {
+            return Err("Send or delete queued drafts before cancelling this assignment.".into());
+        }
+        self.tree.cancel(target)?;
+        self.timing.cancel(target);
+        self.chat(target)?
+            .apply(
+                id,
+                &Command::Stop {
+                    target: target.clone(),
+                },
+            )
+            .map_err(|e| e.1)
+    }
+
     fn relay(&mut self, actor: &Target, message: Option<queue::Message>) -> Result<(), String> {
         if let Some(message) = message {
             let parent = self
@@ -264,16 +325,7 @@ impl State {
         }
         match action {
             Action::Cancel { target } => {
-                self.tree.cancel(&target)?;
-                self.timing.cancel(&target);
-                self.chat(&target)?
-                    .apply(
-                        id,
-                        &Command::Stop {
-                            target: target.clone(),
-                        },
-                    )
-                    .map_err(|e| e.1)?;
+                self.cancel(&target, id)?;
             }
             Action::ReadEvidence {
                 target,
