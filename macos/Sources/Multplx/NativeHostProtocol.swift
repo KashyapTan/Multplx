@@ -24,6 +24,10 @@ struct NativeReceipt: Codable, Equatable, Sendable {
     let id: String
     let cursor: UInt64
     let status, message: String
+    var attachmentID: String?
+    enum CodingKeys: String, CodingKey {
+        case id, cursor, status, message, attachmentID = "attachment_id"
+    }
 }
 
 struct NativeHostError: LocalizedError, Equatable, Sendable {
@@ -54,11 +58,12 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
     @NativeList var evidence: [NativeEvidence] = []
     @NativeList var providers: [NativeProviderInfo] = []
     @NativeList var projects: [NativeProject] = []
+    @NativeList var groups: [NativeProjectGroup] = []
 
     enum CodingKeys: String, CodingKey {
         case ownerID = "owner_id", homeID = "home_id", cursor, service
         case readOnly = "read_only", observedAtMs = "observed_at_ms"
-        case agents, questions, evidence, providers, projects
+        case agents, questions, evidence, providers, projects, groups
     }
 
     var main: NativeAgent? { agents.first { $0.target.taskID == "main" } }
@@ -67,7 +72,8 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
         guard !ownerID.isEmpty, !homeID.isEmpty,
               Set(agents.map(\.target.conversationID)).count == agents.count,
               agents.filter({ $0.target.taskID == "main" }).count <= 1,
-              agents.allSatisfy({ $0.target.ownerID == ownerID && $0.target.homeID == homeID
+              agents.allSatisfy({ !$0.target.ownerID.isEmpty && !$0.target.homeID.isEmpty
+                && ($0.target.taskID != "main" || ($0.target.homeID == homeID && $0.target.ownerID == ownerID))
                 && !$0.target.conversationID.isEmpty && !$0.target.taskID.isEmpty }) else {
             throw NativeHostError.invalidFrame
         }
@@ -126,7 +132,45 @@ struct NativeEvidence: Codable, Equatable, Sendable, Identifiable {
 struct NativeProviderInfo: Codable, Equatable, Sendable, Identifiable {
     let id, state: String
     @NativeList var models: [String] = []
-    var reason: String?
+    var reason, loginURL, account, version, connectID: String?
+    var efforts: [String: [String]] = [:]
+    enum CodingKeys: String, CodingKey {
+        case id, state, models, reason, account, version, efforts
+        case loginURL = "login_url", connectID = "connect_id"
+    }
+}
+
+extension NativeProviderInfo {
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(String.self, forKey: .id)
+        state = try fields.decode(String.self, forKey: .state)
+        reason = try fields.decodeIfPresent(String.self, forKey: .reason)
+        account = try fields.decodeIfPresent(String.self, forKey: .account)
+        version = try fields.decodeIfPresent(String.self, forKey: .version)
+        connectID = try fields.decodeIfPresent(String.self, forKey: .connectID)
+        loginURL = try fields.decodeIfPresent(String.self, forKey: .loginURL)
+        models = try fields.decodeIfPresent([String].self, forKey: .models) ?? []
+        efforts = try fields.decodeIfPresent([String: [String]].self, forKey: .efforts) ?? [:]
+    }
+
+    // Authorization links and ephemeral connection IDs never leave memory.
+    func encode(to encoder: Encoder) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(id, forKey: .id)
+        try fields.encode(state, forKey: .state)
+        try fields.encodeIfPresent(reason, forKey: .reason)
+        try fields.encodeIfPresent(account, forKey: .account)
+        try fields.encodeIfPresent(version, forKey: .version)
+        try fields.encode(models, forKey: .models)
+        try fields.encode(efforts, forKey: .efforts)
+    }
+}
+
+struct NativeProjectGroup: Codable, Equatable, Sendable, Identifiable {
+    let id, name: String
+    @NativeList var projectIDs: [String] = []
+    enum CodingKeys: String, CodingKey { case id, name, projectIDs = "project_ids" }
 }
 
 struct NativeProject: Codable, Equatable, Sendable, Identifiable {
