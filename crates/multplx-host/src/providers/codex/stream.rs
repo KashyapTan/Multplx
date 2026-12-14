@@ -101,11 +101,15 @@ impl Adapter {
         let running = matches!(self.phase, Phase::Active | Phase::Stopping);
         match method {
             "account/login/completed" => return self.login_completed(p),
+            "account/updated" if self.phase == Phase::LoggingOut => {}
             "account/updated" => {
                 if !matches!(
                     self.phase,
                     Phase::Login | Phase::Cancel | Phase::Opening | Phase::SignedOut
-                ) || self.waiting.values().any(|r| *r == Rpc::Models)
+                ) || self
+                    .waiting
+                    .values()
+                    .any(|r| matches!(r, Rpc::Models | Rpc::Sessions))
                     || !self.models.is_empty()
                 {
                     return Err(Error::Auth);

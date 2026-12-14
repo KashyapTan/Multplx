@@ -55,8 +55,12 @@ for line in sys.stdin:
             approvals_reviewer="user",sandbox_mode="read-only",mcp_servers={},projects={cwd:dict(trust_level="untrusted")}))
     elif method=="configRequirements/read": reply(requirements=None)
     elif method=="account/read":
-        if account: reply(account=dict(type="chatgpt",email="test@example.invalid",planType="plus"),userId="u1",requiresOpenaiAuth=True)
+        if account: reply(account=dict(type="chatgpt",email="test@example.invalid",planType="plus"),userId="u1",workspaceRouting=dict(chatgptAccountId="personal-1"),requiresOpenaiAuth=True)
         else: reply(account=None,requiresOpenaiAuth=True)
+    elif method=="account/logout":
+        account=False
+        reply()
+        notify("account/updated",authMode=None,planType=None)
     elif method=="account/login/start":
         assert p["type"]=="chatgpt"
         reply(type="chatgpt",loginId="login",authUrl="https://auth.openai.com/oauth/authorize?private")
@@ -223,6 +227,13 @@ impl Peer {
         assert!(matches!(self.event(), Event::Account(_)));
         assert_eq!(self.event(), Event::Models(vec!["fixture".into()]));
         assert!(matches!(self.event(), Event::Efforts { .. }));
+        assert!(matches!(
+            self.event(),
+            Event::AccountUsage {
+                allowed: Some(true),
+                ..
+            }
+        ));
         assert!(matches!(self.event(), Event::Ready { .. }));
         self.send(Control::Start {
             id: self.target.execution_id.clone(),
@@ -306,6 +317,14 @@ fn login_is_explicit_probe_only_and_private() {
     assert!(matches!(peer.event(), Event::Account(_)));
     assert!(matches!(peer.event(), Event::Models(_)));
     assert!(matches!(peer.event(), Event::Efforts { .. }));
+    assert!(matches!(
+        peer.event(),
+        Event::AccountUsage {
+            allowed: Some(true),
+            ..
+        }
+    ));
+    assert!(matches!(peer.event(),Event::AccountDisplay(label) if label.contains("te…@ex…")));
     assert_eq!(peer.event(), Event::Probed);
     peer.exited();
     assert!(!f.log().contains("thread/start"));
@@ -378,6 +397,13 @@ fn verified_interrupt_then_exact_resume_and_fresh_turn() {
     assert!(matches!(blocked.event(), Event::Models(_)));
     assert!(matches!(blocked.event(), Event::Efforts { .. }));
     assert!(matches!(
+        blocked.event(),
+        Event::AccountUsage {
+            allowed: Some(true),
+            ..
+        }
+    ));
+    assert!(matches!(
         blocked.next(),
         Observation::Failure(Error::Uncertain)
     ));
@@ -433,4 +459,23 @@ fn replaced_executable_cannot_accept_input_or_redirect_stop() {
     assert_eq!(driver.stop().unwrap().process, pinned);
     assert_eq!(driver.try_exit().unwrap().unwrap().process, pinned);
     assert!(!f.log().contains("turn/start"));
+}
+
+#[test]
+fn explicit_logout_rechecks_bound_account_and_exits_without_login_or_turn() {
+    let mut fixture = Fixture::new("verified");
+    fixture.config.probe = true;
+    let mut probe = fixture.launch("probe");
+    while probe.event() != Event::Probed {}
+    probe.exited();
+    fixture.config.account = probe.account;
+    fixture.config.logout = true;
+    let mut logout = fixture.launch("out");
+    assert_eq!(logout.event(), Event::LoggedOut);
+    logout.exited();
+    let log = fixture.log();
+    assert_eq!(log.matches("account/logout").count(), 1);
+    assert_eq!(log.matches("account/read").count(), 3);
+    assert!(!log.contains("account/login/start"));
+    assert!(!log.contains("turn/start"));
 }

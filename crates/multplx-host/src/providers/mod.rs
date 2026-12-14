@@ -406,7 +406,9 @@ impl Worker {
                     route.permits.remove(&Permit::Decide(id.clone()));
                     None
                 }
-                Observation::Event(Event::Probed | Event::Ended { .. } | Event::Blocked(_)) => {
+                Observation::Event(
+                    Event::Probed | Event::LoggedOut | Event::Ended { .. } | Event::Blocked(_),
+                ) => {
                     route.permits.clear();
                     None
                 }
@@ -475,7 +477,7 @@ impl Worker {
         loop {
             let mut ready = false;
             for event in events {
-                let done = matches!(event, Event::Blocked(_) | Event::Probed)
+                let done = matches!(event, Event::Blocked(_) | Event::Probed | Event::LoggedOut)
                     || (!probe && event == Event::SignedOut);
                 match &event {
                     Event::Account(account) => binding.account = account.clone(),

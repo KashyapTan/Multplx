@@ -20,7 +20,7 @@ fn config() -> Config {
     }
 }
 fn auth() -> Value {
-    json!({"account":{"type":"chatgpt","planType":"plus","email":"private@example.invalid"},"userId":"user1","requiresOpenaiAuth":true})
+    json!({"account":{"type":"chatgpt","planType":"plus","email":"private@example.invalid"},"userId":"user1","workspaceRouting":{"chatgptAccountId":"personal-1"},"requiresOpenaiAuth":true})
 }
 fn empty() -> Value {
     json!({"data":[],"nextCursor":null})
@@ -41,7 +41,9 @@ fn defaults(method: &str, loaded: bool) -> Value {
             "projects":{"/checkout":{"trust_level":"untrusted"}},"mcp_servers":{}}}),
         "configRequirements/read" => json!({"requirements":{"allowedLoginMethods":["chatgpt"]}}),
         "account/read" => auth(),
-        "account/rateLimits/read" => json!({"rateLimits":{"primary":{"usedPercent":20}}}),
+        "account/rateLimits/read" => {
+            json!({"ordinaryUsageAllowed":true,"accountId":"personal-1","rateLimits":{"primary":{"usedPercent":20}}})
+        }
         "model/list" => {
             json!({"data":[{"model":"fixture","inputModalities":["image"],"isDefault":true,
             "supportedReasoningEfforts":[{"reasoningEffort":"high"},{"reasoningEffort":"ultra"}]}],"nextCursor":null})
@@ -287,12 +289,6 @@ fn fail_closed_on_policy_auth_model_and_binding_mismatch() {
             "/data/0/isDefault",
             json!(false),
             Error::Model,
-        ),
-        (
-            "account/rateLimits/read",
-            "/rateLimits/primary/usedPercent",
-            json!(100),
-            Error::Quota,
         ),
         ("thread/start", "/model", json!("reroute"), Error::Model),
         (
@@ -626,7 +622,6 @@ fn failed_and_lost_receipts_do_not_release_a_busy_session() {
     for (method, error) in [
         ("initialize", Error::Protocol),
         ("account/read", Error::Auth),
-        ("account/rateLimits/read", Error::Quota),
         ("model/list", Error::Model),
         ("thread/queue/list", Error::Resume),
         ("thread/resume", Error::Uncertain),
@@ -882,4 +877,236 @@ fn conflicting_turn_and_item_ids_fail_without_replay() {
         ),
         Err(Error::Stale)
     );
+}
+
+fn session_response() -> Value {
+    json!({"activeSessionId":"login-1","sessions":[{
+        "sessionId":"login-1","isActive":true,"userId":"user1","email":"private@example.invalid",
+        "selectedWorkspaceAccountId":"personal-1","workspaces":[
+            {"accountId":"org-1","name":"Company Secret","kind":"workspace"},
+            {"accountId":"personal-1","name":null,"kind":"personal"}
+        ]
+    }]})
+}
+
+fn session_peer() -> Peer {
+    let mut p = Peer::new(Config {
+        probe: true,
+        ..config()
+    });
+    p.until("account/read");
+    let mut identity = auth();
+    identity["workspaceRouting"] = Value::Null;
+    identity["account"]["email"] = Value::Null;
+    p.result(identity).unwrap();
+    assert_eq!(p.method(), "accountSession/list");
+    assert_eq!(p.current()["params"]["refreshWorkspaceMetadata"], false);
+    p
+}
+
+#[test]
+fn personal_and_work_accounts_have_distinct_stable_bindings_and_masked_labels() {
+    let mut personal = session_peer();
+    personal.result(session_response()).unwrap();
+    personal.until("account/rateLimits/read");
+    personal
+        .result(defaults("account/rateLimits/read", false))
+        .unwrap();
+    assert!(
+        personal
+            .events
+            .contains(&Event::AccountDisplay("pr…@ex… · Personal · plus".into()))
+    );
+    let mut work = session_peer();
+    let mut org = session_response();
+    org["sessions"][0]["selectedWorkspaceAccountId"] = json!("org-1");
+    work.result(org).unwrap();
+    work.until("account/rateLimits/read");
+    let mut limits = defaults("account/rateLimits/read", false);
+    limits["accountId"] = json!("org-1");
+    work.result(limits).unwrap();
+    assert!(
+        work.events
+            .contains(&Event::AccountDisplay("pr…@ex… · Comp… · plus".into()))
+    );
+    assert_ne!(work.events.first(), personal.events.first());
+    let mut renamed = Peer::new(config());
+    renamed.until("account/read");
+    let mut auth = auth();
+    auth["account"]["workspaceName"] = json!("Renamed");
+    auth["account"]["email"] = json!("new@example.invalid");
+    renamed.result(auth).unwrap();
+    assert_eq!(personal.events.first(), renamed.events.first());
+}
+
+#[test]
+fn account_names_never_supply_missing_or_conflicting_ids() {
+    for (path, value) in [
+        ("/activeSessionId", json!("wrong")),
+        ("/sessions/0/isActive", json!(false)),
+        ("/sessions/0/userId", json!("changed")),
+        ("/sessions/0/selectedWorkspaceAccountId", Value::Null),
+        ("/sessions/0/selectedWorkspaceAccountId", json!("")),
+    ] {
+        let mut p = session_peer();
+        let mut session = session_response();
+        *session.pointer_mut(path).unwrap() = value;
+        assert_eq!(p.result(session), Err(Error::Auth));
+        assert!(!p.sent.iter().any(|v| v["method"] == "thread/start"));
+    }
+    let mut p = session_peer();
+    let mut sessions = session_response();
+    let duplicate = sessions["sessions"][0].clone();
+    sessions["sessions"].as_array_mut().unwrap().push(duplicate);
+    assert_eq!(p.result(sessions), Err(Error::Auth));
+    let mut p = session_peer();
+    assert_eq!(
+        p.notify("account/updated", json!({"authMode":"chatgpt"})),
+        Err(Error::Auth)
+    );
+}
+
+#[test]
+fn usage_must_belong_to_selected_workspace_and_allow_included_usage() {
+    for (allowed, account, error) in [
+        (Value::Null, "personal-1", Error::Billing),
+        (json!(false), "personal-1", Error::Quota),
+        (json!(true), "different", Error::Auth),
+    ] {
+        let mut p = Peer::new(config());
+        p.until("account/rateLimits/read");
+        let result=p.result(json!({"accountId":account,"rateLimits":{"primary":{"usedPercent":5}},"ordinaryUsageAllowed":allowed}));
+        if error == Error::Auth {
+            assert_eq!(result, Err(error));
+        } else {
+            result.unwrap();
+            assert_eq!(p.events.last(), Some(&Event::Blocked(error)));
+        }
+        assert_eq!(p.apply(start()), Err(Error::Busy));
+        assert!(!p.sent.iter().any(|v| v["method"] == "thread/start"));
+    }
+    let mut p = Peer::new(Config {
+        probe: true,
+        ..config()
+    });
+    p.until("account/read");
+    let mut identity = auth();
+    identity["account"]["planType"] = json!("private_name");
+    identity["account"]["email"] = Value::Null;
+    p.result(identity).unwrap();
+    p.until("account/rateLimits/read");
+    p.result(defaults("account/rateLimits/read", false))
+        .unwrap();
+    assert!(p.events.contains(&Event::AccountDisplay(
+        "ChatGPT · Workspace · unknown".into()
+    )));
+}
+
+#[test]
+fn logout_pins_existing_account_and_requires_positive_signed_out_confirmation() {
+    let mut login = Peer::new(config());
+    login.until("model/list");
+    let Event::Account(pin) = &login.events[0] else {
+        panic!()
+    };
+    let mut c = Config {
+        logout: true,
+        probe: true,
+        ..config()
+    };
+    assert_eq!(codex::new(&c).err(), Some(Error::InvalidConfig));
+    c.account = Some(pin.clone());
+    let mut changed = Peer::new(c.clone());
+    changed.until("account/read");
+    let mut wrong = auth();
+    wrong["workspaceRouting"]["chatgptAccountId"] = json!("another");
+    assert_eq!(changed.result(wrong), Err(Error::Auth));
+    assert!(!changed.sent.iter().any(|v| v["method"] == "account/logout"));
+    for confirmed in [false, true] {
+        let mut p = Peer::new(c.clone());
+        p.until("account/logout");
+        p.result(json!({})).unwrap();
+        assert_eq!(p.method(), "account/read");
+        assert!(p.events.is_empty());
+        p.notify("account/updated", json!({"authMode":null}))
+            .unwrap();
+        if confirmed {
+            p.result(json!({"account":null})).unwrap();
+            assert_eq!(p.events, [Event::LoggedOut]);
+        } else {
+            assert_eq!(p.result(auth()), Err(Error::Auth))
+        }
+        assert!(!p.sent.iter().any(|v| matches!(
+            v["method"].as_str(),
+            Some("account/login/start" | "model/list" | "thread/start")
+        )));
+    }
+}
+
+#[test]
+fn usage_refresh_is_read_only_bound_and_never_opens_a_login_or_turn() {
+    let mut login = Peer::new(config());
+    login.until("model/list");
+    let Event::Account(pin) = &login.events[0] else {
+        panic!()
+    };
+    let c = Config {
+        probe: true,
+        usage_only: true,
+        account: Some(pin.clone()),
+        ..config()
+    };
+    let mut p = Peer::new(c.clone());
+    p.until("account/rateLimits/read");
+    assert_eq!(p.current()["params"]["supportsLunaReserve"], false);
+    p.result(
+        json!({"accountId":"personal-1","ordinaryUsageAllowed":true,"rateLimits":{
+            "primary":{"usedPercent":12.25,"windowDurationMins":306,"resetsAt":1797290100},
+            "secondary":{"usedPercent":47,"windowDurationMins":9000,"resetsAt":1797299988}
+        }}),
+    )
+    .unwrap();
+    assert!(
+        matches!(p.events.as_slice(),[Event::Account(_),Event::AccountUsage{
+        account,observed_at_ms,allowed:Some(true),primary:Some(13),secondary:Some(47),
+        primary_minutes:Some(306),secondary_minutes:Some(9000),primary_reset_at:Some(1797290100),
+        secondary_reset_at:Some(1797299988)
+    },Event::Probed] if account==pin && *observed_at_ms>0)
+    );
+    assert!(!p.sent.iter().any(|v| matches!(
+        v["method"].as_str(),
+        Some("thread/start" | "turn/start" | "model/list" | "account/login/start")
+    )));
+    let mut p = Peer::new(c.clone());
+    p.until("account/read");
+    assert_eq!(p.result(json!({"account":null})), Err(Error::Auth));
+    assert_eq!(p.apply(Input::Login), Err(Error::Stale));
+    let mut p = Peer::new(c);
+    p.until("account/rateLimits/read");
+    p.apply(Input::Frame(
+        json!({"id":p.current()["id"],"error":{"message":"no backend"}}),
+    ))
+    .unwrap();
+    assert!(matches!(
+        p.events[1],
+        Event::AccountUsage {
+            allowed: None,
+            primary: None,
+            secondary: None,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn exhausted_active_limit_blocks_dispatch_even_when_plan_is_present() {
+    let mut p = Peer::new(config());
+    p.until("account/rateLimits/read");
+    p.result(json!({"ordinaryUsageAllowed":true,"rateLimits":{"primary":{"usedPercent":100}}}))
+        .unwrap();
+    assert!(matches!(
+        p.events.last(),
+        Some(Event::Blocked(Error::Quota))
+    ));
+    assert_eq!(p.apply(start()), Err(Error::Busy));
 }

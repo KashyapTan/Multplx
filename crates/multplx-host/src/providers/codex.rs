@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod account;
 mod requests;
 mod session;
 mod setup;
@@ -38,6 +39,7 @@ enum Phase {
     New,
     Opening,
     SignedOut,
+    LoggingOut,
     Login,
     Cancel,
     Resuming,
@@ -55,6 +57,9 @@ enum Rpc {
     ConfigRead,
     Requirements,
     Account,
+    Sessions,
+    Logout,
+    ConfirmLogout,
     Login,
     Cancel,
     Models,
@@ -75,7 +80,9 @@ impl Rpc {
             Self::Init => "initialize",
             Self::ConfigRead => "config/read",
             Self::Requirements => "configRequirements/read",
-            Self::Account => "account/read",
+            Self::Account | Self::ConfirmLogout => "account/read",
+            Self::Sessions => "accountSession/list",
+            Self::Logout => "account/logout",
             Self::Login => "account/login/start",
             Self::Cancel => "account/login/cancel",
             Self::Models => "model/list",
@@ -99,6 +106,7 @@ pub struct Adapter {
     next: u64,
     waiting: BTreeMap<u64, Rpc>,
     login: Option<String>,
+    identity: account::Identity,
     session: String,
     model: String,
     models: BTreeMap<String, Vec<String>>,
@@ -121,6 +129,7 @@ pub fn new(config: &Config) -> Result<Adapter> {
         next: 0,
         waiting: BTreeMap::new(),
         login: None,
+        identity: Default::default(),
         session: config.resume.clone().unwrap_or_default(),
         model: config.model.clone().unwrap_or_default(),
         models: BTreeMap::new(),
@@ -210,10 +219,15 @@ impl Adapter {
             if rpc == Rpc::Interrupt && self.phase == Phase::Settling {
                 return Ok(vec![]);
             }
+            if rpc == Rpc::Quota {
+                // A failed refresh is unavailable evidence, never proof of
+                // exhaustion or permission to bill another funding source.
+                return self.setup(rpc, &Value::Null);
+            }
             return Err(match rpc {
-                Rpc::Login | Rpc::Account | Rpc::Cancel => Error::Auth,
+                Rpc::Login | Rpc::Account | Rpc::Cancel | Rpc::Sessions => Error::Auth,
+                Rpc::Logout | Rpc::ConfirmLogout => Error::Uncertain,
                 Rpc::Models => Error::Model,
-                Rpc::Quota => Error::Quota,
                 Rpc::Resume | Rpc::Interrupt | Rpc::Turn => Error::Uncertain,
                 _ if self.phase == Phase::Resuming => Error::Resume,
                 _ if self.phase == Phase::Settling => Error::Uncertain,
@@ -231,6 +245,9 @@ impl Adapter {
             | Rpc::Login
             | Rpc::Cancel
             | Rpc::Account
+            | Rpc::Sessions
+            | Rpc::Logout
+            | Rpc::ConfirmLogout
             | Rpc::Models
             | Rpc::Quota => self.setup(rpc, result),
             Rpc::Turn => self.started(&result["turn"], false),

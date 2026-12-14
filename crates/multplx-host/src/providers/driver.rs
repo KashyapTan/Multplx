@@ -7,6 +7,9 @@ use crate::protocol::MAX_FRAME_BYTES;
 use std::{collections::HashSet, io, path::Path, process::Command, time::Duration};
 
 fn adapter(config: &Config) -> Result<Box<dyn AdapterProtocol>, Error> {
+    if (config.logout || config.usage_only) && config.provider != "codex" {
+        return Err(Error::Unsupported);
+    }
     Ok(match config.provider.as_str() {
         "codex" => Box::new(codex::new(config)?),
         "claude" => Box::new(claude::new(config)?),
@@ -224,7 +227,24 @@ impl Session {
         let opening = matches!(self.phase, Phase::Opening | Phase::Login);
         let running = matches!(self.phase, Phase::Active | Phase::Interrupting);
         match event {
-            Event::SignedOut if opening => {
+            Event::LoggedOut if opening && self.config.probe && self.config.logout => {
+                self.phase = Phase::Terminal;
+            }
+            Event::AccountUsage {
+                account,
+                observed_at_ms,
+                ..
+            } if opening
+                && !self.config.logout
+                && *observed_at_ms > 0
+                && self.account.as_ref() == Some(account) => {}
+            Event::AccountDisplay(label)
+                if opening
+                    && self.config.probe
+                    && !self.config.logout
+                    && self.account.is_some()
+                    && id(label) => {}
+            Event::SignedOut if opening && !self.config.logout && !self.config.usage_only => {
                 self.account = None;
                 self.models = None;
                 self.phase = if self.config.probe {
@@ -262,8 +282,11 @@ impl Session {
             Event::Probed
                 if opening
                     && self.config.probe
+                    && !self.config.logout
                     && self.account.is_some()
-                    && (self.models.is_some() || self.config.provider == "cursor") =>
+                    && (self.models.is_some()
+                        || self.config.usage_only
+                        || self.config.provider == "cursor") =>
             {
                 self.phase = Phase::Terminal
             }

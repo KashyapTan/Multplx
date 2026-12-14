@@ -16,6 +16,8 @@ pub struct Config {
     pub effort: Option<String>,
     pub resume: Option<String>, // verified session ID or None
     pub probe: bool,
+    pub usage_only: bool,  // read the pinned account without sign-in or a turn
+    pub logout: bool,      // explicit Codex-only probe of the pinned account
     pub tools: Vec<Value>, // {name,description,inputSchema} for direct integration only
     pub writable: bool,
     pub bridge: Option<PathBuf>, // scoped bundled MCP executable
@@ -66,6 +68,19 @@ pub enum Event {
     SignedOut,
     LoginUrl(String), // ephemeral, no logging!
     Account(String),
+    AccountUsage {
+        account: String,
+        observed_at_ms: u64,
+        allowed: Option<bool>,
+        primary: Option<u64>,
+        secondary: Option<u64>,
+        primary_reset_at: Option<u64>,
+        secondary_reset_at: Option<u64>,
+        primary_minutes: Option<u64>,
+        secondary_minutes: Option<u64>,
+    },
+    AccountDisplay(String), // masked display only, never an identity key
+    LoggedOut,              // terminal explicit logout confirmed by the provider
     Models(Vec<String>),
     Efforts {
         model: String,

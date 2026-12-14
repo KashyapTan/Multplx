@@ -164,7 +164,7 @@ fn exercise(cfg: &mut Config, port: u16) {
                 }
                 if v["result"].get("account").is_some() {
                     assert!(v["result"]["account"].is_null());
-                    v["result"] = json!({"account":{"type":"chatgpt"},"userId":"test","requiresOpenaiAuth":true});
+                    v["result"] = json!({"account":{"type":"chatgpt"},"userId":"test","workspaceRouting":{"chatgptAccountId":"fixture"},"requiresOpenaiAuth":true});
                 }
                 for path in [
                     "/result/modelProvider",
@@ -192,7 +192,7 @@ fn exercise(cfg: &mut Config, port: u16) {
                     }
                     match v["method"].as_str() {
                         Some("account/rateLimits/read") if mock => {
-                            queue.push_back(Input::Frame(json!({"id":v["id"],"result":{"rateLimits":{"primary":{"usedPercent":10}}}})));
+                            queue.push_back(Input::Frame(json!({"id":v["id"],"result":{"ordinaryUsageAllowed":true,"accountId":"fixture","rateLimits":{"primary":{"usedPercent":10}}}})));
                             continue;
                         }
                         Some("thread/start") => {

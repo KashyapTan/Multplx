@@ -16,6 +16,11 @@ pub(super) fn validate(c: &Config) -> Result<()> {
     {
         return Err(Error::InvalidConfig);
     }
+    if (c.logout || c.usage_only)
+        && (!c.probe || c.account.is_none() || c.resume.is_some() || (c.logout && c.usage_only))
+    {
+        return Err(Error::InvalidConfig);
+    }
     if c.effort.as_deref() == Some("ultra") {
         return Err(Error::Model);
     }
@@ -124,22 +129,6 @@ fn policy(c: &Config, v: &Value) -> Result<()> {
     Ok(())
 }
 
-fn account(v: &Value) -> Result<String> {
-    let account = &v["account"];
-    if account["type"] != "chatgpt" || v["requiresOpenaiAuth"] != true {
-        return Err(Error::Billing);
-    }
-    let user = text(&v["userId"])
-        .or_else(|_| text(&account["email"]))
-        .map_err(|_| Error::Auth)?;
-    let workspace = v["workspaceRouting"]["chatgptAccountId"]
-        .as_str()
-        .or_else(|| account["workspaceName"].as_str())
-        .unwrap_or("");
-    let digest = Sha256::digest(json!(["codex", "openai", "chatgpt", user, workspace]).to_string());
-    Ok(format!("{digest:x}"))
-}
-
 pub(super) fn quota(v: &Value) -> Result<()> {
     let limit = &v["rateLimits"];
     if !limit.is_object() {
@@ -160,6 +149,28 @@ pub(super) fn quota(v: &Value) -> Result<()> {
 }
 
 impl Adapter {
+    fn authenticated(&mut self) -> Outputs {
+        let binding = self.identity.binding()?;
+        if self
+            .config
+            .account
+            .as_ref()
+            .is_some_and(|old| old != &binding)
+        {
+            return Err(Error::Auth);
+        }
+        if self.config.logout {
+            self.phase = Phase::LoggingOut;
+            return Ok(vec![self.request(Rpc::Logout, json!({}))]);
+        }
+        let request = if self.config.usage_only {
+            self.request(Rpc::Quota, json!({"supportsLunaReserve":false}))
+        } else {
+            self.request(Rpc::Models, json!({"limit":100}))
+        };
+        Ok(vec![event(Event::Account(binding)), request])
+    }
+
     pub(super) fn setup(&mut self, rpc: Rpc, v: &Value) -> Outputs {
         let next = match rpc {
             Rpc::Init => {
@@ -193,25 +204,30 @@ impl Adapter {
                 }
                 self.request(Rpc::Account, json!({"refreshToken":false}))
             }
-            Rpc::Account => {
-                if v.get("account") == Some(&Value::Null) {
-                    self.phase = Phase::SignedOut;
-                    return Ok(vec![event(Event::SignedOut)]);
-                }
-                let binding = account(v)?;
-                if self
-                    .config
-                    .account
-                    .as_ref()
-                    .is_some_and(|old| old != &binding)
-                {
+            Rpc::Account if v.get("account") == Some(&Value::Null) && !self.config.logout => {
+                if self.config.usage_only {
                     return Err(Error::Auth);
                 }
-                return Ok(vec![
-                    event(Event::Account(binding)),
-                    self.request(Rpc::Models, json!({"limit":100})),
-                ]);
+                self.phase = Phase::SignedOut;
+                return Ok(vec![event(Event::SignedOut)]);
             }
+            Rpc::ConfirmLogout | Rpc::Account if v.get("account") == Some(&Value::Null) => {
+                self.phase = Phase::Done;
+                return Ok(vec![event(Event::LoggedOut)]);
+            }
+            Rpc::Account => {
+                self.identity = account::Identity::read(v)?;
+                if !self.identity.needs_session() {
+                    return self.authenticated();
+                }
+                self.request(Rpc::Sessions, json!({"refreshWorkspaceMetadata":false}))
+            }
+            Rpc::Sessions => {
+                self.identity.session(v)?;
+                return self.authenticated();
+            }
+            Rpc::Logout => self.request(Rpc::ConfirmLogout, json!({"refreshToken":false})),
+            Rpc::ConfirmLogout => return Err(Error::Auth),
             Rpc::Login => {
                 if v["type"] != "chatgpt" {
                     return Err(Error::Billing);
@@ -240,12 +256,25 @@ impl Adapter {
             }
             Rpc::Models => return self.models(v),
             Rpc::Quota => {
-                quota(v)?;
+                let (snapshot, allowed) = self.identity.usage(v)?;
+                let mut out = vec![event(snapshot)];
                 if self.config.probe {
                     self.phase = Phase::Done;
-                    return Ok(vec![event(Event::Probed)]);
+                    if !self.config.usage_only {
+                        out.push(event(Event::AccountDisplay(self.identity.display())));
+                    }
+                    out.push(event(Event::Probed));
+                } else if allowed == Some(true) {
+                    out.extend(self.open_thread()?);
+                } else {
+                    self.phase = Phase::Done;
+                    out.push(event(Event::Blocked(if allowed.is_some() {
+                        Error::Quota
+                    } else {
+                        Error::Billing
+                    })));
                 }
-                return self.open_thread();
+                return Ok(out);
             }
             _ => return Err(Error::Protocol),
         };
