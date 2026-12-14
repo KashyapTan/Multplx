@@ -152,7 +152,9 @@ struct AgentGraphView: View {
     private func show(_ id: String?, in model: GraphModel) {
         selectedID = id
         guard let id, let node = model.byID[id] else { opened = nil; return }
-        drafts = drafts.filter { $0.value.hasDraft }
+        drafts = drafts.filter { key, selection in
+            selection.hasDraft || (selection.reviewRequired && selection.matches(model.byID[key]))
+        }
         let selection = drafts[id] ?? GraphAgentSelection(node: node)
         drafts[id] = selection
         opened = selection

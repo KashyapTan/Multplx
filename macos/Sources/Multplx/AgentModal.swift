@@ -295,6 +295,17 @@ struct AgentModal: View {
 
     private func deliver(_ text: String, _ files: [ChatAttachment], to recipient: ChatRecipient) async throws {
         guard canSend else { throw WorkspaceFailure("Reconnect to the selected agent before sending.") }
+        do {
+            try await submit(text, files, to: recipient)
+        } catch let failure as ChatFailure where failure.isDeliveryUnconfirmed {
+            // A missing receipt can follow a successful write on any route.
+            // Keep Return and Send blocked until this recipient is reviewed.
+            selection.reviewRequired = true
+            throw failure
+        }
+    }
+
+    private func submit(_ text: String, _ files: [ChatAttachment], to recipient: ChatRecipient) async throws {
         if case .managedTask(let task) = recipient {
             if let session = selection.session {
                 let worker = WorkerChatTarget(task: task, statePath: snapshot.statePath).worker
@@ -305,12 +316,7 @@ struct AgentModal: View {
             }
             try await conversation.submit(text, attachments: files) { try await send(text, recipient, files) }
         } else if let binding = selection.primaryBinding, binding.supportsSend {
-            do {
-                try await controller.sendAgentPrimary(text, attachments: files, to: binding, workspace: home)
-            } catch let failure as ChatFailure where failure.isDeliveryUnconfirmed {
-                selection.reviewRequired = true
-                throw failure
-            }
+            try await controller.sendAgentPrimary(text, attachments: files, to: binding, workspace: home)
         } else {
             let destination = controller.agentConsoleDestination
             do {
