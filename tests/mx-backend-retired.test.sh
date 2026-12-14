@@ -66,7 +66,7 @@ for selector in old mx-old default:wB:p2 wB:p2; do
 done
 pass 'exact task, legacy label, explicit target and prefixless pane cannot address a retired execution'
 
-expect_refusal 'unsupported legacy pane' "$ROOT/bin/mx-actor-state.sh" old
+expect_refusal 'unsupported legacy backend[.] Recorded execution retained' "$ROOT/bin/mx-actor-state.sh" old
 expect_refusal 'unreadable endpoints: old .*unsupported' "$ROOT/bin/mx-doctor.sh" --check stateless-sessions --json
 "$ROOT/bin/mx-system-snapshot.sh" --json > "$TMP_ROOT/snapshot"
 jq -e '.tasks | length == 1 and (.[0] |
