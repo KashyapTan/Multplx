@@ -310,6 +310,14 @@ fn concurrency_increase_schedules_queued_worker_without_releasing_uncertainty() 
     let target = connect(&mut host).target;
     let mut state = host.store.state().clone();
     state.tree.set_concurrency(1).unwrap();
+    state.providers.insert(
+        "codex".into(),
+        setup::Account {
+            identity: "verified".into(),
+            digest: "fixture".into(),
+            ..Default::default()
+        },
+    );
     let items = ["first", "waiting"].map(|id| BatchItem {
         id: id.into(),
         name: id.into(),
@@ -329,9 +337,6 @@ fn concurrency_increase_schedules_queued_worker_without_releasing_uncertainty() 
         .tree
         .startup(first, "missing", "uncertain", "Awaiting a receipt")
         .unwrap();
-    state
-        .providers
-        .insert("codex".into(), setup::Account::default());
     let ready = std::slice::from_ref(waiting);
     assert_eq!(state.tree.next(ready, 1), None);
     let projection = state.chats[&waiting.conversation_id].project(&state);
@@ -343,6 +348,21 @@ fn concurrency_increase_schedules_queued_worker_without_releasing_uncertainty() 
     assert!(host.handle(&save(first, "wrong", 1, 20)).is_err());
     host.schedule = false;
     assert!(host.handle(&save(&target, "raise", 1, 2)).is_ok());
+    assert!(host.schedule);
+    let state = host.store.state();
+    assert_eq!(state.tree.next(ready, 2), None);
+    assert_eq!(
+        state.tree.next(&[waiting.clone(), target.clone()], 2),
+        Some(target.clone())
+    );
+    let blocked = state.chats[&waiting.conversation_id].project(state);
+    assert_eq!(
+        blocked.reason.as_deref(),
+        Some("Waiting for an active turn slot. One slot is reserved for main Chat.")
+    );
+    assert_eq!(blocked.queue, projection.queue);
+    host.schedule = false;
+    assert!(host.handle(&save(&target, "add-worker", 2, 3)).is_ok());
     assert!(host.schedule);
     let state = host.store.state();
     assert_eq!(state.tree.next(ready, 2), Some(waiting.clone()));
@@ -359,7 +379,7 @@ fn concurrency_increase_schedules_queued_worker_without_releasing_uncertainty() 
         panic!()
     };
     assert_eq!(value["active"], 1);
-    assert!(host.handle(&save(&target, "lower", 2, 1)).is_ok());
+    assert!(host.handle(&save(&target, "lower", 3, 1)).is_ok());
     let state = host.store.state();
     assert_eq!(state.tree.next(ready, 3), None);
     assert_eq!(state.tree.active(), 1);

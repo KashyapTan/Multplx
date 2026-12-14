@@ -11,6 +11,20 @@ pub(super) struct Scheduler {
 }
 
 impl Scheduler {
+    /// The main conversation owns one slot even while its queue is empty.
+    /// With only one slot all roles must be able to use it in turn.
+    fn background_slots(&self) -> usize {
+        self.capacity.saturating_sub(1).max(1)
+    }
+
+    /// Preserve worker headroom without eliminating the scoped coordinators
+    /// that can enqueue the workers. A lone background slot rotates by home.
+    fn coordinator_slots(&self) -> usize {
+        self.background_slots()
+            .saturating_sub(self.worker_reserve)
+            .max(1)
+    }
+
     pub(super) fn sequence(&self) -> u64 {
         self.dispatches
     }
@@ -27,10 +41,10 @@ impl Scheduler {
 }
 
 impl Node {
-    fn coordinator(&self) -> bool {
+    fn scoped_coordinator(&self) -> bool {
         self.assignment
             .as_ref()
-            .is_none_or(|a| a.task.role == AssignmentRole::SubOrchestrator)
+            .is_some_and(|a| a.task.role == AssignmentRole::SubOrchestrator)
     }
 }
 
@@ -85,12 +99,16 @@ impl Tree {
             return Some("Waiting for verified prerequisite results.");
         }
         let mut running = 0;
+        let mut background = 0;
         let mut coordinators = 0;
         let mut same_provider = 0;
         let mut same_project = 0;
         for other in self.nodes.values().filter(|n| n.admitted) {
             running += 1;
-            if other.coordinator() {
+            if other.parent.is_some() {
+                background += 1;
+            }
+            if other.scoped_coordinator() {
                 coordinators += 1;
             }
             if let (Some(a), Some(b)) = (&other.assignment, &node.assignment) {
@@ -106,10 +124,10 @@ impl Tree {
         if running >= limits.capacity {
             return Some("Waiting for an active turn slot. Unconfirmed stops still count.");
         }
-        // Keep worker headroom except at capacity one, where the main
-        // conversation and workers must be able to take turns.
-        let coordinator_slots = limits.capacity.saturating_sub(limits.worker_reserve).max(1);
-        if node.parent.is_some() && node.coordinator() && coordinators >= coordinator_slots {
+        if node.parent.is_some() && background >= limits.background_slots() {
+            return Some("Waiting for an active turn slot. One slot is reserved for main Chat.");
+        }
+        if node.scoped_coordinator() && coordinators >= limits.coordinator_slots() {
             return Some("Waiting for a coordinator slot. Capacity is reserved for workers.");
         }
         if let Some(assignment) = &node.assignment {
@@ -140,19 +158,6 @@ impl Tree {
         // consecutive admissions while any eligible descendant is waiting.
         let last_primary = self.scheduler.dispatches > 0
             && self.nodes[&self.root].last_run == self.scheduler.dispatches;
-        // Scoped coordinators cannot consume the worker reserve. If a
-        // coordinator stalls, let the primary use otherwise idle headroom
-        // only when this pass has no eligible worker.
-        let slots = self
-            .concurrency()
-            .saturating_sub(self.scheduler.worker_reserve)
-            .max(1);
-        let reserve_only = self
-            .nodes
-            .values()
-            .filter(|n| n.admitted && n.coordinator())
-            .count()
-            >= slots;
         ready
             .iter()
             .filter_map(|t| self.node(t).ok())
@@ -164,7 +169,7 @@ impl Tree {
                     .as_ref()
                     .map_or(0, |a| a.task.schedule.priority);
                 (
-                    node.parent.is_none() == (last_primary || reserve_only),
+                    node.parent.is_none() == last_primary,
                     self.nodes[group].last_slot,
                     i128::from(node.last_run) - i128::from(priority),
                     node.accepted_ms.min(now_ms),

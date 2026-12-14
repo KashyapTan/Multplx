@@ -220,6 +220,8 @@ fn nested_question_reaches_both_hops_and_accepts_one_revision_bound_answer() {
     assert!(t.answer(&w, "A9", "Q7", "Include").is_err());
     assert_eq!(t.questions()[0].status, "saved");
     assert!(t.brief(&w).unwrap().contains(&answer.id));
+    assert!(!t.admit(&w, 8).unwrap());
+    t.set_concurrency(3).unwrap();
     assert!(t.admit(&w, 8).unwrap());
     assert!(t.reply(&s, &answer.id, "other").is_err());
     t.record(&w, artifact(&w, "w1")).unwrap();
@@ -355,12 +357,19 @@ fn revision_and_attempt_fences_render_old_answers_and_results_historical() {
 #[test]
 fn worker_headroom_and_fairness_apply_across_shared_descendants() {
     let (mut t, c, w, s) = nested();
+    t.set_concurrency(3).unwrap();
+    let other = t
+        .batch(&root(), "extra-lead", &[item("another", "coordinator")], 9)
+        .unwrap()
+        .remove(0);
     assert!(t.admit(&root(), 10).unwrap());
-    assert!(!t.admit(&c, 11).unwrap());
+    assert!(t.admit(&c, 11).unwrap());
+    assert!(!t.admit(&other, 11).unwrap());
     assert!(t.admit(&w, 12).unwrap());
     assert!(!t.admit(&s, 12).unwrap());
-    assert_eq!(t.active(), 2);
+    assert_eq!(t.active(), 3);
     t.release(&root()).unwrap();
+    t.release(&c).unwrap();
     t.release(&w).unwrap();
     assert!(t.release(&w).is_err());
     t.set_provider_limit("codex", 1);
@@ -395,6 +404,7 @@ fn capacity_tiers_and_burst_preserve_all_slots() {
         let mut waiting = t.batch(&root(), "burst", &items, 0).unwrap();
         let mut seen = BTreeSet::new();
         while !waiting.is_empty() {
+            let expected = waiting.len().min(cap.saturating_sub(1).max(1));
             let mut active = vec![];
             while let Some(next) = t.next(&waiting, 1) {
                 assert!(seen.insert(next.home_id.clone()));
@@ -403,8 +413,13 @@ fn capacity_tiers_and_burst_preserve_all_slots() {
                 waiting.retain(|w| w != &next);
                 active.push(next);
             }
-            assert!(!active.is_empty() && active.len() <= cap);
+            assert_eq!(active.len(), expected);
             assert_eq!(active.len(), t.active());
+            assert_eq!(t.admit(&root(), 2).unwrap(), cap > 1);
+            assert!(t.active() <= cap);
+            if cap > 1 {
+                t.release(&root()).unwrap();
+            }
             for turn in active {
                 t.release(&turn).unwrap();
             }
@@ -576,6 +591,8 @@ fn cancellation_fences_late_work_without_releasing_ambiguous_reservation() {
     assert!(t.quiescent(&w).is_err());
     assert!(t.retire(&w).is_err());
     assert_eq!(t.active(), 1);
+    assert!(!t.admit(&s, 2).unwrap());
+    t.set_concurrency(3).unwrap();
     assert!(t.admit(&s, 2).unwrap());
     t.release(&w).unwrap();
     t.retire(&w).unwrap();
@@ -834,13 +851,14 @@ fn failed_child_needs_explicit_recovery_and_one_verified_successor() {
 fn concurrency_drains_without_losing_queued_identity_or_uncertain_descendants() {
     let (mut t, c, w, s) = nested();
     let ready = [root(), s.clone()];
+    t.set_concurrency(3).unwrap();
     assert!(t.admit(&c, 1).unwrap());
     assert!(t.admit(&w, 2).unwrap());
     t.startup(&w, "missing", "uncertain", "Provider receipt missing")
         .unwrap();
     for invalid in [0, 21, u16::MAX] {
         assert!(t.set_concurrency(invalid).is_err());
-        assert_eq!(t.concurrency(), 2);
+        assert_eq!(t.concurrency(), 3);
     }
     t.set_concurrency(1).unwrap();
     let mut t = restored(&t);
@@ -880,7 +898,8 @@ fn concurrency_one_alternates_primary_and_workers_across_nested_homes() {
     assert!(workers.windows(2).all(|pair| pair[0] != pair[1]));
     t.set_concurrency(2).unwrap();
     assert!(t.admit(&c, 14).unwrap());
-    assert_ne!(t.next(&ready, 15).unwrap(), root());
+    assert_eq!(t.next(&ready, 15), Some(root()));
+    assert!(!t.admit(&w, 15).unwrap());
     t.set_provider_limit("codex", 0);
     assert_eq!(t.next(&ready, 16), Some(root()));
     assert!(t.admit(&root(), 16).unwrap());
@@ -889,7 +908,75 @@ fn concurrency_one_alternates_primary_and_workers_across_nested_homes() {
     t.release(&c).unwrap();
     t.set_provider_limit("codex", 2);
     assert!(t.admit(&root(), 18).unwrap());
-    assert!(!t.admit(&c, 19).unwrap());
+    assert!(t.admit(&c, 19).unwrap());
+    assert!(!t.admit(&w, 20).unwrap());
+}
+
+#[test]
+fn concurrency_two_rotates_the_single_background_slot_after_cooperative_yield() {
+    let mut t = Tree::new(&root(), 2, 1);
+    let lead = t
+        .batch(&root(), "first", &[item("lead", "coordinator")], 0)
+        .unwrap()
+        .remove(0);
+    assert!(t.admit(&root(), 1).unwrap());
+    assert!(t.admit(&lead, 2).unwrap());
+    let child = t
+        .batch(&lead, "nested", &[item("child", "researcher")], 3)
+        .unwrap()
+        .remove(0);
+    let ready = [lead.clone(), child.clone()];
+    assert!(t.next(&ready, 3).is_none());
+    t.release(&lead).unwrap();
+    for i in 0..12 {
+        let next = t.next(&ready, i + 4).unwrap();
+        assert_eq!(&next, if i % 2 == 0 { &child } else { &lead });
+        assert!(t.admit(&next, i + 4).unwrap());
+        assert_eq!(t.active(), 2);
+        t.release(&next).unwrap();
+        t = restored(&t);
+    }
+    assert_eq!(t.children(&lead).unwrap(), [child]);
+}
+
+#[test]
+fn concurrency_counting_stalled_nested_coordinators_preserves_both_reserves() {
+    for (cap, reserve, max_leads) in [(3, 1, 1), (5, 2, 2), (5, usize::MAX, 1), (3, 0, 2)] {
+        let mut t = Tree::new(&root(), cap, reserve);
+        let mut parent = root();
+        for i in 0..max_leads {
+            let lead = t
+                .batch(&parent, "lead", &[item("nested", "coordinator")], i)
+                .unwrap()
+                .remove(0);
+            assert!(t.admit(&lead, i).unwrap());
+            t.startup(&lead, "lost", "uncertain", "Awaiting proof")
+                .unwrap();
+            parent = lead;
+        }
+        let extra = t
+            .batch(&parent, "more", &[item("pending", "coordinator")], 3)
+            .unwrap()
+            .remove(0);
+        assert!(!t.admit(&extra, 4).unwrap());
+        assert!(t.next(std::slice::from_ref(&extra), 4).is_none());
+        for i in 0..cap - max_leads as usize - 1 {
+            let worker = t
+                .batch(
+                    &parent,
+                    &format!("batch{i}"),
+                    &[item(&format!("worker{i}"), "researcher")],
+                    5,
+                )
+                .unwrap()
+                .remove(0);
+            assert!(t.admit(&worker, 5).unwrap());
+        }
+        let mut t = restored(&t);
+        assert_eq!(t.next(&[extra, root()], 6), Some(root()));
+        assert!(t.admit(&root(), 6).unwrap());
+        assert_eq!(t.active(), cap);
+    }
 }
 
 #[test]
