@@ -427,6 +427,12 @@ impl Host {
                 .into());
         }
         config.account = Some(account.identity.clone());
+        if config.provider == "codex"
+            && let Some(checkout) = &checkout
+        {
+            config.git_scope =
+                Some(crate::providers::policy::GitScope::new(checkout).map_err(|e| e.to_string())?);
+        }
         config.tools = tools::schemas(role);
         if let Some(effort) = defaults.effort
             && account

@@ -189,6 +189,12 @@ impl Host {
             return Err(UNSAFE.to_owned().into());
         }
         config.account = chat.account.clone();
+        if config.provider == "codex"
+            && let Some(checkout) = &checkout
+        {
+            config.git_scope =
+                Some(crate::providers::policy::GitScope::new(checkout).map_err(|e| e.to_string())?);
+        }
         servers::prepare(&self.home, &mut config, servers::Purpose::Verification)?;
         let id = target.execution_id.clone();
         if self.runs.contains_key(&id) {
