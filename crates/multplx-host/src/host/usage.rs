@@ -38,6 +38,10 @@ pub(super) fn current(usage: Option<&AccountUsage>) -> Option<AccountUsage> {
 }
 
 pub(super) fn sample(account: &str, event: &Event) -> Result<AccountUsage, String> {
+    observation(account, event)?.ok_or_else(|| STALE.to_owned())
+}
+
+fn observation(account: &str, event: &Event) -> Result<Option<AccountUsage>, String> {
     let Event::AccountUsage {
         account: observed,
         observed_at_ms,
@@ -65,10 +69,7 @@ pub(super) fn sample(account: &str, event: &Event) -> Result<AccountUsage, Strin
         primary_minutes: *primary_minutes,
         secondary_minutes: *secondary_minutes,
     };
-    if !valid(&value, now()) {
-        return Err(STALE.into());
-    }
-    Ok(value)
+    Ok(valid(&value, now()).then_some(value))
 }
 
 impl State {
@@ -80,17 +81,16 @@ impl State {
             .get_mut(provider)
             .filter(|_| provider == "codex")
             .ok_or(MISMATCH)?;
-        let value = sample(&account.identity, event)?;
-        if let Some(old) = &account.usage
-            && value.observed_at_ms <= old.observed_at_ms
+        // Several healthy workers can observe the same account concurrently.
+        // Ignore delayed telemetry without failing the worker that supplied it.
+        if let Some(value) = observation(&account.identity, event)?
+            && account
+                .usage
+                .as_ref()
+                .is_none_or(|old| value.observed_at_ms > old.observed_at_ms)
         {
-            return if old == &value {
-                Ok(())
-            } else {
-                Err(STALE.into())
-            };
+            account.usage = Some(value);
         }
-        account.usage = Some(value);
         Ok(())
     }
 }
@@ -179,9 +179,11 @@ mod tests {
         for observation in [
             event("a", at - 1, Some(true)),
             event("a", at, Some(true)),
-            event("b", at, Some(true)),
-            Event::SignedOut,
+            event("a", at - MAX_AGE_MS, Some(true)),
         ] {
+            state.record_usage("codex", &observation).unwrap();
+        }
+        for observation in [event("b", at, Some(true)), Event::SignedOut] {
             assert!(state.record_usage("codex", &observation).is_err());
         }
         assert_eq!(state.providers["codex"].usage, original);
