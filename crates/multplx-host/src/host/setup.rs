@@ -11,6 +11,8 @@ pub(super) struct Account {
     pub identity: String,
     #[serde(default)]
     pub display: Option<String>,
+    #[serde(default)]
+    pub usage: Option<AccountUsage>,
     pub digest: String,
     pub models: Vec<String>,
     pub efforts: BTreeMap<String, Vec<String>>,
@@ -31,6 +33,7 @@ pub(super) struct Probe {
     cancelled: bool,
     login_requested: bool,
     logout: bool,
+    usage_only: bool,
 }
 
 pub(super) struct Finished {
@@ -46,7 +49,7 @@ impl Host {
                 .runs
                 .values()
                 .filter(|r| r.provider == p.id)
-                .find_map(|r| r.probe.as_ref())
+                .find_map(|r| r.probe.as_ref().filter(|p| !p.usage_only))
             {
                 p.state = if probe.logout {
                     "disconnecting"
@@ -68,6 +71,7 @@ impl Host {
                 p.efforts = account.efforts.clone();
                 p.account = Some(account.identity.clone());
                 p.account_display = account.display.clone();
+                p.usage = usage::current(account.usage.as_ref());
                 p.reason = None;
             }
         }
@@ -120,22 +124,27 @@ impl Host {
         match &req.command {
             Command::AdoptProvider { provider, .. }
             | Command::Connect { provider, .. }
-            | Command::SignOut { provider, .. } => {
+            | Command::SignOut { provider, .. }
+            | Command::RefreshUsage { provider, .. } => {
+                let refresh = matches!(req.command, Command::RefreshUsage { .. });
                 if state
                     .operations
                     .values()
                     .any(|op| op.provider == *provider && !op.completed)
-                    || self.runs.values().any(|r| r.provider == *provider)
-                    || state
-                        .chats
-                        .values()
-                        .any(|c| c.agent.provider == *provider && c.execution.is_some())
+                    || !refresh
+                        && (self.runs.values().any(|r| r.provider == *provider)
+                            || state
+                                .chats
+                                .values()
+                                .any(|c| c.agent.provider == *provider && c.execution.is_some()))
                 {
                     return Err("Stop or reconcile this provider before changing setup."
                         .to_owned()
                         .into());
                 }
-                if let Command::SignOut { account, .. } = &req.command {
+                if let Command::SignOut { account, .. } | Command::RefreshUsage { account, .. } =
+                    &req.command
+                {
                     if provider != "codex"
                         || !state.providers.get(provider).is_some_and(|a| {
                             a.identity == *account
@@ -144,21 +153,22 @@ impl Host {
                     {
                         return Err(Fault(
                             "stale_target",
-                            "Account changed. Review the connected account before signing out."
-                                .into(),
+                            "Account changed. Review the connected account and try again.".into(),
                         ));
                     }
-                    for chat in state
-                        .chats
-                        .values_mut()
-                        .filter(|c| c.agent.provider == *provider && !c.queue.items().is_empty())
-                    {
-                        chat.queue.recover();
+                    if !refresh {
+                        for chat in state.chats.values_mut().filter(|c| {
+                            c.agent.provider == *provider && !c.queue.items().is_empty()
+                        }) {
+                            chat.queue.recover();
+                        }
                     }
                 }
                 if matches!(
                     req.command,
-                    Command::Connect { .. } | Command::SignOut { .. }
+                    Command::Connect { .. }
+                        | Command::SignOut { .. }
+                        | Command::RefreshUsage { .. }
                 ) {
                     if let Some(reason) = state.upgrades.blocked(provider) {
                         return Err(reason.into());
@@ -169,7 +179,14 @@ impl Host {
                     state.upgrades.can_adopt(provider, &state.inventory())?;
                 }
                 operation.provider = provider.clone();
-                state.providers.remove(provider);
+                if refresh {
+                    // A failed refresh must not continue advertising an old allowance.
+                    if let Some(account) = state.providers.get_mut(provider) {
+                        account.usage = None;
+                    }
+                } else {
+                    state.providers.remove(provider);
+                }
             }
             Command::CancelLogin {
                 provider,
@@ -180,7 +197,7 @@ impl Host {
                     r.provider == *provider
                         && r.probe
                             .as_ref()
-                            .is_some_and(|p| !p.logout && p.id == *connect_id)
+                            .is_some_and(|p| !p.logout && !p.usage_only && p.id == *connect_id)
                 }) {
                     return Err("This sign-in request is no longer active."
                         .to_owned()
@@ -222,6 +239,9 @@ impl Host {
             Command::Connect { target, provider }
             | Command::SignOut {
                 target, provider, ..
+            }
+            | Command::RefreshUsage {
+                target, provider, ..
             } => {
                 self.diagnostics.remove(provider);
                 let target = Target {
@@ -230,11 +250,7 @@ impl Host {
                     execution_id: format!("probe-{}", self.store.cursor()),
                     ..target.clone()
                 };
-                let logout = match &req.command {
-                    Command::SignOut { account, .. } => Some(account.clone()),
-                    _ => None,
-                };
-                self.start_probe(target, provider, &id, logout)
+                self.start_probe(target, provider, req)
             }
             Command::CancelLogin {
                 provider,
@@ -245,7 +261,7 @@ impl Host {
                     r.provider == *provider
                         && r.probe
                             .as_ref()
-                            .is_some_and(|p| !p.logout && p.id == *connect_id)
+                            .is_some_and(|p| !p.logout && !p.usage_only && p.id == *connect_id)
                 }) {
                     run.probe.as_mut().unwrap().cancelled = true;
                     let _ = run.execution.send(&run.target, Control::Shutdown);
@@ -273,7 +289,7 @@ impl Host {
         if result.is_ok()
             && matches!(
                 req.command,
-                Command::Connect { .. } | Command::SignOut { .. }
+                Command::Connect { .. } | Command::SignOut { .. } | Command::RefreshUsage { .. }
             )
         {
             return Ok(());
@@ -281,24 +297,25 @@ impl Host {
         self.setup_done(Finished { id, result })
     }
 
-    fn start_probe(
-        &mut self,
-        target: Target,
-        provider: &str,
-        id: &str,
-        logout: Option<String>,
-    ) -> Result<(), String> {
+    fn start_probe(&mut self, target: Target, provider: &str, req: &Request) -> Result<(), String> {
         let cwd = self.scratch(&target)?;
         let mut config = self
             .registry
             .prepare(&target, provider, "orchestrator", "", &cwd, None, false)
             .map_err(|e| e.to_string())?;
         config.probe = true;
-        config.logout = logout.is_some();
-        config.account = logout;
+        config.logout = matches!(req.command, Command::SignOut { .. });
+        config.usage_only = matches!(req.command, Command::RefreshUsage { .. });
+        config.account = match &req.command {
+            Command::SignOut { account, .. } | Command::RefreshUsage { account, .. } => {
+                Some(account.clone())
+            }
+            _ => None,
+        };
         let probe = Probe {
             logout: config.logout,
-            id: id.into(),
+            usage_only: config.usage_only,
+            id: req.id.clone(),
             account: Account {
                 digest: config.sha256.clone(),
                 ..Default::default()
@@ -316,7 +333,7 @@ impl Host {
             .ok_or("Unknown setup request".to_owned())?;
         op.failed = done.result.err();
         op.completed = true;
-        if !op.provider.is_empty() {
+        if !op.provider.is_empty() && !next.providers.contains_key(&op.provider) {
             self.diagnostics.remove(&op.provider);
             if let Some(message) = op.failed.clone() {
                 self.diagnostics.insert(op.provider.clone(), message);
@@ -349,6 +366,13 @@ impl Host {
                 });
             }
             Observation::Event(Event::Account(identity)) => probe.account.identity = identity,
+            Observation::Event(sample @ Event::AccountUsage { .. }) if !probe.logout => {
+                match usage::sample(&probe.account.identity, &sample) {
+                    Ok(sample) => probe.account.usage = Some(sample),
+                    Err(reason) if probe.usage_only => op.failed = Some(reason),
+                    Err(_) => {}
+                }
+            }
             Observation::Event(Event::AccountDisplay(display)) if !probe.logout => {
                 probe.account.display = Some(display)
             }
@@ -358,7 +382,10 @@ impl Host {
                 probe.account.efforts.insert(model, efforts);
             }
             Observation::Event(Event::SignedOut)
-                if !probe.logout && !probe.login_requested && !probe.cancelled =>
+                if !probe.logout
+                    && !probe.usage_only
+                    && !probe.login_requested
+                    && !probe.cancelled =>
             {
                 probe.login_requested = true;
                 control = Some(Control::Login);
@@ -380,9 +407,27 @@ impl Host {
                     && op.proof.as_ref() == Some(&exit.process)
                     && exit.output_closed
                     && (probe.logout
+                        || probe.usage_only
                         || (!probe.account.identity.is_empty() && !probe.account.models.is_empty()))
                 {
-                    if !probe.logout {
+                    if probe.usage_only {
+                        if let Some(account) = next.providers.get_mut(&provider)
+                            && account.identity == probe.account.identity
+                            && account.digest == probe.account.digest
+                            && let Some(sample) = usage::current(probe.account.usage.as_ref())
+                            && account
+                                .usage
+                                .as_ref()
+                                .is_none_or(|old| old.observed_at_ms <= sample.observed_at_ms)
+                        {
+                            account.usage = Some(sample);
+                        } else {
+                            op.failed = Some(
+                                "Usage did not match the current account or observation time."
+                                    .into(),
+                            );
+                        }
+                    } else if !probe.logout {
                         next.providers
                             .insert(provider.clone(), probe.account.clone());
                     }
@@ -397,7 +442,9 @@ impl Host {
         }
         if remove {
             op.completed = true;
-            if let Some(error) = &op.failed {
+            if let Some(error) = &op.failed
+                && !probe.usage_only
+            {
                 self.diagnostics.insert(provider, error.clone());
             }
         }

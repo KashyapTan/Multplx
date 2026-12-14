@@ -29,6 +29,7 @@ mod recovery;
 mod setup;
 mod transport;
 mod updates;
+mod usage;
 use provider::{Run, Update};
 pub use transport::serve;
 
@@ -431,6 +432,7 @@ impl Host {
             &req.command,
             Command::Connect { .. }
                 | Command::SignOut { .. }
+                | Command::RefreshUsage { .. }
                 | Command::AdoptProvider { .. }
                 | Command::Update { .. }
                 | Command::Resume { .. }
@@ -653,6 +655,7 @@ impl Host {
             Command::AdoptProvider { .. }
             | Command::Connect { .. }
             | Command::SignOut { .. }
+            | Command::RefreshUsage { .. }
             | Command::CancelLogin { .. }
             | Command::Settings { .. }
                 if main =>
@@ -723,6 +726,7 @@ impl Host {
                 req.command,
                 Command::AdoptProvider { .. }
                     | Command::SignOut { .. }
+                    | Command::RefreshUsage { .. }
                     | Command::Settings {
                         action: SettingsAction::ImportLegacy { .. }
                             | SettingsAction::RollbackLegacy { .. },

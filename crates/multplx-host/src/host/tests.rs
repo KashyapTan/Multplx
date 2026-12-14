@@ -332,6 +332,22 @@ fn sign_out_is_bound_to_the_account_the_user_reviewed() {
         },
     );
     let before = host.store.commit(state).unwrap();
+    let refresh = request(
+        "quota",
+        Command::RefreshUsage {
+            target: target.clone(),
+            provider: "codex".into(),
+            account: "previous".into(),
+        },
+    );
+    assert_eq!(
+        serde_json::to_value(&refresh).unwrap()["op"],
+        "refresh_usage"
+    );
+    assert!(matches!(
+        host.handle(&refresh),
+        Err(Fault("stale_target", _))
+    ));
     let reviewed = request(
         "sign-out",
         Command::SignOut {
