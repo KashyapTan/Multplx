@@ -94,13 +94,40 @@ impl Peer {
                 } else {
                     "read-only"
                 };
-                json!({"config":{"agents":{"enabled":false},
+                let mut response = json!({"config":{"agents":{"enabled":false},
                     "projects":{(self.cwd.to_str().unwrap()):{"trust_level":"untrusted"}},
                     "features":{"hooks":false,"apps":false,"plugins":false,"goals":false,
                         "multi_agent":false,"multi_agent_v2":false},
                     "model_provider":"openai","forced_login_method":"chatgpt",
                     "cli_auth_credentials_store":"file","approval_policy":"on-request",
-                    "approvals_reviewer":"user","sandbox_mode":mode,"mcp_servers":{}}})
+                    "approvals_reviewer":"user","sandbox_mode":mode,"mcp_servers":{}}});
+                if let Some(arg) = env::args().find(|arg| arg.starts_with("mcp_servers=")) {
+                    assert_eq!(
+                        arg,
+                        r#"mcp_servers={"docs"={url="https://example.invalid/mcp"}}"#
+                    );
+                    for flag in [
+                        "features.mcp_connection_sharing=false",
+                        "features.mcp_lazy_stdio_startup=false",
+                        r#"mcp_oauth_credentials_store="file""#,
+                    ] {
+                        assert!(env::args().any(|a| a == flag));
+                    }
+                    response["config"]["features"]["mcp_connection_sharing"] = json!(false);
+                    response["config"]["features"]["mcp_lazy_stdio_startup"] = json!(false);
+                    response["config"]["mcp_oauth_credentials_store"] = json!("file");
+                    response["config"]["mcp_servers"]["docs"] = json!({"url":"https://example.invalid/mcp","environment_id":"local","enabled":true,"tool_timeout_sec":null});
+                    self.record("reviewed-server", Value::Null);
+                }
+                response
+            }
+            "mcpServerStatus/list" => {
+                assert_eq!(
+                    p,
+                    &json!({"threadId":self.session,"serverName":"docs","detail":"toolsAndAuthOnly"})
+                );
+                json!({"data":[{"name":"docs","runtimeStatus":"connected","httpOrigin":"https://example.invalid","authStatus":"unsupported","toolsError":null,
+                    "tools":{"lookup":{"name":"lookup"}}}],"nextCursor":null})
             }
             "account/rateLimits/read" if self.controls.join("quota-expired").exists() => {
                 json!({"accountId":"personal-1","ordinaryUsageAllowed":true,

@@ -28,6 +28,9 @@ fn codex(snapshot: &Value) -> &Value {
         .unwrap()
 }
 
+#[path = "controlled/extensions.rs"]
+mod extensions;
+
 #[path = "controlled/usage.rs"]
 mod usage;
 
