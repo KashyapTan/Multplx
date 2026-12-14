@@ -10,6 +10,7 @@ enum ExtensionSettings {
         case setSkill(String, Bool)
         case addMCP(MCPDraft.Server)
         case removeMCP(String, String)
+        case setMCPEnabled(String, String, Bool)
 
         private enum Key: String, CodingKey { case kind, path, skillID = "skill_id", enabled, server, name, revision }
 
@@ -29,6 +30,11 @@ enum ExtensionSettings {
             case .addMCP(let server):
                 try body.encode("add_mcp", forKey: .kind)
                 try body.encode(server, forKey: .server)
+            case .setMCPEnabled(let name, let revision, let enabled):
+                try body.encode("set_mcp_enabled", forKey: .kind)
+                try body.encode(name, forKey: .name)
+                try body.encode(revision, forKey: .revision)
+                try body.encode(enabled, forKey: .enabled)
             case .removeMCP(let name, let revision):
                 try body.encode("remove_mcp", forKey: .kind)
                 try body.encode(name, forKey: .name)
@@ -42,7 +48,11 @@ enum ExtensionSettings {
         let action: Action
     }
 
-    private struct List: Encodable, Sendable { let kind: Catalog }
+    private struct List: Encodable, Sendable {
+        let kind: String
+        var name: String?
+        var revision: String?
+    }
     private struct Reply<Value: Decodable & Sendable>: Decodable, Sendable { let value: Value }
 
     @MainActor static func current(_ host: NativeHostStore) -> NativeTarget? {
@@ -51,10 +61,12 @@ enum ExtensionSettings {
     }
 
     @MainActor static func read<Value: Decodable & Sendable>(
-        _ catalog: Catalog, host: NativeHostStore, target: NativeTarget
+        _ catalog: Catalog, host: NativeHostStore, target: NativeTarget, review: MCPInventory.Server? = nil
     ) async throws -> Value {
         guard current(host) == target else { throw NativeHostError.stale }
-        let reply: Reply<Value> = try await host.request("settings", Request(target: target, action: List(kind: catalog)))
+        let action = List(kind: review == nil ? catalog.rawValue : "review_mcp",
+                          name: review?.name, revision: review?.revision)
+        let reply: Reply<Value> = try await host.request("settings", Request(target: target, action: action))
         guard current(host) == target else { throw NativeHostError.stale }
         return reply.value
     }

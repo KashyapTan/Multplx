@@ -13,6 +13,34 @@ struct MCPInventory: Decodable, Equatable, Sendable {
         let revision: String?
         let harnesses: [Provider]
         let tools: [String]
+        let codexEnabled: Bool?
+
+        var canChangeCodex: Bool {
+            guard managed, revision?.isEmpty == false, let codexEnabled else { return false }
+            return codexEnabled || harnesses.contains { $0.harness == "codex" && $0.status == "configured" }
+        }
+    }
+
+    struct Review: Decodable, Sendable {
+        let revision: String
+        let command, url, digest: String?
+        let args: [String]?
+
+        enum CodingKeys: String, CodingKey {
+            case revision, command, url, args, digest = "executable_sha256"
+        }
+
+        func validates(_ server: Server) -> Bool {
+            guard let original = server.revision else { return false }
+            switch server.transport {
+            case "stdio":
+                guard let digest, digest.wholeMatch(of: #/[a-f0-9]{64}/#) != nil else { return false }
+                return revision == original + "." + digest && command?.hasPrefix("/") == true && url == nil
+            case "http":
+                return revision == original + ".http" && url?.isEmpty == false && command == nil
+            default: return false
+            }
+        }
     }
 
     let servers: [Server]
@@ -36,15 +64,25 @@ struct MCPServerRow {
         return transport + " · " + server.source
     }
 
-    var summary: String {
+    var issue: String? {
         let states = server.harnesses.map(\.status)
-        if states.contains("conflict") || states.contains("missing") { return "Needs attention" }
-        if states.contains("configured") { return "Configured" }
-        return Self.status(states.first ?? "unknown")
+        if states.contains("auth_required") { return "Sign-in required" }
+        if states.contains(where: { ["failed", "conflict", "missing"].contains($0) }) { return "Needs attention" }
+        if states.contains("unknown") { return "Unverified" }
+        return nil
+    }
+
+    var summary: String {
+        if let issue { return issue }
+        if server.codexEnabled == true { return "Enabled" }
+        if server.codexEnabled == false { return "Off in Codex" }
+        if server.harnesses.contains(where: { $0.status == "configured" }) { return "Configured" }
+        return Self.status(server.harnesses.first?.status ?? "unknown")
     }
 
     static func status(_ raw: String) -> String {
         switch raw {
+        case "connected": "Last confirmed connected"
         case "auth_required": "Sign-in required"
         case "not_started": "Not started"
         case "unknown", "unsupported": "Unavailable"
@@ -72,6 +110,7 @@ struct MCPDraft {
     var command = ""
     var arguments: [Argument] = []
     var targets = Set(ChatHarness.allCases)
+    var enableCodex = false
 
     var providers: [ChatHarness] { ChatHarness.allCases.filter { targets.contains($0) } }
 
@@ -92,6 +131,7 @@ struct MCPDraft {
         let targets: [String]
         let url, command: String?
         let args: [String]?
+        let enableCodex: Bool?
     }
 
     func request(existing names: [String]) throws -> Server {
@@ -125,7 +165,8 @@ struct MCPDraft {
         }
         let server = Server(name: name, transport: remote ? "http" : "stdio",
             targets: providers.map(\.rawValue), url: remote ? address : nil,
-            command: remote ? nil : command, args: remote ? nil : args)
+            command: remote ? nil : command, args: remote ? nil : args,
+            enableCodex: enableCodex && targets.contains(.codex) ? true : nil)
         guard try JSONEncoder().encode(server).count <= 65_536 else { throw WorkspaceFailure("Shorten the server arguments and try again.") }
         return server
     }
@@ -133,7 +174,7 @@ struct MCPDraft {
 
 @MainActor @Observable final class MCPSettingsModel {
     enum Screen {
-        case list, add, confirmAdd(MCPDraft), remove(MCPInventory.Server)
+        case list, add, confirmAdd(MCPDraft), remove(MCPInventory.Server), changeCodex(MCPInventory.Server, MCPInventory.Review?)
     }
 
     private(set) var target: NativeTarget?
@@ -201,6 +242,27 @@ struct MCPDraft {
         }
     }
 
+    func reviewCodex(_ server: MCPInventory.Server, host: NativeHostStore) async {
+        guard !busy, case .list = screen, server.canChangeCodex else { return }
+        busy = true
+        defer { busy = false }
+        result = nil
+        error = nil
+        do {
+            guard let target, target == ExtensionSettings.current(host),
+                  inventory?.servers.contains(server) == true else { throw NativeHostError.stale }
+            if server.codexEnabled == true {
+                screen = .changeCodex(server, nil)
+            } else {
+                let review: MCPInventory.Review = try await ExtensionSettings.read(.mcp, host: host, target: target, review: server)
+                guard review.validates(server) else { throw NativeHostError.invalidFrame }
+                screen = .changeCodex(server, review)
+            }
+        } catch {
+            self.error = ExtensionSettings.message(error, writing: false)
+        }
+    }
+
     func confirm(host: NativeHostStore) async {
         guard !busy else { return }
         busy = true
@@ -217,6 +279,17 @@ struct MCPDraft {
                 change = .addMCP(try server(draft))
                 addedName = draft.name
                 notice = "Added \(draft.name)."
+            case .changeCodex(let server, let review):
+                guard server.canChangeCodex, let revision = server.revision, let wasEnabled = server.codexEnabled,
+                      inventory?.servers.contains(server) == true else { throw NativeHostError.stale }
+                if wasEnabled {
+                    change = .setMCPEnabled(server.name, revision, false)
+                } else {
+                    // Consent binds the precise executable inspected by the host.
+                    guard let review, review.validates(server) else { throw NativeHostError.stale }
+                    change = .setMCPEnabled(server.name, review.revision, true)
+                }
+                notice = wasEnabled ? "Disabled \(server.name) in Codex." : "Enabled \(server.name) in Codex."
             case .remove(let server):
                 guard server.managed, let revision = server.revision, !revision.isEmpty,
                       inventory?.servers.contains(server) == true else { throw NativeHostError.stale }

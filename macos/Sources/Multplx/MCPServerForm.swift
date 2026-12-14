@@ -34,11 +34,23 @@ struct MCPServerForm: View {
                             draft.targets.contains(provider)
                         }, set: { include in
                             if include { draft.targets.insert(provider) }
-                            else { draft.targets.remove(provider) }
+                            else {
+                                draft.targets.remove(provider)
+                                if provider == .codex { draft.enableCodex = false }
+                            }
                         })).toggleStyle(.checkbox)
                     }
                 }
-                Text("Applies to eligible agents in this workspace only.")
+                if draft.targets.contains(.codex) {
+                    Divider()
+                    Toggle("Enable in new Codex sessions", isOn: $draft.enableCodex)
+                        .toggleStyle(.checkbox).accessibilityIdentifier("mcp-enable-codex")
+                    Text(draft.remote
+                         ? "This lets Codex contact the server and share data when using its tools."
+                         : "This lets Codex start this executable with your account’s access.")
+                        .font(.callout).foregroundStyle(AstraStyle.muted)
+                }
+                Text("This workspace only. Claude and Cursor save the configuration without starting the server.")
                     .font(.system(size: 13)).foregroundStyle(AstraStyle.muted)
             }.padding(16).astraCard()
         }.autocorrectionDisabled()

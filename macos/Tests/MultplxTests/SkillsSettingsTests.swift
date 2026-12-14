@@ -163,7 +163,7 @@ extension ExtensionSettingsTests {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         let view = HostedView(SkillsSettingsPane(host: host, model: model, pasteboard: board, chooseSkill: { fixture.file })
-            .buttonStyle(AstraButtonStyle()).astraPanel().font(.system(size: 14)), width: 970, height: 770)
+            .buttonStyle(AstraButtonStyle()).astraPanel().font(.system(size: 14)), width: 970, height: 610)
         defer { view.close() }
         view.window.appearance = NSAppearance(named: .aqua)
         try await view.wait(for: "skill catalog") { model.catalog != nil || model.error != nil }
@@ -175,15 +175,13 @@ extension ExtensionSettingsTests {
         let list = try #require(view.views(NSScrollView.self).max(by: { $0.bounds.height < $1.bounds.height }))
         let frame = list.convert(list.bounds, to: view.host)
         #expect(frame.height > 500)
-        let rowY = frame.minY + 32
+        let rowY = frame.minY + 22
         try view.click(CGPoint(x: frame.maxX - 37, y: rowY))
         try await view.wait(for: "disabled global skill") { model.catalog?.skills.first?.enabled == false }
         // Let SwiftUI re-enable the control after the host request.
         try await Task.sleep(for: .milliseconds(80))
         try view.click(CGPoint(x: frame.maxX - 37, y: rowY))
         try await view.wait(for: "enabled global skill") { model.catalog?.skills.first?.enabled == true }
-        try view.click(CGPoint(x: frame.maxX - 80, y: rowY))
-        try await view.wait(for: "global skill path") { board.string(forType: .string) == fixture.global.path }
         try view.click(CGPoint(x: frame.minX + 48, y: rowY))
         try await view.wait(for: "expanded skill details") {
             (list.documentView?.bounds.height ?? 0) > list.bounds.height
@@ -191,6 +189,8 @@ extension ExtensionSettingsTests {
         #expect(!view.views(NSTextField.self).contains { $0.stringValue.contains(fixture.root.path) })
         view.window.appearance = NSAppearance(named: .darkAqua)
         try await captureSkills("skills-details-dark", host: view.host)
+        try view.click(CGPoint(x: frame.minX + 92, y: frame.minY + 82))
+        try await view.wait(for: "global skill path") { board.string(forType: .string) == fixture.global.path }
         model.search = "keyboard"
         try view.click(CGPoint(x: view.host.bounds.maxX - 52, y: 16))
         try await view.wait(for: "imported skill") { model.catalog?.skills.count == 10 }

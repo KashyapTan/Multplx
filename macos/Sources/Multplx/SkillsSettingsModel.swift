@@ -15,6 +15,13 @@ struct SkillCatalog: Decodable, Sendable {
         let explicitOnly: Bool?
         let project: String?
         let aliases: [String]
+        let invocation: String?
+
+        var usableInvocation: String? {
+            guard available, enabled, source == "project" || source == "custom",
+                  let invocation, ChatAttachment.skillName(invocation) == name else { return nil }
+            return invocation
+        }
 
         var sourceLabel: String {
             switch source {
@@ -130,6 +137,22 @@ struct SkillCatalog: Decodable, Sendable {
         } catch {
             catalog = nil
             self.error = ExtensionSettings.message(error, writing: false)
+        }
+    }
+
+    func use(_ skill: SkillCatalog.Skill, host: NativeHostStore, expected: NativeTarget?,
+             place: @MainActor (String, String, NativeTarget) throws -> Void) {
+        guard !busy else { return }
+        do {
+            guard let expected, target == expected, expected == ExtensionSettings.current(host),
+                  let invocation = skill.usableInvocation,
+                  catalog?.skills.contains(where: { $0.id == skill.id && $0.usableInvocation == invocation }) == true else {
+                throw NativeHostError.stale
+            }
+            try place(skill.name, invocation, expected)
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 

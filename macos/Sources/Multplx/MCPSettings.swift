@@ -82,7 +82,7 @@ struct MCPSettingsPane: View {
                 AstraLabel(result, icon: "circle-check").fontWeight(.medium)
             }
             if model.inventory != nil {
-                note("Saved for this workspace. Live connections and reload are unavailable in this session.")
+                note("Changes apply to new sessions. Open a server for its last reported status.")
             }
             ForEach(model.inventory?.warnings ?? [], id: \.self) { warning in
                 AstraLabel(warning, icon: "triangle-alert").font(.system(size: 13))
@@ -98,23 +98,23 @@ struct MCPSettingsPane: View {
                     }
                 }.astraField()
                 if visible.isEmpty { note("No matching servers or tools.") }
-                LazyVStack(spacing: 10) {
+                LazyVStack(spacing: 0) {
                     ForEach(visible, id: \.self) { index in
                         let row = rows[index]
                         MCPServerCard(row: row, expanded: model.expanded == index, busy: model.busy) {
                             model.expanded = model.expanded == index ? nil : index
+                        } changeCodex: { server in
+                            Task { await model.reviewCodex(server, host: host) }
                         } remove: { server in model.show(.remove(server)) }
+                        if index != visible.last { Divider().padding(.horizontal, 14) }
                     }
-                }
+                }.astraCard()
             } else if model.inventory != nil {
                 VStack(spacing: 8) {
                     AstraIcon("network", size: 28)
                     Text("No servers found").fontWeight(.semibold)
                     note("Add a local command or a server URL for this workspace.")
                 }.frame(maxWidth: .infinity).padding(24).astraCard()
-            }
-            if model.inventory != nil {
-                note("New sessions can use saved servers when supported by the provider. Existing sessions keep their current settings.")
             }
         }
     }
@@ -160,13 +160,51 @@ struct MCPSettingsPane: View {
                     }
                     let names = draft.providers.map(\.displayName).formatted()
                     Text("Add to \(names) for this workspace?").fontWeight(.medium)
-                    Text("These settings apply only to agents using this workspace’s private provider profiles.")
+                    if draft.targets.contains(.codex) {
+                        Text(draft.enableCodex
+                             ? "Codex can start this server in new sessions."
+                             : "The server will remain off in Codex.")
+                            .fontWeight(.medium)
+                    }
+                    Text("This applies only to this workspace. Claude and Cursor save the configuration only.")
                     Text(draft.remote
                          ? "Only add servers you trust. The server receives data your agents send when using its tools."
                          : "Only add commands you trust. Providers can run this command with your account’s access.")
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             controls("Add server", back: true)
+        case .changeCodex(let server, let review):
+            let disabling = server.codexEnabled == true
+            title(disabling ? "Disable in Codex" : "Enable in Codex")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(verbatim: server.name).fontWeight(.semibold)
+                    if disabling {
+                        Text("New Codex sessions in this workspace will no longer start this server. Existing sessions may keep using it.")
+                    } else {
+                        Text(server.transport == "stdio"
+                             ? "New Codex sessions can start this local program with your account’s access."
+                             : "New Codex sessions can contact this server and send it data when using its tools.")
+                        if let review {
+                            if let url = review.url { literal("URL", url) }
+                            if let command = review.command {
+                                Text("Executable").foregroundStyle(AstraStyle.muted)
+                                Text(verbatim: command).textSelection(.enabled).font(.system(.callout, design: .monospaced))
+                            }
+                            ForEach(Array((review.args ?? []).enumerated()), id: \.offset) { index, value in
+                                literal("Argument \(index + 1)", value)
+                            }
+                            if let digest = review.digest {
+                                DisclosureGroup("Executable SHA-256") {
+                                    Text(verbatim: digest).textSelection(.enabled).font(.system(.callout, design: .monospaced))
+                                }
+                            }
+                        }
+                        Text("Enable only servers you trust. This setting applies to this workspace.")
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            controls(disabling ? "Disable in Codex" : "Enable in Codex")
         case .remove(let server):
             title("Remove server")
             ScrollView {

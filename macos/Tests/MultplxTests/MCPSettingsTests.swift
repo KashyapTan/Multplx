@@ -24,7 +24,7 @@ private let emptyInventory = #"{"servers":[],"warnings":[]}"#
     #expect(row.tools == ["query", "read"])
     #expect(row.matches("QUERY") && row.matches("Codex"))
     #expect(!row.matches("secret"))
-    #expect(MCPServerRow.status("connected") == "Unavailable")
+    #expect(MCPServerRow.status("connected") == "Last confirmed connected")
 }
 
 @Test func mcpSettingsValidateAndSeparateTransportInputs() throws {
@@ -257,5 +257,67 @@ extension ExtensionSettingsTests {
         await model.confirm(host: host)
         #expect(model.draft.command.isEmpty && model.draft.arguments.isEmpty && model.draft.name.isEmpty)
         #expect(await peer.kinds == ["mcp"])
+    }
+}
+
+extension ExtensionSettingsTests {
+    @Test func mcpActivationRequiresExplicitRevisionBoundReview() async throws {
+        let off = inventoryFixture.replacingOccurrences(of: #""managed":true"#, with: #""managed":true,"codexEnabled":false"#)
+        let enabled = off.replacingOccurrences(of: #""codexEnabled":false"#, with: #""codexEnabled":true"#)
+            .replacingOccurrences(of: #""revision":"r1""#, with: #""revision":"r2""#)
+        let review = #"{"revision":"r1.http","url":"https://example.invalid/mcp"}"#
+        let peer = ExtensionSettingsPeer([.catalog(off), .catalog(review), .catalog(review), .saved,
+                                           .catalog(enabled), .saved, .catalog(off)])
+        let host = await peer.connect()
+        let model = MCPSettingsModel()
+        await model.refresh(host: host)
+        let server = try #require(model.inventory?.servers.first)
+        #expect(server.canChangeCodex)
+        await model.reviewCodex(server, host: host)
+        #expect(await peer.kinds == ["mcp", "review_mcp"])
+        let preview = try extensionAction(await peer.calls[1])
+        #expect(preview["revision"] as? String == "r1")
+        model.show(.list)
+        await model.confirm(host: host)
+        #expect(await peer.kinds == ["mcp", "review_mcp"])
+        await model.reviewCodex(server, host: host)
+        await model.confirm(host: host)
+        let activation = try extensionAction(await peer.calls[3])
+        #expect(activation["enabled"] as? Bool == true)
+        #expect(activation["revision"] as? String == "r1.http")
+        let active = try #require(model.inventory?.servers.first)
+        await model.reviewCodex(active, host: host)
+        await model.confirm(host: host)
+        let disabled = try extensionAction(await peer.calls[5])
+        #expect(disabled["enabled"] as? Bool == false)
+        #expect(disabled["revision"] as? String == "r2")
+        #expect(await peer.kinds == ["mcp", "review_mcp", "review_mcp", "set_mcp_enabled", "mcp", "set_mcp_enabled", "mcp"])
+    }
+
+    @Test func mcpIncompleteLocalReviewCannotEnable() async throws {
+        let off = inventoryFixture.replacingOccurrences(of: #""managed":true"#, with: #""managed":true,"codexEnabled":false"#)
+            .replacingOccurrences(of: "http", with: "stdio")
+        let peer = ExtensionSettingsPeer([.catalog(off), .catalog(#"{"revision":"other","command":"/private/example"}"#)])
+        let host = await peer.connect()
+        let model = MCPSettingsModel()
+        await model.refresh(host: host)
+        let server = try #require(model.inventory?.servers.first)
+        await model.reviewCodex(server, host: host)
+        #expect(model.error != nil)
+        await model.confirm(host: host)
+        #expect(await peer.kinds == ["mcp", "review_mcp"])
+    }
+
+    @Test func mcpConsentAndTroubleStayVisible() throws {
+        var draft = MCPDraft(name: "docs", address: "https://example.invalid/mcp")
+        #expect(try draft.request(existing: []).enableCodex == nil)
+        draft.enableCodex = true
+        #expect(try draft.request(existing: []).enableCodex == true)
+        draft.targets = [.claude]
+        #expect(try draft.request(existing: []).enableCodex == nil)
+        let mixed = inventoryFixture.replacingOccurrences(of: #""codex","status":"configured""#,
+                                                          with: #""codex","status":"failed""#)
+        let inventory = try JSONDecoder().decode(MCPInventory.self, from: Data(mixed.utf8))
+        #expect(inventory.rows.first?.summary == "Needs attention")
     }
 }
