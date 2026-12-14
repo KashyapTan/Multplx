@@ -1,0 +1,634 @@
+//! One durable turn queue per conversation. The host serializes transitions,
+//! checks authority, commits state and the outer receipt, then executes each
+//! returned effect once. An active ticket survives a crash, never as a request
+//! to resend. Provider signals are observations, not task delivery evidence.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+pub use crate::protocol::BusyMode as Mode;
+use crate::protocol::QueueItem;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Message {
+    pub id: String,
+    pub text: String,
+    pub attachments: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueCommand {
+    Send {
+        message: Message,
+        mode: Mode,
+        expected_turn: Option<String>,
+    },
+    Hold {
+        item_id: String,
+    },
+    Edit {
+        item_id: String,
+        text: String,
+        attachments: Vec<String>,
+    },
+    CancelEdit {
+        item_id: String,
+    },
+    Delete {
+        item_id: String,
+    },
+    Stop {
+        turn_id: Option<String>,
+    },
+    Resume,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueEffect {
+    Start {
+        turn_id: String,
+        message: Message,
+    },
+    Interrupt {
+        turn_id: String,
+        provider_turn_id: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Completed,
+    Interrupted,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnEvent {
+    Started {
+        provider_turn_id: String,
+    },
+    Blocked {
+        reason: String,
+    },
+    Unblocked,
+    Uncertain {
+        reason: String,
+    },
+    Terminal {
+        outcome: Outcome,
+    },
+    /// Exact turn ended, same session idle, no outstanding tool effects.
+    Verified {
+        provider_turn_id: String,
+        outcome: Outcome,
+    },
+    /// Verified after explicitly resolving conflicting terminal observations.
+    Reconciled {
+        provider_turn_id: String,
+        outcome: Outcome,
+    },
+    /// Authoritative proof the provider never received this submission.
+    NotSubmitted {
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Pending {
+    message: Message,
+    mode: Mode,
+    revision: u64,
+    held: bool,
+    replaces: Option<String>,
+}
+
+impl Pending {
+    fn token(&self) -> String {
+        format!("{}@{}", self.message.id, self.revision)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveTurn {
+    /// Local reservation, never substituted for a provider turn ID.
+    pub turn_id: String,
+    pub provider_turn_id: Option<String>,
+    pub message: Message,
+    mode: Mode,
+    revision: u64,
+    stopping: bool,
+    interrupt_issued: bool,
+    owner_lost: bool,
+    blocked: Option<String>,
+    uncertain: Option<String>,
+    terminal: Option<Outcome>,
+    conflict: bool,
+}
+
+impl ActiveTurn {
+    fn interrupt(&mut self) -> Option<QueueEffect> {
+        if !self.stopping
+            || self.interrupt_issued
+            || self.owner_lost
+            || self.terminal.is_some()
+            || self.uncertain.is_some()
+        {
+            return None;
+        }
+        let provider_turn_id = self.provider_turn_id.clone()?;
+        self.interrupt_issued = true;
+        Some(QueueEffect::Interrupt {
+            turn_id: self.turn_id.clone(),
+            provider_turn_id,
+        })
+    }
+
+    fn bind(&mut self, id: String) -> Result<(), String> {
+        if id.trim().is_empty() || self.provider_turn_id.as_ref().is_some_and(|old| old != &id) {
+            return Err("Provider turn does not match this reservation".into());
+        }
+        self.provider_turn_id = Some(id);
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Pause {
+    failed: bool,
+    reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueState {
+    conversation_id: String,
+    pending: VecDeque<Pending>,
+    active: Option<ActiveTurn>,
+    pause: Option<Pause>,
+    serial: u64,
+    // Dedupe also covers internal enqueue and control requests. The store
+    // retains the original outer receipt, including the acceptance cursor.
+    requests: BTreeMap<String, String>,
+    message_ids: BTreeSet<String>,
+}
+
+impl QueueState {
+    pub fn new(conversation_id: impl Into<String>) -> Self {
+        Self {
+            conversation_id: conversation_id.into(),
+            pending: VecDeque::new(),
+            active: None,
+            pause: None,
+            serial: 0,
+            requests: BTreeMap::new(),
+            message_ids: BTreeSet::new(),
+        }
+    }
+
+    pub fn conversation_id(&self) -> &str {
+        &self.conversation_id
+    }
+    pub fn active(&self) -> Option<&ActiveTurn> {
+        self.active.as_ref()
+    }
+    pub fn paused(&self) -> bool {
+        self.pause.is_some()
+    }
+
+    pub fn ready(&self) -> bool {
+        self.active.is_none() && !self.paused() && self.pending.front().is_some_and(|p| !p.held)
+    }
+
+    pub fn items(&self) -> Vec<QueueItem> {
+        self.pending
+            .iter()
+            .map(|p| QueueItem {
+                id: p.token(),
+                text: p.message.text.clone(),
+                held: p.held,
+                attachments: p.message.attachments.clone(),
+            })
+            .collect()
+    }
+
+    pub fn state(&self) -> &'static str {
+        if let Some(a) = &self.active {
+            if a.uncertain.is_some() || a.terminal.is_some() {
+                "uncertain"
+            } else if a.stopping {
+                "stopping"
+            } else if a.blocked.is_some() {
+                "blocked"
+            } else if a.provider_turn_id.is_none() {
+                "starting"
+            } else {
+                "busy"
+            }
+        } else if let Some(p) = &self.pause {
+            if p.failed { "failed" } else { "interrupted" }
+        } else {
+            "idle"
+        }
+    }
+
+    pub fn reason(&self) -> Option<&str> {
+        if let Some(a) = &self.active {
+            a.uncertain
+                .as_deref()
+                .or_else(|| {
+                    a.terminal
+                        .map(|_| "Waiting for verified idle and safe tool state")
+                })
+                .or(a.blocked.as_deref())
+        } else {
+            self.pause.as_ref().map(|p| p.reason.as_str())
+        }
+    }
+
+    fn pause(&mut self, failed: bool, reason: impl Into<String>) {
+        self.pause = Some(Pause {
+            failed,
+            reason: reason.into(),
+        });
+    }
+
+    /// Call once after loss of the previous writer. No admission, interrupt
+    /// or retry follows from reconstructing a saved queue.
+    pub fn recover(&mut self) {
+        if let Some(a) = &mut self.active {
+            a.owner_lost = true;
+            a.uncertain
+                .get_or_insert_with(|| "Check the previous turn before resuming".into());
+        }
+        if !self.paused() && (self.active.is_some() || !self.pending.is_empty()) {
+            self.pause(false, "Queue paused after restart");
+        }
+    }
+
+    fn check_target(&self, id: &Option<String>) -> Result<(), String> {
+        if self
+            .active
+            .as_ref()
+            .and_then(|a| a.provider_turn_id.as_ref())
+            != id.as_ref()
+        {
+            return Err("The selected turn changed. Reload this conversation".into());
+        }
+        Ok(())
+    }
+
+    fn position(&self, token: &str) -> Result<usize, String> {
+        self.pending
+            .iter()
+            .position(|p| p.token() == token)
+            .ok_or_else(|| "Message changed or already dispatched".into())
+    }
+
+    fn validate_message(&self, msg: &Message) -> Result<(), String> {
+        if msg.id.trim().is_empty()
+            || (msg.text.trim().is_empty() && msg.attachments.is_empty())
+            || msg.attachments.iter().any(|a| a.trim().is_empty())
+        {
+            return Err("Missing message identity, content or attachment reference".into());
+        }
+        if serde_json::to_vec(msg).map_err(|e| e.to_string())?.len() > 64 * 1024 {
+            return Err("Message exceeds 64 KiB".into());
+        }
+        let bytes = |m: &Message| {
+            m.text.len() + m.id.len() + m.attachments.iter().map(String::len).sum::<usize>()
+        };
+        let others = self
+            .pending
+            .iter()
+            .map(|p| &p.message)
+            .chain(self.active.iter().map(|a| &a.message))
+            .filter(|m| m.id != msg.id);
+        if bytes(msg) + others.map(bytes).sum::<usize>() > 16 * 1024 * 1024 {
+            return Err("Queue is full".into());
+        }
+        Ok(())
+    }
+
+    /// Identical retries return no new effect, even after the target changes.
+    pub fn apply(
+        &mut self,
+        request_id: &str,
+        command: QueueCommand,
+    ) -> Result<Option<QueueEffect>, String> {
+        if request_id.trim().is_empty() || self.conversation_id.trim().is_empty() {
+            return Err("Missing request or conversation identity".into());
+        }
+        let intent =
+            serde_json::to_vec(&(&self.conversation_id, &command)).map_err(|e| e.to_string())?;
+        let digest = format!("{:x}", Sha256::digest(intent));
+        if let Some(existing) = self.requests.get(request_id) {
+            return if existing == &digest {
+                Ok(None)
+            } else {
+                Err("Conflicting request ID".into())
+            };
+        }
+        let effect = self.mutate(command)?;
+        self.requests.insert(request_id.to_owned(), digest);
+        Ok(effect)
+    }
+
+    fn mutate(&mut self, command: QueueCommand) -> Result<Option<QueueEffect>, String> {
+        use QueueCommand::*;
+        match command {
+            Send {
+                message,
+                mode,
+                expected_turn,
+            } => {
+                self.check_target(&expected_turn)?;
+                if self.message_ids.contains(&message.id) {
+                    return Err("Message ID already used".into());
+                }
+                if self.pending.len() + usize::from(self.active.is_some()) >= 4096 {
+                    return Err("Queue is full".into());
+                }
+                self.validate_message(&message)?;
+                let steer = mode == Mode::Steer && self.active.is_some();
+                if steer && (self.paused() || self.active.as_ref().is_some_and(|a| a.stopping)) {
+                    return Err("Stop already pending. Keep the draft until it is resolved".into());
+                }
+                self.message_ids.insert(message.id.clone());
+                let mut entry = Pending {
+                    message,
+                    mode,
+                    revision: 1,
+                    held: false,
+                    replaces: None,
+                };
+                if let Some(a) = self.active.as_mut().filter(|_| steer) {
+                    entry.replaces = Some(a.turn_id.clone());
+                    self.pending.push_front(entry);
+                    a.stopping = true;
+                    return Ok(a.interrupt());
+                }
+                self.pending.push_back(entry);
+            }
+            Hold { item_id } => {
+                let index = self.position(&item_id)?;
+                if self.pending.iter().any(|p| p.held) {
+                    return Err("Finish the current edit first".into());
+                }
+                let p = &mut self.pending[index];
+                p.revision = advance(p.revision)?;
+                p.held = true;
+            }
+            Edit {
+                item_id,
+                text,
+                attachments,
+            } => {
+                let index = self.position(&item_id)?;
+                let p = &self.pending[index];
+                if !p.held {
+                    return Err("Reserve the message before editing".into());
+                }
+                let message = Message {
+                    id: p.message.id.clone(),
+                    text,
+                    attachments,
+                };
+                self.validate_message(&message)?;
+                let p = &mut self.pending[index];
+                p.revision = advance(p.revision)?;
+                p.message = message;
+                p.held = false;
+            }
+            CancelEdit { item_id } => {
+                let index = self.position(&item_id)?;
+                let p = &mut self.pending[index];
+                if !p.held {
+                    return Err("Message is not held for editing".into());
+                }
+                p.revision = advance(p.revision)?;
+                p.held = false;
+            }
+            Delete { item_id } => {
+                let index = self.position(&item_id)?;
+                if self
+                    .pending
+                    .remove(index)
+                    .is_some_and(|p| p.replaces.is_some())
+                {
+                    self.pause(false, "Replacement deleted. Resume to run queued messages");
+                }
+            }
+            Stop { turn_id } => {
+                self.check_target(&turn_id)?;
+                self.pause(false, "Queue paused by Stop");
+                if let Some(a) = &mut self.active {
+                    a.stopping = true;
+                    return Ok(a.interrupt());
+                }
+            }
+            Resume => {
+                if self.active.is_some() {
+                    return Err("Verify the previous turn ended before resuming".into());
+                }
+                self.pause = None;
+            }
+        }
+        Ok(None)
+    }
+
+    /// Only the admission owner calls this, after checking capacity, authority
+    /// and provider readiness. Reserve exactly one ticket before any I/O.
+    pub fn release(&mut self) -> Result<Option<QueueEffect>, String> {
+        if !self.ready() {
+            return Ok(None);
+        }
+        self.serial = advance(self.serial)?;
+        let turn_id = format!("{}#{}", self.conversation_id, self.serial);
+        let p = self
+            .pending
+            .pop_front()
+            .expect("ready requires a pending item");
+        self.active = Some(ActiveTurn {
+            turn_id: turn_id.clone(),
+            provider_turn_id: None,
+            message: p.message.clone(),
+            revision: p.revision,
+            mode: p.mode,
+            stopping: false,
+            interrupt_issued: false,
+            owner_lost: false,
+            blocked: None,
+            uncertain: None,
+            terminal: None,
+            conflict: false,
+        });
+        Ok(Some(QueueEffect::Start {
+            turn_id,
+            message: p.message,
+        }))
+    }
+
+    /// The host validates session and execution before passing an observation
+    /// with the original local ticket. A late frame cannot advance a successor.
+    pub fn observe(
+        &mut self,
+        turn_id: &str,
+        event: TurnEvent,
+    ) -> Result<Option<QueueEffect>, String> {
+        use TurnEvent::*;
+        let a = self
+            .active
+            .as_mut()
+            .filter(|a| a.turn_id == turn_id)
+            .ok_or("Observation does not match the active ticket")?;
+        let reconciled = matches!(event, Reconciled { .. });
+        match event {
+            Started { provider_turn_id } => {
+                // A first, late binding proves an uncertain start reached
+                // this provider. It cannot settle a lost interrupt or grant
+                // a new owner authority over the previous execution.
+                let first = a.provider_turn_id.is_none();
+                a.bind(provider_turn_id)?;
+                if first && !a.owner_lost && a.terminal.is_none() {
+                    a.uncertain = None;
+                }
+                return Ok(a.interrupt());
+            }
+            Blocked { reason } => a.blocked = Some(reason),
+            Unblocked => a.blocked = None,
+            Uncertain { reason } => a.uncertain = Some(reason),
+            Terminal { outcome } => {
+                if a.terminal.is_some_and(|old| old != outcome) {
+                    a.conflict = true;
+                    a.uncertain = Some("Conflicting terminal observations".into());
+                }
+                a.terminal = Some(outcome);
+            }
+            Verified {
+                provider_turn_id,
+                outcome,
+            }
+            | Reconciled {
+                provider_turn_id,
+                outcome,
+            } => {
+                a.bind(provider_turn_id)?;
+                if !reconciled && (a.conflict || a.terminal.is_some_and(|old| old != outcome)) {
+                    a.uncertain = Some("Reconcile conflicting terminal observations".into());
+                    a.conflict = true;
+                    return Ok(None);
+                }
+                if a.blocked.is_some() {
+                    a.terminal = Some(outcome);
+                    return Ok(None);
+                }
+                let stopping = a.stopping;
+                self.active = None;
+                if outcome == Outcome::Failed {
+                    self.pause(true, "Turn failed. Check the result before resuming");
+                } else if outcome == Outcome::Interrupted && !stopping {
+                    self.pause(false, "Turn interrupted unexpectedly");
+                }
+            }
+            NotSubmitted { reason } => {
+                if a.provider_turn_id.is_some() || a.terminal.is_some() || a.blocked.is_some() {
+                    return Err("Cannot discard evidence of an existing turn".into());
+                }
+                let revision = advance(a.revision)?;
+                let a = self.active.take().expect("active ticket checked above");
+                let index = usize::from(
+                    self.pending
+                        .front()
+                        .is_some_and(|p| p.replaces.as_deref() == Some(turn_id)),
+                );
+                self.pending.insert(
+                    index,
+                    Pending {
+                        message: a.message,
+                        mode: a.mode,
+                        revision,
+                        held: false,
+                        replaces: None,
+                    },
+                );
+                self.pause(true, reason);
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn advance(n: u64) -> Result<u64, String> {
+    n.checked_add(1)
+        .ok_or_else(|| "Queue sequence exhausted".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn send(text: &str, attachments: Vec<String>) -> QueueCommand {
+        QueueCommand::Send {
+            message: Message {
+                id: "one".into(),
+                text: text.into(),
+                attachments,
+            },
+            mode: Mode::Queue,
+            expected_turn: None,
+        }
+    }
+
+    #[test]
+    fn limits_and_invalid_edits_are_atomic() {
+        let mut queue = QueueState::new("a");
+        assert!(queue.apply("", QueueCommand::Resume).is_err());
+        assert!(queue.apply("a", send("  ", vec![])).is_err());
+        assert!(queue.apply("a", send("x", vec![String::new()])).is_err());
+        assert!(queue.apply("a", send(&"x".repeat(65536), vec![])).is_err());
+        assert_eq!(queue, QueueState::new("a"));
+        queue.apply("a", send("", vec!["file".into()])).unwrap();
+        let first = queue.clone();
+        let item_id = queue.items()[0].id.clone();
+        let edit = |item_id| QueueCommand::Edit {
+            item_id,
+            text: "".into(),
+            attachments: vec![],
+        };
+        assert!(queue.apply("edit", edit(item_id.clone())).is_err());
+        assert!(
+            queue
+                .apply(
+                    "cancel",
+                    QueueCommand::CancelEdit {
+                        item_id: item_id.clone()
+                    }
+                )
+                .is_err()
+        );
+        assert_eq!(queue, first);
+        queue.apply("hold", QueueCommand::Hold { item_id }).unwrap();
+        let held = queue.clone();
+        assert!(
+            queue
+                .apply("edit", edit(queue.items()[0].id.clone()))
+                .is_err()
+        );
+        assert_eq!(queue, held);
+    }
+
+    #[test]
+    fn sequence_exhaustion_never_wraps_or_consumes_pending_message() {
+        let mut queue = QueueState::new("a");
+        queue.apply("a", send("a", vec![])).unwrap();
+        queue.serial = u64::MAX;
+        let saved = queue.clone();
+        assert!(queue.release().is_err());
+        assert_eq!(queue, saved);
+    }
+}
