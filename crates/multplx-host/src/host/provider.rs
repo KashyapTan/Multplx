@@ -12,11 +12,11 @@ use std::{collections::BTreeSet, thread};
 
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub(super) struct Dispatch {
-    proof: Option<ProcessProof>,
-    submitted: bool,
-    tools: BTreeSet<String>,
-    terminal: Option<Outcome>,
-    failure: Option<String>,
+    pub(super) proof: Option<ProcessProof>,
+    pub(super) submitted: bool,
+    pub(super) tools: BTreeSet<String>,
+    pub(super) terminal: Option<Outcome>,
+    pub(super) failure: Option<String>,
 }
 
 pub(super) struct Run {
@@ -99,7 +99,8 @@ impl State {
     fn finish(&mut self, target: &Target, exit: Option<ExitProof>) -> Result<(), String> {
         let chat = self.chat(target)?;
         let state = chat.record()?.clone();
-        if state.proof.as_ref() != exit.as_ref().map(|e| &e.process)
+        if (state.submitted && exit.is_none())
+            || state.proof.as_ref() != exit.as_ref().map(|e| &e.process)
             || exit.as_ref().is_some_and(|e| !e.output_closed)
         {
             chat.uncertain("Execution exit could not be verified.".into());
@@ -122,6 +123,15 @@ impl State {
             && state.tools.is_empty()
             && chat.permissions.is_empty()
         {
+            // Completed tool rows may sit between a submitted message and
+            // its final text. The reservation, not row status, bounds the turn.
+            let message_id = &chat.queue.active().ok_or("No reservation")?.message.id;
+            let first = chat
+                .agent
+                .messages
+                .iter()
+                .rposition(|m| m.id == *message_id && matches!(m.role.as_str(), "user" | "system"))
+                .ok_or("Missing submission history")?;
             chat.observe(TurnEvent::Verified {
                 provider_turn_id: turn.clone(),
                 outcome,
@@ -129,9 +139,9 @@ impl State {
             if chat.queue.active().is_some() {
                 return Ok(());
             }
-            for msg in chat.agent.messages.iter_mut().rev() {
+            for msg in &mut chat.agent.messages[first..] {
                 if msg.status != "sent" {
-                    break;
+                    continue;
                 }
                 msg.status = match outcome {
                     Outcome::Completed => "completed",
@@ -668,11 +678,40 @@ impl Host {
     }
 
     pub(super) fn pump(&mut self) -> Result<(), Fault> {
+        // Adjacent text chunks often arrive together. A single commit keeps
+        // input responsive while preserving order across calls and turn edges.
+        let mut pending = None;
+        let start = Instant::now();
         for _ in 0..32 {
-            match self.inbox.try_recv() {
-                Ok(update) => self.update(update)?,
-                Err(_) => break,
+            let Ok(update) = self.inbox.try_recv() else {
+                break;
+            };
+            if let (
+                Some(Update::Observed(run, Observation::Event(Event::Delta { item, text }))),
+                Update::Observed(
+                    other,
+                    Observation::Event(Event::Delta {
+                        item: next,
+                        text: chunk,
+                    }),
+                ),
+            ) = (&mut pending, &update)
+                && run == other
+                && item == next
+                && text.len() + chunk.len() <= MAX_FRAME_BYTES
+            {
+                text.push_str(chunk);
+                continue;
             }
+            if let Some(prior) = pending.replace(update) {
+                self.update(prior)?;
+            }
+            if start.elapsed() >= Duration::from_millis(20) {
+                break;
+            }
+        }
+        if let Some(last) = pending {
+            self.update(last)?;
         }
         self.timers()?;
         if self.schedule && !self.quitting {
@@ -736,4 +775,99 @@ impl Host {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_settled_tool_does_not_hide_the_rest_of_its_turn() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let host = Host::open(&tmp.path().join("Workspace")).unwrap();
+    let mut state = host.store.state().clone();
+    let mut target = state.chats[MAIN].agent.target.clone();
+    assert!(state.tree.admit(&target, now()).unwrap());
+    let chat = state.chat(&target).unwrap();
+    chat.apply(
+        "request",
+        &Command::Send {
+            target: target.clone(),
+            text: "review".into(),
+            attachments: vec![],
+            mode: BusyMode::Queue,
+        },
+    )
+    .unwrap_or_else(|e| panic!("{}", e.1));
+    assert!(chat.queue.release().unwrap().is_some());
+    chat.observe(TurnEvent::Started {
+        provider_turn_id: "turn".into(),
+    })
+    .unwrap();
+    chat.observe(TurnEvent::Terminal {
+        outcome: Outcome::Interrupted,
+    })
+    .unwrap();
+    target.turn_id = Some("turn".into());
+    chat.agent.target = target.clone();
+    let process = ProcessProof {
+        guard_pid: 100,
+        guard_lifetime: "g".into(),
+        child_pid: 101,
+        child_lifetime: "c".into(),
+        launch_id: "verified".into(),
+        executable: "/fixture".into(),
+        group: 100,
+        session: 100,
+    };
+    chat.execution = Some(Dispatch {
+        proof: Some(process.clone()),
+        submitted: true,
+        terminal: Some(Outcome::Interrupted),
+        ..Default::default()
+    });
+    for (id, role, status) in [
+        ("earlier", "assistant", "completed"),
+        ("request", "user", "sent"),
+        ("analysis", "assistant", "sent"),
+        ("tool", "system", "completed"),
+        ("response", "assistant", "sent"),
+    ] {
+        chat.agent.messages.push(Message {
+            id: id.into(),
+            role: role.into(),
+            status: status.into(),
+            text: "record".into(),
+            attachments: vec![],
+        });
+    }
+    state.tree.update_target(&target).unwrap();
+    let mut unverifiable = state.clone();
+    unverifiable.chat(&target).unwrap().record().unwrap().proof = None;
+    unverifiable.finish(&target, None).unwrap();
+    assert_eq!(unverifiable.chats[MAIN].queue.state(), "uncertain");
+    state
+        .finish(
+            &target,
+            Some(ExitProof {
+                process,
+                output_closed: true,
+                code: Some(0),
+                signal: None,
+                escalated: false,
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        state.chats[MAIN]
+            .agent
+            .messages
+            .iter()
+            .map(|m| m.status.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "completed",
+            "interrupted",
+            "interrupted",
+            "completed",
+            "interrupted"
+        ]
+    );
 }
