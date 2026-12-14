@@ -1210,3 +1210,6 @@ fn file_approval_rejects_missing_malformed_external_and_mismatched_items() {
         assert_eq!(p.apply(approve("n4")), Err(Error::Stale));
     }
 }
+
+#[path = "codex_protocol/mcp.rs"]
+mod mcp;

@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod account;
+mod mcp;
 mod patch;
 mod requests;
 mod session;
@@ -65,6 +66,7 @@ enum Rpc {
     Cancel,
     Models,
     Quota,
+    Mcp,
     NewThread,
     Inventory,
     Read,
@@ -88,6 +90,7 @@ impl Rpc {
             Self::Cancel => "account/login/cancel",
             Self::Models => "model/list",
             Self::Quota => "account/rateLimits/read",
+            Self::Mcp => "mcpServerStatus/list",
             Self::NewThread => "thread/start",
             Self::Inventory => "thread/loaded/list",
             Self::Read => "thread/read",
@@ -109,6 +112,7 @@ pub struct Adapter {
     login: Option<String>,
     identity: account::Identity,
     session: String,
+    mcp: Vec<McpStatus>,
     model: String,
     models: BTreeMap<String, Vec<String>>,
     images: BTreeSet<String>,
@@ -132,6 +136,7 @@ pub fn new(config: &Config) -> Result<Adapter> {
         login: None,
         identity: Default::default(),
         session: config.resume.clone().unwrap_or_default(),
+        mcp: vec![],
         model: config.model.clone().unwrap_or_default(),
         models: BTreeMap::new(),
         images: BTreeSet::new(),
@@ -220,6 +225,9 @@ impl Adapter {
             if rpc == Rpc::Interrupt && self.phase == Phase::Settling {
                 return Ok(vec![]);
             }
+            if rpc == Rpc::Mcp {
+                return self.status(&Value::Null);
+            }
             if rpc == Rpc::Quota {
                 // A failed refresh is unavailable evidence, never proof of
                 // exhaustion or permission to bill another funding source.
@@ -251,6 +259,7 @@ impl Adapter {
             | Rpc::ConfirmLogout
             | Rpc::Models
             | Rpc::Quota => self.setup(rpc, result),
+            Rpc::Mcp => self.status(result),
             Rpc::Turn => self.started(&result["turn"], false),
             Rpc::Interrupt => Ok(vec![]),
             _ => self.session_response(rpc, result),

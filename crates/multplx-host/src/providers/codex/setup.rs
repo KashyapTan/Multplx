@@ -27,6 +27,7 @@ pub(super) fn validate(c: &Config) -> Result<()> {
     if c.resume.is_some() && !c.probe && (c.account.is_none() || key(&json!(c.resume)).is_err()) {
         return Err(Error::Resume);
     }
+    mcp::validate(c)?;
     let mut names = BTreeSet::new();
     for tool in &c.tools {
         let name = text(&tool["name"])?;
@@ -86,6 +87,7 @@ pub(super) fn args(c: &Config) -> Vec<String> {
     ] {
         args.extend(["-c".into(), flag.into()]);
     }
+    mcp::args(c, &mut args);
     // ID-only thread/resume inherits the launch profile. Model and effort
     // are public choices, never put instructions or credentials on argv.
     if let Some(model) = &c.model {
@@ -118,7 +120,6 @@ fn policy(c: &Config, v: &Value) -> Result<()> {
         || v["approvals_reviewer"] != "user"
         || v["sandbox_mode"] != sandbox(c)
         || v["projects"][c.cwd.to_str().ok_or(Error::InvalidConfig)?]["trust_level"] != "untrusted"
-        || v["mcp_servers"] != json!({})
         || !v["notify"].is_null()
         || !v["openai_base_url"].is_null()
         || (!v["chatgpt_base_url"].is_null()
@@ -190,6 +191,9 @@ impl Adapter {
             }
             Rpc::ConfigRead => {
                 policy(&self.config, &v["config"])?;
+                if !mcp::effective(&self.config, &v["config"]) {
+                    return self.mcp_changed();
+                }
                 self.request(Rpc::Requirements, json!({}))
             }
             Rpc::Requirements => {

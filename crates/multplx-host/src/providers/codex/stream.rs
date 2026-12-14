@@ -223,7 +223,9 @@ impl Adapter {
             }
             "commandExecution" | "fileChange" | "dynamicToolCall" | "mcpToolCall" | "webSearch"
             | "imageGeneration" => {
-                let name = if matches!(kind, "dynamicToolCall" | "mcpToolCall") {
+                let name = if kind == "mcpToolCall" {
+                    self.mcp_tool(v)?
+                } else if kind == "dynamicToolCall" {
                     key(&v["tool"])?
                 } else {
                     kind.into()

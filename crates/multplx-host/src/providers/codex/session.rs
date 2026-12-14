@@ -79,6 +79,9 @@ impl Adapter {
             self.phase = Phase::Resuming;
             return Ok(vec![self.request(Rpc::Inventory, json!({}))]);
         }
+        if !self.mcp_current() {
+            return self.mcp_changed();
+        }
         let mut p = json!({
             "cwd":self.config.cwd,"model":self.model,"modelProvider":"openai",
             "allowProviderModelFallback":false,"developerInstructions":self.config.instructions,
@@ -150,13 +153,6 @@ impl Adapter {
         Ok(())
     }
 
-    fn ready(&mut self) -> Outputs {
-        self.phase = Phase::Ready;
-        Ok(vec![event(Event::Ready {
-            session: self.session.clone(),
-            model: self.model.clone(),
-        })])
-    }
     pub(super) fn check_thread(&mut self, rpc: Rpc) -> Output {
         self.request(rpc, json!({"threadId":self.session}))
     }
@@ -174,7 +170,7 @@ impl Adapter {
                 if v["thread"]["turns"] != json!([]) {
                     return Err(Error::Uncertain);
                 }
-                return self.ready();
+                return self.inventory();
             }
             Rpc::Inventory => {
                 empty(v)?;
@@ -217,6 +213,9 @@ impl Adapter {
                 if settling || self.history.loaded {
                     self.check_thread(Rpc::Background)
                 } else {
+                    if !self.mcp_current() {
+                        return self.mcp_changed();
+                    }
                     self.check_thread(Rpc::Resume)
                 }
             }
@@ -228,7 +227,7 @@ impl Adapter {
             Rpc::Background => {
                 empty(v)?;
                 if !settling {
-                    return self.ready();
+                    return self.inventory();
                 }
                 if !self.settled() {
                     return Err(Error::Uncertain);

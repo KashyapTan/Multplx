@@ -3,6 +3,7 @@
 //! paths in MX_TEST_CODEX and (optionally) MX_TEST_CODEX_NEXT.
 use multplx_host::providers::*;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::VecDeque,
     io::{BufRead, BufReader, Read, Write},
@@ -143,6 +144,7 @@ fn exercise(cfg: &mut Config, port: u16) {
     let mut saw_call = false;
     let mut saw_permission = false;
     let mut saw_final = false;
+    let mut saw_server = false;
     let mut submissions = 0;
     let mut resumes = 0;
     let mut done = false;
@@ -217,7 +219,17 @@ fn exercise(cfg: &mut Config, port: u16) {
                 Output::Event(e) => match e {
                     Event::SignedOut if !mock => done = true,
                     Event::Account(id) => cfg.account = Some(id),
+                    Event::McpStatus(rows) => {
+                        assert!(mock && !saw_server);
+                        assert_eq!(rows.len(), 1);
+                        assert_eq!(rows[0].status, "active");
+                        assert_eq!(rows[0].name, "example");
+                        assert_eq!(rows[0].tools, ["sample"]);
+                        saw_server = true;
+                    }
+                    Event::Blocked(e) => panic!("Blocked by {e}"),
                     Event::Ready { session, .. } => {
+                        assert!(saw_server);
                         if resume {
                             assert_eq!(Some(&session), cfg.resume.as_ref())
                         }
@@ -300,7 +312,16 @@ fn local_codex_approval_stop_and_same_thread_resume() {
         ],
         ..Config::default()
     };
+    let approved = fixture(&root);
+    cfg.probe = true;
     exercise(&mut cfg, 0);
+    cfg.probe = false;
+    assert!(!root.join("mcp.events").exists());
+    cfg.account = Some(format!(
+        "{:x}",
+        Sha256::digest(json!(["codex", "openai", "chatgpt", "test", "fixture"]).to_string())
+    ));
+    cfg.mcp_servers = vec![approved];
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = thread::spawn(move || responses(listener));
@@ -315,4 +336,41 @@ fn local_codex_approval_stop_and_same_thread_resume() {
     server.join().unwrap();
     let config = std::fs::read_to_string(cfg.home.join("config.toml")).unwrap_or_default();
     assert!(!config.contains("trust_level"));
+    assert!(!config.contains("mcp_servers"));
+    let log = std::fs::read_to_string(root.join("mcp.events")).unwrap();
+    assert_eq!(log.lines().filter(|&line| line == "launched").count(), 2);
+    assert_eq!(log.lines().filter(|&line| line == "tools/list").count(), 2);
+    assert!(!log.contains("tools/call"));
+}
+
+// One fixture subprocess per explicit launch. A broad inventory RPC would
+// create additional connections, which the marker assertion detects.
+fn fixture(root: &Path) -> ApprovedServer {
+    use std::os::unix::fs::PermissionsExt;
+    let path = root.join("mcp-fixture");
+    let body = r#"#!/usr/bin/python3 -I
+import json,sys,pathlib
+def mark(m):
+ with (pathlib.Path(__file__).parent/'mcp.events').open('a') as f:f.write(m+'\n')
+mark('launched')
+for line in sys.stdin:
+ req=json.loads(line)
+ method=req.get('method','')
+ mark(method)
+ if 'id' not in req:continue
+ if method=='initialize':result={'protocolVersion':req['params']['protocolVersion'],'capabilities':{'tools':{}},'serverInfo':{'name':'fixture','version':'1'}}
+ elif method=='tools/list':result={'tools':[{'name':'sample','description':'test only','inputSchema':{'type':'object','properties':{}}}]}
+ elif method=='resources/list':result={'resources':[]}
+ elif method=='resources/templates/list':result={'resourceTemplates':[]}
+ else:result={}
+ print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':result}),flush=True)
+"#;
+    std::fs::write(&path, body).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    ApprovedServer {
+        name: "example".into(),
+        revision: "a".repeat(32),
+        entry: json!({"command":path,"args":[]}),
+        executable_sha256: Some(format!("{:x}", Sha256::digest(body))),
+    }
 }
