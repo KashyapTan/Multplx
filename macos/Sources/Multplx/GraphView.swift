@@ -24,7 +24,7 @@ struct AgentGraphView: View {
     @State private var collapsed: Set<String> = []
     @State private var showHistory = false
     @State private var composing: GraphComposeRequest?
-    @State private var submitted: Set<GraphQuestionIdentity> = []
+    @State private var submissions = GraphAnswerSubmissions()
 
     var body: some View {
         let model = GraphModel(snapshot)
@@ -58,7 +58,7 @@ struct AgentGraphView: View {
             let bounds = GraphAgentSelection.size(in: size)
             AgentModal(selection: selection, current: model.byID[selection.node.id], model: model,
                        snapshot: snapshot, readOnly: isReadOnly, stale: isStale,
-                       submitted: submitted, send: onMessage, answer: submit,
+                       submissions: submissions, send: onMessage, answer: onAnswer,
                        focus: { revealAndFocus(selection.node.id, branches: branches) },
                        openTask: onOpenTask)
                 .workspaceScale(scale)
@@ -82,7 +82,7 @@ struct AgentGraphView: View {
             focusRequest = nil
             revealedHistory.removeAll()
             collapsed.removeAll()
-            submitted.removeAll()
+            submissions = GraphAnswerSubmissions()
             spatial = false
             showHistory = false
             composing = nil
@@ -208,11 +208,6 @@ struct AgentGraphView: View {
 
     private func focus(on key: String) {
         focusRequest = GraphFocusRequest(nodeID: key, sequence: (focusRequest?.sequence ?? 0) + 1)
-    }
-
-    private func submit(_ item: PortfolioAttention, _ answer: String) async throws {
-        try await onAnswer(item, answer)
-        submitted.insert(GraphQuestionIdentity(item))
     }
 }
 

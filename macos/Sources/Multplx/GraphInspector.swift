@@ -1,15 +1,43 @@
 import SwiftUI
 
+/// A question can appear under both the assignee and its parent. Its submission
+/// belongs to the graph, even when a tab switch destroys the inline editor.
+@MainActor @Observable final class GraphAnswerSubmissions {
+    enum Status: Equatable { case sending, submitted, failed(String) }
+    private(set) var status: [GraphQuestionIdentity: Status] = [:]
+
+    func submit(_ item: PortfolioAttention, from selection: GraphAgentSelection,
+                send: @MainActor (PortfolioAttention, String) async throws -> Void) async throws {
+        let key = GraphQuestionIdentity(item)
+        guard status[key] != .sending, status[key] != .submitted,
+              let original = selection.answers[key] else { return }
+        let answer = original.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !answer.isEmpty else { return }
+        status[key] = .sending
+        do {
+            try await send(item, answer)
+            if selection.answers[key] == original { selection.answers[key] = nil }
+            status[key] = .submitted
+        } catch {
+            status[key] = .failed(error.localizedDescription)
+            throw error
+        }
+    }
+}
+
 struct GraphInlineAnswer: View {
     @State private var consoleDraft: ConsoleDraft?
     let item: PortfolioAttention
     let isReadOnly: Bool
-    let submitted: Bool
+    let selection: GraphAgentSelection
+    let submissions: GraphAnswerSubmissions
     let onAnswer: (PortfolioAttention, String) async throws -> Void
 
-    @Binding var draft: String
-    @State private var sending = false
-    @State private var error: String?
+    private var key: GraphQuestionIdentity { GraphQuestionIdentity(item) }
+    private var sending: Bool { submissions.status[key] == .sending }
+    private var draft: Binding<String> {
+        Binding(get: { selection.answers[key] ?? "" }, set: { selection.answers[key] = $0 })
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -20,16 +48,18 @@ struct GraphInlineAnswer: View {
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if submitted {
+            if submissions.status[key] == .submitted {
                 Label("Sent to orchestrator", systemImage: "checkmark.circle")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
             } else if !isReadOnly {
-                GraphTextInput(text: $draft, placeholder: "Write an answer…")
+                GraphTextInput(text: draft, placeholder: "Write an answer…")
                     .frame(height: 72)
                     .disabled(sending)
 
-                if let error { Text(error).font(.caption).textSelection(.enabled) }
+                if case .failed(let error) = submissions.status[key] {
+                    Text(error).font(.caption).textSelection(.enabled)
+                }
 
                 HStack {
                     Spacer()
@@ -37,7 +67,7 @@ struct GraphInlineAnswer: View {
                     Button("Send answer", action: send)
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
-                        .disabled(sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(sending || draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
@@ -49,18 +79,11 @@ struct GraphInlineAnswer: View {
     }
 
     private func send() {
-        let answer = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !answer.isEmpty, !sending else { return }
-        sending = true
-        error = nil
         Task { @MainActor in
-            defer { sending = false }
             do {
-                try await onAnswer(item, answer)
-                draft = ""
+                try await submissions.submit(item, from: selection, send: onAnswer)
             } catch {
                 consoleDraft = error as? ConsoleDraft
-                self.error = error.localizedDescription
             }
         }
     }

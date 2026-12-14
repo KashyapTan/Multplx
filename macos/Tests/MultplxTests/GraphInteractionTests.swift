@@ -5,31 +5,46 @@ import simd
 @testable import Multplx
 
 extension NativeSessionTests {
+    @Test @MainActor func graphAnswerProtectsTheSameQuestionAcrossAgentSheets() async throws {
+        let sample = PortfolioSnapshot.preview
+        let question = try #require(sample.attention.first { $0.kind == .question })
+        let model = GraphModel(sample)
+        let assignee = GraphAgentSelection(node: try #require(model.byID[question.taskKey]))
+        let parentID = try #require(assignee.node.parentID)
+        let parent = GraphAgentSelection(node: try #require(model.byID[parentID]))
+        let submissions = GraphAnswerSubmissions()
+        let key = GraphQuestionIdentity(question)
+        assignee.answers[key] = "   Original answer   "
+        parent.answers[key] = "Other draft"
+        try await submissions.submit(question, from: assignee) { _, answer in
+            #expect(answer == "Original answer")
+            #expect(submissions.status[key] == .sending)
+            try await submissions.submit(question, from: parent) { _, _ in
+                Issue.record("The parent sheet submitted an in-flight question twice")
+            }
+            assignee.answers[key] = "Newer answer"
+        }
+        #expect(submissions.status[key] == .submitted)
+        #expect(assignee.answers[key] == "Newer answer")
+        #expect(parent.answers[key] == "Other draft")
+        try await submissions.submit(question, from: assignee) { _, _ in
+            Issue.record("A completed question was submitted again")
+        }
+    }
+
     @Test @MainActor func graphInlineAnswerRetainsRejectedDraftAndReplacesItOnSuccess() async throws {
         let sample = PortfolioSnapshot.preview
         let question = try #require(sample.attention.first { $0.kind == .question })
         var answers: [String] = []
-        @Bindable var state = GraphAgentSelection(node: try #require(GraphModel(sample).byID[question.taskKey]))
+        let state = GraphAgentSelection(node: try #require(GraphModel(sample).byID[question.taskKey]))
         let key = GraphQuestionIdentity(question)
-        struct AnswerHost: View {
-            @Bindable var state: GraphAgentSelection
-            let question: PortfolioAttention
-            let send: (PortfolioAttention, String) async throws -> Void
-            @State private var submitted = false
-            var body: some View {
-                let key = GraphQuestionIdentity(question)
-                ScrollView {
-                    GraphInlineAnswer(item: question, isReadOnly: false, submitted: submitted, onAnswer: { item, text in
-                        try await send(item, text)
-                        submitted = true
-                    }, draft: Binding(get: { state.answers[key] ?? "" }, set: { state.answers[key] = $0 })).padding(18)
-                }
-            }
-        }
-        let view = HostedView(AnswerHost(state: state, question: question) { item, text in
-            #expect(item.id == question.id)
-            answers.append(text)
-            if answers.count == 1 { throw WorkspaceFailure("Fixture unavailable") }
+        let submissions = GraphAnswerSubmissions()
+        let view = HostedView(ScrollView {
+            GraphInlineAnswer(item: question, isReadOnly: false, selection: state, submissions: submissions) { item, text in
+                #expect(item.id == question.id)
+                answers.append(text)
+                if answers.count == 1 { throw WorkspaceFailure("Fixture unavailable") }
+            }.padding(18)
         }, width: 308, height: 600)
         defer { view.close() }
         func editor() -> NSTextView? { view.views(NSTextView.self).first { $0.isEditable } }
@@ -63,6 +78,7 @@ extension NativeSessionTests {
             answers.count == 2 && !view.views(NSTextView.self).contains { $0 === field }
         }
         #expect(answers == ["Use the smaller change.", "Use the smaller change."])
+        #expect(state.answers[key] == nil)
     }
 
     @Test @MainActor func graphBranchFoldingKeepsItsAnchorAndRestoresDisclosureControls() async throws {

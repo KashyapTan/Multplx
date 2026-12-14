@@ -236,7 +236,7 @@ extension NativeSessionTests {
         defer { controller.configure(home: nil) }
         try #require(await chatEventually { controller.status == .ready })
         let panel = AgentModal(selection: worker, current: worker.node, model: model, snapshot: snapshot,
-                               readOnly: false, stale: false, submitted: [], send: { _, _, _ in },
+                               readOnly: false, stale: false, submissions: GraphAnswerSubmissions(), send: { _, _, _ in },
                                answer: { _, _ in }, focus: {}, openTask: { _ in }, pathPasteboard: board)
             .environmentObject(controller).environment(store)
         let view = HostedView(panel, width: 868, height: 560)
@@ -276,7 +276,7 @@ extension NativeSessionTests {
         var attachmentPayload: String?
         func panel(_ selection: GraphAgentSelection) -> some View {
             AgentModal(selection: selection, current: model.byID[selection.node.id], model: model,
-                       snapshot: snapshot, readOnly: false, stale: false, submitted: [],
+                       snapshot: snapshot, readOnly: false, stale: false, submissions: GraphAnswerSubmissions(),
                        send: { text, recipient, files in
                 switch recipient {
                 case .orchestrator:
@@ -571,7 +571,7 @@ extension NativeSessionTests {
         let model = GraphModel(snapshot)
         let root = GraphAgentSelection(node: try #require(model.byID[GraphModel.rootID]))
         let panel = AgentModal(selection: root, current: root.node, model: model,
-                               snapshot: snapshot, readOnly: false, stale: false, submitted: [],
+                               snapshot: snapshot, readOnly: false, stale: false, submissions: GraphAnswerSubmissions(),
                                send: { _, _, _ in Issue.record("Wrong transport") },
                                answer: { _, _ in Issue.record("Unexpected answer") }, focus: {}, openTask: nil)
             .environmentObject(controller).environment(PortfolioStore(preview: true))

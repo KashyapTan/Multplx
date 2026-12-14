@@ -9,7 +9,7 @@ struct AgentModal: View {
     let snapshot: PortfolioSnapshot
     let readOnly: Bool
     let stale: Bool
-    let submitted: Set<GraphQuestionIdentity>
+    let submissions: GraphAnswerSubmissions
     let send: (String, ChatRecipient, [ChatAttachment]) async throws -> Void
     let answer: (PortfolioAttention, String) async throws -> Void
     let focus: () -> Void
@@ -341,12 +341,14 @@ struct AgentModal: View {
         let rows = changed ? [node.task].compactMap { $0 } : model.assignments(for: node)
         let liveQuestions = Set(rows.flatMap { model.byID[$0.id]?.attention ?? [] }.map(GraphQuestionIdentity.init))
         let detached = selection.answers.keys.filter {
-            selection.answers[$0]?.isEmpty == false && (changed || stale || !sameWorkspace || !liveQuestions.contains($0))
+            selection.answers[$0]?.isEmpty == false
+                && (changed || stale || !sameWorkspace || !liveQuestions.contains($0) || submissions.status[$0] == .submitted)
         }.sorted { $0.id < $1.id }
         ForEach(detached, id: \.self) { key in
             Text(key.text).font(.headline)
             Text(verbatim: selection.answers[key] ?? "").textSelection(.enabled)
             Button("Clear unsent answer") { selection.answers[key] = nil }
+                .disabled(submissions.status[key] == .sending)
         }
         if rows.isEmpty { empty("No tasks recorded") }
         ForEach(rows) { task in
@@ -366,8 +368,7 @@ struct AgentModal: View {
                     if item.kind == .question {
                         let key = GraphQuestionIdentity(item)
                         GraphInlineAnswer(item: item, isReadOnly: !sameWorkspace || stale || changed,
-                                          submitted: submitted.contains(key), onAnswer: answer,
-                                          draft: Binding(get: { selection.answers[key] ?? "" }, set: { selection.answers[key] = $0 }))
+                                          selection: selection, submissions: submissions, onAnswer: answer)
                             .id(key)
                     } else if let url = item.url {
                         Link(destination: url) { AstraLabel("Review pull request", icon: "arrow-up-right") }
