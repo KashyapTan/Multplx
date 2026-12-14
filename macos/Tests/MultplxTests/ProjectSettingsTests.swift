@@ -233,6 +233,7 @@ import Testing
         #expect(report.series(providerID: "cursor", period: 7, cursor: cache.imported?.providers.first).totals.tokens == 100)
         cache.clearImport()
         #expect(cache.imported == nil)
-        try await host.stopForQuit(target: target)
+        let reviewed = try #require(host.snapshot)
+        try await host.stopForQuit(target: target, cursor: reviewed.cursor)
     }
 }
