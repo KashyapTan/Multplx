@@ -2,6 +2,10 @@ import CryptoKit
 import Foundation
 import Security
 
+#if MULTPLX_DISTRIBUTION && MULTPLX_UI_TESTS
+#error("The distribution app cannot include the UI fixture harness.")
+#endif
+
 /// Validate the sealed generation before creating a host process. No PATH, shell,
 /// or other installation can supply a missing component.
 public enum BundleManifest {
@@ -39,12 +43,29 @@ public enum BundleManifest {
             SecRequirementCreateWithString(rule as CFString, [], &requirement) == errSecSuccess,
             let requirement, SecStaticCodeCheckValidity(code, flags, requirement) == errSecSuccess
         else { throw Failure.invalid }
+
+        // An app updated in place must reopen before using a different set of helpers.
+        if url == Bundle.main.bundleURL {
+            var selfCode: SecCode?
+            var info: CFDictionary?
+            var exact: SecRequirement?
+            guard SecCodeCopySelf([], &selfCode) == errSecSuccess, let selfCode,
+                SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+                let hash = (info as? [String: Any])?[kSecCodeInfoUnique as String] as? Data,
+                hash.count == 20 else { throw Failure.invalid }
+            let hex = hash.map { String(format: "%02x", $0) }.joined()
+            let pin = "cdhash H\"\(hex)\""
+            guard SecRequirementCreateWithString(pin as CFString, [], &exact) == errSecSuccess, let exact,
+                SecCodeCheckValidity(selfCode, [], exact) == errSecSuccess else { throw Failure.invalid }
+        }
     }
 
     public static func verify(_ bundle: Bundle = .main) throws {
         let root = bundle.bundleURL.appendingPathComponent("Contents", isDirectory: true)
         let url = root.appendingPathComponent("Resources/RuntimeManifest.json")
-        guard let manifest = try? JSONDecoder().decode(Manifest.self, from: Data(contentsOf: url)),
+        guard let file = try? FileHandle(forReadingFrom: url),
+            let data = try? file.read(upToCount: 65_537), data.count <= 65_536,
+            let manifest = try? JSONDecoder().decode(Manifest.self, from: data),
             manifest.identifier == bundle.bundleIdentifier,
             manifest.version == bundle.infoDictionary?["CFBundleShortVersionString"] as? String,
             manifest.build > 0, String(manifest.build) == bundle.infoDictionary?["CFBundleVersion"] as? String,
