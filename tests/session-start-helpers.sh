@@ -908,6 +908,42 @@ EOF
   pass "session start: the proven bare-shell recovery path remains intact"
 }
 
+test_session_start_preserves_retired_daemon() {
+  local rec root home fakebin mate log spawned out meta journal
+  rec=$(prepare_session_start_daemon daemon-retired)
+  IFS='|' read -r root home fakebin mate log spawned <<EOF
+$rec
+EOF
+  meta="$home/state/$SESSION_START_DAEMON_ID.meta"
+  journal="$home/state/$SESSION_START_DAEMON_ID.herdr-presentation"
+  sed '/^backend=/d; /^window=/d' "$meta" > "$home/meta.before"
+  printf '%s\n' 'backend=herdr' 'window=named:w1:p2' 'herdr_session=named' \
+    'herdr_pane_id=w1:p2' >> "$home/meta.before"
+  cp "$home/meta.before" "$meta"
+  printf '%s\n' 'version=1' "task_id=$SESSION_START_DAEMON_ID" \
+    'projection_id=AbCdEfGhIjKlMnOpQrStUv' > "$journal"
+  cp "$journal" "$home/journal.before"
+  cat > "$fakebin/herdr" <<'SH'
+#!/bin/sh
+: > "$0.invoked"
+exit 97
+SH
+  chmod +x "$fakebin/herdr"
+
+  # Even when the configured fallback would report a bare shell, the old
+  # endpoint cannot authorize a probe, teardown or automatic replacement.
+  out=$(run_session_start_daemon "$root" "$home" "$fakebin" "$mate" "$log" "$spawned" shell)
+  assert_contains "$out" "AGENT_LIVENESS: standing agent $SESSION_START_DAEMON_ID: skipped: agent recovery classifier unverified (backend=herdr) unsupported backend" \
+    "retired standing agent was not explicitly skipped"
+  assert_contains "$out" "endpoint: unknown (unsupported backend) (backend=herdr window=named:w1:p2)" \
+    "retired endpoint was incorrectly classified live or dead"
+  [ ! -e "$fakebin/herdr.invoked" ] || fail "startup invoked the retired backend"
+  [ ! -s "$log" ] || fail "startup used tmux to replace a retired endpoint: $(cat "$log")"
+  cmp -s "$home/meta.before" "$meta" || fail "startup changed retired daemon metadata"
+  cmp -s "$home/journal.before" "$journal" || fail "startup changed the retired presentation journal"
+  pass "session start: a retired daemon is preserved without probing or relaunch"
+}
+
 # --- endpoint liveness: tmux and cmux, live and dead ------------------------
 
 test_endpoint_liveness_tmux() {
@@ -1292,6 +1328,7 @@ case "${MX_TEST_CASE_GROUP:-all}" in
     test_session_start_preserves_ambiguous_pi_process
     test_session_start_preserves_transiently_unreadable_tmux
     test_session_start_preserves_proven_bare_shell_recovery
+    test_session_start_preserves_retired_daemon
     test_endpoint_liveness_tmux
     test_endpoint_liveness_cmux
     test_pi_diagnostic_rejects_stale_loaded_marker
@@ -1310,6 +1347,7 @@ case "${MX_TEST_CASE_GROUP:-all}" in
     test_session_start_preserves_ambiguous_pi_process
     test_session_start_preserves_transiently_unreadable_tmux
     test_session_start_preserves_proven_bare_shell_recovery
+    test_session_start_preserves_retired_daemon
     test_status_tail_bounding
     test_orphan_status_logs_are_printed
     test_endpoint_liveness_tmux
