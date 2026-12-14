@@ -2298,6 +2298,7 @@ case "${MX_TEST_CASE_GROUP:-all}" in
     test_spawn_explicit_harness_does_not_inherit_daemon_harness_tokens
     test_spawn_explicit_harness_uses_explicit_profile_axes
     test_spawn_injects_native_observer_configuration
+    test_worker_launch_binds_real_harness_and_runtime
     test_spawn_fallback_chain_and_actor_scout_unaffected
     test_bootstrap_sweep_propagates_and_reconverges
     test_bootstrap_sweep_propagates_when_tracked_current

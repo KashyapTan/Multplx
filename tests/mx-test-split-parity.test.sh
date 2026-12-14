@@ -52,7 +52,14 @@ for split in doc["splits"]:
     counts = collections.Counter(mapped)
     assert len(mapped) == split["case_count"]
     assert all(count == 1 for count in counts.values())
-    assert set(mapped) == set(definitions)
+    assert counts == collections.Counter(definitions), split["helper"]
+    # A case can still be defined after its call disappears from a group.
+    dispatch = text.rsplit("MX_TEST_CASE_GROUP:-all", 1)[-1]
+    for group, cases in {**split["after_groups"], "all": mapped}.items():
+        body = re.search(rf"^\s*{re.escape(group)}\)\s*(.*?)^\s*;;", dispatch, re.M | re.S)
+        assert body, (split["helper"], group)
+        calls = re.findall(r"^\s*(test_[A-Za-z0-9_]+)\s*$", body[1], re.MULTILINE)
+        assert collections.Counter(calls) == collections.Counter(cases), (split["helper"], group)
     assert collections.Counter(current_assertions) == collections.Counter(baseline_assertions)
     expected_total += split["case_count"]
 assert expected_total == 144
