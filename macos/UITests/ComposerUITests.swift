@@ -960,7 +960,8 @@ extension ChatUITests {
     func testGraphAnswerRoutesToPrimaryAndReviewRestoresTheAgentDraft() async throws {
         _ = try await fixtureResponse("large-history/1", method: "POST")
         addTeardownBlock { @MainActor in _ = try await self.fixtureResponse("large-history/0", method: "POST") }
-        let app = try launch(demo: false, connectedChat: true, composerGraph: true)
+        let app = try launch(demo: false, connectedChat: true, composerGraph: true,
+                             extraEnvironment: ["MX_TEST_HOLD_GRAPH_ANSWER": "1"])
         let window = app.windows["Multplx"]
         try require(window.staticTexts["Previous response"], timeout: 20, message: "Missing connected chat")
         let home = try composerFixture().appendingPathComponent("Workspace")
@@ -977,6 +978,18 @@ extension ChatUITests {
         field.typeText("Use the signed report")
         XCTAssertTrue(answer.isEnabled)
         answer.click()
+        _ = try await waitForComposerCall(method: "turn/start", containing: "My reply concerns Task coordinator")
+        // The provider has the answer, but hasn't acknowledged it yet. Recreating
+        // the Tasks tab must not allow an edit or a second submission.
+        window.buttons["agent-tab-details"].click()
+        try requireDismissal(of: field, message: "The answer editor remained on Details")
+        window.buttons["agent-tab-tasks"].click()
+        try require(field, timeout: 4, message: "The pending answer disappeared")
+        XCTAssertEqual(field.value as? String, "Use the signed report")
+        XCTAssertFalse(field.isEnabled)
+        XCTAssertFalse(answer.isEnabled)
+        captureComposer(app, named: "Pending answer on return to Tasks")
+        _ = try await fixtureResponse("activity/graph-answer", method: "POST")
         try requireDismissal(of: answer, message: "Question was not marked submitted")
         let calls = try await composerCalls().dropFirst(before).filter {
             ["turn/start", "workspace-send"].contains($0["method"] as? String ?? "")

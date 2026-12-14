@@ -293,6 +293,8 @@ def proxy():
         elif method == "turn/start":
             message = params["input"][0]["text"]
             turn_id = request.get("params", {})["clientUserMessageId"]
+            if os.environ.get("MX_TEST_HOLD_GRAPH_ANSWER") and message.startswith("My reply concerns Task "):
+                activity_gate("graph-answer")
             if message == "rejected":
                 replies = [reject(request, -32000, "Fixture rejected the turn")]
             elif message == "disconnect":
@@ -637,7 +639,7 @@ def serve_composer_viz():
                     self.server.release_preview.set()
                 self.server.large_history = stage != "0"
                 return self.send_bytes(b"")
-            if route == "/test-fixture/activity" and stage in ("tool", "reply", "approval", "complete", "report"):
+            if route == "/test-fixture/activity" and stage in ("tool", "reply", "approval", "complete", "report", "graph-answer"):
                 (root / ("activity-" + stage)).touch()
                 return self.send_bytes(b"")
             if self.path not in ("/test-fixture/attempt/1", "/test-fixture/attempt/2"):
