@@ -177,6 +177,7 @@ impl Host {
                 }
                 if matches!(req.command, Command::AdoptProvider { .. }) {
                     state.upgrades.can_adopt(provider, &state.inventory())?;
+                    self.can_upgrade(state, provider)?;
                 }
                 operation.provider = provider.clone();
                 if refresh {

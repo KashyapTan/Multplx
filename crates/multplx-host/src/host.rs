@@ -486,6 +486,12 @@ impl Host {
                         self.recheck()?;
                         return self.recover_receipt(req, accepted);
                     }
+                    UpdateAction::Recover {
+                        component,
+                        expected,
+                    } if next.upgrades.requires_resume(component) => {
+                        return self.start_upgrade(req, component, expected);
+                    }
                     _ => message = next.upgrades.apply(action, &agents)?,
                 }
             }
