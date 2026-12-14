@@ -72,9 +72,9 @@ import Testing
             message: { _ in }, showAgent: { _ in }, showTask: { _ in }).astraPanel(), width: 810, height: 660)
         defer { detail.close() }
         try await detail.wait(for: "project in task") {
-            detail.views(NSTextField.self).contains { $0.stringValue == task.title }
+            detail.displayedText(task.title) != nil
         }
-        #expect(!detail.views(NSTextField.self).contains { $0.stringValue == task.project.path })
+        #expect(detail.displayedText { $0 == task.project.path } == nil)
         try await captureProjectView("task", host: detail.host)
     }
 

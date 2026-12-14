@@ -69,7 +69,7 @@ extension NativeSessionTests {
         ))
         defer { view.close() }
         func visible(_ text: String) -> Bool {
-            view.views(NSTextField.self).contains { !$0.isEditable && $0.stringValue == text }
+            view.displayedText(text) != nil
         }
         try await view.wait(for: "open question") { visible("Add invoice payment to checkout") }
         workspace.showTask("/sample/Multplx#task:docs")
@@ -91,7 +91,7 @@ extension NativeSessionTests {
         let source = try #require(PortfolioSnapshot.previewArtifactText[file.id])
         let view = HostedView(ArtifactReader(artifact: file, store: PortfolioStore(preview: true)))
         defer { view.close() }
-        func contains(_ text: String) -> Bool { view.views(NSTextField.self).contains { $0.stringValue == text } }
+        func contains(_ text: String) -> Bool { view.displayedText(text) != nil }
         try await view.wait(for: "rendered heading") { contains("Checkout task") }
         // The toggle becomes available in the same transaction as the heading.
         view.window.displayIfNeeded()
@@ -114,8 +114,8 @@ extension NativeSessionTests {
         let view = HostedView(ArtifactReader(artifact: file, store: PortfolioStore(preview: true)))
         defer { view.close() }
         try await view.wait(for: "failed preview") {
-            view.views(NSTextField.self).contains { $0.stringValue == PortfolioError.artifactUnavailable.localizedDescription }
+            view.displayedText(PortfolioError.artifactUnavailable.localizedDescription) != nil
         }
-        #expect(!view.views(NSTextField.self).contains { $0.stringValue.contains("Private data") })
+        #expect(view.displayedText { $0.contains("Private data") } == nil)
     }
 }

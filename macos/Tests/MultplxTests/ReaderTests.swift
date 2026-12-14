@@ -96,7 +96,7 @@ extension NativeSessionTests {
         #expect(await peer.calls == ["hello", "read_evidence"])
         try view.click(CGPoint(x: view.host.bounds.maxX - 115, y: 38))
         try await view.wait(for: "verbatim HTML") {
-            view.views(NSTextField.self).contains { $0.stringValue == source }
+            view.displayedText(source) != nil
         }
         #expect(view.views(WKWebView.self).isEmpty)
         try view.click(CGPoint(x: view.host.bounds.maxX - 115, y: 38))
@@ -105,7 +105,7 @@ extension NativeSessionTests {
         let delegate = try #require(restored.navigationDelegate as? ArtifactHTML.Coordinator)
         delegate.webViewWebContentProcessDidTerminate(restored)
         try await view.wait(for: "source after unavailable preview") {
-            view.views(NSTextField.self).contains { $0.stringValue == source }
+            view.displayedText(source) != nil
         }
     }
 }

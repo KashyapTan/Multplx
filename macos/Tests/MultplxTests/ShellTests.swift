@@ -201,7 +201,7 @@ extension NativeSessionTests {
         let area = scroll.convert(scroll.bounds, to: view.host)
         try view.click(CGPoint(x: area.maxX - 84, y: area.minY + 72))
         try await view.wait(for: "Restore button in pane \(area)") { requests == 1 }
-        func result() -> NSTextField? { view.views(NSTextField.self).first { $0.stringValue == warning } }
+        func result() -> NSView? { view.displayedText(warning) }
         try await view.wait(for: "item visibility diagnostic") { result() != nil }
         #expect(requests == 1)
         #expect(workspace.sheet == nil)
