@@ -67,6 +67,21 @@ The terminal keys are:
 There is one main conversation per operational home, not one per selected project.
 An unavailable attachment route is reported rather than replaced with another main orchestrator.
 
+## Configure models, usage, MCP and skills
+
+These commands share the settings used by the [Mac app](mac-app.md#workspace-settings).
+Run them from any folder with the installed launcher.
+
+| Command | Purpose |
+| --- | --- |
+| `multplx models --help` | Read and update model defaults for future sessions. |
+| `multplx usage --help` | Inspect locally recorded provider usage. |
+| `multplx mcp --help` | Inspect MCP servers and manage entries in selected provider profiles. |
+| `multplx skills --help` | List, import, enable and disable skills. |
+
+The corresponding `mx` commands accept the same arguments.
+If a project alias matches a command name, use its checkout path to select it.
+
 ## Register and discover projects
 
 ```sh

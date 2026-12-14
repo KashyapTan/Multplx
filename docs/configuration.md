@@ -65,6 +65,50 @@ Harness, worker model/effort, backend and request project remain independent cho
 Ambient tmux, Herdr and cmux identifiers pass through unless explicitly overridden by the launcher's backend option.
 [Launcher verification](verification/launcher.md) records deterministic, terminal and real-provider evidence separately.
 
+## Managed skills
+
+Open Settings > Skills or run `multplx skills list --json` to see the configured home's skill files, source paths, linked aliases and provider discovery roots.
+The same commands work through `mx skills`.
+The list describes files and settings.
+A provider may apply additional checks before loading or invoking a skill.
+It covers the installed runtime, the operational home, `~/.agents/skills`, Codex (including `.system` and `/etc/codex/skills`), Claude, Cursor and Pi skill folders, and registered project checkouts.
+Use `--project PATH` to limit the project part of the list to one checkout.
+Linked folders resolve to one row per canonical file.
+Different files with the same name remain separate and carry a warning.
+The catalog reads direct skill folders and reports a limit at 8192 entries.
+Remote skills, provider plugins, package registries and nonstandard search roots can supply additional native commands.
+
+Use `multplx skills disable ID` or `multplx skills enable ID` with the ID from the list.
+The home stores these choices in `config/skills.json`.
+A project worker reads its assigned worktree using checkout-relative preferences.
+A coordinator sees project skills from the checkouts in its assigned domain.
+Each checkout's provider restrictions apply to its own skills and to shared skills in that assignment.
+Other checkouts retain their own same-name skills for use by exact path within that checkout.
+Runtime and user-level rules apply across all checkouts.
+The root home shares its catalog with managed scoped coordinators and nested workers.
+Active sessions can check current choices with `mx skills list --json`.
+Relaunch for native changes and a fresh startup catalog.
+Existing conversations and external provider settings remain untouched.
+A skill switch cannot revoke filesystem access or change mandatory operating rules.
+
+Use Add or `multplx skills add PATH` only for trusted content.
+Selecting a file copies only `SKILL.md`.
+Selecting a directory copies the skill and its resources into the home's `config/skills/<name>`.
+The file must have YAML front matter with a path-safe name and description followed by instructions.
+The importer refuses links, Git metadata, special files, parent traversal and existing destinations.
+Choose the original directory if you normally access it through a link.
+Limits are 1 MiB per SKILL.md, 32 KiB of front matter and 32 MiB across 2048 entries and 16 levels.
+
+Managed launches supply a bounded catalog of enabled descriptions and paths through startup instructions or the worker brief.
+The agent reads a selected skill from its exact path.
+[Codex](https://developers.openai.com/codex/config-reference/) receives per-file disable rules.
+[Claude](https://code.claude.com/docs/en/skills) receives name-based overrides, which can also hide a same-name command.
+[Pi](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/skills.md) receives explicit skill paths and uses an allowlist when filtering, so additional package skills can be absent.
+Claude and [Cursor](https://cursor.com/docs/plugins/building) receive a launch-local plugin for imported skills.
+Cursor's native discovery may still advertise disabled files, so Cursor relies on the managed selection instructions for those files.
+Multplx also respects readable Codex skill rules, Claude skill overrides and Pi exact path exclusions, and reports those exclusions as unavailable.
+Provider trust, sandbox access and plugin support still apply.
+
 ## Pi Calm preference (config/calm)
 
 The Pi Calm extension stores the human's home-local presentation choice in gitignored `config/calm` under the effective Multplx home, resolved from `MX_HOME`, then `MX_ROOT_OVERRIDE`, then the tracked code root derived from the extension path, or under `MX_CONFIG_OVERRIDE` when that test and specialized-setup override is present.
@@ -250,8 +294,9 @@ Codex Desktop event delivery is unverified and is not automatically activated by
 Queue activation also requires the tracked native SessionStart `--register` handshake to publish a readiness receipt matching the exact thread, `CODEX_HOME` and live session-lock owner.
 Complete the provider's native one-time hook trust review when prompted; skipped review or disabled hooks retain bounded foreground supervision, and the integration does not override disabled hooks or change private trust state.
 Managed primary and worker Codex launches use one canonical CLI hook bundle covering primary registration, Stop delivery, SessionEnd cleanup and task-guarded worker handlers.
-Managed Codex workers retain the caller's explicit absolute `CODEX_HOME` across terminal launches and deferred dispatch, so provider configuration and native hook approvals stay with the selected Codex home.
-An absent or empty caller value uses Codex's default home; unrelated provider environments are not copied into the worker launch.
+Managed launches preserve explicit absolute `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and `PI_CODING_AGENT_DIR` paths across terminal sessions, deferred dispatch and nested assignments.
+The launcher clears stale terminal overrides when the initiating process supplies no path.
+This mechanism records only directory paths and never copies authentication tokens.
 The first primary native review includes that bundle alongside any separately loaded project hooks; standing and nested workers using the same installed runtime reuse its native session-flag identity across working directories.
 The bundle fingerprints the deployed observer, merge-check, idle bridge, turn-end and watcher adapters.
 An installed runtime whose executable matches the running launcher uses a build identity covering Rust dispatch, supervision, shared runtime sources, pinned dependencies and target configuration.
@@ -274,6 +319,48 @@ Cursor primary launches retain native workspace consent; worker `--trust` is its
 A shell endpoint or successful transport does not establish assignment acceptance, a model response or hook readiness.
 
 An unsupported Codex queue CLI produces a visible compatibility warning and retains the explicit bounded foreground checkpoint fallback.
+
+## Model defaults for new conversations and assignments
+
+Use Settings or `mx models get` to inspect `config/models.json` in the active home.
+The equivalent `multplx models` commands use the selected operational home.
+To replace the complete document while detecting another writer's edits, first save the output of `get`.
+
+```sh
+before=$(mx models get)
+mx models set '{
+  "primary": {"harness":"codex", "model":"default", "effort":"high"},
+  "worker": {"harness":"claude", "model":"sonnet", "effort":"default"},
+  "researcher": {"harness":"pi", "model":"default", "effort":"medium"}
+}' --expected "$before"
+```
+
+An omitted or null role clears its saved choice.
+Each choice names one harness (`codex`, `claude`, `cursor` or `pi`), its canonical model ID and effort.
+Use `default` for either field to let the provider choose.
+Model IDs must be single tokens of at most 512 UTF-8 bytes with no control characters or leading dash.
+Available models and efforts depend on the installed provider and account.
+Cursor requires a named model without bracket parameters for separate effort controls.
+To supply an already parameterized Cursor model, leave effort at `default`.
+
+- New main conversations use `primary`, falling back to the remembered harness when unset.
+  Explicit provider arguments override the matching defaults, and a different provider starts without the saved model and effort.
+  Existing connections and resumed conversations keep their own settings.
+- Fresh managed launches use `worker` for implementation, review and scoped coordination.
+  Only the `researcher` role uses the research choice, falling back to `worker`.
+  The accepted role controls selection even when the output kind is `report`.
+  Standing coordinators read current inherited choices through the verified root task record when they delegate fresh work.
+  Clearing a choice restores the next fallback immediately, including each home’s own legacy harness settings.
+  Excluding `models.json` from `MX_INHERITABLE_CONFIG` keeps model preferences local to each home.
+- A user can request a different model in chat for a single assignment.
+  The assigning agent supplies the provider and model together to `mx spawn`, for example `--harness claude --model opus --effort high`.
+  An explicit harness clears both saved fields for that assignment.
+  On the selected provider, `--model` or `--effort` alone overrides just that field.
+  Queued work and previously launched tasks retain their recorded choices across Settings changes.
+  A deliberate provider change for an existing task requires a new process through the replacement owner.
+
+### Legacy harness settings
+
 `config/subagent-harness` is a local, gitignored file containing one adapter name for ordinary sub-agent launches; `config/actor-harness` remains its legacy alias.
 When it is absent or contains `default`, sub-agents mirror their parent's harness.
 `config/standing-agent-harness` selects the harness for persistent launches, optionally followed by model and effort tokens; `config/persistent-subagent-harness` and `config/daemon-harness` remain explicit legacy aliases.
@@ -575,7 +662,7 @@ The shared staleness proof lives in `multplx-core`; the Rust teardown and system
 ## Persistent-home inheritance
 
 The [inheritance module](../crates/multplx-domain/src/inheritance.rs) owns the allowlist, byte validation, per-home lock and generation publication.
-The current allowlist contains `config/subagent-dispatch.json`, `config/subagent-harness`, `config/standing-agent-harness`, `config/persistent-subagent-harness`, the legacy `config/actor-dispatch.json` and `config/actor-harness` aliases, `config/backlog-backend`, `config/herdr-presentation-spaces`, `config/herdr-workspace-layout` and `data/maintainer-shared.md`.
+The current allowlist contains `config/models.json`, `config/subagent-dispatch.json`, `config/subagent-harness`, `config/standing-agent-harness`, `config/persistent-subagent-harness`, the legacy `config/actor-dispatch.json` and `config/actor-harness` aliases, `config/backlog-backend`, `config/herdr-presentation-spaces`, `config/herdr-workspace-layout` and `data/maintainer-shared.md`.
 `config/daemon-harness` and `data/learnings.md` remain home-local.
 An inherited literal `default` harness resolves against the child's own harness, not the parent's effective choice.
 Shared preference copies are read-only in children; divergent bytes are quarantined before replacement and are never copied back to the parent.
@@ -628,3 +715,42 @@ The identity does not prove model acceptance, completion or resumability.
 It distinguishes current attempt binding from historical or retired identity and never asserts a live session.
 Inspection rechecks a current transcript reference and reports `transcript_available: false` if the file has vanished or its header differs.
 These provider references are not a self-contained transcript backup.
+
+## MCP servers in Settings
+
+Settings lists the user profiles visible to the Multplx process.
+Reading this list never starts a server, contacts an endpoint or probes a provider account.
+A configured entry only establishes that the provider has a server definition.
+A running session may report a connection, an authentication or approval requirement, and the tools it actually exposes.
+A static tool allowlist alone does not establish availability.
+
+Add a trusted server and select the profiles to receive it.
+Review the executable and each argument or the HTTP endpoint before confirming.
+**These are user-wide changes, including sessions outside Multplx.**
+The main orchestrator, nested coordinators and workers use the selected provider profiles automatically on their next load.
+Separate profiles, provider policies and trusted project overrides can change what a session sees.
+Running sessions that do not support reload may need to reconnect or restart.
+Multplx does not approve tools, grant project trust, sign in or enable disabled servers.
+
+| Profile | User file | Activation |
+| --- | --- | --- |
+| [Codex](https://developers.openai.com/codex/config-reference/) | `$CODEX_HOME/config.toml`, default `~/.codex/config.toml` | Reload MCP configuration or start a new session. |
+| [Claude Code](https://code.claude.com/docs/en/mcp) | `~/.claude.json`, or `$CLAUDE_CONFIG_DIR/.claude.json` when set | Reconnect in `/mcp` or start a new session. |
+| [Cursor](https://cursor.com/docs/context/mcp) | `~/.cursor/mcp.json` | Review any pending native approval in Cursor. |
+| [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md) | `$PI_CODING_AGENT_DIR/mcp.json`, default `~/.pi/agent/mcp.json` | Use `/reload` or restart a Pi version with built-in MCP. |
+
+Use `mx mcp list --json` for the same passive configuration inventory.
+See `mx mcp --help` for add and remove request bodies supplied on stdin.
+Choose a distinct name of up to 64 ASCII letters, digits, underscores or hyphens.
+For stdio, supply one executable and up to 64 literal arguments separately.
+For Streamable HTTP, use HTTPS or loopback HTTP without embedded credentials, query parameters or fragments.
+Keep secrets out of commands, arguments and URLs because the provider stores those values in its configuration.
+Use the provider's own authentication flow.
+
+Removal checks the revision returned by the inventory and the installed entry in each target.
+Multplx stores revisions and fingerprints in `${XDG_CONFIG_HOME:-$HOME/.config}/multplx/mcp.json`.
+An unrelated provider edit is preserved.
+If the profile or installed entry has changed, return to the original profile and review the affected server before retrying.
+Edits are staged together and published by atomic file replacements with rollback on a detected failure.
+A crash during publication or a conflicting external write during rollback can require manual review of the listed profiles.
+Project-local, plugin and organization configurations are outside this editor's scope.

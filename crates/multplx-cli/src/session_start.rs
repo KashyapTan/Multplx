@@ -620,6 +620,16 @@ pub(crate) fn run(paths: &Paths, harness: &str) -> String {
         &paths.data.join("learnings.md"),
         "data/learnings.md",
     );
+    let owner_home = std::env::var_os("MX_ROOT_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| paths.home.clone());
+    match multplx_core::skills::Catalog::primary(&paths.source_root, &owner_home) {
+        Ok(catalog) => output.push_str(&catalog.context()),
+        Err(error) => output.push_str(&format!(
+            "Skill settings unavailable ({error}). Reconcile before using skills.\n"
+        )),
+    }
     section(&mut output, "SYSTEM STATE");
     backlog(&mut output, paths, backlog_limit);
     state_digest(&mut output, paths, status_limit);

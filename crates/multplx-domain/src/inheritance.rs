@@ -16,7 +16,8 @@ use multplx_core::process::SystemProcessProbe;
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 
-pub const DEFAULT_ALLOWLIST: [&str; 9] = [
+pub const DEFAULT_ALLOWLIST: [&str; 10] = [
+    "models.json",
     "subagent-dispatch.json",
     "subagent-harness",
     "standing-agent-harness",
@@ -178,6 +179,11 @@ fn allowlist() -> Result<Vec<String>, InheritanceError> {
     let raw =
         std::env::var("MX_INHERITABLE_CONFIG").unwrap_or_else(|_| DEFAULT_ALLOWLIST.join(" "));
     allowlist_from(&raw)
+}
+
+/// Use the same configured allowlist for direct reads and seeded snapshots.
+pub fn inherits(item: &str) -> Result<bool, InheritanceError> {
+    Ok(allowlist()?.iter().any(|name| name == item))
 }
 
 fn bytes_equal(left: &Path, right: &Path) -> bool {
@@ -1371,6 +1377,10 @@ mod tests {
         fs::create_dir_all(&source).unwrap();
         fs::create_dir_all(&destination).unwrap();
         for (name, value) in [
+            (
+                "models.json",
+                r#"{"worker":{"harness":"pi","model":"provider/m","effort":"low"}}"#,
+            ),
             ("subagent-harness", "codex\n"),
             ("persistent-subagent-harness", "claude opus high\n"),
             (
@@ -1383,6 +1393,7 @@ mod tests {
         let result = propagate_config(&source, &destination).unwrap();
         assert!(!result.failed);
         for name in [
+            "models.json",
             "subagent-harness",
             "persistent-subagent-harness",
             "subagent-dispatch.json",

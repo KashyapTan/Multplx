@@ -228,3 +228,58 @@ fn primary_model_labels_and_custom_hook_collisions_fail_before_launch_state() {
         );
     }
 }
+
+#[test]
+fn settings_help_reaches_the_same_command_through_the_launcher() {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    let root = tempfile::tempdir().unwrap();
+    for directory in [
+        "state",
+        "data",
+        "config",
+        "projects",
+        ".agents/skills",
+        "share/shell/shims",
+        "bin",
+    ] {
+        fs::create_dir_all(root.path().join(directory)).unwrap();
+    }
+    fs::write(root.path().join("AGENTS.md"), "").unwrap();
+    fs::write(
+        root.path().join(".multplx-release"),
+        env!("CARGO_PKG_VERSION"),
+    )
+    .unwrap();
+    symlink(true_executable(), root.path().join("bin/mx-launcher.sh")).unwrap();
+    let mx = Path::new(env!("CARGO_BIN_EXE_mx"));
+    let multplx = root.path().join("bin/multplx");
+    symlink(mx, &multplx).unwrap();
+    let help = |executable: &Path, args: &[&str]| {
+        let output = Command::new(executable)
+            .env_clear()
+            // Preserve coverage collection for the child without inheriting the caller’s profile.
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|value| ("LLVM_PROFILE_FILE", value)))
+            .env("HOME", root.path())
+            .env("PATH", "/bin:/usr/bin")
+            .env("MX_ROOT_OVERRIDE", root.path())
+            .env("MX_HOME", root.path())
+            .args(args)
+            .arg("--help")
+            .output()
+            .unwrap();
+        assert_code(&output, 0);
+        String::from_utf8(output.stdout).unwrap()
+    };
+
+    let direct = help(mx, &[]);
+    let launcher = help(&multplx, &[]);
+    for name in ["models", "usage", "mcp", "skills"] {
+        assert!(direct.contains(name) && launcher.contains(name));
+        let detail = help(mx, &[name]);
+        assert!(detail.contains(name));
+        assert_eq!(detail, help(&multplx, &[name]));
+    }
+    assert_eq!(fs::read_dir(root.path().join("config")).unwrap().count(), 0);
+}

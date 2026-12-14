@@ -1,4 +1,5 @@
 //! Local syntax preflight, without claiming provider/account model availability.
+pub mod defaults;
 use std::ffi::OsString;
 
 pub fn validate(harness: &str, model: &str) -> Result<(), String> {
@@ -36,27 +37,32 @@ pub fn validate_cli(harness: &str, args: &[OsString]) -> Result<(), String> {
         if let Some(model) = model {
             validate(harness, model)?;
         }
-        if harness == "codex" {
-            let config = if matches!(argument, "-c" | "--config") {
-                args.get(index + 1).and_then(|value| value.to_str())
-            } else {
-                argument.strip_prefix("--config=").or_else(|| {
-                    argument
-                        .strip_prefix("-c")
-                        .filter(|value| !value.is_empty())
-                })
-            };
-            if let Some((key, value)) = config.and_then(|config| config.split_once('='))
-                && key.trim().trim_matches(['\'', '"']) == "model"
-            {
-                let value = value.trim();
-                let decoded = serde_json::from_str::<String>(value)
-                    .unwrap_or_else(|_| value.trim_matches('\'').to_owned());
-                validate(harness, &decoded)?;
-            }
+        if harness == "codex"
+            && let Some(("model", value)) = config_override(args, index, argument)
+        {
+            let value = value.trim();
+            let decoded = serde_json::from_str::<String>(value)
+                .unwrap_or_else(|_| value.trim_matches('\'').to_owned());
+            validate(harness, &decoded)?;
         }
     }
     Ok(())
+}
+
+fn config_override<'a>(
+    args: &'a [OsString],
+    index: usize,
+    argument: &'a str,
+) -> Option<(&'a str, &'a str)> {
+    let config = if matches!(argument, "-c" | "--config") {
+        args.get(index + 1)?.to_str()?
+    } else {
+        argument
+            .strip_prefix("--config=")
+            .or_else(|| argument.strip_prefix("-c"))?
+    };
+    let (key, value) = config.split_once('=')?;
+    Some((key.trim().trim_matches(['\'', '"']), value))
 }
 
 #[cfg(test)]

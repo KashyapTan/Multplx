@@ -322,6 +322,75 @@ final class MultplxUITests: WorkspaceUITestCase {
     }
 
     @MainActor
+    func testSettingsSectionsKeepTheConversationDraftAndDiscardUnsubmittedChanges() throws {
+        let fixture = try XCTUnwrap(Bundle(for: MultplxUITests.self)
+            .object(forInfoDictionaryKey: "MultplxFixturePath") as? String)
+        let user = fixture + "/settings-user"
+        // test-ui.sh owns the isolated profile and verifies it stays byte-for-byte unchanged.
+        let app = try launch(demo: false, extraEnvironment: [
+            "HOME": user, "CFFIXED_USER_HOME": user, "CODEX_HOME": user + "/.codex",
+            "CURSOR_CONFIG_DIR": user + "/.cursor", "CLAUDE_CONFIG_DIR": user + "/.claude",
+            "PI_CODING_AGENT_DIR": user + "/.pi/agent",
+            "PATH": fixture + "/first-run/provider tools:" + fixture + "/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        ])
+        let window = app.windows["Multplx"]
+        let composer = window.descendants(matching: .any).matching(identifier: "chat-composer").firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 20))
+        composer.click()
+        composer.typeText("Keep this draft")
+        XCTAssertEqual(composer.value as? String, "Keep this draft")
+        app.typeKey(",", modifierFlags: .command)
+        let sheet = window.sheets.firstMatch
+        let models = sheet.buttons["settings-models"]
+        XCTAssertTrue(models.waitForExistence(timeout: 5))
+        models.click()
+        for role in ["worker", "researcher"] {
+            let edit = sheet.buttons["models-edit-" + role]
+            XCTAssertTrue(edit.waitForExistence(timeout: 10))
+            let previous = try XCTUnwrap(edit.value as? String)
+            edit.click()
+            let cancel = app.buttons["models-cancel"]
+            XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+            cancel.click()
+            XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
+            XCTAssertEqual(edit.value as? String, previous)
+        }
+
+        app.typeKey("4", modifierFlags: [.option, .command])
+        let week = sheet.buttons["usage-period-7"]
+        XCTAssertTrue(week.waitForExistence(timeout: 10))
+        week.click()
+        XCTAssertTrue(sheet.staticTexts["No activity recorded in the last 7 days."].waitForExistence(timeout: 5))
+
+        sheet.buttons["settings-mcp"].click()
+        let add = sheet.buttons["mcp-add"]
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        let documents = sheet.buttons["mcp-server-documents"]
+        XCTAssertTrue(documents.waitForExistence(timeout: 10))
+        documents.click()
+        XCTAssertEqual(documents.value as? String, "Expanded")
+        add.click()
+        let name = sheet.textFields["mcp-name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.click()
+        name.typeText("sample-server")
+        XCTAssertEqual(name.value as? String, "sample-server")
+        sheet.buttons["Cancel"].click()
+        XCTAssertTrue(name.waitForNonExistence(timeout: 5))
+        add.click()
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertNotEqual(name.value as? String, "sample-server")
+        sheet.buttons["Cancel"].click()
+
+        sheet.buttons["settings-skills"].click()
+        XCTAssertTrue(sheet.buttons["skills-add"].waitForExistence(timeout: 10))
+        XCTAssertTrue(sheet.textFields["skills-search"].waitForExistence(timeout: 10))
+        sheet.buttons["Done"].click()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(composer.value as? String, "Keep this draft")
+    }
+
+    @MainActor
     func testSendMessageAndReadStreamedReply() throws {
         let app = try launch(demo: false, connectedChat: true)
         app.typeKey("2", modifierFlags: .command)
@@ -410,6 +479,77 @@ class WorkspaceUITestCase: XCTestCase {
             XCTAssertEqual(side.width, agents.frame.width, accuracy: 1)
             XCTAssertEqual(side.midY, agents.frame.midY, accuracy: 1)
         }
+    }
+
+    @MainActor
+    func settingsRoot(_ pane: String) throws -> String {
+        let fixture = try XCTUnwrap(Bundle(for: MultplxUITests.self)
+            .object(forInfoDictionaryKey: "MultplxFixturePath") as? String)
+        return fixture + "/settings-" + pane
+    }
+
+    @MainActor
+    func launchSettings(_ pane: String) throws -> XCUIApplication {
+        let root = try settingsRoot(pane)
+        let user = root + "/user"
+        let workspace = root + "/data/multplx/home"
+        let app = try launch(demo: false, extraEnvironment: [
+            "HOME": user, "CFFIXED_USER_HOME": user,
+            "PATH": root + "/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+            "XDG_BIN_HOME": root + "/bin", "XDG_CONFIG_HOME": root + "/config",
+            "XDG_DATA_HOME": root + "/data", "CODEX_HOME": user + "/.codex",
+            "CURSOR_CONFIG_DIR": user + "/.cursor",
+            "CLAUDE_CONFIG_DIR": user + "/.claude", "PI_CODING_AGENT_DIR": user + "/.pi/agent",
+            "MX_MACOS_EXECUTABLE": root + "/bin/mx", "MX_HOME": workspace,
+            "MX_TEST_CHAT_HOME": workspace, "MX_TEST_CHAT_ROOT": root
+        ])
+        let composer = app.windows["Multplx"].descendants(matching: .any)
+            .matching(identifier: "chat-composer").firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 20))
+        return app
+    }
+
+    // Settings uses a separate scroll view for navigation. Scroll only the pane
+    // containing this control, and check the actual hit target on a compact display.
+    @MainActor
+    func revealSettingsControl(_ button: XCUIElement, in sheet: XCUIElement, paneAnchor: String,
+                               file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(button.waitForExistence(timeout: 5), file: file, line: line)
+        // A clipped button under a fixed header can still report isHittable.
+        // Never click it through a different control in that header.
+        let pane = sheet.scrollViews.containing(.button, identifier: paneAnchor).firstMatch
+        XCTAssertTrue(pane.exists, file: file, line: line)
+        for _ in 0..<6 where !pane.frame.contains(button.frame) {
+            pane.scroll(byDeltaX: 0, deltaY: button.frame.midY < pane.frame.midY ? 170 : -170)
+        }
+        XCTAssertTrue(pane.frame.contains(button.frame), file: file, line: line)
+        XCTAssertTrue(button.isHittable, file: file, line: line)
+    }
+
+    @MainActor
+    func chooseSettingsItem(_ name: String, in directory: String, app: XCUIApplication) {
+        let open = app.buttons.matching(identifier: "OKButton").firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 8))
+        // As in the composer picker, make the target row visible even in column view.
+        let options = app.descendants(matching: .any).matching(identifier: "View Options").firstMatch
+        if options.exists, options.label.localizedCaseInsensitiveContains("column") {
+            options.click()
+            let list = options.descendants(matching: .menuItem).matching(
+                NSPredicate(format: "identifier == %@ OR title == %@", "cmdViewAsList:", "List")
+            ).firstMatch
+            XCTAssertTrue(list.waitForExistence(timeout: 5))
+            list.click()
+        }
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        app.typeText(directory)
+        app.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
+        let file = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label == %@ OR value == %@", name, name)
+        ).firstMatch
+        XCTAssertTrue(file.waitForExistence(timeout: 8))
+        file.click()
+        open.click()
+        XCTAssertTrue(open.waitForNonExistence(timeout: 8))
     }
 
     @MainActor

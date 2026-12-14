@@ -467,6 +467,12 @@ test_pi_threads_model_and_max_effort() {
   id=profile-pi-z8
   rec=$(make_spawn_case profile-pi pi "$id")
   read_case_record "$rec"
+  local marker=.agents/skills/worker-fixture/SKILL.md assigned
+  mkdir -p "$PROJ_DIR/${marker%/*}"
+  printf '%s\n' --- 'name: worker-fixture' 'description: committed worker skill' --- 'Private fixture instructions' > "$PROJ_DIR/$marker"
+  git -C "$PROJ_DIR" add "$marker" || fail 'could not stage worker skill'
+  git -C "$PROJ_DIR" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'Add project skill' || fail 'could not commit worker skill'
+  printf '%s\n' --- 'name: worker-fixture' 'description: dirty source skill' --- 'Uncommitted instructions' > "$PROJ_DIR/$marker"
 
   out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" \
     --model openai-codex/gpt-5.6-sol --effort max)
@@ -489,7 +495,13 @@ test_pi_threads_model_and_max_effort() {
     "pi launch still exports the removed Calm input-reroute binding"
   assert_contains "$launch" "MX_MULTICALL_EXPLICIT=1 '$MX_RUST_BIN' operational-input encode launch-brief" \
     "pi launch lost the direct canonical typed launch-brief encoder"
-  pass "pi receives profile flags and a private extension bound to the task's turn-end signal"
+  assigned=$(sed -n 's/^worktree=//p' "$HOME_DIR/state/$id.meta")
+  [ -n "$assigned" ] || fail 'missing worker checkout'
+  assert_contains "$launch" "$assigned/$marker" 'worker skill came from the wrong checkout'
+  assert_contains "$launch" 'committed worker skill' 'worker skill description was missing'
+  assert_not_contains "$launch" 'dirty source skill' 'worker used uncommitted source instructions'
+  assert_not_contains "$launch" 'Private fixture instructions' 'worker launch included a skill body'
+  pass "pi receives profile flags, scoped skill metadata and a private extension bound to the task's turn-end signal"
 }
 
 test_cursor_private_plugin_and_effort_model() {
@@ -544,6 +556,8 @@ test_active_dispatch_profile_does_not_block_daemon_launch() {
   enable_dispatch_profile "$HOME_DIR"
   sm="$CASE_DIR/daemon-home"
   make_seeded_daemon_home "$sm" "$id"
+  mkdir -p "$HOME_DIR/.agents/skills/daemon-fixture"
+  printf '%s\n' --- 'name: daemon-fixture' 'description: inherited daemon skill' --- 'Private instructions' > "$HOME_DIR/.agents/skills/daemon-fixture/SKILL.md"
 
   out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$sm" --daemon)
   status=$?
@@ -556,6 +570,7 @@ test_active_dispatch_profile_does_not_block_daemon_launch() {
   assert_remote_write_credentials_inherited "$launch"
   assert_contains "$launch" "codex -c 'mcp_servers.multplx_status=" \
     "daemon codex launch did not receive the parent-bound report_status MCP server"
+  assert_contains "$launch" 'inherited daemon skill' 'standing agent did not inherit the owner catalog'
   pass "active actor-dispatch profile does not block daemon launches"
 }
 

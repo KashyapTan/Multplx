@@ -543,6 +543,13 @@ fn valid_harness(value: &str) -> bool {
 /// Return the remembered primary harness for this operational home.
 #[must_use]
 pub fn remembered_harness(home: &Path) -> Option<String> {
+    if let Some(primary) =
+        multplx_core::model_selection::defaults::Defaults::load(&home.join("config"))
+            .ok()?
+            .primary
+    {
+        return Some(primary.harness);
+    }
     let value = fs::read_to_string(home.join("config").join(REMEMBERED_HARNESS)).ok()?;
     let value = value.trim();
     valid_harness(value).then(|| value.to_owned())
@@ -1256,6 +1263,18 @@ pub fn run(harness: &str, args: &[OsString]) -> i32 {
         ));
         return 127;
     }
+    let primary_args =
+        match multplx_core::model_selection::defaults::Defaults::load(&home.join("config")) {
+            Ok(defaults) => defaults
+                .primary
+                .filter(|selected| selected.harness == harness)
+                .map(|selected| selected.primary_args(args))
+                .unwrap_or_default(),
+            Err(message) => {
+                error(message);
+                return 2;
+            }
+        };
     let shim_name = if harness == "cursor" {
         "cursor-agent"
     } else {
@@ -1367,7 +1386,18 @@ pub fn run(harness: &str, args: &[OsString]) -> i32 {
     if harness == "cursor" {
         command.args([OsString::from("--sandbox"), OsString::from("enabled")]);
     }
+    command.args(primary_args);
     command.args(&codex_bundle);
+    let skills = match multplx_core::skills::Catalog::primary(&root, &home)
+        .and_then(|catalog| catalog.project(harness, &root, None))
+    {
+        Ok(skills) => skills,
+        Err(message) => {
+            error(format_args!("cannot prepare managed skills: {message}"));
+            return 2;
+        }
+    };
+    command.args(&skills.arguments);
     if let Some(launch) = &managed {
         if let Err(message) = launch.configure(&mut command) {
             error(message);

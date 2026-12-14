@@ -18,8 +18,10 @@ extension NativeSessionTests {
         for display in [CGSize(width: 800, height: 600), CGSize(width: 1440, height: 860), CGSize(width: 1920, height: 1080)] {
             for scale: CGFloat in [0.8, 1, 1.3] {
                 let size = RuntimeSetup.size(on: display, scale: scale)
-                #expect(size.width * scale < display.width)
-                #expect(size.height * scale < display.height)
+                #expect(size.width * scale <= display.width * 0.9)
+                #expect(size.height * scale <= display.height * 0.9)
+                #expect(size.width >= min(1280, floor(display.width * 0.8 / scale)))
+                #expect(size.height >= min(900, floor(display.height * 0.8 / scale)))
                 if display.width >= 1440 { #expect(size.width > 764 && size.height > 542) }
             }
         }
@@ -93,7 +95,7 @@ extension NativeSessionTests {
         let environment = ["HOME": root.path, "MX_MACOS_EXECUTABLE": mx, "MX_ROOT_OVERRIDE": home.path,
                            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
         let model = ProjectSettingsModel(environment: environment)
-        let workspace = Workspace(demo: false)
+        let workspace = Workspace(demo: false, settingsEnvironment: environment)
         workspace.home = home
         let size = RuntimeSetup.size(on: NSScreen.main?.visibleFrame.size, scale: 1)
         let view = HostedView(RuntimeSetup(workspace: workspace, restoreStatusItem: { "" }, projects: model),

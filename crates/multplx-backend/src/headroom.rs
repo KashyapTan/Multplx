@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use multplx_core::filesystem::{atomic_replace, read_bounded_regular};
 use multplx_core::locks::DirectoryLock;
+use multplx_core::model_selection::defaults::Selection;
 use multplx_core::process::{ProcessIdentity, ProcessProbe, SystemProcessProbe};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -536,6 +537,44 @@ pub struct Dependency {
     pub owner_state: PathBuf,
 }
 
+/// Paths for a worker and any cross-provider descendants. Only these names
+/// cross the terminal boundary. Tokens and other environment values stay out.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderDirectories {
+    pub claude: Option<String>,
+    pub pi: Option<String>,
+    /// A non-Codex worker may later start Codex children. A Codex worker
+    /// keeps using its existing codex_home field for queue compatibility.
+    pub nested_codex: Option<String>,
+}
+
+impl ProviderDirectories {
+    pub fn entries<'a>(
+        &'a self,
+        codex_home: Option<&'a str>,
+    ) -> [(&'static str, Option<&'a str>); 3] {
+        [
+            ("CODEX_HOME", codex_home.or(self.nested_codex.as_deref())),
+            ("CLAUDE_CONFIG_DIR", self.claude.as_deref()),
+            ("PI_CODING_AGENT_DIR", self.pi.as_deref()),
+        ]
+    }
+    fn validate(&self, harness: &str) -> Result<()> {
+        if self.nested_codex.is_some() && harness == "codex" {
+            return Err(message("ambiguous queued Codex home"));
+        }
+        for (key, value) in self.entries(None) {
+            if let Some(path) = value
+                && (!Path::new(path).is_absolute() || path.contains('\0'))
+            {
+                return Err(message(format!("queued {key} requires an absolute path")));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct QueueRecord {
     /// Stable caller identity. Repeated submission with this ID must converge.
@@ -551,6 +590,7 @@ pub struct QueueRecord {
     pub harness: String,
     /// Explicit provider home frozen at submission, never the draining shell's home.
     pub codex_home: Option<String>,
+    pub directories: ProviderDirectories,
     pub model: String,
     pub effort: String,
     pub backend: String,
@@ -583,6 +623,7 @@ impl QueueRecord {
             project,
             harness: String::new(),
             codex_home: None,
+            directories: Default::default(),
             model: String::new(),
             effort: String::new(),
             backend: String::new(),
@@ -652,6 +693,12 @@ impl QueueRecord {
             text.push_str(&format!(
                 "codex_home={}\n",
                 serde_json::to_string(home).expect("provider home")
+            ));
+        }
+        if self.directories != ProviderDirectories::default() {
+            text.push_str(&format!(
+                "provider_directories={}\n",
+                serde_json::to_string(&self.directories).expect("provider paths")
             ));
         }
         if let Some(model) = &self.canonical_model {
@@ -726,6 +773,13 @@ impl QueueRecord {
             .copied()
             .unwrap_or_default()
             .to_owned();
+        let directories = fields
+            .get("provider_directories")
+            .map(|value| serde_json::from_str::<ProviderDirectories>(value))
+            .transpose()
+            .map_err(|_| message("invalid queued provider directories"))?
+            .unwrap_or_default();
+        directories.validate(&harness)?;
         let codex_home = fields
             .get("codex_home")
             .map(|value| serde_json::from_str::<String>(value))
@@ -847,6 +901,7 @@ impl QueueRecord {
             project,
             harness,
             codex_home,
+            directories,
             model,
             effort,
             backend,
@@ -868,6 +923,10 @@ impl QueueRecord {
 
 /// Read the frozen task binding for idempotent queue submission.
 pub fn queued_model(paths: &HeadroomPaths, id: &str) -> Result<Option<String>> {
+    Ok(queued_request(paths, id)?.and_then(|record| record.canonical_model))
+}
+
+pub fn queued_request(paths: &HeadroomPaths, id: &str) -> Result<Option<QueueRecord>> {
     if !valid_id(id) {
         return Err(message("invalid queue task id"));
     }
@@ -875,7 +934,7 @@ pub fn queued_model(paths: &HeadroomPaths, id: &str) -> Result<Option<String>> {
     if !path.exists() {
         return Ok(None);
     }
-    QueueRecord::parse(&path, id).map(|record| record.canonical_model)
+    QueueRecord::parse(&path, id).map(Some)
 }
 
 fn acquire(paths: &HeadroomPaths) -> Result<DirectoryLock> {
@@ -1006,6 +1065,7 @@ fn valid_resource(value: &str) -> bool {
 }
 
 fn validate_record(paths: &HeadroomPaths, record: &QueueRecord) -> Result<()> {
+    record.directories.validate(&record.harness)?;
     if let Some(home) = &record.codex_home
         && (record.harness != "codex" || !Path::new(home).is_absolute())
     {
@@ -1163,6 +1223,10 @@ pub struct AdmissionReceipt {
     pub owner_state: PathBuf,
     pub attempt_id: String,
     pub backend: String,
+    /// Persist a resolved launch before any allocation or endpoint side effects.
+    /// Older receipts only pinned the harness resource.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<Selection>,
     /// Exact process lifetime that currently owns a reservation. Active and
     /// terminal dispositions retain it as audit evidence.
     pub owner: Option<ProcessIdentity>,
@@ -1198,6 +1262,22 @@ fn read_receipt(paths: &HeadroomPaths, request_id: &str) -> Result<Option<Admiss
         return Err(message("admission receipt identity is invalid; retained"));
     }
     Ok(Some(receipt))
+}
+
+/// Never borrow another home's or another task's selection on an ID collision.
+pub fn admitted_selection(
+    paths: &HeadroomPaths,
+    request: &str,
+    task: &str,
+    state: &Path,
+) -> Result<Option<Selection>> {
+    Ok(read_receipt(paths, request)?
+        .filter(|receipt| {
+            receipt.task_id == task
+                && same_path(&receipt.owner_state, state)
+                && receipt.state != AdmissionState::Released
+        })
+        .and_then(|receipt| receipt.selection))
 }
 
 fn same_path(left: &Path, right: &Path) -> bool {
@@ -1641,6 +1721,7 @@ fn same_receipt_identity(existing: &AdmissionReceipt, expected: &AdmissionReceip
         && existing.attempt_id == expected.attempt_id
         && existing.backend == expected.backend
         && existing.resources == expected.resources
+        && (existing.selection.is_none() || existing.selection == expected.selection)
 }
 
 fn reserve(paths: &HeadroomPaths, record: &QueueRecord, now: u64) -> Result<()> {
@@ -1654,6 +1735,11 @@ fn reserve(paths: &HeadroomPaths, record: &QueueRecord, now: u64) -> Result<()> 
         owner_state: record.owner_state.clone(),
         attempt_id: attempt_id(record)?,
         backend: record.backend.clone(),
+        selection: Some(Selection {
+            harness: record.harness.clone(),
+            model: record.model.clone(),
+            effort: record.effort.clone(),
+        }),
         owner: Some(process),
         resources: record.resources.clone(),
         state: AdmissionState::Reserved,
@@ -1667,6 +1753,10 @@ fn reserve(paths: &HeadroomPaths, record: &QueueRecord, now: u64) -> Result<()> 
             return Err(message(
                 "admission request conflicts with its durable receipt",
             ));
+        }
+        if existing.selection.is_none() {
+            existing.selection = receipt.selection;
+            write_receipt(paths, &existing)?;
         }
         if existing.state == AdmissionState::Retryable {
             existing.state = AdmissionState::Reserved;
@@ -2102,6 +2192,11 @@ fn dispatch_proves_never_started(paths: &HeadroomPaths, record: &QueueRecord) ->
         || !same_path(&receipt.owner_state, &record.owner_state)
         || receipt.attempt_id != attempt_id(record)?
         || receipt.resources != record.resources
+        || receipt.selection.as_ref().is_some_and(|selection| {
+            selection.harness != record.harness
+                || selection.model != record.model
+                || selection.effort != record.effort
+        })
         || receipt.backend != record.backend
         || !receipt
             .owner
@@ -2224,11 +2319,11 @@ fn bind_queued_launch_environment(command: &mut Command, record: &QueueRecord) -
         .env("MX_PROJECTS_OVERRIDE", record.owner_home.join("projects"))
         .env("MX_CONFIG_OVERRIDE", record.owner_home.join("config"));
     // The durable record, not this observer's environment, owns provider context.
-    if record.harness == "codex" {
-        if let Some(home) = &record.codex_home {
-            command.env("CODEX_HOME", home);
+    for (name, directory) in record.directories.entries(record.codex_home.as_deref()) {
+        if let Some(path) = directory {
+            command.env(name, path);
         } else {
-            command.env_remove("CODEX_HOME");
+            command.env_remove(name);
         }
     }
     let parent = queued_parent_identity(record)?;
@@ -2568,6 +2663,7 @@ mod tests {
             project: "/tmp/project".into(),
             harness: "codex".into(),
             codex_home: None,
+            directories: Default::default(),
             model: "default".into(),
             effort: "default".into(),
             backend: "tmux".into(),
@@ -2642,6 +2738,44 @@ mod tests {
             multplx_core::filesystem::atomic_replace(&path, &record.render(), 0o600).unwrap();
             assert!(QueueRecord::parse(&path, "invalid").is_err());
         }
+    }
+
+    #[test]
+    fn provider_directories_survive_queue_and_clear_the_draining_process() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = paths(&temp);
+        let path = temp.path().join("context.request");
+        let mut record = admission_record(&paths, "context", "worker");
+        record.harness = "pi".into();
+        for pinned in [true, false] {
+            record.directories = super::ProviderDirectories {
+                claude: pinned.then(|| "/a b".into()),
+                pi: pinned.then(|| "/pi".into()),
+                nested_codex: pinned.then(|| "/nested".into()),
+            };
+            multplx_core::filesystem::atomic_replace(&path, &record.render(), 0o600).unwrap();
+            let replay = QueueRecord::parse(&path, "context").unwrap();
+            let mut command = std::process::Command::new("/bin/sh");
+            command
+                .args([
+                    "-c",
+                    r#"printf '%s' "$CLAUDE_CONFIG_DIR:$PI_CODING_AGENT_DIR:$CODEX_HOME""#,
+                ])
+                .env("CLAUDE_CONFIG_DIR", "/wrong")
+                .env("PI_CODING_AGENT_DIR", "/wrong")
+                .env("CODEX_HOME", "/wrong");
+            super::bind_queued_launch_environment(&mut command, &replay).unwrap();
+            let output = command.output().unwrap();
+            assert!(output.status.success());
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                if pinned { "/a b:/pi:/nested" } else { "::" }
+            );
+        }
+        record.directories.nested_codex = Some("/nested".into());
+        assert!(record.directories.validate("codex").is_err());
+        record.directories.pi = Some("relative".into());
+        assert!(validate_record(&paths, &record).is_err());
     }
 
     #[test]
@@ -3235,6 +3369,25 @@ mod tests {
         equivalent.owner_home = linked.clone();
         equivalent.owner_state = linked.join("state");
         assert!(same_receipt_identity(&receipt, &equivalent));
+        let mut updated = record.clone();
+        updated.model = "different".into();
+        assert!(reserve(&paths, &updated, 2).is_err());
+        let mut legacy = receipt.clone();
+        legacy.selection = None;
+        super::write_receipt(&paths, &legacy).unwrap();
+        assert_eq!(
+            super::admitted_selection(&paths, "request", "task", &record.owner_state).unwrap(),
+            None
+        );
+        reserve(&paths, &record, 3).unwrap();
+        assert_eq!(
+            super::admitted_selection(&paths, "request", "task", &record.owner_state).unwrap(),
+            receipt.selection
+        );
+        assert_eq!(
+            super::admitted_selection(&paths, "request", "other", &record.owner_state).unwrap(),
+            None
+        );
 
         let absolute = absolute_ps_identity(std::process::id()).expect("absolute ps identity");
         assert_eq!(absolute.pid, std::process::id());

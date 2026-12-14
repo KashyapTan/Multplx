@@ -90,6 +90,10 @@ struct NativeSessionTests {
         try files.removeItem(at: marker)
         let available = try await controller.inlineCommandCapabilities(for: .pi)
         #expect(available?.sessionID == capabilities.sessionID)
+        await controller.refreshMCP(home: home)
+        #expect(controller.liveMCP.servers.first?.tools == ["search"])
+        #expect(controller.liveMCP.servers.first?.status == "unknown")
+        #expect(!controller.canReloadMCP)
         let commands = try #require(controller.primarySlashContext)
         guard case .setting(let connected) = try await commands.execute(SlashInvocation("/model")) else {
             throw WorkspaceFailure("Missing connected Pi model picker")
@@ -105,6 +109,7 @@ struct NativeSessionTests {
             try await controller.sendAgentPrimary("Stale", attachments: [], to: destination, workspace: fixture.home.resolvingSymlinksInPath())
         }
         await #expect(throws: ChatFailure.self) { try await pending.apply("low") }
+        #expect(controller.liveMCP.servers.isEmpty)
         let unchanged = try await picker("/thinking")
         #expect(unchanged.sections.first?.options.filter(\.isSelected).map(\.id) == ["high"])
         try files.removeItem(at: lock)

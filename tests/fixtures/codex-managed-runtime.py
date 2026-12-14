@@ -112,6 +112,7 @@ def fake_provider():
     if args[index + 1:index + 2] == ["proxy"]:
         proxy(args[args.index("--sock") + 1])
         return
+    (home / "app-server-options").write_text(json.dumps(args[:index]))
     control_path = args[index + 2].removeprefix("unix://")
     if (home / "exit-before-socket").exists():
         return
@@ -294,6 +295,9 @@ def run_test(binary, repo, resume):
         refuse("untrusted", "need native review")
         cli("--mx-app-server", OTHER, code=2, contains="workspace differs")
 
+        settings = {"primary": {"harness": "codex", "model": "main-fixture", "effort": "high"}}
+        subprocess.run([launcher, "models", "set", json.dumps(settings)], cwd=home,
+                       env=env, capture_output=True, check=True)
         queue = state / ".wake-queue"
         queue.write_text("1\t1\tsignal\tfixture\taccepted report\n")
         (provider / "cold-thread-method").write_text("thread/resume" if resume else "thread/start")
@@ -334,6 +338,9 @@ def run_test(binary, repo, resume):
         try:
             ready = state / ".codex-idle-hook-ready.json"
             wait(ready.is_file)
+            options = json.loads((provider / "app-server-options").read_text())
+            assert ('model="main-fixture"' in options) == (not resume)
+            assert ('model_reasoning_effort="high"' in options) == (not resume)
             route = json.loads(ready.read_text())
             assert route["thread"] == THREAD and route["cwd"] == str(root)
             assert route["codex_home"] == str(provider)

@@ -23,7 +23,8 @@ jobs:
       fail-fast: false
       matrix:
         ui: [workspace, chat]
-    timeout-minutes: 30
+    # Workspace runs SwiftPM and the isolated Settings journeys before exporting UI results.
+    timeout-minutes: ${{ matrix.ui == 'workspace' && 40 || 30 }}
     env:
       NATIVE_BUILD_CACHE_PATHS: |
         ~/.cargo/registry
@@ -169,6 +170,7 @@ jobs:
               target/release/mx test-run tests/mx-calm-pi-extension.test.sh
               if [[ $version == 1.9.0 ]]; then
                 python3 macos/Tests/Fixtures/pi-native-controls.py
+                MX_MAC_PI_MCP_FIXTURE=1 python3 macos/Tests/Fixtures/pi-native-controls.py
               else
                 MX_MAC_PI_LEGACY_FIXTURE=1 python3 macos/Tests/Fixtures/pi-native-controls.py
               fi

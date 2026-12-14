@@ -226,7 +226,7 @@ extension ChatProviderTests {
         try #require(await chatEventually { controller.status.hasConsoleRetry })
         let launchArgs = try #require(fixture.calls("new-session").first?["args"] as? [String])
         #expect(Array(launchArgs.suffix(4)) == [fixture.launcher.path, "chat", "claude", ChatRuntime.startupPrompt])
-        #expect(!launchArgs.contains { $0.hasPrefix("CODEX_HOME=") })
+        #expect(launchArgs.contains("CODEX_HOME=\(fixture.codexHome.path)"))
 
         try fixture.mark("live")
         try fixture.mark("console-provider")

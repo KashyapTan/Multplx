@@ -51,6 +51,11 @@ fixture_env=(
   /usr/bin/env -i "HOME=$fixture/user" "PATH=/usr/bin:/bin:/usr/sbin:/sbin"
   "XDG_BIN_HOME=$fixture/bin" "XDG_CONFIG_HOME=$fixture/config" "XDG_DATA_HOME=$fixture/data"
 )
+settings_profiles() {
+  if [[ ${suite:-} != chat ]]; then
+    /bin/bash "$directory/Tests/Fixtures/settings-ui.sh" "$1" "$fixture" "$app"
+  fi
+}
 cleanup() {
   local status=$? workspace retained=0
   trap - EXIT
@@ -65,6 +70,7 @@ cleanup() {
       "${fixture_env[@]}" "MX_HOME=$workspace" "$fixture/bin/mx" viz stop || retained=1
     fi
   done
+  settings_profiles stop || retained=1
   if (( retained )); then
     echo "Could not stop a fixture Viz process. Kept $scratch for diagnosis." >&2
     exit 1
@@ -73,6 +79,17 @@ cleanup() {
   exit "$status"
 }
 trap cleanup EXIT
+settings_profiles setup
+
+# The sandboxed UI test runner controls the app but cannot write to its home.
+# Keep both the input and the post-test byte comparison in the fixture owner.
+settings_config="$fixture/settings-user/.codex/config.toml"
+mkdir -p "$(dirname "$settings_config")"
+cat >"$scratch/expected-settings.toml" <<'TOML'
+[mcp_servers.documents]
+url = "https://example.invalid/mcp"
+TOML
+cp "$scratch/expected-settings.toml" "$settings_config"
 
 fullscreen_fixture="$fixture/Fullscreen Fixture.app"
 mkdir -p "$fullscreen_fixture/Contents/MacOS"
@@ -126,6 +143,11 @@ xcodebuild test ${selector[@]+"${selector[@]}"} \
   -destination "platform=macOS,arch=$(uname -m)" -parallel-testing-enabled NO \
   -derivedDataPath "$scratch/DerivedData" -resultBundlePath "$result" \
   "MULTPLX_APP_PATH=$app" "MULTPLX_FIXTURE_PATH=$fixture" "MULTPLX_FIXTURE_PORT=$fixture_port" || status=$?
+settings_profiles verify || status=1
+if ! cmp "$scratch/expected-settings.toml" "$settings_config"; then
+  echo "Cancelling the MCP editor changed the disposable provider configuration." >&2
+  status=1
+fi
 if (( status )); then
   /usr/bin/log show --last 3m --style compact \
     --predicate 'subsystem == "com.kashyaptan.multplx" AND category == "Sample graph"' || true

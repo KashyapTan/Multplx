@@ -1,18 +1,12 @@
 #!/usr/bin/python3
 """Isolated stand-in for the commands used by the native conversation client."""
 
-import base64
-import hashlib
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import struct
-import subprocess
 import sys
 import time
-import threading
-from urllib.parse import parse_qs, urlsplit
 
 
 root = Path(os.environ["MX_TEST_CHAT_ROOT"])
@@ -109,6 +103,9 @@ def read_exact(stream, count):
 
 
 def websocket_messages():
+    import base64
+    import hashlib
+
     stream = sys.stdin.buffer
     headers = {}
     assert stream.readline().startswith(b"GET / HTTP/1.1")
@@ -195,6 +192,35 @@ def proxy():
             goal = {"threadId": other if flag("wrong-goal-thread") else thread, "status": "active",
                     "objective": "Finish the fixture objective", "tokensUsed": 20, "tokenBudget": 100}
             replies = [respond(request, goal=goal if flag("codex-thread-goal") else None)]
+        elif method == "account/rateLimits/read":
+            assert params == {"threadId": thread}
+            if flag("hold-quota"):
+                activity_gate("quota")
+            if flag("replace-quota-owner"):
+                (home / "state" / ".lock").write_text("1\n")
+            if flag("switch-quota-account"):
+                replies.append(event("account/updated", authMode="chatgpt"))
+            main = dict(limitId="codex", planType="plus",
+                        primary=dict(windowDurationMins=300, usedPercent=45, resetsAt=1893456000),
+                        secondary=dict(windowDurationMins=10080, usedPercent=2, resetsAt=None))
+            other_limit = dict(limitId="codex_other", limitName="Other",
+                         primary=dict(windowDurationMins=300, usedPercent=0), secondary=None)
+            replies.append(reject(request, -32601, "fixture-secret") if flag("reject-quota") else
+                           respond(request, rateLimits=main, rateLimitsByLimitId={"codex_other": other_limit, "codex": main}))
+        elif method == "config/mcpServer/reload":
+            replies = [reject(request, -32601, "fixture-secret") if flag("reject-mcp") else respond(request)]
+        elif method == "mcpServerStatus/list":
+            assert params["threadId"] == thread and params["detail"] == "toolsAndAuthOnly"
+            if params.get("cursor") == "next":
+                replies = [respond(request, data=[{"name": "private", "runtimeStatus": "authenticationRequired"}])]
+                if flag("mcp-event"):
+                    (root / "mcp-event").unlink()
+                    replies += [event("mcpServer/startupStatus/updated", threadId=other, status="ready", name="foreign"),
+                                event("mcpServer/startupStatus/updated", name="docs", status="ready")]
+            else:
+                replies = [respond(request, data=[{"name": "docs", "runtimeStatus": "connected",
+                                                   "tools": {"query": {"name": "query", "description": "fixture-secret"}}}],
+                                   nextCursor="next")]
         elif method == "thread/name/set":
             name = params["name"]
             replies = [respond(request), event("thread/name/updated", threadName=name)]
@@ -470,6 +496,8 @@ def stdio():
 
 
 def prepare_native_ui(pid):
+    import subprocess
+
     state = home / "state"
     state.mkdir(parents=True)
     control = Path(codex_home) / "app-server-control"
@@ -549,6 +577,12 @@ def record_reply(task, text):
 
 
 def serve_composer_viz():
+    # Only the UI fixture serves HTTP. A Chat reconnect starts a fresh
+    # observation process and proxy, neither of which needs this stack.
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    from urllib.parse import parse_qs, urlsplit
+
     picker = root / "Picker Files"
     picker.mkdir()
     (picker / "Picked Report.txt").write_bytes(b"Picked attachment bytes.\n")

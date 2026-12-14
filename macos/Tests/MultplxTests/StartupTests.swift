@@ -184,3 +184,29 @@ import Testing
         _ = try await WorkspaceBootstrap.locate(launcher: stub, environment: environment)
     }
 }
+
+@Test func settingsCommandsExplainHowToUpdateOlderRuntimesWithoutStartingAnUpgrade() async throws {
+    let fixture = try ChatProviderFixture()
+    let oldRuntime = fixture.root.appendingPathComponent("mx")
+    try """
+        #!/bin/sh
+        printf "error: unrecognized subcommand '%s'\\n" "$1" >&2
+        exit 2
+        """.write(to: oldRuntime, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: oldRuntime.path)
+    func run(_ command: String) async throws -> WorkspaceCommandResult {
+        try await WorkspaceCommand.run(oldRuntime, [command], environment: fixture.environment,
+                                       timeout: .seconds(2), timeoutMessage: "Timed out")
+    }
+    for command in ["models", "usage", "mcp", "skills"] {
+        do {
+            _ = try await run(command)
+            Issue.record("An unsupported command must explain the guarded upgrade path.")
+        } catch {
+            #expect(error.localizedDescription.contains("Review upgrade and cleanup"))
+        }
+    }
+    let unrelated = try await run("doctor")
+    #expect(unrelated.status == 2)
+    #expect(unrelated.diagnostic == "error: unrecognized subcommand 'doctor'")
+}

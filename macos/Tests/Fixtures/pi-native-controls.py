@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the actual Pi CLI and the native Mac controls without inference."""
 
+import hashlib
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
@@ -8,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -29,6 +31,7 @@ def main():
                                     Path(__file__).resolve().parents[3] / ".pi/extensions/mx-native-chat.ts"))
     legacy = os.environ.get("MX_MAC_PI_LEGACY_FIXTURE") == "1"
     requests = []
+    with_mcp = os.environ.get("MX_MAC_PI_MCP_FIXTURE") == "1"
 
     class LoopbackModel(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -66,6 +69,11 @@ def main():
         }}}))
         env = {"PATH": os.environ["PATH"], "HOME": str(home), "TERM": "xterm-256color", "PI_CODING_AGENT_DIR": str(home),
                "PI_OFFLINE": "1", "MX_HOME": str(home)}
+        if with_mcp:
+            fixture = Path(__file__).resolve().with_name("mcp-stdio.py")
+            (home / "mcp.json").write_text(json.dumps({"mcpServers": {"docs": {
+                "command": sys.executable, "args": [str(fixture)], "exposure": "direct"
+            }}}))
         socket = str(home / "tmux.sock")
 
         def tmux(*args):
@@ -73,7 +81,7 @@ def main():
 
         def start(*args):
             shell = 'printf "%s\\n" "$$" > "$MX_HOME/state/.lock"; exec pi "$@"'
-            mode = [] if legacy else ["--no-mcp"]
+            mode = [] if legacy or with_mcp else ["--no-mcp"]
             tmux("new-session", "-d", "-s", "fixture", "-x", "100", "-y", "30", "-c", str(home),
                  "/bin/sh", "-c", shell, "pi-fixture", *mode, "--offline", "--prompt-template",
                  str(prompts / "fixture-command.md"), *args)
@@ -116,6 +124,39 @@ def main():
             assert receipt["home"] == str(home)
             caps = invoke(receipt, "capabilities")["result"]
             assert caps["sessionID"] == receipt["sessionID"]
+            if with_mcp:
+                wait_for("Pi did not register the fixture MCP server",
+                         lambda: invoke(receipt, "mcp")["result"]["mcpTools"] == {"docs": ["fixture_search"]})
+                assert "error" in invoke(receipt, "mcp", token="stale-token")
+                # Add to this running process using the same ownership envelope as mx mcp.
+                def digest(text):
+                    return hashlib.sha256(text.encode()).hexdigest()
+
+                profile = home / "mcp.json"
+                config = json.loads(profile.read_text())
+                entry = {"args": [str(fixture)], "command": sys.executable}
+                config["mcpServers"]["extra"] = entry
+                profile.write_text(json.dumps(config))
+                edit = {"name": "extra", "revision": "a" * 32}
+                ownership = {"profile": digest(str(profile)), "digest": digest(json.dumps(entry, separators=(",", ":")))}
+                registry = home / ".config/multplx/mcp.json"
+                registry.parent.mkdir(exist_ok=True, parents=True)
+                registry.write_text(json.dumps({"extra": {"revision": edit["revision"], "transport": "stdio",
+                                                           "targets": {"pi": ownership}}}))
+                assert not invoke(receipt, "mcp", add=dict(edit, revision="b" * 32))["result"]["accepted"]
+                assert invoke(receipt, "mcp", add=edit)["result"]["accepted"]
+                wait_for("Live Pi registration did not advertise tools",
+                         lambda: invoke(receipt, "mcp")["result"]["mcpTools"].get("extra") == ["fixture_search"])
+                assert not invoke(receipt, "mcp", remove=edit)["result"]["accepted"]
+                del config["mcpServers"]["extra"]
+                profile.write_text(json.dumps(config))
+                registry.write_text("{}")
+                assert invoke(receipt, "mcp", remove=edit)["result"]["accepted"]
+                wait_for("Removed tools remained visible in Pi",
+                         lambda: invoke(receipt, "mcp")["result"]["mcpTools"] == {"docs": ["fixture_search"]})
+                quit_pi()
+                print("Pi MCP tool registration verified using an isolated stdio server.")
+                return
             assert "fixture-command" in {item["name"] for item in caps["commands"]}
             assert {item["id"] for item in caps["models"]} == {"fixture/one", "fixture/two"}
             assert caps["model"] == "fixture/one" and "high" in caps["efforts"]

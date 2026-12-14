@@ -404,11 +404,12 @@ extension NativeSessionTests {
             view.views(NSScrollView.self).first { $0.bounds.width > size.width / 2 }
         }
         try await view.wait(for: "menu bar settings") { content() != nil }
-        let scroll = try #require(content())
-        let area = scroll.convert(scroll.bounds, to: view.host)
         view.window.displayIfNeeded()
         await Task.yield()
-        try view.click(CGPoint(x: area.maxX - 84, y: area.minY + 70))
+        let scroll = try #require(content())
+        let area = scroll.convert(scroll.bounds, to: view.host)
+        try view.click(CGPoint(x: area.maxX - 84, y: area.minY + 72))
+        try await view.wait(for: "Restore button in pane \(area)") { requests == 1 }
         func result() -> NSTextField? { view.views(NSTextField.self).first { $0.stringValue == warning } }
         try await view.wait(for: "item visibility diagnostic") { result() != nil }
         #expect(requests == 1)

@@ -676,6 +676,54 @@ The evidence retains exact native item IDs, canonical event IDs, command results
 No private operational state, historical lab queue, provider credentials, or global runtime was changed.
 Native notification text now labels its sequence/revision keys as internal and directs callers to `mx wake list --unfinished` for stable `event_id` arguments, preserving the legacy drain row format.
 
+## macOS MCP session evidence - 2026-12-13
+
+The Mac app distinguishes saved provider configuration, tool registration and a provider-confirmed connection.
+A primary session's observation cannot establish a worker's connection, even for a matching name and provider.
+Neither discovery nor registration grants approval or completes a provider login.
+
+### Codex
+
+[Codex app server](https://developers.openai.com/codex/app-server/) supports thread-bound discovery, startup notifications and configuration reload.
+The client uses the existing verified chat connection and the active thread ID for each page of `mcpServerStatus/list`.
+It requests tools and authentication metadata without resources and keeps only filtered names and local status text.
+It checks the current chat owner and workspace, drops stale replies and never retries with an unscoped query.
+The minimum supported version for this read is [0.162.1](https://github.com/openai/codex/blob/rust-v0.162.1/codex-rs/app-server-protocol/schema/typescript/v2/ListMcpServerStatusParams.ts).
+The [0.174.0 response](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/app-server-protocol/schema/typescript/v2/McpServerStatus.ts) includes the current runtime state.
+When the state is unavailable, a cached catalog alone cannot confirm a live connection.
+Older responses that omit the runtime state can report initialization through server capabilities.
+The client handles startup and login events for the verified thread and discards observations on disconnect.
+
+After a confirmed edit targeting the active Codex profile, `config/mcpServer/reload` asks Codex to refresh all loaded threads on that app server.
+The same operation is available on request in Settings.
+An acknowledgement means Codex accepted the reload.
+It does not guarantee that every server started, or affect independent app servers and terminal processes.
+
+The [Codex fixture](../../macos/Tests/Fixtures/codex-mcp.py) ran with Codex CLI 0.174.0, a disposable home, an ephemeral thread and a [local stdio server](../../macos/Tests/Fixtures/mcp-stdio.py).
+The test added a server on disk, reloaded, observed `connected` and `fixture_search` on three successive reads, removed the server and checked the empty catalog after another reload.
+The first read observed two server process starts and the next two observed no additional starts.
+No model turn or authenticated remote server was involved.
+
+### Pi and other terminals
+
+The [Pi extension API](https://pi.dev/docs/latest/extensions) exposes registered tools and can register or unregister an extension's own MCP servers during a session.
+A trusted primary Pi session returns names of visible tools in MCP namespaces over its verified native controls socket.
+These names describe registration only.
+A newly added server can be registered while idle if its name and revision match the Multplx ownership record and both the profile and entry fingerprints match.
+The socket never accepts executable configuration.
+Only a matching registration made by this extension can be unregistered through it.
+Pi's [MCP settings](https://pi.dev/docs/latest/mcp) can take precedence, and other changes require `/reload` in Pi or a new launch.
+The [Pi fixture](../../macos/Tests/Fixtures/pi-native-controls.py) passed with Pi 1.9.0 and `MX_MAC_PI_MCP_FIXTURE=1`.
+The test read the configured server's advertised tool, rejected a stale token and a stale installation revision, registered a second local server in the same session and observed its tool appear.
+It refused premature removal, then unregistered only that second server and observed its tool disappear.
+This fixture supplies synthetic ownership records and makes no model request.
+The native Pi API does not expose connection health through the tool catalog.
+
+The installed Claude Code and Cursor Agent MCP command help exposed standalone inventory commands.
+A standalone probe can establish an independent connection and cannot establish the state of a running terminal session.
+MCP Settings issues no such probes and sends no terminal keystrokes.
+Managed worker and coordinator terminals without a verified provider control channel may need to be reopened before changes take effect.
+
 ## macOS native provider controls - 2026-12-09
 
 The installed Claude Code 2.1.332, Cursor Agent 2026.10.01-e373342, and Pi 1.9.0 executed version checks with a Finder-equivalent PATH.

@@ -251,7 +251,18 @@ struct ChatProviderTests {
         #expect(controller.status.label == "Disconnected")
 
         controller.reconnect()
-        try #require(await chatEventually { controller.status == .ready })
+        let reconnected = try await chatEventually { controller.status == .ready }
+        let handshakes = fixture.calls("initialize", transport: "proxy").count
+        let subscriptions = fixture.calls("thread/resume", transport: "proxy").count
+        let embedded = fixture.calls("initialize", transport: "stdio").count
+        try #require(reconnected, """
+            Reconnect ended in \(controller.status.label) (\(controller.status.detail ?? "no detail")). \
+            Observations \(fixture.calls("primary-observation").count), proxy initializations \(handshakes), \
+            subscriptions \(subscriptions), embedded initializations \(embedded).
+            """)
+        #expect(handshakes == 2)
+        #expect(subscriptions == 2)
+        #expect(embedded == 0)
         try await controller.send("Check stale approval")
         try #require(await chatEventually { controller.pendingPrompts.count == 3 })
         controller.resolve(oldApproval, approve: true)

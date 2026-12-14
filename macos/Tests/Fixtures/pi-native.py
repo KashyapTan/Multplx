@@ -22,6 +22,8 @@ snapshot = dict(sessionID=session, model="a", effort="low", transcriptPath=str(h
 def respond(call):
     if call["token"] != token or call["sessionID"] != session:
         return {"error": "Wrong owner"}
+    if call["method"] == "mcp":
+        return {"result": dict(sessionID=session, mcpTools={"docs": ["search", "/private/fixture"]})}
     if call["method"] in ("model", "effort"):
         if call.get("expectedModel") != snapshot["model"] or call.get("expectedEffort") != snapshot["effort"]:
             return {"error": "Stale picker"}

@@ -158,8 +158,17 @@ final class ChatController: ObservableObject {
     @Published private(set) var needsNativeInput = false
     @Published private(set) var queuedCount = 0
     @Published private(set) var error: String?
-    @Published private(set) var primaryProvider: ChatHarness?
+    @Published private(set) var liveMCP = MCPLiveSnapshot()
+    @Published private(set) var codexUsageSession = UUID()
+    private var mcpRequest = UUID()
+    private var mcpUpdates: Task<Void, Never>?
+    @Published private(set) var canReloadPiMCP = false
+    private var mcpPiSession: ProviderNativeSession?
+    @Published private(set) var primaryProvider: ChatHarness? {
+        didSet { if oldValue != primaryProvider { resetMCP() } }
+    }
     @Published private(set) var detectedHarnesses: Set<ChatHarness> = []
+    @Published private(set) var preferredModel: ModelChoice?
 
     private(set) var home: URL?
     private let environment: [String: String]
@@ -291,13 +300,20 @@ final class ChatController: ObservableObject {
         if messages != visible { messages = visible }
     }
 
+    /// Update launch choices without disconnecting the active conversation.
+    func refreshLaunchChoices() {
+        let currentHarnesses = ChatRuntime.detectedHarnesses(environment: environment)
+        if currentHarnesses != detectedHarnesses { detectedHarnesses = currentHarnesses }
+        let preferred = home.flatMap(ModelDefaults.primary(in:))
+        if preferred != preferredModel { preferredModel = preferred }
+    }
+
     func reconnect() {
         observer?.cancel()
         disconnect()
         error = nil
         primaryProvider = nil
-        let currentHarnesses = ChatRuntime.detectedHarnesses(environment: environment)
-        if currentHarnesses != detectedHarnesses { detectedHarnesses = currentHarnesses }
+        refreshLaunchChoices()
         guard let home else {
             status = .locating
             return
@@ -477,6 +493,27 @@ final class ChatController: ObservableObject {
         fileprivate let connection: UUID
         fileprivate let target: ChatTarget
         fileprivate let home: URL
+    }
+
+    struct NewChatConfirmation {
+        let current: ManagedConversation
+        let preferred: ModelChoice?
+
+        var provider: ChatHarness { preferred?.harness ?? .codex }
+    }
+
+    func prepareNewChat() -> NewChatConfirmation? {
+        refreshLaunchChoices()
+        return managedConversation.map { NewChatConfirmation(current: $0, preferred: preferredModel) }
+    }
+
+    func confirmNewChat(_ request: NewChatConfirmation) {
+        refreshLaunchChoices()
+        guard preferredModel == request.preferred else {
+            error = "The default model changed. Choose New Chat again to review it."
+            return
+        }
+        start(provider: request.provider, replacing: request.current)
     }
 
     var managedConversation: ManagedConversation? {
@@ -791,6 +828,45 @@ final class ChatController: ObservableObject {
                     return manual ? SlashConsoleSession(command: session.command, openExternal: session.openExternal) : session
                 })
             }
+        }
+    }
+
+    /// Explicit Settings refresh only. Never reconnect or fall back to the server's
+    /// default account, which can differ from the loaded thread's provider.
+    func currentCodexUsage(home: URL) async throws -> CodexUsageSnapshot? {
+        try Task.checkCancellation()
+        guard let current = self.home, sameChatDirectory(home.path, current.path),
+              primaryProvider == .codex, status.canSend, let rpc, let target else { return nil }
+        let scope = NativeCodexScope(rpc: rpc, target: target, home: current)
+        let session = codexUsageSession
+        func stillCurrent() async throws -> Bool {
+            try Task.checkCancellation()
+            let verified: Void? = try? await verifySlashThread(scope)
+            try Task.checkCancellation()
+            return verified != nil && codexUsageSession == session && primaryProvider == .codex
+                && target.ownsLock(in: current.appendingPathComponent("state"))
+        }
+        guard try await stillCurrent() else { return nil }
+        let reply = try? await rpc.request("account/rateLimits/read", ["threadId": target.thread])
+        guard try await stillCurrent() else { return nil }
+        guard let reply, let snapshot = CodexUsageSnapshot(reply: reply) else {
+            throw ChatFailure.unavailable("The connected Codex session did not report subscription limits.")
+        }
+        return snapshot
+    }
+
+    /// Read the verified account's catalog without probing or changing thread settings.
+    func modelsForSettings(home: URL) async -> [CodexSlashModel] {
+        guard self.home == home, primaryProvider == .codex, let rpc, let target else { return [] }
+        let scope = NativeCodexScope(rpc: rpc, target: target, home: home)
+        let revision = slashInventoryRevision
+        do {
+            try await verifySlashThread(scope)
+            let models = try await CodexChatCommands(rpc: rpc).models(provider: slashModelProvider)
+            try await verifySlashThread(scope)
+            return revision == slashInventoryRevision ? models : []
+        } catch {
+            return []
         }
     }
 
@@ -1498,6 +1574,7 @@ final class ChatController: ObservableObject {
         let binding: AgentPrimaryBinding?
         var telemetry = ChatSessionTelemetry()
         if provider == .pi {
+            if let mcpPiSession, !mcpPiSession.isCurrent { resetMCP() }
             let pi = try? await ProviderNativeSession.connect(provider: provider, home: home, environment: environment)
             let activity = try? await pi?.activity()
             source = activity?.source
@@ -1785,8 +1862,10 @@ final class ChatController: ObservableObject {
     }
 
     private func disconnect() {
+        resetMCP()
         clearProviderActivity()
         replayConnection = UUID()
+        codexUsageSession = UUID()
         let previous = rpc
         rpc = nil
         target = nil
@@ -1882,6 +1961,7 @@ final class ChatController: ObservableObject {
     private func receive(_ message: ChatObject, target: ChatTarget) {
         guard let method = message["method"] as? String else { return }
         if ["skills/changed", "account/login/completed", "account/updated"].contains(method) {
+            if method.hasPrefix("account/") { codexUsageSession = UUID() }
             slashInventoryRevision += 1
             return
         }
@@ -1892,6 +1972,8 @@ final class ChatController: ObservableObject {
             return
         }
         switch method {
+        case "mcpServer/startupStatus/updated", "mcpServer/oauthLogin/completed":
+            receiveMCP(method, params)
         case "item/reasoning/summaryPartAdded":
             guard let index = params["summaryIndex"] as? Int, index > 0 else { return }
             var next = params
@@ -2010,5 +2092,120 @@ final class ChatController: ObservableObject {
         guard activeTurn == nil || (params["turnId"] as? String).map({ $0 == activeTurn }) ?? true else { return }
         sessionTelemetry.contextUsed = nil
         nativeUsesRPCContext = true
+    }
+}
+
+extension ChatController {
+    var canReloadMCP: Bool {
+        guard primaryProvider == .codex, status.canSend, rpc != nil, let target,
+              MCPLiveSnapshot.supportsThreadScope(slashVersion) else { return false }
+        let defaultHome = environment["HOME"].map { $0 + "/.codex" } ?? NSHomeDirectory() + "/.codex"
+        return sameChatDirectory(environment["CODEX_HOME"] ?? defaultHome, target.codexHome)
+    }
+
+    private func resetMCP() {
+        mcpRequest = UUID()
+        mcpUpdates?.cancel()
+        mcpUpdates = nil
+        mcpPiSession = nil
+        canReloadPiMCP = false
+        liveMCP = MCPLiveSnapshot()
+    }
+
+    func refreshMCP(home: URL, reload: Bool = false,
+                    piAdd: [String: String]? = nil, piRemove: [String: String]? = nil) async {
+        guard let current = self.home, sameChatDirectory(home.path, current.path) else { return }
+        let request = UUID()
+        mcpRequest = request
+        var snapshot: MCPLiveSnapshot
+        do {
+            switch primaryProvider {
+            case .codex:
+                guard let rpc, let target, status.canSend,
+                      MCPLiveSnapshot.supportsThreadScope(slashVersion) else {
+                    liveMCP = MCPLiveSnapshot(detail: "Live MCP status requires a recent Codex app server. Reopen Codex to load changes.")
+                    return
+                }
+                let scope = NativeCodexScope(rpc: rpc, target: target, home: current)
+                _ = try await verifiedCodexThread(scope)
+                guard mcpRequest == request else { return }
+                var message = ""
+                if !canReloadMCP {
+                    message = " This conversation uses a different Codex home. Changes here apply to new launches."
+                } else if reload {
+                    // Codex queues the refresh for loaded threads. No turn,
+                    // approval or terminal input is required.
+                    do {
+                        _ = try await rpc.request("config/mcpServer/reload")
+                        message = " Codex accepted the reload request."
+                    } catch {
+                        message = " Reload unconfirmed. Check Codex or reopen it to apply changes."
+                    }
+                }
+                snapshot = try await MCPLiveSnapshot.codex(thread: target.thread) { params in
+                    try await self.verifySlashThread(scope)
+                    guard self.mcpRequest == request else { throw CancellationError() }
+                    return try await rpc.request("mcpServerStatus/list", params)
+                }
+                try await verifySlashThread(scope)
+                snapshot.matchesProfile = canReloadMCP
+                snapshot.detail += message
+            case .pi:
+                guard let session = try await ProviderNativeSession.connect(provider: .pi, home: current, environment: environment) else {
+                    throw ChatFailure.unavailable("Pi native controls unavailable.")
+                }
+                guard mcpRequest == request else { return }
+                let (inventory, canRegister) = try await session.mcpInventory(add: piAdd, remove: piRemove)
+                guard mcpRequest == request else { return }
+                snapshot = inventory
+                mcpPiSession = session
+                canReloadPiMCP = canRegister
+                if canRegister, let name = piAdd?["name"], !inventory.servers.contains(where: { $0.name == name }) {
+                    // Registration is synchronous but Pi starts the server in
+                    // the background. Take one follow-up snapshot without
+                    // repeating the mutation or replacing a pending notice.
+                    mcpUpdates?.cancel()
+                    mcpUpdates = Task { [weak self] in
+                        do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                        guard self?.mcpRequest == request, session.isCurrent,
+                              let (updated, _) = try? await session.mcpInventory(add: nil, remove: nil),
+                              self?.mcpRequest == request, updated.servers.contains(where: { $0.name == name }) else { return }
+                        self?.liveMCP = updated
+                    }
+                }
+            case .claude, .cursor:
+                snapshot = MCPLiveSnapshot(detail: "This console session does not report live connections. Check /mcp there or reopen it to load changes.")
+            case nil:
+                snapshot = MCPLiveSnapshot(detail: "No verified primary session. New sessions load saved servers.")
+            }
+        } catch {
+            guard mcpRequest == request else { return }
+            canReloadPiMCP = false
+            snapshot = MCPLiveSnapshot(detail: "Could not verify live MCP status. Refresh or reopen the session to check changes.")
+        }
+        guard mcpRequest == request, !Task.isCancelled else { return }
+        liveMCP = snapshot
+    }
+
+    // receive() already checks the RPC identity and thread. Coalesce startup
+    // notifications before reading the new tool catalog, with no polling.
+    private func receiveMCP(_ method: String, _ params: ChatObject) {
+        guard let home, status.canSend, MCPLiveSnapshot.supportsThreadScope(slashVersion),
+              params["environmentId"] == nil || params["environmentId"] is NSNull,
+              let server = MCPLiveServer.codex(params, startup: true) else { return }
+        if method == "mcpServer/startupStatus/updated" {
+            liveMCP.matchesProfile = canReloadMCP
+            liveMCP.servers.removeAll { $0.name == server.name }
+            liveMCP.servers.append(server)
+            liveMCP.servers.sort { $0.name < $1.name }
+            guard server.status == "connected" else { return }
+        }
+        let observed = mcpRequest
+        mcpUpdates?.cancel()
+        mcpUpdates = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            guard let self, self.mcpRequest == observed else { return }
+            await self.refreshMCP(home: home)
+        }
     }
 }

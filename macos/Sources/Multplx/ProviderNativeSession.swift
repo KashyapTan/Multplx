@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -52,6 +53,10 @@ struct ProviderNativeSession {
         let models: [Option]?
         let efforts: [String]?
         let commands: [Command]?
+        let mcpTools: [String: [String]]?
+        let profileDigest: String?
+        let canRegister: Bool?
+        let accepted: Bool?
         let transcriptPath: String?
         let leafID: String?
         let submitted: String?
@@ -66,6 +71,7 @@ struct ProviderNativeSession {
     private let receipt: Receipt
     private let home: URL
     private let environment: [String: String]
+    private var registration: (add: [String: String]?, remove: [String: String]?)?
 
     static func connect(provider: ChatHarness, home: URL, environment: [String: String]) async throws -> Self? {
         guard provider == .pi else { return nil }
@@ -132,6 +138,35 @@ struct ProviderNativeSession {
         })
     }
 
+    var isCurrent: Bool { Self.readReceipt(home: home) == receipt && receipt.hasPrivateSocket }
+
+    func mcpInventory(add: [String: String]?, remove: [String: String]?) async throws -> (MCPLiveSnapshot, Bool) {
+        // Scope the registration to this one request. Neither browsing the
+        // inventory nor subsequent session controls should replay an edit.
+        var query = self
+        query.registration = (add, remove)
+        let response = try await query.request("mcp")
+        guard let tools = response.mcpTools else {
+            throw ChatFailure.unavailable("Pi did not provide an MCP inventory.")
+        }
+        var inventory = MCPLiveSnapshot.pi(tools)
+        let defaultProfile = (environment["HOME"] ?? NSHomeDirectory()) + "/.pi/agent"
+        let path = URL(fileURLWithPath: environment["PI_CODING_AGENT_DIR"] ?? defaultProfile)
+            .appendingPathComponent("mcp.json").path
+        let digest = SHA256.hash(data: Data(path.utf8)).map { String(format: "%02x", $0) }.joined()
+        inventory.matchesProfile = response.profileDigest == digest
+        if !inventory.matchesProfile {
+            inventory.detail = "The Pi session uses a different or unverified profile. New sessions load saved changes."
+        } else if add != nil || remove != nil {
+            if response.accepted == true {
+                inventory.detail = "Pi accepted the registration change. Refresh to check advertised tools."
+            } else {
+                inventory.detail = "Change saved. Run /reload in Pi when idle to update this session."
+            }
+        }
+        return (inventory, inventory.matchesProfile && response.canRegister == true)
+    }
+
     private static func readReceipt(home: URL) -> Receipt? {
         let state = home.appendingPathComponent("state")
         guard let lock = ChatRuntime.readRegular(state.appendingPathComponent(".lock"), limit: 32),
@@ -155,6 +190,10 @@ struct ProviderNativeSession {
                          text: String? = nil, requestID: String? = nil) async throws -> Snapshot {
         try await verify()
         var payload: ChatObject = ["token": receipt.token.uuidString.lowercased(), "sessionID": receipt.sessionID, "method": method]
+        if method == "mcp", let registration {
+            payload["add"] = registration.add
+            payload["remove"] = registration.remove
+        }
         payload["id"] = option
         payload["expectedModel"] = expected?.model
         payload["expectedEffort"] = expected?.effort
