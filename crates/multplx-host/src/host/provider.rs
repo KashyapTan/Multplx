@@ -12,6 +12,12 @@ use std::{collections::BTreeSet, thread};
 
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub(super) struct Dispatch {
+    #[serde(default)]
+    pub(super) lost: Option<Target>,
+    /// True only until the host commits its intent to launch a provider.
+    /// A crash after that commit can leave a child with no saved proof.
+    #[serde(default)]
+    pub(super) prelaunch: bool,
     pub(super) proof: Option<ProcessProof>,
     pub(super) submitted: bool,
     pub(super) tools: BTreeSet<String>,
@@ -290,7 +296,10 @@ impl Host {
             return Ok(());
         };
         chat.agent.target.execution_id = format!("run-{:x}", Sha256::digest(turn_id.as_bytes()));
-        chat.execution = Some(Dispatch::default());
+        chat.execution = Some(Dispatch {
+            prelaunch: true,
+            ..Dispatch::default()
+        });
         chat.agent.reason = None;
         let target = chat.agent.target.clone();
         next.tree.update_target(&target)?;
@@ -321,6 +330,7 @@ impl Host {
             next.projects.adopt(target, &prepared)?;
         }
         let checkout = next.projects.checkout(target)?;
+        next.chat(target)?.record()?.prelaunch = false;
         self.store.commit(next)?;
         let state = self.store.state();
         let chat = &state.chats[&target.conversation_id];
