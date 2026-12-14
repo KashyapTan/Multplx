@@ -1,6 +1,8 @@
 //! A recycled route is evidence of a collision, never a delivery address.
 use multplx_host::identity::{Action, Custody, Denied, ExecutionBinding, Launch, Lifetime};
-use multplx_host::protocol::Target;
+use multplx_host::protocol::{Request, Target};
+use std::io::{Read, Write};
+use std::process::{Child, ChildStdout, Command, Stdio};
 
 fn execution(name: &str, epoch: u64) -> ExecutionBinding {
     ExecutionBinding {
@@ -58,14 +60,36 @@ fn recycled_route_never_authorizes_the_new_occupant() {
     let old = Custody::bind(a.clone(), ());
     let click = old.ticket(&a.target).unwrap();
     drop(old);
+    let mut failed = a.target.clone();
+    failed.session_id = None;
     for address in ["default:w1:p2", "default:w1:p3"] {
-        // Negative control: an unsafe address-only resolver selects B.
-        let routes = std::collections::HashMap::from([(address, &b.target)]);
-        assert_eq!(routes[address], &b.target);
-        assert_ne!(routes[address], &a.target);
+        // Negative control: an address-only lookup that once selected A
+        // would now disclose B's conversation to a user opening A.
+        let mut routes = std::collections::HashMap::from([(address, &failed)]);
+        let stale_address = address.to_owned();
+        assert_eq!(routes[stale_address.as_str()], &failed);
+        routes.insert(address, &b.target);
+        assert_eq!(routes[stale_address.as_str()], &b.target);
+        assert_ne!(routes[stale_address.as_str()], &failed);
         let mut inputs = vec!["B's prior message"];
         let mut live = Custody::bind(b.clone(), &mut inputs);
-        assert!(matches!(live.ticket(&a.target), Err(Denied::Changed)));
+        for op in [
+            "open", "send", "stop", "cleanup", "retire", "resume", "archive",
+        ] {
+            let mut wire = serde_json::json!({"v":1,"id":"click","op":op,"target":failed});
+            if op == "send" {
+                wire["mode"] = "queue".into();
+                wire["text"] = "A's draft".into();
+                wire["attachments"] = serde_json::json!(["A-image"]);
+            }
+            let request = Request::decode(&serde_json::to_vec(&wire).unwrap()).unwrap();
+            assert!(matches!(
+                live.ticket(request.command.target().unwrap()),
+                Err(Denied::Changed)
+            ));
+            wire["target"]["address"] = address.into();
+            assert!(Request::decode(&serde_json::to_vec(&wire).unwrap()).is_err());
+        }
         for &action in ACTIONS {
             let result = live.dispatch(&click, Some(&b), action, |peer| peer.push("from A"));
             assert_eq!(result, Err(Denied::Changed), "{action:?}");
@@ -133,9 +157,6 @@ fn every_binding_field_is_checked_again_at_dispatch() {
         Err::<(), _>(Denied::Changed)
     );
 }
-
-use std::io::{Read, Write};
-use std::process::{Child, ChildStdout, Command, Stdio};
 
 /// Use a disposable echo process to observe every byte independently. The
 /// parent owns the process through Child. No shell, terminal or backend.

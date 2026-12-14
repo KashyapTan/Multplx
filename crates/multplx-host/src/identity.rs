@@ -42,7 +42,9 @@ pub struct ExecutionBinding {
 pub enum Action {
     Send,
     Attach,
+    /// Interrupt just the bound turn. This does not stop any other execution.
     Interrupt,
+    /// Final execution shutdown. Revokes grants even when confirmation is lost.
     Stop,
     Observe,
     Respond,
@@ -149,7 +151,15 @@ impl<C> Custody<C> {
             Action::Send if ticket.0.target.turn_id.is_some() => Err(Denied::Busy),
             Action::Interrupt if ticket.0.target.turn_id.is_none() => Err(Denied::Idle),
             Action::Cleanup | Action::Retire | Action::Replace => Err(Denied::Retained),
-            _ => Ok(execute(&mut self.capability)),
+            Action::Stop => {
+                self.fence();
+                Ok(execute(&mut self.capability))
+            }
+            Action::Send
+            | Action::Attach
+            | Action::Interrupt
+            | Action::Observe
+            | Action::Respond => Ok(execute(&mut self.capability)),
         }
     }
 
@@ -293,5 +303,28 @@ mod tests {
             Err(Denied::Unverified)
         );
         assert_eq!(Arc::strong_count(&resource), 2);
+    }
+
+    #[test]
+    fn missing_shutdown_confirmation_fences_even_an_exact_old_request() {
+        let binding = current();
+        let resource = Arc::new(());
+        let mut custody = Custody::bind(binding.clone(), Arc::clone(&resource));
+        let ticket = custody.ticket(&binding.target).unwrap();
+        let result = custody.dispatch(&ticket, Some(&binding), Action::Stop, |_| {
+            Err::<(), _>("exit unconfirmed")
+        });
+        assert_eq!(result, Ok(Err("exit unconfirmed")));
+        assert_eq!(Arc::strong_count(&resource), 2);
+        assert!(matches!(
+            custody.ticket(&binding.target),
+            Err(Denied::Unverified)
+        ));
+        for action in [Action::Send, Action::Stop, Action::Retire, Action::Replace] {
+            assert_eq!(
+                custody.dispatch(&ticket, Some(&binding), action, |_| ()),
+                Err(Denied::Unverified)
+            );
+        }
     }
 }
