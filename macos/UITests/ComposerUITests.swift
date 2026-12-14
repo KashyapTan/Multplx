@@ -228,7 +228,8 @@ extension ChatUITests {
 
 extension WorkspaceUITestCase {
     @MainActor
-    func createTask(_ text: String, name: String, in app: XCUIApplication, project: String? = nil) {
+    func createTask(_ text: String, name: String, in app: XCUIApplication,
+                    project: String? = nil, role: String? = nil) {
         button("chat-new-task", app).click()
         let field = element("taskCreation.name", app)
         XCTAssertTrue(field.waitForExistence(timeout: 8))
@@ -237,9 +238,11 @@ extension WorkspaceUITestCase {
         let brief = element("taskCreation.brief", app)
         brief.click()
         brief.typeText(text)
-        if let project {
+        if let selected = role ?? (project == nil ? nil : "Implementer") {
             element("taskCreation.role", app).click()
-            app.menuItems["Implementer"].click()
+            app.menuItems[selected].click()
+        }
+        if let project {
             element("taskCreation.project", app).click()
             app.menuItems.matching(NSPredicate(format: "title BEGINSWITH %@", project)).firstMatch.click()
         }

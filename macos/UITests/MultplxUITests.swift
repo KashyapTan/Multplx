@@ -495,8 +495,9 @@ class WorkspaceUITestCase: XCTestCase {
         ]
         addTeardownBlock { @MainActor in
             if app.state != .notRunning {
-                if (self.testRun?.failureCount ?? 0) > 0 {
-                    let screenshot = XCTAttachment(screenshot: app.screenshot())
+                let window = app.windows["Multplx"]
+                if (self.testRun?.failureCount ?? 0) > 0, window.exists {
+                    let screenshot = XCTAttachment(screenshot: window.screenshot())
                     screenshot.name = "Multplx window at failure"
                     screenshot.lifetime = .keepAlways
                     self.add(screenshot)
