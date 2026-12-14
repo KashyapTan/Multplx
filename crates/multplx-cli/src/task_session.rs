@@ -93,6 +93,7 @@ pub(super) fn current_provider_owner(
     state: &Path,
     task: &TaskRecord,
 ) -> Option<multplx_core::process::ProcessIdentity> {
+    multplx_backend::facade::BackendName::parse(&task.runtime.provider).ok()?;
     let attempt = task.attempt.as_ref()?;
     let path = receipt_path(state, &task.task_id, attempt);
     let receipt = read_receipt(&path).ok()?;
@@ -232,6 +233,8 @@ fn register(
     )
     .map_err(|e| e.to_string())?;
     let (current, meta) = record(state, id)?;
+    multplx_backend::facade::BackendName::parse(&current.runtime.provider)
+        .map_err(|e| e.to_string())?;
     if harness(&meta)? != provider
         || provider != "codex"
             && (!payload["parent_tool_call_id"].is_null()
@@ -573,7 +576,7 @@ pub(super) fn run(args: &[OsString], state: &Path) -> i32 {
         }
         let available = checkout(&meta).is_ok_and(|cwd| available(&receipt, &cwd, &path).is_some());
         Ok(
-            serde_json::json!({"task_id":id,"provider_session":receipt,"transcript_available":available,"model_acceptance_proven":false,"resumability_proven":false,"binding":if current.runtime.endpoint.is_some() && current.runtime.provider == receipt.backend {"current-task-attempt"} else {"retained-after-retirement"},"retained_receipt":path}),
+            serde_json::json!({"task_id":id,"provider_session":receipt,"transcript_available":available,"model_acceptance_proven":false,"resumability_proven":false,"binding":if current.runtime.endpoint.is_some() && multplx_backend::facade::BackendName::parse(&receipt.backend).is_ok() && current.runtime.provider == receipt.backend {"current-task-attempt"} else {"retained-after-retirement"},"retained_receipt":path}),
         )
     })();
     match outcome {
@@ -620,7 +623,7 @@ mod tests {
             root.path().to_str().unwrap().into(),
         );
         task.briefs[0].scope = "fixture".into();
-        task.runtime.provider = "herdr".into();
+        task.runtime.provider = "tmux".into();
         let meta = write_meta(
             &format!("harness=codex\nworktree={}\n", root.path().display()),
             &task,

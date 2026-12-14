@@ -25,8 +25,6 @@ use multplx_core::identifiers::TaskId;
 pub enum BackendName {
     /// Reference tmux backend.
     Tmux,
-    /// Herdr compatibility backend, ported in Portion 05.
-    Herdr,
     /// cmux compatibility backend, ported in Portion 06.
     Cmux,
 }
@@ -36,7 +34,6 @@ impl BackendName {
     pub fn parse(value: &str) -> Result<Self, BackendError> {
         match value {
             "tmux" => Ok(Self::Tmux),
-            "herdr" => Ok(Self::Herdr),
             "cmux" => Ok(Self::Cmux),
             _ => Err(BackendError::UnknownBackend(value.to_owned())),
         }
@@ -47,7 +44,6 @@ impl BackendName {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Tmux => "tmux",
-            Self::Herdr => "herdr",
             Self::Cmux => "cmux",
         }
     }
@@ -57,7 +53,6 @@ impl BackendName {
     pub fn required_tools(self) -> &'static [&'static str] {
         match self {
             Self::Tmux => &["tmux"],
-            Self::Herdr => &["herdr"],
             Self::Cmux => &["cmux", "jq"],
         }
     }
@@ -164,11 +159,7 @@ impl ContainerId {
             || value
                 .bytes()
                 .any(|byte| byte == 0 || byte.is_ascii_control())
-            || (backend != BackendName::Herdr && value.contains(':'))
-            || (backend == BackendName::Herdr
-                && value
-                    .split_once(':')
-                    .is_none_or(|(session, workspace)| session.is_empty() || workspace.is_empty()))
+            || value.contains(':')
         {
             return Err(BackendError::InvalidContainer(value));
         }
@@ -320,7 +311,7 @@ pub enum KillOutcome {
 #[derive(Debug, thiserror::Error)]
 pub enum BackendError {
     /// Unknown backend token.
-    #[error("unknown backend '{0}'")]
+    #[error("unknown backend '{0}' (unsupported, recorded execution retained)")]
     UnknownBackend(String),
     /// Invalid target identity.
     #[error("invalid backend target '{0}'")]
@@ -447,6 +438,14 @@ pub fn meta_get(path: &Path, key: &str) -> Result<Option<String>, BackendError> 
 
 /// Backend recorded by metadata, defaulting an absent field to tmux.
 pub fn backend_of_meta(path: &Path) -> Result<BackendName, BackendError> {
+    if let Some(pane) = meta_get(path, "herdr_pane_id")?
+        && !pane.is_empty()
+    {
+        return Err(BackendError::Metadata(format!(
+            "unsupported legacy pane in {}. Recorded execution retained",
+            path.display()
+        )));
+    }
     match meta_get(path, "backend")? {
         Some(value) if !value.is_empty() => BackendName::parse(&value),
         _ => Ok(BackendName::Tmux),
@@ -515,12 +514,33 @@ pub fn meta_for_selector(
     Ok(None)
 }
 
+/// Old pane aliases can look like tmux windows. Never route one through a default.
+pub fn reject_legacy_alias(state: &Path, raw: &str) -> Result<(), BackendError> {
+    if raw.matches(':').count() > 1 {
+        return Err(BackendError::Metadata(format!(
+            "unsupported legacy endpoint '{raw}'"
+        )));
+    }
+    if state.is_dir() {
+        for path in metadata_paths(state)? {
+            if meta_get(&path, "herdr_pane_id")?.as_deref() == Some(raw) {
+                return Err(BackendError::Metadata(format!(
+                    "unsupported legacy pane in {}. Recorded execution retained",
+                    path.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Resolve a selector without weakening the legacy metadata precedence.
 pub fn resolve_selector(
     raw: &str,
     state: &Path,
     tmux: &mut impl LiveInventory,
 ) -> Result<BackendTarget, BackendError> {
+    reject_legacy_alias(state, raw)?;
     if raw.contains(':') {
         let backend = meta_for_target(state, raw)?
             .as_deref()
@@ -564,7 +584,6 @@ pub fn resolve_selector(
 pub fn system_backend(name: BackendName) -> Box<dyn RuntimeBackend> {
     match name {
         BackendName::Tmux => Box::new(crate::tmux::TmuxBackend::system()),
-        BackendName::Herdr => Box::new(crate::herdr::HerdrBackend::system()),
         BackendName::Cmux => Box::new(crate::cmux::CmuxBackend::system()),
     }
 }
@@ -668,7 +687,6 @@ mod tests {
     fn backend_vocabulary_capabilities_and_targets_are_typed() {
         for (text, backend, tools) in [
             ("tmux", BackendName::Tmux, &["tmux"][..]),
-            ("herdr", BackendName::Herdr, &["herdr"][..]),
             ("cmux", BackendName::Cmux, &["cmux", "jq"][..]),
         ] {
             assert_eq!(BackendName::parse(text).expect("backend"), backend);
@@ -713,7 +731,7 @@ mod tests {
         .expect("meta");
         std::fs::write(
             state.join("other.meta"),
-            "window=default:w:p\nbackend=herdr\n",
+            "window=default:w:p\nbackend=herdr\nherdr_pane_id=w:p\n",
         )
         .expect("meta");
         assert_eq!(
@@ -778,11 +796,25 @@ mod tests {
                 .expected_label(),
             Some("mx-task")
         );
-        assert_eq!(
-            resolve_selector("default:w:p", state, &mut inventory)
-                .expect("explicit")
-                .backend(),
-            BackendName::Herdr
+        for raw in [
+            "other",
+            "mx-other",
+            "default:w:p",
+            "w:p",
+            "unregistered:w:p",
+        ] {
+            assert!(
+                resolve_selector(raw, state, &mut inventory)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("unsupported")
+            );
+        }
+        assert!(
+            observe_endpoint("herdr", "default:w:p", None, true)
+                .unwrap_err()
+                .to_string()
+                .contains("unsupported")
         );
         assert_eq!(
             resolve_selector("adhoc", state, &mut inventory)

@@ -1022,7 +1022,7 @@ mod tests {
 
         let good = temp.path().join("good");
         let (state, repo, branch, head) = scaffold(&good, "native");
-        backend.name = BackendName::Herdr;
+        backend.name = BackendName::Cmux;
         assert!(matches!(
             reconcile(&request(&state, "native"), &mut backend, &mut commands),
             Err(BackendError::Unsupported { .. })

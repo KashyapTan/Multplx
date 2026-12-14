@@ -16,7 +16,7 @@ use multplx_core::process::SystemProcessProbe;
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 
-pub const DEFAULT_ALLOWLIST: [&str; 10] = [
+pub const DEFAULT_ALLOWLIST: [&str; 8] = [
     "models.json",
     "subagent-dispatch.json",
     "subagent-harness",
@@ -25,8 +25,6 @@ pub const DEFAULT_ALLOWLIST: [&str; 10] = [
     "actor-dispatch.json",
     "actor-harness",
     "backlog-backend",
-    "herdr-presentation-spaces",
-    "herdr-workspace-layout",
 ];
 pub const SHARED_FILE: &str = "maintainer-shared.md";
 pub const SHARED_REL: &str = "data/maintainer-shared.md";
@@ -153,7 +151,7 @@ impl Outcome {
 }
 
 fn allowlist_from(raw: &str) -> Result<Vec<String>, InheritanceError> {
-    let items = raw
+    let mut items = raw
         .split_whitespace()
         .map(str::to_owned)
         .collect::<Vec<_>>();
@@ -172,6 +170,12 @@ fn allowlist_from(raw: &str) -> Result<Vec<String>, InheritanceError> {
             return Err(InheritanceError::new("invalid inheritable config item"));
         }
     }
+    items.retain(|item| {
+        !Path::new(item)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.to_ascii_lowercase().starts_with("herdr-"))
+    });
     Ok(items)
 }
 
@@ -1531,6 +1535,11 @@ mod tests {
     #[test]
     fn allowlist_and_git_guard_reject_unsafe_or_unignored_items() {
         let temp = tempfile::tempdir().expect("tempdir");
+        assert_eq!(
+            allowlist_from("models.json herdr-presentation-spaces ./herdr-workspace-layout")
+                .unwrap(),
+            ["models.json"]
+        );
         assert!(allowlist_from("../escape").is_err());
         assert!(allowlist_from("/absolute").is_err());
         assert_eq!(

@@ -733,8 +733,8 @@ pub fn parse(
     }
     let id = positional.first().ok_or("invalid spawn request")?.clone();
     TaskId::parse(&id).map_err(|_| "invalid spawn request")?;
-    if !matches!(backend.as_str(), "tmux" | "herdr" | "cmux") {
-        return Err(format!("unknown backend '{backend}'"));
+    if !matches!(backend.as_str(), "tmux" | "cmux") {
+        return Err(format!("unknown backend '{backend}' (unsupported)"));
     }
     if implementation_project.is_some() || starting_revision.is_some() {
         if !daemon || output != "implementation" {
@@ -2987,7 +2987,7 @@ mod tests {
             .replace_attempt(&current.attempt.as_ref().unwrap().id, true)
             .unwrap();
         // A backend switch reservation cannot override the trusted predecessor transport.
-        successor.runtime.provider = "herdr".into();
+        successor.runtime.provider = "cmux".into();
         let path = context.state.join(".spawn-task.intent");
         let bytes = serde_json::to_vec(&successor).unwrap();
         fs::write(&path, &bytes).unwrap();
@@ -3236,7 +3236,7 @@ mod tests {
         publish_prelaunch_coordinator(&context, &request).unwrap();
 
         let mut changed_intent = request.binding.clone().unwrap();
-        changed_intent.runtime.provider = "herdr".into();
+        changed_intent.runtime.provider = "cmux".into();
         fs::write(
             context.state.join(".spawn-task.intent"),
             serde_json::to_vec(&changed_intent).unwrap(),
@@ -3430,7 +3430,7 @@ mod tests {
 
         reserve_action(&context, "request", &request).expect("reserve");
         let mut conflicting_request = request.clone();
-        conflicting_request.backend = "herdr".into();
+        conflicting_request.backend = "cmux".into();
         assert!(reserve_action(&context, "request", &conflicting_request).is_err());
         let mut retry = request.clone();
         assert!(recover_failed_action_binding(&context, "request", &mut retry).is_err());
@@ -3779,7 +3779,7 @@ mod tests {
                 "--effort",
                 "high",
                 "--backend",
-                "herdr",
+                "cmux",
             ]),
             &context,
             "codex",
@@ -3791,7 +3791,7 @@ mod tests {
                 delivery.harness.as_str(),
                 delivery.backend.as_str()
             ),
-            ("scout", "pi", "herdr")
+            ("scout", "pi", "cmux")
         );
         assert_eq!(
             delivery.project,
@@ -3817,6 +3817,15 @@ mod tests {
                 .contains("unsupported")
         );
 
+        assert!(
+            parse(
+                &args(&["task", "projects/project", "--backend", "herdr"]),
+                &context,
+                "codex"
+            )
+            .unwrap_err()
+            .contains("unsupported")
+        );
         let daemon = temp.path().join("daemon");
         for name in ["bin", "data", "state", "config", "projects"] {
             fs::create_dir_all(daemon.join(name)).expect("daemon directory");
@@ -3837,7 +3846,7 @@ mod tests {
                 daemon.to_str().unwrap(),
                 "--daemon",
                 "--backend",
-                "herdr",
+                "tmux",
             ]),
             &context,
             "claude",
@@ -3847,9 +3856,9 @@ mod tests {
             (request.kind.as_str(), request.harness.as_str()),
             ("daemon", "claude")
         );
-        publish_meta(&context, &request, "session:workspace:pane").expect("publish");
+        publish_meta(&context, &request, "broker:mx-daemon").expect("publish");
         let meta = fs::read_to_string(context.state.join("daemon.meta")).expect("meta");
-        assert!(meta.contains("backend=herdr\n"));
+        assert!(!meta.contains("backend="));
         assert!(meta.contains("projects=one,two\n"));
         assert!(
             parse(
@@ -4637,7 +4646,7 @@ mod tests {
         );
 
         let mut changed_reservation = binding.clone();
-        changed_reservation.runtime.provider = "herdr".into();
+        changed_reservation.runtime.provider = "cmux".into();
         atomic_replace(
             context.state.join(".spawn-task.intent"),
             &serde_json::to_vec(&changed_reservation).unwrap(),

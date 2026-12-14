@@ -12,7 +12,7 @@ use crate::project_registry::{DeliveryMode, resolve as resolve_project_mode};
 
 pub const HELP: &str = r#"Scaffold a sub-agent assignment at data/<task-id>/brief.md in the active home.
 Usage: mx brief <task-id> <repo-name|project-path> [--role researcher|implementer|reviewer|sub-orchestrator]
-                [--output report|implementation|coordination] [--context-file PATH] [--herdr-lab] [--mode MODE] [--yolo on|off]
+                [--output report|implementation|coordination] [--context-file PATH] [--mode MODE] [--yolo on|off]
        mx brief <task-id> --persistent {<project>...|--no-projects} [--context-file PATH]
 The bin/mx-brief.sh compatibility entry accepts the same arguments.
 Default: implementer. --scout and --review alias researcher and reviewer.
@@ -47,7 +47,6 @@ request review tools or grant merge authority. Only local-only changes the outpu
 destination. Deep-review and vplan require explicit task/workflow selection.
 mx worktree owns isolated checkout allocation; mx spawn --sub-orchestrator owns named coordinator spawn.
 Use installed-home startup instructions and preserve development-checkout restrictions.
---herdr-lab retains the isolated Herdr lifecycle helper contract for experiments.
 Status uses report_status or the validated task-bound mx-report fallback.
 Refuses to overwrite an existing brief.
 "#;
@@ -126,30 +125,18 @@ fn constraints() -> &'static str {
     "All delegation, including nested delegation, uses Multplx-managed agents by default.\nNative delegation requires an explicit human request for that scope and is never an automatic fallback when managed spawning fails.\nDefault to standing managed workers and coordinators; select temporary/task-scoped lifecycle only explicitly.\nWhile the accepted job is active, supervise normally.\nOnce the accepted task and full job are finished, stop contacting, polling, nudging or automatically routing additional work to that agent.\nThe agent remains available for the user to return to and guide; explicit user-directed follow-up is allowed.\nTask completion and agent availability are separate; do not invent ongoing work, recurring supervision, automatic reuse by responsibility or automatic retirement.\nFull completion means the parent has validated the full job against the agreed scope, resolved gaps and delivered it, not merely received a worker done claim.\nBefore that point, the parent may guide, correct mistakes, request revisions, re-engage a worker that reported done prematurely and finish missing work through the assigned workers.\nPreserve task and accepted-revision evidence when scope changes.\nFollow the selected workflow's stages, outputs and explicit user-interaction points.\nDeep-review and vplan run only when explicitly requested or clearly included in the selected workflow.\nOnly humans merge PRs; never merge, enable auto-merge, enqueue a merge or push the PR result to the remote target branch.\nKeep unresolved human scope decisions visible while independent work continues."
 }
 
-fn herdr_section(root: &Path, id: &str, enabled: bool) -> String {
-    if !enabled {
-        return "# Herdr lifecycle declaration - NOT ENABLED\n**HARD SAFETY GATE:** this scaffold cannot inspect the assignment text filled in later.\nIf the task will start, stop, delete, restart, profile, or otherwise drive Herdr lifecycle behavior, stop and regenerate the brief with `--herdr-lab` before dispatch.\nDo not add Herdr lifecycle commands to this unguarded brief by hand.".to_owned();
-    }
-    let helper = shell_quote(&root.join("bin/mx-herdr-lab.sh"));
-    format!(
-        "# Herdr isolation - HARD SAFETY CONTRACT\nThis brief was explicitly scaffolded with `--herdr-lab` because the task will drive Herdr lifecycle behavior.\nOn Herdr 0.7.3 the API socket is not relocatable by `HERDR_CONFIG_PATH`, `XDG_CONFIG_HOME`, or `HOME`.\nA named non-`default` session plus a trailing `--session <name>` on every call is the only viable local isolation.\n\n1. Set `HERDR_LAB_HELPER={helper}` and generate the session name with `HERDR_LAB_SESSION=$(\"$HERDR_LAB_HELPER\" name {id})`.\n   Install `trap '\"$HERDR_LAB_HELPER\" teardown \"$HERDR_LAB_SESSION\"' EXIT` before provisioning, then provision only with `\"$HERDR_LAB_HELPER\" provision \"$HERDR_LAB_SESSION\"`.\n2. Run every task-specific non-lifecycle Herdr command through `\"$HERDR_LAB_HELPER\" run \"$HERDR_LAB_SESSION\" <arguments...>`.\n   The helper appends the required trailing `--session \"$HERDR_LAB_SESSION\"`; `HERDR_SESSION` alone is never accepted as isolation.\n3. Teardown only through `\"$HERDR_LAB_HELPER\" teardown \"$HERDR_LAB_SESSION\"`.\n   It re-checks refuse-default immediately before stop and again immediately before delete, and fails closed on ambiguity.\n4. If an experiment requires a deliberate mid-run session stop, use only `\"$HERDR_LAB_HELPER\" stop \"$HERDR_LAB_SESSION\"`; it performs the same immediate refuse-default check.\n5. Forbidden commands: direct `herdr server stop`, every other server-global operation such as `herdr server live-handoff` or reload/update operations, direct `herdr session stop`, direct `herdr session delete`, and any Herdr call scoped only by ambient or inline `HERDR_SESSION`.\n6. The helper records the live default session before provisioning and verifies the identical system state after teardown.\n   A missing, stopped, or changed default session is a hard tripwire failure, never a cleanup warning to ignore.\n\nNever bypass the helper, even for a read-only lifecycle probe or cleanup after failure.\nThe maintainer system uses the running `default` session."
-    )
-}
-
 fn report_assignment(
     root: &Path,
     data: &Path,
     state: &Path,
     id: &str,
     repo: &str,
-    herdr: bool,
     role: &str,
 ) -> String {
     let article = if role == "implementer" { "an" } else { "a" };
     format!(
-        "You are {article} {role} sub-agent.\n{}\n\n# Task\n{{TASK}}\n\n# Setup\nProject/checkout reference: `{repo}`.\nUse the assigned isolated working location and this repository's applicable instructions.\nThis assignment produces a report; scratch changes are not a delivered implementation.\nPreserve useful artifacts outside disposable scratch state before cleanup.\n\n{}\n\n# Coordination\n{}\n{}\n\n# Definition of done\nWrite the report to `{}` with findings, original source/artifact pointers, relevant evidence, unresolved questions and limitations.\nFor review, identify the exact revision assessed; do not present historical evidence as current.\nReport the completed outcome through the validated status channel.\n",
+        "You are {article} {role} sub-agent.\n{}\n\n# Task\n{{TASK}}\n\n# Setup\nProject/checkout reference: `{repo}`.\nUse the assigned isolated working location and this repository's applicable instructions.\nThis assignment produces a report; scratch changes are not a delivered implementation.\nPreserve useful artifacts outside disposable scratch state before cleanup.\n\n# Coordination\n{}\n{}\n\n# Definition of done\nWrite the report to `{}` with findings, original source/artifact pointers, relevant evidence, unresolved questions and limitations.\nFor review, identify the exact revision assessed; do not present historical evidence as current.\nReport the completed outcome through the validated status channel.\n",
         assignment_contract(role),
-        herdr_section(root, id, herdr),
         status_contract(root, state, id),
         constraints(),
         data.join(id).join("report.md").display(),
@@ -223,7 +210,6 @@ fn delivery(
     state: &Path,
     id: &str,
     repo: &str,
-    herdr: bool,
     selected_mode: DeliveryMode,
     role: &str,
 ) -> String {
@@ -238,9 +224,8 @@ fn delivery(
         )
     };
     format!(
-        "You are {article} {role} sub-agent.\n{}\n\n# Task\n{{TASK}}\n\n# Setup\nProject/checkout reference: `{repo}`.\nVerify `pwd -P` and `git rev-parse --show-toplevel` identify the assigned isolated worktree, not the primary checkout, before editing or committing.\nIf isolation or the recorded starting revision cannot be established, retain the work and report blocked.\nThe owned allocation starts detached. Establish task branch `mx/{id}` before committing, and follow the selected repository's applicable instructions.\n\n{}\n\n# Coordination\n{}\n{}\n\n# Definition of done\n{destination}\nMeet the accepted criteria and report the actual commit, exact checks and results, limitations, original artifact pointers and PR reference where applicable.\nDistinguish implementation complete, checks passing, PR ready and human merged.\n",
+        "You are {article} {role} sub-agent.\n{}\n\n# Task\n{{TASK}}\n\n# Setup\nProject/checkout reference: `{repo}`.\nVerify `pwd -P` and `git rev-parse --show-toplevel` identify the assigned isolated worktree, not the primary checkout, before editing or committing.\nIf isolation or the recorded starting revision cannot be established, retain the work and report blocked.\nThe owned allocation starts detached. Establish task branch `mx/{id}` before committing, and follow the selected repository's applicable instructions.\n\n# Coordination\n{}\n{}\n\n# Definition of done\n{destination}\nMeet the accepted criteria and report the actual commit, exact checks and results, limitations, original artifact pointers and PR reference where applicable.\nDistinguish implementation complete, checks passing, PR ready and human merged.\n",
         assignment_contract(role),
-        herdr_section(root, id, herdr),
         status_contract(root, state, id),
         constraints(),
     )
@@ -259,7 +244,6 @@ pub fn run(
     let mut kind = Kind::Delivery;
     let mut role_seen = false;
     let mut persistent = false;
-    let mut herdr = false;
     let mut no_projects = false;
     let mut positional = Vec::new();
     let mut context_file = None;
@@ -340,7 +324,6 @@ pub fn run(
                     _ => Kind::Daemon,
                 };
             }
-            "--herdr-lab" => herdr = true,
             "--no-projects" => no_projects = true,
             value if value.starts_with("--") => {
                 return Err(error(format!("unknown option: {value}")));
@@ -365,11 +348,6 @@ pub fn run(
     }
     let id = positional.first().ok_or_else(|| error("missing task id"))?;
     TaskId::parse(id).map_err(|_| error(format!("invalid task id: {id}")))?;
-    if persistent && herdr {
-        return Err(error(
-            "--herdr-lab applies only to actor delivery or scout briefs",
-        ));
-    }
     if no_projects && !persistent && kind != Kind::Daemon {
         return Err(error("--no-projects applies only to --persistent charters"));
     }
@@ -488,24 +466,12 @@ pub fn run(
         projects.join(", ")
     };
     let mut body = match output {
-        Output::Report => report_assignment(
-            root,
-            data,
-            state,
-            id,
-            &project_reference,
-            herdr,
-            assignment_role,
-        ),
-        Output::Implementation => delivery(
-            root,
-            state,
-            id,
-            &project_reference,
-            herdr,
-            mode,
-            assignment_role,
-        ),
+        Output::Report => {
+            report_assignment(root, data, state, id, &project_reference, assignment_role)
+        }
+        Output::Implementation => {
+            delivery(root, state, id, &project_reference, mode, assignment_role)
+        }
         Output::Coordination => {
             let mut charter = daemon(root, state, id, projects, no_projects);
             if !persistent {
@@ -691,22 +657,15 @@ mod tests {
             "{} --help",
             shell_quote(&root.join("bin/mx-deliver.sh"))
         )));
-        assert!(direct_body.contains("Herdr lifecycle declaration - NOT ENABLED"));
+        assert!(!direct_body.contains("Herdr"));
 
-        run(
-            &args(&["local-task", "local", "--herdr-lab"]),
-            &root,
-            &home,
-            &data,
-            &state,
-        )
-        .expect("local brief");
+        run(&args(&["local-task", "local"]), &root, &home, &data, &state).expect("local brief");
         let local = fs::read_to_string(data.join("local-task/brief.md")).expect("local");
         assert!(local.contains("local-only"));
-        assert!(local.contains("Herdr isolation - HARD SAFETY CONTRACT"));
+        assert!(!local.contains("Herdr"));
 
         run(
-            &args(&["scout", "direct", "--scout", "--herdr-lab"]),
+            &args(&["scout", "direct", "--scout"]),
             &root,
             &home,
             &data,

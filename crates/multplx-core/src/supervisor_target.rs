@@ -14,12 +14,6 @@ pub struct SupervisorEnvironment {
     pub backend: Option<String>,
     /// Current tmux pane marker.
     pub tmux_pane: Option<String>,
-    /// Whether Herdr marks this process as managed.
-    pub herdr_environment: bool,
-    /// Current Herdr pane identifier.
-    pub herdr_pane_id: Option<String>,
-    /// Current Herdr session or `default`.
-    pub herdr_session: Option<String>,
 }
 
 /// One discovered value plus whether it came from positive evidence.
@@ -31,7 +25,7 @@ pub struct Discovery {
     pub detected: bool,
 }
 
-/// Resolve target with explicit, tmux, Herdr, fallback precedence.
+/// Resolve target with explicit, tmux, fallback precedence.
 #[must_use]
 pub fn target(environment: &SupervisorEnvironment) -> Discovery {
     if let Some(value) = environment
@@ -51,20 +45,6 @@ pub fn target(environment: &SupervisorEnvironment) -> Discovery {
     {
         return Discovery {
             value: value.clone(),
-            detected: true,
-        };
-    }
-    if environment.herdr_environment
-        && let Some(pane) = environment
-            .herdr_pane_id
-            .as_ref()
-            .filter(|value| !value.is_empty())
-    {
-        return Discovery {
-            value: format!(
-                "{}:{pane}",
-                environment.herdr_session.as_deref().unwrap_or("default")
-            ),
             detected: true,
         };
     }
@@ -97,17 +77,6 @@ pub fn backend(environment: &SupervisorEnvironment) -> Discovery {
             detected: true,
         };
     }
-    if environment.herdr_environment
-        && environment
-            .herdr_pane_id
-            .as_ref()
-            .is_some_and(|value| !value.is_empty())
-    {
-        return Discovery {
-            value: "herdr".to_owned(),
-            detected: true,
-        };
-    }
     Discovery {
         value: DEFAULT_BACKEND.to_owned(),
         detected: false,
@@ -119,12 +88,9 @@ mod tests {
     use super::{SupervisorEnvironment, backend, target};
 
     #[test]
-    fn nested_tmux_wins_over_herdr() {
+    fn tmux_pane_identifies_target() {
         let environment = SupervisorEnvironment {
             tmux_pane: Some("%7".to_owned()),
-            herdr_environment: true,
-            herdr_pane_id: Some("pane-1".to_owned()),
-            herdr_session: Some("lab".to_owned()),
             ..SupervisorEnvironment::default()
         };
         assert_eq!(target(&environment).value, "%7");

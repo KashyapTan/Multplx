@@ -181,33 +181,6 @@ enum Command {
         #[command(subcommand)]
         command: BackendCommand,
     },
-    /// Exercise the shadow Herdr runtime and transport implementation.
-    #[command(hide = true, disable_help_flag = true)]
-    Herdr {
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<OsString>,
-    },
-    /// Guarded isolated Herdr lab lifecycle.
-    #[command(hide = true, disable_help_flag = true)]
-    HerdrLab {
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<OsString>,
-    },
-    /// CI-owned Herdr lab-session cleanup.
-    #[command(hide = true, disable_help_flag = true)]
-    HerdrCiCleanup {
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<OsString>,
-    },
-    /// Conservatively retire stale Herdr presentation children.
-    #[command(hide = true)]
-    HerdrSessionCleanup,
-    /// Install the exact pinned Herdr CI artifact.
-    #[command(hide = true, disable_help_flag = true)]
-    InstallHerdr {
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<OsString>,
-    },
     /// Exercise the Rust cmux transport implementation.
     #[command(hide = true, disable_help_flag = true)]
     Cmux {
@@ -634,11 +607,6 @@ impl Cli {
             Command::Review { entry, args } => review::run(&entry, &args),
             Command::Authority { entry, args } => authority::run(&entry, &args),
             Command::Backend { command } => run_backend(command),
-            Command::Herdr { args } => run_herdr(&args),
-            Command::HerdrLab { args } => multplx_backend::herdr_tools::run_lab(&args),
-            Command::HerdrCiCleanup { args } => multplx_backend::herdr_tools::run_ci_cleanup(&args),
-            Command::HerdrSessionCleanup => multplx_backend::herdr_cleanup::run_session_cleanup(),
-            Command::InstallHerdr { args } => multplx_backend::herdr_tools::run_installer(&args),
             Command::Cmux { args } => run_cmux(&args),
             Command::Harness { args } => run_harness(&args),
             Command::LaunchHarness { args } => run_launch_harness(&args),
@@ -1756,6 +1724,9 @@ fn run_wake_drain(args: &[OsString]) -> i32 {
 }
 
 fn tmux_target(value: &str) -> Result<multplx_backend::facade::BackendTarget, String> {
+    if value.matches(':').count() > 1 {
+        return Err(format!("unsupported legacy endpoint '{value}'"));
+    }
     multplx_backend::facade::BackendTarget::new(
         multplx_backend::facade::BackendName::Tmux,
         value,
@@ -1785,9 +1756,6 @@ fn send_target_ready(target: &multplx_backend::facade::BackendTarget) -> bool {
         BackendName::Tmux => multplx_backend::tmux::TmuxBackend::system()
             .target_ready(target)
             .is_ok(),
-        BackendName::Herdr => multplx_backend::herdr::HerdrBackend::system()
-            .target_ready(target)
-            .is_ok(),
         BackendName::Cmux => multplx_backend::cmux::CmuxBackend::system()
             .target_ready(target)
             .is_ok(),
@@ -1798,7 +1766,6 @@ fn send_key_to(target: &multplx_backend::facade::BackendTarget, key: &str) -> Re
     use multplx_backend::facade::{BackendName, RuntimeBackend};
     match target.backend() {
         BackendName::Tmux => multplx_backend::tmux::TmuxBackend::system().send_key(target, key),
-        BackendName::Herdr => multplx_backend::herdr::HerdrBackend::system().send_key(target, key),
         BackendName::Cmux => multplx_backend::cmux::CmuxBackend::system().send_key(target, key),
     }
     .map_err(|error| error.to_string())
@@ -1821,9 +1788,6 @@ fn send_text_to(
     match target.backend() {
         BackendName::Tmux => {
             multplx_backend::tmux::TmuxBackend::system().send_submit(target, request)
-        }
-        BackendName::Herdr => {
-            multplx_backend::herdr::HerdrBackend::system().send_submit(target, request)
         }
         BackendName::Cmux => {
             multplx_backend::cmux::CmuxBackend::system().send_submit(target, request)
@@ -1850,9 +1814,10 @@ struct SendResolution {
 
 fn send_resolve(raw: &str, state: &Path) -> Result<SendResolution, String> {
     use multplx_backend::facade::{
-        BackendName, BackendTarget, backend_of_meta, meta_for_selector, meta_for_target, meta_get,
+        BackendName, BackendTarget, backend_of_meta, meta_for_selector, meta_for_target,
         target_of_meta,
     };
+    multplx_backend::facade::reject_legacy_alias(state, raw).map_err(|error| error.to_string())?;
     if let Some((id, meta)) = meta_for_selector(state, raw).map_err(|error| error.to_string())? {
         let endpoint = target_of_meta(&meta)
             .map_err(|error| error.to_string())?
@@ -1881,32 +1846,6 @@ fn send_resolve(raw: &str, state: &Path) -> Result<SendResolution, String> {
             raw.strip_prefix("mx-").unwrap_or(raw)
         ));
     }
-    if state.is_dir() {
-        let mut paths: Vec<PathBuf> = fs::read_dir(state)
-            .map_err(|error| error.to_string())?
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| path.extension().and_then(OsStr::to_str) == Some("meta"))
-            .collect();
-        paths.sort();
-        for meta in &paths {
-            if meta_get(meta, "herdr_pane_id")
-                .map_err(|error| error.to_string())?
-                .as_deref()
-                == Some(raw)
-            {
-                let session = meta_get(meta, "herdr_session")
-                    .map_err(|error| error.to_string())?
-                    .unwrap_or_else(|| "<herdr-session>".to_owned());
-                let id = meta.file_stem().unwrap_or_default().to_string_lossy();
-                return Err(format!(
-                    "target '{raw}' matches herdr_pane_id in {} but is missing its herdr session prefix; expected <herdr-session>:<pane-id> such as '{session}:{raw}' or use 'mx-{id}' (tried meta={}/{raw}.meta; backend=herdr)",
-                    meta.display(),
-                    state.display()
-                ));
-            }
-        }
-    }
     if let Some(meta) = meta_for_target(state, raw).map_err(|error| error.to_string())? {
         let endpoint = target_of_meta(&meta)
             .map_err(|error| error.to_string())?
@@ -1924,11 +1863,7 @@ fn send_resolve(raw: &str, state: &Path) -> Result<SendResolution, String> {
         });
     }
     if raw.contains(':') {
-        let backend = if raw.matches(':').count() >= 2 {
-            BackendName::Herdr
-        } else {
-            BackendName::Tmux
-        };
+        let backend = BackendName::Tmux;
         let target = BackendTarget::new(backend, raw, None).map_err(|error| error.to_string())?;
         if !send_target_ready(&target) {
             return Err(format!(
@@ -2870,12 +2805,6 @@ fn resolve_spawn_backend(config: &Path) -> (String, Option<String>) {
     if std::env::var_os("TMUX").is_some_and(|value| !value.is_empty()) {
         return ("tmux".to_owned(), None);
     }
-    if std::env::var("HERDR_ENV").as_deref() == Ok("1") {
-        return (
-            "herdr".to_owned(),
-            Some("NOTICE: auto-detected herdr runtime (HERDR_ENV=1) - spawning into the EXPERIMENTAL herdr backend. Set config/backend or pass --backend tmux to opt out.".to_owned()),
-        );
-    }
     if std::env::var_os("CMUX_WORKSPACE_ID").is_some_and(|value| !value.is_empty()) {
         return (
             "cmux".to_owned(),
@@ -3430,7 +3359,7 @@ fn run_spawn(args: &[OsString]) -> i32 {
     use multplx_backend::facade::{BackendName, KillOutcome, RuntimeBackend, TaskSpec};
     if args.len() == 1 && matches!(args[0].to_str(), Some("--help" | "-h")) {
         println!(
-            "Usage: mx spawn <id> <project-path> [--role researcher|implementer|reviewer] [--output report|implementation] [--backend tmux|herdr|cmux] [--harness H] [--model M] [--effort E] [--request-id STABLE_ID] [--resource NAME=UNITS]... [--replace-attempt CURRENT_ID] [--authority-state ABSOLUTE_PATH]\n       mx spawn <id> --persistent --role implementer --output implementation --project PROJECT --base COMMIT [common options]\n       mx spawn <id> --persistent --role researcher|reviewer --output report [common options]\n       mx spawn <id> --sub-orchestrator (--project PROJECT)... --scope TEXT [--persistent] [--json] [common options]\n       mx spawn <id> --sub-orchestrator --idea IDEA --scope TEXT [--persistent] [--json] [common options]\nPersistent workers require a filled brief and a seeded home. Persistent implementation requires one project already referenced in that home and an explicit accepted base; spawn acquires its separate project worktree and binds exact delivery identity. Omission of --persistent remains task-scoped for low-level compatibility. The named coordinator form transactionally provisions a private home and canonical parent/domain binding before endpoint launch. --project is repeatable; --idea starts repository-free research and requires an explicit later project binding before implementation. --persistent makes the domain a standing assignment; private-home ownership is independent. --request-id makes creation repeat-safe for the same frozen identity. --json emits one unambiguous result envelope on stdout. --authority-state resumes a transferred task from its retained canonical owner only after validating the caller's current coordinator route. --resource requests positive root-scoped capacity units. Roles describe assignments and do not restrict delegation. New launches use mx models defaults for worker or researcher. Use --harness to select a provider with clean model and effort, or override either field separately with --model or --effort. Herdr fresh Git tasks share a repository workspace across worktrees and private homes; config/herdr-workspace-layout=home explicitly selects legacy home placement. Repository layout takes precedence over the old presentation-spaces flag for fresh Git tasks. Legacy --scout, --daemon, --mode and --yolo aliases remain bounded readers; yolo never grants merge authority. Existing task identity and accepted brief are preserved; --replace-attempt checks the current identity, isolates its endpoint and creates a new generation."
+            "Usage: mx spawn <id> <project-path> [--role researcher|implementer|reviewer] [--output report|implementation] [--backend tmux|cmux] [--harness H] [--model M] [--effort E] [--request-id STABLE_ID] [--resource NAME=UNITS]... [--replace-attempt CURRENT_ID] [--authority-state ABSOLUTE_PATH]\n       mx spawn <id> --persistent --role implementer --output implementation --project PROJECT --base COMMIT [common options]\n       mx spawn <id> --persistent --role researcher|reviewer --output report [common options]\n       mx spawn <id> --sub-orchestrator (--project PROJECT)... --scope TEXT [--persistent] [--json] [common options]\n       mx spawn <id> --sub-orchestrator --idea IDEA --scope TEXT [--persistent] [--json] [common options]\nPersistent workers require a filled brief and a seeded home. Persistent implementation requires one project already referenced in that home and an explicit accepted base; spawn acquires its separate project worktree and binds exact delivery identity. Omission of --persistent remains task-scoped for low-level compatibility. The named coordinator form transactionally provisions a private home and canonical parent/domain binding before endpoint launch. --project is repeatable; --idea starts repository-free research and requires an explicit later project binding before implementation. --persistent makes the domain a standing assignment; private-home ownership is independent. --request-id makes creation repeat-safe for the same frozen identity. --json emits one unambiguous result envelope on stdout. --authority-state resumes a transferred task from its retained canonical owner only after validating the caller's current coordinator route. --resource requests positive root-scoped capacity units. Roles describe assignments and do not restrict delegation. New launches use mx models defaults for worker or researcher. Use --harness to select a provider with clean model and effort, or override either field separately with --model or --effort. Legacy --scout, --daemon, --mode and --yolo aliases remain bounded readers; yolo never grants merge authority. Existing task identity and accepted brief are preserved; --replace-attempt checks the current identity, isolates its endpoint and creates a new generation."
         );
         return 0;
     }
@@ -3722,8 +3651,8 @@ fn run_spawn(args: &[OsString]) -> i32 {
         };
         let harness =
             explicit.unwrap_or_else(|| defaults.as_ref().expect("resolved").harness.clone());
-        if !matches!(backend.as_str(), "tmux" | "herdr") {
-            eprintln!("error: backend={backend} does not support private coordinator homes");
+        if backend != "tmux" {
+            eprintln!("error: unsupported backend={backend} for private coordinator homes");
             return 1;
         }
         if !matches!(harness.as_str(), "codex" | "claude" | "pi" | "cursor") {
@@ -3737,21 +3666,9 @@ fn run_spawn(args: &[OsString]) -> i32 {
             eprintln!("error: {error}");
             return 1;
         }
-        let backend_preflight = match backend.as_str() {
-            "tmux" => multplx_backend::tmux::TmuxBackend::system()
-                .tool_check()
-                .and_then(|()| multplx_backend::tmux::TmuxBackend::system().version_check()),
-            "herdr" => {
-                let mut backend = multplx_backend::herdr::HerdrBackend::new(
-                    multplx_backend::command::SystemCommandRunner,
-                    std::env::var_os("MX_HERDR_BIN").unwrap_or_else(|| OsString::from("herdr")),
-                    std::env::var("HERDR_SESSION").unwrap_or_else(|_| "default".to_owned()),
-                    context.home.clone(),
-                );
-                backend.tool_check().and_then(|()| backend.version_check())
-            }
-            _ => unreachable!(),
-        };
+        let backend_preflight = multplx_backend::tmux::TmuxBackend::system()
+            .tool_check()
+            .and_then(|()| multplx_backend::tmux::TmuxBackend::system().version_check());
         if let Err(error) = backend_preflight {
             eprintln!("error: coordinator backend preflight failed before home creation: {error}");
             return 1;
@@ -3823,6 +3740,10 @@ fn run_spawn(args: &[OsString]) -> i32 {
             return 1;
         }
     };
+    if let Err(error) = check_prior_backend(&context.state, &request.id) {
+        eprintln!("error: {error}");
+        return 1;
+    }
     match launcher::spawn_generation(&source_root) {
         Ok(current) if current == spawn_generation => {}
         Ok(_) => {
@@ -4192,13 +4113,8 @@ fn run_spawn(args: &[OsString]) -> i32 {
     }
     // Automatic recovery may restore only the exact original attempt frozen
     // by this owner, never an attempt inferred from ambient process absence.
-    let automatic_recovery = (request.private_home
-        && std::env::var("MX_SPAWN_RECOVERY").as_deref() == Ok("1"))
-        || (request.backend == "herdr"
-            && !request.private_home
-            && config.join("herdr-presentation-spaces").is_file()
-            && multplx_backend::herdr_presentation::journal_path(&context.state, &request.id)
-                .exists());
+    let automatic_recovery =
+        request.private_home && std::env::var("MX_SPAWN_RECOVERY").as_deref() == Ok("1");
     let replacement_original_attempt = replacement_attempt.clone().or_else(|| {
         if !automatic_recovery {
             return None;
@@ -4244,92 +4160,7 @@ fn run_spawn(args: &[OsString]) -> i32 {
     let recovering_daemon = request.private_home
         && std::env::var("MX_SPAWN_RECOVERY").as_deref() == Ok("1")
         && context.state.join(format!("{}.meta", request.id)).is_file();
-    // A single-project coordinator's launch cwd is its private home, while its
-    // visual project comes from the accepted domain. Multi-project/idea homes
-    // remain control workspaces rather than guessing a selected repository.
-    let herdr_project_checkout = if request.backend == "herdr" {
-        if let Some(domain) = &request.domain {
-            if domain.projects.len() == 1 {
-                match multplx_domain::project_registry::read_catalog(&context.home) {
-                    Ok(catalog) => catalog
-                        .projects
-                        .iter()
-                        .find(|project| project.project_id == domain.projects[0])
-                        .and_then(|project| {
-                            project.checkouts.iter().find_map(|checkout| {
-                                multplx_domain::project_registry::resolve_checkout(
-                                    &context.home,
-                                    &checkout.checkout_id,
-                                )
-                                .ok()
-                                .map(|binding| binding.canonical_path)
-                            })
-                        }),
-                    Err(error) => {
-                        eprintln!("error: {error}");
-                        return 1;
-                    }
-                }
-            } else {
-                None
-            }
-        } else if request.private_home && request.project == request.home {
-            match multplx_domain::project_registry::read_catalog(&request.home) {
-                Ok(catalog) if catalog.projects.len() == 1 => {
-                    // Any verified remembered checkout has the same repository identity;
-                    // this chooses visual placement, never the task's execution checkout.
-                    catalog.projects[0].checkouts.iter().find_map(|checkout| {
-                        multplx_domain::project_registry::resolve_checkout(
-                            &request.home,
-                            &checkout.checkout_id,
-                        )
-                        .ok()
-                        .map(|project| project.canonical_path)
-                    })
-                }
-                Ok(_) => None,
-                Err(error) => {
-                    eprintln!("error: {error}");
-                    return 1;
-                }
-            }
-        } else {
-            Some(request.project.clone())
-        }
-    } else {
-        None
-    };
-    let herdr_repository = if request.backend == "herdr" {
-        match multplx_backend::herdr_project::repository_layout(&config).and_then(|grouped| {
-            if grouped && let Some(checkout) = &herdr_project_checkout {
-                multplx_backend::herdr_project::repository(checkout)
-            } else {
-                Ok(None)
-            }
-        }) {
-            Ok(value) => value,
-            Err(error) => {
-                eprintln!("error: {error}");
-                return 1;
-            }
-        }
-    } else {
-        None
-    };
-    let presentation_enabled = request.backend == "herdr"
-        && !request.private_home
-        && (herdr_repository.is_none()
-            || context
-                .state
-                .join(format!("{}.herdr-presentation", request.id))
-                .exists())
-        && config.join("herdr-presentation-spaces").is_file();
-    let presentation_journal =
-        multplx_backend::herdr_presentation::journal_path(&context.state, &request.id);
-    let recovering_projection = presentation_enabled
-        && (presentation_journal.exists() || fs::symlink_metadata(&presentation_journal).is_ok());
-    let starts_new_attempt =
-        recovering_daemon || recovering_projection || replacement_attempt.is_some();
+    let starts_new_attempt = recovering_daemon || replacement_attempt.is_some();
     let mut recovered_preallocation = false;
     let mut recovered_failed_action = false;
     if !starts_new_attempt || replacement_advanced {
@@ -4568,7 +4399,6 @@ fn run_spawn(args: &[OsString]) -> i32 {
     };
     if context.state.join(format!("{}.meta", request.id)).exists()
         && !recovering_daemon
-        && !recovering_projection
         && !resuming_request
         && replacement_attempt.is_none()
     {
@@ -4741,10 +4571,8 @@ fn run_spawn(args: &[OsString]) -> i32 {
             .binding
             .as_ref()
             .is_some_and(|binding| binding.runtime.endpoint.is_some())
-            && let Err(error) = isolate_prior_execution(
-                &context.state.join(format!("{}.meta", request.id)),
-                recovering_projection,
-            )
+            && let Err(error) =
+                isolate_prior_execution(&context.state.join(format!("{}.meta", request.id)))
         {
             eprintln!("error: cannot isolate prior execution: {error}");
             return 1;
@@ -4924,37 +4752,6 @@ fn run_spawn(args: &[OsString]) -> i32 {
                 eprintln!("error: {error}");
                 return 1;
             }
-        }
-    }
-    if recovering_projection
-        && request.binding.as_ref().is_some_and(|binding| {
-            binding
-                .retained_executions
-                .last()
-                .is_some_and(|execution| execution.allocation.is_some())
-        })
-    {
-        let mut backend = multplx_backend::herdr::HerdrBackend::new(
-            multplx_backend::command::SystemCommandRunner,
-            std::env::var_os("MX_HERDR_BIN").unwrap_or_else(|| OsString::from("herdr")),
-            std::env::var("HERDR_SESSION").unwrap_or_else(|_| "default".to_owned()),
-            request.home.clone(),
-        );
-        if let Err(error) =
-            multplx_backend::herdr_presentation::quiesce_projection_before_allocation(
-                &mut backend,
-                &multplx_backend::herdr_presentation::ProjectionSpawnRequest {
-                    state: &context.state,
-                    task_id: &request.id,
-                    home: &request.home,
-                    cwd: &request.home,
-                    task_label: &format!("mx-{}", request.id),
-                    recovering: true,
-                },
-            )
-        {
-            eprintln!("error: cannot quiesce prior projection before allocation: {error}");
-            return 1;
         }
     }
     if request.private_home
@@ -5201,18 +4998,6 @@ fn run_spawn(args: &[OsString]) -> i32 {
     }
     let mut created_target = None;
     let mut launch_submission_attempted = false;
-    let mut herdr_endpoint = None;
-    let mut grouped_herdr_label = None;
-    let mut projected_endpoint = None;
-    let mut presentation_lock = None;
-    let herdr_backend = || {
-        multplx_backend::herdr::HerdrBackend::new(
-            multplx_backend::command::SystemCommandRunner,
-            std::env::var_os("MX_HERDR_BIN").unwrap_or_else(|| OsString::from("herdr")),
-            std::env::var("HERDR_SESSION").unwrap_or_else(|_| "default".to_owned()),
-            request.home.clone(),
-        )
-    };
     let result: Result<_, String> = (|| {
         let spec = TaskSpec {
             label: format!("mx-{}", request.id),
@@ -5228,158 +5013,6 @@ fn run_spawn(args: &[OsString]) -> i32 {
                     .task_create(&container, &spec)
                     .map_err(|error_value| error_value.to_string())?;
                 (target, format!("{}:mx-{}", container.as_str(), request.id))
-            }
-            "herdr" => 'herdr: {
-                let mut backend = herdr_backend();
-                if let Some(common_dir) = &herdr_repository
-                    && !recovering_daemon
-                    && !recovering_projection
-                {
-                    let (workspace, endpoint, lock) = backend
-                        .project_task_create(
-                            &admission_record.root_home,
-                            common_dir,
-                            herdr_project_checkout
-                                .as_ref()
-                                .expect("repository checkout"),
-                            &context.home,
-                            &spec,
-                        )
-                        .map_err(|error_value| error_value.to_string())?;
-                    presentation_lock = Some(lock);
-                    let session = backend.session().to_owned();
-                    let named_endpoint = endpoint.target.endpoint().to_owned();
-                    grouped_herdr_label = endpoint.target.expected_label().map(str::to_owned);
-                    herdr_endpoint = Some((session, workspace, endpoint.tab_id, endpoint.pane_id));
-                    projected_endpoint = herdr_endpoint
-                        .as_ref()
-                        .map(|(session, _, _, pane)| (session.clone(), pane.clone()));
-                    break 'herdr (endpoint.target, named_endpoint);
-                }
-                if presentation_enabled {
-                    use multplx_backend::herdr_presentation::{
-                        ProjectionSpawnOutcome, ProjectionSpawnRequest, spawn_projection,
-                    };
-                    let projection = spawn_projection(
-                        &mut backend,
-                        &ProjectionSpawnRequest {
-                            state: &context.state,
-                            task_id: &request.id,
-                            home: &request.home,
-                            cwd: &actor_worktree,
-                            task_label: &spec.label,
-                            recovering: recovering_projection,
-                        },
-                    )
-                    .map_err(|error_value| error_value.to_string())?;
-                    match projection {
-                        ProjectionSpawnOutcome::Projected {
-                            target,
-                            endpoint,
-                            lock,
-                            warnings,
-                        } => {
-                            for warning in warnings {
-                                eprintln!("warning: {warning}");
-                            }
-                            presentation_lock = Some(lock);
-                            let named_endpoint = target.endpoint().to_owned();
-                            herdr_endpoint = Some((
-                                endpoint.session,
-                                endpoint.workspace_id,
-                                endpoint.tab_id,
-                                endpoint.pane_id,
-                            ));
-                            projected_endpoint = herdr_endpoint
-                                .as_ref()
-                                .map(|(session, _, _, pane)| (session.clone(), pane.clone()));
-                            break 'herdr (target, named_endpoint);
-                        }
-                        ProjectionSpawnOutcome::Flat { warning } => eprintln!("warning: {warning}"),
-                    }
-                }
-                let container = if recovering_daemon {
-                    let prior =
-                        fs::read_to_string(context.state.join(format!("{}.meta", request.id)))
-                            .unwrap_or_default();
-                    let session = prior
-                        .lines()
-                        .rev()
-                        .find_map(|line| line.strip_prefix("herdr_session="))
-                        .filter(|value| !value.is_empty())
-                        .unwrap_or("default");
-                    let workspace = prior
-                        .lines()
-                        .rev()
-                        .find_map(|line| line.strip_prefix("herdr_workspace_id="))
-                        .ok_or("recovering Herdr standing agent has no recorded workspace")?;
-                    multplx_backend::facade::ContainerId::for_backend(
-                        BackendName::Herdr,
-                        format!("{session}:{workspace}"),
-                    )
-                    .map_err(|error_value| error_value.to_string())?
-                } else {
-                    backend
-                        .container_ensure()
-                        .map_err(|error_value| error_value.to_string())?
-                };
-                let seeded_tab = backend.seeded_tab_id().map(str::to_owned);
-                let prior = fs::read_to_string(context.state.join(format!("{}.meta", request.id)))
-                    .unwrap_or_default();
-                let prior_field =
-                    |key: &str| prior.lines().rev().find_map(|line| line.strip_prefix(key));
-                let endpoint = if recovering_daemon
-                    && prior_field("herdr_project_workspace=") == Some("1")
-                {
-                    let session = container
-                        .as_str()
-                        .split_once(':')
-                        .ok_or("missing session")?
-                        .0;
-                    presentation_lock = Some(
-                        multplx_core::locks::DirectoryLock::acquire_wait(
-                            backend
-                                .presentation_session_lock_path(session)
-                                .map_err(|error| error.to_string())?,
-                            &SystemProcessProbe::default(),
-                            Duration::from_secs(15),
-                        )
-                        .map_err(|error| error.to_string())?,
-                    );
-                    let label = prior_field("herdr_task_label=")
-                        .ok_or("grouped recovery has no exact label")?;
-                    grouped_herdr_label = Some(label.to_owned());
-                    backend.create_task_recover_owned(
-                        &container,
-                        &TaskSpec {
-                            label: label.to_owned(),
-                            working_directory: spec.working_directory.clone(),
-                        },
-                        prior_field("herdr_tab_id=").ok_or("grouped recovery has no exact tab")?,
-                        prior_field("herdr_pane_id=")
-                            .ok_or("grouped recovery has no exact pane")?,
-                    )
-                } else {
-                    backend.create_task_full(&container, &spec, seeded_tab.as_deref())
-                }
-                .map_err(|error_value| error_value.to_string())?;
-                let named_endpoint = endpoint.target.endpoint().to_owned();
-                let (session, workspace) = container
-                    .as_str()
-                    .split_once(':')
-                    .ok_or("Herdr container is missing its session scope")?;
-                herdr_endpoint = Some((
-                    session.to_owned(),
-                    workspace.to_owned(),
-                    endpoint.tab_id,
-                    endpoint.pane_id,
-                ));
-                if grouped_herdr_label.is_some() {
-                    projected_endpoint = herdr_endpoint
-                        .as_ref()
-                        .map(|(session, _, _, pane)| (session.clone(), pane.clone()));
-                }
-                (endpoint.target, named_endpoint)
             }
             "cmux" => {
                 let mut backend = multplx_backend::cmux::CmuxBackend::system();
@@ -5424,21 +5057,6 @@ fn run_spawn(args: &[OsString]) -> i32 {
         )?;
         if std::env::var("MX_SPAWN_FAULT").as_deref() == Ok("after-metadata") {
             return Err("injected failure after canonical metadata commit".into());
-        }
-        if let Some((session, workspace, tab, pane)) = herdr_endpoint.as_ref() {
-            let meta_path = context.state.join(format!("{}.meta", request.id));
-            let mut meta = fs::read_to_string(&meta_path)
-                .map_err(|error_value| format!("cannot read published metadata: {error_value}"))?;
-            meta.push_str(&format!(
-                "herdr_session={session}\nherdr_workspace_id={workspace}\nherdr_tab_id={tab}\nherdr_pane_id={pane}\n"
-            ));
-            if let Some(label) = &grouped_herdr_label {
-                meta.push_str(&format!(
-                    "herdr_project_workspace=1\nherdr_task_label={label}\n"
-                ));
-            }
-            multplx_core::filesystem::atomic_replace(&meta_path, meta.as_bytes(), 0o600)
-                .map_err(|error_value| error_value.to_string())?;
         }
         let brief = if request.private_home {
             request.home.join("data/charter.md")
@@ -5847,12 +5465,6 @@ fn run_spawn(args: &[OsString]) -> i32 {
                     .send_literal(&target, &short_launch)
                     .and_then(|()| backend.send_key(&target, "Enter"))
             }
-            BackendName::Herdr => {
-                let mut backend = herdr_backend();
-                backend
-                    .send_literal(&target, &short_launch)
-                    .and_then(|()| backend.send_key(&target, "Enter"))
-            }
             BackendName::Cmux => {
                 let mut backend = multplx_backend::cmux::CmuxBackend::system();
                 backend
@@ -5870,7 +5482,6 @@ fn run_spawn(args: &[OsString]) -> i32 {
                 BackendName::Tmux => {
                     multplx_backend::tmux::TmuxBackend::system().target_ready(&target)
                 }
-                BackendName::Herdr => herdr_backend().target_ready(&target),
                 BackendName::Cmux => {
                     multplx_backend::cmux::CmuxBackend::system().target_ready(&target)
                 }
@@ -6004,7 +5615,6 @@ fn run_spawn(args: &[OsString]) -> i32 {
     })();
     match result {
         Ok(endpoint) => {
-            drop(presentation_lock);
             if let (Some(store), Some(request_id)) = (
                 single_checkout_store.as_ref(),
                 single_checkout_request.as_deref(),
@@ -6096,28 +5706,13 @@ fn run_spawn(args: &[OsString]) -> i32 {
         }
         Err(error_value) => {
             let mut endpoint_absent = created_target.is_none();
-            if !launch_submission_attempted
-                && let Some((session, pane)) = projected_endpoint.as_ref()
-            {
-                endpoint_absent = herdr_backend()
-                    .close_pane_focus_preserving(session, pane, None)
-                    .is_ok();
-            }
-            drop(presentation_lock);
-            if !launch_submission_attempted
-                && projected_endpoint.is_none()
-                && let Some(target) = created_target.as_ref()
-            {
+            if !launch_submission_attempted && let Some(target) = created_target.as_ref() {
                 match target.backend() {
                     BackendName::Tmux => {
                         endpoint_absent = matches!(
                             multplx_backend::tmux::TmuxBackend::system().kill_verified(target),
                             KillOutcome::Gone
                         );
-                    }
-                    BackendName::Herdr => {
-                        endpoint_absent =
-                            matches!(herdr_backend().kill_verified(target), KillOutcome::Gone);
                     }
                     BackendName::Cmux => {
                         endpoint_absent = matches!(
@@ -6277,6 +5872,13 @@ fn run_teardown_with_route(args: &[OsString], route: Option<(PathBuf, PathBuf)>)
         home,
         data,
     };
+    if let Some(id) = args.first().and_then(|s| s.to_str())
+        && multplx_core::identifiers::TaskId::parse(id).is_ok()
+        && let Err(error) = check_prior_backend(&context.state, id)
+    {
+        eprintln!("error: {error}");
+        return 1;
+    }
     let admission_release = args
         .first()
         .and_then(|value| value.to_str())
@@ -6480,7 +6082,34 @@ fn verify_launch_worktree(
     ))
 }
 
-fn isolate_prior_execution(meta: &Path, preserve_projection: bool) -> Result<(), String> {
+// Reject retained, unsupported executions before making a replacement reservation
+// or touching a worktree. A stale presentation journal alone cannot prove absence.
+fn check_prior_backend(state: &Path, id: &str) -> Result<(), String> {
+    let path = state.join(format!("{id}.meta"));
+    if state
+        .join(format!("{id}.herdr-presentation"))
+        .symlink_metadata()
+        .is_ok()
+    {
+        return Err(format!(
+            "unsupported legacy presentation for {id}. Execution and journal retained"
+        ));
+    }
+    if path.is_file() {
+        multplx_backend::facade::backend_of_meta(&path).map_err(|e| e.to_string())?;
+        if let Ok(raw) = fs::read_to_string(&path)
+            && let Ok(task) = multplx_domain::lifecycle::subagent_model::read_meta(id, &raw)
+            && task.runtime.provider == "herdr"
+        {
+            return Err(format!(
+                "unsupported legacy execution for {id}. Task retained"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn isolate_prior_execution(meta: &Path) -> Result<(), String> {
     use multplx_backend::facade::{
         AgentState, BackendName, BackendTarget, KillOutcome, RuntimeBackend, backend_of_meta,
         target_of_meta,
@@ -6492,17 +6121,12 @@ fn isolate_prior_execution(meta: &Path, preserve_projection: bool) -> Result<(),
     let target = BackendTarget::new(backend, endpoint, None).map_err(|error| error.to_string())?;
     let mut adapter: Box<dyn RuntimeBackend> = match backend {
         BackendName::Tmux => Box::new(multplx_backend::tmux::TmuxBackend::system()),
-        BackendName::Herdr => Box::new(multplx_backend::herdr::HerdrBackend::system()),
         BackendName::Cmux => Box::new(multplx_backend::cmux::CmuxBackend::system()),
     };
     let observed = adapter
         .observe_agent(&target)
         .map_err(|error| error.to_string())?;
-    if observed == AgentState::Missing
-        || (preserve_projection && backend == BackendName::Herdr && observed == AgentState::Dead)
-    {
-        // A dead projected pane has no agent. Its exact journal remains available
-        // to the presentation reconciler, which owns removing that empty husk.
+    if observed == AgentState::Missing {
         return Ok(());
     }
     if matches!(
@@ -6564,55 +6188,6 @@ pub(crate) fn kill_teardown_endpoint(meta: &Path) -> Result<(), String> {
         .file_stem()
         .and_then(OsStr::to_str)
         .ok_or_else(|| format!("task metadata path is not valid UTF-8: {}", meta.display()))?;
-    let state = meta
-        .parent()
-        .ok_or("task metadata has no state directory")?;
-    if backend == BackendName::Herdr {
-        let raw = fs::read_to_string(meta).unwrap_or_default();
-        let value = |key: &str| {
-            raw.lines()
-                .rev()
-                .find_map(|line| line.strip_prefix(&format!("{key}=")))
-                .unwrap_or_default()
-        };
-        let journal = state.join(format!("{id}.herdr-presentation"));
-        let session = value("herdr_session");
-        let workspace = value("herdr_workspace_id");
-        let pane = value("herdr_pane_id");
-        if journal.exists()
-            && !session.is_empty()
-            && !workspace.is_empty()
-            && !pane.is_empty()
-            && endpoint == format!("{session}:{pane}")
-        {
-            let mut herdr = multplx_backend::herdr::HerdrBackend::system();
-            // Pane close may temporarily steal global session focus. Keep the
-            // snapshot, exact close, restoration and journal retirement in the
-            // same session transaction as projected spawn and recovery.
-            let _presentation_lock = multplx_core::locks::DirectoryLock::acquire_wait(
-                herdr
-                    .presentation_session_lock_path(session)
-                    .map_err(|error| error.to_string())?,
-                &SystemProcessProbe::default(),
-                Duration::from_secs(15),
-            )
-            .map_err(|error| format!("cannot serialize projected teardown: {error}"))?;
-            if herdr.projection_endpoint_matches_journal(session, workspace, &journal, id) {
-                let _ = herdr.close_pane_focus_preserving(session, pane, None);
-                if herdr.pane_agent_state(session, pane)
-                    == multplx_backend::herdr::PaneAgentState::Dead
-                {
-                    let _ = fs::remove_file(&journal);
-                } else {
-                    return Err(format!(
-                        "exact herdr task-pane close could not be confirmed for {id}; retained the presentation journal"
-                    ));
-                }
-                let _ = multplx_backend::herdr::clear_transition(state, &endpoint);
-                return release_admission();
-            }
-        }
-    }
     let provider_endpoint = if backend == BackendName::Tmux && !endpoint.contains(':') {
         format!("broker:{endpoint}")
     } else {
@@ -6622,14 +6197,8 @@ pub(crate) fn kill_teardown_endpoint(meta: &Path) -> Result<(), String> {
         .map_err(|error_value| error_value.to_string())?;
     let outcome = match backend {
         BackendName::Tmux => multplx_backend::tmux::TmuxBackend::system().kill_verified(&target),
-        BackendName::Herdr => {
-            multplx_backend::herdr::HerdrBackend::system().kill_explicit_owned(&target, meta)
-        }
         BackendName::Cmux => multplx_backend::cmux::CmuxBackend::system().kill_verified(&target),
     };
-    if backend == BackendName::Herdr {
-        let _ = multplx_backend::herdr::clear_transition(state, target.endpoint());
-    }
     match outcome {
         KillOutcome::Gone => release_admission(),
         KillOutcome::StillPresent => Err(format!(
@@ -7501,763 +7070,6 @@ fn run_headroom(args: &[OsString]) -> i32 {
     }
 }
 
-fn run_herdr(args: &[OsString]) -> i32 {
-    use multplx_backend::facade::{
-        BackendName, BackendTarget, CaptureRequest, ContainerId, RuntimeBackend, SubmitRequest,
-        TaskSpec,
-    };
-    use multplx_backend::herdr::{
-        HerdrBackend, PaneAgentState, clear_transition, commit_transition,
-    };
-    use multplx_backend::herdr_presentation::{
-        FocusSnapshot, ProjectionBinding, ProjectionJournal, ReclaimOutcome, bind_journal,
-        concise_task_label, create_journal, home_identity, journal_path, projection_id,
-        projection_workspace_label, read_journal, replace_journal_endpoint, write_journal_v2,
-    };
-    use multplx_core::transition::TransitionRecord;
-
-    let command = args
-        .first()
-        .and_then(|value| value.to_str())
-        .unwrap_or_default();
-    let result: Result<i32, String> = (|| {
-        let mut backend = HerdrBackend::system();
-        let target = |value: &str| {
-            BackendTarget::new(BackendName::Herdr, value.to_owned(), None)
-                .map_err(|error| error.to_string())
-        };
-        match command {
-            "cli" => {
-                let session = utf8_arg(args, 1, "session")?;
-                if args.len() < 3 {
-                    return Err("cli requires Herdr arguments".to_owned());
-                }
-                let output = backend
-                    .scoped_cli(session, &args[2..])
-                    .map_err(|error| error.to_string())?;
-                io::stdout()
-                    .write_all(&output.stdout)
-                    .map_err(|error| error.to_string())?;
-                io::stderr()
-                    .write_all(&output.stderr)
-                    .map_err(|error| error.to_string())?;
-                Ok(output.status.code().unwrap_or(1))
-            }
-            "workspace-label" => {
-                require_len(args, 1)?;
-                print!(
-                    "{}",
-                    backend
-                        .workspace_label()
-                        .map_err(|error| error.to_string())?
-                );
-                Ok(0)
-            }
-            "tool-check" => {
-                require_len(args, 1)?;
-                backend.tool_check().map_err(|error| error.to_string())?;
-                Ok(0)
-            }
-            "version-check" => {
-                require_len(args, 1)?;
-                backend.version_check().map_err(|error| error.to_string())?;
-                Ok(0)
-            }
-            "server-ensure" => {
-                let session = utf8_arg(args, 1, "session")?;
-                require_len(args, 2)?;
-                backend
-                    .server_ensure(session)
-                    .map_err(|error| error.to_string())?;
-                Ok(0)
-            }
-            "workspace-find" => {
-                let session = utf8_arg(args, 1, "session")?;
-                require_len(args, 2)?;
-                if let Some(workspace) = backend.workspace_find(session) {
-                    print!("{workspace}");
-                }
-                Ok(0)
-            }
-            "container-ensure" => {
-                let cwd = args
-                    .get(1)
-                    .map(PathBuf::from)
-                    .unwrap_or(std::env::current_dir().map_err(|error| error.to_string())?);
-                require_len(args, if args.get(1).is_some() { 2 } else { 1 })?;
-                backend.version_check().map_err(|error| error.to_string())?;
-                let session = backend.session().to_owned();
-                backend
-                    .server_ensure(&session)
-                    .map_err(|error| error.to_string())?;
-                let workspace = backend
-                    .workspace_ensure(&session, &cwd)
-                    .map_err(|error| error.to_string())?;
-                print!(
-                    "{session}:{workspace}\t{}",
-                    backend.seeded_tab_id().unwrap_or_default()
-                );
-                Ok(0)
-            }
-            "task-create" => {
-                let container =
-                    ContainerId::for_backend(BackendName::Herdr, utf8_arg(args, 1, "container")?)
-                        .map_err(|error| error.to_string())?;
-                let label = utf8_arg(args, 2, "label")?.to_owned();
-                let cwd = PathBuf::from(
-                    args.get(3)
-                        .ok_or_else(|| "missing working directory".to_owned())?,
-                );
-                let seed = args
-                    .get(4)
-                    .and_then(|value| value.to_str())
-                    .filter(|value| !value.is_empty());
-                require_len(args, if args.get(4).is_some() { 5 } else { 4 })?;
-                let endpoint = backend
-                    .create_task_full(
-                        &container,
-                        &TaskSpec {
-                            label,
-                            working_directory: cwd,
-                        },
-                        seed,
-                    )
-                    .map_err(|error| error.to_string())?;
-                print!("{} {}", endpoint.tab_id, endpoint.pane_id);
-                Ok(0)
-            }
-            "target-ready" => {
-                let target = target(utf8_arg(args, 1, "target")?)?;
-                require_len(args, 2)?;
-                backend
-                    .target_ready(&target)
-                    .map_err(|error| error.to_string())?;
-                Ok(0)
-            }
-            "current-path" => {
-                let target = target(utf8_arg(args, 1, "target")?)?;
-                require_len(args, 2)?;
-                print!(
-                    "{}",
-                    backend
-                        .current_path(&target)
-                        .map_err(|error| error.to_string())?
-                        .display()
-                );
-                Ok(0)
-            }
-            "capture" | "capture-ansi" => {
-                let target = target(utf8_arg(args, 1, "target")?)?;
-                let lines = utf8_arg(args, 2, "lines")?.parse::<u32>().unwrap_or(200);
-                require_len(args, 3)?;
-                let bytes = if command == "capture" {
-                    backend.capture(&CaptureRequest {
-                        target,
-                        lines,
-                        byte_limit: 256 * 1024,
-                    })
-                } else {
-                    backend.capture_ansi(&target, lines)
-                }
-                .map_err(|error| error.to_string())?;
-                io::stdout()
-                    .write_all(&bytes)
-                    .map_err(|error| error.to_string())?;
-                Ok(0)
-            }
-            "composer-state" => {
-                let target = target(utf8_arg(args, 1, "target")?)?;
-                require_len(args, 2)?;
-                print!(
-                    "{}",
-                    backend
-                        .composer_state(&target)
-                        .map_err(|error| error.to_string())?
-                        .as_str()
-                );
-                Ok(0)
-            }
-            "send-literal" => {
-                let target = target(utf8_arg(args, 1, "target")?)?;
-                let text = utf8_arg(args, 2, "text")?;
-                require_len(args, 3)?;
-                backend
-                    .send_literal(&target, text)
-                    .map_err(|error| error.to_string())?;
-                Ok(0)
-            }
-            "send-key" => {
-                let target = target(utf8_arg(args, 1, "target")?)?;
-                let key = utf8_arg(args, 2, "key")?;
-                require_len(args, 3)?;
-                backend
-                    .send_key(&target, key)
-                    .map_err(|error| error.to_string())?;
-                Ok(0)
-            }
-            "send-text-line" => {
-                let target = target(utf8_arg(args, 1, "target")?)?;
-                let text = utf8_arg(args, 2, "text")?;
-                require_len(args, 3)?;
-                backend
-                    .send_text_line(&target, text)
-                    .map_err(|error| error.to_string())?;
-                Ok(0)
-            }
-            "send-submit" => {
-                let target = target(utf8_arg(args, 1, "target")?)?;
-                let text = utf8_arg(args, 2, "text")?;
-                let retries = utf8_arg(args, 3, "retries")?
-                    .parse()
-                    .map_err(|_| "invalid retries".to_owned())?;
-                let enter_delay = parse_seconds(utf8_arg(args, 4, "enter delay")?)?;
-                let settle = parse_seconds(utf8_arg(args, 5, "settle")?)?;
-                require_len(args, 6)?;
-                match backend.send_submit(
-                    &target,
-                    SubmitRequest {
-                        text,
-                        retries,
-                        enter_delay,
-                        settle,
-                    },
-                ) {
-                    Ok(state) => print!("{}", state.as_str()),
-                    Err(_) => print!("send-failed"),
-                }
-                Ok(0)
-            }
-            "native-state" | "busy-state" => {
-                let target = target(utf8_arg(args, 1, "target")?)?;
-                require_len(args, 2)?;
-                let state = backend.native_state(&target).ok();
-                if command == "native-state" {
-                    print!(
-                        "{}",
-                        state.map_or("unknown", |state| match state {
-                            multplx_backend::facade::NativeState::Idle => "idle",
-                            multplx_backend::facade::NativeState::Working => "working",
-                            multplx_backend::facade::NativeState::Blocked => "blocked",
-                            multplx_backend::facade::NativeState::Done => "done",
-                        })
-                    );
-                } else {
-                    print!(
-                        "{}",
-                        match state {
-                            Some(multplx_backend::facade::NativeState::Working) => "busy",
-                            Some(
-                                multplx_backend::facade::NativeState::Idle
-                                | multplx_backend::facade::NativeState::Blocked
-                                | multplx_backend::facade::NativeState::Done,
-                            ) => "idle",
-                            None => "unknown",
-                        }
-                    );
-                }
-                Ok(0)
-            }
-            "pane-agent-state" => {
-                let session = utf8_arg(args, 1, "session")?;
-                let pane = utf8_arg(args, 2, "pane")?;
-                require_len(args, 3)?;
-                print!("{}", backend.pane_agent_state(session, pane).as_str());
-                Ok(0)
-            }
-            "agent-state" | "agent-alive" => {
-                let target = target(utf8_arg(args, 1, "target")?)?;
-                require_len(args, 2)?;
-                let state = backend.agent_state(&target);
-                print!(
-                    "{}",
-                    if command == "agent-state" {
-                        state.as_str()
-                    } else {
-                        state.alive_token()
-                    }
-                );
-                Ok(0)
-            }
-            "kill" => {
-                let target = target(utf8_arg(args, 1, "target")?)?;
-                require_len(args, 2)?;
-                let _ = backend.kill_verified(&target);
-                Ok(0)
-            }
-            "list-live" => {
-                let session = args
-                    .get(1)
-                    .and_then(|value| value.to_str())
-                    .unwrap_or(backend.session())
-                    .to_owned();
-                require_len(args, if args.get(1).is_some() { 2 } else { 1 })?;
-                for live in backend
-                    .list_live_scoped(&session)
-                    .map_err(|error| error.to_string())?
-                {
-                    println!("{}\t{}", live.target.endpoint(), live.label);
-                }
-                Ok(0)
-            }
-            "events-capable" => {
-                let session = utf8_arg(args, 1, "session")?;
-                require_len(args, 2)?;
-                Ok(if backend.events_capable(session) {
-                    0
-                } else {
-                    1
-                })
-            }
-            "event-reader" => {
-                let socket = PathBuf::from(
-                    args.get(1)
-                        .ok_or_else(|| "missing socket path".to_owned())?,
-                );
-                let timeout = parse_seconds(utf8_arg(args, 2, "timeout")?)?;
-                if args.len() < 4 {
-                    return Err("at least one pane is required".to_owned());
-                }
-                let panes = args[3..]
-                    .iter()
-                    .map(|value| value.to_string_lossy().into_owned())
-                    .collect::<Vec<_>>();
-                match multplx_backend::herdr_wire::event_wait(&socket, timeout, &panes, |line| {
-                    writeln!(io::stdout(), "{line}")?;
-                    io::stdout().flush()
-                }) {
-                    Ok(()) => Ok(0),
-                    Err(
-                        multplx_backend::herdr_wire::WireError::Invalid(_)
-                        | multplx_backend::herdr_wire::WireError::Connect(_)
-                        | multplx_backend::herdr_wire::WireError::Send(_),
-                    ) => Ok(2),
-                    Err(multplx_backend::herdr_wire::WireError::Protocol(_)) => Ok(3),
-                    Err(multplx_backend::herdr_wire::WireError::Receive(_)) => Ok(4),
-                }
-            }
-            "workspace-move" => {
-                let socket = PathBuf::from(
-                    args.get(1)
-                        .ok_or_else(|| "missing socket path".to_owned())?,
-                );
-                let workspace = utf8_arg(args, 2, "workspace")?;
-                let index = utf8_arg(args, 3, "insert index")?
-                    .parse::<u64>()
-                    .map_err(|_| "invalid insert index".to_owned())?;
-                require_len(args, 4)?;
-                match multplx_backend::herdr_wire::workspace_move(&socket, workspace, index) {
-                    Ok(value) => {
-                        println!(
-                            "{}",
-                            serde_json::to_string(&value).map_err(|error| error.to_string())?
-                        );
-                        Ok(0)
-                    }
-                    Err(
-                        multplx_backend::herdr_wire::WireError::Invalid(_)
-                        | multplx_backend::herdr_wire::WireError::Connect(_),
-                    ) => Ok(2),
-                    Err(
-                        multplx_backend::herdr_wire::WireError::Send(_)
-                        | multplx_backend::herdr_wire::WireError::Receive(_),
-                    ) => Ok(3),
-                    Err(multplx_backend::herdr_wire::WireError::Protocol(_)) => Ok(4),
-                }
-            }
-            "wait-transition" => {
-                let session = utf8_arg(args, 1, "session")?;
-                let timeout = parse_seconds(utf8_arg(args, 2, "timeout")?)?;
-                let state =
-                    PathBuf::from(args.get(3).ok_or_else(|| "missing state dir".to_owned())?);
-                if args.len() < 5 {
-                    return Ok(2);
-                }
-                let windows = args[4..]
-                    .iter()
-                    .map(|value| value.to_string_lossy().into_owned())
-                    .collect::<Vec<_>>();
-                match backend.wait_transition_in_state(session, timeout, &state, &windows) {
-                    Ok(Some(record)) => {
-                        print!("{}", record.render());
-                        Ok(0)
-                    }
-                    Ok(None) => Ok(1),
-                    Err(_) => Ok(2),
-                }
-            }
-            "transition-commit" => {
-                let state = PathBuf::from(args.get(1).ok_or_else(|| "missing state".to_owned())?);
-                let session = utf8_arg(args, 2, "session")?;
-                let record = TransitionRecord::parse(utf8_arg(args, 3, "record")?)
-                    .map_err(|error| error.to_string())?;
-                require_len(args, 4)?;
-                commit_transition(&state, session, &record).map_err(|error| error.to_string())?;
-                Ok(0)
-            }
-            "transition-clear" => {
-                let state = PathBuf::from(args.get(1).ok_or_else(|| "missing state".to_owned())?);
-                let window = utf8_arg(args, 2, "window")?;
-                require_len(args, 3)?;
-                clear_transition(&state, window).map_err(|error| error.to_string())?;
-                Ok(0)
-            }
-            "projection-id" => {
-                require_len(args, 1)?;
-                print!("{}", projection_id().map_err(|error| error.to_string())?);
-                Ok(0)
-            }
-            "projection-label" => {
-                let task = utf8_arg(args, 1, "task")?;
-                let token = utf8_arg(args, 2, "token")?;
-                require_len(args, 3)?;
-                print!("{}", projection_workspace_label(task, token));
-                Ok(0)
-            }
-            "concise-task-label" => {
-                let task = utf8_arg(args, 1, "task")?;
-                require_len(args, 2)?;
-                print!("{}", concise_task_label(task));
-                Ok(0)
-            }
-            "normalize-key" => {
-                let key = utf8_arg(args, 1, "key")?;
-                require_len(args, 2)?;
-                print!(
-                    "{}",
-                    match key {
-                        "Enter" | "enter" => "enter",
-                        "Escape" | "escape" | "Esc" | "esc" => "escape",
-                        "C-c" | "c-c" | "ctrl+c" | "Ctrl+C" => "ctrl+c",
-                        other => other,
-                    }
-                );
-                Ok(0)
-            }
-            "journal-path" => {
-                let state = PathBuf::from(args.get(1).ok_or_else(|| "missing state".to_owned())?);
-                let task = utf8_arg(args, 2, "task")?;
-                require_len(args, 3)?;
-                print!("{}", journal_path(&state, task).display());
-                Ok(0)
-            }
-            "journal-create" => {
-                let state = PathBuf::from(args.get(1).ok_or_else(|| "missing state".to_owned())?);
-                let task = utf8_arg(args, 2, "task")?;
-                require_len(args, 3)?;
-                let token = projection_id().map_err(|error| error.to_string())?;
-                create_journal(&state, task, &token).map_err(|error| error.to_string())?;
-                print!("{token}");
-                Ok(0)
-            }
-            "journal-snapshot" => {
-                let path = PathBuf::from(args.get(1).ok_or_else(|| "missing journal".to_owned())?);
-                let task = utf8_arg(args, 2, "task")?;
-                require_len(args, 3)?;
-                match read_journal(&path, task).map_err(|error| error.to_string())? {
-                    ProjectionJournal::V1 {
-                        task_id,
-                        projection_id,
-                    } => print!("1\t{task_id}\t{projection_id}"),
-                    ProjectionJournal::V2(binding) => print!(
-                        "2\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                        binding.task_id,
-                        binding.projection_id,
-                        binding.home.display(),
-                        binding.session,
-                        binding.workspace_id,
-                        binding.tab_id,
-                        binding.pane_id,
-                        binding.parent_workspace_id,
-                        binding.parent_label,
-                        binding.workspace_label,
-                        binding.task_label
-                    ),
-                }
-                Ok(0)
-            }
-            "journal-bind" => {
-                require_len(args, 12)?;
-                let path = PathBuf::from(&args[1]);
-                let binding = ProjectionBinding {
-                    task_id: utf8_arg(args, 2, "task")?.to_owned(),
-                    projection_id: read_journal(&path, utf8_arg(args, 2, "task")?)
-                        .map_err(|error| error.to_string())?
-                        .projection_id()
-                        .to_owned(),
-                    home: home_identity(Path::new(
-                        args.get(3).ok_or_else(|| "missing home".to_owned())?,
-                    ))
-                    .map_err(|error| error.to_string())?,
-                    session: utf8_arg(args, 4, "session")?.to_owned(),
-                    workspace_id: utf8_arg(args, 5, "workspace")?.to_owned(),
-                    tab_id: utf8_arg(args, 6, "tab")?.to_owned(),
-                    pane_id: utf8_arg(args, 7, "pane")?.to_owned(),
-                    parent_workspace_id: utf8_arg(args, 8, "parent workspace")?.to_owned(),
-                    parent_label: utf8_arg(args, 9, "parent label")?.to_owned(),
-                    workspace_label: utf8_arg(args, 10, "workspace label")?.to_owned(),
-                    task_label: utf8_arg(args, 11, "task label")?.to_owned(),
-                };
-                bind_journal(&path, binding).map_err(|error| error.to_string())?;
-                Ok(0)
-            }
-            "journal-write-v2" => {
-                require_len(args, 13)?;
-                write_journal_v2(
-                    Path::new(&args[1]),
-                    ProjectionBinding {
-                        task_id: utf8_arg(args, 2, "task")?.to_owned(),
-                        projection_id: utf8_arg(args, 3, "projection id")?.to_owned(),
-                        home: home_identity(Path::new(
-                            args.get(4).ok_or_else(|| "missing home".to_owned())?,
-                        ))
-                        .map_err(|error| error.to_string())?,
-                        session: utf8_arg(args, 5, "session")?.to_owned(),
-                        workspace_id: utf8_arg(args, 6, "workspace")?.to_owned(),
-                        tab_id: utf8_arg(args, 7, "tab")?.to_owned(),
-                        pane_id: utf8_arg(args, 8, "pane")?.to_owned(),
-                        parent_workspace_id: utf8_arg(args, 9, "parent workspace")?.to_owned(),
-                        parent_label: utf8_arg(args, 10, "parent label")?.to_owned(),
-                        workspace_label: utf8_arg(args, 11, "workspace label")?.to_owned(),
-                        task_label: utf8_arg(args, 12, "task label")?.to_owned(),
-                    },
-                )
-                .map_err(|error| error.to_string())?;
-                Ok(0)
-            }
-            "journal-replace" => {
-                require_len(args, 7)?;
-                replace_journal_endpoint(
-                    Path::new(&args[1]),
-                    utf8_arg(args, 2, "task")?,
-                    utf8_arg(args, 3, "old tab")?,
-                    utf8_arg(args, 4, "old pane")?,
-                    utf8_arg(args, 5, "new tab")?,
-                    utf8_arg(args, 6, "new pane")?,
-                )
-                .map_err(|error| error.to_string())?;
-                Ok(0)
-            }
-            "home-identity" => {
-                require_len(args, 2)?;
-                print!(
-                    "{}",
-                    home_identity(Path::new(&args[1]))
-                        .map_err(|error| error.to_string())?
-                        .display()
-                );
-                Ok(0)
-            }
-            "focus-snapshot" => {
-                let session = utf8_arg(args, 1, "session")?;
-                require_len(args, 2)?;
-                print!(
-                    "{}",
-                    backend
-                        .focus_snapshot(session)
-                        .map_err(|error| error.to_string())?
-                        .render()
-                );
-                Ok(0)
-            }
-            "focus-restore" => {
-                let session = utf8_arg(args, 1, "session")?;
-                let raw = utf8_arg(args, 2, "snapshot")?;
-                require_len(args, 3)?;
-                let (workspace_id, tab_id) = raw
-                    .split_once('\t')
-                    .ok_or_else(|| "malformed focus snapshot".to_owned())?;
-                backend
-                    .focus_restore(
-                        session,
-                        &FocusSnapshot {
-                            workspace_id: workspace_id.to_owned(),
-                            tab_id: tab_id.to_owned(),
-                        },
-                    )
-                    .map_err(|error| error.to_string())?;
-                Ok(0)
-            }
-            "close-pane-focus" => {
-                let session = utf8_arg(args, 1, "session")?;
-                let pane = utf8_arg(args, 2, "pane")?;
-                let required = args
-                    .get(3)
-                    .and_then(|value| value.to_str())
-                    .filter(|value| !value.is_empty())
-                    .map(|value| match value {
-                        "dead" => Ok(PaneAgentState::Dead),
-                        "no-agent" => Ok(PaneAgentState::NoAgent),
-                        "live" => Ok(PaneAgentState::Live),
-                        "unknown" => Ok(PaneAgentState::Unknown),
-                        _ => Err("invalid pane state".to_owned()),
-                    })
-                    .transpose()?;
-                require_len(args, if args.get(3).is_some() { 4 } else { 3 })?;
-                backend
-                    .close_pane_focus_preserving(session, pane, required)
-                    .map_err(|error| error.to_string())?;
-                Ok(0)
-            }
-            "presentation-lock-path" => {
-                let session = utf8_arg(args, 1, "session")?;
-                require_len(args, 2)?;
-                print!(
-                    "{}",
-                    backend
-                        .presentation_session_lock_path(session)
-                        .map_err(|error| error.to_string())?
-                        .display()
-                );
-                Ok(0)
-            }
-            "presentation-socket-path" => {
-                let session = utf8_arg(args, 1, "session")?;
-                require_len(args, 2)?;
-                print!(
-                    "{}",
-                    backend
-                        .presentation_session_socket_path(session)
-                        .map_err(|error| error.to_string())?
-                        .display()
-                );
-                Ok(0)
-            }
-            "parent-workspace" => {
-                let session = utf8_arg(args, 1, "session")?;
-                let label = utf8_arg(args, 2, "label")?;
-                require_len(args, 3)?;
-                print!(
-                    "{}",
-                    backend
-                        .parent_workspace_exact(session, label)
-                        .map_err(|error| error.to_string())?
-                );
-                Ok(0)
-            }
-            "projection-create" => {
-                require_len(args, 4)?;
-                let endpoint = backend
-                    .projection_create_task(
-                        Path::new(&args[1]),
-                        utf8_arg(args, 2, "workspace label")?,
-                        utf8_arg(args, 3, "task label")?,
-                    )
-                    .map_err(|error| error.to_string())?;
-                print!(
-                    "{}\t{}\t{}\t{}\t{}\t{}",
-                    endpoint.session,
-                    endpoint.workspace_id,
-                    endpoint.seeded_tab_id,
-                    endpoint.seeded_pane_id,
-                    endpoint.tab_id,
-                    endpoint.pane_id
-                );
-                Ok(0)
-            }
-            "projection-order" => {
-                let session = utf8_arg(args, 1, "session")?;
-                let workspace = utf8_arg(args, 2, "workspace")?;
-                let parent = utf8_arg(args, 3, "parent")?;
-                require_len(args, 4)?;
-                // Best effort by contract: stable warnings belong to the shell adapter.
-                Ok(
-                    if backend
-                        .order_projection_best_effort(session, workspace, parent)
-                        .is_ok()
-                    {
-                        0
-                    } else {
-                        1
-                    },
-                )
-            }
-            "projection-live-binding" => {
-                require_len(args, 10)?;
-                let session = utf8_arg(args, 1, "session")?;
-                let binding = ProjectionBinding {
-                    task_id: "compat".to_owned(),
-                    projection_id: utf8_arg(args, 2, "token")?.to_owned(),
-                    home: PathBuf::from("/"),
-                    session: session.to_owned(),
-                    workspace_id: utf8_arg(args, 3, "workspace")?.to_owned(),
-                    tab_id: utf8_arg(args, 4, "tab")?.to_owned(),
-                    pane_id: utf8_arg(args, 5, "pane")?.to_owned(),
-                    parent_workspace_id: utf8_arg(args, 6, "parent workspace")?.to_owned(),
-                    parent_label: utf8_arg(args, 7, "parent label")?.to_owned(),
-                    workspace_label: utf8_arg(args, 8, "workspace label")?.to_owned(),
-                    task_label: utf8_arg(args, 9, "task label")?.to_owned(),
-                };
-                Ok(
-                    if backend.projection_live_binding_matches(session, &binding) {
-                        0
-                    } else {
-                        1
-                    },
-                )
-            }
-            "projection-recovery-allows-flat" => {
-                require_len(args, 4)?;
-                Ok(
-                    if backend.projection_recovery_allows_flat(
-                        utf8_arg(args, 1, "session")?,
-                        Path::new(&args[2]),
-                        utf8_arg(args, 3, "task")?,
-                    ) {
-                        0
-                    } else {
-                        1
-                    },
-                )
-            }
-            "projection-endpoint-matches" => {
-                require_len(args, 5)?;
-                Ok(
-                    if backend.projection_endpoint_matches_journal(
-                        utf8_arg(args, 1, "session")?,
-                        utf8_arg(args, 2, "workspace")?,
-                        Path::new(&args[3]),
-                        utf8_arg(args, 4, "task")?,
-                    ) {
-                        0
-                    } else {
-                        1
-                    },
-                )
-            }
-            "projection-reclaim" => {
-                require_len(args, 11)?;
-                match backend.projection_reclaim_task(
-                    utf8_arg(args, 1, "session")?,
-                    Path::new(&args[2]),
-                    utf8_arg(args, 3, "task")?,
-                    Path::new(&args[4]),
-                    utf8_arg(args, 5, "workspace")?,
-                    utf8_arg(args, 6, "tab")?,
-                    utf8_arg(args, 7, "pane")?,
-                    utf8_arg(args, 8, "parent label")?,
-                    utf8_arg(args, 9, "task label")?,
-                    Path::new(&args[10]),
-                ) {
-                    ReclaimOutcome::Reclaimed { tab_id, pane_id } => {
-                        print!("{tab_id}\t{pane_id}");
-                        Ok(0)
-                    }
-                    ReclaimOutcome::Flat => Ok(2),
-                    ReclaimOutcome::Refuse => Ok(1),
-                }
-            }
-            _ => Err(format!("unknown Herdr command: {command}")),
-        }
-    })();
-    match result {
-        Ok(status) => status,
-        Err(error) => {
-            eprintln!("mx herdr: {error}");
-            1
-        }
-    }
-}
-
 fn utf8_arg<'a>(args: &'a [OsString], index: usize, name: &str) -> Result<&'a str, String> {
     args.get(index)
         .and_then(|value| value.to_str())
@@ -8295,9 +7107,6 @@ fn run_peek(target: &str, lines: u32) -> i32 {
     };
     let result = match request.target.backend() {
         multplx_backend::facade::BackendName::Tmux => resolver.capture(&request),
-        multplx_backend::facade::BackendName::Herdr => {
-            multplx_backend::herdr::HerdrBackend::system().capture(&request)
-        }
         multplx_backend::facade::BackendName::Cmux => {
             multplx_backend::cmux::CmuxBackend::system().capture(&request)
         }
@@ -9177,9 +7986,6 @@ fn supervisor_environment() -> multplx_core::supervisor_target::SupervisorEnviro
         target: nonempty("MX_SUPERVISOR_TARGET"),
         backend: nonempty("MX_SUPERVISOR_BACKEND"),
         tmux_pane: nonempty("TMUX_PANE"),
-        herdr_environment: std::env::var("HERDR_ENV").as_deref() == Ok("1"),
-        herdr_pane_id: nonempty("HERDR_PANE_ID"),
-        herdr_session: nonempty("HERDR_SESSION"),
     }
 }
 
@@ -9373,7 +8179,6 @@ fn run_primitive(command: PrimitiveCommand) -> Result<i32, String> {
         }
         PrimitiveCommand::ProbeInstall { tool } => {
             let command = multplx_core::probe::install_command(&tool)
-                .or_else(|| multplx_core::probe::manual_install_url(&tool))
                 .ok_or_else(|| format!("unknown tool: {tool}"))?;
             println!("{command}");
         }
@@ -10451,7 +9256,15 @@ mod tests {
         assert_eq!(run_cmux(&args(&["normalize-key", "C-c"])), 0);
         assert_eq!(run_cmux(&args(&["scoped-title"])), 1);
         assert_eq!(run_cmux(&args(&["unknown"])), 1);
-        assert_eq!(run_herdr(&args(&["unknown"])), 1);
+        for command in [
+            "herdr",
+            "herdr-lab",
+            "herdr-ci-cleanup",
+            "herdr-session-cleanup",
+            "install-herdr",
+        ] {
+            assert!(Cli::try_parse_from(["mx", command]).is_err());
+        }
         assert_eq!(run_headroom(&args(&["--json", "extra"])), 1);
         assert_eq!(run_headroom(&args(&["--queue", "extra"])), 1);
         assert_eq!(run_headroom(&args(&["--queue-cancel"])), 1);
@@ -10648,24 +9461,44 @@ mod tests {
             Ok(resolution) => assert_eq!(resolution.target.backend(), BackendName::Tmux),
             Err(error) => assert!(error.contains("not a live tmux")),
         }
-        match send_resolve("definitely-missing:workspace:pane", &state) {
-            Ok(resolution) => assert_eq!(resolution.target.backend(), BackendName::Herdr),
-            Err(error) => assert!(error.contains("not a live herdr")),
-        }
+        assert!(
+            send_resolve("definitely-missing:workspace:pane", &state)
+                .err()
+                .unwrap()
+                .contains("unsupported")
+        );
 
         fs::write(
             state.join("task.meta"),
-            "kind=actor\nwindow=session:window\nbackend=tmux\nherdr_session=lab\nherdr_pane_id=workspace:pane\n",
+"kind=actor\nwindow=lab:workspace:pane\nbackend=herdr\nherdr_session=lab\nherdr_pane_id=workspace:pane\n",
         )
         .expect("meta");
-        let selected = send_resolve("mx-task", &state).expect("selector");
-        assert!(selected.selector);
-        assert_eq!(selected.target.endpoint(), "session:window");
+        assert!(
+            send_resolve("mx-task", &state)
+                .err()
+                .unwrap()
+                .contains("unsupported")
+        );
         assert!(
             send_resolve("workspace:pane", &state)
                 .err()
+                .unwrap()
+                .contains("unsupported")
+        );
+        assert!(check_prior_backend(&state, "task").is_err());
+        fs::write(
+            state.join("task.meta"),
+            "kind=actor\nwindow=session:window\nbackend=tmux\n",
+        )
+        .unwrap();
+        let selected = send_resolve("mx-task", &state).unwrap();
+        assert!(selected.selector);
+        assert_eq!(selected.target.endpoint(), "session:window");
+        assert!(
+            send_resolve("unregistered:workspace:pane", &state)
+                .err()
                 .expect("prefix refusal")
-                .contains("missing its herdr session prefix")
+                .contains("unsupported")
         );
         assert_eq!(
             send_resolve("session:window", &state)
@@ -10675,7 +9508,7 @@ mod tests {
             BackendName::Tmux
         );
 
-        for backend in [BackendName::Tmux, BackendName::Herdr, BackendName::Cmux] {
+        for backend in [BackendName::Tmux, BackendName::Cmux] {
             let target = BackendTarget::new(backend, "definitely-missing:target:pane", None)
                 .expect("target");
             let _ = send_target_ready(&target);

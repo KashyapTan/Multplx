@@ -1686,7 +1686,8 @@ pub fn interrupt_reused_execution_for_upgrade(
     }
     let text = std::str::from_utf8(expected).map_err(|e| e.to_string())?;
     let mut record = read_meta(task, text)?;
-    if record.runtime.endpoint.as_deref() != Some(endpoint)
+    if !matches!(record.runtime.provider.as_str(), "tmux" | "cmux")
+        || record.runtime.endpoint.as_deref() != Some(endpoint)
         || record.schedule.state == WorkState::Completed
         || !record.retained_executions.is_empty()
         || launches.is_empty()
@@ -1773,16 +1774,9 @@ pub fn interrupt_reused_execution_for_upgrade(
     let projection = text
         .lines()
         .filter(|line| {
-            ![
-                "window=",
-                "session_id=",
-                "herdr_session=",
-                "herdr_workspace_id=",
-                "herdr_tab_id=",
-                "herdr_pane_id=",
-            ]
-            .iter()
-            .any(|key| line.starts_with(key))
+            !["window=", "session_id="]
+                .iter()
+                .any(|key| line.starts_with(key))
         })
         .map(|line| format!("{line}\n"))
         .collect::<String>();
@@ -4604,8 +4598,8 @@ esac
             "root-home:/fixture".into(),
             temp.path().to_string_lossy().into_owned(),
         );
-        record.runtime.provider = "herdr".into();
-        record.runtime.endpoint = Some("lab:reused:p1".into());
+        record.runtime.provider = "tmux".into();
+        record.runtime.endpoint = Some("lab:reused".into());
         record.schedule.state = WorkState::Running;
         record.schedule.decisions.push(HumanDecision {
             id: "pending-choice".into(),
@@ -4617,7 +4611,7 @@ esac
             answer: None,
         });
         let original = write_meta(
-            "backend=herdr\nwindow=lab:reused:p1\nherdr_pane_id=reused:p1\n",
+            "backend=tmux\nwindow=lab:reused\nsession_id=reused:p1\n",
             &record,
         )
         .unwrap()
@@ -4629,7 +4623,7 @@ esac
             request_id: "custom-request".into(),
             task_id: record.task_id.clone(),
             binding: record.clone(),
-            backend: "herdr".into(),
+            backend: "tmux".into(),
             endpoint: record.runtime.endpoint.clone(),
             worktree: None,
             stage: super::super::spawn::LaunchStage::Running,
@@ -4649,7 +4643,7 @@ esac
                 &state,
                 "unfinished",
                 b"changed",
-                "lab:reused:p1",
+                "lab:reused",
                 &proof,
                 &launches
             )
@@ -4659,7 +4653,7 @@ esac
             &state,
             "unfinished",
             &original,
-            "lab:reused:p1",
+            "lab:reused",
             &proof,
             &launches,
         )
@@ -4678,7 +4672,7 @@ esac
         assert_eq!(actual.allocation, record.allocation);
         assert!(actual.runtime.endpoint.is_none());
         assert!(!updated.contains("window="));
-        assert!(!updated.contains("herdr_pane_id="));
+        assert!(!updated.contains("session_id="));
         assert_eq!(
             fs::read(state.join(".spawn-actions/custom-request.json")).unwrap(),
             action_bytes
@@ -4722,7 +4716,7 @@ esac
             &state,
             "unfinished",
             &original,
-            "lab:reused:p1",
+            "lab:reused",
             &proof,
             &launches,
         )

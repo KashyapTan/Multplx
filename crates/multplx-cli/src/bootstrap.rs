@@ -43,9 +43,7 @@ fn install_command(tool: &str) -> Option<&'static str> {
 }
 
 fn missing(output: &mut String, tool: &str) {
-    if tool == "herdr" {
-        output.push_str("MISSING_MANUAL: herdr (instructions: https://herdr.dev)\n");
-    } else if let Some(command) = install_command(tool) {
+    if let Some(command) = install_command(tool) {
         output.push_str(&format!("MISSING: {tool} (install: {command})\n"));
     }
 }
@@ -54,12 +52,9 @@ fn tool_diagnostics(paths: &Paths, output: &mut String) {
     let (backend, _) = super::resolve_spawn_backend(&paths.config);
     let backend_tools: &[&str] = match backend.as_str() {
         "tmux" => &["tmux"],
-        "herdr" => &["herdr", "jq"],
         "cmux" => &["cmux", "jq"],
         unknown => {
-            output.push_str(&format!(
-                "BACKEND_INVALID: {unknown} (known: tmux herdr cmux)\n"
-            ));
+            output.push_str(&format!("BACKEND_INVALID: {unknown} (known: tmux cmux)\n"));
             &[]
         }
     };
@@ -541,17 +536,11 @@ fn daemon_liveness(paths: &Paths, output: &mut String, verbose: bool) {
         verbose,
         |backend_name, target| match backend_name {
             BackendName::Tmux => multplx_backend::tmux::TmuxBackend::system().agent_state(target),
-            BackendName::Herdr => {
-                multplx_backend::herdr::HerdrBackend::system().agent_state(target)
-            }
             BackendName::Cmux => multplx_backend::cmux::CmuxBackend::system().agent_state(target),
         },
         |backend_name, target| match backend_name {
             BackendName::Tmux => {
                 let _ = multplx_backend::tmux::TmuxBackend::system().kill_verified(target);
-            }
-            BackendName::Herdr => {
-                let _ = multplx_backend::herdr::HerdrBackend::system().kill_verified(target);
             }
             BackendName::Cmux => {
                 let _ = multplx_backend::cmux::CmuxBackend::system().kill_verified(target);
@@ -707,7 +696,7 @@ fn daemon_liveness_with(
         &multplx_backend::facade::BackendTarget,
     ),
 ) {
-    use multplx_backend::facade::{AgentState, BackendName, BackendTarget};
+    use multplx_backend::facade::{AgentState, BackendTarget};
 
     let mut metas = fs::read_dir(&paths.state)
         .into_iter()
@@ -733,8 +722,8 @@ fn daemon_liveness_with(
         } else {
             &backend_text
         };
-        let Ok(backend_name) = BackendName::parse(backend_text) else {
-            output.push_str(&format!("AGENT_LIVENESS: standing agent {id}: skipped: agent recovery classifier unverified (backend={backend_text})\n"));
+        let Ok(backend_name) = multplx_backend::facade::backend_of_meta(&meta) else {
+            output.push_str(&format!("AGENT_LIVENESS: standing agent {id}: skipped: agent recovery classifier unverified (backend={backend_text}) unsupported backend\n"));
             continue;
         };
         let Ok(target) = BackendTarget::new(backend_name, target_text, Some(format!("mx-{id}")))
@@ -1104,14 +1093,6 @@ pub(crate) fn run(args: &[String], paths: &Paths) -> (i32, String, String) {
         }
         let mut stdout = String::new();
         for tool in &args[1..] {
-            if tool == "herdr" {
-                return (
-                    1,
-                    stdout,
-                    "error: herdr requires manual installation (instructions: https://herdr.dev)\n"
-                        .into(),
-                );
-            }
             let Some(command) = install_command(tool) else {
                 return (1, stdout, format!("error: unknown tool {tool}\n"));
             };
@@ -1413,7 +1394,7 @@ mod tests {
         missing(&mut output, "herdr");
         missing(&mut output, "tmux");
         missing(&mut output, "unknown");
-        assert!(output.contains("MISSING_MANUAL: herdr"));
+        assert!(!output.contains("herdr"));
         assert!(output.contains("MISSING: tmux"));
         assert!(!output.contains("unknown"));
     }
@@ -1587,7 +1568,7 @@ mod tests {
         fs::create_dir_all(fixture.root.join("bin")).expect("bin");
         executable_script(
             &fixture.root.join("bin/mx-spawn.sh"),
-            "printf 'NOTICE: auto-detected herdr runtime\\n'; printf 'spawn refused for fixture\\n' >&2; exit 7",
+            "printf 'NOTICE: auto-detected cmux runtime\\n'; printf 'spawn refused for fixture\\n' >&2; exit 7",
         );
         fs::write(
             fixture.state.join("daemon.meta"),
@@ -2050,10 +2031,7 @@ mod tests {
         let fixture = paths(temp.path());
         let result = run(&["install".into(), "herdr".into()], &fixture);
         assert_eq!(result.0, 1);
-        assert_eq!(
-            result.2,
-            "error: herdr requires manual installation (instructions: https://herdr.dev)\n"
-        );
+        assert_eq!(result.2, "error: unknown tool herdr\n");
         assert_eq!(run(&["surprise".into()], &fixture).0, 2);
     }
 

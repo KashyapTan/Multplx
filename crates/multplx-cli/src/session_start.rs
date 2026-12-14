@@ -231,16 +231,6 @@ fn endpoint_alive(backend: &str, target: &str, id: &str) -> bool {
             .stderr(Stdio::null())
             .status()
             .is_ok_and(|s| s.success()),
-        "herdr" => target.split_once(':').is_some_and(|(session, pane)| {
-            !session.is_empty()
-                && !pane.is_empty()
-                && Command::new("herdr")
-                    .args(["pane", "get", pane, "--session", session])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .is_ok_and(|s| s.success())
-        }),
         "cmux" => Command::new("cmux")
             .args(["pane", "read", "--pane", target, "--lines", "1"])
             .env("MX_EXPECTED_LABEL", format!("mx-{id}"))
@@ -384,7 +374,9 @@ fn state_digest(output: &mut String, paths: &Paths, status_limit: usize) {
                 }
             };
             let target = window.clone();
-            let state = if endpoint_alive(&backend, &target, &id) {
+            let state = if multplx_backend::facade::BackendName::parse(&backend).is_err() {
+                "unknown (unsupported backend)"
+            } else if endpoint_alive(&backend, &target, &id) {
                 "alive"
             } else {
                 "dead"
@@ -495,7 +487,7 @@ pub(crate) fn run(paths: &Paths, harness: &str) -> String {
     let read_only = lock_status != 0;
     if read_only {
         let bar = "●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━";
-        output.push_str(&format!("{bar}\n●  READ-ONLY SESSION - SYSTEM LOCK OWNERSHIP WAS NOT VERIFIED\n●  {}\n●  Skipping every mutating step: PR-check migration, stale Herdr child cleanup,\n●  standing-agent sync, system sync, and wake-queue drain. Detect-only bootstrap\n●  diagnostics and the rest of this read-only-safe digest still ran below.\n●  Operate read-only until this resolves - do not spawn, steer, merge, or\n●  otherwise mutate system state from this session.\n{bar}\n", lock_output.trim_end()));
+        output.push_str(&format!("{bar}\n●  READ-ONLY SESSION - SYSTEM LOCK OWNERSHIP WAS NOT VERIFIED\n●  {}\n●  Skipping every mutating step: PR-check migration,\n●  standing-agent sync, system sync, and wake-queue drain. Detect-only bootstrap\n●  diagnostics and the rest of this read-only-safe digest still ran below.\n●  Operate read-only until this resolves - do not spawn, steer, merge, or\n●  otherwise mutate system state from this session.\n{bar}\n", lock_output.trim_end()));
     }
     subsection(&mut output, "BOOTSTRAP");
     let mut boot = String::new();
@@ -507,7 +499,6 @@ pub(crate) fn run(paths: &Paths, harness: &str) -> String {
         )
         .1;
     } else {
-        boot.push_str(&command_output(paths, &bin.join("mx-herdr-session-cleanup.sh"), &[]).1);
         boot.push_str(&command_output(paths, &bin.join("mx-bootstrap.sh"), &[]).1);
     }
     if boot.is_empty() {

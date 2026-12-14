@@ -21,7 +21,7 @@ use crate::locks::{DirectoryLock, epoch_seconds};
 use crate::paths::ExistingRoot;
 use crate::probe::{
     Backend, SystemToolProbe, ToolProbe, ToolRecord, bootstrap_tangle, install_command,
-    manual_install_url, tangle_record, tool_records,
+    tangle_record, tool_records,
 };
 use crate::process::{AncestryRow, OwnedChild, ProcessIdentity, ProcessProbe, path_age};
 use crate::supervision::inspect;
@@ -225,10 +225,7 @@ fn probe_vocabulary_order_and_rendering_are_covered() {
         Backend::parse("tmux").expect("tmux").required_tools(),
         &["tmux"]
     );
-    assert_eq!(
-        Backend::parse("herdr").expect("herdr").required_tools(),
-        &["herdr", "jq"]
-    );
+    assert!(Backend::parse("herdr").is_err());
     assert_eq!(
         Backend::parse("cmux").expect("cmux").required_tools(),
         &["cmux", "jq"]
@@ -238,7 +235,7 @@ fn probe_vocabulary_order_and_rendering_are_covered() {
         available: HashSet::new(),
     };
     let records = tool_records("herdr", &probe);
-    assert!(matches!(records[0], ToolRecord::MissingManual { .. }));
+    assert!(matches!(records[0], ToolRecord::BackendInvalid { .. }));
     assert!(
         records
             .iter()
@@ -252,8 +249,6 @@ fn probe_vocabulary_order_and_rendering_are_covered() {
     assert!(matches!(invalid[0], ToolRecord::BackendInvalid { .. }));
     assert!(install_command("curl").is_some());
     assert!(install_command("unknown").is_none());
-    assert_eq!(manual_install_url("herdr"), Some("https://herdr.dev"));
-    assert_eq!(manual_install_url("tmux"), None);
     assert!(SystemToolProbe.available("/bin/sh"));
     assert!(!SystemToolProbe.available("/definitely/missing/mx-tool"));
 }
@@ -325,13 +320,6 @@ fn tangle_supervisor_primary_and_supervision_public_paths_are_covered() {
     };
     assert_eq!(target(&explicit).value, "target");
     assert_eq!(backend(&explicit).value, "cmux");
-    let herdr = SupervisorEnvironment {
-        herdr_environment: true,
-        herdr_pane_id: Some("pane".to_owned()),
-        ..SupervisorEnvironment::default()
-    };
-    assert_eq!(target(&herdr).value, "default:pane");
-    assert_eq!(backend(&herdr).value, "herdr");
     let fallback = SupervisorEnvironment::default();
     assert!(!target(&fallback).detected);
     assert!(!backend(&fallback).detected);

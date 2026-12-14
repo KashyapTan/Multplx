@@ -18,7 +18,6 @@ use serde_json::Value;
 
 use crate::cmux::CmuxBackend;
 use crate::facade::{BackendName, BackendTarget, RuntimeBackend};
-use crate::herdr::HerdrBackend;
 use crate::tmux::TmuxBackend;
 
 const DEFAULT_API_CAPACITY: u64 = 20;
@@ -202,7 +201,6 @@ fn target_is_live(backend: &str, target: &str) -> bool {
     };
     match name {
         BackendName::Tmux => TmuxBackend::system().observe_target(&target).is_ok(),
-        BackendName::Herdr => HerdrBackend::system().observe_target(&target).is_ok(),
         BackendName::Cmux => CmuxBackend::system().observe_target(&target).is_ok(),
     }
 }
@@ -1520,6 +1518,7 @@ fn metadata_reconciled(record: &QueueRecord) -> Result<Option<(String, Option<St
             .map(str::to_owned)
     });
     let backend = exact_metadata_value(&text, "backend")?.unwrap_or(record.backend.as_str());
+    BackendName::parse(backend).map_err(|error| message(error.to_string()))?;
     if endpoint.is_some_and(|target| target_is_live(backend, target)) {
         return Ok(Some((
             endpoint.expect("checked endpoint").to_owned(),
