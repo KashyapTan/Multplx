@@ -314,6 +314,7 @@ struct ChatMessageRows<Actions: View>: View {
     let messages: [ChatMessage]
     var assistant: String = "Multplx"
     var lazyHistorySpacing: CGFloat?
+    var pasteboard: NSPasteboard = .general
     @State private var retained = Set<String>()
     @ViewBuilder var actions: (ChatMessage) -> Actions
 
@@ -366,7 +367,7 @@ struct ChatMessageRows<Actions: View>: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("chat-unverified-action")
         } else {
-            ChatMessageView(group: group, assistant: assistant) {
+            ChatMessageView(group: group, assistant: assistant, pasteboard: pasteboard) {
                 actions(group.first)
             }
         }

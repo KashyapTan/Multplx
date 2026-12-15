@@ -32,6 +32,136 @@ private struct TrackingText: NSViewRepresentable {
 @Suite(.serialized) struct ChatRowInteractionTests {
     enum Reader: CaseIterable, Sendable { case home, transcript, otherCompact }
 
+    // SwiftUI exposes AppKit selectors on its accessibility children,
+    // including those that do not formally conform to NSAccessibility.
+    @MainActor private func buttons(_ id: String, in host: NSView) -> [AnyObject] {
+        func collect(_ nodes: [Any]) -> [AnyObject] {
+            nodes.flatMap { node -> [AnyObject] in
+                let element = node as AnyObject
+                if element.accessibilityRole?() == .button {
+                    return element.accessibilityIdentifier?() == id ? [element] : []
+                }
+                return collect(element.accessibilityChildren?() ?? [])
+            }
+        }
+        host.layoutSubtreeIfNeeded()
+        return collect(host.accessibilityChildrenInNavigationOrder() ?? [])
+    }
+
+    @MainActor private final class Turn { var finished = false }
+
+    @MainActor private func settle<V>(_ view: HostedView<V>) async throws {
+        let turn = Turn()
+        RunLoop.main.perform(inModes: [.default]) {
+            MainActor.assumeIsolated { turn.finished = true }
+        }
+        try await view.wait(for: "end of native mouse tracking") { turn.finished }
+    }
+
+    @Test(arguments: [false, true]) @MainActor
+    func homeTrayOnlyCoversItsOwnGraphBounds(paused: Bool) async throws {
+        var main = ChatFixture.agent(state: "idle")
+        main.messages = [
+            NativeMessage(id: "prompt", role: "user", text: "Previous request", status: "completed"),
+            NativeMessage(id: "answer", role: "assistant", text: "Received: Previous request", status: "completed")
+        ]
+        let projection = ChatFixture.projection([main])
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let host = NativeHostStore(home: directory.appending(path: "home"), transport: ChatPeer(projection))
+        let workspace = Workspace(demo: true, host: host)
+        workspace.chat.bind(host: host)
+        await host.refresh()
+        let snapshot = try PortfolioSnapshot(native: projection, home: host.home)
+        let content = VStack(spacing: 0) {
+            OrbitGraph(snapshot: snapshot, paused: paused, findAgent: .constant(false)) { _ in
+                Issue.record("Unexpected graph selection")
+            }
+            OrbitHomeChat(workspace: workspace, snapshot: snapshot, hasDraft: .constant(false))
+                .padding(.bottom, 24).layoutPriority(1)
+        }
+        .environment(workspace).environment(host).environment(\.accessibilityEnabled, true)
+        let view = HostedView(content, width: 850, height: 582)
+        defer { view.close() }
+        func areas() -> [ChatMessageHitArea.Area] { view.views(ChatMessageHitArea.Area.self) }
+        func target(_ point: CGPoint) -> String? {
+            let screen = view.window.convertPoint(toScreen: view.host.convert(point, to: nil))
+            return (view.host.accessibilityHitTest(screen) as AnyObject).accessibilityIdentifier?()
+        }
+        try await view.wait(for: "home prompt") { areas().contains { $0.messageID == "prompt" } }
+        let prompt = try #require(areas().first { $0.messageID == "prompt" })
+        let rect = prompt.convert(prompt.bounds, to: view.host)
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        try view.clickMessage(center)
+        try await view.wait(for: "copy") { !buttons("chat-message-copy", in: view.host).isEmpty }
+        let panel = try #require(areas().first { $0.action == nil })
+        let tray = panel.convert(panel.bounds, to: view.host)
+        #expect(tray.maxY < rect.minY)
+        for id in ["chat-message-copy", "chat-message-open"] {
+            let frame = try #require(buttons(id, in: view.host).first?.accessibilityFrame?())
+            let point = view.host.convert(view.window.convertFromScreen(frame), from: nil)
+            #expect(target(CGPoint(x: point.midX, y: point.midY)) == id)
+        }
+        for x in [tray.minX - 2, tray.maxX + 2] {
+            #expect(target(CGPoint(x: x, y: tray.midY)) == "orbit-graph")
+        }
+        #expect(prompt.convert(prompt.bounds, to: view.host) == rect)
+        try view.clickMessage(center)
+        try await view.wait(for: "dismissed tray") { buttons("chat-message-copy", in: view.host).isEmpty }
+        #expect(target(CGPoint(x: tray.midX, y: tray.midY)) == "orbit-graph")
+    }
+
+    @Test @MainActor func scrolledPromptAcceptsRoundedReleasesAndCopiesOnlyItsText() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let messages = (1...5).flatMap { i in
+            [ChatMessage(id: "u\(i)", role: .user, text: "Read part \(i)"),
+             ChatMessage(id: "a\(i)", role: .assistant, text: "Received: Read part \(i)")]
+        }
+        let content = ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                ChatMessageRows(messages: messages, lazyHistorySpacing: 20, pasteboard: board) { _ in EmptyView() }
+            }
+            .padding(.horizontal, 24).padding(.vertical, 30)
+        }
+        .defaultScrollAnchor(.bottom).chatMessageSurface().environment(\.accessibilityEnabled, true)
+        let view = HostedView(content, width: 782, height: 382)
+        defer { view.close() }
+        func first() -> CGRect? {
+            let area = view.views(ChatMessageHitArea.Area.self).first { $0.messageID == "u1" }
+            return area.map { $0.convert($0.bounds, to: view.host) }
+        }
+        func copy() -> AnyObject? { buttons("chat-message-copy", in: view.host).first }
+        let scroll = try #require(view.views(NSScrollView.self).first)
+        try await view.wait(for: "scrollable history") { scroll.contentView.bounds.minY > 0 }
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        try await view.wait(for: "first prompt at top") { (first()?.minY ?? -1) > 0 }
+        func click(_ delta: CGFloat) throws {
+            let box = try #require(first())
+            func event(_ type: NSEvent.EventType, _ dx: CGFloat) throws -> NSEvent {
+                let point = CGPoint(x: box.midX.rounded() - dx, y: box.midY)
+                return try #require(NSEvent.mouseEvent(with: type, location: view.host.convert(point, to: nil),
+                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: view.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            }
+            try view.window.sendClick(down: event(.leftMouseDown, delta), drag: nil, up: event(.leftMouseUp, 0),
+                                      dispatch: NSApplication.shared.sendEvent)
+        }
+        try click(0.75)
+        try await settle(view)
+        #expect(copy() == nil)
+        try click(0.5)
+        try await view.wait(for: "first prompt copy button") { copy() != nil }
+        let frame = try #require(copy()?.accessibilityFrame?())
+        let button = view.host.convert(view.window.convertFromScreen(frame), from: nil)
+        try view.clickMessage(CGPoint(x: button.midX, y: button.midY))
+        try await view.wait(for: "first prompt only") { board.string(forType: .string) == "Read part 1" }
+        try click(-0.5)
+        try await view.wait(for: "closed first prompt") { copy() == nil }
+        #expect(scroll.contentView.bounds.minY == 0)
+    }
+
     @Test(arguments: [true, false], [true, false]) @MainActor
     func messageClicksToggleOnceInScrollingReaders(compact: Bool, tracking: Bool) async throws {
         let messages = [ChatMessage(id: "u", role: .user, text: "Previous request"),
@@ -76,29 +206,23 @@ private struct TrackingText: NSViewRepresentable {
         defer { view.close() }
         let area = try #require(view.views(ChatMessageHitArea.Area.self).first)
         let point = CGPoint(x: 42, y: 22)
-        func settle() async throws {
-            @MainActor final class Turn { var finished = false }
-            let turn = Turn()
-            RunLoop.main.perform(inModes: [.default]) {
-                MainActor.assumeIsolated { turn.finished = true }
-            }
-            try await view.wait(for: "end of native mouse tracking") { turn.finished }
-        }
+        try view.clickMessage(point, draggingTo: CGPoint(x: 42.25, y: 22))
+        try await settle(view)
         try view.clickMessage(point, draggingTo: CGPoint(x: 100, y: 22))
-        try await settle()
+        try await settle(view)
         try view.clickMessage(point)
         area.messageID = "b"
-        try await settle()
+        try await settle(view)
         try view.clickMessage(point)
         NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: view.window)
-        try await settle()
+        try await settle(view)
         #expect(activations == 0)
         try view.clickMessage(point)
         // A late ordinary delivery of the same release must not double-toggle.
         let up = try #require(view.window.currentEvent)
         try #require(up.type == .leftMouseUp && up.window === view.window)
         NSApplication.shared.sendEvent(up)
-        try await settle()
+        try await settle(view)
         #expect(activations == 1)
     }
 
@@ -124,21 +248,7 @@ private struct TrackingText: NSViewRepresentable {
         let view = HostedView(rows, width: 370, height: 480)
         defer { view.close() }
 
-        // SwiftUI exposes AppKit selectors on its accessibility children,
-        // including those that do not formally conform to NSAccessibility.
-        func buttons(_ id: String) -> [AnyObject] {
-            func collect(_ nodes: [Any]) -> [AnyObject] {
-                nodes.flatMap { node -> [AnyObject] in
-                    let element = node as AnyObject
-                    if element.accessibilityRole?() == .button {
-                        return element.accessibilityIdentifier?() == id ? [element] : []
-                    }
-                    return collect(element.accessibilityChildren?() ?? [])
-                }
-            }
-            view.host.layoutSubtreeIfNeeded()
-            return collect(view.host.accessibilityChildrenInNavigationOrder() ?? [])
-        }
+        func buttons(_ id: String) -> [AnyObject] { self.buttons(id, in: view.host) }
 
         let details = "chat-message-details"
         let expand = "chat-message-expand"

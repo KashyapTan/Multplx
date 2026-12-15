@@ -57,6 +57,9 @@ struct OrbitHomeChat: View {
         .frame(maxWidth: 396)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("orbit-home-chat")
+        // The tray overlaps the native graph. Keep it outside the dock's
+        // accessibility group so only its own bounds take priority there.
+        .chatMessageSurface(compact: true)
     }
 
     @ViewBuilder private func recent(_ main: NativeAgent, writable: Bool) -> some View {
@@ -78,7 +81,9 @@ struct OrbitHomeChat: View {
             .defaultScrollAnchor(.bottom).scrollBounceBehavior(.basedOnSize)
             .frame(height: min(175, recentHeight > 0 ? recentHeight : CGFloat(messages.count * 25)))
             .padding(.horizontal, 13)
-            .chatMessageSurface(compact: true)
+            .transformAnchorPreference(key: ChatTrayAnchor.self, value: .bounds) { item, viewport in
+                item?.viewport = viewport
+            }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("orbit-recent")
         }

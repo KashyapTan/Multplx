@@ -19,6 +19,7 @@ struct ChatTrayAnchor: PreferenceKey {
         let bounds: Anchor<CGRect>
         let trailing: Bool
         let body: AnyView
+        var viewport: Anchor<CGRect>?
     }
 
     static var defaultValue: Item? { nil }
@@ -64,7 +65,8 @@ private struct ChatMessageSurface: ViewModifier {
                 if let anchor, anchor.id == active {
                     GeometryReader { proxy in
                         let row = proxy[anchor.bounds]
-                        if row.intersects(CGRect(origin: .zero, size: proxy.size)) {
+                        let viewport = anchor.viewport.map { proxy[$0] } ?? CGRect(origin: .zero, size: proxy.size)
+                        if row.intersects(viewport) {
                             ChatTrayLayout(row: row, compact: compact, trailing: anchor.trailing) {
                                 anchor.body.id(anchor.id)
                             }
@@ -132,9 +134,17 @@ struct ChatMessageHitArea: NSViewRepresentable {
             func finish(_ up: NSEvent) {
                 guard Area.pressed === self else { return }
                 Area.pressed = nil
+                // Text centers can be fractional while the release lands at
+                // the nearest point. A drag cancels the press before this check.
+                let start = down.locationInWindow
+                let end = up.locationInWindow
+                func matches(_ from: CGFloat, _ to: CGFloat) -> Bool {
+                    from == to || (to == to.rounded() && abs(to - from) <= 0.5)
+                }
                 guard up.type == .leftMouseUp, up.timestamp >= down.timestamp,
-                      up.window === down.window, up.locationInWindow == down.locationInWindow,
-                      let area, area.contains(up) else { return }
+                      up.window === down.window,
+                      matches(start.x, end.x), matches(start.y, end.y),
+                      let area, area.contains(down), area.contains(up) else { return }
                 area.action?()
             }
         }
