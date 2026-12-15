@@ -433,14 +433,19 @@ impl Peer {
             "investigate" => self.waiting = Some("finish-leaf"),
             "question" => self.ask_date(),
             "progress-then-question" => self.update("first", "Checked dependencies"),
-            "permission" => {
+            "permission" | "cancel-permission" => {
+                let negative = if self.text == "cancel-permission" {
+                    "cancel"
+                } else {
+                    "decline"
+                };
                 self.command("item/started", "inProgress");
                 println!(
                     "{}",
                     json!({"id":"approval","method":"item/commandExecution/requestApproval",
                     "params":{"threadId":self.session,"turnId":self.turn,"itemId":"cmd1",
                     "command":"echo fixture","kind":"command","cwd":self.cwd,
-                    "availableDecisions":["accept","decline"]}})
+                    "availableDecisions":["accept",negative]}})
                 );
             }
             _ => self.finish("completed"),
@@ -510,7 +515,11 @@ impl Peer {
                     "declined"
                 },
             );
-            self.finish("completed");
+            self.finish(if decision == "cancel" {
+                "interrupted"
+            } else {
+                "completed"
+            });
             return;
         }
         let call = self.call.take().unwrap();

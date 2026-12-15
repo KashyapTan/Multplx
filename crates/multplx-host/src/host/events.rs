@@ -38,6 +38,8 @@ struct Turn {
     origin: Target,
     parent: Option<String>,
     stage: Stage,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    denied: bool,
     observed_ns: u64,
 }
 
@@ -83,7 +85,7 @@ impl History {
             .or_insert(author);
     }
 
-    pub(super) fn turn(&mut self, t: &Target, parent: Option<&str>, stage: Stage) {
+    pub(super) fn turn(&mut self, t: &Target, parent: Option<&str>, stage: Stage, denied: bool) {
         let phase = match stage {
             Stage::Started => "start",
             Stage::Settled(_) => "end",
@@ -93,6 +95,7 @@ impl History {
             origin: t.clone(),
             parent: parent.map(str::to_owned),
             stage,
+            denied,
             observed_ns: observed_ns(),
         });
     }

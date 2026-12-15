@@ -163,6 +163,8 @@ pub enum Event {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
     Completed,
+    /// Turn interrupted after an acknowledged human denial of this command.
+    PermissionDenied,
     Interrupted,
     Failed,
 }

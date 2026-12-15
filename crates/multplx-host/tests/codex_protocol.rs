@@ -1296,3 +1296,106 @@ fn reviewed_resume_requires_the_original_account_and_an_advertised_default() {
         assert!(p.sent.iter().all(|m| m["method"] != "thread/resume"));
     }
 }
+
+#[test]
+fn cancellation_requires_matching_acknowledgement_decline_and_interruption() {
+    for case in [
+        "confirmed",
+        "other-request",
+        "missing-ack",
+        "other-item",
+        "ran",
+        "stop",
+        "allow",
+        "failed",
+        "completed",
+        "unsettled",
+    ] {
+        let mut p = Peer::active();
+        let mut command = json!({"threadId":"thread","turnId":"t","item":{"id":"cmd",
+            "type":"commandExecution","status":"inProgress"}});
+        if case == "confirmed" {
+            // An earlier one-time approval must have no bearing on the
+            // independently scoped denial or the final interruption.
+            let mut prior = command.clone();
+            prior["item"]["id"] = json!("first");
+            p.notify("item/started", prior.clone()).unwrap();
+            p.apply(request(json!(5), "item/commandExecution/requestApproval",
+                json!({"command":"echo first","itemId":"first","cwd":"/checkout","availableDecisions":["accept","cancel"]}))).unwrap();
+            p.apply(Input::Decide {
+                id: "n5".into(),
+                allow: true,
+            })
+            .unwrap();
+            assert_eq!(p.current()["result"]["decision"], "accept");
+            p.notify(
+                "serverRequest/resolved",
+                json!({"threadId":"thread","requestId":5}),
+            )
+            .unwrap();
+            prior["item"]["status"] = json!("completed");
+            prior["item"]["exitCode"] = json!(0);
+            p.notify("item/completed", prior).unwrap();
+        }
+        if case == "other-item" {
+            command["item"]["id"] = json!("another");
+        }
+        p.notify("item/started", command.clone()).unwrap();
+        p.apply(approval()).unwrap();
+        p.apply(Input::Decide {
+            id: "n0".into(),
+            allow: case == "allow",
+        })
+        .unwrap();
+        assert_eq!(
+            p.current()["result"]["decision"],
+            if case == "allow" { "accept" } else { "cancel" }
+        );
+        if case != "missing-ack" {
+            p.notify(
+                "serverRequest/resolved",
+                json!({"threadId":"thread","requestId":if case == "other-request" {1} else {0}}),
+            )
+            .unwrap();
+        }
+        if case == "stop" {
+            p.apply(stop()).unwrap();
+            p.result(json!({})).unwrap();
+        }
+        command["item"]["status"] = json!("declined");
+        if case == "ran" {
+            command["item"]["exitCode"] = json!(0);
+        }
+        p.notify("item/completed", command).unwrap();
+        let status = match case {
+            "completed" | "failed" => case,
+            _ => "interrupted",
+        };
+        p.notify(
+            "turn/completed",
+            json!({"threadId":"thread","turn":{"id":"t","status":status}}),
+        )
+        .unwrap();
+        p.until("thread/backgroundTerminals/list");
+        assert!(!p.events.iter().any(|e| matches!(e, Event::Ended { .. })));
+        if case == "unsettled" {
+            assert!(p.result(json!({"data":[{"id":"unknown"}]})).is_err());
+            continue;
+        }
+        p.result(empty()).unwrap();
+        let expected = match case {
+            "confirmed" => End::PermissionDenied,
+            "completed" => End::Completed,
+            "failed" => End::Failed,
+            _ => End::Interrupted,
+        };
+        assert_eq!(
+            p.events.last(),
+            Some(&Event::Ended {
+                turn: "t".into(),
+                status: expected
+            }),
+            "{case}"
+        );
+    }
+}

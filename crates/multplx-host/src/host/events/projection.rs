@@ -41,6 +41,10 @@ impl State {
                     Stage::Settled(None) => ("not_submitted", "Turn ended before submission"),
                     Stage::Settled(Some(Outcome::Completed)) => ("completed", "Turn completed"),
                     Stage::Settled(Some(Outcome::Failed)) => ("failed", "Turn failed"),
+                    Stage::Settled(Some(Outcome::Interrupted)) if t.denied => (
+                        "interrupted",
+                        "Command denied. Codex ended the turn without running it.",
+                    ),
                     Stage::Settled(Some(Outcome::Interrupted)) => {
                         ("interrupted", "Turn interrupted")
                     }

@@ -77,6 +77,7 @@ pub enum TurnEvent {
         reason: String,
     },
     Unblocked,
+    PermissionDenied,
     Uncertain {
         reason: String,
     },
@@ -123,6 +124,8 @@ pub struct ActiveTurn {
     mode: Mode,
     revision: u64,
     stopping: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    permission_denied: bool,
     interrupt_issued: bool,
     owner_lost: bool,
     blocked: Option<String>,
@@ -132,6 +135,10 @@ pub struct ActiveTurn {
 }
 
 impl ActiveTurn {
+    pub(crate) fn denied(&self) -> bool {
+        !self.stopping && self.permission_denied && self.terminal == Some(Outcome::Interrupted)
+    }
+
     fn interrupt(&mut self) -> Option<QueueEffect> {
         if !self.stopping
             || self.interrupt_issued
@@ -560,6 +567,7 @@ impl QueueState {
             revision: p.revision,
             mode: p.mode,
             stopping: false,
+            permission_denied: false,
             interrupt_issued: false,
             owner_lost: false,
             blocked: None,
@@ -601,6 +609,7 @@ impl QueueState {
             }
             Blocked { reason } => a.blocked = Some(reason),
             Unblocked => a.blocked = None,
+            PermissionDenied => a.permission_denied = true,
             Uncertain { reason } => a.uncertain = Some(reason),
             Terminal { outcome } => {
                 if a.terminal.is_some_and(|old| old != outcome) {
@@ -628,11 +637,19 @@ impl QueueState {
                     return Ok(None);
                 }
                 let stopping = a.stopping;
+                let denied = a.denied();
                 self.active = None;
                 if outcome == Outcome::Failed {
                     self.pause(true, "Turn failed. Check the result before resuming");
                 } else if outcome == Outcome::Interrupted && !stopping {
-                    self.pause(false, "Turn interrupted unexpectedly");
+                    self.pause(
+                        false,
+                        if denied {
+                            "Command denied. Codex ended the turn without running it."
+                        } else {
+                            "Turn interrupted unexpectedly"
+                        },
+                    );
                 }
             }
             NotSubmitted { reason } => {

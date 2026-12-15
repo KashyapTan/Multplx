@@ -84,6 +84,13 @@ impl Adapter {
         }
         self.end = Some(match text(&t["status"])? {
             "completed" => End::Completed,
+            "interrupted"
+                if self.phase == Phase::Active
+                    && t["error"].is_null()
+                    && self.denial_confirmed() =>
+            {
+                End::PermissionDenied
+            }
             "interrupted" => End::Interrupted,
             "failed" => End::Failed,
             _ => return Err(Error::Uncertain),
@@ -268,6 +275,14 @@ impl Adapter {
                     ))
                 {
                     return Err(Error::Uncertain);
+                }
+                if !active
+                    && kind == "commandExecution"
+                    && v["status"] == "declined"
+                    && v["processId"].is_null()
+                    && v["exitCode"].is_null()
+                {
+                    self.command_declined(&id);
                 }
                 let mut out = if kind == "fileChange" {
                     self.file_change(&id, active.then_some(&v["changes"]))

@@ -8,12 +8,20 @@ pub(super) struct Requests {
     calls: BTreeMap<String, Value>,
     permissions: BTreeMap<String, Pending>,
     files: BTreeMap<String, patch::Preview>,
+    cancellations: BTreeMap<String, Cancellation>,
+}
+
+struct Cancellation {
+    item: String,
+    resolved: bool,
+    declined: bool,
 }
 
 struct Pending {
     id: Value,
     negative: &'static str,
     file: Option<String>,
+    command: Option<String>,
 }
 
 fn reply(id: &Value, result: Value) -> Output {
@@ -162,6 +170,7 @@ impl Adapter {
                         } else {
                             "cancel"
                         },
+                        command: command.then(|| item.clone()),
                         file: (!command).then_some(item),
                     },
                 );
@@ -197,6 +206,25 @@ impl Adapter {
             .permissions
             .remove(permission)
             .ok_or(Error::Stale)?;
+        // Both supported pins can offer cancel as the only negative
+        // response. The choice alone is not proof that Codex declined it.
+        if !allow
+            && pending.negative == "cancel"
+            && let Some(item) = pending.command
+            && self
+                .tools
+                .get(&item)
+                .is_some_and(|kind| kind == "commandExecution")
+        {
+            self.requests.cancellations.insert(
+                permission.into(),
+                Cancellation {
+                    item,
+                    resolved: false,
+                    declined: false,
+                },
+            );
+        }
         if allow
             && let Some(file) = pending.file
             && !self
@@ -222,6 +250,9 @@ impl Adapter {
             return Err(Error::Stale);
         }
         let id = rpc_key(&p["requestId"])?;
+        if let Some(cancel) = self.requests.cancellations.get_mut(&id) {
+            cancel.resolved = true;
+        }
         if self.requests.permissions.remove(&id).is_some() {
             return Ok(vec![event(Event::Resolved(id))]);
         }
@@ -229,6 +260,22 @@ impl Adapter {
             return Err(Error::Uncertain);
         }
         Ok(vec![])
+    }
+    pub(super) fn command_declined(&mut self, item: &str) {
+        for cancel in self
+            .requests
+            .cancellations
+            .values_mut()
+            .filter(|c| c.item == item)
+        {
+            cancel.declined = true;
+        }
+    }
+    pub(super) fn denial_confirmed(&self) -> bool {
+        self.requests
+            .cancellations
+            .values()
+            .any(|c| c.resolved && c.declined)
     }
     pub(super) fn settled(&self) -> bool {
         self.requests.calls.is_empty()

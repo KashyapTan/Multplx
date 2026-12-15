@@ -996,3 +996,76 @@ fn fresh_nested_defaults_and_a_single_wake_after_verification() {
     host.quit();
     lab.no_children();
 }
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn verified_command_denial_pauses_worker_and_informs_parent_without_a_turn() {
+    let lab = Lab::new();
+    let path = project(&lab);
+    let mut host = lab.connected();
+    host.main(json!({"op":"add_project","path":path}));
+    let id = host.read("snapshot")["projects"][0]["id"].clone();
+    host.main(
+        json!({"op":"batch","items":[{"id":"writer","name":"Writer","role":"implementer",
+        "text":"cancel-permission","project_id":id,"provider":"codex","model":"fixture"}]}),
+    );
+    let waiting = host.until(|s| s["questions"][0]["kind"] == "permission");
+    let q = &waiting["questions"][0];
+    let target = &q["target"];
+    assert_eq!(target, &agent(&waiting, "writer")["target"]);
+    host.accept(json!({"op":"send","mode":"queue","target":target,"text":"queued draft"}));
+    let decision = json!({"op":"decide","question_id":q["id"],"target":target,"allow":false});
+    host.accept(decision.clone());
+    let stopped = host.until(|s| agent(s, "writer")["state"] == "interrupted");
+    host.reject(decision);
+    lab.no_children();
+    host.quit();
+    let mut next = lab.launch();
+    let recovered = next.read("hello");
+    for snapshot in [&stopped, &recovered] {
+        let worker = agent(snapshot, "writer");
+        assert_eq!(worker["state"], "interrupted");
+        assert_eq!(
+            worker["reason"],
+            "Command denied. Codex ended the turn without running it."
+        );
+        assert_eq!(worker["paused"], true);
+        assert_eq!(worker["queue"].as_array().unwrap().len(), 1);
+        assert_eq!(worker["queue"][0]["text"], "queued draft");
+        assert_eq!(worker["target"]["session_id"], target["session_id"]);
+        assert!(worker["target"]["turn_id"].is_null());
+        assert_eq!(snapshot["questions"], json!([]));
+        let parent = agent(snapshot, "main");
+        assert_eq!(parent["state"], "idle");
+        assert_eq!(parent["queue"], json!([]));
+        assert_eq!(parent["messages"].as_array().unwrap().iter().filter(|m|
+            m["role"] == "system" && m["status"] == "interrupted" &&
+            m["text"] == "Command denied for Writer. Codex ended the turn without running it. The queue is paused."
+        ).count(), 1);
+    }
+    let slots = next.ask(json!({"op":"settings","target":main_target(&recovered),
+        "action":{"kind":"concurrency"}}));
+    assert_eq!(slots["value"]["active"], 0);
+    let page =
+        next.ask(json!({"op":"read_events","target":main_target(&recovered),"scoped":false}));
+    assert!(
+        page["page"]["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["status"] == "interrupted"
+                && e["origin"] == *target
+                && e["text"] == agent(&recovered, "writer")["reason"])
+    );
+    next.quit();
+    lab.no_children();
+    assert_eq!(lab.inputs(), ["cancel-permission"]);
+    assert_eq!(
+        lab.events()
+            .iter()
+            .filter(|e| e["event"] == "permission")
+            .map(|e| e["data"].clone())
+            .collect::<Vec<_>>(),
+        [json!("cancel")]
+    );
+}

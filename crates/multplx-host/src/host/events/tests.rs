@@ -632,8 +632,8 @@ fn turn_observations_and_issue_provenance_are_facts_without_ancestor_wakes() {
             execution_id: format!("observed-{i}"),
             ..main.clone()
         };
-        state.history.turn(&observed, None, stage);
-        state.history.turn(&observed, None, stage);
+        state.history.turn(&observed, None, stage, false);
+        state.history.turn(&observed, None, stage, false);
     }
     assert_eq!(old, state.tree.facts().count());
     state

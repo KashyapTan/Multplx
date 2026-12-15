@@ -126,7 +126,11 @@ impl State {
     pub(super) fn fence(&mut self) -> Result<(), String> {
         for chat in self.chats.values_mut() {
             let t = &chat.agent.target;
-            if chat.queue.active().is_some() || !chat.queue.items().is_empty() {
+            // A settled, paused queue is already fenced. A synthetic Stop on
+            // quit would replace its saved reason, including a verified denial.
+            if chat.queue.active().is_some()
+                || (!chat.queue.paused() && !chat.queue.items().is_empty())
+            {
                 chat.queue.apply(
                     &format!("quit:{}", t.owner_id),
                     QueueCommand::Stop {
@@ -187,6 +191,7 @@ impl State {
             chat.exits.insert(target.execution_id.clone(), exit);
         }
         let failed = state.failure.unwrap_or_default();
+        let mut denied = false;
         if !state.submitted {
             chat.observe(TurnEvent::NotSubmitted {
                 reason: if failed.is_empty() {
@@ -202,7 +207,9 @@ impl State {
         {
             // Completed tool rows may sit between a submitted message and
             // its final text. The reservation, not row status, bounds the turn.
-            let message_id = &chat.queue.active().ok_or("No reservation")?.message.id;
+            let active = chat.queue.active().ok_or("No reservation")?;
+            denied = active.denied();
+            let message_id = &active.message.id;
             let first = chat
                 .agent
                 .messages
@@ -237,7 +244,25 @@ impl State {
         }
         // Publish the parent's continuation in the same commit as releasing
         // this reservation. No active child may wake an idle parent early.
-        if let Some(report) = state.completion {
+        if denied {
+            // Record the denial on the exact parent's transcript, without
+            // enqueuing a wake, retry, or successful report for the worker.
+            if let Some(parent) = self.tree.parent(target)?.cloned() {
+                let name = &self.chats[&target.conversation_id].agent.name;
+                let text = format!(
+                    "Command denied for {name}. Codex ended the turn without running it. The queue is paused."
+                );
+                self.chat(&parent)?.agent.messages.push(Message {
+                    timestamp_ms: Some(now()),
+                    actual_model: None,
+                    id: format!("{}:denied", target.execution_id),
+                    role: "system".into(),
+                    status: "interrupted".into(),
+                    text,
+                    attachments: vec![],
+                });
+            }
+        } else if let Some(report) = state.completion {
             self.settle_completion(target, report, state.terminal == Some(Outcome::Completed))?;
         }
         let chat = self.chat(target)?;
@@ -264,6 +289,7 @@ impl State {
             } else {
                 None
             }),
+            denied,
         );
         Ok(())
     }
@@ -730,6 +756,7 @@ impl Host {
                             &state.chats[MAIN].agent.target,
                             None,
                             events::Stage::Started,
+                            false,
                         );
                     } else {
                         state.tree.startup(
@@ -807,10 +834,13 @@ impl Host {
                     }
                     let outcome = match status {
                         End::Completed => Outcome::Completed,
-                        End::Interrupted => Outcome::Interrupted,
+                        End::Interrupted | End::PermissionDenied => Outcome::Interrupted,
                         End::Failed => Outcome::Failed,
                     };
                     let chat = state.chat(&target)?;
+                    if status == End::PermissionDenied {
+                        chat.observe(TurnEvent::PermissionDenied)?;
+                    }
                     chat.observe(TurnEvent::Terminal { outcome })?;
                     chat.record()?.terminal = Some(outcome);
                 }
