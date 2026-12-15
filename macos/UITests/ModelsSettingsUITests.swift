@@ -69,31 +69,37 @@ extension MultplxUITests {
         let retry = window.buttons.matching(identifier: "chat-connect")
             .matching(NSPredicate(format: "label == %@ OR title == %@", "Start again", "Start again")).element
         let editor = element("chat-composer", app)
-        func checkBrowserStep() {
+        func checkBrowserStep() throws {
             // Cancel also exists while the copy is being verified. Wait for
             // the actual sign-in handoff and check that it has not auto-opened.
-            XCTAssertTrue(browser.existsOrWait(timeout: 8))
+            try requireSetup(browser.existsOrWait(timeout: 8), "Missing sign-in handoff")
             XCTAssertEqual(browser.label.isEmpty ? browser.title : browser.label, "Open auth.openai.com")
             XCTAssertTrue(browser.isEnabled)
             XCTAssertTrue(cancel.isEnabled)
             XCTAssertEqual(cancel.label.isEmpty ? cancel.title : cancel.label, "Cancel sign-in")
             XCTAssertFalse(window.buttons["provider-setup-later"].exists)
             XCTAssertFalse(window.sheets.firstMatch.exists)
-            XCTAssertFalse(window.descendants(matching: .any).matching(NSPredicate(
-                format: "label CONTAINS %@ OR value CONTAINS %@", "fixture-only", "fixture-only"
-            )).firstMatch.exists)
+            // Inspect the complete window locally. A remote CONTAINS predicate
+            // on mixed AX value types can stall the entire automation session.
+            func exposesSignInState(_ node: any XCUIElementSnapshot) -> Bool {
+                let fields = [node.label, node.title, node.value as? String]
+                return fields.contains { $0?.contains("fixture-only") == true }
+                    || node.children.contains(where: exposesSignInState)
+            }
+            let snapshot = try window.snapshot()
+            try requireSetup(!exposesSignInState(snapshot), "Sign-in state exposed in the workspace")
         }
         try chooseExistingCodex(app)
         try await waitForEvent("account/login/start")
-        checkBrowserStep()
+        try checkBrowserStep()
         XCTAssertTrue(welcome.exists)
         XCTAssertTrue(setup.exists)
         cancel.click()
         try await waitForEvent("account/login/cancel")
-        let cancelled = window.descendants(matching: .any).matching(NSPredicate(
-            format: "label == %@ OR value == %@", "Connection cancelled.", "Connection cancelled."
-        )).firstMatch
-        XCTAssertTrue(cancelled.existsOrWait(timeout: 8))
+        let cancelled = window.staticTexts.matching(identifier: "provider-setup-status")
+            .matching(NSPredicate(format: "label == %@ OR value == %@",
+                                  "Connection cancelled.", "Connection cancelled.")).firstMatch
+        try requireSetup(cancelled.existsOrWait(timeout: 8), "Cancellation was not confirmed")
         XCTAssertTrue(welcome.exists)
         XCTAssertFalse(browser.exists)
         XCTAssertFalse(cancel.exists)
@@ -107,7 +113,7 @@ extension MultplxUITests {
         let startAgain = try XCTUnwrap(retry.existsOrWait(timeout: 5) && retry.isEnabled ? retry : nil)
         startAgain.click()
         try await waitForEvent("account/login/start", count: 2)
-        checkBrowserStep()
+        try checkBrowserStep()
         XCTAssertFalse(welcome.exists)
         XCTAssertEqual(editor.value as? String, "Not yet sent")
         XCTAssertFalse(button("chat-composer-send", app).isEnabled)

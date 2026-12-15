@@ -434,19 +434,32 @@ extension MultplxUITests {
     @MainActor @objc
     func testUnavailableWorkspaceRejectsSendAndExplainsRecovery() async throws {
         let app = try await launch(profile: "conflict")
-        button("workspace-setup", app).click()
-        button("settings-panels-top-left", app).click()
-        XCTAssertTrue(app.staticTexts["Workspace offline"].waitForExistence(timeout: 8))
+        let window = app.windows["Multplx"]
+        // The conflict fixture skips the welcome screen. Wait for the failed
+        // workspace handshake before interacting with the header.
+        let retry = window.buttons["Retry"]
+        try requireSetup(retry.existsOrWait(timeout: 18), "Missing workspace recovery action")
+        let gear = window.buttons["workspace-setup"]
+        try requireSetup(gear.wait(for: \.isHittable, toEqual: true, timeout: 8), "Workspace settings unavailable")
+        gear.click()
+        let sheet = window.sheets.firstMatch
+        let workspace = sheet.buttons["settings-panels-top-left"]
+        try requireSetup(workspace.existsOrWait(timeout: 8), "Missing Workspace settings section")
+        workspace.click()
+        try requireSetup(sheet.staticTexts["Workspace offline"].waitForExistence(timeout: 8), "Missing offline status")
         XCTAssertFalse(element("workspace-first-setup", app).exists)
         XCTAssertFalse(app.buttons["provider-open-login"].exists)
-        button("settings-models", app).click()
-        let check = app.windows["Multplx"].sheets.buttons["provider-check-again"]
-        XCTAssertTrue(check.existsOrWait(timeout: 8))
+        let models = sheet.buttons["settings-models"]
+        try requireSetup(models.existsOrWait(timeout: 8), "Missing Models settings section")
+        models.click()
+        let check = sheet.buttons["provider-check-again"]
+        try requireSetup(check.existsOrWait(timeout: 8), "Missing provider recovery action")
         XCTAssertEqual(check.label.isEmpty ? check.title : check.label, "Check again")
         XCTAssertFalse(app.buttons["provider-open-login"].exists)
         XCTAssertFalse(element("provider-choose-existing", app).exists)
         XCTAssertFalse(app.buttons["models-provider-codex"].exists && app.buttons["models-provider-codex"].isEnabled)
-        app.windows["Multplx"].sheets.firstMatch.buttons["Done"].click()
+        sheet.buttons["Done"].click()
+        try requireSetup(sheet.waitForNonExistence(timeout: 5), "Settings remained open")
         XCTAssertFalse(app.buttons["chat-composer-send"].exists && app.buttons["chat-composer-send"].isEnabled)
         noAgentTerminal(app)
         let log = try await peer()
