@@ -17,11 +17,20 @@ private struct DraftProbe: View {
 /// gesture and the underlying message bounds to the real hosted window.
 private struct TrackingText: NSViewRepresentable {
     final class TrackingView: NSView {
+        var releases = [NSEvent]()
+        var drags = [NSEvent]()
+        var selecting = false
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         override func mouseDown(with event: NSEvent) {
+            // The delayed first drag is already queued by AppKit and precedes the synthetic up.
+            if selecting, let drag = window?.nextEvent(matching: .leftMouseDragged, until: .distantPast,
+                                                       inMode: .eventTracking, dequeue: true) {
+                drags.append(drag)
+            }
             while let next = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp],
                                                until: .distantPast, inMode: .eventTracking, dequeue: true) {
-                if next.type == .leftMouseUp { break }
+                if next.type == .leftMouseUp { releases.append(next); break }
+                drags.append(next)
             }
         }
     }
@@ -164,13 +173,23 @@ private struct TrackingText: NSViewRepresentable {
 
     @Test(arguments: [true, false], [true, false]) @MainActor
     func messageClicksToggleOnceInScrollingReaders(compact: Bool, tracking: Bool) async throws {
+        try await PromptTrackingLoop().run { try await clickBothMessages(compact: compact, tracking: tracking) }
+    }
+
+    @MainActor private func clickBothMessages(compact: Bool, tracking: Bool) async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
         let messages = [ChatMessage(id: "u", role: .user, text: "Previous request"),
                         ChatMessage(id: "a", role: .assistant, text: "Received: Previous request")]
         let rows = ScrollView {
             VStack(alignment: .leading, spacing: compact ? 3 : 20) {
                 ForEach(ChatMessageGroup.rows(messages)) { group in
-                    ChatMessageView(group: group, assistant: "Orchestrator",
-                                    openConversation: compact ? {} : nil, homeStrip: compact) { EmptyView() }
+                    ChatMessageView(group: group, assistant: "Orchestrator", pasteboard: board,
+                                    openConversation: compact ? {} : nil, homeStrip: compact) {
+                        ChatMessageActions(message: group.first, unavailable: nil) { _ in
+                            Issue.record("Unexpected replay")
+                        }
+                    }
                 }
             }
             .overlay { if tracking { TrackingText() } }
@@ -179,6 +198,7 @@ private struct TrackingText: NSViewRepresentable {
         .frame(height: compact ? 45 : 400)
         .chatMessageSurface(compact: compact)
         .frame(width: 940, height: 530)
+        .environment(\.accessibilityEnabled, true)
         let view = HostedView(rows, width: 940, height: 530)
         defer { view.close() }
         func areas() -> [ChatMessageHitArea.Area] { view.views(ChatMessageHitArea.Area.self) }
@@ -190,26 +210,46 @@ private struct TrackingText: NSViewRepresentable {
             // The compact reply extends past the text. Check both regions.
             let text = CGPoint(x: min(frame.minX + 45, frame.midX), y: frame.midY)
             let close = CGPoint(x: frame.midX, y: frame.midY)
+            let native = view.views(TrackingText.TrackingView.self).first
+            let previous = native?.releases.count ?? 0
             try view.clickMessage(text)
-            if tracking { #expect(view.window.currentEvent?.type == .leftMouseUp) }
+            if tracking { #expect(native?.releases.count == previous + 1) }
             try await view.wait(for: "selected message tray", until: hasTray)
+            let copy = try #require(buttons("chat-message-copy", in: view.host).first?.accessibilityFrame?())
+            let rect = view.host.convert(view.window.convertFromScreen(copy), from: nil)
+            #expect(buttons("chat-message-edit", in: view.host).count == (message.role == .user ? 1 : 0))
+            try view.clickMessage(CGPoint(x: rect.midX, y: rect.midY))
+            try await view.wait(for: "exact message copied") { board.string(forType: .string) == message.text }
             try view.clickMessage(close)
             try await view.wait(for: "tray dismissed") { !hasTray() }
         }
     }
 
     @Test @MainActor func consumedReleaseCannotActivateAfterCancellationOrDrag() async throws {
+        try await PromptTrackingLoop().run { try await cancelTrackingPress() }
+    }
+
+    @MainActor private func cancelTrackingPress() async throws {
         var activations = 0
         let view = HostedView(TrackingText().background(ChatMessageHitArea(messageID: "a") {
             activations += 1
         }), width: 180, height: 50)
         defer { view.close() }
         let area = try #require(view.views(ChatMessageHitArea.Area.self).first)
+        let native = try #require(view.views(TrackingText.TrackingView.self).first)
         let point = CGPoint(x: 42, y: 22)
+        native.selecting = true
         try view.clickMessage(point, draggingTo: CGPoint(x: 42.25, y: 22))
         try await settle(view)
         try view.clickMessage(point, draggingTo: CGPoint(x: 100, y: 22))
         try await settle(view)
+        #expect(native.drags.map(\.locationInWindow.x) == [42.25, 100])
+        #expect(native.releases.count == 2)
+        native.selecting = false
+        try view.clickMessage(point)
+        area.available = false
+        try await settle(view)
+        area.available = true
         try view.clickMessage(point)
         area.messageID = "b"
         try await settle(view)
@@ -219,7 +259,7 @@ private struct TrackingText: NSViewRepresentable {
         #expect(activations == 0)
         try view.clickMessage(point)
         // A late ordinary delivery of the same release must not double-toggle.
-        let up = try #require(view.window.currentEvent)
+        let up = try #require(native.releases.last)
         try #require(up.type == .leftMouseUp && up.window === view.window)
         NSApplication.shared.sendEvent(up)
         try await settle(view)

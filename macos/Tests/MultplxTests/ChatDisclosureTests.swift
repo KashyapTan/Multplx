@@ -13,7 +13,7 @@ private final class RowFrames {
 /// event. In SwiftPM that loop normally drives async main, so a stop can
 /// exit the helper before Swift Testing writes its results. Keep this
 /// gesture on the original test task and give it a local loop to stop.
-@MainActor private final class PromptTrackingLoop {
+@MainActor final class PromptTrackingLoop {
     private var drained: CheckedContinuation<Void, Never>?
 
     func run(_ interaction: () async throws -> Void) async throws {

@@ -180,7 +180,12 @@ struct ChatMessageView<Actions: View>: View {
         }
     }
 
-    private func toggle() { active.wrappedValue = details ? nil : message.id }
+    private func toggle() {
+        #if MULTPLX_UI_TESTS
+        ChatClickDiagnostics.record(details ? .closed : .committed)
+        #endif
+        active.wrappedValue = details ? nil : message.id
+    }
 
     /// Keep the click target on the message, separate from prompt expansion.
     private func messageText<Content: View>(@ViewBuilder content: () -> Content) -> some View {
@@ -190,6 +195,9 @@ struct ChatMessageView<Actions: View>: View {
         return content()
             .textSelection(.enabled)
             .environment(\.openURL, OpenURLAction { url in
+                #if MULTPLX_UI_TESTS
+                ChatClickDiagnostics.record(.linked)
+                #endif
                 lastLink = .now
                 active.wrappedValue = nil
                 openURL(url)

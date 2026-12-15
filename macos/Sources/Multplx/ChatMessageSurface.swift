@@ -69,6 +69,10 @@ private struct ChatMessageSurface: ViewModifier {
                         if row.intersects(viewport) {
                             ChatTrayLayout(row: row, compact: compact, trailing: anchor.trailing) {
                                 anchor.body.id(anchor.id)
+                                    #if MULTPLX_UI_TESTS
+                                    .onAppear { ChatClickDiagnostics.record(.shown) }
+                                    .onDisappear { ChatClickDiagnostics.record(.hidden) }
+                                    #endif
                             }
                         }
                     }
@@ -109,72 +113,31 @@ struct ChatMessageHitArea: NSViewRepresentable {
         var available = true {
             didSet { if !available { cancelPress() } }
         }
-        private static let areas = NSHashTable<Area>.weakObjects()
-        private static var monitor: Any?
-        private static var pressed: Press? {
-            didSet { if let oldValue { NotificationCenter.default.removeObserver(oldValue) } }
-        }
-
-        @MainActor private final class Press: NSObject {
-            weak var area: Area?
-            let down: NSEvent
-
-            init(_ area: Area, down: NSEvent) {
-                self.area = area
-                self.down = down
-                super.init()
-                NotificationCenter.default.addObserver(self, selector: #selector(cancel(_:)),
-                                                       name: NSWindow.didResignKeyNotification, object: down.window)
-            }
-
-            @objc private func cancel(_ notification: Notification) {
-                if Area.pressed === self { Area.pressed = nil }
-            }
-
-            func finish(_ up: NSEvent) {
-                guard Area.pressed === self else { return }
-                Area.pressed = nil
-                // Text centers can be fractional while the release lands at
-                // the nearest point. A drag cancels the press before this check.
-                let start = down.locationInWindow
-                let end = up.locationInWindow
-                func matches(_ from: CGFloat, _ to: CGFloat) -> Bool {
-                    from == to || (to == to.rounded() && abs(to - from) <= 0.5)
-                }
-                guard up.type == .leftMouseUp, up.timestamp >= down.timestamp,
-                      up.window === down.window,
-                      matches(start.x, end.x), matches(start.y, end.y),
-                      let area, area.contains(down), area.contains(up) else { return }
-                area.action?()
-            }
-        }
+        private weak var observer: ClickObserver?
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            guard window != nil else { detach(); return }
-            Self.areas.add(self)
-            guard Self.monitor == nil else { return }
-            Self.monitor = NSEvent.addLocalMonitorForEvents(
-                matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
-            ) { event in
-                Self.track(event)
-                return event
-            }
+            guard let root = window?.contentView else { detach(); return }
+            if observer?.view === root { return }
+            detach()
+            let click = root.gestureRecognizers.compactMap { $0 as? ClickObserver }.first ?? ClickObserver()
+            if click.view == nil { click.install(on: root) }
+            observer = click
+            click.areas.add(self)
         }
 
         private func cancelPress() {
-            if Self.pressed?.area === self { Self.pressed = nil }
+            if observer?.press?.area === self { observer?.invalidate() }
         }
 
         func detach() {
+            guard let observer else { return }
             cancelPress()
-            Self.areas.remove(self)
-            if Self.areas.allObjects.isEmpty, let monitor = Self.monitor {
-                NSEvent.removeMonitor(monitor)
-                Self.monitor = nil
-            }
+            observer.areas.remove(self)
+            if observer.areas.count == 0 { observer.uninstall() }
+            self.observer = nil
         }
 
         private func contains(_ event: NSEvent) -> Bool {
@@ -183,32 +146,137 @@ struct ChatMessageHitArea: NSViewRepresentable {
             return bounds.intersection(visibleRect).contains(convert(event.locationInWindow, from: nil))
         }
 
-        private static func track(_ event: NSEvent) {
-            switch event.type {
-            case .leftMouseDown:
-                pressed = nil
-                guard event.clickCount == 1,
-                      event.modifierFlags.intersection([.shift, .control, .command, .option]).isEmpty else { return }
-                let hits = areas.allObjects.filter { $0.contains(event) }
-                // The tray registers a non-actionable area, protecting the row under it.
-                guard hits.count == 1, let area = hits.first, area.action != nil else { return }
-                let press = Press(area, down: event)
-                pressed = press
-                // Selectable text can take mouse-up inside mouseDown using nextEvent.
-                // That release becomes the window's current event without passing
-                // through local monitors. Check once after native tracking exits.
-                RunLoop.main.perform(inModes: [.default, .modalPanel]) { [weak press] in
-                    MainActor.assumeIsolated {
-                        guard let press, let up = press.area?.window?.currentEvent,
-                              up.type == .leftMouseUp, up.timestamp >= press.down.timestamp else { return }
-                        press.finish(up)
-                    }
+        @MainActor private final class Press {
+            weak var area: Area?
+            let down: NSEvent
+
+            init(_ area: Area, down: NSEvent) {
+                self.area = area
+                self.down = down
+            }
+
+            func finish(_ up: NSEvent) {
+                // A system release can round the text center to a whole point.
+                // Even a fractional drag invalidates the press before this check.
+                let start = down.locationInWindow
+                let end = up.locationInWindow
+                func matches(_ from: CGFloat, _ to: CGFloat) -> Bool {
+                    from == to || (to == to.rounded() && abs(to - from) <= 0.5)
                 }
-            case .leftMouseUp:
-                guard let pressed else { return }
-                Task { @MainActor [weak pressed] in pressed?.finish(event) }
-            default:
-                pressed = nil // A drag cancels the pending click.
+                guard up.type == .leftMouseUp, up.timestamp >= down.timestamp,
+                      up.window === down.window, matches(start.x, end.x), matches(start.y, end.y),
+                      let area, area.contains(down), area.contains(up) else {
+                    #if MULTPLX_UI_TESTS
+                    ChatClickDiagnostics.record(.invalidated)
+                    #endif
+                    return
+                }
+                area.action?()
+            }
+        }
+
+        /// Selectable text may take mouse-up inside its mouseDown. Delay the
+        /// original press only on an eligible message. On drag or release we
+        /// always fail recognition so AppKit forwards every event to the text.
+        /// Only observe() dispatches the action, including ordinary clicks on
+        /// SwiftUI content which does not enter native gesture recognition.
+        private final class ClickObserver: NSGestureRecognizer, NSGestureRecognizerDelegate {
+            let areas = NSHashTable<Area>.weakObjects()
+            var press: Press?
+            private var monitor: Any?
+
+            func install(on root: NSView) {
+                delegate = self
+                delaysPrimaryMouseButtonEvents = true
+                root.addGestureRecognizer(self)
+                NotificationCenter.default.addObserver(self, selector: #selector(cancel(_:)),
+                                                       name: NSWindow.didResignKeyNotification, object: root.window)
+                monitor = NSEvent.addLocalMonitorForEvents(
+                    matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
+                ) { [weak self] event in
+                    self?.observe(event)
+                    return event
+                }
+                #if MULTPLX_UI_TESTS
+                ChatClickDiagnostics.record(.installed)
+                #endif
+            }
+
+            func uninstall() {
+                if let monitor { NSEvent.removeMonitor(monitor) }
+                NotificationCenter.default.removeObserver(self)
+                view?.removeGestureRecognizer(self)
+            }
+
+            @objc func cancel(_ notification: Notification) { invalidate() }
+
+            func invalidate() {
+                #if MULTPLX_UI_TESTS
+                if press != nil { ChatClickDiagnostics.record(.invalidated) }
+                #endif
+                press = nil
+            }
+
+            private func target(for event: NSEvent) -> Area? {
+                guard event.clickCount == 1,
+                      event.modifierFlags.intersection([.shift, .control, .command, .option]).isEmpty else { return nil }
+                var hit: Area?
+                for case let area as Area in areas.objectEnumerator() where area.contains(event) {
+                    // A non-actionable tray protects the row beneath it.
+                    guard hit == nil, area.action != nil else { return nil }
+                    hit = area
+                }
+                return hit
+            }
+
+            private func observe(_ event: NSEvent) {
+                guard let window = view?.window, event.window === window else { invalidate(); return }
+                switch event.type {
+                case .leftMouseDown:
+                    invalidate()
+                    if let hit = target(for: event) { press = Press(hit, down: event) }
+                    #if MULTPLX_UI_TESTS
+                    ChatClickDiagnostics.record(press == nil ? .outside : .down)
+                    #endif
+                case .leftMouseUp:
+                    guard let click = press else { return }
+                    #if MULTPLX_UI_TESTS
+                    ChatClickDiagnostics.record(.up)
+                    #endif
+                    Task { @MainActor [weak self, weak click] in
+                        guard let self, let click, self.press === click else { return }
+                        self.press = nil
+                        click.finish(event)
+                    }
+                default:
+                    #if MULTPLX_UI_TESTS
+                    if press != nil { ChatClickDiagnostics.record(.drag) }
+                    #endif
+                    press = nil
+                }
+            }
+
+            func gestureRecognizer(_ recognizer: NSGestureRecognizer, shouldAttemptToRecognizeWith event: NSEvent) -> Bool {
+                event.type == .leftMouseDown && press?.down.timestamp == event.timestamp
+            }
+
+            // AppKit offers a mouse sequence only to recognizers that implement mouseDown.
+            override func mouseDown(with event: NSEvent) {
+                super.mouseDown(with: event)
+                if press == nil { state = .failed }
+                #if MULTPLX_UI_TESTS
+                ChatClickDiagnostics.record(.armed)
+                #endif
+            }
+
+            override func mouseDragged(with event: NSEvent) {
+                super.mouseDragged(with: event)
+                state = .failed
+            }
+
+            override func mouseUp(with event: NSEvent) {
+                super.mouseUp(with: event)
+                state = .failed
             }
         }
     }
