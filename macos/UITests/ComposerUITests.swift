@@ -132,8 +132,7 @@ extension ChatUITests {
         send("existing", in: app, as: "Queue")
         mode("steer", in: app, recipient: "Orchestrator")
         send("replacement", in: app, as: "Steer")
-        let paused = app.staticTexts["Sending paused · Draft retained"]
-        XCTAssertTrue(paused.waitForExistence(timeout: 10))
+        try requireUnconfirmedTurn(in: app)
         XCTAssertTrue(app.buttons["chat-stop"].waitForNonExistence(timeout: 10))
         queue(2, in: app).click()
         XCTAssertTrue(app.staticTexts["replacement"].waitForExistence(timeout: 5))
@@ -147,7 +146,7 @@ extension ChatUITests {
         button("Check again", app).click()
         app.windows["Multplx"].sheets.firstMatch.buttons["Done"].click()
         primary(app)
-        XCTAssertTrue(paused.waitForExistence(timeout: 5))
+        try requireUnconfirmedTurn(in: app, timeout: 5)
         let events = try await observed(["ignore-stop"])
         XCTAssertEqual(events.filter { $0.name == "turn/interrupt" }.count, 1)
         XCTAssertFalse(events.contains { $0.name == "terminal" })
@@ -241,6 +240,18 @@ extension ChatUITests {
 }
 
 extension WorkspaceUITestCase {
+    // An unverified submission must offer recovery, never ordinary resume.
+    // A verified, paused queue exposes the opposite action.
+    @MainActor
+    func requireUnconfirmedTurn(in app: XCUIApplication, timeout: TimeInterval = 10) throws {
+        let recover = app.buttons["chat-recover"]
+        try requireSetup(recover.existsOrWait(timeout: timeout), "Missing conversation recovery")
+        expect(recover, NSPredicate(format: "enabled == true AND label == %@", "Recover conversation…"))
+        XCTAssertTrue(button("chat-check-delivery", app).isEnabled)
+        XCTAssertFalse(app.buttons["chat-resume"].exists)
+        XCTAssertFalse(button("chat-composer-send", app).isEnabled)
+    }
+
     @MainActor
     func createTask(_ text: String, name: String, in app: XCUIApplication,
                     project: String? = nil, role: String? = nil) throws {
@@ -393,7 +404,11 @@ extension ChatUITests {
         try await peer("foreign-queue")
         send("do not replay", in: app)
         try await waitForEvent("thread/queue/list", count: before + 1)
-        XCTAssertTrue(app.staticTexts["Sending paused · Draft retained"].waitForExistence(timeout: 10))
+        let resume = app.buttons["chat-resume"]
+        try requireSetup(resume.existsOrWait(timeout: 10), "Provider queue did not pause")
+        XCTAssertEqual(resume.label, "Resume queue")
+        XCTAssertFalse(app.buttons["chat-recover"].exists)
+        XCTAssertFalse(button("chat-composer-send", app).isEnabled)
         queue(1, in: app).click()
         XCTAssertTrue(app.staticTexts["do not replay"].waitForExistence(timeout: 5))
         button("chat-check-delivery", app).click()

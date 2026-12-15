@@ -16,7 +16,7 @@ final class ChatUITests: WorkspaceUITestCase {
         let compact = chatAppearanceChoice("Compact", in: app)
 
         clickToolbarButton(appearance)
-        app.buttons["settings-messages-square"].click()
+        try clickSetting("settings-messages-square", in: window.sheets.firstMatch)
         XCTAssertTrue(reset.waitForExistence(timeout: 4))
         XCTAssertTrue(wide.waitForExistence(timeout: 4))
         wide.click()
@@ -45,7 +45,7 @@ final class ChatUITests: WorkspaceUITestCase {
         closeSheet(app)
 
         clickToolbarButton(appearance)
-        app.buttons["settings-messages-square"].click()
+        try clickSetting("settings-messages-square", in: window.sheets.firstMatch)
         XCTAssertTrue(compact.waitForExistence(timeout: 4))
         compact.click()
         let increase = app.buttons["Increase chat text size"]
@@ -65,7 +65,7 @@ final class ChatUITests: WorkspaceUITestCase {
         XCTAssertGreaterThan(response.frame.height, defaultTextHeight)
         closeSheet(app)
         clickToolbarButton(appearance)
-        app.buttons["settings-messages-square"].click()
+        try clickSetting("settings-messages-square", in: window.sheets.firstMatch)
         XCTAssertTrue(reset.waitForExistence(timeout: 4))
         XCTAssertEqual(reset.value as? String, "19 points")
         captureChat(app.screenshot(), name: "Chat appearance · persisted reading preferences")
@@ -218,6 +218,19 @@ final class ChatUITests: WorkspaceUITestCase {
     }
 
     @MainActor
+    private func clickSetting(_ action: String, in sheet: XCUIElement) throws {
+        let control = sheet.buttons[action]
+        // At the hosted display height, Chat appearance initially lies below
+        // the scrollable sidebar. Done belongs to the fixed header.
+        if action != "Done" {
+            revealSettingsControl(control, in: sheet, paneAnchor: "settings-models")
+        }
+        try requireSetup(control.existsOrWait(timeout: 5), "Missing settings control")
+        try requireSetup(control.isHittable && sheet.frame.contains(control.frame), "Settings control is clipped")
+        control.click()
+    }
+
+    @MainActor
     private func chatAppearanceChoice(_ title: String, in app: XCUIApplication) -> XCUIElement {
         chatElement("chat-reading-width", in: app.windows["Multplx"].sheets.firstMatch).buttons[title]
     }
@@ -309,12 +322,20 @@ extension ChatUITests {
         XCTAssertTrue(nested.existsOrWait(timeout: 5))
         XCTAssertTrue(nested.label.contains("Reports to scope"))
         let scopeID = String(scope.identifier.dropFirst("orbit-node-".count))
+        try requireSetup(!scopeID.isEmpty, "Missing scope identity")
+        // Native node IDs include both the home and conversation IDs.
+        // XCTest's identifier subscript can abort on this long string.
+        let branch = app.buttons.matching(NSPredicate(format: "identifier == %@", "agent-branch-" + scopeID)).element
         find(app, name: "scope")
-        button("agent-branch-" + scopeID, app).click()
+        try requireSetup(branch.existsOrWait(timeout: 8), "Missing scope branch control")
+        XCTAssertEqual(branch.label, "Collapse branch")
+        branch.click()
         app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
         XCTAssertTrue(nested.waitForNonExistence(timeout: 5))
         app.typeKey("f", modifierFlags: .command)
-        button("agent-branch-" + scopeID, app).click()
+        try requireSetup(branch.existsOrWait(timeout: 8), "Missing collapsed scope branch")
+        XCTAssertEqual(branch.label, "Expand branch")
+        branch.click()
         app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
         XCTAssertTrue(nested.existsOrWait(timeout: 5))
         nested.hover()
@@ -353,7 +374,7 @@ extension ChatUITests {
         XCTAssertFalse(message("Read part 1", in: app).exists)
         primary(app)
         XCTAssertTrue(app.buttons["chat-stop"].waitForNonExistence(timeout: 8))
-        let transcript = app.scrollViews.containing(.any, identifier: "chat-message-assistant").firstMatch
+        let transcript = app.scrollViews.containing(.any, identifier: "chat-message-details").firstMatch
         XCTAssertTrue(transcript.exists)
         transcript.scroll(byDeltaX: 0, deltaY: 1600)
         let first = message("Read part 1", in: app)
@@ -404,11 +425,7 @@ extension ChatUITests {
             let sheet = window.sheets.firstMatch
             XCTAssertTrue(sheet.waitForExistence(timeout: 5))
             for action in ["settings-models", "settings-messages-square", "Done"] {
-                let control = sheet.buttons[action]
-                XCTAssertTrue(control.waitForExistence(timeout: 5))
-                XCTAssertTrue(control.isHittable)
-                XCTAssertTrue(sheet.frame.contains(control.frame))
-                control.click()
+                try clickSetting(action, in: sheet)
             }
             XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
             XCTAssertEqual(editor.value as? String, "Keep\nthis draft")
