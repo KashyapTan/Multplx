@@ -144,7 +144,7 @@ impl Submission {
                 .ok_or("implementation needs a verified worktree")?
                 .head;
             if self.commit.as_ref() != Some(head) {
-                return Err("record the full current checkout HEAD".into());
+                return Err("The commit must match the full current HEAD of the assigned worktree. Return to the starting directory and verify the branch, diff and checks there. If your work is elsewhere, preserve both checkouts and report blocked to your parent with mx_report_status. Never substitute an unrelated HEAD.".into());
             }
             if self.checks.is_empty() {
                 return Err("record checks and outcomes, including unrun checks".into());

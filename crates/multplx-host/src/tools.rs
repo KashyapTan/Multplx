@@ -8,8 +8,8 @@ mod scope;
 
 pub use mcp::{Mcp, McpEvent, mcp_result};
 pub use schema::schemas;
-pub use scope::instructions;
 pub(crate) use scope::outcome_targets;
+pub use scope::{instructions, launch_instructions};
 
 use crate::protocol::{BatchItem, MAX_FRAME_BYTES, Question, Snapshot, Target};
 use scope::Scope;

@@ -58,7 +58,7 @@ pub fn schemas(role: &str) -> Vec<Value> {
         ),
         tool(
             "mx_delegate",
-            "Delegate a batch of managed standing assignments. Use unique task ids and approved projects only. Omit project_id for project-free research. Omit provider and model to use role settings.",
+            "Delegate a batch of managed standing assignments. Use unique task ids and approved projects only. Multplx provides a worktree for each project assignment. Never delegate worktree creation. Omit project_id for project-free research. Omit provider and model to use role settings.",
             object(
                 json!({
                     "items":{"type":"array","minItems":1,"maxItems":128,"items":item}
@@ -137,7 +137,7 @@ pub fn schemas(role: &str) -> Vec<Value> {
         };
         tools.push(tool(
             "mx_record_evidence",
-            "Submit results for owner verification. Reports require inline artifact text. Implementation requires full commit and checks such as 'passed: cargo test'. Limits are in bytes.",
+            "Submit results for owner verification. Reports require inline artifact text. Verify the implementation in the assigned worktree. Supply its full HEAD commit and checks such as 'passed: cargo test'. Limits are in bytes.",
             object(json!({
                 "summary":text(1024),"artifact":text(65536),"commit":text(64),
                 "checks":{"type":"array","minItems":1,"maxItems":32,"items":text(2048)},"limitations":text(4096)

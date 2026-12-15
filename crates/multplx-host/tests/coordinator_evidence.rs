@@ -527,3 +527,84 @@ fn untrusted_text_does_not_open_files_or_grant_publication_rights() {
     f.tree.update_target(&no_turn).unwrap();
     assert!(f.record(&no_turn, "idle", report()).is_err());
 }
+
+#[test]
+fn fresh_worktree_means_the_provisioned_checkout_even_on_resume() {
+    let mut f = Fixture::new();
+    let project = f.project();
+    let worker = f.child(&f.root.clone(), "implementer", "writer", Some(&project), 0);
+    let checkout = f.projects.checkout(&worker).unwrap().unwrap();
+    let mut snapshot: multplx_host::protocol::Snapshot = serde_json::from_value(json!({
+        "owner_id":f.root.owner_id,"home_id":f.root.home_id,"cursor":1,"service":"foreground",
+        "read_only":false,"observed_at_ms":1,"agents":[
+            {"target":f.root,"role":"orchestrator","name":"Root","provider":"controlled","state":"idle"},
+            {"target":worker,"role":"implementer","name":"Writer","parent_id":"main",
+                "project_id":project,"provider":"controlled","state":"starting"}
+        ],"projects":[],"providers":[],"questions":[],"evidence":[]
+    })).unwrap();
+    let request = "Create a fresh worktree from the project's current base.";
+    for resume in [false, true] {
+        let actor = &mut snapshot.agents[1].target;
+        actor.session_id = resume.then(|| "resumed".into());
+        actor.turn_id = None;
+        actor.execution_id = format!("run-{resume}");
+        let assigned = f.projects.prepare(actor).unwrap().unwrap();
+        assert_eq!(assigned.path, checkout.path);
+        let boot = multplx_host::tools::launch_instructions(
+            &snapshot,
+            &snapshot.agents[1].target,
+            request,
+            Some(&assigned),
+        )
+        .unwrap();
+        assert!(boot.contains("fresh worktree is fulfilled by that allocation"));
+        assert!(boot.contains(request) && boot.contains("git rev-parse HEAD"));
+        assert!(boot.contains(&checkout.branch) && boot.contains(&checkout.base));
+        assert!(!boot.contains(checkout.path.to_str().unwrap()));
+        assert!(!boot.contains(&checkout.lease));
+    }
+    snapshot.agents[1].project_id = Some("unrelated".into());
+    assert!(
+        multplx_host::tools::launch_instructions(
+            &snapshot,
+            &snapshot.agents[1].target,
+            request,
+            Some(&checkout)
+        )
+        .is_err()
+    );
+
+    let sibling = f.home.with_file_name("accidental-sibling");
+    git(
+        &checkout.path,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "sibling",
+            sibling.to_str().unwrap(),
+        ],
+    );
+    let other = commit(&sibling, "unassigned work");
+    let mut facts = Submission {
+        summary: "Checked the change".into(),
+        commit: Some(other.clone()),
+        artifact: None,
+        checks: vec!["passed: git diff --check".into()],
+        limitations: String::new(),
+    };
+    let error = f.record(&worker, "wrong", facts.clone()).unwrap_err();
+    assert!(
+        error.contains("assigned worktree")
+            && error.contains("preserve both checkouts")
+            && error.contains("report blocked")
+    );
+    assert!(f.tree.evidence().is_empty());
+    assert_eq!(git(&sibling, &["rev-parse", "HEAD"]), other);
+    assert_eq!(git(&checkout.path, &["rev-parse", "HEAD"]), checkout.base);
+    let actual = commit(&checkout.path, "verified local change");
+    git(&checkout.path, &["diff", "--check", &checkout.base]);
+    facts.commit = Some(actual);
+    let verified = f.record(&worker, "right", facts).unwrap();
+    f.done(&worker, &verified.id).unwrap();
+}

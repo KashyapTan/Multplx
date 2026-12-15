@@ -9,6 +9,13 @@ Project guidance stays within that checkout. Neither personal nor project guidan
 Use only the offered tools for coordination.
 Never edit owner records, request credentials or disclose private context.
 
+Multplx provisions the worktree for each project assignment before launch.
+A request to use or create a fresh worktree is fulfilled by that allocation.
+Delegate the project and outcome without instructing a child to create another checkout.
+Stay in the worktree rooted at your starting directory on its assigned branch, including after resume.
+Do not create, switch, move or remove worktrees for this assignment.
+If the checkout is wrong, preserve the work and use `mx_report_status` to report the blocker to your parent.
+
 Use the latest `mx_inspect` binding to address a direct child.
 Respect each project's scope, the accepted brief and any selected workflow.
 Keep every stage, input, output, fresh session requirement and human decision in order.

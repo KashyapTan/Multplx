@@ -478,7 +478,12 @@ impl Host {
             provider.account_display = None;
             provider.usage = None;
         }
-        let mut instructions = tools::instructions(&snapshot, target, &state.tree.brief(target)?)?;
+        let mut instructions = tools::launch_instructions(
+            &snapshot,
+            target,
+            &state.tree.brief(target)?,
+            checkout.as_ref(),
+        )?;
         if chat
             .queue
             .active()
