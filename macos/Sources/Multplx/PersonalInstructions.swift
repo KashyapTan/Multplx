@@ -92,7 +92,7 @@ final class PersonalInstructions {
     var canOpen: Bool { host.isReady && profile != nil && !locked }
     var needsPrivateApproval: Bool {
         reviewed?.source == .workspace && reviewed?.account != nil &&
-            provider?.personalInstructionsApproved == false && !draft.isEmpty
+            provider?.personalInstructionsApproved == false && (document?.exists == true || !draft.isEmpty)
     }
 
     // Match the host's plain UTF-8 text contract without normalizing the file.

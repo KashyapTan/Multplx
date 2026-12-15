@@ -89,7 +89,10 @@ struct UserPreferencesSettings: View {
     @ViewBuilder private var editor: some View {
         VStack(alignment: .leading, spacing: 8) {
             if model.needsPrivateApproval {
-                Text("Save to let Codex use these preferences in Multplx.").font(.callout)
+                Text(model.draft.isEmpty
+                     ? "Saving approves this file for Codex in Multplx and leaves it empty."
+                     : "Save to let Codex use these preferences in Multplx.")
+                    .font(.callout)
             } else if model.draft.isEmpty {
                 Text(model.newFile
                      ? "No file yet. Add your preferences and save to create AGENTS.md."

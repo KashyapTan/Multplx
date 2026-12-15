@@ -59,6 +59,32 @@ struct PersonalInstructionsTests {
         #expect(await peer.connectSources.isEmpty)
     }
 
+    @Test func privateApprovalDistinguishesAnEmptyFileFromNoFile() async {
+        let peer = SettingsPeer("connected")
+        await peer.supportsCLI(true, source: "private")
+        let model = PersonalInstructions(host: await settingsHost(peer), demo: false)
+        await model.open()
+        #expect(model.newFile && !model.needsPrivateApproval && !model.canSave)
+        await model.save()
+        #expect(await peer.instructions.writes == 0)
+        model.cancel()
+
+        await peer.setInstructions(.init(text: ""))
+        await model.open()
+        #expect(!model.newFile && model.draft.isEmpty)
+        #expect(model.needsPrivateApproval && model.canSave)
+        model.cancel()
+        #expect(await peer.instructions.writes == 0)
+        #expect(await peer.instructions.approved == false)
+
+        await model.open()
+        await model.save()
+        let file = await peer.instructions
+        #expect(model.saved && file.approved && file.writes == 1 && file.text == "")
+        await model.open()
+        #expect(!model.needsPrivateApproval && !model.canSave)
+    }
+
     @Test func existingProfilesNeedConsentAndDemoNeverReads() async {
         let peer = SettingsPeer("connected")
         await peer.supportsCLI(true, source: "cli")
