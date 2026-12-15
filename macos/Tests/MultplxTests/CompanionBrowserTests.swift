@@ -110,7 +110,7 @@ struct CompanionBrowserTests {
     // An early clean exit in a GUI test can truncate the entire SwiftPM report.
     // Keep WebKit in a fresh process per case. Require normal exit and a receipt
     // emitted only after all checks and deferred window/listener cleanup return.
-    private enum Exercise: String, Codable { case mounted, previews, policy }
+    private enum Exercise: String, Codable { case mounted, previews, policy, userLinks }
 
     private static func checkInChild(_ exercise: Exercise) async throws {
         let result = try await #require(processExitsWith: .success, observing: [\.standardOutputContent]) { [exercise = exercise as Exercise] in
@@ -118,6 +118,7 @@ struct CompanionBrowserTests {
             case .mounted: try await CompanionBrowserTests.exerciseMountedBrowser()
             case .previews: try await CompanionBrowserTests.exerciseIsolatedPreviews()
             case .policy: try await CompanionBrowserTests.exerciseRequestPolicy()
+            case .userLinks: try await CompanionBrowserTests.exerciseUserLinks()
             }
             print("Completed browser checks: \(exercise.rawValue)")
         }
@@ -254,6 +255,10 @@ struct CompanionBrowserTests {
 
 extension CompanionBrowserTests {
     @Test func userLinksPreserveDraftAndRetainOnlyUntilTabClose() async throws {
+        try await Self.checkInChild(.userLinks)
+    }
+
+    private static func exerciseUserLinks() async throws {
         let server = try BrowserFixture()
         defer { server.listener.cancel() }
         let origin = try await server.origin()
