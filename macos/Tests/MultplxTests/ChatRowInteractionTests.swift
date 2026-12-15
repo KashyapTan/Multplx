@@ -52,6 +52,7 @@ private struct DraftProbe: View {
         if home {
             #expect(boxes[0].width < boxes[1].width)
             #expect(boxes[1].width == 370)
+            #expect(boxes[2].minY - boxes[1].maxY == 3)
             #expect(boxes[2].width == boxes[1].width)
         } else {
             // Standalone readers retain their natural text width.

@@ -55,7 +55,6 @@ struct ChatMessageView<Actions: View>: View {
     var homeStrip = false
     @ViewBuilder var actions: () -> Actions
 
-    @Environment(\.displayScale) private var displayScale
     @Environment(\.chatTextSize) private var textSize
     @Environment(\.activeChatMessage) private var active
     @Environment(\.openURL) private var openURL
@@ -147,16 +146,11 @@ struct ChatMessageView<Actions: View>: View {
                         .font(.system(size: size)).lineLimit(1).truncationMode(.tail)
                         .frame(minHeight: 20, alignment: .leading)
                     if homeStrip {
-                        // A fixed column keeps the outline still as a reply streams.
-                        let shape = RoundedRectangle(cornerRadius: 10)
+                        // The Home strip stays the same width as a reply streams.
                         preview
                             .padding(.horizontal, 10)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color(white: 0.06), in: shape)
-                            .overlay {
-                                shape.strokeBorder(.white.opacity(0.14), lineWidth: 1 / displayScale)
-                                    .allowsHitTesting(false)
-                            }
+                            .background(Color(white: 0.06), in: RoundedRectangle(cornerRadius: 10))
                     } else {
                         preview
                     }
