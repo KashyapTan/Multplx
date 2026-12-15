@@ -19,11 +19,61 @@ struct ModelEditor: View {
     let onSave: (ModelDefaults) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var choice: ModelChoice?
-    @State private var providers: [NativeProviderInfo] = []
+    @State private var provider: NativeProviderInfo?
     @State private var saving = false
     @State private var error: String?
 
+    init(role: ModelRole, host: NativeHostStore, target: NativeTarget, defaults: ModelDefaults,
+         onSave: @escaping (ModelDefaults) -> Void) {
+        self.role = role
+        self.host = host
+        self.target = target
+        self.defaults = defaults
+        self.onSave = onSave
+
+        let snapshot = host.snapshot
+        var initial = defaults[role]
+        if role == .current, let current = snapshot?.main,
+           let harness = ChatHarness(rawValue: current.provider),
+           let model = current.requestedModel ?? ProviderAccount(snapshot?.providers.first { $0.id == current.provider }).models.first {
+            initial = ModelChoice(harness: harness, model: model)
+        }
+        _choice = State(initialValue: initial)
+        _provider = State(initialValue: snapshot?.providers.first { $0.id == initial?.harness.rawValue })
+    }
+
+    struct ProviderOption: Identifiable {
+        let id: ChatHarness
+        let info: NativeProviderInfo?
+        let models: [String]
+
+        init(_ harness: ChatHarness, info: NativeProviderInfo?) {
+            id = harness
+            self.info = info
+            models = ProviderAccount(info).models
+        }
+
+        var firstChoice: ModelChoice? {
+            models.first.map { ModelChoice(harness: id, model: $0) }
+        }
+    }
+
+    // Build the menu from the observed snapshot before SwiftUI constructs
+    // its native items. A default with no selection has no appearance-time
+    // state change to invalidate a menu initially built with an empty list.
+    var providerOptions: [ProviderOption] {
+        let snapshot = host.snapshot
+        let current = snapshot?.main
+        let ready = host.isReady && current?.target == target
+        return ChatHarness.allCases.map { harness in
+            let supported = role != .current || target.sessionID == nil || current?.provider == harness.rawValue
+            let info = ready && supported ? snapshot?.providers.first { $0.id == harness.rawValue } : nil
+            return ProviderOption(harness, info: info)
+        }
+    }
+
     var body: some View {
+        let options = providerOptions
         VStack(alignment: .leading, spacing: 16) {
             Text(role.title).font(.system(size: 19, weight: .semibold)).accessibilityAddTraits(.isHeader)
             Text(role.detail).foregroundStyle(AstraStyle.muted)
@@ -32,22 +82,29 @@ struct ModelEditor: View {
                     Text("Provider")
                     selector("Provider", value: choice?.harness.displayName ?? role.automatic) {
                         if role != .current {
-                            Button(role.automatic) { choice = nil }
+                            Button(role.automatic) {
+                                choice = nil
+                                provider = nil
+                            }
                             Divider()
                         }
-                        ForEach(ChatHarness.allCases) { harness in
-                            let available = models(harness)
-                            Button(harness.displayName) {
-                                if let model = available.first { choice = ModelChoice(harness: harness, model: model) }
-                            }.disabled(available.isEmpty)
+                        ForEach(options) { option in
+                            Button(option.id.displayName) {
+                                guard let selected = option.firstChoice else { return }
+                                // Keep the reviewed account fixed through Save,
+                                // even if the host refreshes the list meanwhile.
+                                provider = option.info
+                                choice = selected
+                            }.disabled(option.firstChoice == nil)
                         }
                     }
+                    .id(options.map(\.models))
                 }
                 if let choice {
                     GridRow {
                         Text("Model")
                         selector("Model", value: choice.model) {
-                            ForEach(models(choice.harness), id: \.self) { id in
+                            ForEach(ProviderAccount(provider).models, id: \.self) { id in
                                 Button(id) { self.choice = ModelChoice(harness: choice.harness, model: id) }
                             }
                         }
@@ -85,15 +142,6 @@ struct ModelEditor: View {
         .frame(width: 406).padding(22).astraPanel()
         .buttonStyle(AstraButtonStyle())
         .interactiveDismissDisabled(saving)
-        .onAppear {
-            providers = host.snapshot?.providers ?? []
-            choice = defaults[role]
-            if role == .current, let current = host.snapshot?.main,
-               let harness = ChatHarness(rawValue: current.provider),
-               let model = current.requestedModel ?? models(harness).first {
-                choice = ModelChoice(harness: harness, model: model)
-            }
-        }
     }
 
     private func selector<Content: View>(_ title: String, value: String,
@@ -107,13 +155,6 @@ struct ModelEditor: View {
         .astraCard(radius: 9)
         .accessibilityLabel(title).accessibilityValue(value).help(value)
         .accessibilityIdentifier("models-" + title.lowercased())
-    }
-
-    private var provider: NativeProviderInfo? { providers.first { $0.id == choice?.harness.rawValue } }
-
-    private func models(_ harness: ChatHarness) -> [String] {
-        if role == .current, target.sessionID != nil, host.snapshot?.main?.provider != harness.rawValue { return [] }
-        return ProviderAccount(providers.first { $0.id == harness.rawValue }).models
     }
 
     private var validChoice: Bool {
