@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ChatQueueComposer: View {
+    @Environment(Workspace.self) private var workspace: Workspace?
     @ObservedObject var controller: ChatController
     let agent: NativeAgent?
     let canSend: Bool
@@ -67,7 +68,9 @@ struct ChatQueueComposer: View {
                 placeholder: drafts.edit != nil ? "Edit queued message" : main ? "Message the orchestrator"
                     : "Message \(agent?.name ?? "agent")",
                 editorID: main ? "chat-composer" : "worker-composer",
-                sendLabel: label, focusOnAppear: true,
+                // A late first host snapshot can mount Chat while the user is
+                // typing in the browser or a personal shell.
+                sendLabel: label, focusOnAppear: workspace?.companionTools.visible != true,
                 onEscape: held.map { item in { change(.cancel, item, drafts: drafts) } },
                 layout: .primary,
                 canSend: { _, _ in

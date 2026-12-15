@@ -55,7 +55,9 @@ extension View {
             .inspector(isPresented: $tools.visible) {
                 if tools.visible {
                     CompanionInspector(workspace: workspace, tools: tools)
-                        .id(workspace.home)
+                        // The first host snapshot resolves home asynchronously. It
+                        // must not discard a private tab opened during startup.
+                        .id(ObjectIdentifier(workspace))
                         .inspectorColumnWidth(min: inspectorMinimum, ideal: ideal, max: 960)
                 }
             }
