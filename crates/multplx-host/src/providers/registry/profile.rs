@@ -1,19 +1,69 @@
-//! A capability belongs to the verified adapter, never a CLI found on PATH.
-//! Production cannot currently isolate Codex sessions and configuration while
-//! borrowing the active CLI login. The controlled peer simulates that contract
-//! with its own empty directory. Never inspect or link a user's credentials.
+//! Opt-in Codex CLI login. The host selects a single UID-owned profile,
+//! never a client path, environment variable, credential or session file.
+//! Only the reviewed provider receives CODEX_HOME. HOME stays private.
 
+mod admissible;
 use super::{Config, Error, Registry, location};
-use crate::store::private_directory_handle;
+use crate::store::private_directory;
 use sha2::{Digest, Sha256};
-use std::os::unix::fs::MetadataExt;
+use std::{
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+};
+
+fn controlled() -> bool {
+    cfg!(all(feature = "host-fixtures", debug_assertions))
+        && option_env!("MULTPLX_TEST_CLI_PROFILE") == Some("1")
+        && option_env!("MULTPLX_TEST_CODEX_SHA256").is_some_and(|s| s.len() == 64)
+}
+
+fn standard() -> bool {
+    cfg!(all(
+        target_os = "macos",
+        target_arch = "aarch64",
+        not(test),
+        not(all(feature = "host-fixtures", debug_assertions))
+    ))
+}
+
+#[cfg(target_os = "macos")]
+fn standard_profile() -> Result<PathBuf, Error> {
+    use nix::unistd::{Uid, User};
+    let uid = Uid::effective();
+    if uid != Uid::current() || uid.is_root() {
+        return Err(Error::Policy);
+    }
+    let user = User::from_uid(uid)
+        .map_err(|_| Error::Auth)?
+        .ok_or(Error::Auth)?;
+    if user.uid != uid || !user.dir.is_absolute() || user.dir.parent().is_none() {
+        return Err(Error::Auth);
+    }
+    Ok(user.dir.join(".codex"))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn standard_profile() -> Result<PathBuf, Error> {
+    Err(Error::Unsupported)
+}
+
+fn binding(config: &Config, profile: &Path) -> Result<String, Error> {
+    for path in [&config.cwd, &config.home, &config.executable] {
+        if path.starts_with(profile) || profile.starts_with(path) {
+            return Err(Error::Policy);
+        }
+    }
+    let meta = admissible::profile(profile, &config.cwd, &config.home)?;
+    let mut digest = Sha256::new();
+    digest.update(profile.as_os_str().as_encoded_bytes());
+    digest.update(meta.dev().to_le_bytes());
+    digest.update(meta.ino().to_le_bytes());
+    Ok(format!("{:x}", digest.finalize()))
+}
 
 impl Registry {
     pub(crate) fn supports_cli_login(provider: &str) -> bool {
-        cfg!(all(feature = "host-fixtures", debug_assertions))
-            && provider == "codex"
-            && option_env!("MULTPLX_TEST_CLI_PROFILE") == Some("1")
-            && option_env!("MULTPLX_TEST_CODEX_SHA256").is_some_and(|s| s.len() == 64)
+        provider == "codex" && (controlled() || standard())
     }
 
     pub(crate) fn use_cli_profile(
@@ -29,30 +79,48 @@ impl Registry {
         }
         let id = &config.provider;
         let installed = self.selected(id)?.ok_or(Error::Unsupported)?;
-        if installed.release.order != 0
-            || installed.release.sha256 != config.sha256
+        if installed.release.sha256 != config.sha256
             || installed.executable() != config.executable
             || installed.profile() != config.home
         {
             return Err(Error::Stale);
         }
-        let profile = location(&self.root, id).join("cli-profile");
-        if profile.starts_with(&config.cwd) || config.cwd.starts_with(&profile) {
-            return Err(Error::Policy);
-        }
-        let directory =
-            private_directory_handle(&profile, expected.is_none()).map_err(|_| Error::Auth)?;
-        let meta = directory.metadata().map_err(|_| Error::Auth)?;
-        let mut digest = Sha256::new();
-        digest.update(profile.as_os_str().as_encoded_bytes());
-        digest.update(meta.dev().to_le_bytes());
-        digest.update(meta.ino().to_le_bytes());
-        let binding = format!("{:x}", digest.finalize());
-        if expected.is_some_and(|previous| previous != binding) {
+        let base = location(&self.root, id);
+        let profile = if controlled() && installed.release.order == 0 {
+            let fixture = base.join("cli-profile");
+            if expected.is_none() {
+                private_directory(&fixture).map_err(|_| Error::Auth)?;
+            }
+            fixture
+        } else if standard() && installed.release.order != 0 {
+            standard_profile()?
+        } else {
+            return Err(Error::Unsupported);
+        };
+        config.home = base.join("cli-process");
+        private_directory(&config.home).map_err(|_| Error::Policy)?;
+        let pin = binding(config, &profile)?;
+        if expected.is_some_and(|old| old != pin) {
             return Err(Error::Auth);
         }
-        config.home = profile;
-        config.existing_codex = Some(binding);
+        config.codex_home = Some(profile);
+        config.existing_codex = Some(pin);
+        Ok(())
+    }
+
+    // Check again on the launch worker before starting any provider. A
+    // profile replacement or new unsafe setting invalidates the selection.
+    pub(crate) fn check_cli_launch(config: &Config) -> Result<(), Error> {
+        if !Self::supports_cli_login(&config.provider) || config.logout {
+            return Err(Error::Unsupported);
+        }
+        let profile = config.codex_home.as_deref().ok_or(Error::Policy)?;
+        if standard() && profile != standard_profile()? {
+            return Err(Error::Policy);
+        }
+        if config.existing_codex.as_ref() != Some(&binding(config, profile)?) {
+            return Err(Error::Auth);
+        }
         Ok(())
     }
 }
