@@ -45,6 +45,7 @@ pub(super) fn validate(c: &Config) -> Result<()> {
                     .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         };
         if !digest(profile)
+            || !matches!(c.codex_store.as_deref(), Some("file" | "auto" | "keyring"))
             || !home.is_absolute()
             || home.to_str().is_none_or(|p| p.contains(char::is_control))
             || home
@@ -66,6 +67,7 @@ pub(super) fn validate(c: &Config) -> Result<()> {
             return Err(Error::InvalidConfig);
         }
     } else if c.codex_home.is_some()
+        || c.codex_store.is_some()
         || c.account
             .as_deref()
             .is_some_and(|id| id.starts_with("cli:"))
@@ -189,7 +191,9 @@ fn policy(c: &Config, v: &Value) -> Result<()> {
     if v["agents"]["enabled"] != false
         || blocked.iter().any(|f| v["features"][f] != false)
         || v["model_provider"] != "openai"
-        || v["cli_auth_credentials_store"] != "file"
+        // Compare the configured storage policy. In Auto the provider owns
+        // the secure-store choice and fallback. We never resolve it ourselves.
+        || v["cli_auth_credentials_store"] != c.codex_store.as_deref().unwrap_or("file")
         || v["approval_policy"] != "on-request"
         || v["approvals_reviewer"] != "user"
         || !crate::providers::policy::effective(c, v)

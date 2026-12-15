@@ -5,6 +5,7 @@ fn existing() -> Config {
     let mut c = config();
     c.existing_codex = Some("a".repeat(64));
     c.codex_home = Some("/synthetic/cli".into());
+    c.codex_store = Some("file".into());
     c.probe = true;
     c
 }
@@ -385,4 +386,42 @@ fn home_and_effective_controls_must_survive_initialization() {
         }
         assert_eq!(p.result(v), Err(Error::Policy));
     }
+}
+
+#[test]
+fn selected_credential_policy_is_verified_without_overriding_the_store() {
+    for expected in ["file", "auto", "keyring"] {
+        for returned in ["file", "auto", "keyring", "ephemeral"] {
+            let mut c = existing();
+            c.codex_store = Some(expected.into());
+            let mut p = init(c);
+            assert!(
+                p.adapter
+                    .args()
+                    .iter()
+                    .all(|arg| !arg.contains("credentials_store") && !arg.contains("forced_login"))
+            );
+            let mut effective = policy();
+            effective["config"]["cli_auth_credentials_store"] = json!(returned);
+            let result = p.result(effective);
+            if expected == returned {
+                result.unwrap();
+                p.result(json!({"requirements":null})).unwrap();
+                assert_eq!(p.method(), "account/read");
+                assert_eq!(p.result(json!({"account":null})), Err(Error::Auth));
+                assert!(p.apply(Input::Login).is_err());
+            } else {
+                assert_eq!(result, Err(Error::Policy));
+                assert_eq!(p.method(), "config/read");
+            }
+        }
+    }
+    for invalid in [None, Some("ephemeral"), Some("unknown")] {
+        let mut c = existing();
+        c.codex_store = invalid.map(Into::into);
+        assert!(matches!(codex::new(&c), Err(Error::InvalidConfig)));
+    }
+    let mut private = config();
+    private.codex_store = Some("auto".into());
+    assert!(matches!(codex::new(&private), Err(Error::Auth)));
 }

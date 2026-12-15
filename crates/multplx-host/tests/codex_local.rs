@@ -368,6 +368,7 @@ fn run_case(changed: bool, shared: bool) {
         std::fs::create_dir(cli.join("sessions")).unwrap();
         std::fs::write(cli.join("sessions/fixture"), "unrelated synthetic session").unwrap();
         cfg.codex_home = Some(cli.clone());
+        cfg.codex_store = Some("file".into());
         cfg.existing_codex = Some("a".repeat(64));
         cfg.account = Some(format!(
             "cli:{:x}",
