@@ -58,7 +58,7 @@ pub fn schemas(role: &str) -> Vec<Value> {
         ),
         tool(
             "mx_delegate",
-            "Delegate a batch of managed standing assignments. Use unique task ids and approved projects only. Multplx provides a worktree for each project assignment. Never delegate worktree creation. Omit project_id for project-free research. Omit provider and model to use role settings.",
+            "Delegate a batch of managed standing assignments. Use unique task ids and approved projects only. Multplx provides a worktree for each project assignment. Never delegate worktree creation. Resolve prerequisite decisions first or assign exactly one child to ask. Omit project_id for project-free research. Omit provider and model to use role settings.",
             object(
                 json!({
                     "items":{"type":"array","minItems":1,"maxItems":128,"items":item}
@@ -101,7 +101,7 @@ pub fn schemas(role: &str) -> Vec<Value> {
         ),
         tool(
             "mx_ask",
-            "Save an unresolved human question on this assignment. Optionally suggest 2–6 distinct single-line answers, each at most 128 UTF-8 bytes. Custom text is always allowed. Answers never grant permissions.",
+            "Ask once if this assignment owns the unresolved decision. Check mx_inspect first. Only the asking assignment receives the answer. Optionally suggest 2–6 distinct single-line answers, each at most 128 UTF-8 bytes. Custom text is always allowed. Answers never grant permissions.",
             object(
                 json!({
                     "text":text(2048),

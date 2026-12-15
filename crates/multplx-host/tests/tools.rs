@@ -631,3 +631,34 @@ fn coordinator_guidance_survives_many_child_reports_and_clears_on_fresh_evidence
     s.evidence.push(fresh);
     assert!(inspect(&s, 1)["completion_guidance"].is_null());
 }
+
+#[test]
+fn one_assignment_owns_each_clarification_without_matching_question_text() {
+    let mut s = fixture();
+    // Same words, independent assignments and projects. Neither owner can
+    // inspect the other project's question or acknowledge it by proxy.
+    let text = "How should a missing status be counted?";
+    s.questions[0].text = text.into();
+    s.questions[2].text = text.into();
+    let root = inspect(&s, 0);
+    let questions = root["questions"].as_array().unwrap();
+    assert_eq!(questions.len(), 2);
+    assert!(questions.iter().all(|q| q["answer_route"] == "descendant"));
+    assert_ne!(questions[0]["project_id"], questions[1]["project_id"]);
+    for (actor, id) in [(2, "q1"), (3, "q3")] {
+        let view = inspect(&s, actor);
+        let visible = view["questions"].as_array().unwrap();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0]["id"], id);
+        assert_eq!(visible[0]["answer_route"], "self");
+        assert_eq!(visible[0]["revision"], s.agents[actor].target.revision);
+    }
+    let boot = instructions(&s, &s.agents[0].target, "Ask in Inbox before coding").unwrap();
+    assert!(boot.contains("before delegating that work"));
+    assert!(boot.contains("that child alone asks"));
+    s.questions[0].status = "sent".into();
+    assert_eq!(inspect(&s, 1)["questions"][0]["answer_route"], "descendant");
+    s.questions[0].status = "answered".into();
+    assert_eq!(inspect(&s, 1)["questions"], json!([]));
+    assert_eq!(inspect(&s, 0)["questions"][0]["id"], "q3");
+}

@@ -16,6 +16,15 @@ pub(super) struct Completion {
     evidence: String,
 }
 
+// A child may not have started yet. An empty question list at dispatch
+// does not transfer a delegated clarification back to the caller.
+fn delegated(targets: &[Target]) -> Value {
+    json!({
+        "tasks":targets.iter().map(|t|&t.task_id).collect::<Vec<_>>(),
+        "clarifications":"If you assigned a child to ask an Inbox question, let that child ask once and handle the answer. Do not open a second question. Wait for its report."
+    })
+}
+
 impl Chat {
     pub(super) fn no_execution_effects(&self) -> bool {
         self.queue.active().is_none()
@@ -349,7 +358,7 @@ impl State {
             Action::Inspect(value) => return Ok(value),
             Action::Batch(items) => {
                 let targets = self.batch(home, actor, id, &items)?;
-                return Ok(json!({"tasks":targets.iter().map(|t|&t.task_id).collect::<Vec<_>>()}));
+                return Ok(delegated(&targets));
             }
             Action::ScheduleBatch { items, schedule } => {
                 let targets = self.batch(home, actor, id, &items)?;
@@ -361,7 +370,7 @@ impl State {
                         .collect();
                     self.tree.schedule(target, plan.priority, &dependencies)?;
                 }
-                return Ok(json!({"tasks":targets.iter().map(|t|&t.task_id).collect::<Vec<_>>()}));
+                return Ok(delegated(&targets));
             }
             Action::Send { target, text } => self.route(
                 &target,
@@ -392,7 +401,7 @@ impl State {
             }
             Action::Ask { text, choices } => {
                 let q = self.tree.ask_with_choices(actor, id, &text, choices)?;
-                return Ok(json!({"question_id":q.id,"status":q.status}));
+                return Ok(json!({"question_id":q.id,"status":q.status,"answer_route":"self"}));
             }
             Action::Reply {
                 answer_message_id,

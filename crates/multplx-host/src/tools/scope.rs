@@ -200,7 +200,11 @@ impl<'a> Scope<'a> {
             .filter_map(|q| {
                 let a = self.visible_target(&q.target)?;
                 (q.kind == "question" && matches!(q.status.as_str(), "pending" | "saved" | "sent"))
-                .then(|| json!({"id":q.id,"task":a.target.task_id,"status":q.status,"text":q.text}))
+                .then(|| json!({
+                    "id":q.id,"task":a.target.task_id,"status":q.status,"text":q.text,
+                    "answer_route":if a.target == self.actor.target { "self" } else { "descendant" },
+                    "revision":a.target.revision,"project_id":a.project_id
+                }))
             })
             .collect();
         let evidence: Vec<_> = self.current.evidence.iter().rev().filter_map(|e| {
