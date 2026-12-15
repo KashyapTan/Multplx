@@ -396,8 +396,9 @@ extension ChatUITests {
         let first = message("Read part 1", in: app)
         try requireSetup(first.isHittable, "First prompt is not hittable after scrolling")
         first.click()
-        try requireSetup(first.value as? String == "Expanded", "First prompt actions did not open")
+        // Mouse-up can be delivered asynchronously by the native text selector.
         let copy = try requireMessageAction("chat-message-copy", in: app)
+        try requireSetup(first.value as? String == "Expanded", "First prompt actions did not open")
         prepareClipboard()
         copy.click()
         XCTAssertEqual(NSPasteboard.general.string(forType: .string), "Read part 1")
