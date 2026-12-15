@@ -341,7 +341,7 @@ impl Guard {
 
     /// Called only after the binding was durably recorded and revalidated.
     pub fn ready(&mut self) -> io::Result<()> {
-        if self.ready {
+        if self.ready || self.input_closed {
             return Err(ErrorKind::AlreadyExists.into());
         }
         self.command(b"!")?;
@@ -400,6 +400,51 @@ impl Guard {
             }
             _ => result,
         }
+    }
+
+    /// Consume an unopened, input-free local CLI probe. Never exchange
+    /// protocol frames with this child. Short commands can exit before an
+    /// interactive handshake, and their final JSON line may omit the LF.
+    pub fn finish_probe(
+        &mut self,
+        timeout: Duration,
+        mut cancel: impl FnMut() -> bool,
+    ) -> io::Result<(ExitProof, Vec<u8>)> {
+        if self.ready
+            || self.input_closed
+            || self.exit.is_some()
+            || timeout > Duration::from_secs(600)
+        {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        self.input_closed = true;
+        let deadline = Instant::now() + timeout;
+        let mut output = Vec::new();
+        let result = (|| {
+            while Instant::now() < deadline {
+                if cancel() {
+                    return Err(ErrorKind::Interrupted.into());
+                }
+                if self.connection.output.report(
+                    &mut output,
+                    deadline.min(Instant::now() + Duration::from_millis(25)),
+                )? {
+                    let Receipt::Exited(exit) = self.connection.receipt(deadline)? else {
+                        return Err(ErrorKind::InvalidData.into());
+                    };
+                    let proof = self.record(exit)?;
+                    if proof.escalated || !proof.output_closed || proof.code.is_none() {
+                        return Err(ErrorKind::InvalidData.into());
+                    }
+                    return Ok((proof, output));
+                }
+            }
+            Err(ErrorKind::TimedOut.into())
+        })();
+        if result.is_err() && self.exit.is_none() {
+            self.stop()?;
+        }
+        result
     }
 
     pub fn try_exit(&mut self) -> io::Result<Option<ExitProof>> {

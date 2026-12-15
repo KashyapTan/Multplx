@@ -77,6 +77,24 @@ impl<F: AsFd> Lines<F> {
         Ok(())
     }
 
+    // A single local CLI report is delimited by EOF, not by a line ending.
+    // Never expose these bytes to the streaming protocol's frame decoder.
+    pub(super) fn report(&self, output: &mut Vec<u8>, until: Instant) -> io::Result<bool> {
+        let mut buf = [0; 8192];
+        while Instant::now() < until {
+            match read(&self.fd, &mut buf) {
+                Ok(0) => return Ok(true),
+                Ok(n) if output.len() + n <= 64 * 1024 => output.extend_from_slice(&buf[..n]),
+                Ok(_) => return Err(ErrorKind::InvalidData.into()),
+                Err(Errno::INTR) => (),
+                Err(Errno::AGAIN) if wait(&self.fd, PollFlags::IN, until)? => (),
+                Err(Errno::AGAIN) => break,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(false)
+    }
+
     pub(crate) fn next(&mut self, until: Instant) -> io::Result<Option<Vec<u8>>> {
         let mut buf = [0; 8192];
         let mut scanned = self.offset;
