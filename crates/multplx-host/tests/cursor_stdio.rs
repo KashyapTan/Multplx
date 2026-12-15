@@ -233,6 +233,7 @@ marker=os.path.join(home,'synthetic')
 def log(text):
  with open(os.path.join(home,'calls'),'a') as f: f.write(text+'\n')
 if sys.argv[2:]==['status','--format','json']:
+ assert sys.stdin.buffer.read(1) == b''
  assert os.getcwd()==home
  log('status')
  if os.path.exists(marker):

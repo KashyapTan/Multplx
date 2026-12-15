@@ -89,6 +89,7 @@ fn main() {
     );
     let signed_out = trace.controls.join("signed-out");
     if args[1..] == ["status", "--format", "json"] {
+        account::expect_probe_eof();
         trace.record("status", json!({"email":trace.email()}));
         let signed_in = !signed_out.exists();
         let mut result = json!({"status":if signed_in{"authenticated"}else{"unauthenticated"},

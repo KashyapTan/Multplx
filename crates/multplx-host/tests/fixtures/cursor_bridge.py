@@ -8,6 +8,7 @@ import sys
 
 assert not any(k.startswith('MX_CURSOR_') for k in os.environ)
 if sys.argv[2:] == ['status', '--format', 'json']:
+    assert sys.stdin.buffer.read(1) == b''
     print(json.dumps(dict(status='authenticated', isAuthenticated=True,
                           hasAccessToken=True, hasRefreshToken=True, userInfo=dict(userId=123))))
     sys.exit(0)

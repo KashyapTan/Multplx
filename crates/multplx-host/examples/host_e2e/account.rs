@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::{
     env,
     fs::{File, OpenOptions},
-    io::{self, Write},
+    io::{self, Read, Write},
     os::unix::fs::PermissionsExt,
     path::PathBuf,
     process,
@@ -60,6 +60,16 @@ impl Trace {
             "fixture@example.invalid"
         }
     }
+}
+
+/// A one-shot probe must receive EOF and no prompt. The guard only closes
+/// this pipe after it has bound the still-running peer's process identity.
+pub fn expect_probe_eof() {
+    assert_eq!(
+        io::stdin().read(&mut [0u8]).unwrap(),
+        0,
+        "unexpected probe input"
+    );
 }
 
 pub fn read() -> Option<Value> {

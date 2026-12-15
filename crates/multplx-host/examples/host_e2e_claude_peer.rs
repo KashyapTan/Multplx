@@ -31,6 +31,7 @@ fn main() {
             "--json",
         ]
     {
+        account::expect_probe_eof();
         trace.record("status", json!({"borrowed":borrowed,"email":trace.email()}));
         if signed_out.exists() {
             println!(
@@ -57,6 +58,7 @@ fn main() {
         ]
     {
         assert!(!borrowed);
+        account::expect_probe_eof();
         trace.record("login", json!(true));
         fs::remove_file(signed_out).unwrap();
         return;
