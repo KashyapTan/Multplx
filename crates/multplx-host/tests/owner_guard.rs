@@ -464,22 +464,47 @@ fn moved_binary_can_only_interrupt_and_confirm_the_same_thread() {
 
 #[test]
 fn same_inode_retarget_of_multicall_alias_fences_input() {
-    use std::os::unix::fs::symlink;
+    exercise_alias_swap(false);
+}
+
+#[test]
+fn same_inode_retarget_of_ubuntu_hardlinked_utilities_fences_input() {
+    exercise_alias_swap(true);
+}
+
+fn exercise_alias_swap(hardlinked: bool) {
+    use std::os::unix::fs::{MetadataExt, symlink};
     let dir = tempfile::tempdir().unwrap();
     let image = dir.path().join("provider");
     let peer = env::current_exe().unwrap();
-    // Model two names for one installed multicall executable.
-    symlink(&peer, dir.path().join("cat")).unwrap();
-    symlink(&peer, dir.path().join("echo")).unwrap();
+    // Ubuntu 26.04 packages the two utility names as symlinks to
+    // different hard links of one executable. Use only the Rust peer.
+    let coreutils = dir.path().join("coreutils");
+    if hardlinked {
+        fs::copy(&peer, &coreutils).unwrap();
+    }
+    for name in ["cat", "echo"] {
+        let alias = dir.path().join(name);
+        if hardlinked {
+            let target = dir.path().join(format!("rust-{name}"));
+            fs::hard_link(&coreutils, &target).unwrap();
+            symlink(target, alias).unwrap();
+        } else {
+            symlink(&peer, alias).unwrap();
+        }
+    }
     symlink("cat", &image).unwrap();
     let mut guard = Guard::spawn_with(binary(), peer_at(&image, "echo", dir.path())).unwrap();
     guard.ready().unwrap();
     await_peer(&mut guard);
     guard.send(b"previous").unwrap();
     let original = image.canonicalize().unwrap();
+    let before = fs::metadata(&image).unwrap();
     fs::remove_file(&image).unwrap();
     symlink("echo", &image).unwrap();
-    assert_eq!(image.canonicalize().unwrap(), original);
+    let after = fs::metadata(&image).unwrap();
+    assert_eq!((before.dev(), before.ino()), (after.dev(), after.ino()));
+    assert_eq!(image.canonicalize().unwrap() != original, hardlinked);
     assert_eq!(
         guard.send(b"after").unwrap_err().kind(),
         ErrorKind::PermissionDenied
