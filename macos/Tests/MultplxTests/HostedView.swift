@@ -1,17 +1,43 @@
 import SwiftUI
 import Testing
 
+/// Native controls can ask the window for mouse-up while still handling
+/// mouse-down. Keep both events local. Posting to the application queue can
+/// stop Swift Testing's main run loop before the process writes its results.
+@MainActor
+final class HostedWindow: NSWindow {
+    private var releaseEvent: NSEvent?
+
+    func sendClick(down: NSEvent, up: NSEvent) {
+        releaseEvent = up
+        sendEvent(down)
+        if let releaseEvent {
+            self.releaseEvent = nil
+            sendEvent(releaseEvent)
+        }
+    }
+
+    override func nextEvent(matching mask: NSEvent.EventTypeMask, until expiration: Date?,
+                            inMode mode: RunLoop.Mode, dequeue: Bool) -> NSEvent? {
+        if let releaseEvent, mode == .eventTracking, mask.contains(.leftMouseUp) {
+            if dequeue { self.releaseEvent = nil }
+            return releaseEvent
+        }
+        return super.nextEvent(matching: mask, until: expiration, inMode: mode, dequeue: dequeue)
+    }
+}
+
 /// Keep SwiftUI mounted for layout and interaction without activating the test process
 /// or allowing the test window to receive the user's clicks.
 @MainActor
 final class HostedView<Content: View> {
-    let window: NSWindow
+    let window: HostedWindow
     let host: NSHostingView<Content>
 
     init(_ content: Content, width: CGFloat = 1080, height: CGFloat = 760) {
         _ = NSApplication.shared
         let frame = NSRect(x: 0, y: 0, width: width, height: height)
-        window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window = HostedWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         host = NSHostingView(rootView: content)
         window.contentView = host
@@ -69,20 +95,7 @@ final class HostedView<Content: View> {
                 windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
             ))
         }
-        let down = try mouse(.leftMouseDown)
-        let up = try mouse(.leftMouseUp)
-        // A native control can start a synchronous tracking loop during
-        // mouseDown. Supply the release inside that loop if it starts.
-        let post: @MainActor @Sendable () -> Void = { [window] in window.postEvent(up, atStart: true) }
-        let release = Timer(fire: .distantPast, interval: 0, repeats: false) { _ in
-            MainActor.assumeIsolated { post() }
-        }
-        RunLoop.main.add(release, forMode: .eventTracking)
-        window.sendEvent(down)
-        if release.isValid {
-            release.invalidate()
-            window.sendEvent(up)
-        }
+        try window.sendClick(down: mouse(.leftMouseDown), up: mouse(.leftMouseUp))
     }
 
     /// SwiftUI can commit an event on the next run loop turn or after an animation.
@@ -106,8 +119,11 @@ final class HostedView<Content: View> {
 
         override func mouseDown(with event: NSEvent) {
             guard track, let window else { return }
+            let peek = window.nextEvent(matching: .leftMouseUp, until: .distantPast,
+                                        inMode: .eventTracking, dequeue: false)
             if let up = window.nextEvent(matching: .leftMouseUp, until: Date(timeIntervalSinceNow: 0.2),
-                                         inMode: .eventTracking, dequeue: true), up.window === window {
+                                         inMode: .eventTracking, dequeue: true),
+               up === peek, up.window === window {
                 tracked += 1
             }
         }
