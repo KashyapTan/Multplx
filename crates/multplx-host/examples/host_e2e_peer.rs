@@ -114,6 +114,15 @@ impl Peer {
                     "cli_auth_credentials_store":"file","approval_policy":"on-request",
                     "approvals_reviewer":"user","sandbox_mode":null,"default_permissions":profile,"permissions":{
                         (profile):{"network":{"enabled":false},"filesystem":files}},"mcp_servers":{}}});
+                if PathBuf::from(env::var("CODEX_HOME").unwrap()).ends_with("cli-profile") {
+                    assert!(!env::args().any(|a| a.starts_with("forced_")
+                        || a.starts_with("cli_auth_credentials_store=")
+                        || a.starts_with("mcp_servers=")));
+                    response["config"]["forced_login_method"] = Value::Null;
+                    if self.controls.join("ambiguous-auth-store").exists() {
+                        response["config"]["cli_auth_credentials_store"] = json!("auto");
+                    }
+                }
                 if let Some(arg) = env::args().find(|arg| arg.starts_with("mcp_servers=")) {
                     assert_eq!(
                         arg,
@@ -174,6 +183,15 @@ impl Peer {
             "account/read" => json!({"account":{"type":"chatgpt","email":"user@example.invalid",
                 "planType":"plus","workspaceName":"Personal"},"userId":"u1","requiresOpenaiAuth":true,
                  "workspaceRouting":{"chatgptAccountId":"personal-1"}}),
+            "accountSession/list" => {
+                let user = if self.controls.join("preferences-account").exists() {
+                    "changed-user"
+                } else {
+                    "u1"
+                };
+                json!({"activeSessionId":"active","sessions":[{"sessionId":"active","isActive":true,
+                    "userId":user,"selectedWorkspaceAccountId":"personal-1"}]})
+            }
             "account/logout" => {
                 File::create(self.controls.join("signed-out")).unwrap();
                 json!({})

@@ -1,6 +1,9 @@
 use super::*;
 use std::fs::File;
 
+#[path = "controlled/cli.rs"]
+mod cli;
+
 #[path = "controlled/continuity.rs"]
 mod continuity;
 

@@ -1,0 +1,166 @@
+//! All accounts and profile identities belong to a disposable controlled peer.
+use super::*;
+
+fn connect(host: &mut Host) {
+    host.main(json!({"op":"connect","provider":"codex","auth_source":"cli"}));
+}
+
+fn no_auth_changes(lab: &Lab) {
+    assert!(lab.events().iter().all(|e| !matches!(
+        e["event"].as_str(),
+        Some("account/login/start" | "account/login/cancel" | "account/logout")
+    )));
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn disconnect_is_local_after_restart_and_preserves_the_thread_binding() {
+    let lab = Lab::new();
+    let mut h = lab.adopt();
+    assert_eq!(codex(&h.read("snapshot"))["supports_cli_login"], true);
+    connect(&mut h);
+    h.select_model();
+    let first = h.read("snapshot");
+    let account = &codex(&first)["account"];
+    assert!(account.as_str().unwrap().starts_with("cli:"));
+    assert_eq!(codex(&first)["auth_source"], "cli");
+    assert!(lab.inputs().is_empty());
+    let disconnect = |s: &Value| json!({"op":"disconnect","target":main_target(s),"provider":"codex","account":account});
+    h.queue("wait");
+    let busy = h.busy();
+    h.reject(disconnect(&busy));
+    lab.mark("finish-wait");
+    h.idle();
+    h.quit();
+    let mut h = lab.launch();
+    let reopened = h.read("hello");
+    assert_eq!(codex(&reopened)["account"], *account);
+    assert_eq!(codex(&reopened)["auth_source"], "cli");
+    h.main(json!({"op":"refresh_usage","provider":"codex","account":account}));
+    assert_eq!(
+        lab.events()
+            .iter()
+            .filter(|e| e["event"] == "accountSession/list")
+            .count(),
+        3
+    );
+    let before = lab.events().len();
+    h.reject(json!({"op":"sign_out","target":main_target(&reopened),"provider":"codex","account":account}));
+    h.reject(json!({"op":"connect","target":main_target(&reopened),"provider":"codex"}));
+    h.reject(json!({"op":"disconnect","target":main_target(&reopened),"provider":"codex","account":"stale"}));
+    let mut request = disconnect(&reopened);
+    request["id"] = json!("local-disconnect");
+    assert_eq!(h.accept(request.clone()), h.accept(request));
+    assert_eq!(lab.events().len(), before);
+    let installed = h.read("snapshot");
+    assert_eq!(codex(&installed)["state"], "installed");
+    assert!(codex(&installed)["account"].is_null());
+    assert_eq!(main_target(&installed), main_target(&reopened));
+    lab.mark("preferences-account");
+    connect(&mut h);
+    h.until(|s| codex(s)["state"] == "failed");
+    fs::remove_file(lab.controls.join("preferences-account")).unwrap();
+    h.main(json!({"op":"connect","provider":"codex","auth_source":"private"}));
+    let private = h.until(|s| codex(s)["state"] == "connected");
+    assert_eq!(codex(&private)["auth_source"], "private");
+    assert_ne!(codex(&private)["account"], *account);
+    h.reject(
+        json!({"op":"send","mode":"queue","target":main_target(&private),"text":"wrong source"}),
+    );
+    h.reject(json!({"op":"disconnect","target":main_target(&private),"provider":"codex","account":codex(&private)["account"]}));
+    h.quit();
+    assert_eq!(lab.inputs(), ["wait"]);
+    no_auth_changes(&lab);
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn ambiguous_store_or_signed_out_profile_never_prompts() {
+    let lab = Lab::new();
+    let mut h = lab.adopt();
+    for flag in ["ambiguous-auth-store", "signed-out"] {
+        lab.mark(flag);
+        connect(&mut h);
+        h.until(|s| {
+            assert!(codex(s)["login_url"].is_null());
+            assert!(codex(s)["account"].is_null());
+            codex(s)["state"] == "failed"
+        });
+        fs::remove_file(lab.controls.join(flag)).unwrap();
+    }
+    h.quit();
+    assert_eq!(
+        lab.events()
+            .iter()
+            .filter(|e| e["event"] == "account/read")
+            .count(),
+        1
+    );
+    assert!(lab.inputs().is_empty());
+    no_auth_changes(&lab);
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn changed_account_or_profile_cannot_refresh() {
+    let lab = Lab::new();
+    let mut h = lab.adopt();
+    connect(&mut h);
+    h.select_model();
+    let before = h.read("snapshot");
+    let refresh = json!({"op":"refresh_usage","target":main_target(&before),"provider":"codex","account":codex(&before)["account"]});
+    lab.mark("preferences-account");
+    h.reject(refresh.clone());
+    assert!(codex(&h.read("snapshot"))["usage"].is_null());
+    fs::remove_file(lab.controls.join("preferences-account")).unwrap();
+    let count = lab.events().len();
+    let path = lab
+        .path
+        .join("Workspace/artifacts/providers/codex/cli-profile");
+    fs::rename(&path, path.with_extension("old")).unwrap();
+    fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+    h.reject(refresh);
+    assert_eq!(lab.events().len(), count);
+    h.quit();
+    no_auth_changes(&lab);
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn account_drift_holds_the_queued_turn_until_explicit_resume() {
+    let lab = Lab::new();
+    let mut h = lab.adopt();
+    connect(&mut h);
+    h.select_model();
+    h.queue("first");
+    let idle = h.idle();
+    let account = &codex(&idle)["account"];
+    let adopt = json!({"op":"adopt_provider","provider":"codex","target":main_target(&idle),
+        "path":std::env::var("MULTPLX_TEST_CODEX_PEER").unwrap()});
+    h.reject(adopt.clone());
+    lab.mark("preferences-account");
+    h.queue("held");
+    let blocked = h.until(|s| agent(s, "main")["paused"] == true);
+    assert_eq!(agent(&blocked, "main")["queue"][0]["text"], "held");
+    assert!(!lab.events().iter().any(|e| e["event"] == "thread/resume"));
+    h.main(json!({"op":"disconnect","provider":"codex","account":account}));
+    let mut retry = adopt;
+    retry["target"] = main_target(&h.read("snapshot")).clone();
+    h.reject(retry);
+    fs::remove_file(lab.controls.join("preferences-account")).unwrap();
+    connect(&mut h);
+    let restored = h.until(|s| codex(s)["state"] == "connected");
+    assert_eq!(codex(&restored)["account"], *account);
+    assert_eq!(agent(&restored, "main")["paused"], true);
+    assert_eq!(agent(&restored, "main")["queue"][0]["text"], "held");
+    assert_eq!(lab.inputs(), ["first"]);
+    h.main(json!({"op":"resume","account":account}));
+    h.idle();
+    h.quit();
+    assert_eq!(lab.inputs(), ["first", "held"]);
+    no_auth_changes(&lab);
+    lab.no_children();
+}
