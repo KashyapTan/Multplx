@@ -1,7 +1,11 @@
 //! Terminal-level Phase 11 acceptance with an isolated tmux server and synthetic harness.
 
+use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use rustix::process::{Pid, Signal, kill_process_group};
 
 fn launch_harness(args: &[&str], environment: &[(&str, &Path)]) -> std::process::Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_mx"));
@@ -61,20 +65,55 @@ fn isolated_tmux_attach_and_crash_reservation_keep_one_owner() {
         .output()
         .expect("strip debug sections from isolated terminal executable");
     assert_code(&stripped, 0);
-    let output = Command::new("bash")
+    // A child deliberately survives a launcher crash. Collect output in a file
+    // so an inherited pipe cannot hold the test open after the shell exits.
+    let log_path = executable_dir.path().join("terminal.log");
+    let log = std::fs::File::create(&log_path).expect("create terminal log");
+    let mut child = Command::new("bash")
         .arg(root.join("tests/mx-launcher-connection.test.sh"))
         .env("MX_TEST_BINARY", &executable)
         .env("MX_RUST_BIN", &executable)
         .env("MX_RUST_SOURCE_ROOT", &root)
         .current_dir(&root)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(log.try_clone().expect("duplicate terminal log"))
+        .stderr(log)
+        .process_group(0)
+        .spawn()
         .expect("run isolated launcher terminal fixture");
-    assert!(
-        output.status.success(),
-        "stdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+
+    // The six PTY scenarios have separate per-action deadlines totalling
+    // roughly six minutes. Bound the remaining external commands as well.
+    let deadline = Instant::now() + Duration::from_secs(7 * 60);
+    let diagnostics = || String::from_utf8_lossy(&std::fs::read(&log_path).unwrap()).into_owned();
+    loop {
+        if let Some(status) = child.try_wait().expect("poll terminal fixture") {
+            assert!(
+                status.success(),
+                "terminal fixture {status}:\n{}",
+                diagnostics()
+            );
+            break;
+        }
+        if Instant::now() >= deadline {
+            let group = Pid::from_raw(child.id() as i32).expect("fixture process group");
+            let _ = kill_process_group(group, Signal::TERM);
+            let grace = Instant::now() + Duration::from_secs(2);
+            while child.try_wait().expect("poll fixture cleanup").is_none() {
+                if Instant::now() >= grace {
+                    let _ = kill_process_group(group, Signal::KILL);
+                    let _ = child.wait();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!(
+                "terminal fixture timed out after seven minutes:\n{}",
+                diagnostics()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[test]
