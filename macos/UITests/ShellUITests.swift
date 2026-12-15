@@ -248,7 +248,14 @@ extension MultplxUITests {
         // The default 328-point split crosses the Chat segment at this width.
         // Sample the empty padding above its text, including the divider pixel.
         let tab = window.buttons["workspace-tab-chat"].frame
-        let split = window.buttons["task-sidebar-toggle"].frame.midX + 24
+        // New Task sits beside the toggle in a writable workspace. The
+        // resize handle stays centered on the actual divider in either layout.
+        XCTAssertTrue(window.buttons["task-sidebar-toggle"].isHittable)
+        let handle = window.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", "Task sidebar width")).element
+        XCTAssertTrue(handle.exists)
+        let split = handle.frame.midX
+        XCTAssertEqual(split - window.frame.minX, 328, accuracy: 1)
         XCTAssertTrue((tab.minX + 6 ... tab.maxX - 6).contains(split))
         let screenshot = window.screenshot()
         capture(screenshot, named: "Tasks · narrow sidebar behind centered navigation")
