@@ -13,6 +13,9 @@ mod personal;
 #[path = "controlled/continuity.rs"]
 mod continuity;
 
+#[path = "controlled/deferred.rs"]
+mod deferred;
+
 fn find<'a>(snapshot: &'a Value, task: &str) -> Option<&'a Value> {
     snapshot["agents"]
         .as_array()

@@ -223,6 +223,14 @@ impl Submission {
 }
 
 impl Ledger {
+    /// Passive display only. Retained evidence does not prove completion.
+    pub(crate) fn recorded_by_assignment(&self, target: &Target) -> bool {
+        self.current
+            .get(&target.conversation_id)
+            .and_then(|id| self.records.get(id))
+            .is_some_and(|record| !record.service && same_assignment(&record.target, target))
+    }
+
     pub(crate) fn service_authored(&self, id: &str) -> bool {
         self.records.get(id).is_some_and(|record| record.service)
     }

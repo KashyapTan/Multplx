@@ -237,6 +237,14 @@ impl Chat {
                 }
             });
         }
+        if agent.state == "idle"
+            && agent.reason.is_none()
+            && agent.parent_id.is_some()
+            && agent.queue.is_empty()
+            && state.ledger.recorded_by_assignment(&agent.target)
+        {
+            agent.reason = Some("Evidence recorded. Completion is still pending.".into());
+        }
         self.project_account(state, &mut agent);
         agent
     }

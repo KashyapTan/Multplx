@@ -557,3 +557,77 @@ fn question_choices_are_optional_bounded_text_for_every_role() {
         .is_err()
     );
 }
+
+#[test]
+fn earlier_evidence_guides_only_its_current_open_assignment() {
+    let mut s = fixture();
+    let guided = |s: &Snapshot| {
+        instructions(s, &s.agents[2].target, "accepted work")
+            .unwrap()
+            .contains("completion_guidance")
+    };
+    assert!(!guided(&s));
+    s.agents[2].target.execution_id = "new".into();
+    s.agents[2].state = "starting".into();
+    assert!(guided(&s));
+    s.agents[2].state = "busy".into();
+    let view = inspect(&s, 2);
+    let hint = view["completion_guidance"].as_str().unwrap();
+    assert!(hint.contains("mx_record_evidence") && hint.contains("mx_reply"));
+    assert_eq!(view["questions"][0]["id"], "q1");
+    assert_eq!(view["questions"][0]["status"], "pending");
+    assert!(!view.to_string().contains("private-execution"));
+    for i in [0, 1, 3] {
+        assert!(inspect(&s, i)["completion_guidance"].is_null());
+    }
+    for state in ["cancelled", "failed", "completed", "blocked", "interrupted"] {
+        let mut closed = s.clone();
+        closed.agents[2].state = state.into();
+        assert!(!guided(&closed));
+        assert!(call(&closed, 2, "mx_inspect", json!({})).is_err());
+    }
+    for field in [
+        "home_id",
+        "conversation_id",
+        "task_id",
+        "attempt_id",
+        "generation",
+        "revision",
+    ] {
+        let mut stale = s.clone();
+        let mut evidence = serde_json::to_value(&s.evidence[0]).unwrap();
+        let value = &mut evidence["target"][field];
+        *value = if value.is_number() {
+            json!(99)
+        } else {
+            json!("other")
+        };
+        stale.evidence[0] = serde_json::from_value(evidence).unwrap();
+        assert!(!guided(&stale), "{field}");
+    }
+    s.evidence[0].verified = false;
+    assert!(!guided(&s));
+}
+
+#[test]
+fn coordinator_guidance_survives_many_child_reports_and_clears_on_fresh_evidence() {
+    let mut s = fixture();
+    let mut previous = s.evidence[0].clone();
+    previous.id = "coordinator".into();
+    previous.target = Some(s.agents[1].target.clone());
+    s.evidence.insert(0, previous);
+    s.agents[1].target.execution_id = "new".into();
+    for i in 2..=33 {
+        let mut item = s.evidence[1].clone();
+        item.id = format!("ev{i}");
+        s.evidence.push(item);
+    }
+    let view = inspect(&s, 1);
+    assert!(view["completion_guidance"].is_string());
+    assert_eq!(view["recent_evidence"].as_array().unwrap().len(), 32);
+    let mut fresh = s.evidence[0].clone();
+    fresh.id = "updated".into();
+    fresh.target = Some(s.agents[1].target.clone());
+    s.evidence.push(fresh);
+    assert!(inspect(&s, 1)["completion_guidance"].is_null());
+}
