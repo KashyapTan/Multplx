@@ -216,20 +216,26 @@ struct ProviderSetup: Equatable {
                 choice = .choose
             }
             phase = .package
-            lines.append("Multplx verifies \(name) \(build) and keeps a private copy (\(size)).")
+            let package = choice == .choose ? "\(name) \(build)" : "the package"
+            lines.append("Multplx verifies \(package) and stores a private copy (\(size)).")
         } else {
             phase = .account
             title = notice ?? provider.reason ?? "\(name) in this workspace"
         }
-        if harness == .claude { lines.append(ProviderAccount.claudeTerms) }
+        if harness == .cursor {
+            lines.append("Cursor reuses this workspace’s private sign-in. On first use or if it expires, Cursor may open your browser. You’ll choose whether to allow plan charges after sign-in.")
+            primary = Option(choice == .choose ? "Choose Cursor Agent…" : "Connect Cursor Agent", .use(choice))
+        } else {
+            let terms = "Personal Pro, Max or Ultra required. Keep extra usage off. Claude checks before each turn."
+            if lines.isEmpty { lines.append(terms) } else { lines[0] += " " + terms }
+        }
         if provider.canUseCLI {
-            lines.append("Claude Code can refresh your login and save chats in Claude history. Multplx shows only its own chats.")
+            lines.append("The CLI can refresh your login and save chats in Claude history. Multplx shows only its own chats.")
             primary = Option(choice == .choose ? "Choose Claude Code…" : "Use Claude CLI profile", .useCLI(choice))
         }
-        if provider.canUsePrivate {
-            let costs = harness == .cursor ? "You’ll choose whether to allow plan charges after sign-in." : "Plan limits apply."
-            lines.append("A private sign-in lets \(name) open your browser if needed. It can keep your sign-in and chat history in this workspace. \(costs)")
-            let option = Option(choice == .choose ? "Choose \(name) for private sign-in…" : "Connect \(name) privately", .use(choice))
+        if provider.canUsePrivate && harness == .claude {
+            lines.append("Private sign-in keeps history separate and may open your browser.")
+            let option = Option(choice == .choose ? "Choose for private sign-in…" : "Use a private sign-in", .use(choice))
             if let existing = primary {
                 if attemptedSource == .cli && provider.state == "failed" {
                     primary = option
@@ -240,7 +246,8 @@ struct ProviderSetup: Equatable {
             } else { primary = option }
         }
         if choice == .detected {
-            alternatives.append(Option("Choose Existing…", provider.canUseCLI ? .useCLI(.choose) : .use(.choose)))
+            alternatives.append(Option(provider.canUseCLI ? "Choose another CLI…" : "Choose Existing…",
+                                       provider.canUseCLI ? .useCLI(.choose) : .use(.choose)))
         } else if choice == .choose {
             alternatives.append(Option("Check again", .check))
         }

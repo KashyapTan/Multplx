@@ -14,7 +14,10 @@ private actor MultiPeer: NativeHostTransport {
     var session: String?
     var permitted = ["claude", "cursor"]
 
-    init(_ installed: [NativeProviderInfo]) { self.installed = installed }
+    init(_ installed: [NativeProviderInfo], main: String = "codex") {
+        self.installed = installed
+        self.provider = main
+    }
 
     func revise(_ installed: [NativeProviderInfo], pinned: Bool = false) {
         self.installed = installed
@@ -204,6 +207,7 @@ struct MultiProviderTests {
         try await waitForSettings { connections.setup(for: .claude).phase == .package }
         let setup = connections.setup(for: .claude)
         #expect(setup.primary?.action == .useCLI(.detected))
+        #expect(setup.detail.contains("384 MB") && setup.detail.contains("Pro, Max or Ultra"))
         #expect(setup.detail.contains("Claude history") && setup.detail.contains("extra usage off"))
         #expect(!setup.detail.contains("fixture") && !setup.offers(.use(.download)))
         connections.select(.use(.detected), from: setup)
@@ -235,6 +239,8 @@ struct MultiProviderTests {
         let cursor = connections.setup(for: .cursor)
         let claude = connections.setup(for: .claude)
         #expect(cursor.primary?.action == .use(.connect))
+        #expect(cursor.primary?.title == "Connect Cursor Agent")
+        #expect(cursor.detail.contains("private sign-in") && cursor.detail.contains("expires"))
         #expect(cursor.detail.contains("browser") && cursor.detail.contains("choose whether to allow plan charges"))
         #expect(!cursor.offers(.useCLI(.connect)))
         connections.select(.use(.connect), from: cursor)
@@ -296,6 +302,34 @@ struct MultiProviderTests {
         declined.requiresPlanConsent = false
         declined.planApproved = true
         #expect(ProviderAccount(declined).status == .unknown)
+    }
+
+    @Test func multiProviderChatRequiresPlanAndRoleBeforeDispatch() async throws {
+        var pending = cursor
+        pending.roles = ["orchestrator"]
+        pending.planApproved = false
+        let peer = MultiPeer([pending], main: "cursor")
+        let host = await start(peer)
+        let controller = ChatController()
+        controller.bind(host: host)
+        let main = try #require(controller.main)
+        #expect(!controller.providerReady(main))
+        #expect(!controller.canSend(main))
+        do {
+            try await controller.send("offline fixture", attachments: [], target: main.target, mode: "queue")
+            Issue.record("An unapproved profile reached dispatch.")
+        } catch let error as NativeHostError {
+            #expect(error.code == "stale_target")
+        }
+        #expect(await peer.changes.isEmpty)
+        await peer.revise([cursor]) // Approved, but only for the implementer role.
+        await host.refresh()
+        #expect(!controller.providerReady(main))
+        pending.planApproved = true
+        await peer.revise([pending])
+        await host.refresh()
+        #expect(controller.canSend(main))
+        #expect(await peer.changes.isEmpty)
     }
 
     @Test func multiProviderUnknownOrIncorrectPackageCannotBeOffered() {

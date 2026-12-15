@@ -58,10 +58,13 @@ struct ProviderSetupControls: View {
     var body: some View {
         let setup = connections.setup(for: provider)
         VStack(alignment: .leading, spacing: context == .welcome ? 14 : 7) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                if setup.working { ProgressView().controlSize(.small) }
-                Text(verbatim: setup.title).fontWeight(.medium)
-                    .accessibilityIdentifier("provider-setup-status")
+            // The Settings row already identifies the signed-in account.
+            if context != .settings || !setup.offers(.approvePlan) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if setup.working { ProgressView().controlSize(.small) }
+                    Text(verbatim: setup.title).fontWeight(.medium)
+                        .accessibilityIdentifier("provider-setup-status")
+                }
             }
             if !setup.detail.isEmpty {
                 Text(verbatim: setup.detail)
