@@ -1,7 +1,7 @@
 //! Exactly one private pipe and one serialized sender per live execution.
 //! The adapter validates provider-specific wire evidence. This layer enforces
 //! the shared lifecycle before any send and before publishing an observation.
-use super::{claude, codex, common::*, cursor};
+use super::{claude, codex, common::*, cursor, cursor_bridge::Bridge};
 use crate::owner::{ExitProof, Guard, ProcessProof};
 use crate::protocol::MAX_FRAME_BYTES;
 use std::{collections::HashSet, io, path::Path, process::Command, time::Duration};
@@ -399,6 +399,7 @@ impl Session {
 
 pub struct Driver {
     guard: Guard,
+    bridge: Option<Bridge>,
     adapter: Box<dyn AdapterProtocol>,
     state: Session,
 }
@@ -417,9 +418,10 @@ impl Driver {
 
     pub(super) fn launch(
         guard_exe: &Path,
-        config: Config,
+        mut config: Config,
         git_identity: Option<(String, String)>,
     ) -> Result<Self, Error> {
+        let bridge = Bridge::bind(guard_exe, &mut config)?;
         let adapter = adapter(&config)?;
         let mut command = command(&config, adapter.as_ref())?;
         if let Some(scope) = &config.git_scope {
@@ -445,6 +447,7 @@ impl Driver {
             .map_err(|_| Error::Transport)?;
         Ok(Self {
             guard,
+            bridge,
             adapter,
             state: Session::new(config),
         })
@@ -484,6 +487,16 @@ impl Driver {
     }
 
     fn read_frame(&mut self, timeout: Duration) -> Result<Vec<Event>, Error> {
+        if let Some(bridge) = &mut self.bridge
+            && let Some(event) = bridge.poll(
+                self.state.phase == Phase::Active,
+                self.guard.proof(),
+                self.state.phase == Phase::Submitted,
+            )?
+        {
+            self.state.observe(&event)?;
+            return Ok(vec![event]);
+        }
         let Some(line) = self.guard.recv(timeout).map_err(|_| Error::Transport)? else {
             return Ok(vec![]);
         };
@@ -491,6 +504,13 @@ impl Driver {
             return Err(Error::Oversize);
         }
         let frame = serde_json::from_slice(&line).map_err(|_| Error::Protocol)?;
+        if let Some(bridge) = &mut self.bridge
+            && matches!(self.state.phase, Phase::Submitted | Phase::Active)
+        {
+            // The adapter must validate this frame before another poll can
+            // release an ACP-correlated call on the active execution.
+            bridge.observe(&frame)?;
+        }
         self.exchange(Input::Frame(frame))
     }
 
@@ -504,6 +524,13 @@ impl Driver {
 
     fn exchange(&mut self, input: Input) -> Result<Vec<Event>, Error> {
         let mut events = Vec::new();
+        if let Some(bridge) = &mut self.bridge
+            && let Input::ToolResult { id, result, error } = &input
+            && id.starts_with("mcp.")
+        {
+            bridge.result(id, result.clone(), *error)?;
+            return Ok(events);
+        }
         let outputs = self.adapter.handle(input)?;
         if outputs.len() > 128 {
             return Err(Error::Oversize);
@@ -527,6 +554,11 @@ impl Driver {
                 }
                 Output::CloseStdin => self.guard.close_stdin().map_err(|_| Error::Transport)?,
                 Output::Event(event) => {
+                    if matches!(event, Event::Ready { .. })
+                        && self.bridge.as_ref().is_some_and(|b| !b.ready())
+                    {
+                        return Err(Error::Policy);
+                    }
                     self.state.observe(&event)?;
                     events.push(event);
                 }
@@ -537,12 +569,14 @@ impl Driver {
 
     pub fn stop(&mut self) -> io::Result<ExitProof> {
         self.state.phase = Phase::Terminal;
+        self.bridge = None;
         self.guard.stop()
     }
 
     pub fn try_exit(&mut self) -> io::Result<Option<ExitProof>> {
         let proof = self.guard.try_exit();
         if !matches!(proof, Ok(None)) {
+            self.bridge = None;
             self.state.phase = Phase::Terminal;
         }
         proof

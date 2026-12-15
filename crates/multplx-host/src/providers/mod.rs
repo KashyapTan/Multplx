@@ -5,6 +5,7 @@ pub mod claude;
 pub mod codex;
 pub mod common;
 pub mod cursor;
+pub mod cursor_bridge;
 mod driver;
 pub mod policy;
 pub mod registry;
