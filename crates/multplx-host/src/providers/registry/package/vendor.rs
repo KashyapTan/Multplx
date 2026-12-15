@@ -187,8 +187,10 @@ mod tests {
     #[test]
     fn cursor_fixture_accepts_only_pinned_peer_and_empty_script_marker() {
         let tmp = tempdir().unwrap();
-        let base = tmp.path().canonicalize().unwrap();
-        let peer = base.join("peer");
+        let dir = tmp.path().canonicalize().unwrap();
+        let base = dir.join("cursor");
+        private_directory(&base).unwrap();
+        let peer = dir.join("peer");
         fs::write(&peer, b"inert test data").unwrap();
         let release = Release {
             layout: Layout::CursorPeer,
