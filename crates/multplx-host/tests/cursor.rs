@@ -152,7 +152,7 @@ fn versions_and_permissions_fail_closed() {
 }
 
 #[test]
-fn explicit_login_after_signed_out_must_reverify_and_never_create_a_session() {
+fn probe_never_initiates_login_even_if_oauth_is_advertised() {
     let c = Config {
         probe: true,
         ..config()
@@ -167,21 +167,75 @@ fn explicit_login_after_signed_out_must_reverify_and_never_create_a_session() {
         a.handle(frame(
             2,
             json!({"state":"unauthenticated","accounts":[{"active":true,"email":"irrelevant"}]})
+        )),
+        Err(Error::Auth)
+    );
+    assert_eq!(a.handle(Input::Login), Err(Error::Stale));
+    assert_eq!(
+        a.handle(frame(2, json!({"state":"authenticated"}))),
+        Err(Error::Protocol)
+    );
+}
+
+#[test]
+fn cache_miss_or_ambiguous_auth_cannot_enable_a_session() {
+    let c = Config {
+        probe: true,
+        ..config()
+    };
+    for reply in [
+        Input::Frame(json!({"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"expired"}})),
+        frame(2, json!({"methodId":"xai.api_key"})),
+        frame(2, json!({"loginUrl":"https://example.invalid/"})),
+    ] {
+        let mut a = auth(&c, json!({}));
+        assert_eq!(a.handle(reply), Err(Error::Auth));
+        assert_eq!(a.handle(Input::Login), Err(Error::Stale));
+    }
+    for state in ["not_required", "unknown", "_future"] {
+        let mut a = auth(&c, json!({"auth":{"status":{}}}));
+        assert_eq!(a.handle(frame(2, json!({"state":state}))), Err(Error::Auth));
+    }
+    let mut a = auth(&config(), json!({}));
+    assert_eq!(
+        a.handle(frame(2, json!({"authenticated":false}))),
+        Err(Error::Auth)
+    );
+}
+
+#[test]
+fn accepted_cache_and_display_accounts_do_not_qualify_billing_or_models() {
+    let c = Config {
+        probe: true,
+        ..config()
+    };
+    let mut a = auth(&c, json!({"auth":{"status":{}}}));
+    let request = a
+        .handle(frame(
+            2,
+            json!({
+                "state":"authenticated",
+                "accounts":[{"label":"A","active":true},{"label":"B","active":true}]
+            }),
         ))
-        .unwrap(),
-        vec![Output::Event(Event::SignedOut)]
+        .unwrap();
+    assert_eq!(
+        request,
+        vec![Output::Send(json!({"jsonrpc":"2.0","id":3,
+            "method":"authenticate","params":{"methodId":"cached_token","_meta":{"headless":true}}
+        }))]
     );
     assert_eq!(
-        sent(&a.handle(Input::Login).unwrap())["params"]["methodId"],
-        "oauth"
+        a.handle(frame(3, json!({}))).unwrap(),
+        vec![Output::Event(Event::Blocked(Error::Billing))]
     );
+    assert_eq!(a.handle(Input::Login), Err(Error::Stale));
     assert_eq!(
-        sent(&a.handle(frame(3, json!({}))).unwrap())["params"]["methodId"],
-        "cached_token"
-    );
-    let done = a.handle(frame(4, json!({}))).unwrap();
-    assert!(
-        matches!(&done[..],[Output::Event(Event::Account(binding)),Output::Event(Event::Probed)] if binding.starts_with("cursor-profile-"))
+        a.handle(Input::Start {
+            id: "turn".into(),
+            text: "never".into()
+        }),
+        Err(Error::Busy)
     );
 }
 

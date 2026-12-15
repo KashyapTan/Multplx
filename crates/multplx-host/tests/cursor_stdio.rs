@@ -12,11 +12,10 @@ use std::{
 
 const PEER: &str = r#"#!/usr/bin/python3 -I
 import json,os,sys
-assert not any(k in os.environ for k in ['XAI_API_KEY','CURSOR_API_KEY','OPENAI_API_KEY'])
+assert not any(k in os.environ for k in ['XAI_API_KEY','CURSOR_API_KEY','OPENAI_API_KEY','GROK_HOME','XDG_CONFIG_HOME'])
 assert sys.argv[-2:]==['agent','stdio']
 assert '--no-subagents' in sys.argv and '--no-auto-update' in sys.argv
 assert sys.argv[sys.argv.index('--sandbox')+1]=='read-only'
-assert sys.argv[sys.argv.index('--model')+1]=='test-model'
 assert 'private context' not in sys.argv
 def receive(method):
   obj=json.loads(input())
@@ -30,12 +29,22 @@ def send(**kw):
 def update(event,**kw):
   send(method="session/update",params=dict(sessionId="saved",update=dict(sessionUpdate=event,**kw)))
 home=os.environ['HOME']
+assert home==os.path.join(os.path.dirname(__file__),'profile')
 session=os.path.join(home,'sent')
 resume=os.path.exists(session)
 h=receive('initialize')
-send(id=h['id'],result=dict(protocolVersion=1,agentCapabilities=dict(sessionCapabilities=dict(resume={},close={})),authMethods=[dict(id="cached_token")]))
+send(id=h['id'],result=dict(protocolVersion=1,agentCapabilities=dict(sessionCapabilities=dict(resume={},close={})),authMethods=[dict(id=k) for k in ['xai.api_key','oauth','cached_token']]))
 h=receive('authenticate')
 assert h['params']==dict(methodId='cached_token',_meta=dict(headless=True))
+if os.getcwd()==home:
+  assert '--model' not in sys.argv and '--effort' not in sys.argv
+  if os.path.exists('expired'):
+    send(id=h['id'],error=dict(code=-32000,message='expired'))
+  else:
+    send(id=h['id'],result={})
+  assert not sys.stdin.read()
+  sys.exit(0)
+assert sys.argv[sys.argv.index('--model')+1]=='test-model'
 send(id=h['id'],result={})
 h=receive('session/resume' if resume else 'session/new')
 assert h['params']['cwd']==os.getcwd()!=home and not h['params']['mcpServers']
@@ -72,8 +81,7 @@ fn poll(driver: &mut Driver) -> Vec<Event> {
     }
 }
 
-#[test]
-fn scoped_interrupt_then_new_execution_on_same_conversation() {
+fn fixture() -> (tempfile::TempDir, Config) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     // /usr/bin/python3 on macOS is a launcher. Resolve the actual interpreter
@@ -90,7 +98,7 @@ fn scoped_interrupt_then_new_execution_on_same_conversation() {
     );
     fs::write(&executable, &source).unwrap();
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
-    let mut config = Config {
+    let config = Config {
         provider: "cursor".into(),
         executable,
         version: "2.0.1".into(),
@@ -103,6 +111,44 @@ fn scoped_interrupt_then_new_execution_on_same_conversation() {
     };
     fs::create_dir(&config.cwd).unwrap();
     fs::create_dir(&config.home).unwrap();
+    (tmp, config)
+}
+
+#[test]
+fn cache_probe_uses_only_private_home_and_stops_without_login_or_prompt() {
+    let (_tmp, mut config) = fixture();
+    config.probe = true;
+    for expired in [false, true] {
+        if expired {
+            fs::write(config.home.join("expired"), []).unwrap();
+        }
+        let mut d = Driver::spawn_with(
+            Path::new(env!("CARGO_BIN_EXE_multplx-host")),
+            config.clone(),
+        )
+        .unwrap();
+        assert!(d.open().unwrap().is_empty());
+        let timeout = Duration::from_secs(5);
+        assert_eq!(d.poll(timeout).unwrap(), vec![]);
+        if expired {
+            assert_eq!(d.poll(timeout), Err(Error::Auth));
+        } else {
+            assert_eq!(
+                d.poll(timeout).unwrap(),
+                vec![Event::Blocked(Error::Billing)]
+            );
+        }
+        assert_eq!(d.input(Input::Login), Err(Error::Stale));
+        let proof = d.stop().unwrap();
+        assert_eq!(proof.code, Some(0));
+        assert!(proof.output_closed && !proof.escalated);
+        assert!(!config.home.join("sent").exists());
+    }
+}
+
+#[test]
+fn scoped_interrupt_then_new_execution_on_same_conversation() {
+    let (_tmp, mut config) = fixture();
     for (turn, status) in [("first", End::Interrupted), ("replacement", End::Completed)] {
         let mut d = Driver::spawn_with(
             Path::new(env!("CARGO_BIN_EXE_multplx-host")),

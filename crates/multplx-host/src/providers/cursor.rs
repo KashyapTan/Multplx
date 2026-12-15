@@ -15,8 +15,6 @@ enum Phase {
     New,
     Initialize,
     Status,
-    SignedOut,
-    Login,
     Authenticate,
     Opening,
     Ready,
@@ -32,7 +30,6 @@ pub struct Adapter {
     phase: Phase,
     sequence: u64,
     capabilities: Value,
-    oauth: Option<String>,
     binding: String,
     session: Option<String>,
     turn: Option<String>,
@@ -125,7 +122,6 @@ pub fn new(config: &Config) -> Result<Adapter, Error> {
         phase: Phase::New,
         sequence: 0,
         capabilities: Value::Null,
-        oauth: None,
         binding,
         session: None,
         turn: None,
@@ -169,18 +165,6 @@ impl AdapterProtocol for Adapter {
                     "clientInfo":{"name":"multplx","version":env!("CARGO_PKG_VERSION")}
                 }),
             )]),
-            Input::Login if self.phase == Phase::SignedOut && self.config.probe => {
-                let method = self.oauth.as_ref().ok_or(Error::Unsupported)?;
-                Ok(vec![self.request(
-                    Phase::Login,
-                    "authenticate",
-                    json!({"methodId":method}),
-                )])
-            }
-            Input::CancelLogin if self.phase == Phase::Login => {
-                self.phase = Phase::Done;
-                Ok(vec![Output::CloseStdin, Output::Event(Event::SignedOut)])
-            }
             Input::Start { id, text } => self.prompt(id, text, &[]),
             Input::StartAttached {
                 id,
@@ -239,8 +223,7 @@ impl Adapter {
             let matches = if self.phase == Phase::Prompt {
                 frame["id"].as_str() == self.turn.as_deref()
             } else {
-                !matches!(self.phase, Phase::SignedOut | Phase::Ready)
-                    && frame["id"].as_u64() == Some(self.sequence)
+                self.phase != Phase::Ready && frame["id"].as_u64() == Some(self.sequence)
             };
             if !matches || frame.get("result").is_some() == frame.get("error").is_some() {
                 return Err(Error::Stale);
@@ -259,8 +242,7 @@ impl Adapter {
                     Some("unauthenticated") => self.signed_out(),
                     _ => Err(Error::Auth),
                 },
-                Phase::Login => Ok(vec![self.authenticate()]),
-                Phase::Authenticate => self.authenticated(),
+                Phase::Authenticate => self.authenticated(result),
                 Phase::Opening => self.opened(result),
                 Phase::Prompt => self.finished(result),
                 Phase::Closing(status) => self.ended(status),
@@ -289,22 +271,16 @@ impl Adapter {
             if m.get("type").is_some_and(|t| t != "agent") {
                 continue;
             }
-            match id {
-                "cached_token" => cached = true,
-                // Only a provider-advertised protocol OAuth method may open
-                // a browser on explicit Connect. Never run terminal auth.
-                "oauth" | "xai.oauth" => self.oauth = Some(id.to_string()),
-                _ => {}
-            }
+            cached |= id == "cached_token";
         }
         if !cached {
             return Err(Error::Billing);
         }
         self.capabilities = response["agentCapabilities"].clone();
-        if self.capabilities["auth"]["status"].is_object() {
-            Ok(vec![self.request(Phase::Status, "auth/status", json!({}))])
-        } else {
-            Ok(vec![self.authenticate()])
+        match &self.capabilities["auth"]["status"] {
+            Value::Object(_) => Ok(vec![self.request(Phase::Status, "auth/status", json!({}))]),
+            Value::Null => Ok(vec![self.authenticate()]),
+            _ => Err(Error::Protocol),
         }
     }
 
@@ -318,19 +294,36 @@ impl Adapter {
         )
     }
 
-    fn authenticated(&mut self) -> Outputs {
-        let mut out = vec![Output::Event(Event::Account(self.binding.clone()))];
-        if self.config.probe {
-            self.phase = Phase::Done;
-            out.push(Output::Event(Event::Probed));
-        } else {
-            out.push(self.open_session()?);
+    fn authenticated(&mut self, result: &Value) -> Outputs {
+        // ACP authenticate succeeds with an empty result. A challenge or
+        // alternate credential response cannot authorize a session.
+        if !result.as_object().is_some_and(|fields| {
+            fields
+                .iter()
+                .all(|(key, value)| key == "_meta" && value.is_object())
+        }) {
+            return Err(Error::Auth);
         }
-        Ok(out)
+        if self.config.probe {
+            // cached_token is local to the pinned private profile. ACP does
+            // not establish a billing source, stable identity, or model list.
+            // Keep this separate from a qualified Account / Probed receipt.
+            self.phase = Phase::Done;
+            return Ok(vec![Output::Event(Event::Blocked(Error::Billing))]);
+        }
+        Ok(vec![
+            Output::Event(Event::Account(self.binding.clone())),
+            self.open_session()?,
+        ])
     }
 
     fn signed_out(&mut self) -> Outputs {
-        self.phase = Phase::SignedOut;
+        self.phase = Phase::Done;
+        if self.config.probe {
+            // SignedOut makes the shared setup handler request Login. The
+            // Cursor connection is cache-only and must stop here instead.
+            return Err(Error::Auth);
+        }
         Ok(vec![Output::Event(Event::SignedOut)])
     }
 
@@ -341,7 +334,6 @@ impl Adapter {
         // The notification is a hint. Never advance on it, even if it says
         // authenticated. A change after binding needs a fresh verification.
         match self.phase {
-            Phase::Login | Phase::SignedOut => Ok(vec![]),
             Phase::Status | Phase::Authenticate if status["state"] == "authenticated" => Ok(vec![]),
             Phase::Prompt | Phase::Closing(_) => Err(Error::Uncertain),
             _ => Err(Error::Auth),
@@ -351,7 +343,7 @@ impl Adapter {
     fn rpc_error(&mut self, error: &Value) -> Outputs {
         let code = error["code"].as_i64().ok_or(Error::Protocol)?;
         match (self.phase, code) {
-            (Phase::Authenticate | Phase::Login, -32000) => self.signed_out(),
+            (Phase::Authenticate, -32000) => self.signed_out(),
             (Phase::Closing(_), _) => Err(Error::Uncertain),
             (Phase::Prompt, _) if self.started => Err(Error::Uncertain),
             (_, -32000) => Err(Error::Auth),
