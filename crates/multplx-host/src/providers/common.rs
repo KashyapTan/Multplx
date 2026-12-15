@@ -26,8 +26,10 @@ pub struct Config {
     pub git_scope: Option<super::policy::GitScope>,
     pub home: PathBuf, // dedicated isolated provider home
     /// The source profile digest, never a credential or account locator.
-    /// Only supported by the controlled Codex peer.
     pub existing_codex: Option<String>,
+    /// Only CODEX_HOME may use the selected CLI profile. HOME and startup
+    /// cwd remain private to this workspace.
+    pub codex_home: Option<PathBuf>,
     pub role: String,
     pub instructions: String,
     pub account: Option<String>, // expected opaque binding (provider/account hash)
