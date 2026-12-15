@@ -312,8 +312,10 @@ extension NativeSessionTests {
 
 @Test func orbitSceneWideAndDeepBranchesStayReachableWithoutSyntheticOwners() throws {
     for chain in [false, true] {
-        let branches = (1...100).map { i in
-            GraphLayout.Branch(id: String(i), parentID: String(chain ? i - 1 : min(1, i - 1)), isHistorical: false)
+        let branches = (1...100).map { i -> GraphLayout.Branch in
+            let previous = i - 1
+            let parent = chain ? previous : min(1, previous)
+            return GraphLayout.Branch(id: String(i), parentID: String(parent), isHistorical: false)
         }
         let scene = OrbitScene(layout: GraphLayout(rootID: "0", branches: branches), branches: branches)
         #expect(scene.bodies.count == 101)
@@ -325,13 +327,18 @@ extension NativeSessionTests {
             #expect(scene.children[1].count == 99)
             #expect(scene.bodies.dropFirst(2).allSatisfy { $0.parent == 1 })
         }
+        let size = CGSize(width: 960, height: 570)
         for tick in 0..<12 {
-            let points = scene.project(at: Double(tick * 20), camera: OrbitCamera(), size: .init(width: 960, height: 570))
+            let points = scene.project(at: Double(tick * 20), camera: OrbitCamera(), size: size)
             #expect(points.indices.allSatisfy { OrbitScene.hit(points[$0].center, in: points) == $0 })
             if !chain {
-                #expect(points.indices.allSatisfy { i in
-                    points[..<i].allSatisfy { length($0.center - points[i].center) > $0.radius + points[i].radius }
-                })
+                for (i, point) in points.enumerated() {
+                    let separated = points[..<i].allSatisfy { other in
+                        let distance = length(other.center - point.center)
+                        return distance > other.radius + point.radius
+                    }
+                    #expect(separated, "Overlap at body \(i), tick \(tick)")
+                }
             }
         }
     }
