@@ -144,20 +144,26 @@ extension NativeAgent {
         return info
     }
 
-    private func writableAgent(_ target: NativeTarget) -> NativeAgent? {
-        guard let host, host.isReady, target.ownerID == snapshot?.ownerID,
+    private func queueAgent(_ target: NativeTarget) -> NativeAgent? {
+        guard target.ownerID == snapshot?.ownerID,
               let agent = agent(for: target), agent.target == target, !agent.archived,
               !writing.contains(agent.id) else { return nil }
         return agent
     }
 
-    func canManageQueue(_ target: NativeTarget) -> Bool {
-        guard let agent = writableAgent(target) else { return false }
+    // Keep the same editor and queue on screen through ordinary cursor
+    // refreshes. All writes still require a current snapshot.
+    func canDisplayQueue(_ target: NativeTarget) -> Bool {
+        guard hasLiveSnapshot, let agent = queueAgent(target) else { return false }
         return agent.allowsConversation || agent.state == "stopping"
     }
 
+    func canManageQueue(_ target: NativeTarget) -> Bool {
+        isReady && canDisplayQueue(target)
+    }
+
     func canReconcile(_ target: NativeTarget) -> Bool {
-        writableAgent(target)?.state == "uncertain"
+        isReady && queueAgent(target)?.state == "uncertain"
     }
 
     /// The host alone verifies that the previous execution is gone. This
