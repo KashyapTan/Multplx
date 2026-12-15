@@ -88,6 +88,10 @@ private final class RowFrames {
     }
 
     @Test func compactAnswerKeepsMarkdownLinksAndOpensTheFullReaderOnlyOnRequest() async throws {
+        try await PromptTrackingLoop().run { try await compactAnswerInteraction() }
+    }
+
+    private func compactAnswerInteraction() async throws {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         let raw = "**Review** [the plan](https://example.invalid/plan)\nNext steps"

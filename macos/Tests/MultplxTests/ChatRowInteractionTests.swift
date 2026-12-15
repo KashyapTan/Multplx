@@ -69,6 +69,10 @@ private struct TrackingText: NSViewRepresentable {
 
     @Test(arguments: [false, true]) @MainActor
     func homeTrayOnlyCoversItsOwnGraphBounds(paused: Bool) async throws {
+        try await PromptTrackingLoop().run { try await checkHomeTray(paused: paused) }
+    }
+
+    @MainActor private func checkHomeTray(paused: Bool) async throws {
         var main = ChatFixture.agent(state: "idle")
         main.messages = [
             NativeMessage(id: "prompt", role: "user", text: "Previous request", status: "completed"),
@@ -121,6 +125,10 @@ private struct TrackingText: NSViewRepresentable {
     }
 
     @Test @MainActor func scrolledPromptAcceptsRoundedReleasesAndCopiesOnlyItsText() async throws {
+        try await PromptTrackingLoop().run { try await checkScrolledPrompt() }
+    }
+
+    @MainActor private func checkScrolledPrompt() async throws {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         let messages = (1...5).flatMap { i in
@@ -384,6 +392,10 @@ private struct TrackingText: NSViewRepresentable {
     }
 
     @Test @MainActor func chatRowsKeepExpandedWorkAndDraftWhenAnotherTurnArrives() async throws {
+        try await PromptTrackingLoop().run { try await checkExpandedWorkAndDraft() }
+    }
+
+    @MainActor private func checkExpandedWorkAndDraft() async throws {
         var work = ChatTurnActivity.begin("build", at: nil)
         work.add(.init(id: "tool", kind: .command, title: "Command", detail: "swift test",
                        output: "All tests passed.", status: .completed))
