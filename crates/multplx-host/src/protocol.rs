@@ -170,6 +170,13 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         auth_source: Option<AuthSource>,
     },
+    ApprovePlan {
+        target: Target,
+        provider: String,
+        account: String,
+        auth_source: AuthSource,
+        approved: bool,
+    },
     Disconnect {
         target: Target,
         provider: String,
@@ -398,6 +405,7 @@ impl Command {
             | Self::Connect { target, .. }
             | Self::RefreshUsage { target, .. }
             | Self::SignOut { target, .. }
+            | Self::ApprovePlan { target, .. }
             | Self::Disconnect { target, .. }
             | Self::Reconcile { target }
             | Self::CancelLogin { target, .. }
@@ -711,6 +719,10 @@ pub struct ProviderInfo {
     pub supports_cli_login: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_private_login: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub requires_plan_consent: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plan_approved: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roles: Vec<String>,
     /// Ephemeral. Send only on the active connection. Never persist this URL.
@@ -885,6 +897,9 @@ impl Request {
                 provider, account, ..
             }
             | Command::SignOut {
+                provider, account, ..
+            }
+            | Command::ApprovePlan {
                 provider, account, ..
             }
             | Command::Disconnect {

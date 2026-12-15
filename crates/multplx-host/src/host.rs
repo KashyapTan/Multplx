@@ -465,6 +465,7 @@ impl Host {
         if matches!(
             &req.command,
             Command::Connect { .. }
+                | Command::ApprovePlan { approved: true, .. }
                 | Command::SignOut { .. }
                 | Command::RefreshUsage { .. }
                 | Command::AdoptProvider { .. }
@@ -697,6 +698,15 @@ impl Host {
             }
             Command::Settings { action, .. } if main && action.is_read() => {
                 return self.inspect(req, target);
+            }
+            Command::ApprovePlan {
+                provider,
+                account,
+                auth_source,
+                approved,
+                ..
+            } if main => {
+                self.set_plan_approval(&mut next, provider, account, *auth_source, *approved)?;
             }
             Command::Disconnect {
                 provider, account, ..

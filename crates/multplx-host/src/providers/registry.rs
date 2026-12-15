@@ -139,6 +139,8 @@ impl Registry {
             supports_cli_login: Self::supports_cli_login(id),
             supports_private_login: Self::supports_private_login(id),
             roles: vec![],
+            requires_plan_consent: false,
+            plan_approved: false,
             id: id.into(),
             state: state.into(),
             version,

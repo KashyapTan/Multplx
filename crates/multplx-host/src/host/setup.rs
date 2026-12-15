@@ -11,6 +11,8 @@ pub(super) struct Account {
     pub identity: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_approval: Option<String>,
     #[serde(default)]
     pub display: Option<String>,
     #[serde(default)]
@@ -88,6 +90,8 @@ impl Host {
                 && self.registry.digest(&p.id).ok().as_ref() == Some(&account.digest)
             {
                 p.auth_source = Some(account.source());
+                p.requires_plan_consent = p.id == "cursor";
+                p.plan_approved = p.requires_plan_consent && account.plan_allowed(&p.id);
                 p.state = "connected".into();
                 p.models = account.models.clone();
                 p.efforts = account.efforts.clone();
@@ -168,6 +172,43 @@ impl Host {
         {
             chat.queue.recover();
         }
+    }
+
+    // This mutation is available only on the app pipe for the current
+    // main owner. Provider tools cannot approve plan usage or replay work.
+    pub(super) fn set_plan_approval(
+        &self,
+        state: &mut State,
+        provider: &str,
+        identity: &str,
+        source: AuthSource,
+        approved: bool,
+    ) -> Result<(), Fault> {
+        self.require_idle(state, provider, false)?;
+        let Some(account) = state.providers.get_mut(provider) else {
+            return Err(Fault(
+                "stale_target",
+                "Review the connected Cursor account.".into(),
+            ));
+        };
+        if provider != "cursor"
+            || source != AuthSource::Private
+            || account.source() != source
+            || account.identity != identity
+            || approved
+                && (self.registry.digest(provider).ok().as_ref() != Some(&account.digest)
+                    || state.upgrades.blocked(provider).is_some()
+                    || account.models.is_empty())
+        {
+            return Err(Fault(
+                "stale_target",
+                "Review the connected Cursor account.".into(),
+            ));
+        }
+        account.set_plan(approved)?;
+        // Approval grants future use, never submission of a saved draft.
+        Self::hold_queues(state, provider);
+        Ok(())
     }
 
     // A borrowed account has no app-owned logout lifecycle. No launch,

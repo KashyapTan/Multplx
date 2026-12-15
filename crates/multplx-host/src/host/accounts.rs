@@ -9,6 +9,44 @@ const ORIGINAL: &str = "Reconnect the original provider account to resume saved 
 const DENIED: &str = "This account has no available usage. Check usage before continuing.";
 
 impl Account {
+    // The Cursor adapter's account digest already covers the private
+    // profile, user and team. Also bind the exact verified package.
+    fn cursor_plan(&self) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        let id = self.identity.strip_prefix("cursor-")?;
+        if self.source() != AuthSource::Private
+            || self.digest.is_empty()
+            || id.len() != 64
+            || !id.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return None;
+        }
+        let mut h = Sha256::new();
+        h.update(b"cursor-private-plan-v1\0");
+        h.update(id.as_bytes());
+        h.update(self.digest.as_bytes());
+        Some(format!("{:x}", h.finalize()))
+    }
+
+    pub(super) fn set_plan(&mut self, approved: bool) -> Result<(), Fault> {
+        self.plan_approval = if approved {
+            Some(self.cursor_plan().ok_or_else(|| {
+                Fault(
+                    "stale_target",
+                    "Verify your Cursor sign-in before enabling this plan.".into(),
+                )
+            })?)
+        } else {
+            None
+        };
+        Ok(())
+    }
+
+    pub(super) fn plan_allowed(&self, provider: &str) -> bool {
+        provider != "cursor"
+            || self.plan_approval.is_some() && self.plan_approval == self.cursor_plan()
+    }
+
     pub(super) fn source(&self) -> AuthSource {
         if self.cli_profile.is_some() || self.identity.starts_with("cli:") {
             AuthSource::Cli
