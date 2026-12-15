@@ -117,3 +117,6 @@ impl Bridge {
             .map_err(|_| Error::Uncertain)
     }
 }
+
+#[cfg(test)]
+mod tests;

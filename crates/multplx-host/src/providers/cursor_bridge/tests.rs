@@ -1,0 +1,179 @@
+use super::*;
+use crate::protocol::MAX_FRAME_BYTES;
+use serde_json::json;
+use std::os::unix::fs::PermissionsExt;
+
+fn frame(id: &str, name: &str, args: Value) -> Value {
+    json!({"method":"session/update","params":{"sessionId":"selected","update":{
+        "sessionUpdate":"tool_call","status":"pending","kind":"other","toolCallId":id,
+        "rawInput":{"providerIdentifier":"multplx","toolName":name,"args":args}
+    }}})
+}
+
+fn config() -> Config {
+    Config {
+        provider: "cursor".into(),
+        role: "researcher".into(),
+        tools: schemas("researcher"),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn only_exact_role_schemas_get_a_private_one_launch_server() {
+    let helper = Path::new("/trusted/helper");
+    let mut c = config();
+    assert!(mcp_servers(&c).is_err());
+    let bridge = Bridge::bind(helper, &mut c).unwrap().unwrap();
+    assert!(!bridge.ready());
+    assert!(Bridge::bind(helper, &mut c).is_err());
+    let servers = mcp_servers(&c).unwrap();
+    let server = &servers[0];
+    assert_eq!(servers.len(), 1);
+    assert_eq!(server["args"], json!(["--cursor-mcp"]));
+    let socket = Path::new(server["env"][0]["value"].as_str().unwrap());
+    assert_eq!(
+        socket
+            .parent()
+            .unwrap()
+            .metadata()
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert!(socket.exists());
+    assert!(!format!("{c:?}").contains(server["env"][1]["value"].as_str().unwrap()));
+    drop(bridge);
+    assert!(!socket.parent().unwrap().exists());
+    for mut forbidden in [
+        Config {
+            probe: true,
+            ..config()
+        },
+        Config {
+            bridge: Some("/arbitrary".into()),
+            ..config()
+        },
+        Config {
+            role: "orchestrator".into(),
+            ..config()
+        },
+        Config {
+            tools: vec![json!({"name":"mx_self_grant"})],
+            ..config()
+        },
+        Config {
+            provider: "claude".into(),
+            cursor_mcp: Some(json!({})),
+            ..config()
+        },
+    ] {
+        assert!(Bridge::bind(helper, &mut forbidden).is_err());
+    }
+    assert!(
+        Bridge::bind(
+            helper,
+            &mut Config {
+                provider: "codex".into(),
+                ..config()
+            }
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert!(
+        Bridge::bind(
+            helper,
+            &mut Config {
+                tools: vec![],
+                ..config()
+            }
+        )
+        .unwrap()
+        .is_none()
+    );
+}
+
+#[test]
+fn rpc_order_is_independent_of_active_acp_call_ids() {
+    let mut calls = Calls::default();
+    let ask = json!({"text":"Which?", "choices":["one","two"]});
+    let report = json!({"status":"progress","text":"ready"});
+    calls
+        .receive(json!(2), "mx_ask".into(), ask.clone(), 50)
+        .unwrap();
+    calls
+        .receive(json!("2"), "mx_report".into(), report.clone(), 50)
+        .unwrap();
+    assert_eq!(calls.next(true), Ok(None));
+    calls
+        .observe(&frame("report", "mx_report", json!(report.to_string())))
+        .unwrap();
+    assert_eq!(calls.next(false), Ok(None));
+    assert_eq!(
+        calls.next(true),
+        Ok(Some(Event::Call {
+            id: "mcp.report".into(),
+            name: "mx_report".into(),
+            args: report
+        }))
+    );
+    calls
+        .observe(&frame("question", "mx_ask", ask.clone()))
+        .unwrap();
+    assert_eq!(
+        calls.next(true),
+        Ok(Some(Event::Call {
+            id: "mcp.question".into(),
+            name: "mx_ask".into(),
+            args: ask.clone()
+        }))
+    );
+    assert_eq!(calls.reply("mcp.question"), Ok(json!(2)));
+    assert_eq!(calls.reply("mcp.question"), Err(Error::Stale));
+    assert_eq!(calls.reply("mcp.report"), Ok(json!("2")));
+    assert_eq!(
+        calls.receive(json!(2), "mx_ask".into(), ask.clone(), 50),
+        Err(Error::Stale)
+    );
+    calls.receive(json!(3), "mx_ask".into(), ask, 50).unwrap();
+    assert_eq!(calls.next(true), Ok(None));
+}
+
+#[test]
+fn stale_ambiguous_changed_and_oversized_intents_never_dispatch() {
+    let mut calls = Calls::default();
+    let args = json!({"text":"a"});
+    let request = frame("q", "mx_ask", args.clone());
+    calls
+        .receive(json!(1), "mx_ask".into(), args.clone(), 12)
+        .unwrap();
+    assert_eq!(
+        calls.receive(json!(2), "mx_ask".into(), args.clone(), MAX_FRAME_BYTES),
+        Err(Error::Oversize)
+    );
+    let mut wrong = request.clone();
+    wrong["params"]["update"]["rawInput"]["providerIdentifier"] = json!("other");
+    calls.observe(&wrong).unwrap();
+    calls
+        .observe(&frame("wrong", "mx_ask", json!({"text":"b"})))
+        .unwrap();
+    calls
+        .observe(&frame("different", "mx_report", args.clone()))
+        .unwrap();
+    assert_eq!(calls.next(true), Ok(None));
+    calls.observe(&request).unwrap();
+    let mut stale = request.clone();
+    stale["params"]["update"]["status"] = json!("cancelled");
+    calls.observe(&stale).unwrap();
+    assert_eq!(calls.next(true), Ok(None));
+    calls.observe(&frame("q1", "mx_ask", args.clone())).unwrap();
+    calls.observe(&frame("q2", "mx_ask", args)).unwrap();
+    assert_eq!(calls.next(true), Err(Error::Uncertain));
+    assert_eq!(
+        calls.observe(&frame("q1", "mx_ask", json!({"text":"altered"}))),
+        Err(Error::Policy)
+    );
+}
