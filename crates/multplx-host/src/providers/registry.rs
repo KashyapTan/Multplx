@@ -128,20 +128,10 @@ impl Registry {
                 None,
                 "No release is selected for this workspace. Connect to check for a supported copy.",
             ),
-            Ok(None) if id == "claude" => (
-                "unavailable",
-                None,
-                "Claude Code sign-in and subscription access have not been verified for this app.",
-            ),
-            Ok(None) if id == "cursor" => (
-                "unavailable",
-                None,
-                "Cursor account identity and billing cannot be verified for this app.",
-            ),
             Ok(None) => (
                 "unavailable",
                 None,
-                "A verified Codex release requires an Apple silicon Mac.",
+                "These verified provider releases require an Apple silicon Mac.",
             ),
         };
         ProviderInfo {
@@ -218,6 +208,15 @@ impl Registry {
         // Do not overwrite a concurrent or out-of-band change during staging.
         if let Some(old) = &previous {
             old.check()?;
+            // Claude and Cursor have no qualified upgrade pairs. Reverify
+            // identical imports without replacing a saved session's package.
+            if matches!(id, "claude" | "cursor") {
+                return if old.release == release {
+                    Ok(())
+                } else {
+                    Err(Error::Policy)
+                };
+            }
         } else if base.join("current.json").symlink_metadata().is_ok() {
             return Err(Error::Stale);
         }
@@ -280,7 +279,11 @@ fn identity(id: &str, installed: &Installed) -> Installation {
         origin: if release.order == 0 {
             "controlled-peer"
         } else {
-            "openai-github"
+            match id {
+                "claude" => "anthropic-native",
+                "cursor" => "cursor-agent",
+                _ => "openai-github",
+            }
         }
         .into(),
         protocol: match id {

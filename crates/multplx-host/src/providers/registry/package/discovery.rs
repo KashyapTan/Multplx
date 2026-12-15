@@ -2,7 +2,8 @@
 //! compare against known targets, never a path to follow. Read the small
 //! release descriptor and stat the fixed package layout. Full content and
 //! signature checks still run on the private staged copy after consent.
-use super::{CODEX, Release};
+use super::super::profile::standard_home;
+use super::{CLAUDE, CODEX, CURSOR, LAUNCHER_SIZE, Layout, Release};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, openat, readlinkat, statat};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -24,19 +25,24 @@ impl Candidate {
 }
 
 pub(crate) fn detect(provider: &str) -> Option<Candidate> {
-    if provider != "codex"
-        || !cfg!(all(
-            target_os = "macos",
-            target_arch = "aarch64",
-            not(test),
-            not(feature = "host-fixtures")
-        ))
-    {
+    if !cfg!(all(
+        target_os = "macos",
+        target_arch = "aarch64",
+        not(test),
+        not(feature = "host-fixtures")
+    )) {
         return None;
     }
-    ["/opt/homebrew", "/usr/local"]
-        .into_iter()
-        .find_map(|prefix| at(Path::new(prefix)))
+    let prefixes = ["/opt/homebrew", "/usr/local"].map(Path::new);
+    match provider {
+        "codex" => prefixes.into_iter().find_map(at),
+        "claude" => prefixes
+            .into_iter()
+            .find_map(claude_cask)
+            .or_else(|| native(&standard_home().ok()?, CLAUDE)),
+        "cursor" => native(&standard_home().ok()?, CURSOR),
+        _ => None,
+    }
 }
 
 const READ: OFlags = OFlags::RDONLY
@@ -46,12 +52,90 @@ const READ: OFlags = OFlags::RDONLY
 
 fn directory(base: &File, relative: &Path) -> Option<File> {
     let mut dir = base.try_clone().ok()?;
-    for name in relative {
+    for name in relative.components() {
+        let std::path::Component::Normal(name) = name else {
+            return None;
+        };
         dir = openat(&dir, name, READ | OFlags::DIRECTORY, Mode::empty())
             .ok()?
             .into();
     }
     Some(dir)
+}
+
+/// Match the active alias without following it, then walk the *expected*
+/// target by directory handle. A shell script, shim or newer generation
+/// elsewhere on the machine cannot nominate a different package.
+fn linked(prefix: &Path, alias: &str, target: &Path) -> Option<File> {
+    let base = directory(&File::open("/").ok()?, prefix.strip_prefix("/").ok()?)?;
+    let bin = directory(&base, Path::new("bin"))?;
+    let link = readlinkat(&bin, alias, Vec::new()).ok()?;
+    if link.as_bytes() != prefix.join(target).as_os_str().as_encoded_bytes()
+        && link.as_bytes() != Path::new("..").join(target).as_os_str().as_encoded_bytes()
+    {
+        return None;
+    }
+    directory(&base, target.parent()?)
+}
+
+fn regular(dir: &File, name: &str, size: u64, executable: bool) -> Option<()> {
+    let meta = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+    (FileType::from_raw_mode(meta.st_mode) == FileType::RegularFile
+        && meta.st_size == size as i64
+        && (!executable || meta.st_mode & 0o111 != 0))
+        .then_some(())
+}
+
+fn claude_cask(prefix: &Path) -> Option<Candidate> {
+    let target = Path::new("Caskroom/claude-code")
+        .join(CLAUDE.version)
+        .join("claude");
+    let dir = linked(prefix, "claude", &target)?;
+    regular(&dir, "claude", CLAUDE.entry_size, true)?;
+    Some(Candidate {
+        path: prefix.join(target),
+        version: CLAUDE.version,
+        origin: "homebrew",
+    })
+}
+
+fn native(home: &Path, release: Release) -> Option<Candidate> {
+    let prefix = home.join(".local");
+    let target = match release.layout {
+        Layout::Claude => {
+            let target = Path::new("share/claude/versions").join(release.version);
+            let dir = linked(&prefix, "claude", &target)?;
+            regular(&dir, release.version, release.entry_size, true)?;
+            target
+        }
+        Layout::Cursor => {
+            // Never follow a generic 'agent' link, which may point at Grok.
+            let target = Path::new("share/cursor-agent/versions")
+                .join(release.version)
+                .join("cursor-agent");
+            let dir = linked(&prefix, "cursor-agent", &target)?;
+            regular(&dir, "node", release.entry_size, true)?;
+            regular(&dir, "index.js", 8200126, false)?;
+            regular(&dir, "cursor-agent-worker-sea", 161835888, true)?;
+            regular(&dir, "cursor-agent", LAUNCHER_SIZE, true)?;
+            let launcher = File::from(openat(&dir, "cursor-agent", READ, Mode::empty()).ok()?);
+            let mut bytes = Vec::new();
+            launcher
+                .take(LAUNCHER_SIZE + 1)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            if format!("{:x}", Sha256::digest(&bytes)) != release.metadata_sha256 {
+                return None;
+            }
+            target
+        }
+        _ => return None,
+    };
+    Some(Candidate {
+        path: prefix.join(target),
+        version: release.version,
+        origin: "vendor",
+    })
 }
 
 fn at(prefix: &Path) -> Option<Candidate> {
@@ -185,5 +269,76 @@ mod tests {
         fs::remove_file(&alias).unwrap();
         symlink(other.join("bin/codex"), &alias).unwrap();
         assert!(at(&prefix).is_none());
+    }
+
+    fn sparse(path: &Path, size: u64) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        File::create(path).unwrap().set_len(size).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[test]
+    fn claude_hints_require_a_pinned_active_cask_or_native_alias() {
+        let temp = tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let cask = home.join("Caskroom/claude-code/2.1.332/claude");
+        let user = home.join(".local/share/claude/versions/2.1.332");
+        sparse(&cask, CLAUDE.entry_size);
+        sparse(&user, CLAUDE.entry_size);
+        fs::create_dir(home.join("bin")).unwrap();
+        fs::create_dir(home.join(".local/bin")).unwrap();
+        assert!(claude_cask(&home).is_none() && native(&home, CLAUDE).is_none());
+        symlink(
+            "../Caskroom/claude-code/2.1.332/claude",
+            home.join("bin/claude"),
+        )
+        .unwrap();
+        symlink(&user, home.join(".local/bin/claude")).unwrap();
+        assert!(claude_cask(&home).unwrap().matches(&cask, "2.1.332"));
+        assert!(native(&home, CLAUDE).unwrap().matches(&user, "2.1.332"));
+        fs::write(cask, b"#!/bin/sh").unwrap();
+        fs::remove_file(&user).unwrap();
+        symlink("/dev/null", user).unwrap();
+        assert!(claude_cask(&home).is_none() && native(&home, CLAUDE).is_none());
+    }
+
+    #[test]
+    fn cursor_requires_native_layout_and_ignores_generic_agent_and_grok() {
+        let temp = tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let bin = home.join(".local/bin");
+        let root = home.join(".local/share/cursor-agent/versions/2026.10.01-e373342");
+        let launcher = root.join("cursor-agent");
+        let alias = bin.join("cursor-agent");
+        fs::create_dir_all(&bin).unwrap();
+        sparse(&launcher, LAUNCHER_SIZE);
+        sparse(&root.join("node"), CURSOR.entry_size);
+        sparse(&root.join("cursor-agent-worker-sea"), 161835888);
+        sparse(&root.join("index.js"), 8200126);
+        // Only this synthetic pin recognizes the inert launcher.
+        let fixture = Release {
+            metadata_sha256: "5eebf4d5a9061c19c2ff04fa54c5bab61039354420847de2548a93fea74c458c",
+            ..CURSOR
+        };
+        symlink(&launcher, bin.join("agent")).unwrap();
+        assert!(native(&home, fixture).is_none());
+        symlink("../share/grok/versions/2.0.0/agent", &alias).unwrap();
+        assert!(native(&home, fixture).is_none());
+        fs::remove_file(&alias).unwrap();
+        symlink(&launcher, &alias).unwrap();
+        assert!(native(&home, CURSOR).is_none());
+        let candidate = native(&home, fixture).unwrap();
+        assert!(candidate.matches(&launcher, CURSOR.version));
+        assert!(!candidate.matches(&launcher, "2.0.0"));
+        assert_eq!(candidate.origin, "vendor");
+        fs::remove_file(root.join("node")).unwrap();
+        symlink(&launcher, root.join("node")).unwrap();
+        assert!(native(&home, fixture).is_none());
+        let redirected = home.join("elsewhere");
+        fs::rename(&root, &redirected).unwrap();
+        fs::remove_file(redirected.join("node")).unwrap();
+        sparse(&redirected.join("node"), CURSOR.entry_size);
+        symlink(redirected, root).unwrap();
+        assert!(native(&home, fixture).is_none());
     }
 }
