@@ -123,18 +123,22 @@ struct ChatView: View {
                 .help("Requested model · \(agent.requestedModel ?? "Account default")\nEffective model · \(agent.actualModel ?? "Awaiting provider confirmation")")
             }
             Spacer(minLength: 0)
-            if let worker {
-                Button("Open task details") { onWorker(worker.id) }.buttonStyle(AstraButtonStyle())
-                Button("Done") { selection.showPrimary() }.buttonStyle(AstraButtonStyle())
-            } else if let openModelSettings {
-                WorkspaceToolbarButton(symbol: "settings", label: "Models and accounts", action: openModelSettings)
-                    .accessibilityIdentifier("chat-model-settings")
-            }
-            if let onHistory {
-                WorkspaceToolbarButton(symbol: "history", label: "Conversation history") {
-                    onHistory(controller.suggestedHarness ?? .codex)
+            // Match the toolbar's contiguous icon columns while keeping
+            // space between the worker's text actions.
+            HStack(spacing: worker == nil ? 0 : 12) {
+                if let worker {
+                    Button("Open task details") { onWorker(worker.id) }.buttonStyle(AstraButtonStyle())
+                    Button("Done") { selection.showPrimary() }.buttonStyle(AstraButtonStyle())
+                } else if let openModelSettings {
+                    WorkspaceToolbarButton(symbol: "settings", label: "Models and accounts", action: openModelSettings)
+                        .accessibilityIdentifier("chat-model-settings")
                 }
-                .accessibilityIdentifier("chat-history")
+                if let onHistory {
+                    WorkspaceToolbarButton(symbol: "history", label: "Conversation history") {
+                        onHistory(controller.suggestedHarness ?? .codex)
+                    }
+                    .accessibilityIdentifier("chat-history")
+                }
             }
         }
         .padding(.leading, ChatLayout.columnInset)
