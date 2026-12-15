@@ -112,7 +112,7 @@ pub fn schemas(role: &str) -> Vec<Value> {
         ),
         tool(
             "mx_reply",
-            "Acknowledge the exact answer delivered to this assignment.",
+            "Acknowledge only a delivered answer to mx_ask using its exact answer message ID. Ordinary chat and queued work require no mx_reply.",
             object(
                 json!({"answer_message_id":text(512),"text":text(2048)}),
                 &["answer_message_id", "text"],
@@ -145,7 +145,7 @@ pub fn schemas(role: &str) -> Vec<Value> {
         ));
         tools.push(tool(
             "mx_report_status",
-            "Report one short line to the recorded parent. Done requires the verified evidence_id returned by mx_record_evidence in this turn.",
+            "Report one short line to the recorded parent. Done requires an empty queue and the verified evidence_id returned by mx_record_evidence in this turn.",
             object(json!({
                 "status":{"type":"string","enum":["progress","blocked","failed","done"]},"text":text(300),"evidence_id":text(512)
             }), &["status","text"]),

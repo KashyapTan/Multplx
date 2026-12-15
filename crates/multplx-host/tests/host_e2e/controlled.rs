@@ -7,8 +7,14 @@ mod accounts;
 #[path = "controlled/cli.rs"]
 mod cli;
 
+#[path = "controlled/personal.rs"]
+mod personal;
+
 #[path = "controlled/continuity.rs"]
 mod continuity;
+
+#[path = "controlled/deferred.rs"]
+mod deferred;
 
 fn find<'a>(snapshot: &'a Value, task: &str) -> Option<&'a Value> {
     snapshot["agents"]

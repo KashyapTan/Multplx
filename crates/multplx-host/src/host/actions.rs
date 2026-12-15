@@ -408,7 +408,7 @@ impl State {
                 }
                 if status == "done" {
                     if !self.chats[&actor.conversation_id].queue.items().is_empty() {
-                        return Err("Resolve pending messages before reporting done.".into());
+                        return Err("New input is queued for a later turn. Finish handling the current input and end this turn for delivery. Ordinary messages need no mx_reply. Once all input is handled, verify the current assignment and record fresh evidence before reporting done.".into());
                     }
                     let evidence = evidence_id.ok_or("Evidence required")?;
                     self.ledger
@@ -429,7 +429,7 @@ impl State {
                         evidence,
                     });
                     return Ok(
-                        json!({"status":"saved","message":"End this turn now. Completion and parent delivery await verified settlement."}),
+                        json!({"status":"saved","message":"End this turn now. Completion and parent delivery await verified settlement. If new input arrives before settlement, handle it in order and verify the result again before reporting done with fresh evidence."}),
                     );
                 }
                 let message =
@@ -553,7 +553,12 @@ impl Host {
             provider.account_display = None;
             provider.usage = None;
         }
-        let invocation = tools::dispatch(&snapshot, actor, call, name, args.clone())?;
+        let mut invocation = tools::dispatch(&snapshot, actor, call, name, args.clone())?;
+        if let Action::Inspect(view) = &mut invocation.action {
+            self.store
+                .state()
+                .add_recent_outcomes(actor, &snapshot, view)?;
+        }
         if matches!(
             &invocation.action,
             Action::Batch(_)
@@ -768,6 +773,13 @@ mod tests {
             .completion
             .take()
             .unwrap();
+        let mut cancelled = restored.clone();
+        cancelled.tree.cancel(&child).unwrap();
+        cancelled
+            .settle_completion(&child, pending.clone(), true)
+            .unwrap();
+        assert_eq!(cancelled.tree.state(&child).unwrap(), "cancelled");
+        assert!(cancelled.chats[MAIN].queue.items().is_empty());
         let mut changed = restored.clone();
         changed
             .route(

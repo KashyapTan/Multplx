@@ -71,6 +71,9 @@ fn command_base(config: &Config, adapter: &dyn AdapterProtocol) -> Result<Comman
     if codex || matches!(config.provider.as_str(), "claude" | "cursor") {
         super::Registry::check_cli_launch(config)?;
     }
+    if config.provider == "codex" && !codex && !config.probe {
+        super::personal::check_private(config)?;
+    }
     let mut cmd = Command::new(&config.executable);
     // Codex receives cwd via the thread protocol. Do not load a project
     // config as part of provider discovery or sign-in.
@@ -599,6 +602,19 @@ impl Driver {
             }
             match output {
                 Output::Send(value) => {
+                    let c = &self.state.config;
+                    if c.provider == "codex"
+                        && matches!(
+                            value["method"].as_str(),
+                            Some("thread/start" | "thread/resume" | "turn/start")
+                        )
+                    {
+                        if c.existing_codex.is_some() {
+                            super::Registry::check_cli_launch(c)?;
+                        } else {
+                            super::personal::check_private(c)?;
+                        }
+                    }
                     let line = serde_json::to_vec(&value).map_err(|_| Error::Protocol)?;
                     if line.len() > MAX_FRAME_BYTES {
                         return Err(Error::Oversize);

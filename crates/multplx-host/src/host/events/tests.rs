@@ -404,6 +404,13 @@ fn permissions_cannot_be_approved_by_observation_and_resolution_survives_reopen(
     assert_eq!(prompt.actor, "provider");
     assert_eq!(prompt.target.as_ref(), Some(&child));
     assert_eq!(prompt.status, "pending");
+    let detail = outcomes::detail(&host, &parent);
+    assert_eq!(
+        detail["exceptions_and_permissions_newest_first"][0]["event"]["kind"],
+        "permission_pending"
+    );
+    assert!(outcomes::detail(&host, &main).is_null());
+    assert!(!detail.to_string().contains("Allow change?"));
     assert_eq!(p.counts.approvals, 1);
     assert_eq!(p.counts, host.snapshot().inbox_counts.unwrap());
     assert!(
@@ -965,3 +972,5 @@ fn event_selection_requires_both_keys_and_no_action_fields() {
     }
     assert!(!host.schedule);
 }
+
+mod outcomes;

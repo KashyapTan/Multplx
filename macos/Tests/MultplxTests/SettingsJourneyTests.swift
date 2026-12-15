@@ -5,6 +5,22 @@ import Testing
 /// Controlled peer on the same typed wire as the workspace. No provider,
 /// browser, real home or download participates.
 actor SettingsPeer: NativeHostTransport {
+    struct Instructions: Sendable {
+        var text: String?
+        var approved = false
+        var editable = true
+        var fault: String?
+        var discardSave = false
+        var revision = "original"
+        var reads = 0
+        var writes = 0
+    }
+    private(set) var instructions = Instructions()
+    func setInstructions(_ value: Instructions) {
+        instructions = value
+        cursor += 1
+    }
+
     private var cursor = 1
     private var state: String
     private let loginURL: String?
@@ -82,6 +98,7 @@ actor SettingsPeer: NativeHostTransport {
                 provider["account_display"] = "te…@ex… · Acme… · plus"
             }
             if state == "failed" { provider["reason"] = "No compatible sign-in was confirmed." }
+            if instructions.approved { provider["personal_instructions_approved"] = true }
             if state == "connected" {
                 provider["models"] = usageMode == "no-models" ? [] : ["base", "base", "custom/v2", "--invalid"]
                 provider["efforts"] = ["base": ["low", "high"]]
@@ -111,7 +128,11 @@ actor SettingsPeer: NativeHostTransport {
             authSource = body["auth_source"] as? String
             if cliSupport {
                 #expect(authSource == "cli" || authSource == "private")
-            } else { #expect(authSource == nil) }
+                #expect(body["inherit_personal_instructions"] as? Bool == true)
+            } else {
+                #expect(authSource == nil)
+                #expect(body["inherit_personal_instructions"] == nil)
+            }
             connectSources.append(authSource ?? "legacy")
             state = loginURL == nil ? "connected" : "connecting"
             if cliMode == "wrong-account" { binding = "replacement" }
@@ -183,6 +204,31 @@ actor SettingsPeer: NativeHostTransport {
             state = "signed_out"
         case "settings":
             let action = try #require(body["action"] as? [String: Any])
+            if let kind = action["kind"] as? String, ["personal_instructions", "save_personal_instructions"].contains(kind) {
+                let source = authSource ?? "private"
+                #expect(action["auth_source"] as? String == source)
+                if kind == "personal_instructions" { instructions.reads += 1 } else { instructions.writes += 1 }
+                if let fault = instructions.fault {
+                    return try reply("error", ["code": fault, "message": "sensitive detail"])
+                }
+                if kind == "personal_instructions" {
+                    #expect(action.keys.sorted() == ["auth_source", "kind"])
+                    let file: [String: Any] = [
+                        "auth_source": source, "text": instructions.text ?? "", "exists": instructions.text != nil,
+                        "editable": instructions.editable, "revision": instructions.revision, "limit_bytes": 65_536
+                    ]
+                    return try reply("settings", ["value": file])
+                }
+                #expect(action.keys.sorted() == ["auth_source", "expected", "kind", "text"])
+                guard action["expected"] as? String == instructions.revision else {
+                    return try reply("error", ["code": "conflict", "message": "sensitive detail"])
+                }
+                if instructions.discardSave { break }
+                instructions.text = try #require(action["text"] as? String)
+                instructions.approved = true
+                instructions.revision = "changed"
+                break
+            }
             if action["kind"] as? String == "detect_provider" {
                 #expect(action["provider"] as? String == "codex")
                 detections += 1

@@ -67,6 +67,7 @@ else
       /^test controlled::accounts::recovery::cursor_(replaced_profile|requires_current_consent).* ok$/ { consent++ }
       /^test controlled::accounts::borrowed_profiles_never_fall_back_to_private_login .* ok$/ { borrowed = 1 }
       /^test controlled::cli::disconnect_is_local_after_restart_and_preserves_the_thread_binding .* ok$/ { cli = 1 }
+      /^test controlled::personal::.* ok$/ { personal++ }
       /^test controlled::capacity::probe .* ok$/ { capacity = 1 }
       /^test controlled::failed_target_.* ok$/ { stale = 1 }
       /^test controlled::stopping_and_steering_.* ok$/ { nested = 1 }
@@ -75,7 +76,7 @@ else
       /^test controlled::continuity::.* ok$/ { continuity++ }
       END {
         if (!(claude && cursor && borrowed && cli && sessions == 6 && recovery == 4 && consent == 2)) exit 1
-        if (!(capacity && stale && nested && crash && update && continuity >= 4)) exit 1
+        if (!(personal >= 4 && capacity && stale && nested && crash && update && continuity >= 4)) exit 1
       }
     '
   if [[ $mode == --coverage ]]; then

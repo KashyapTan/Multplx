@@ -76,6 +76,23 @@ impl Host {
                 return Err(UNSAFE.to_owned().into());
             }
             let (cwd, checkout) = self.saved_workspace(state, t)?;
+            if provider == "codex" {
+                let mut config = self
+                    .registry
+                    .prepare(t, provider, &chat.agent.role, "", &cwd, None, false)
+                    .map_err(|e| e.to_string())?;
+                config.personal_instructions_approved =
+                    state.verified_account(provider).is_some_and(|a| {
+                        a.identity == *account
+                            && a.digest == prior.sha256
+                            && a.cli_profile.is_none()
+                            && a.personal_instructions_approved
+                    }) || state
+                        .guidance_upgrade
+                        .as_ref()
+                        .is_some_and(|(id, digest)| id == account && digest == &prior.sha256);
+                crate::providers::personal::check_private(&config).map_err(|e| e.to_string())?;
+            }
             // Before journaling a recovery, prove every checkpoint can use
             // its original private scope. A failed preflight leaves rollback
             // available. Recheck again at launch and before each exit commit.
@@ -225,6 +242,19 @@ impl Host {
             return Err(UNSAFE.to_owned().into());
         }
         config.account = chat.account.clone();
+        // This recovery route is private-profile only. Preserve explicit
+        // consent only for the saved account being verified.
+        config.personal_instructions_approved = config.provider == "codex"
+            && state
+                .guidance_upgrade
+                .as_ref()
+                .is_some_and(|(identity, digest)| {
+                    Some(identity) == chat.account.as_ref()
+                        && state
+                            .upgrades
+                            .prior_installation("codex")
+                            .is_some_and(|prior| prior.sha256 == *digest)
+                });
         if config.provider == "codex"
             && let Some(checkout) = &checkout
         {
@@ -364,6 +394,9 @@ impl Host {
                     if done {
                         // Only a byte-identical Cursor package with a live,
                         // reverified account can retain its existing login.
+                        if provider == "codex" {
+                            next.guidance_upgrade = None;
+                        }
                         if provider != "cursor" {
                             next.providers.remove(&provider);
                         }

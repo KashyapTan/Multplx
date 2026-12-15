@@ -21,6 +21,25 @@ pub(super) fn same_assignment(a: &Target, b: &Target) -> bool {
         && a.revision == b.revision
 }
 
+/// Use the same zero-based agent ordering as inspect. Nested work remains
+/// visible in the existing overview, but its event history is never included.
+pub(crate) fn outcome_targets<'a>(
+    current: &'a Snapshot,
+    actor: &Target,
+) -> Result<Vec<(usize, &'a Target)>, String> {
+    let scope = Scope::resolve(current, actor)?;
+    Ok(scope
+        .visible
+        .values()
+        .enumerate()
+        .filter_map(|(index, agent)| {
+            (&agent.target == actor
+                || (scope.binding(agent).is_some() && Scope::validate_child(agent).is_ok()))
+            .then_some((index, &agent.target))
+        })
+        .collect())
+}
+
 impl<'a> Scope<'a> {
     pub fn resolve(current: &'a Snapshot, actor: &Target) -> Result<Self, String> {
         actor.validate()?;
@@ -122,6 +141,11 @@ impl<'a> Scope<'a> {
             .copied()
             .find(|a| self.binding(a).as_deref() == Some(binding))
             .ok_or("child binding changed, inspect again")?;
+        Self::validate_child(child)?;
+        Ok(child)
+    }
+
+    fn validate_child(child: &Agent) -> Result<(), String> {
         child.target.validate()?;
         if !matches!(
             child.state.as_str(),
@@ -136,7 +160,7 @@ impl<'a> Scope<'a> {
         ) {
             return Err("child state unavailable".into());
         }
-        Ok(child)
+        Ok(())
     }
 
     fn allows_project(&self, id: &str) -> bool {
@@ -200,13 +224,34 @@ impl<'a> Scope<'a> {
             .into_iter()
             .map(|v| v["name"].clone())
             .collect();
-        let context = json!({
+        let mut context = json!({
             "version":1,"role":self.actor.role,"task":self.actor.target.task_id,
             "revision":self.actor.target.revision,"project_id":self.actor.project_id,
             "actions":actions,"agents":agents,"questions":questions,"recent_evidence":evidence,
             "projects":projects,"providers":providers
         });
-        if context.to_string().len() > 128 * 1024 {
+        // A queued follow-up can arrive before a report, or after the
+        // proposal but before settlement. Neither case closes the assignment.
+        // Use the full history, since other workers can fill recent_evidence.
+        if self.actor.parent_id.is_some()
+            && matches!(self.actor.state.as_str(), "starting" | "busy")
+            && self
+                .current
+                .evidence
+                .iter()
+                .rev()
+                .find_map(|e| {
+                    e.target
+                        .as_ref()
+                        .filter(|t| e.verified && same_assignment(t, &self.actor.target))
+                })
+                .is_some_and(|t| t.execution_id != self.actor.target.execution_id)
+        {
+            context["completion_guidance"] = json!(
+                "Earlier evidence exists for this open assignment. Address the current input first. Only delivered answers to mx_ask need mx_reply. If more messages are queued, end this turn for delivery. Respect changes of scope, pauses and cancellations. Once the queue is empty and decisions and child results are settled, verify the current work. If still complete, call mx_record_evidence again and mx_report_status done with the new ID in this turn. Do not redo completed work."
+            );
+        }
+        if context.to_string().len() > super::MAX_INSPECT_BYTES {
             return Err("scoped context exceeds limit".into());
         }
         Ok(context)
@@ -238,7 +283,7 @@ pub fn instructions(current: &Snapshot, actor: &Target, brief: &str) -> Result<S
         }
     };
     let report = if scope.actor.parent_id.is_some() {
-        "Record evidence with mx_record_evidence, then use its evidence_id in mx_report_status done in the same turn. A timed hold needs no further calls. Reply to each delivered answer via mx_reply."
+        "Record evidence with mx_record_evidence, then use its evidence_id in mx_report_status done in the same turn. A timed hold needs no further calls. Use mx_reply only for delivered answers to mx_ask. Ordinary messages need no acknowledgement tool."
     } else {
         "Close accepted child work with mx_deliver after checking the outcome."
     };

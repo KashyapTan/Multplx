@@ -58,6 +58,37 @@ Claude must confirm your account and organization, and local policy must allow t
 Custom profile paths, external Cursor logins, API-key setup and Pi are unavailable in this app.
 If you stop setup, close any remaining browser sign-in window separately.
 
+### Codex personal instructions
+
+**Use Codex CLI profile** shares the selected CLI login and personal instructions across projects.
+Codex can refresh that login and store conversation history in the shared profile.
+It can include `~/.codex/AGENTS.md` in model requests for the main conversation and workers, including resumed conversations.
+Choose private sign-in to keep this workspace's Codex profile and its instructions separate.
+If you connected a shared profile before this option was available, the connection keeps working without an instructions file.
+To use a personal file, disconnect the shared profile in **Models & accounts** and reconnect it after reviewing the notice.
+Check paused messages before resuming.
+
+Open **Workspace settings → User Preferences → Edit instructions** to review or change the selected profile's `AGENTS.md`.
+Check the profile label before saving.
+**Shared with Codex CLI** changes the same file used by Codex outside Multplx.
+**Multplx only** edits the workspace's private Codex profile.
+With Codex installed and no account connected, you can prepare the private file before signing in.
+Saving creates a missing file or updates the existing text.
+Saving empty text clears the contents and leaves the file in place.
+Wait for active Codex work to finish before saving.
+If the file or account changed, copy any edits you want to keep, cancel, then reopen the file to review the current version.
+
+Keep secrets out of these instructions.
+Existing conversations can retain earlier instructions in their history.
+Multplx's assignment, permissions, tools and approval rules take priority over personal preferences.
+Project workers are asked to check applicable guidance in the assigned checkout as needed.
+Opening a project does not automatically load every project's instructions or grant trust to its settings.
+
+Use an ordinary, user-owned UTF-8 file up to 64 KiB.
+Codex can use a safe, approved read-only file, but the editor stays closed until it is writable.
+Links, executable files, files writable by other users and `AGENTS.override.md` are unsupported.
+A shared profile must still pass the existing account and configuration checks.
+
 ### Costs and limits
 
 A connected account and a listed model do not guarantee included usage.
@@ -160,6 +191,7 @@ Inside a conversation, use **Agent settings** and confirm the name at the top.
   **Model defaults** for **Orchestrator**, **Workers** and **Researchers** apply to new sessions.
   Multplx checks the package, account, model and plan consent for each role, including coordinators, sub-orchestrators, reviewers and implementers.
   If a usage limit or unfinished upgrade blocks a provider, resolve it before assigning work.
+- **User Preferences** lets you [edit Codex personal instructions](#codex-personal-instructions).
 - **Workspace** shows connection state, background controls and advanced options.
 - **Projects** manages local checkouts.
   Changing the selected project leaves previous assignments bound to their original checkout.
@@ -212,6 +244,8 @@ Review the account, model, permissions and queued work before resuming.
    Review the affected component and version.
    Use **Later**, **Recover** or **Roll back** only when available for that component.
    Replacing a provider can require renewed verification of saved sessions.
+   A saved Codex CLI session cannot be verified through the private profile during package replacement.
+   Keep its original provider package to continue that session, even if you temporarily disconnect the CLI account.
 3. If another installer changed the app, host or provider, reopen the workspace and review the connection, account, assignment and pending actions before resuming.
    A missing connection does not prove that a request failed.
    Keep uncertain messages and evidence in place without sending duplicates.

@@ -7,6 +7,7 @@ pub mod common;
 pub mod cursor;
 pub mod cursor_bridge;
 mod driver;
+pub(crate) mod personal;
 pub mod policy;
 pub mod registry;
 

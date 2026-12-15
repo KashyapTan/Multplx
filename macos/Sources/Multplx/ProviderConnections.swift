@@ -451,7 +451,8 @@ import Combine
                 let id = UUID().uuidString
                 messages[provider] = source == .cli ? "Checking your \(provider.displayName) CLI profile…" : "Checking the account and models…"
                 let receipt = try await host.connect(installed, target: target, source: source,
-                                                     priorAccount: original.account, id: id)
+                                                     priorAccount: original.account, id: id,
+                                                     inheritPersonalInstructions: provider == .codex)
                 guard receipt.status == "saved", receipt.id == id else { throw NativeHostError.stale }
                 login = Login(target: target, provider: provider, id: id, version: version, source: source)
                 if cancelled { endLogin("Connection cancelled.") }

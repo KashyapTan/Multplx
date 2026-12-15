@@ -348,11 +348,39 @@ impl Peer {
                 let effort = p["config"]["model_reasoning_effort"]
                     .as_str()
                     .or(effort.as_deref());
+                let path = PathBuf::from(env::var("CODEX_HOME").unwrap()).join("AGENTS.md");
+                let mut sources = Vec::new();
+                if self.controls.join("require-personal-source").exists() {
+                    assert!(path.is_file());
+                }
+                if path.is_file() {
+                    if method == "thread/start" {
+                        let rules = p["developerInstructions"].as_str().unwrap();
+                        assert!(rules.contains("Follow this contract first."));
+                        assert!(!rules.contains("PERSONAL-FIXTURE"));
+                        assert!(
+                            p["dynamicTools"]
+                                .as_array()
+                                .is_some_and(|tools| !tools.is_empty())
+                        );
+                    }
+                    if !fs::read_to_string(&path).unwrap().trim().is_empty() {
+                        sources.push(path.clone());
+                    }
+                }
+                if self.controls.join("foreign-guidance").exists() {
+                    sources.push(path.with_file_name("AGENTS.override.md"));
+                }
                 json!({"thread":self.thread(),"model":model,"reasoningEffort":effort,"modelProvider":"openai",
-                    "cwd":self.cwd,"runtimeWorkspaceRoots":[self.cwd],"instructionSources":[],
+                    "cwd":self.cwd,"runtimeWorkspaceRoots":[self.cwd],"instructionSources":sources,
                     "approvalPolicy":"on-request","approvalsReviewer":"user","activePermissionProfile":{"id":profile,"extends":null},"sandbox":sandbox})
             }
             "turn/start" => {
+                if self.controls.join("assert-guidance-resume").exists() {
+                    let current = p["additionalContext"]["multplx"]["value"].as_str().unwrap();
+                    assert!(current.contains("Follow this contract first."));
+                    assert!(!current.contains("PERSONAL-FIXTURE"));
+                }
                 if self.controls.join("preferences").exists() || p["effort"].is_string() {
                     self.record("selection", json!([p["model"], p["effort"], self.writable]));
                 }
@@ -401,7 +429,7 @@ impl Peer {
         );
         match self.text.as_str() {
             text if self.controls.join("deliver-leaf").exists()
-                && text.contains("Research complete") =>
+                && (text.contains("Research complete") || text.contains("Fixture checked")) =>
             {
                 self.tool("mx_inspect", json!({}))
             }
@@ -433,6 +461,11 @@ impl Peer {
             }
             text if text.starts_with("capacity-item-") => self.waiting = Some("finish-leaf"),
             text if text.starts_with("capacity-stall-") => self.waiting = Some("finish-wait"),
+            "worker status only" if self.controls.join("deferred-commit").exists() => {
+                let guidance = &p["additionalContext"]["multplx"]["value"];
+                assert!(guidance.as_str().unwrap().contains("completion_guidance"));
+                self.tool("mx_inspect", json!({}));
+            }
             "wait" => self.waiting = Some("finish-wait"),
             "fail" => self.finish("failed"),
             "ignore-stop" => (),
@@ -533,6 +566,46 @@ impl Peer {
         let call = self.call.take().unwrap();
         assert_eq!(id, &call);
         self.record("tool-result", result.clone());
+        if self.controls.join("deferred-commit").exists() {
+            let response: Value =
+                serde_json::from_str(result["contentItems"][0]["text"].as_str().unwrap()).unwrap();
+            if call.ends_with("mx_report_status") && result["success"] == false {
+                assert_eq!(self.text, "investigate");
+                assert!(
+                    response["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("queued for a later turn")
+                );
+                self.record("completion-deferred", Value::Null);
+                self.finish("completed");
+                return;
+            }
+            if self.text == "worker status only" && call.ends_with("mx_inspect") {
+                assert!(
+                    response["completion_guidance"]
+                        .as_str()
+                        .unwrap()
+                        .contains("mx_record_evidence")
+                );
+                assert_eq!(response["questions"], json!([]));
+                assert_eq!(response["agents"][0]["queued"], 0);
+                let stale = &response["recent_evidence"][0]["id"];
+                assert!(stale.is_string());
+                self.call_tool(
+                    "stale-report".into(),
+                    "mx_report_status",
+                    json!({"status":"done","text":"Old evidence","evidence_id":stale}),
+                );
+                return;
+            }
+            if call == "stale-report" {
+                assert_eq!(result["success"], false);
+                assert!(response["message"].as_str().unwrap().contains("this turn"));
+                self.record_leaf();
+                return;
+            }
+        }
         if call.ends_with("mx_deliver") {
             // One attempt per incoming notice. Never poll or resend on failure.
             self.record("delivery", result["success"].clone());
@@ -555,7 +628,7 @@ impl Peer {
                 .unwrap();
             self.tool(
                 "mx_deliver",
-                json!({"binding":leaf["binding"],"text":"Accepted leaf research"}),
+                json!({"binding":leaf["binding"],"text":"Accepted leaf result"}),
             );
         } else if call.ends_with("mx_report_status")
             && self.controls.join("hold-leaf-after-done").exists()
@@ -571,14 +644,29 @@ impl Peer {
         } else if call.ends_with("mx_record_evidence") {
             let payload: Value =
                 serde_json::from_str(result["contentItems"][0]["text"].as_str().unwrap()).unwrap();
+            let summary = if self.controls.join("deferred-commit").exists() {
+                "Fixture checked"
+            } else {
+                "Research complete"
+            };
             self.tool(
                 "mx_report_status",
-                json!({"status":"done","text":"Research complete",
+                json!({"status":"done","text":summary,
                 "evidence_id":payload["evidence_id"]}),
             );
         } else {
             self.finish("completed");
         }
+    }
+
+    fn record_leaf(&mut self) {
+        let args = if let Ok(commit) = fs::read_to_string(self.controls.join("deferred-commit")) {
+            json!({"summary":"Checked the fixture commit","commit":commit,
+                "checks":["passed: git rev-parse HEAD"]})
+        } else {
+            json!({"summary":"Research complete","artifact":"Verified leaf report"})
+        };
+        self.tool("mx_record_evidence", args);
     }
 
     fn progress(&mut self) {
@@ -595,11 +683,7 @@ impl Peer {
         {
             self.waiting = None;
             if marker == "finish-leaf" {
-                self.tool(
-                    "mx_record_evidence",
-                    json!({"summary":"Research complete",
-                    "artifact":"Verified leaf report"}),
-                );
+                self.record_leaf();
             } else {
                 self.finish("completed");
             }

@@ -169,6 +169,8 @@ pub enum Command {
         provider: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         auth_source: Option<AuthSource>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        inherit_personal_instructions: bool,
     },
     ApprovePlan {
         target: Target,
@@ -290,9 +292,28 @@ pub enum Command {
     },
 }
 
+/// Carries the explicit editor request only. Keep debug diagnostics content-free.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct PersonalText(pub String);
+
+impl std::fmt::Debug for PersonalText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[personal instructions]")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SettingsAction {
+    PersonalInstructions {
+        auth_source: AuthSource,
+    },
+    SavePersonalInstructions {
+        auth_source: AuthSource,
+        expected: String,
+        text: PersonalText,
+    },
     DetectProvider {
         provider: String,
     },
@@ -365,6 +386,7 @@ impl SettingsAction {
         matches!(
             self,
             Self::Concurrency
+                | Self::PersonalInstructions { .. }
                 | Self::DetectProvider { .. }
                 | Self::Models
                 | Self::Skills
@@ -442,7 +464,7 @@ pub struct Frame {
     pub body: Reply,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Reply {
     Events {
@@ -482,6 +504,22 @@ pub enum Reply {
         text: String,
         truncated: bool,
     },
+}
+
+// Settings can contain an on-demand personal document. Keep payloads off
+// diagnostics, including error paths that format a complete frame.
+impl std::fmt::Debug for Reply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Settings { .. } => "Settings",
+            Self::Snapshot { .. } => "Snapshot",
+            Self::Events { .. } => "Events",
+            Self::Event { .. } => "Event",
+            Self::Receipt { .. } => "Receipt",
+            Self::Error { .. } => "Error",
+            Self::Artifact { .. } => "Artifact",
+        })
+    }
 }
 
 impl Frame {
@@ -726,6 +764,8 @@ pub struct ProviderInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auth_source: Option<AuthSource>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub personal_instructions_approved: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_cli_login: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_private_login: bool,
@@ -903,6 +943,14 @@ impl Request {
             {
                 return Err("quit requires the main conversation".into());
             }
+            Command::Connect {
+                provider,
+                auth_source,
+                inherit_personal_instructions: true,
+                ..
+            } if provider != "codex" || auth_source.is_none() => {
+                return Err("personal instructions require an explicit Codex profile".into());
+            }
             Command::VerifyAccount {
                 provider, account, ..
             }
@@ -986,6 +1034,12 @@ impl Request {
                     return Err("settings require the main conversation".into());
                 }
                 match action {
+                    SettingsAction::SavePersonalInstructions { expected, text, .. } => {
+                        archive_digest(expected)?;
+                        if !crate::providers::personal::valid(&text.0) {
+                            return Err("invalid personal instructions".into());
+                        }
+                    }
                     SettingsAction::DetectProvider { provider } => identifier(provider)?,
                     SettingsAction::ReviewMcp { name, revision }
                     | SettingsAction::SetMcpEnabled { name, revision, .. } => {

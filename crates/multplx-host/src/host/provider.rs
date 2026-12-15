@@ -512,6 +512,7 @@ impl Host {
                 .into());
         }
         config.account = Some(account.identity.clone());
+        config.personal_instructions_approved = account.personal_instructions_approved;
         let profile = account.cli_profile.clone();
         if config.provider == "codex"
             && let Some(checkout) = &checkout
