@@ -7,6 +7,8 @@ private actor MultiPeer: NativeHostTransport {
     var changes: [String] = []
     var selections: [String] = []
     var sources: [String] = []
+    private var nextCLIFailure: String?
+    func refuseNextCLI(_ message: String) { nextCLIFailure = message }
     var hold = false
     func holdConnection() { hold = true }
     var provider = "codex"
@@ -71,6 +73,13 @@ private actor MultiPeer: NativeHostTransport {
             case "connect":
                 let source = try #require(fields["auth_source"] as? String)
                 sources.append(source)
+                if source == "cli", let reason = nextCLIFailure {
+                    nextCLIFailure = nil
+                    installed[index] = NativeProviderInfo(id: selected, state: "failed", reason: reason,
+                                                          version: previous.version, supportsCLILogin: previous.supportsCLILogin,
+                                                          supportsPrivateLogin: previous.supportsPrivateLogin)
+                    break
+                }
                 current = NativeProviderInfo(id: selected, state: hold ? "connecting" : "connected",
                                              models: hold ? [] : ["test-model"], account: hold ? nil : "account-1",
                                              version: previous.version, connectID: hold ? id : nil, authSource: source,
@@ -79,6 +88,13 @@ private actor MultiPeer: NativeHostTransport {
                                              requiresPlanConsent: selected == "cursor",
                                              roles: selected == "cursor" ? [] : ["orchestrator"])
                 installed[index] = current
+            case "verify_account":
+                #expect(previous.state == "verification_required")
+                #expect(fields["account"] as? String == previous.account)
+                reply["type"] = "error"
+                reply["code"] = "invalid_state"
+                reply["message"] = "The original account could not be verified."
+                return try JSONSerialization.data(withJSONObject: reply)
             case "cancel_login":
                 #expect(fields["connect_id"] as? String == previous.connectID)
                 installed[index] = current
@@ -225,6 +241,109 @@ struct MultiProviderTests {
         #expect(connections.notice(.claude)?.contains("Claude CLI") == true)
     }
 
+    @Test func multiProviderClaudeFailedCLILeavesPrivateSignInAnExplicitChoice() async throws {
+        let installed = NativeProviderInfo(id: "claude", state: "installed", version: ProviderCandidate.claudeVersion,
+                                           supportsCLILogin: true, supportsPrivateLogin: true)
+        let peer = MultiPeer([installed], main: "claude")
+        let refusal = "Turn off extra usage before connecting."
+        await peer.refuseNextCLI(refusal)
+        let host = await start(peer)
+        let connections = ProviderConnections(open: { _ in Issue.record("Unexpected browser launch"); return false })
+        connections.bind(host: host)
+        let original = connections.setup(for: .claude)
+        #expect(original.primary?.action == .useCLI(.connect))
+        #expect(original.offers(.use(.connect)))
+        connections.select(.useCLI(.connect), from: original)
+        try await waitForSettings { connections.active == nil }
+
+        let recovery = connections.setup(for: .claude)
+        #expect(recovery.title == refusal)
+        #expect(recovery.primary?.action == .use(.connect))
+        #expect(recovery.offers(.useCLI(.connect)))
+        #expect(connections.models(.claude).isEmpty && connections.reviewSignOut(.claude) == nil)
+        // A button from the old prompt must not authorize a different sign-in after failure.
+        connections.select(.use(.connect), from: original)
+        #expect(connections.active == nil)
+        #expect(await peer.sources == ["cli"])
+
+        await peer.holdConnection()
+        connections.select(.use(.connect), from: recovery)
+        try await waitForSettings { host.snapshot?.providers.first?.connectID != nil }
+        let pending = connections.setup(for: .claude)
+        #expect(pending.phase == .signingIn && pending.working && pending.cancel?.action == .cancel)
+        #expect(pending.detail.contains("browser") && !pending.offers(.open))
+        #expect(!pending.offers(.useCLI(.connect)) && connections.browser == nil)
+        connections.select(.cancel, from: pending)
+        try await waitForSettings { connections.active == nil }
+        #expect(connections.status(.claude) == .installed)
+        #expect(connections.notice(.claude)?.contains("separately") == true)
+        #expect(await peer.changes == ["connect", "connect", "cancel_login"])
+
+        let retry = connections.setup(for: .claude)
+        connections.select(.useCLI(.connect), from: retry)
+        try await waitForSettings { connections.active == nil }
+        #expect(connections.reviewSignOut(.claude)?.source == .cli)
+        #expect(connections.models(.claude) == ["test-model"])
+        #expect(await peer.sources == ["cli", "private", "cli"])
+    }
+
+    @Test func multiProviderClaudeDriftDoesNotStartAnotherLoginAfterFailedVerification() async throws {
+        let held = NativeProviderInfo(id: "claude", state: "verification_required", account: claude.account,
+                                      version: claude.version, accountDisplay: claude.accountDisplay, authSource: "cli",
+                                      supportsCLILogin: true, supportsPrivateLogin: true)
+        let peer = MultiPeer([held], main: "claude")
+        let host = await start(peer)
+        let connections = ProviderConnections(open: { _ in Issue.record("Unexpected browser launch"); return false })
+        connections.bind(host: host)
+        let review = connections.setup(for: .claude)
+        #expect(review.primary?.action == .verifyAccount)
+        connections.select(.verifyAccount, from: review)
+        try await waitForSettings { connections.refreshingUsage == nil && connections.notice(.claude) != nil }
+
+        let failed = connections.setup(for: .claude)
+        #expect(connections.status(.claude) == .verificationRequired)
+        #expect(failed.offers(.verifyAccount) && !failed.offers(.use(.connect)) && !failed.offers(.useCLI(.connect)))
+        #expect(connections.models(.claude).isEmpty)
+        connections.select(.use(.connect), from: failed)
+        let account = try #require(connections.reviewSignOut(.claude))
+        #expect(account.disconnect && account.source == .cli)
+        await connections.signOut(account)
+        #expect(connections.status(.claude) == .installed)
+        #expect(await peer.changes == ["verify_account", "disconnect"])
+        #expect(await peer.sources.isEmpty)
+    }
+
+    @Test func multiProviderClaudeUnownedLoginAndChangedPackageBlockStaleActions() async throws {
+        let installed = NativeProviderInfo(id: "claude", state: "installed", version: ProviderCandidate.claudeVersion,
+                                           supportsCLILogin: true, supportsPrivateLogin: true)
+        let peer = MultiPeer([installed])
+        let host = await start(peer)
+        let connections = ProviderConnections(open: { _ in Issue.record("Unexpected browser launch"); return false })
+        connections.bind(host: host)
+        let original = connections.setup(for: .claude)
+        await peer.revise([NativeProviderInfo(id: "claude", state: "connecting", version: installed.version,
+                                             connectID: "another-request", authSource: "private",
+                                             supportsCLILogin: true, supportsPrivateLogin: true)])
+        await host.refresh()
+        let ongoing = connections.setup(for: .claude)
+        #expect(ongoing.phase == .unavailable && ongoing.primary?.action == .check)
+        #expect(!ongoing.offers(.cancel) && !ongoing.offers(.open))
+        connections.select(.cancel, from: ongoing)
+        connections.select(.useCLI(.connect), from: original)
+        #expect(connections.active == nil)
+
+        let reason = "The installed package changed."
+        await peer.revise([NativeProviderInfo(id: "claude", state: "changed", reason: reason,
+                                             version: installed.version, supportsCLILogin: true, supportsPrivateLogin: true)])
+        await host.refresh()
+        let changed = connections.setup(for: .claude)
+        #expect(changed.phase == .unavailable && changed.detail == reason)
+        #expect(!changed.offers(.use(.connect)) && !changed.offers(.useCLI(.connect)))
+        connections.select(.use(.connect), from: original)
+        #expect(connections.active == nil)
+        #expect(await peer.changes.isEmpty)
+    }
+
     @Test func multiProviderPrivateCursorCancellationAndRetryCannotRetarget() async throws {
         let peer = MultiPeer([
             NativeProviderInfo(id: "cursor", state: "installed", version: ProviderCandidate.cursorVersion,
@@ -276,6 +395,42 @@ struct MultiProviderTests {
         #expect(await peer.changes == ["connect", "cancel_login", "connect", "approve_plan", "approve_plan", "disconnect"])
         #expect(await peer.selections.allSatisfy { $0 == "cursor" })
         #expect(await peer.sources == ["private", "private"])
+    }
+
+    @Test func multiProviderRevokingCursorPlanInvalidatesOpenModelEditors() async throws {
+        var authorized = cursor
+        authorized.roles = ["orchestrator", "researcher"]
+        let peer = MultiPeer([authorized], main: "cursor")
+        let host = await start(peer)
+        let connections = ProviderConnections()
+        connections.bind(host: host)
+        let initial = try #require(host.snapshot)
+        let main = try #require(initial.main)
+        let review = AgentSettings(agent: main, snapshot: initial)
+        let current = ModelEditor(role: .current, host: host, target: main.target, defaults: .init(), review: review) { _ in }
+        let defaults = ModelEditor(role: .researcher, host: host, target: main.target, defaults: .init()) { _ in }
+        let choice = try #require(current.providerOptions.first { $0.id == .cursor }?.firstChoice)
+        #expect(defaults.providerOptions.compactMap(\.firstChoice) == [choice])
+        #expect(review.permits(choice, permission: .readOnly, host: host))
+        let item = TaskCreationItem(text: "Check the release", provider: "cursor", model: choice.model)
+        #expect(item.issue(in: initial) == nil)
+
+        let account = try #require(connections.displayedAccount(.cursor))
+        await connections.changePlan(account, approved: false)
+        #expect(connections.status(.cursor) == .planReview)
+        #expect(connections.setup(for: .cursor).offers(.approvePlan))
+        #expect(connections.reviewSignOut(.cursor)?.source == .workspace)
+        #expect(current.providerOptions.allSatisfy { $0.firstChoice == nil })
+        #expect(defaults.providerOptions.allSatisfy { $0.firstChoice == nil })
+        let locked = try #require(host.snapshot)
+        #expect(item.issue(in: locked) != nil)
+        await #expect(throws: NativeHostError.self) {
+            try await review.save(choice, permission: .readOnly, allowEditing: false, host: host)
+        }
+        await #expect(throws: NativeHostError.self) {
+            _ = try await ModelDefaults().saving(choice, for: .researcher, host: host, target: main.target, provider: authorized)
+        }
+        #expect(await peer.changes == ["approve_plan"])
     }
 
     @Test func multiProviderStalePlanReviewCannotEnableBillingOrDispatch() async throws {
