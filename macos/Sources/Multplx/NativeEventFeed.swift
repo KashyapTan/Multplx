@@ -74,8 +74,12 @@ private struct EventMark: Encodable, Sendable {
                               owner: head.ownerID, home: head.homeID, category: row.category)
     }
 
-    var detail: NativeEvent? {
-        guard isCurrent, let selection, let head,
+    var detail: NativeEvent? { isCurrent ? displayedDetail : nil }
+
+    /// Keep the pin on screen while refreshing this exact scope. Commands
+    /// must still resolve the event through detail and isCurrent.
+    var displayedDetail: NativeEvent? {
+        guard sameScope, let selection, let head,
               selection.owner == head.ownerID, selection.home == head.homeID else { return nil }
         if let projected = head.selected, selection.key.matches(projected) { return projected }
         return loaded.first(where: selection.key.matches)
@@ -86,9 +90,11 @@ private struct EventMark: Encodable, Sendable {
     }
 
     var following: Bool { subscription != nil }
+    var hasPage: Bool { sameScope }
     var rows: [NativeEvent] { sameScope ? loaded : [] }
     var task: NativeEventTask? { sameScope ? head?.task : nil }
     var hasMore: Bool { next != nil && isCurrent }
+    var hasEarlierPage: Bool { next != nil && hasPage }
     var isCurrent: Bool {
         guard !isLoading, let host, host.isReady, sameScope, let head else { return false }
         return head.cursor == host.snapshot?.cursor && problem == nil
@@ -102,7 +108,7 @@ private struct EventMark: Encodable, Sendable {
     }
 
     var counts: NativeEventCounts {
-        guard let host, host.isReady, let snapshot = host.snapshot else { return .init() }
+        guard let host, host.hasLiveSnapshot, let snapshot = host.snapshot else { return .init() }
         if target == nil, let counts = snapshot.inboxCounts { return counts }
         if isCurrent, let head { return head.counts }
         // Prior hosts only project pending decisions. Do not infer unread
@@ -117,7 +123,12 @@ private struct EventMark: Encodable, Sendable {
     }
 
     func question(for row: NativeEvent) -> NativeQuestion? {
-        guard current(row), let snapshot = host?.snapshot,
+        isCurrent ? displayedQuestion(for: row) : nil
+    }
+
+    func displayedQuestion(for row: NativeEvent) -> NativeQuestion? {
+        guard sameScope, loaded.contains(row) || displayedDetail == row,
+              let snapshot = host?.snapshot,
               let recipient = row.target, let id = row.questionID, row.status == "pending",
               row.kind == row.category, row.kind == "question" || row.kind == "permission",
               // Decisions can outlive a session. Permission is for exactly

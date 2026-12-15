@@ -149,10 +149,17 @@ import HostBridge
     }
     #endif
 
-    var isReady: Bool {
+    /// The last accepted projection remains displayable while a newer cursor
+    /// is in flight. This is a presentation hint only, never permission to act.
+    var hasLiveSnapshot: Bool {
         guard let snapshot, connected, !draining, !revalidating, problem == nil,
-              snapshot.cursor >= expectedCursor, !snapshot.readOnly, snapshot.main != nil else { return false }
+              !snapshot.readOnly, snapshot.main != nil else { return false }
         return snapshot.service == "foreground" || snapshot.service == "background"
+    }
+
+    var isReady: Bool {
+        guard hasLiveSnapshot, let snapshot else { return false }
+        return snapshot.cursor >= expectedCursor
     }
 
     func addObserver(_ observer: @escaping (NativeHostSnapshot) -> Void) {

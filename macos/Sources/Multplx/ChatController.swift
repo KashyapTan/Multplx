@@ -61,6 +61,7 @@ extension NativeAgent {
     var suggestedHarness: ChatHarness? { primaryProvider ?? .codex }
     var messages: [ChatMessage] { main.map(transcript) ?? [] }
     var isReady: Bool { host?.isReady == true }
+    var hasLiveSnapshot: Bool { host?.hasLiveSnapshot == true }
     var problem: String? { host?.problem?.localizedDescription }
 
     func bind(host: NativeHostStore) {
