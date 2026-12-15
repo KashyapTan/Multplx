@@ -469,12 +469,15 @@ extension NativeEventBridgeTests {
         await peer.advance()
         await host.refresh()
         #expect(feed.question(for: permission) == nil)
+        #expect(feed.displayedQuestion(for: permission) == EventPeer.permission)
         await feed.refresh()
         #expect(feed.rows.count == 3)
         #expect(feed.question(for: permission) == EventPeer.permission)
         await peer.advance(supersedePermission: true)
         await host.refresh()
+        #expect(feed.displayedQuestion(for: permission) == nil)
         await feed.refresh()
+        #expect(feed.displayedDetail?.status == "resolved")
         #expect(feed.question(for: permission) == nil)
         #expect(feed.detail?.status == "resolved")
         #expect(await peer.writes == 0)
@@ -533,6 +536,12 @@ extension NativeEventBridgeTests {
         try await until { await peer.waiting }
         feed.pin(permission)
         #expect(feed.detail == nil)
+        await peer.holdRead()
+        await peer.release()
+        try await until { await peer.waiting }
+        #expect(feed.displayedDetail == permission)
+        #expect(feed.detail == nil)
+        #expect(feed.question(for: permission) == nil)
         await peer.release()
         await delayed.value
         #expect(feed.detail == permission)

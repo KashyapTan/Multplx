@@ -239,18 +239,20 @@ private struct EventMark: Encodable, Sendable {
                 visited.insert(before)
                 loaded.append(contentsOf: page.events)
             } else {
+                // If a click overtook this read and its event is outside the
+                // page, keep the previous pin visible through the one retry.
+                // isLoading blocks actions until a checked page is committed.
+                if retrySelection, let key = selection?.key, key != request.selected,
+                   !page.events.contains(where: key.matches) {
+                    await read(before: nil, retrySelection: false)
+                    return
+                }
                 head = page
                 visited.removeAll()
                 loaded = page.events
             }
             next = page.nextBefore
             problem = nil
-            // A click can overtake a read already in the pipe. Recheck the
-            // new selection once, without walking pages or polling for it.
-            if retrySelection, before == nil, let key = selection?.key, key != request.selected,
-               !loaded.contains(where: key.matches) {
-                await read(before: nil, retrySelection: false)
-            }
         } catch is CancellationError {
             return
         } catch {
