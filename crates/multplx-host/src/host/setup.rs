@@ -9,6 +9,8 @@ use std::thread;
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub(super) struct Account {
     pub identity: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub verification_required: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli_profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -44,6 +46,7 @@ pub(super) struct Probe {
     login_requested: bool,
     logout: bool,
     usage_only: bool,
+    verify: bool,
 }
 
 impl Run {
@@ -83,6 +86,20 @@ impl Host {
                     p.login_url = probe.login_url.clone();
                 }
                 p.reason = None;
+            } else if let Some(account) = self
+                .store
+                .state()
+                .providers
+                .get(&p.id)
+                .filter(|a| a.verification_required)
+            {
+                // Retain only the information needed to review the binding
+                // and disconnect it locally. Never project stale capabilities.
+                p.state = "verification_required".into();
+                p.auth_source = Some(account.source());
+                p.account = Some(account.identity.clone());
+                p.account_display = account.display.clone();
+                p.reason = Some(accounts::VERIFY.into());
             } else if let Some(error) = self.diagnostics.get(&p.id) {
                 p.state = "failed".into();
                 p.reason = Some(error.clone());
@@ -237,12 +254,35 @@ impl Host {
     pub(super) fn stage_setup(&self, state: &mut State, req: &Request) -> Result<(), Fault> {
         let mut operation = Operation::default();
         match &req.command {
+            Command::VerifyAccount {
+                provider, account, ..
+            } => {
+                self.require_idle(state, provider, false)?;
+                if !state.providers.get(provider).is_some_and(|a| {
+                    a.verification_required
+                        && a.identity == *account
+                        && a.matches_source(provider)
+                        && self.registry.digest(provider).ok().as_ref() == Some(&a.digest)
+                }) || state.upgrades.blocked(provider).is_some()
+                {
+                    return Err(Fault("stale_target", accounts::VERIFY.into()));
+                }
+                Self::hold_queues(state, provider);
+                operation.provider = provider.clone();
+            }
             Command::AdoptProvider { provider, .. }
             | Command::Connect { provider, .. }
             | Command::SignOut { provider, .. }
             | Command::RefreshUsage { provider, .. } => {
                 let refresh = matches!(req.command, Command::RefreshUsage { .. });
                 self.require_idle(state, provider, refresh)?;
+                if state
+                    .providers
+                    .get(provider)
+                    .is_some_and(|a| a.verification_required)
+                {
+                    return Err(Fault("blocked", accounts::VERIFY.into()));
+                }
                 let current = state.providers.get(provider).map(Account::source);
                 if !refresh && current == Some(AuthSource::Cli) {
                     return Err("Disconnect the CLI account in this workspace first."
@@ -389,6 +429,9 @@ impl Host {
             | Command::SignOut {
                 target, provider, ..
             }
+            | Command::VerifyAccount {
+                target, provider, ..
+            }
             | Command::RefreshUsage {
                 target, provider, ..
             } => {
@@ -452,12 +495,38 @@ impl Host {
         if result.is_ok()
             && matches!(
                 req.command,
-                Command::Connect { .. } | Command::SignOut { .. } | Command::RefreshUsage { .. }
+                Command::Connect { .. }
+                    | Command::SignOut { .. }
+                    | Command::VerifyAccount { .. }
+                    | Command::RefreshUsage { .. }
             )
         {
             return Ok(());
         }
         self.setup_done(Finished { id, result })
+    }
+
+    pub(super) fn bind_cli(
+        &mut self,
+        config: &mut crate::providers::Config,
+        profile: &str,
+    ) -> Result<(), String> {
+        use crate::providers::Error;
+        if let Err(error) = self.registry.use_cli_profile(config, Some(profile)) {
+            if matches!(error, Error::Auth | Error::Policy | Error::Stale) {
+                let mut next = self.store.state().clone();
+                if let Some(account) = next.providers.get_mut(&config.provider)
+                    && account.cli_profile.as_deref() == Some(profile)
+                    && Some(&account.identity) == config.account.as_ref()
+                {
+                    account.verification_required = true;
+                    account.usage = None;
+                    self.store.commit(next).map_err(|e| e.to_string())?;
+                }
+            }
+            return Err(error.to_string());
+        }
+        Ok(())
     }
 
     fn start_probe(&mut self, target: Target, provider: &str, req: &Request) -> Result<(), String> {
@@ -469,7 +538,9 @@ impl Host {
         config.probe = true;
         config.logout = matches!(req.command, Command::SignOut { .. });
         config.usage_only = matches!(req.command, Command::RefreshUsage { .. });
+        let verify = matches!(req.command, Command::VerifyAccount { .. });
         config.account = match &req.command {
+            Command::VerifyAccount { account, .. } => Some(account.clone()),
             Command::SignOut { account, .. } | Command::RefreshUsage { account, .. } => {
                 Some(account.clone())
             }
@@ -507,14 +578,10 @@ impl Host {
                     return Err("Saved CLI sessions belong to different accounts.".into());
                 }
             }
-        } else if config.usage_only
-            && let Some(profile) = self.store.state().providers[provider]
-                .cli_profile
-                .as_deref()
+        } else if (config.usage_only || verify)
+            && let Some(profile) = self.store.state().providers[provider].cli_profile.clone()
         {
-            self.registry
-                .use_cli_profile(&mut config, Some(profile))
-                .map_err(|e| e.to_string())?;
+            self.bind_cli(&mut config, &profile)?;
         }
         // A native vendor's own browser may open only for an explicit
         // private sign-in. Legacy Codex requests retain their old behavior.
@@ -539,6 +606,7 @@ impl Host {
                     ),
             logout: config.logout,
             usage_only: config.usage_only,
+            verify,
             id: req.id.clone(),
             account: Account {
                 digest: config.sha256.clone(),
@@ -584,6 +652,11 @@ impl Host {
         let run = self.runs.get_mut(key).unwrap();
         let probe = run.probe.as_mut().unwrap();
         let provider = run.provider.clone();
+        if probe.usage_only
+            && let Some(account) = next.providers.get_mut(&provider)
+        {
+            account.fence_identity(&provider, &event);
+        }
         let op = next
             .operations
             .get_mut(&probe.id)
@@ -713,6 +786,15 @@ impl Host {
                                     .into(),
                             );
                         }
+                    } else if probe.verify
+                        && !next.providers.get(&provider).is_some_and(|a| {
+                            a.verification_required
+                                && a.identity == probe.account.identity
+                                && a.digest == probe.account.digest
+                                && a.cli_profile == probe.account.cli_profile
+                        })
+                    {
+                        op.failed = Some(accounts::VERIFY.into());
                     } else if !probe.logout {
                         next.providers
                             .insert(provider.clone(), probe.account.clone());

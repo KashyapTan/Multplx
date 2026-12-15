@@ -182,6 +182,11 @@ pub enum Command {
         provider: String,
         account: String,
     },
+    VerifyAccount {
+        target: Target,
+        provider: String,
+        account: String,
+    },
     RefreshUsage {
         target: Target,
         provider: String,
@@ -403,6 +408,7 @@ impl Command {
             | Self::AddProject { target, .. }
             | Self::SelectProject { target, .. }
             | Self::Connect { target, .. }
+            | Self::VerifyAccount { target, .. }
             | Self::RefreshUsage { target, .. }
             | Self::SignOut { target, .. }
             | Self::ApprovePlan { target, .. }
@@ -897,7 +903,10 @@ impl Request {
             {
                 return Err("quit requires the main conversation".into());
             }
-            Command::RefreshUsage {
+            Command::VerifyAccount {
+                provider, account, ..
+            }
+            | Command::RefreshUsage {
                 provider, account, ..
             }
             | Command::SignOut {

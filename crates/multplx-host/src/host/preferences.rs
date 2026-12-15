@@ -104,6 +104,13 @@ impl Account {
 
 impl State {
     pub(super) fn require_plan(&self, provider: &str) -> Result<(), &'static str> {
+        if self
+            .providers
+            .get(provider)
+            .is_some_and(|a| a.verification_required)
+        {
+            return Err(accounts::VERIFY);
+        }
         if provider == "cursor"
             && !self
                 .verified_account(provider)

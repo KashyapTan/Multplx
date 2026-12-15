@@ -9,6 +9,7 @@ extension ProviderStatus {
         case .signedOut: "Signed out"
         case .connecting: "Connecting…"
         case .connected: "Connected"
+        case .verificationRequired: "Verification required"
         case .planReview: "Signed in"
         case .unavailable: "Unavailable"
         case .unknown: "Unverified"
@@ -20,7 +21,7 @@ extension ProviderStatus {
         case .checking, .connecting, .missing: "circle-dashed"
         case .signedOut, .installed, .planReview: "circle"
         case .connected: "circle-check"
-        case .unknown, .unavailable: "circle-help"
+        case .unknown, .verificationRequired, .unavailable: "circle-help"
         }
     }
 }
@@ -161,7 +162,8 @@ struct ModelsPane: View {
         let info = host.snapshot?.providers.first { $0.id == provider.rawValue }
         let account = ProviderAccount(info)
         let details = expanded.contains(provider)
-        let identified = info?.state == "connected" && host.isReady && info?.account?.isEmpty == false
+        let identified = (info?.state == "connected" || status == .verificationRequired) &&
+            host.isReady && info?.account?.isEmpty == false
         let source: String? = if identified, let method = info?.accountSource {
             method == .cli ? provider.displayName + " CLI profile" : method.label
         } else { nil }
@@ -173,7 +175,7 @@ struct ModelsPane: View {
         let guided = !connections.signingOut && connections.pendingSignOut == nil &&
             ((!identified && showSetup) || status == .planReview)
         let reason = connections.message(provider) ?? account.detail
-        let important = pending || connections.notice(provider) != nil || status == .unknown || info?.state == "changed"
+        let important = pending || connections.notice(provider) != nil || status == .unknown || status == .verificationRequired || info?.state == "changed"
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Button {
@@ -279,6 +281,8 @@ struct ModelsPane: View {
         } else if connections.active == provider {
             Button("Cancel") { connections.cancel() }
                 .accessibilityLabel("Cancel " + provider.displayName)
+        } else if status == .verificationRequired {
+            ProviderSetupPrimary(connections: connections, setup: connections.setup(for: provider), settings: true)
         } else if provider == .codex && status == .connected {
             Button(connections.refreshingUsage == provider ? "Checking…" : "Verify") {
                 Task { await connections.refreshUsage(provider) }

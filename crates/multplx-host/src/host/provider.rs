@@ -486,11 +486,7 @@ impl Host {
                 .into());
         }
         config.account = Some(account.identity.clone());
-        if let Some(profile) = &account.cli_profile {
-            self.registry
-                .use_cli_profile(&mut config, Some(profile))
-                .map_err(|e| e.to_string())?;
-        }
+        let profile = account.cli_profile.clone();
         if config.provider == "codex"
             && let Some(checkout) = &checkout
         {
@@ -503,6 +499,9 @@ impl Host {
         // Reapply this assignment's verified choices on intentional turns
         // only. Continuity checks use a separate non-mutating config.
         config.apply_preferences = agent.preferences.is_some() || config.provider == "cursor";
+        if let Some(profile) = profile {
+            self.bind_cli(&mut config, &profile)?;
+        }
         self.launch(target.clone(), config, checkout, None)?;
         Ok(())
     }
@@ -548,14 +547,15 @@ impl Host {
         let mut control = None;
         let cid = &target.conversation_id;
         let mut remove = false;
-        if run.provider == "cursor"
-            && let Some(account) = state.providers.get_mut("cursor")
-            && account.invalidate_plan(&observation, run.seen_account.as_deref())?
-            && matches!(observation, Observation::Event(Event::Account(_)))
-        {
-            // The account branch below returns early. Persist this fence now.
-            self.store.commit(state.clone())?;
-        }
+        let fenced = if let Some(account) = state.providers.get_mut(&run.provider) {
+            if run.provider == "cursor" {
+                account.invalidate_plan(&observation, run.seen_account.as_deref())?
+            } else {
+                account.fence_identity(&run.provider, &observation)
+            }
+        } else {
+            false
+        };
         match observation {
             Observation::LoginCancelled
             | Observation::Authenticating(_)
@@ -599,6 +599,9 @@ impl Host {
                 }
                 event @ Event::AccountUsage { .. } => state.record_usage(&run.provider, &event)?,
                 Event::Account(account) => {
+                    if fenced {
+                        self.store.commit(state)?;
+                    }
                     self.runs.get_mut(id).unwrap().seen_account = Some(account);
                     return Ok(());
                 }

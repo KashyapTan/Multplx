@@ -76,6 +76,11 @@ actor SettingsPeer: NativeHostTransport {
             if state != "missing" { provider["version"] = version }
             if cliSupport { provider["supports_cli_login"] = true }
             if state == "connected" || state == "connecting" { provider["auth_source"] = authSource }
+            if state == "verification_required" {
+                provider["account"] = binding
+                provider["auth_source"] = authSource
+                provider["account_display"] = "te…@ex… · Acme… · plus"
+            }
             if state == "failed" { provider["reason"] = "No compatible sign-in was confirmed." }
             if state == "connected" {
                 provider["models"] = usageMode == "no-models" ? [] : ["base", "base", "custom/v2", "--invalid"]
@@ -120,11 +125,20 @@ actor SettingsPeer: NativeHostTransport {
                 default: state = "connected"
                 }
             }
+        case "verify_account":
+            #expect(state == "verification_required")
+            #expect(body["account"] as? String == binding)
+            #expect(body["provider"] as? String == "codex")
+            state = "connected"
         case "refresh_usage":
             #expect(body["provider"] as? String == "codex")
             #expect(body["account"] as? String == binding)
             usageIDs.append(id)
             switch usageMode {
+            case "changed":
+                state = "verification_required"
+                cursor += 1
+                return try reply("error", ["code": "invalid_state", "message": "The account changed."])
             case "pending":
                 usageMode = "allowed"
                 return try reply("receipt", ["cursor": cursor, "status": "pending", "message": "Pending"])

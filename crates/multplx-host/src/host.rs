@@ -468,6 +468,7 @@ impl Host {
             Command::Connect { .. }
                 | Command::ApprovePlan { approved: true, .. }
                 | Command::SignOut { .. }
+                | Command::VerifyAccount { .. }
                 | Command::RefreshUsage { .. }
                 | Command::AdoptProvider { .. }
                 | Command::Update { .. }
@@ -723,6 +724,7 @@ impl Host {
             Command::AdoptProvider { .. }
             | Command::Connect { .. }
             | Command::SignOut { .. }
+            | Command::VerifyAccount { .. }
             | Command::RefreshUsage { .. }
             | Command::CancelLogin { .. }
             | Command::Settings { .. }
@@ -799,6 +801,7 @@ impl Host {
                 Command::AdoptProvider { .. }
                     | Command::CancelLogin { .. }
                     | Command::SignOut { .. }
+                    | Command::VerifyAccount { .. }
                     | Command::RefreshUsage { .. }
                     | Command::Settings {
                         action: SettingsAction::ImportLegacy { .. }

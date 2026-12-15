@@ -116,8 +116,33 @@ fn changed_account_or_profile_cannot_refresh() {
     let refresh = json!({"op":"refresh_usage","target":main_target(&before),"provider":"codex","account":codex(&before)["account"]});
     lab.mark("preferences-account");
     h.reject(refresh.clone());
-    assert!(codex(&h.read("snapshot"))["usage"].is_null());
+    let stale = h.read("snapshot");
+    let account = &codex(&before)["account"];
+    assert_eq!(codex(&stale)["state"], "verification_required");
+    assert_eq!(codex(&stale)["account"], *account);
+    assert_eq!(codex(&stale)["auth_source"], "cli");
+    assert!(codex(&stale)["models"].as_array().unwrap().is_empty());
+    assert!(codex(&stale)["roles"].is_null());
+    assert!(codex(&stale)["usage"].is_null());
+    h.reject(
+        json!({"op":"send","target":main_target(&stale),"mode":"queue","text":"wrong account"}),
+    );
+    h.reject(json!({"op":"verify_account","target":main_target(&stale),"provider":"codex","account":"wrong"}));
+    let verify = json!({"op":"verify_account","target":main_target(&stale),"provider":"codex","account":account});
+    h.reject(verify.clone());
     fs::remove_file(lab.controls.join("preferences-account")).unwrap();
+    h.accept(verify.clone());
+    let restored = h.read("snapshot");
+    assert_eq!(codex(&restored)["state"], "connected");
+    assert_eq!(codex(&restored)["account"], *account);
+    assert_eq!(codex(&restored)["roles"], codex(&before)["roles"]);
+    assert_eq!(codex(&restored)["models"], codex(&before)["models"]);
+    lab.mark("signed-out");
+    h.reject(refresh.clone());
+    assert_eq!(codex(&h.read("snapshot"))["state"], "verification_required");
+    h.reject(verify.clone());
+    fs::remove_file(lab.controls.join("signed-out")).unwrap();
+    h.accept(verify);
     let count = lab.events().len();
     let path = lab
         .path
@@ -125,6 +150,13 @@ fn changed_account_or_profile_cannot_refresh() {
     fs::rename(&path, path.with_extension("old")).unwrap();
     fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
     h.reject(refresh);
+    assert_eq!(codex(&h.read("snapshot"))["state"], "verification_required");
+    h.quit();
+    let mut h = lab.launch();
+    let reopened = h.read("hello");
+    assert_eq!(codex(&reopened)["state"], "verification_required");
+    h.reject(json!({"op":"verify_account","target":main_target(&reopened),"provider":"codex","account":account}));
+    h.main(json!({"op":"disconnect","provider":"codex","account":account}));
     assert_eq!(lab.events().len(), count);
     h.quit();
     no_auth_changes(&lab);
@@ -148,6 +180,9 @@ fn account_drift_holds_the_queued_turn_until_explicit_resume() {
     h.queue("held");
     let blocked = h.until(|s| agent(s, "main")["paused"] == true);
     assert_eq!(agent(&blocked, "main")["queue"][0]["text"], "held");
+    assert_eq!(codex(&blocked)["state"], "verification_required");
+    assert!(codex(&blocked)["roles"].is_null());
+    h.reject(json!({"op":"resume","target":main_target(&blocked),"account":account}));
     assert!(!lab.events().iter().any(|e| e["event"] == "thread/resume"));
     h.main(json!({"op":"disconnect","provider":"codex","account":account}));
     let mut retry = adopt;

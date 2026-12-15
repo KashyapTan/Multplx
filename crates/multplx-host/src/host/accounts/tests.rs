@@ -373,3 +373,25 @@ fn cursor_plan_requires_the_current_owner_and_account_and_disconnect_clears_it()
     assert!(!host.store.state().providers.contains_key("cursor"));
     assert!(host.runs.is_empty());
 }
+
+#[test]
+fn confirmed_identity_failure_holds_the_binding_but_transport_failure_does_not() {
+    use crate::providers::{Error, Event, Observation};
+    let mut bound = account("cli:original");
+    bound.cli_profile = Some("profile".into());
+    assert!(!bound.fence_identity("codex", &Observation::Failure(Error::Transport)));
+    assert!(!bound.fence_identity("codex", &Observation::Event(Event::Blocked(Error::Billing))));
+    assert!(!bound.verification_required);
+    assert!(bound.fence_identity("codex", &Observation::Event(Event::SignedOut)));
+    assert!(bound.verification_required);
+    assert_eq!(bound.cli_profile.as_deref(), Some("profile"));
+    assert_eq!(bound.identity, "cli:original");
+    assert!(!bound.fence_identity(
+        "codex",
+        &Observation::Event(Event::Account("cli:original".into()))
+    ));
+    assert!(
+        bound.verification_required,
+        "a late event cannot lift the hold"
+    );
+}

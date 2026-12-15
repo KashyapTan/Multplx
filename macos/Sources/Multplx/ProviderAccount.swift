@@ -34,7 +34,7 @@ extension NativeProviderInfo {
 }
 
 enum ProviderStatus: Equatable {
-    case checking, missing, installed, signedOut, connecting, connected, planReview, unavailable, unknown
+    case checking, missing, installed, signedOut, connecting, connected, verificationRequired, planReview, unavailable, unknown
 }
 
 /// Derive account status exclusively from the current host. A successful
@@ -89,6 +89,14 @@ struct ProviderAccount: Equatable, Sendable {
         case "installed": status = .installed
         case "signed_out": status = .signedOut
         case "connecting": status = .connecting
+        case "verification_required":
+            guard let source = info.accountSource, info.allows(source), info.account?.isEmpty == false,
+                  info.id == "claude" || source == .cli else {
+                status = .unknown
+                return
+            }
+            if let masked = Self.maskedLabel(info.accountDisplay, provider: info.id) { display = masked }
+            status = .verificationRequired
         case "connected":
             guard let source = info.accountSource, info.allows(source) else {
                 status = .unknown

@@ -14,6 +14,29 @@ struct ProviderCLITests {
         return (host, connections)
     }
 
+    @Test func providerCLIVerificationHoldsModelsAndAllowsOnlyLocalRecovery() async throws {
+        let peer = SettingsPeer("connected")
+        await peer.supportsCLI(true, source: "cli")
+        await peer.setUsageMode("changed")
+        let (host, connections) = await setup(peer)
+        await connections.refreshUsage(.codex)
+        #expect(connections.status(.codex) == .verificationRequired)
+        #expect(connections.models(.codex).isEmpty)
+        #expect(connections.reviewSignOut()?.disconnect == true)
+        let review = connections.setup
+        #expect(review.primary?.action == .verifyAccount)
+        #expect(review.alternatives.isEmpty)
+        connections.select(.verifyAccount, from: review)
+        try await waitForSettings { connections.status(.codex) == .connected && connections.refreshingUsage == nil }
+        #expect(connections.models(.codex) == ["base", "custom/v2"])
+        await connections.refreshUsage(.codex)
+        let removal = try #require(connections.reviewSignOut())
+        await connections.signOut(removal)
+        #expect(host.snapshot?.providers.first?.account == nil)
+        #expect(await peer.changes == ["verify_account", "disconnect"])
+        #expect(await peer.connectSources.isEmpty)
+    }
+
     @Test func providerCLIDetectedPackageUsesExistingLoginAfterConsentOnly() async throws {
         let peer = SettingsPeer("missing")
         await peer.supportsCLI(true)

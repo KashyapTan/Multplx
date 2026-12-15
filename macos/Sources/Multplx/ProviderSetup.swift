@@ -10,7 +10,7 @@ struct ProviderSetup: Equatable {
     enum Action: Equatable {
         case use(ProviderPrompt.Consent)
         case useCLI(ProviderPrompt.Consent)
-        case open, cancel, check, approvePlan
+        case open, cancel, check, approvePlan, verifyAccount
     }
     struct Option: Equatable {
         let title: String
@@ -21,7 +21,7 @@ struct ProviderSetup: Equatable {
 
     let harness: ChatHarness
     private let target: NativeTarget?
-    private let version, request, planAccount: String?
+    private let version, request, reviewedAccount: String?
     private let discovery: ProviderConnections.Discovery
     private(set) var phase: Phase = .checking
     private(set) var title = "Checking Codex…"
@@ -50,7 +50,7 @@ struct ProviderSetup: Equatable {
         self.discovery = discovery
         version = provider?.version
         request = provider?.connectID
-        planAccount = provider?.id == "cursor" ? provider?.account : nil
+        reviewedAccount = provider?.account
         guard target != nil, let provider else {
             if let hostError {
                 phase = .unavailable
@@ -62,6 +62,13 @@ struct ProviderSetup: Equatable {
         }
         if blocked {
             title = "Finish the current connection first."
+            return
+        }
+        if ProviderAccount(provider).status == .verificationRequired {
+            phase = .account
+            title = "Verify your " + harness.displayName + " account"
+            detail = notice ?? provider.reason ?? "Verify your original account or disconnect it in Settings."
+            primary = Option("Verify", .verifyAccount)
             return
         }
         if harness != .codex {

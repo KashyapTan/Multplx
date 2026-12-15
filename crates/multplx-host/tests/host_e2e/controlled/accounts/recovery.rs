@@ -126,6 +126,26 @@ fn changed_account(name: &str) {
     assert_eq!(agent(&rejected, "main")["queue"], retained);
     if name == "cursor" {
         assert_ne!(provider(&rejected, name)["plan_approved"], true);
+    } else {
+        assert_eq!(provider(&rejected, name)["state"], "verification_required");
+        assert_eq!(&provider(&rejected, name)["account"], account);
+        assert!(
+            provider(&rejected, name)["models"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(provider(&rejected, name)["roles"].is_null());
+        let verify = json!({"op":"verify_account","provider":name,"account":account,"target":main_target(&rejected)});
+        h.reject(verify.clone());
+        fs::remove_file(lab.controls.join("changed-account")).unwrap();
+        h.accept(verify);
+        let restored = h.read("snapshot");
+        assert_eq!(provider(&restored, name)["state"], "connected");
+        assert_eq!(&provider(&restored, name)["account"], account);
+        assert_eq!(agent(&restored, "main")["paused"], true);
+        assert_eq!(agent(&restored, "main")["queue"], retained);
+        lab.mark("changed-account");
     }
     assert_eq!(lab.inputs(), ["wait"]);
     h.main(json!({"op":"disconnect","provider":name,"account":account}));

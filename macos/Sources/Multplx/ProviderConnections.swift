@@ -134,6 +134,9 @@ import Combine
         let harness = review.harness
         guard setup(for: harness) == review, review.offers(action) else { return }
         switch action {
+        case .verifyAccount:
+            guard let account = reviewAccount(harness) else { return }
+            Task { await self.verify(account) }
         case .approvePlan:
             guard let account = reviewSignOut(.cursor) else { return }
             Task { await self.changePlan(account, approved: true) }
@@ -182,7 +185,8 @@ import Combine
         guard !changingPlan, !signingOut, active == nil, pendingSignOut == nil, refreshingUsage == nil,
               let host, host.isReady,
               let target = host.snapshot?.main?.target, let original = info(provider),
-              original.state == "connected", let source = original.accountSource, original.allows(source),
+              original.state == "connected" || status(provider) == .verificationRequired,
+              let source = original.accountSource, original.allows(source),
               let account = original.account, !account.isEmpty,
               let version = original.version, !version.isEmpty else { return nil }
         return AccountReview(target: target, account: account, version: version, source: source,
@@ -250,6 +254,33 @@ import Combine
         } catch {
             pendingUsage = nil
             usageFailure = "Usage couldn’t be verified. Any earlier reading may be out of date."
+            await host.refresh()
+        }
+    }
+
+    private func verify(_ review: AccountReview) async {
+        let provider = review.provider
+        guard let host, !changingPlan, active == nil, refreshingUsage == nil, pendingSignOut == nil, !signingOut,
+              status(provider) == .verificationRequired, matches(review) else { return }
+        refreshingUsage = provider
+        messages[provider] = "Checking the original account…"
+        defer { refreshingUsage = nil }
+        do {
+            let receipt: NativeReceipt = try await host.request("verify_account",
+                Request(target: review.target, provider: provider.rawValue, account: review.account), id: review.id)
+            guard receipt.status == "saved", status(provider) == .connected,
+                  let current = info(provider), current.account == review.account, current.version == review.version,
+                  current.accountSource == review.source, host.snapshot?.main?.target == review.target else {
+                throw NativeHostError.stale
+            }
+            messages[provider] = nil
+            if provider == .codex {
+                usageFailure = nil
+                pendingUsage = nil
+            }
+        } catch {
+            await host.refresh()
+            messages[provider] = "Couldn’t verify the original account. Check the sign-in or disconnect it in Settings."
         }
     }
 
@@ -277,7 +308,8 @@ import Combine
         if let pendingSignOut {
             guard review == pendingSignOut, host.snapshot?.main?.target == review.target else { return }
         } else {
-            guard matches(review), info(review.provider)?.state == "connected" else {
+            guard matches(review), info(review.provider)?.state == "connected" ||
+                    (review.disconnect && status(review.provider) == .verificationRequired) else {
                 messages[review.provider] = "The workspace or account changed. Review the current account before signing out."
                 return
             }

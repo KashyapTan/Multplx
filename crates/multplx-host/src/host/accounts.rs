@@ -3,6 +3,7 @@
 use super::*;
 use setup::Account;
 
+pub(super) const VERIFY: &str = "Verify the original account and profile before continuing, or disconnect it from this workspace.";
 const CONNECT: &str = "Connect a verified provider before resuming saved work.";
 const REVIEW: &str = "Review the connected account before resuming saved work.";
 const ORIGINAL: &str = "Reconnect the original provider account to resume saved work.";
@@ -66,6 +67,30 @@ impl Account {
         }
     }
 
+    pub(super) fn fence_identity(
+        &mut self,
+        provider: &str,
+        event: &crate::providers::Observation,
+    ) -> bool {
+        use crate::providers::{Error, Event, Observation};
+        if !(provider == "claude" || provider == "codex" && self.source() == AuthSource::Cli) {
+            return false;
+        }
+        let invalid = match event {
+            // A turn blocked for unknown allowance (including an unavailable
+            // quota RPC) is not evidence that the account changed.
+            Observation::Failure(Error::Auth | Error::Billing)
+            | Observation::Event(Event::Blocked(Error::Auth) | Event::SignedOut) => true,
+            Observation::Event(Event::Account(id)) => id != &self.identity,
+            _ => false,
+        };
+        if invalid {
+            self.verification_required = true;
+            self.usage = None;
+        }
+        invalid
+    }
+
     pub(super) fn check_usage(&self) -> Result<(), &'static str> {
         if usage::current(self.usage.as_ref()).and_then(|u| u.allowed) == Some(false) {
             return Err(DENIED);
@@ -76,9 +101,9 @@ impl Account {
 
 impl State {
     pub(super) fn verified_account(&self, provider: &str) -> Option<&Account> {
-        self.providers
-            .get(provider)
-            .filter(|a| a.matches_source(provider) && !a.digest.is_empty())
+        self.providers.get(provider).filter(|a| {
+            !a.verification_required && a.matches_source(provider) && !a.digest.is_empty()
+        })
     }
 
     /// No permission to run follows from a local edit. In particular, editing
