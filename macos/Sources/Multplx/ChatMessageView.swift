@@ -66,6 +66,9 @@ struct ChatMessageView<Actions: View>: View {
     private var details: Bool { active.wrappedValue == message.id }
     private var size: CGFloat { max(12, textSize - (compact ? 4 : 3)) }
 
+    private var bubble: RoundedRectangle { RoundedRectangle(cornerRadius: compact ? 11 : 15) }
+    private var inset: CGFloat { compact ? 10 : 13 }
+
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 0 : 5) {
             if isUser {
@@ -113,9 +116,9 @@ struct ChatMessageView<Actions: View>: View {
             if expanded && !message.attachments.isEmpty { AttachmentRow(attachments: message.attachments) }
             if message.needsAttention && !compact { status }
         }
-        .padding(.leading, compact ? 10 : 13).padding(.trailing, compact ? 4 : 6)
+        .padding(.leading, inset).padding(.trailing, compact ? 4 : 6)
         .padding(.vertical, compact ? 0 : 7)
-        .background(AstraStyle.hover, in: RoundedRectangle(cornerRadius: compact ? 11 : 15))
+        .background(AstraStyle.hover, in: bubble)
         .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
@@ -139,19 +142,28 @@ struct ChatMessageView<Actions: View>: View {
     @ViewBuilder private var answer: some View {
         if !compact, let activity = group.activity { ChatWorkView(turn: activity).id(activity.id) }
         if group.hasAnswer || !message.attachments.isEmpty {
+            // One stable, column-wide background per reply. Tool progress
+            // stays outside it, and streaming text only changes its height.
             messageText {
-                if compact {
-                    Text(message.answerPreview)
-                        .font(.system(size: size)).lineLimit(1).truncationMode(.tail)
-                        .frame(minHeight: 20, alignment: .leading)
-                } else if group.hasAnswer {
-                    ChatMarkdown(source: message.text, size: size).equatable()
-                } else {
-                    Text(verbatim: message.promptPreview).font(.system(size: size))
+                VStack(alignment: .leading, spacing: 5) {
+                    if compact {
+                        Text(message.answerPreview)
+                            .font(.system(size: size)).lineLimit(1).truncationMode(.tail)
+                    } else {
+                        if group.hasAnswer {
+                            ChatMarkdown(source: message.text, size: size).equatable()
+                        } else {
+                            Text(verbatim: message.promptPreview).font(.system(size: size))
+                        }
+                        if !message.attachments.isEmpty { AttachmentRow(attachments: message.attachments) }
+                        if message.needsAttention { status }
+                    }
                 }
+                .frame(maxWidth: .infinity, minHeight: compact ? 22 : nil, alignment: .leading)
+                .padding(.horizontal, inset)
+                .padding(.vertical, compact ? 0 : 10)
+                .background(AstraStyle.hover, in: bubble)
             }
-            if !compact && !message.attachments.isEmpty { AttachmentRow(attachments: message.attachments) }
-            if message.needsAttention && !compact { status }
         }
     }
 

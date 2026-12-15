@@ -13,6 +13,65 @@ private struct DraftProbe: View {
 }
 
 @Suite(.serialized) struct ChatRowInteractionTests {
+    @Test(arguments: [false, true]) @MainActor
+    func consecutiveRepliesKeepOnePanelPerMessageAcrossStreamUpdates(compact: Bool) async throws {
+        let work = ChatTurnActivity.begin("tool", at: nil)
+        let prompt = ChatMessage(id: "p", role: .user, text: "Check the import.\nStart with timing.")
+        let first = ChatMessage(id: "a", role: .assistant, text: "First result.\n\nMore detail.", turnID: "p")
+        var next = ChatMessage(id: "b", role: .assistant, text: "Second result.", turnID: "p")
+
+        func transcript(_ reply: ChatMessage) -> some View {
+            let messages = [prompt, work.row, first, reply]
+            let visible = compact ? ChatTranscript.recent(messages) : messages
+            return VStack(alignment: .leading, spacing: compact ? 3 : 20) {
+                ForEach(ChatMessageGroup.rows(visible)) { group in
+                    ChatMessageView(group: group, assistant: "Orchestrator",
+                                    openConversation: compact ? {} : nil) { EmptyView() }
+                }
+            }
+            .frame(width: 370, height: 420, alignment: .topLeading)
+            .chatMessageSurface(compact: compact)
+        }
+
+        let view = HostedView(transcript(next), width: 370, height: 420)
+        defer { view.close() }
+        func frame(_ area: NSView) -> CGRect { area.convert(area.bounds, to: view.host) }
+        func messages() -> [ChatMessageHitArea.Area] {
+            view.views(ChatMessageHitArea.Area.self).filter { $0.action != nil }
+                .sorted { frame($0).minY < frame($1).minY }
+        }
+        // The work disclosure has no reply panel. Paragraphs share one.
+        try await view.wait(for: "three messages") { messages().count == 3 }
+        let original = messages()
+        let boxes = original.map(frame)
+        #expect(boxes[0].minX > boxes[1].minX)
+        #expect(boxes[0].width < boxes[1].width)
+        #expect(boxes[1].width == 370)
+        #expect(boxes[2].width == boxes[1].width)
+        #expect(boxes[1].maxY < boxes[2].minY)
+        if compact {
+            #expect(boxes[1].height == boxes[2].height)
+        } else {
+            #expect(boxes[1].height > boxes[2].height)
+        }
+
+        next.text += " More text arrived in the same message.\n\nThe import completed successfully."
+        view.host.rootView = transcript(next)
+        view.host.layoutSubtreeIfNeeded()
+        let updated = messages()
+        try #require(updated.count == 3)
+        #expect(original[1] === updated[1])
+        #expect(original[2] === updated[2])
+        #expect(frame(updated[1]) == boxes[1])
+        #expect(frame(updated[2]).origin == boxes[2].origin)
+        #expect(frame(updated[2]).width == boxes[2].width)
+        if compact {
+            #expect(frame(updated[2]).height == boxes[2].height)
+        } else {
+            #expect(frame(updated[2]).height > boxes[2].height)
+        }
+    }
+
     @Test @MainActor func chatRowsKeepExpandedWorkAndDraftWhenAnotherTurnArrives() async throws {
         var work = ChatTurnActivity.begin("build", at: nil)
         work.add(.init(id: "tool", kind: .command, title: "Command", detail: "swift test",
@@ -34,7 +93,11 @@ private struct DraftProbe: View {
         defer { view.close() }
         func editor() -> NSTextView? { view.views(NSTextView.self).first { $0.isEditable } }
         // Open the first prompt's details to mount the edit probe.
-        try view.clickMessage(CGPoint(x: 692, y: 89))
+        try await view.wait(for: "message areas") { view.views(ChatMessageHitArea.Area.self).count == 6 }
+        let areas = view.views(ChatMessageHitArea.Area.self)
+        let frames = areas.map { $0.convert($0.bounds, to: view.host) }.sorted { $0.minY < $1.minY }
+        let prompt = try #require(frames.dropFirst().first)
+        try view.clickMessage(CGPoint(x: prompt.midX, y: prompt.midY))
         try await view.wait(for: "draft editor") { editor() != nil }
         let draft = try #require(editor())
         func editorY() -> CGFloat {
