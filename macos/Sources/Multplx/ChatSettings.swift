@@ -42,12 +42,12 @@ struct ChatSettings: View {
                 HStack {
                     Text(verbatim: review.name).font(.headline).accessibilityAddTraits(.isHeader)
                     Spacer()
-                    if account.status == .connected, host.isReady {
+                    if account.status == .connected, host.hasLiveSnapshot {
                         Text(verbatim: account.display).font(.callout).foregroundStyle(AstraStyle.muted)
                             .multilineTextAlignment(.trailing)
                     }
                 }
-                if !host.isReady {
+                if !host.hasLiveSnapshot {
                     Text(host.problem?.message ?? "Read-only · last known state").textSelection(.enabled)
                 }
                 VStack(spacing: 0) {
@@ -71,7 +71,7 @@ struct ChatSettings: View {
                 if let actual = agent.actualModel, actual != review.choice?.model {
                     Text("Last model used · \(actual)").foregroundStyle(AstraStyle.muted)
                 }
-                if account.status != .connected && host.isReady {
+                if account.status != .connected && host.hasLiveSnapshot {
                     Button("Connect a provider…") { navigate(.models) }.buttonStyle(AstraButtonStyle(primary: true))
                 }
                 Text("Queue waits for the next turn. Steer stops this chat’s current turn before sending. Other agents keep running.")
@@ -111,7 +111,7 @@ struct ChatSettings: View {
         switch section {
         case .github: return gitHubConnected ? "Connected" : "Not connected"
         case .models:
-            guard let snapshot = host.snapshot, host.isReady, let agent = snapshot.settingsAgent(target),
+            guard let snapshot = host.snapshot, host.hasLiveSnapshot, let agent = snapshot.settingsAgent(target),
                   let provider = snapshot.providers.first(where: { $0.id == agent.provider }),
                   let harness = ChatHarness(rawValue: provider.id) else { return nil }
             return harness.displayName + " · " + ProviderAccount(provider).status.label
@@ -124,7 +124,7 @@ struct ChatSettings: View {
 
     @ViewBuilder private func setting(_ title: String, value: String, id: String, review: AgentSettings,
                          available: Bool = true) -> some View {
-        let enabled = available && review.restriction == nil && host.isReady
+        let enabled = available && review.restriction == nil && host.hasLiveSnapshot
         let row = HStack(spacing: 10) {
             Text(title).fontWeight(.medium)
             Spacer(minLength: 0)

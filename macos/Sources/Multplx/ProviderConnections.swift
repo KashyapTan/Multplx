@@ -104,7 +104,7 @@ import Combine
             }
             guard let self, self.lookupID[harness] == id else { return }
             self.lookup[harness] = nil
-            guard host.isReady, host.snapshot?.main?.target == target, self.info(harness)?.needsPackage == true else {
+            guard host.hasLiveSnapshot, host.snapshot?.main?.target == target, self.info(harness)?.needsPackage == true else {
                 self.lookupTarget[harness] = nil
                 self.discoveries[harness] = .failed
                 return
@@ -122,7 +122,7 @@ import Combine
     }
 
     func setup(for harness: ChatHarness) -> ProviderSetup {
-        ProviderSetup(target: host?.isReady == true ? host?.snapshot?.main?.target : nil,
+        ProviderSetup(target: host?.hasLiveSnapshot == true ? host?.snapshot?.main?.target : nil,
                       provider: info(harness), discovery: discoveries[harness] ?? .checking,
                       browser: active == harness ? browser : nil, active: active == harness,
                       interrupted: interrupted && notice(harness) != nil, cancelling: cancelled,
@@ -160,7 +160,7 @@ import Combine
 
     func status(_ provider: ChatHarness) -> ProviderStatus {
         guard let host, host.snapshot != nil else { return .checking }
-        return host.isReady ? ProviderAccount(info(provider)).status : .unknown
+        return host.hasLiveSnapshot ? ProviderAccount(info(provider)).status : .unknown
     }
 
     func models(_ provider: ChatHarness) -> [String] {
@@ -182,8 +182,15 @@ import Combine
     }
 
     private func reviewAccount(_ provider: ChatHarness = .codex) -> AccountReview? {
+        guard host?.isReady == true else { return nil }
+        return displayedAccount(provider)
+    }
+
+    /// Keeps the account controls mounted during a routine cursor refresh.
+    /// Every action rechecks readiness and the reviewed account at submission.
+    func displayedAccount(_ provider: ChatHarness) -> AccountReview? {
         guard !changingPlan, !signingOut, active == nil, pendingSignOut == nil, refreshingUsage == nil,
-              let host, host.isReady,
+              let host, host.hasLiveSnapshot,
               let target = host.snapshot?.main?.target, let original = info(provider),
               original.state == "connected" || status(provider) == .verificationRequired,
               let source = original.accountSource, original.allows(source),
@@ -268,7 +275,7 @@ import Combine
         do {
             let receipt: NativeReceipt = try await host.request("verify_account",
                 Request(target: review.target, provider: provider.rawValue, account: review.account), id: review.id)
-            guard receipt.status == "saved", status(provider) == .connected,
+            guard receipt.status == "saved", host.isReady, status(provider) == .connected,
                   let current = info(provider), current.account == review.account, current.version == review.version,
                   current.accountSource == review.source, host.snapshot?.main?.target == review.target else {
                 throw NativeHostError.stale
@@ -465,6 +472,7 @@ import Combine
 
     private func observeLogin() {
         guard let login else { return }
+        if let host, host.hasLiveSnapshot && !host.isReady { return }
         guard let host, host.isReady, host.snapshot?.main?.target == login.target,
               let current = info(login.provider), current.version == login.version else {
             finish("The workspace or provider changed. Check the connection again.")

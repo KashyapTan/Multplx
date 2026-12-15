@@ -90,7 +90,11 @@ struct AgentSettings: Identifiable, Sendable {
     }
 
     @MainActor func permits(_ choice: ModelChoice, permission: AgentPermission, host: NativeHostStore) -> Bool {
-        guard host.isReady, restriction == nil, let preferences,
+        host.isReady && matchesSelection(choice, permission: permission, host: host)
+    }
+
+    @MainActor func matchesSelection(_ choice: ModelChoice, permission: AgentPermission, host: NativeHostStore) -> Bool {
+        guard host.hasLiveSnapshot, restriction == nil, let preferences,
               let selected = eligible.first(where: { $0.id == choice.harness.rawValue }),
               let snapshot = host.snapshot, let current = snapshot.settingsAgent(id),
               current.preferences == preferences, current.provider == agent.provider,

@@ -76,12 +76,15 @@ struct ProjectRegistration: Encodable, Sendable {
     var groups: [NativeProjectGroup] { catalog?.groups ?? [] }
     var selected: NativeProjectGroup? { groups.first { $0.id == selection } }
     var target: NativeTarget? {
-        guard host?.isReady == true, let main = catalog?.main, !main.archived else { return nil }
+        host?.isReady == true ? displayedTarget : nil
+    }
+    private var displayedTarget: NativeTarget? {
+        guard host?.hasLiveSnapshot == true, let main = catalog?.main, !main.archived else { return nil }
         return main.target
     }
     var connectionIssue: String? {
         guard let host else { return "Connect a workspace to manage projects." }
-        return host.problem?.message ?? (target == nil ? "Projects are read-only until the workspace reconnects." : nil)
+        return host.problem?.message ?? (displayedTarget == nil ? "Projects are read-only until the workspace reconnects." : nil)
     }
 
     var visibleProjects: [NativeProject] {
@@ -139,7 +142,7 @@ struct ProjectRegistration: Encodable, Sendable {
 
     // A pending confirmation stays bound to the exact group, member, and
     // conversation that the user saw, even when a new snapshot arrives.
-    var needsReview: Bool { edit != nil && (editTarget != target || !matchesCurrentCatalog) }
+    var needsReview: Bool { edit != nil && (editTarget != displayedTarget || !matchesCurrentCatalog) }
 
     private var matchesCurrentCatalog: Bool {
         switch edit {
@@ -162,7 +165,7 @@ struct ProjectRegistration: Encodable, Sendable {
 
     func submit() async {
         guard !busy, let edit else { return }
-        guard let target = editTarget, !needsReview else {
+        guard let target = editTarget, target == self.target, !needsReview else {
             error = "The workspace changed. Review your edit before continuing."
             return
         }

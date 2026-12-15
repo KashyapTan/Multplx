@@ -72,7 +72,7 @@ struct ModelEditor: View {
     var providerOptions: [ProviderOption] {
         let snapshot = host.snapshot
         let current = scoped ? snapshot?.settingsAgent(target) : snapshot?.main
-        let ready = host.isReady && current?.target == target
+        let ready = host.hasLiveSnapshot && current?.target == target
         return ChatHarness.allCases.map { harness in
             guard ready, let info = snapshot?.providers.first(where: { $0.id == harness.rawValue }) else {
                 return ProviderOption(harness, info: nil)
@@ -181,7 +181,7 @@ struct ModelEditor: View {
                     else { Task { await save() } }
                 }
                     .buttonStyle(AstraButtonStyle(primary: true)).keyboardShortcut(.defaultAction)
-                    .disabled(!validChoice)
+                    .disabled(!host.isReady || !validChoice)
                     .accessibilityIdentifier("models-save")
             }.disabled(saving)
         }
@@ -212,16 +212,16 @@ struct ModelEditor: View {
     private var validChoice: Bool {
         if scoped {
             guard let choice, let permission, let review, review.id == target else { return false }
-            return review.permits(choice, permission: permission, host: host)
+            return review.matchesSelection(choice, permission: permission, host: host)
         }
-        guard host.isReady, host.snapshot?.main?.target == target else { return false }
+        guard host.hasLiveSnapshot, host.snapshot?.main?.target == target else { return false }
         guard let choice else { return role != .current }
         guard let provider, host.snapshot?.providers.contains(provider) == true else { return false }
         return choice.allowed(in: provider, role: role)
     }
 
     private func save(allowEditing: Bool = false) async {
-        guard !saving, validChoice else { return }
+        guard !saving, host.isReady, validChoice else { return }
         saving = true
         defer { saving = false }
         do {

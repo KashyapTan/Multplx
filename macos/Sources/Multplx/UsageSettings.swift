@@ -16,7 +16,7 @@ struct UsageSettings: View {
     var body: some View {
         let host = workspace.host
         let home = workspace.demo ? nil : workspace.home
-        if let scope = UsageCache.Scope(host: host, home: home) {
+        if let scope = UsageCache.Scope(displaying: host, home: home) {
             UsageHistory(host: host, scope: scope, cache: workspace.usageCache, filters: filters,
                          connections: workspace.providerConnections).id(scope)
         } else {
@@ -131,6 +131,8 @@ private struct UsageHistory: View {
             .scrollBounceBehavior(.basedOnSize)
         }
         .task(id: [refreshID, max(period, 30)]) {
+            if host.hasLiveSnapshot && !host.isReady { await host.refresh() }
+            guard !Task.isCancelled else { return }
             refreshing = true
             error = nil
             do {

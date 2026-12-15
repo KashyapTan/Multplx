@@ -82,7 +82,7 @@ struct ModelsPane: View {
                         let review = AgentSettings(agent: agent, snapshot: snapshot)
                         heading(review.name).padding(.top, 4)
                         roleButton(.current, choice: review.choice, review: review).astraCard()
-                            .disabled(!host.isReady || review.restriction != nil)
+                            .disabled(!host.hasLiveSnapshot || review.restriction != nil)
                         if let actual = agent.actualModel, actual != review.choice?.model {
                             Text("Last used · \(actual)").font(.system(size: 13)).foregroundStyle(AstraStyle.muted)
                         }
@@ -95,7 +95,7 @@ struct ModelsPane: View {
                                 if role != .primary { Divider().padding(.leading, 48) }
                                 roleButton(role, choice: defaults[role])
                             }
-                        }.astraCard().disabled(!host.isReady)
+                        }.astraCard().disabled(!host.hasLiveSnapshot)
                         Text("Applies to new sessions only.")
                             .font(.system(size: 13)).foregroundStyle(AstraStyle.muted)
                             .fixedSize(horizontal: false, vertical: true)
@@ -163,7 +163,7 @@ struct ModelsPane: View {
         let account = ProviderAccount(info)
         let details = expanded.contains(provider)
         let identified = (info?.state == "connected" || status == .verificationRequired) &&
-            host.isReady && info?.account?.isEmpty == false
+            host.hasLiveSnapshot && info?.account?.isEmpty == false
         let source: String? = if identified, let method = info?.accountSource {
             method == .cli ? provider.displayName + " CLI profile" : method.label
         } else { nil }
@@ -232,7 +232,7 @@ struct ModelsPane: View {
                         Text("\(account.models.count) models available")
                         if provider == .cursor {
                             Text(ProviderAccount.cursorTerms)
-                            if let review = connections.reviewSignOut(.cursor) {
+                            if let review = connections.displayedAccount(.cursor) {
                                 Button("Stop using my Cursor plan") { Task { await connections.changePlan(review, approved: false) } }
                                     .accessibilityIdentifier("models-cursor-plan-off")
                             }
@@ -244,7 +244,7 @@ struct ModelsPane: View {
                     } else if info == nil || (status == .unavailable && reason == nil) {
                         Text("This build can’t verify this provider.")
                     }
-                    if let review = connections.reviewSignOut(provider) {
+                    if let review = connections.displayedAccount(provider) {
                         Button(review.disconnect ? "Disconnect…" : "Sign Out…") { signOut = review }
                             .accessibilityLabel(review.disconnect ? "Disconnect \(provider.displayName) from Multplx" : "Sign Out of Codex")
                             .accessibilityIdentifier(review.disconnect ? "models-disconnect-" + provider.rawValue : "models-sign-out-codex")

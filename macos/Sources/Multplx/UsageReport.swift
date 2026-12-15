@@ -211,11 +211,16 @@ struct UsageAmounts {
         }
 
         @MainActor init?(host: NativeHostStore, home: URL?) {
-            guard home?.path == host.home.path, host.isReady, let snapshot = host.snapshot,
+            guard host.isReady else { return nil }
+            self.init(displaying: host, home: home)
+        }
+
+        @MainActor init?(displaying host: NativeHostStore, home: URL?) {
+            guard home?.path == host.home.path, host.hasLiveSnapshot, let snapshot = host.snapshot,
                   let main = snapshot.main, !main.archived else { return nil }
             self.home = host.home
             target = main.target
-            accounts = snapshot.providers.map { [$0.id, $0.state, $0.account, $0.version] }
+            accounts = snapshot.providers.map { [$0.id, $0.state, $0.account, $0.authSource, $0.version] }
             utcDay = Int(Date.now.timeIntervalSince1970 / 86_400)
         }
     }

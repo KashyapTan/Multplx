@@ -285,7 +285,7 @@ struct RuntimeSetup: View {
 
     @ViewBuilder private var workspaceOptions: some View {
         let host = workspace.host
-        let ready = host.isReady
+        let ready = host.hasLiveSnapshot
         let connected = host.snapshot?.providers.contains { ProviderAccount($0).status == .connected } == true
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {

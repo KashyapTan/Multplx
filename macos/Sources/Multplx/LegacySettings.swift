@@ -133,7 +133,7 @@ struct LegacySettings: View {
                         }
                     }
                 }
-                if preview.eligible && host.isReady && status?.status != "archived" {
+                if preview.eligible && host.hasLiveSnapshot && status?.status != "archived" {
                     Button("Archive history…") {
                         proposed = LegacyAction(kind: "import_legacy", path: preview.path, digest: preview.digest)
                         selected = host.snapshot?.main?.target
@@ -141,7 +141,7 @@ struct LegacySettings: View {
                     }
                 }
             }
-            if host.isReady {
+            if host.hasLiveSnapshot {
                 DisclosureGroup("Find an archive") {
                     HStack {
                         TextField("Archive ID from report", text: $archiveID)
