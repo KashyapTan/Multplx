@@ -8,13 +8,13 @@ use std::time::Duration;
 use multplx_host::identity::{Action, Custody, Denied, ExecutionBinding};
 use multplx_host::owner::Guard;
 
-fn worker(home: &str) -> (ExecutionBinding, Custody<Guard>) {
+fn worker(home: &str, same_tick: bool) -> (ExecutionBinding, Custody<Guard>) {
     let mut command = Command::new("/bin/cat");
     command.env_clear().current_dir("/");
     let mut guard =
         Guard::spawn_with(Path::new(env!("CARGO_BIN_EXE_multplx-host")), command).unwrap();
     let p = guard.proof();
-    let binding: ExecutionBinding = serde_json::from_value(serde_json::json!({
+    let mut binding: ExecutionBinding = serde_json::from_value(serde_json::json!({
         "target":{
             "home_id":home,"owner_id":"one-host","epoch":8,"conversation_id":home,
             "task_id":"same","attempt_id":"a1","generation":1,"revision":1,
@@ -26,24 +26,64 @@ fn worker(home: &str) -> (ExecutionBinding, Custody<Guard>) {
         "provider":"controlled","account":"test"
     }))
     .unwrap();
+    // Linux uses start ticks, device and inode. Two launches of each
+    // executable can share a marker. Simulate that in the binding only;
+    // the guard still checks the real kernel evidence for each child.
+    if same_tick {
+        binding.launch.child.birth = "launch-executable-v1=linux:210:1:41".into();
+        binding.launch.guard.birth = "launch-executable-v1=linux:210:1:42".into();
+    }
     guard.ready().unwrap();
     (binding.clone(), Custody::bind(binding, guard))
 }
 
 #[test]
 fn reused_addresses_and_pid_do_not_redirect_effects() {
-    let (a, mut old) = worker("A");
-    let (b, mut live) = worker("B");
+    exercise_route_swap(false);
+}
+
+#[test]
+fn same_tick_peers_require_their_own_ticket_and_launch_token() {
+    exercise_route_swap(true);
+}
+
+fn exercise_route_swap(same_tick: bool) {
+    let (a, mut old) = worker("A", same_tick);
+    let (b, mut live) = worker("B", same_tick);
     let grant_a = old.ticket(&a.target).unwrap();
     let grant_b = live.ticket(&b.target).unwrap();
 
     // Validation completed above. Swap the selected route before dispatch.
     assert_ne!(a.launch.token, b.launch.token);
+    if same_tick {
+        assert_eq!(a.launch.child.birth, b.launch.child.birth);
+        assert_eq!(a.launch.guard.birth, b.launch.guard.birth);
+    }
+
+    // Never borrow A's marker to model PID reuse. It may be identical
+    // to B's, leaving an authorized request with no stale field at all.
     let mut reused = b.clone();
-    reused.launch.child.birth = a.launch.child.birth.clone();
+    reused.launch.child.birth = "launch-executable-v1=linux:209:1:41".into();
     assert_eq!(reused.launch.child.pid, b.launch.child.pid);
+    assert_ne!(reused, b);
     let mut reused_guard = b.clone();
-    reused_guard.launch.guard.birth = a.launch.guard.birth.clone();
+    reused_guard.launch.guard.birth = "launch-executable-v1=linux:209:1:42".into();
+    assert_eq!(reused_guard.launch.guard.pid, b.launch.guard.pid);
+    assert_ne!(reused_guard, b);
+
+    let mut other_child = b.clone();
+    other_child.launch.child.pid = a.launch.child.pid;
+    assert_ne!(other_child, b);
+    let mut other_guard = b.clone();
+    other_guard.launch.guard.pid = a.launch.guard.pid;
+    assert_ne!(other_guard, b);
+
+    // Even matching PIDs and births cannot substitute for B's launch
+    // token, and copying the entire record cannot recreate its ticket.
+    let mut stale_launch = b.clone();
+    stale_launch.launch.token.clone_from(&a.launch.token);
+    assert_ne!(stale_launch, b);
+    let copied_ticket = Custody::bind(b.clone(), ()).ticket(&b.target).unwrap();
     live.dispatch(&grant_b, Some(&b), Action::Send, |peer| {
         peer.send(b"B private")
     })
@@ -60,17 +100,22 @@ fn reused_addresses_and_pid_do_not_redirect_effects() {
         Action::Retire,
         Action::Replace,
     ] {
-        for (ticket, current) in [
-            (&grant_a, &a),
-            (&grant_a, &b),
-            (&grant_b, &reused),
-            (&grant_b, &reused_guard),
+        for (case, ticket, current) in [
+            ("old route", &grant_a, &a),
+            ("old ticket", &grant_a, &b),
+            ("child birth", &grant_b, &reused),
+            ("guard birth", &grant_b, &reused_guard),
+            ("child PID", &grant_b, &other_child),
+            ("guard PID", &grant_b, &other_guard),
+            ("launch token", &grant_b, &stale_launch),
+            ("copied record", &copied_ticket, &b),
         ] {
             assert_eq!(
                 live.dispatch(ticket, Some(current), action, |_| panic!(
-                    "stale effect reached live worker"
+                    "{case} allowed {action:?} on live worker (same_tick={same_tick})"
                 )),
-                Err::<(), _>(Denied::Changed)
+                Err::<(), _>(Denied::Changed),
+                "{case} did not reject {action:?} as stale (same_tick={same_tick})"
             );
         }
     }
