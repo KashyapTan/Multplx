@@ -503,7 +503,7 @@ fn probe() {
         } else if expected == background_slots(cap) {
             // Never unlock the workers to help the primary succeed. The
             // answer must arrive while the same background turns are held.
-            let observed = sample(&mut host, &mut snapshots, |s| {
+            sample(&mut host, &mut snapshots, |s| {
                 for worker in rows(&peak).iter().filter(|a| a["state"] == "busy") {
                     let current = agent(s, worker["target"]["task_id"].as_str().unwrap());
                     assert_eq!(current["target"], worker["target"]);
@@ -512,7 +512,12 @@ fn probe() {
                 parent_answered(s)
             });
             held_response_ms = Some(elapsed(started));
-            assert!(limit(&mut host, &observed)["active"].as_u64().unwrap() <= cap as u64);
+            // The first reply can precede the terminal event. Wait for its
+            // final target before making a target-bound settings request.
+            let settled = sample(&mut host, &mut snapshots, |s| {
+                agent(s, "main")["state"] == "idle"
+            });
+            assert_eq!(limit(&mut host, &settled)["active"], expected);
         }
     }
     let released = Instant::now();
