@@ -39,6 +39,9 @@ const INTERRUPT: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone)]
 pub enum Observation {
     Launched(ProcessProof),
+    /// Vendor-owned browser login before the regular account probe.
+    Authenticating(ProcessProof),
+    AuthExited(ExitProof),
     /// The adapter acknowledged this execution's pending login cancellation.
     LoginCancelled,
     Event(Event),
