@@ -34,7 +34,14 @@ fn label(value: &Value) -> Result<&str, Error> {
 
 impl Activity {
     pub(super) fn settled(&self) -> bool {
-        self.permissions.is_empty() && self.tools.values().all(|t| !t.active)
+        // Cursor also asks standalone decisions without announcing a tool.
+        // The decision reply settles these. Announced tools still need
+        // their own terminal update, including after interrupt.
+        self.permissions.is_empty()
+            && self
+                .tools
+                .values()
+                .all(|t| !t.active || self.cursor && !t.announced)
     }
 
     fn record(&mut self, call: &Value, initial: bool) -> Result<&mut Tool, Error> {

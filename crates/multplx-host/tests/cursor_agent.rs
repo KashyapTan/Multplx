@@ -1,11 +1,16 @@
 //! Synthetic Cursor Agent 2026.10.01. No provider, real profile or network.
 use multplx_host::providers::*;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::fs;
 
 fn config() -> Config {
     Config {
         provider: "cursor".into(),
+        account: Some(format!(
+            "cursor-{:x}",
+            Sha256::digest(b"cursor-agent\0/isolated/profile\x00127\x00123")
+        )),
         version: "2026.10.01-e373342".into(),
         executable: "/isolated/bin/node".into(),
         home: "/isolated/profile".into(),
@@ -106,6 +111,7 @@ fn running(c: &Config) -> cursor::Adapter {
 #[test]
 fn explicit_private_browser_rechecks_identity_then_reuses_without_login() {
     let mut c = Config {
+        account: None,
         private_login: true,
         probe: true,
         ..config()
@@ -159,6 +165,7 @@ fn explicit_private_browser_rechecks_identity_then_reuses_without_login() {
 #[test]
 fn ambiguous_login_and_unverified_catalog_never_start() {
     let c = Config {
+        account: None,
         private_login: true,
         probe: true,
         ..config()
@@ -336,4 +343,69 @@ fn worker_and_orchestrator_route_questions_without_synthesizing_an_answer() {
             }))
         ));
     }
+}
+
+#[test]
+fn decision_only_requests_and_mode_drift_are_fenced() {
+    assert_eq!(
+        cursor::new(&Config {
+            account: None,
+            ..config()
+        })
+        .err(),
+        Some(Error::Auth)
+    );
+    assert_eq!(
+        cursor::new(&Config {
+            writable: true,
+            ..config()
+        })
+        .err(),
+        Some(Error::Policy)
+    );
+    let mut a = running(&config());
+    let ask = Input::Frame(
+        json!({"jsonrpc":"2.0","method":"session/request_permission","id":"decision",
+      "params":{"sessionId":"saved","toolCall":{"toolCallId":"decision-1","title":"Inspect README","kind":"read"},
+       "options":[{"optionId":"one","name":"Only once","kind":"allow_once"},
+        {"optionId":"denied","name":"Reject","kind":"reject_once"}]}}),
+    );
+    let events = a.handle(ask).unwrap();
+    let Some(Output::Event(Event::Permission { id, .. })) = events.last() else {
+        panic!()
+    };
+    let decide = Input::Decide {
+        id: id.clone(),
+        allow: true,
+    };
+    let yes = a.handle(decide.clone()).unwrap();
+    assert_eq!(send(&yes)["result"]["outcome"]["optionId"], "one");
+    assert_eq!(a.handle(decide), Err(Error::Stale));
+    assert!(
+        a.handle(reply("prompt", json!({"stopReason":"end_turn"})))
+            .is_ok()
+    );
+    let mut a = running(&config());
+    let update = Input::Frame(
+        json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"saved",
+        "update":{"sessionUpdate":"current_mode_update","currentModeId":"agent"}}}),
+    );
+    assert_eq!(a.handle(update), Err(Error::Policy));
+}
+
+#[test]
+fn extensions_do_not_open_other_sessions_or_grant_native_authority() {
+    let mut a = running(&config());
+    let ext = |rpc, session| {
+        Input::Frame(
+            json!({"jsonrpc":"2.0","method":"cursor/task","id":rpc,"params":{
+        "sessionId":session,"toolCallId":"observed","description":"private metadata","prompt":"sensitive"}}),
+        )
+    };
+    let stale = a.handle(ext(1, "elsewhere")).unwrap();
+    assert_eq!(send(&stale)["result"]["outcome"]["outcome"], "cancelled");
+    let observed = a.handle(ext(2, "saved")).unwrap();
+    assert!(
+        matches!(&observed[..],[Output::Event(Event::Started{..}), Output::Event(Event::Progress(label)), Output::Send(_)] if label=="Cursor task · observed")
+    );
 }

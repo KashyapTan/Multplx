@@ -82,6 +82,9 @@ fn poll(driver: &mut Driver) -> Vec<Event> {
 }
 
 fn fixture() -> (tempfile::TempDir, Config) {
+    fixture_with(PEER)
+}
+fn fixture_with(peer: &str) -> (tempfile::TempDir, Config) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     // /usr/bin/python3 on macOS is a launcher. Resolve the actual interpreter
@@ -91,7 +94,7 @@ fn fixture() -> (tempfile::TempDir, Config) {
         "import sys; print(sys.prefix + '/Resources/Python.app/Contents/MacOS/Python' if sys.platform == 'darwin' else sys.executable)"])
         .output().unwrap();
     assert!(interpreter.status.success());
-    let source = PEER.replacen(
+    let source = peer.replacen(
         "/usr/bin/python3",
         std::str::from_utf8(&interpreter.stdout).unwrap().trim(),
         1,
@@ -215,4 +218,175 @@ fn scoped_interrupt_then_new_execution_on_same_conversation() {
         fs::read_to_string(config.home.join("sent")).unwrap(),
         "first\nreplacement\n"
     );
+}
+
+const AGENT: &str = r#"#!/usr/bin/python3 -I
+import os,sys,json
+root=os.path.dirname(__file__)
+home=os.path.join(root,'profile')
+assert os.environ['HOME']==os.environ['CURSOR_CONFIG_DIR']==home
+assert os.environ['AGENT_CLI_CREDENTIAL_STORE']=='file'
+assert os.environ['CURSOR_INVOKED_AS']=='cursor-agent'
+assert not any(k in os.environ for k in ['CURSOR_API_KEY','CURSOR_AUTH_TOKEN','XAI_API_KEY','OPENAI_API_KEY','GROK_HOME','NODE_OPTIONS'])
+assert sys.argv[1]==os.path.join(root,'index.js')
+marker=os.path.join(home,'synthetic')
+def log(text):
+ with open(os.path.join(home,'calls'),'a') as f: f.write(text+'\n')
+if sys.argv[2:]==['status','--format','json']:
+ assert os.getcwd()==home
+ log('status')
+ if os.path.exists(marker):
+  with open(marker) as f: who=int(f.read())
+  print(json.dumps(dict(status='authenticated',isAuthenticated=True,hasAccessToken=True,
+     hasRefreshToken=True,userInfo=dict(userId=who,teamId=1,email='synthetic@test.invalid')),indent=2))
+ else:
+  print(json.dumps(dict(status='unauthenticated',isAuthenticated=False,hasAccessToken=False,hasRefreshToken=False)))
+ sys.exit(0)
+probe=os.getcwd()==home
+assert sys.argv[2:]==['--sandbox','enabled']+([] if probe else ['--mode','ask'])+['acp']
+def recv(method):
+ r=json.loads(input())
+ assert r.get('method')==method
+ log(method or 'decision')
+ return r
+def send(**kw): print(json.dumps(dict(jsonrpc='2.0',**kw)),flush=True)
+def request(method,answer):
+ r=recv(method); send(id=r['id'],result=answer)
+request('initialize',dict(protocolVersion=1,authMethods=[dict(id='cursor_login')],
+    agentCapabilities=dict(loadSession=True,sessionCapabilities=dict(list={}))))
+if not os.path.exists(marker):
+ assert probe
+ login=recv('authenticate')
+ assert login['params']==dict(methodId='cursor_login')
+ with open(marker,'w') as f: f.write('1')
+ send(id=login['id'],result={})
+request('cursor/list_available_models',dict(models=[dict(value='test-model',configOptions=[])]))
+if probe:
+ assert not sys.stdin.read()
+ sys.exit(0)
+stored=os.path.join(home,'saved')
+resume=os.path.exists(stored)
+if resume:
+ req=recv('session/list')
+ assert req['params']==dict(cwd=os.getcwd())
+ send(id=req['id'],result=dict(sessions=[dict(sessionId='owned',cwd=os.getcwd())]))
+h=recv('session/load' if resume else 'session/new')
+assert h['params']['cwd']==os.getcwd() and h['params']['mcpServers']==[]
+assert h['params'].get('sessionId')==('owned' if resume else None)
+def update(event,**kw):
+ send(method='session/update',params=dict(sessionId='owned',update=dict(sessionUpdate=event,**kw)))
+if resume: update('agent_message_chunk',content=dict(type='text',text='history'))
+def selector(name,value):
+ return dict(id=name,category=name,type='select',currentValue=value,options=[dict(value=value)])
+send(id=h['id'],result=dict(sessionId='owned',configOptions=[selector('mode','ask'),selector('model','test-model')]))
+prompt=recv('session/prompt')
+assert prompt['params']['sessionId']=='owned'
+with open(stored,'a') as f: f.write(prompt['params']['prompt'][-1]['text']+'\n')
+update('agent_message_chunk',content=dict(type='text',text='fresh'))
+if not resume:
+ update('tool_call',toolCallId='tool',kind='read',title='Read',status='pending')
+ send(id=6,method='session/request_permission',params=dict(sessionId='owned',toolCall=dict(toolCallId='tool',content=[
+    dict(type='content',content=dict(type='text',text='Read README'))]),options=[
+    dict(kind='allow_once',optionId='once',name='Allow once'),dict(kind='reject_once',optionId='reject',name='Reject')]))
+ decision=recv(None)
+ assert decision['id']==6 and decision['result']['outcome']==dict(outcome='selected',optionId='reject')
+ update('tool_call_update',toolCallId='tool',status='failed')
+ assert recv('session/cancel')['params']==dict(sessionId='owned')
+send(id=prompt['id'],result=dict(stopReason='end_turn' if resume else 'cancelled'))
+assert not sys.stdin.read()
+"#;
+
+#[test]
+fn private_agent_login_recheck_interrupt_resume_and_changed_user() {
+    let (_tmp, mut c) = fixture_with(AGENT);
+    c.version = "2026.10.01-e373342".into();
+    c.probe = true;
+    c.private_login = true;
+    let spawn =
+        |c: &Config| Driver::spawn_with(Path::new(env!("CARGO_BIN_EXE_multplx-host")), c.clone());
+    let mut d = spawn(&c).unwrap();
+    assert!(d.open().unwrap().is_empty());
+    assert_eq!(poll(&mut d), vec![Event::SignedOut]);
+    assert!(d.input(Input::Login).unwrap().is_empty());
+    let events = poll(&mut d);
+    let [
+        Event::Account(binding),
+        Event::AccountDisplay(_),
+        Event::Models(_),
+        Event::Probed,
+    ] = events.as_slice()
+    else {
+        panic!("incomplete probe")
+    };
+    c.account = Some(binding.clone());
+    c.private_login = false;
+    c.probe = false;
+    assert_eq!(d.stop().unwrap().code, Some(0));
+    for (id, status) in [("first", End::Interrupted), ("second", End::Completed)] {
+        let mut d = spawn(&c).unwrap();
+        d.open().unwrap();
+        assert_eq!(poll(&mut d), vec![Event::Account(binding.clone())]);
+        assert!(
+            matches!(&poll(&mut d)[..],[Event::Models(_),Event::Ready{session,..}] if session=="owned")
+        );
+        d.input(Input::Start {
+            id: id.into(),
+            text: id.into(),
+        })
+        .unwrap();
+        assert!(
+            matches!(&poll(&mut d)[..],[Event::Started{turn},Event::Delta{text,..}] if turn==id && text=="fresh")
+        );
+        if status == End::Interrupted {
+            assert!(matches!(
+                &poll(&mut d)[..],
+                [Event::Tool { active: true, .. }]
+            ));
+            let ask = poll(&mut d);
+            let [Event::Permission { id: key, summary }] = ask.as_slice() else {
+                panic!("permission absent")
+            };
+            assert!(summary.contains("Read README"));
+            assert_eq!(
+                d.input(Input::Decide {
+                    id: key.clone(),
+                    allow: false
+                })
+                .unwrap(),
+                vec![Event::Resolved(key.clone())]
+            );
+            assert!(matches!(
+                &poll(&mut d)[..],
+                [Event::Tool { active: false, .. }]
+            ));
+            d.input(Input::Interrupt {
+                session: "owned".into(),
+                turn: id.into(),
+            })
+            .unwrap();
+        }
+        assert_eq!(
+            poll(&mut d),
+            vec![Event::Ended {
+                turn: id.into(),
+                status
+            }]
+        );
+        let exit = d.stop().unwrap();
+        assert_eq!(exit.code, Some(0));
+        assert!(exit.output_closed && !exit.escalated);
+        c.resume = Some("owned".into());
+    }
+    fs::write(c.home.join("synthetic"), "2").unwrap();
+    assert!(matches!(spawn(&c), Err(Error::Auth)));
+    assert_eq!(
+        fs::read_to_string(c.home.join("saved")).unwrap(),
+        "first\nsecond\n"
+    );
+    let calls = fs::read_to_string(c.home.join("calls")).unwrap();
+    assert_eq!(calls.lines().filter(|s| *s == "authenticate").count(), 1);
+    assert_eq!(calls.lines().filter(|s| *s == "status").count(), 5);
+    assert_eq!(calls.lines().filter(|s| *s == "session/new").count(), 1);
+    assert_eq!(calls.lines().filter(|s| *s == "session/load").count(), 1);
+    assert!(calls.ends_with("status\n"));
 }

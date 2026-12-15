@@ -20,6 +20,7 @@ pub(crate) fn check_cli_launch(config: &Config) -> Result<(), Error> {
         || config.cursor_home.is_some()
         || config.existing_codex.is_some()
         || config.codex_home.is_some()
+        || config.codex_store.is_some()
         || config.claude_home.is_some()
         || config.logout
         || config.usage_only
@@ -31,6 +32,14 @@ pub(crate) fn check_cli_launch(config: &Config) -> Result<(), Error> {
             return Err(Error::Policy);
         }
         return Ok(());
+    }
+    // The host has already bound this connection to a verified account.
+    // A turn must never choose a new account from the current CLI state.
+    if !config.probe && config.account.is_none() {
+        return Err(Error::Auth);
+    }
+    if config.writable && config.role != "implementer" {
+        return Err(Error::Policy);
     }
     if !config.mcp_servers.is_empty()
         || config.bridge.is_some()
@@ -211,15 +220,17 @@ impl Adapter {
         if models.is_empty() || models.len() > 4096 {
             return Err(Error::Model);
         }
-        let mut names = BTreeSet::new();
+        let mut names = Vec::new();
+        let mut seen = BTreeSet::new();
         let mut efforts = vec![];
         for entry in models {
             let name = field(entry, "value")?;
             // Auto is a named choice on Cursor's free plan. Never substitute
             // it when a different model was selected.
-            if !(explicit_model(name) || name == "auto") || !names.insert(name.to_owned()) {
+            if !(explicit_model(name) || name == "auto") || !seen.insert(name) {
                 return Err(Error::Model);
             }
+            names.push(name.to_owned());
             if let Some((_, available)) = session::selector(entry, "thought_level")? {
                 if self.config.model.as_deref() == Some(name)
                     && self
@@ -239,7 +250,7 @@ impl Adapter {
             }
         }
         if self.config.probe {
-            out.push(Output::Event(Event::Models(names.into_iter().collect())));
+            out.push(Output::Event(Event::Models(names)));
             out.extend(efforts);
             out.push(Output::Event(Event::Probed));
             self.phase = Phase::Done;

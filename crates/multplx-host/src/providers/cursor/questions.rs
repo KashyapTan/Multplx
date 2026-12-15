@@ -68,7 +68,7 @@ impl Adapter {
             return Ok(cancelled());
         }
         let mut items = Vec::new();
-        let mut choices = BTreeSet::new();
+        let mut choices: Vec<&str> = Vec::new();
         let mut ids = BTreeSet::new();
         for q in questions {
             if !ids.insert(field(q, "id")?) {
