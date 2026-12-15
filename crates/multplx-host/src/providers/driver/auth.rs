@@ -29,7 +29,25 @@ fn spawn(
 ) -> Result<Guard, Error> {
     let mut cmd = command_base(c, adapter)?;
     cmd.current_dir(&c.home).args(args);
-    Guard::spawn_verified(guard, cmd, &c.sha256).map_err(|_| Error::Transport)
+    if input_free(c, args) {
+        Guard::spawn_verified_probe(guard, cmd, &c.sha256)
+    } else {
+        Guard::spawn_verified(guard, cmd, &c.sha256)
+    }
+    .map_err(|_| Error::Transport)
+}
+
+// The driver never sends input to JSON status commands. Keep the real
+// browser login's input pipe open for the entire authorization flow.
+fn input_free(c: &Config, args: &[String]) -> bool {
+    #[cfg(all(feature = "host-fixtures", debug_assertions))]
+    if c.provider == "claude"
+        && args == CLAUDE_LOGIN
+        && option_env!("MULTPLX_TEST_CLAUDE_SHA256") == Some(c.sha256.as_str())
+    {
+        return true;
+    }
+    valid_status(c, args)
 }
 
 fn valid_status(c: &Config, args: &[String]) -> bool {
@@ -152,10 +170,13 @@ mod tests {
             executable: "/bundle/node".into(),
             ..Config::default()
         };
+        assert!(input_free(&c, &CLAUDE_STATUS.map(String::from)));
+        assert!(!input_free(&c, &CLAUDE_LOGIN.map(String::from)));
         assert!(valid_status(&c, &CLAUDE_STATUS.map(String::from)));
         assert!(!valid_status(&c, &CLAUDE_LOGIN.map(String::from)));
         c.provider = "cursor".into();
         let mut args = ["/bundle/index.js", "status", "--format", "json"].map(String::from);
+        assert!(input_free(&c, &args));
         assert!(valid_status(&c, &args));
         args[0] = "/other/index.js".into();
         assert!(!valid_status(&c, &args));

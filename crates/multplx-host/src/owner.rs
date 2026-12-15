@@ -99,6 +99,8 @@ struct Launch {
     args: Vec<String>,
     env: Vec<(String, String)>,
     digest: Option<String>,
+    #[serde(default)]
+    eof_on_bound: bool,
     launch_id: String,
 }
 
@@ -127,6 +129,7 @@ impl Launch {
                 .map(|(k, v)| Ok((string(k)?, string(v)?)))
                 .collect::<io::Result<_>>()?,
             digest,
+            eof_on_bound: false,
             launch_id: child::nonce()?,
         };
         launch.validate()?;
@@ -134,7 +137,8 @@ impl Launch {
     }
 
     fn validate(&self) -> io::Result<()> {
-        if !self.executable.is_absolute()
+        if (self.eof_on_bound && self.digest.is_none())
+            || !self.executable.is_absolute()
             || !self.cwd.is_absolute()
             || self
                 .env
@@ -243,6 +247,7 @@ impl Drop for Connection {
 pub struct Guard {
     connection: Connection,
     proof: ProcessProof,
+    probe_only: bool,
     ready: bool,
     input_closed: bool,
     exit: Option<ExitProof>,
@@ -266,6 +271,19 @@ impl Guard {
             guard_exe,
             Launch::from_command(&command, Some(sha256.to_owned()))?,
         )
+    }
+
+    /// An input-free command can wait for EOF before reporting its result.
+    /// No interactive command is permitted on this execution. Only the
+    /// matching exit receipt and drained output can complete the probe.
+    pub fn spawn_verified_probe(
+        guard_exe: &Path,
+        command: Command,
+        sha256: &str,
+    ) -> io::Result<Self> {
+        let mut launch = Launch::from_command(&command, Some(sha256.to_owned()))?;
+        launch.eof_on_bound = true;
+        Self::launch(guard_exe, launch)
     }
 
     fn launch(executable: &Path, launch: Launch) -> io::Result<Self> {
@@ -295,6 +313,7 @@ impl Guard {
         Ok(Self {
             connection,
             proof,
+            probe_only: launch.eof_on_bound,
             ready: false,
             input_closed: false,
             exit: None,
@@ -341,6 +360,9 @@ impl Guard {
 
     /// Called only after the binding was durably recorded and revalidated.
     pub fn ready(&mut self) -> io::Result<()> {
+        if self.probe_only {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
         if self.ready || self.input_closed {
             return Err(ErrorKind::AlreadyExists.into());
         }
