@@ -1,4 +1,6 @@
 //! Wire-independent adapter contract. Credentials remain inside vendor tools.
+mod activity;
+pub use activity::ToolActivity;
 use serde_json::Value;
 use std::path::PathBuf;
 /// Issued only by the host for a reviewed, enabled Codex session.
@@ -150,6 +152,7 @@ pub enum Event {
         id: String,
         name: String,
         active: bool,
+        activity: ToolActivity,
     }, // false settles
     Ended {
         turn: String,

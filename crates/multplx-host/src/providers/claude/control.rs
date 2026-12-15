@@ -188,6 +188,7 @@ impl Adapter {
             id: id.into(),
             name: name.into(),
             active: true,
+            activity: ToolActivity::claude(name, None),
         }))
     }
 
@@ -217,6 +218,7 @@ impl Adapter {
             let tool = self.tools.remove(id).ok_or(Error::Stale)?;
             out.push(event(Event::Tool {
                 id: id.into(),
+                activity: ToolActivity::claude(&tool.name, block["is_error"].as_bool()),
                 name: tool.name,
                 active: false,
             }));

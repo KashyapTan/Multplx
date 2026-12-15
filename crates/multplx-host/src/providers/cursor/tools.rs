@@ -106,6 +106,7 @@ impl Activity {
             id: id.into(),
             name: tool.title.clone(),
             active: tool.active,
+            activity: ToolActivity::cursor(&tool.kind, update["status"].as_str()),
         })
     }
 

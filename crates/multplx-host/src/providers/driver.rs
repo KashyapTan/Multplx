@@ -413,6 +413,7 @@ impl Session {
                 id: key,
                 name,
                 active,
+                ..
             } if running && id(key) && id(name) => {
                 if *active {
                     if self.tools.len() >= 128 && !self.tools.contains(key) {
@@ -752,6 +753,7 @@ mod tests {
             id: "i".into(),
             name: "read".into(),
             active,
+            activity: ToolActivity::cursor("read", None),
         };
         s.observe(&tool(true)).unwrap();
         let interrupt = |turn: &str| Input::Interrupt {

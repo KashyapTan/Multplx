@@ -74,6 +74,11 @@ enum ChatTranscript {
             case "system":
                 guard let detail = ActivityText.clean(message.text) else { continue }
                 var step = work ?? ChatTurnActivity.begin(message.id, at: nil, status: .unknown)
+                if let tool = message.toolActivity(step: step.entries.count + 1) {
+                    step.add(tool)
+                    work = step
+                    continue
+                }
                 let status: ChatActivityStatus
                 switch message.status {
                 case "completed": status = .completed
@@ -100,5 +105,54 @@ enum ChatTranscript {
         // Never deduplicate by text. Repeated intentional sends can be identical.
         if let pending, !seen.contains(pending.id) { rows.append(pending) }
         return rows
+    }
+}
+
+extension NativeMessage {
+    /// Tool details stay in the expanded body. Never echo a provider title,
+    /// tool id, argument, URL or result from an unrecognized record.
+    func toolActivity(step: Int) -> ChatActivityEntry? {
+        guard role == "system", id.contains(":tool:") else { return nil }
+        let labels = ["Command", "File change", "File read", "File search", "Search",
+                      "File move", "File deletion", "Web search", "Image generation",
+                      "Integration tool", "Workspace tool", "Tool call"]
+        let prefix = "Command · exit "
+        let code = text.hasPrefix(prefix) ? Int32(text.dropFirst(prefix.count)) : nil
+        let label = code != nil ? "Command" : labels.contains(text) ? text : "Tool call"
+        var title = "\(step). \(label)"
+        var state = ChatActivityStatus.unknown
+        var details = [String]()
+        if let recordedDate {
+            details.append("Recorded \(recordedDate.formatted(date: .abbreviated, time: .standard))")
+        }
+        if text == "Tool ended" {
+            // Older hosts marked every ended tool completed, even after an error.
+            title += " · Ended"
+            details.append("The tool type and outcome weren’t recorded.")
+        } else {
+            if let code { details.append("Exit code \(code)") }
+            switch status {
+            case "failed":
+                state = .failed
+                if code == nil { details.append("The provider reported a failure. No error details were saved.") }
+            case "completed":
+                state = .completed
+                title += " · Completed"
+                if code == nil { details.append("The provider reported completion. No output was saved.") }
+            case "declined":
+                title += " · Declined"
+                details.append("The provider reported that this action was declined.")
+            case "cancelled", "interrupted":
+                state = .interrupted
+                details.append("The action stopped before completion.")
+            case "sent":
+                title += " · Started"
+                details.append("No final outcome has been recorded.")
+            default:
+                details.append("No outcome was recorded for this tool.")
+            }
+        }
+        return ChatActivityEntry(id: id, kind: .tool, title: title,
+                                 output: details.joined(separator: "\n"), status: state)
     }
 }

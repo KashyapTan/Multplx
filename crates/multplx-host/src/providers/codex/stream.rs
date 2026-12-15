@@ -278,12 +278,18 @@ impl Adapter {
                 {
                     return Err(Error::Uncertain);
                 }
-                if kind == "fileChange" {
-                    let mut out = self.file_change(&id, active.then_some(&v["changes"]));
-                    out.push(event(Event::Tool { id, name, active }));
-                    return Ok(out);
-                }
-                Event::Tool { id, name, active }
+                let mut out = if kind == "fileChange" {
+                    self.file_change(&id, active.then_some(&v["changes"]))
+                } else {
+                    Vec::new()
+                };
+                out.push(event(Event::Tool {
+                    id,
+                    name,
+                    active,
+                    activity: ToolActivity::codex(kind, v),
+                }));
+                return Ok(out);
             }
             _ => return Ok(vec![]),
         };

@@ -48,6 +48,33 @@ pub(super) enum Update {
 }
 
 impl Chat {
+    fn record_tool(&mut self, item: String, active: bool, text: String, status: &'static str) {
+        // ACP may publish several in-progress updates. Keep one
+        // matching row and its original timestamp until settlement.
+        if let Some(row) = self
+            .agent
+            .messages
+            .iter_mut()
+            .rev()
+            .find(|m| m.id == item && m.role == "system" && m.status == "sent")
+        {
+            if !active {
+                row.text = text;
+                row.status = status.into();
+            }
+        } else {
+            self.agent.messages.push(Message {
+                timestamp_ms: Some(now()),
+                actual_model: None,
+                id: item,
+                role: "system".into(),
+                status: if active { "sent" } else { status }.into(),
+                text,
+                attachments: vec![],
+            });
+        }
+    }
+
     fn observe(&mut self, event: TurnEvent) -> Result<Option<QueueEffect>, String> {
         let id = self
             .queue
@@ -744,25 +771,15 @@ impl Host {
                         attachments: vec![],
                     });
                 }
-                Event::Tool { id, active, .. } => {
+                Event::Tool {
+                    id,
+                    active,
+                    activity,
+                    ..
+                } => {
                     let chat = state.chat(&target)?;
                     let item = format!("{}:tool:{}", target.execution_id, id);
-                    if active {
-                        chat.agent.messages.push(Message {
-                            timestamp_ms: Some(now()),
-                            actual_model: None,
-                            id: item,
-                            role: "system".into(),
-                            status: "sent".into(),
-                            text: "Tool started".into(),
-                            attachments: vec![],
-                        });
-                    } else if let Some(row) =
-                        chat.agent.messages.iter_mut().rev().find(|m| m.id == item)
-                    {
-                        row.text = "Tool ended".into();
-                        row.status = "completed".into();
-                    }
+                    chat.record_tool(item, active, activity.text(), activity.status);
                     let tools = &mut chat.record()?.tools;
                     if active {
                         tools.insert(id);
@@ -1082,4 +1099,25 @@ fn message_details_survive_streaming_switches_and_legacy_history() {
         [None, Some("first"), Some("second"), None]
     );
     assert!(rows[1..].iter().all(|m| m.text == "final"));
+}
+
+#[cfg(test)]
+#[test]
+fn tool_activity_updates_the_original_step_only() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let host = Host::open(&tmp.path().join("Workspace")).unwrap();
+    let mut chat = host.store.state().chats[MAIN].clone();
+    let id = "exec:tool:one";
+    chat.record_tool(id.into(), true, "Command".into(), "ended");
+    let started = chat.agent.messages[0].timestamp_ms;
+    chat.record_tool(id.into(), true, "Command".into(), "ended");
+    chat.record_tool("other:tool:one".into(), true, "Search".into(), "ended");
+    chat.record_tool(id.into(), false, "Command · exit 42".into(), "failed");
+    let rows = &chat.agent.messages;
+    assert_eq!(rows.len(), 2);
+    assert!(started.is_some());
+    assert_eq!(rows[0].timestamp_ms, started);
+    assert_eq!(rows[0].text, "Command · exit 42");
+    assert_eq!(rows[0].status, "failed");
+    assert_eq!(rows[1].status, "sent");
 }
