@@ -142,7 +142,7 @@ extension PortfolioSnapshot {
     private func reviewWelcome(_ snapshot: NativeHostSnapshot) {
         guard !welcomeSettled, host.isReady, !store.isStale else { return }
         guard let main = snapshot.main, snapshot.agents.count == 1,
-              main.provider == ChatHarness.codex.rawValue, main.state == "idle",
+              ChatHarness(rawValue: main.provider) != nil, main.state == "idle",
               !main.paused, !main.archived, main.hasPendingEffects != true,
               main.target.turnID == nil, main.target.sessionID == nil,
               main.queue.isEmpty, main.messages.isEmpty, !main.historyTruncated,

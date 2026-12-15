@@ -127,7 +127,7 @@ extension NativeAgent {
     }
 
     func providerReady(_ agent: NativeAgent) -> Bool {
-        ProviderAccount(provider(agent)).status == .connected
+        provider(agent)?.models(for: agent.role).isEmpty == false
     }
 
     func usageDeniedUntil(_ agent: NativeAgent) -> Date? {
@@ -138,7 +138,7 @@ extension NativeAgent {
         guard let agent = agent(for: target), agent.target == target else { throw NativeHostError.stale }
         // An already paused queue cannot dispatch the edit. Keep it editable offline from the provider.
         if editing && agent.paused { return nil }
-        guard let info = provider(agent), ProviderAccount(info).status == .connected else { throw NativeHostError.stale }
+        guard let info = provider(agent), !info.models(for: agent.role).isEmpty else { throw NativeHostError.stale }
         if info.denialExpiry() != nil { throw ChatFailure.unavailable(UsageDenialNotice.message) }
         return info
     }

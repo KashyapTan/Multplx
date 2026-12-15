@@ -13,18 +13,28 @@ enum ProviderSignIn: String, Sendable {
 }
 
 extension NativeProviderInfo {
-    var canUseCLI: Bool { id == "codex" && supportsCLILogin }
+    var canUseCLI: Bool { (id == "codex" || id == "claude") && supportsCLILogin }
+    var explicitSource: Bool { supportsCLILogin || supportsPrivateLogin }
+    var canUsePrivate: Bool { id == "codex" || (["claude", "cursor"].contains(id) && supportsPrivateLogin) }
+    var supportsSetup: Bool { canUseCLI || canUsePrivate }
+
+    func allows(_ source: ProviderSignIn) -> Bool { source == .cli ? canUseCLI : canUsePrivate }
+
+    func models(for role: String) -> [String] {
+        guard roles?.contains(role) ?? (id == "codex" && !explicitSource) else { return [] }
+        return ProviderAccount(self).models
+    }
 
     /// Older private-only hosts had no source field. A host offering both
     /// modes must explicitly identify the account before it can be used.
     var accountSource: ProviderSignIn? {
         if let authSource { return ProviderSignIn(rawValue: authSource) }
-        return supportsCLILogin ? nil : .workspace
+        return !explicitSource && id == "codex" ? .workspace : nil
     }
 }
 
 enum ProviderStatus: Equatable {
-    case checking, missing, installed, signedOut, connecting, connected, unavailable, unknown
+    case checking, missing, installed, signedOut, connecting, connected, planReview, unavailable, unknown
 }
 
 /// Derive account status exclusively from the current host. A successful
@@ -38,17 +48,25 @@ struct ProviderAccount: Equatable, Sendable {
 
     // The wire also carries a private binding. Never use it as a display
     // fallback, even partially. Accept only the adapter's masked projection.
-    static func maskedLabel(_ value: String?) -> String? {
+    static func maskedLabel(_ value: String?, provider: String = "codex") -> String? {
         guard let value, value.utf8.count < 160 else { return nil }
         let parts = value.components(separatedBy: " · ")
-        guard parts.count == 3 else { return nil }
         func masked(_ field: String, limit: Int) -> Bool {
             guard field.hasSuffix("…") else { return false }
             let prefix = field.dropLast().unicodeScalars
             return (1...limit).contains(prefix.count) && prefix.allSatisfy(CharacterSet.alphanumerics.contains)
         }
         let email = parts[0].components(separatedBy: "@")
-        guard parts[0] == "ChatGPT" || (email.count == 2 && email.allSatisfy { masked($0, limit: 2) }),
+        let maskedEmail = email.count == 2 && email.allSatisfy { masked($0, limit: 2) }
+        if provider == "cursor" { return parts.count == 1 && maskedEmail ? value : nil }
+        if provider == "claude" {
+            guard parts.count == 2 || (parts.count == 3 && maskedEmail),
+                  parts.suffix(2).first == "Claude", let plan = parts.last,
+                  ["pro", "max", "ultra"].contains(plan) else { return nil }
+            return (maskedEmail ? parts[0] + " · " : "") + "Claude " + plan.capitalized
+        }
+        guard provider == "codex", parts.count == 3 else { return nil }
+        guard parts[0] == "ChatGPT" || maskedEmail,
               ["Personal", "Workspace"].contains(parts[1]) || masked(parts[1], limit: 4) else { return nil }
         let plans = ["free", "go", "plus", "pro", "prolite", "promax", "team", "self serve business prolite",
                      "self serve business usage based", "business", "ent26", "hc consumption", "law", "finserv",
@@ -72,20 +90,36 @@ struct ProviderAccount: Equatable, Sendable {
         case "signed_out": status = .signedOut
         case "connecting": status = .connecting
         case "connected":
-            guard let source = info.accountSource, source == .workspace || info.canUseCLI else {
+            guard let source = info.accountSource, info.allows(source) else {
                 status = .unknown
                 detail = "The sign-in method couldn’t be confirmed. Check the connection."
                 return
             }
             var seen = Set<String>()
-            let ids = info.models.filter { Self.validModel($0) && seen.insert($0).inserted }
+            let ids = info.models.filter { Self.validModel($0, limit: info.id == "cursor" ? 256 : 160) && seen.insert($0).inserted }
             guard let binding = info.account, !binding.isEmpty, info.version?.isEmpty == false,
                   !ids.isEmpty else {
                 status = .unknown
                 detail = "Check the account, installed version and available models again."
                 return
             }
-            if let masked = Self.maskedLabel(info.accountDisplay) { display = masked }
+            if let masked = Self.maskedLabel(info.accountDisplay, provider: info.id) { display = masked }
+            if info.id == "cursor" {
+                guard info.requiresPlanConsent else {
+                    status = .unknown
+                    detail = "Cursor plan access couldn’t be verified."
+                    return
+                }
+                guard info.planApproved else {
+                    status = .planReview
+                    detail = Self.cursorTerms
+                    return
+                }
+            } else if info.requiresPlanConsent {
+                status = .unknown
+                detail = "Plan access couldn’t be verified."
+                return
+            }
             models = ids
             status = .connected
         case "unavailable", "changed": status = .unavailable
@@ -93,8 +127,11 @@ struct ProviderAccount: Equatable, Sendable {
         }
     }
 
-    static func validModel(_ id: String) -> Bool {
-        !id.isEmpty && id.utf8.count <= 160 && !id.hasPrefix("-") && id.allSatisfy {
+    static let cursorTerms = "Cursor may charge for use beyond your included limits. Multplx can’t check those limits."
+    static let claudeTerms = "Use a personal Claude Pro, Max or Ultra plan. Keep extra usage off. Claude Code checks before each turn."
+
+    static func validModel(_ id: String, limit: Int = 160) -> Bool {
+        !id.isEmpty && id.utf8.count <= limit && !id.hasPrefix("-") && id.allSatisfy {
             $0.isASCII && ($0.isLetter || $0.isNumber || "-._:/+".contains($0))
         }
     }

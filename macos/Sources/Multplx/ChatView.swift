@@ -263,8 +263,8 @@ struct ChatConnection: View {
     let provider: ChatHarness
 
     var body: some View {
-        if provider == .codex {
-            ProviderSetupControls(connections: connections, context: .chat)
+        if provider == .codex || connections.availableProviders.contains(provider) {
+            ProviderSetupControls(connections: connections, context: .chat, provider: provider)
         } else {
             Text("\(provider.displayName) is unavailable. Review the provider in Settings.")
                 .font(.callout).foregroundStyle(.secondary)

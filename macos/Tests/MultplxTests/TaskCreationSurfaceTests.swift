@@ -22,8 +22,12 @@ private actor IntakeSurfacePeer: NativeHostTransport {
                                    state: turn == nil ? "idle" : "busy", requestedModel: "preferred")
             let snapshot = NativeHostSnapshot(ownerID: "owner", homeID: "root", cursor: cursor, service: "foreground",
                 readOnly: false, observedAtMs: 1, agents: [main], providers: [
-                    NativeProviderInfo(id: "claude", state: "connected", models: ["other", "alternate"]),
-                    NativeProviderInfo(id: "codex", state: "connected", models: ["first", "preferred"])
+                    NativeProviderInfo(id: "claude", state: "connected", models: ["other", "alternate"],
+                                   account: "fixture", version: "1", authSource: "private", supportsPrivateLogin: true,
+                                   roles: TaskCreationRole.allCases.map(\.rawValue)),
+                    NativeProviderInfo(id: "codex", state: "connected", models: ["first", "preferred"],
+                                   account: "fixture", version: "1", authSource: "private", supportsPrivateLogin: true,
+                                   roles: TaskCreationRole.allCases.map(\.rawValue))
                 ], projects: [NativeProject(id: "checkout", name: "Example", path: "/example")])
             let body = try JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot))
             return try JSONSerialization.data(withJSONObject: ["v": 1, "id": id, "type": "snapshot", "snapshot": body])

@@ -4,28 +4,49 @@ import AppKit
 struct ProviderCandidate: Decodable, Equatable, Sendable {
     let origin, path, version: String
 
-    @MainActor static func detectCodex(host: NativeHostStore, target: NativeTarget) async throws -> Self? {
+    @MainActor static func detect(_ harness: ChatHarness, host: NativeHostStore, target: NativeTarget) async throws -> Self? {
         struct Lookup: Encodable, Sendable {
             struct Action: Encodable, Sendable {
                 let kind = "detect_provider"
-                let provider = "codex"
+                let provider: String
             }
             let target: NativeTarget
-            let action = Action()
+            let action: Action
         }
         struct Reply: Decodable, Sendable {
             struct Result: Decodable, Sendable { let candidate: ProviderCandidate? }
             let value: Result
         }
-        let reply: Reply = try await host.request("settings", Lookup(target: target))
+        let reply: Reply = try await host.request("settings", Lookup(target: target, action: .init(provider: harness.rawValue)))
         guard let candidate = reply.value.candidate else { return nil }
         // Do not offer an arbitrary path, origin or version from an incompatible host.
-        guard candidate.origin == "homebrew", ["0.174.0", ProviderDownload.version].contains(candidate.version),
-              ["/opt/homebrew", "/usr/local"].contains(where: {
-                  candidate.path == $0 + "/Caskroom/codex/\(candidate.version)/bin/codex"
-              }) else { throw NativeHostError.invalidFrame }
+        guard candidate.matches(harness) else { throw NativeHostError.invalidFrame }
         return candidate
     }
+
+    func matches(_ harness: ChatHarness) -> Bool {
+        guard path.hasPrefix("/"), !path.contains("/../"), !path.contains("/./"), !path.contains("//"),
+              path.rangeOfCharacter(from: .controlCharacters) == nil else { return false }
+        func packaged(_ file: String) -> Bool {
+            origin == "homebrew" && ["/opt/homebrew", "/usr/local"].contains { path == $0 + "/Caskroom/" + file }
+        }
+        func vendor(_ file: String) -> Bool {
+            let suffix = "/.local/share/" + file
+            return origin == "vendor" && path.count > suffix.count && path.hasSuffix(suffix)
+        }
+        switch harness {
+        case .codex:
+            return ["0.174.0", ProviderDownload.version].contains(version) && packaged("codex/\(version)/bin/codex")
+        case .claude:
+            return version == Self.claudeVersion &&
+                (packaged("claude-code/\(version)/claude") || vendor("claude/versions/\(version)"))
+        case .cursor:
+            return version == Self.cursorVersion && vendor("cursor-agent/versions/\(version)/cursor-agent")
+        }
+    }
+
+    static let claudeVersion = "2.1.332"
+    static let cursorVersion = "2026.10.01-e373342"
 }
 
 struct ProviderPrompt {
@@ -89,11 +110,15 @@ struct ProviderPrompt {
         return await Self.pickPackage()
     }
 
-    @MainActor static func pickPackage() async -> Consent {
+    @MainActor static func pickPackage(_ provider: ChatHarness = .codex) async -> Consent {
         guard let window = NSApp.keyWindow else { return .cancel }
         let panel = NSOpenPanel()
-        panel.title = "Choose Codex"
-        panel.message = "Select an official macOS release archive or the codex executable inside its package. Multplx checks the package before connecting."
+        panel.title = "Choose " + provider.displayName
+        panel.message = switch provider {
+        case .codex: "Select an official macOS release archive or the codex executable inside its package. Multplx checks the package before connecting."
+        case .claude: "Choose the installed Claude Code executable, version " + ProviderCandidate.claudeVersion + "."
+        case .cursor: "Choose cursor-agent from Cursor Agent " + ProviderCandidate.cursorVersion + "."
+        }
         panel.prompt = "Verify and Connect"
         panel.canCreateDirectories = false
         panel.allowsMultipleSelection = false

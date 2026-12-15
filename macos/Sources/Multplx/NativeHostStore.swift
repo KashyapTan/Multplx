@@ -235,10 +235,10 @@ import HostBridge
         }
         guard isReady, snapshot?.main?.target == target,
               snapshot?.providers.first(where: { $0.id == provider.id }) == provider,
-              source != .cli || provider.canUseCLI else { throw NativeHostError.stale }
+              pendingConnection == nil, provider.allows(source) else { throw NativeHostError.stale }
         pendingConnection = ConnectionCheck(id: id, provider: provider.id, homeID: target.homeID, source: source,
-                                            account: priorAccount, explicitSource: provider.supportsCLILogin)
-        let payload = Payload(target: target, provider: provider.id, authSource: provider.supportsCLILogin ? source.rawValue : nil)
+                                            account: priorAccount, explicitSource: provider.explicitSource)
+        let payload = Payload(target: target, provider: provider.id, authSource: provider.explicitSource ? source.rawValue : nil)
         do {
             let receipt: NativeReceipt = try await request("connect", payload, id: id)
             if let problem { throw problem }
@@ -256,13 +256,13 @@ import HostBridge
         case "connected":
             guard value.accountSource == check.source,
                   !check.explicitSource || value.authSource != nil,
-                  check.source != .cli || value.canUseCLI,
+                  value.allows(check.source),
                   check.account == nil || check.account == value.account else {
                 throw NativeHostError(code: "account_changed",
                                       message: "The account or sign-in method changed. Check the workspace before continuing.")
             }
             pendingConnection = nil
-        case "signed_out", "failed": pendingConnection = nil
+        case "signed_out", "failed", "installed": pendingConnection = nil
         default: break
         }
     }

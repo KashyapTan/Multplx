@@ -237,19 +237,25 @@ private struct TaskCreationEditor: View {
                 Picker("Provider", selection: $item.provider) {
                     Text("Role default").tag("")
                     ForEach(snapshot.providers) { provider in
-                        Text(provider.id.capitalized).tag(provider.id)
-                            .disabled(provider.state != "connected" || provider.models.isEmpty)
+                        let unavailable = provider.models(for: item.role.rawValue).isEmpty
+                        let reason = ProviderAccount(provider).status == .connected ? "Role unavailable" : "Not connected"
+                        Text(provider.id.capitalized + (unavailable ? " · " + reason : "")).tag(provider.id)
+                            .disabled(unavailable)
                     }
                 }.accessibilityIdentifier("taskCreation.provider")
                     .onChange(of: item.provider) {
-                        item.model = snapshot.providers.first { $0.id == item.provider }?.models.first ?? ""
+                        item.model = snapshot.providers.first { $0.id == item.provider }?.models(for: item.role.rawValue).first ?? ""
                     }
                 Picker("Model", selection: $item.model) {
                     Text("Default").tag("")
-                    ForEach(snapshot.providers.first { $0.id == item.provider }?.models ?? [], id: \.self) {
+                    ForEach(snapshot.providers.first { $0.id == item.provider }?.models(for: item.role.rawValue) ?? [], id: \.self) {
                         Text($0).tag($0)
                     }
                 }.disabled(item.provider.isEmpty).accessibilityIdentifier("taskCreation.model")
+            }
+            if item.provider == "cursor" || item.provider == "claude" {
+                Text(item.provider == "cursor" ? ProviderAccount.cursorTerms : ProviderAccount.claudeTerms)
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
             }
             if item.role == .researcher {
                 HStack {

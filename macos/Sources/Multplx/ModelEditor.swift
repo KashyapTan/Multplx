@@ -74,10 +74,17 @@ struct ModelEditor: View {
         let current = scoped ? snapshot?.settingsAgent(target) : snapshot?.main
         let ready = host.isReady && current?.target == target
         return ChatHarness.allCases.map { harness in
-            let supported = scoped ? review?.agent.provider == harness.rawValue
-                : role != .current || target.sessionID == nil || snapshot?.main?.provider == harness.rawValue
-            let info = ready && supported ? snapshot?.providers.first { $0.id == harness.rawValue } : nil
-            return ProviderOption(harness, info: info)
+            guard ready, let info = snapshot?.providers.first(where: { $0.id == harness.rawValue }) else {
+                return ProviderOption(harness, info: nil)
+            }
+            let supported: Bool
+            if scoped {
+                supported = current?.preferences == review?.preferences && review?.eligible.contains(info) == true
+            } else {
+                supported = !info.models(for: role.assignmentRole).isEmpty &&
+                    (role != .current || snapshot?.main?.provider == harness.rawValue)
+            }
+            return ProviderOption(harness, info: supported ? info : nil)
         }
     }
 
@@ -86,8 +93,8 @@ struct ModelEditor: View {
         VStack(alignment: .leading, spacing: 16) {
             Text(review?.name ?? role.title).lineLimit(2).font(.system(size: 19, weight: .semibold)).accessibilityAddTraits(.isHeader)
             Text(role.detail).foregroundStyle(AstraStyle.muted)
-            if scoped, let review {
-                Text(verbatim: ProviderAccount(review.provider).display)
+            if scoped, let provider, ProviderAccount(provider).status == .connected {
+                Text(verbatim: ProviderAccount(provider).display)
                     .font(.callout).foregroundStyle(AstraStyle.muted)
             }
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 12) {
@@ -108,6 +115,7 @@ struct ModelEditor: View {
                                 // even if the host refreshes the list meanwhile.
                                 provider = option.info
                                 choice = selected
+                                if scoped && option.id.rawValue != review?.agent.provider { permission = .readOnly }
                             }.disabled(option.firstChoice == nil)
                         }
                     }
@@ -147,8 +155,14 @@ struct ModelEditor: View {
                 }
             }.disabled(saving)
             if scoped {
-                Text("Applies to the next turn. Model and effort can affect usage and cost.")
+                let switching = choice != nil && choice?.harness.rawValue != review?.agent.provider
+                Text(switching ? "Saving links this chat to the selected account. Model and effort can affect cost."
+                               : "Applies to the next turn. Model and effort can affect usage and cost.")
                     .foregroundStyle(AstraStyle.muted).fixedSize(horizontal: false, vertical: true)
+            }
+            if choice?.harness == .cursor || choice?.harness == .claude {
+                Text(choice?.harness == .cursor ? ProviderAccount.cursorTerms : ProviderAccount.claudeTerms)
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
             }
             if !validChoice {
                 Text("Select an available model from a connected account. If the conversation changed, reopen this editor.")

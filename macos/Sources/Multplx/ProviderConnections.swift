@@ -18,7 +18,9 @@ import Combine
         fileprivate let version: String
         let source: ProviderSignIn
         let display: String
-        var disconnect: Bool { source == .cli }
+        let provider: ChatHarness
+        let planApproved: Bool
+        var disconnect: Bool { source == .cli || provider != .codex }
     }
 
     private struct Login {
@@ -33,14 +35,16 @@ import Combine
     enum Browser { case ready, waiting, failed }
     enum Discovery: Equatable { case checking, detected(ProviderCandidate), missing, failed }
     @Published private(set) var browser: Browser?
-    @Published private(set) var discovery: Discovery = .checking
-    private var lookupTarget: NativeTarget?
-    private var lookup: Task<Void, Never>?
-    private var lookupID = UUID()
+    @Published private var discoveries: [ChatHarness: Discovery] = [:]
+    var discovery: Discovery { discoveries[.codex] ?? .checking }
+    private var lookupTarget: [ChatHarness: NativeTarget] = [:]
+    private var lookup: [ChatHarness: Task<Void, Never>] = [:]
+    private var lookupID: [ChatHarness: UUID] = [:]
     private var downloading = false
     @Published private(set) var refreshingUsage: ChatHarness?
     @Published private var usageFailure: String?
     private var pendingUsage: AccountReview?
+    @Published private(set) var changingPlan = false
     @Published private(set) var signingOut = false
     @Published private(set) var pendingSignOut: AccountReview?
     @Published private(set) var active: ChatHarness?
@@ -54,7 +58,7 @@ import Combine
     private var login: Login?
     private var cancelled = false
     private var interrupted = false
-    private var attemptedSource: ProviderSignIn?
+    private var attemptedSource: [ChatHarness: ProviderSignIn] = [:]
 
     init(loginTimeout: Duration = .seconds(300),
          consent: (@MainActor (ProviderPrompt) async -> ProviderPrompt.Consent)? = nil,
@@ -71,65 +75,79 @@ import Combine
             self?.objectWillChange.send()
             self?.observeLogin()
             self?.reconcileSignOut()
-            self?.discover()
+            for harness in ChatHarness.allCases { self?.discover(harness) }
         }
     }
 
     /// Only metadata, once per eligible workspace target. Never cancel a read
     /// on the host pipe. Discard its result if the target or attempt changed.
-    private func discover(again: Bool = false) {
+    private func discover(_ harness: ChatHarness, again: Bool = false) {
         guard let host, host.isReady, let target = host.snapshot?.main?.target else { return }
-        guard let provider = info(.codex), provider.needsPackage else {
-            lookupTarget = nil
-            lookup = nil
-            lookupID = UUID()
+        guard let provider = info(harness), provider.supportsSetup, provider.needsPackage else {
+            lookupTarget[harness] = nil
+            lookup[harness] = nil
+            lookupID[harness] = UUID()
             return
         }
-        guard lookupTarget != target || again else { return }
-        lookupTarget = target
+        guard lookupTarget[harness] != target || again else { return }
+        lookupTarget[harness] = target
         let id = UUID()
-        lookupID = id
-        discovery = .checking
-        lookup = Task { [weak self] in
+        lookupID[harness] = id
+        discoveries[harness] = .checking
+        lookup[harness] = Task { [weak self] in
             let result: Discovery
             do {
-                let candidate = try await ProviderCandidate.detectCodex(host: host, target: target)
+                let candidate = try await ProviderCandidate.detect(harness, host: host, target: target)
                 result = candidate.map(Discovery.detected) ?? .missing
             } catch {
                 result = .failed
             }
-            guard let self, self.lookupID == id else { return }
-            self.lookup = nil
-            guard host.isReady, host.snapshot?.main?.target == target, self.info(.codex)?.needsPackage == true else {
-                self.lookupTarget = nil
-                self.discovery = .failed
+            guard let self, self.lookupID[harness] == id else { return }
+            self.lookup[harness] = nil
+            guard host.isReady, host.snapshot?.main?.target == target, self.info(harness)?.needsPackage == true else {
+                self.lookupTarget[harness] = nil
+                self.discoveries[harness] = .failed
                 return
             }
-            self.discovery = result
+            self.discoveries[harness] = result
         }
     }
 
-    var setup: ProviderSetup {
+    var setup: ProviderSetup { setup(for: .codex) }
+    var currentProvider: ChatHarness {
+        host?.snapshot?.main.flatMap { ChatHarness(rawValue: $0.provider) } ?? .codex
+    }
+    var availableProviders: [ChatHarness] {
+        ChatHarness.allCases.filter { info($0)?.supportsSetup == true && info($0)?.state != "unavailable" }
+    }
+
+    func setup(for harness: ChatHarness) -> ProviderSetup {
         ProviderSetup(target: host?.isReady == true ? host?.snapshot?.main?.target : nil,
-                      provider: info(.codex), discovery: discovery, browser: browser,
-                      active: active == .codex, interrupted: interrupted, cancelling: cancelled,
-                      notice: notice(.codex), hostError: host?.problem?.message, attemptedSource: attemptedSource)
+                      provider: info(harness), discovery: discoveries[harness] ?? .checking,
+                      browser: active == harness ? browser : nil, active: active == harness,
+                      interrupted: interrupted && notice(harness) != nil, cancelling: cancelled,
+                      notice: notice(harness), hostError: host?.problem?.message, attemptedSource: attemptedSource[harness],
+                      harness: harness, blocked: active != nil && active != harness)
     }
 
     func select(_ action: ProviderSetup.Action, from review: ProviderSetup) {
-        guard setup == review, review.offers(action) else { return }
+        let harness = review.harness
+        guard setup(for: harness) == review, review.offers(action) else { return }
         switch action {
+        case .approvePlan:
+            guard let account = reviewSignOut(.cursor) else { return }
+            Task { await self.changePlan(account, approved: true) }
         case .open: openSignIn()
         case .check:
-            messages[.codex] = nil
-            if host?.isReady == true, info(.codex)?.needsPackage == true {
-                discover(again: true)
+            messages[harness] = nil
+            if host?.isReady == true, info(harness)?.needsPackage == true {
+                discover(harness, again: true)
             } else {
                 Task { await self.refresh() }
             }
         case .cancel: cancel()
-        case .use(let choice): prepare(.codex, update: false, selection: choice)
-        case .useCLI(let choice): prepare(.codex, update: false, selection: choice, source: .cli)
+        case .use(let choice): prepare(harness, update: false, selection: choice)
+        case .useCLI(let choice): prepare(harness, update: false, selection: choice, source: .cli)
         }
     }
 
@@ -160,18 +178,43 @@ import Combine
         }
     }
 
-    private func reviewAccount() -> AccountReview? {
-        guard !signingOut, active == nil, pendingSignOut == nil, refreshingUsage == nil,
+    private func reviewAccount(_ provider: ChatHarness = .codex) -> AccountReview? {
+        guard !changingPlan, !signingOut, active == nil, pendingSignOut == nil, refreshingUsage == nil,
               let host, host.isReady,
-              let target = host.snapshot?.main?.target, let original = info(.codex),
-              original.state == "connected", let source = original.accountSource, source != .cli || original.canUseCLI,
+              let target = host.snapshot?.main?.target, let original = info(provider),
+              original.state == "connected", let source = original.accountSource, original.allows(source),
               let account = original.account, !account.isEmpty,
               let version = original.version, !version.isEmpty else { return nil }
         return AccountReview(target: target, account: account, version: version, source: source,
-                             display: ProviderAccount(original).display)
+                             display: ProviderAccount(original).display, provider: provider, planApproved: original.planApproved)
     }
 
-    func reviewSignOut() -> AccountReview? { reviewAccount() }
+    func reviewSignOut(_ provider: ChatHarness = .codex) -> AccountReview? { reviewAccount(provider) }
+
+    func changePlan(_ review: AccountReview, approved: Bool) async {
+        struct Plan: Encodable, Sendable {
+            let target: NativeTarget
+            let provider, account, authSource: String
+            let approved: Bool
+        }
+        guard review.provider == .cursor, review.source == .workspace, review.planApproved != approved,
+              reviewAccount(.cursor) != nil, matches(review), let host,
+              status(.cursor) == (approved ? .planReview : .connected) else { return }
+        changingPlan = true
+        defer { changingPlan = false }
+        messages[.cursor] = nil
+        do {
+            let plan = Plan(target: review.target, provider: "cursor", account: review.account,
+                            authSource: review.source.rawValue, approved: approved)
+            let receipt: NativeReceipt = try await host.request("approve_plan", plan)
+            guard receipt.status == "saved", host.isReady, host.snapshot?.main?.target == review.target,
+                  let current = info(.cursor), current.account == review.account, current.accountSource == review.source,
+                  current.version == review.version, current.planApproved == approved,
+                  status(.cursor) == (approved ? .connected : .planReview) else { throw NativeHostError.stale }
+        } catch {
+            messages[.cursor] = "Couldn’t confirm Cursor plan access. Check the account and finish active work before trying again."
+        }
+    }
 
     func canRefreshUsage(_ provider: ChatHarness) -> Bool {
         provider == .codex && status(provider) == .connected && reviewAccount() != nil
@@ -212,30 +255,30 @@ import Combine
 
     private func matches(_ review: AccountReview) -> Bool {
         guard let host, host.isReady, review.target == host.snapshot?.main?.target,
-              let current = info(.codex), current.version == review.version else { return false }
+              let current = info(review.provider), current.version == review.version else { return false }
         return current.account == review.account && current.accountSource == review.source &&
-            ProviderAccount(current).display == review.display
+            ProviderAccount(current).display == review.display && current.planApproved == review.planApproved
     }
 
     private func reconcileSignOut() {
         guard !signingOut, let pendingSignOut, let host, host.isReady else { return }
-        let current = info(.codex)
+        let current = info(pendingSignOut.provider)
         if pendingSignOut.target != host.snapshot?.main?.target ||
             (current?.account != nil && !matches(pendingSignOut)) {
             self.pendingSignOut = nil
-            messages[.codex] = "The workspace or account changed. Check the current account before continuing."
+            messages[pendingSignOut.provider] = "The workspace or account changed. Check the current account before continuing."
         }
     }
 
     /// Only an explicit pending receipt permits checking the same request again.
     /// Never create a second operation to check an uncertain result.
     func signOut(_ review: AccountReview) async {
-        guard !signingOut, active == nil, refreshingUsage == nil, let host, host.isReady else { return }
+        guard !changingPlan, !signingOut, active == nil, refreshingUsage == nil, let host, host.isReady else { return }
         if let pendingSignOut {
             guard review == pendingSignOut, host.snapshot?.main?.target == review.target else { return }
         } else {
-            guard matches(review), info(.codex)?.state == "connected" else {
-                messages[.codex] = "The workspace or account changed. Review the current account before signing out."
+            guard matches(review), info(review.provider)?.state == "connected" else {
+                messages[review.provider] = "The workspace or account changed. Review the current account before signing out."
                 return
             }
         }
@@ -243,30 +286,31 @@ import Combine
         usageFailure = nil
         signingOut = true
         defer { signingOut = false }
-        messages[.codex] = review.disconnect ? "Disconnecting Codex…" : "Checking sign-out…"
+        messages[review.provider] = review.disconnect ? "Disconnecting…" : "Checking sign-out…"
         do {
             let response: NativeReceipt = try await host.request(review.disconnect ? "disconnect" : "sign_out",
-                Request(target: review.target, provider: "codex", account: review.account), id: review.id)
+                Request(target: review.target, provider: review.provider.rawValue, account: review.account), id: review.id)
             if response.status == "pending" {
                 pendingSignOut = review
-                messages[.codex] = review.disconnect
+                messages[review.provider] = review.disconnect
                     ? "Disconnect is pending. Check again before connecting another account."
                     : "Sign-out is pending. Check again before connecting another account."
                 return
             }
             pendingSignOut = nil
-            guard response.status == "saved", host.isReady, let current = info(.codex),
+            guard response.status == "saved", host.isReady, let current = info(review.provider),
                   host.snapshot?.main?.target == review.target, current.account == nil, current.authSource == nil,
                   current.models.isEmpty, ["signed_out", "installed"].contains(current.state)
             else { throw NativeHostError.stale }
-            attemptedSource = nil
+            attemptedSource[review.provider] = nil
             interrupted = false
-            messages[.codex] = review.disconnect
-                ? "Disconnected from Multplx. Your Codex CLI sign-in is unchanged."
+            let identity = review.source == .cli ? review.provider.displayName + " CLI" : "private"
+            messages[review.provider] = review.disconnect
+                ? "Disconnected from Multplx. Your \(identity) sign-in is unchanged."
                 : "Signed out. Choose Connect to sign in again. Existing chats still require their original account."
         } catch {
             pendingSignOut = nil
-            messages[.codex] = review.disconnect
+            messages[review.provider] = review.disconnect
                 ? "Disconnect couldn’t be confirmed. Check your account and finish any active work before trying again."
                 : "Sign-out couldn’t be confirmed. Check the current account and finish any active work before trying again."
         }
@@ -282,44 +326,44 @@ import Combine
 
     private func prepare(_ provider: ChatHarness, update: Bool, selection: ProviderPrompt.Consent? = nil,
                          source: ProviderSignIn = .workspace) {
-        guard active == nil, !signingOut, refreshingUsage == nil, pendingSignOut == nil, let host, host.isReady,
+        guard !changingPlan, active == nil, !signingOut, refreshingUsage == nil, pendingSignOut == nil, let host, host.isReady,
               let target = host.snapshot?.main?.target,
               let original = info(provider) else { return }
         if update {
             guard original.version == "0.174.0", ["installed", "connected", "signed_out"].contains(original.state) else { return }
         }
         if update && original.state == "connected" && original.accountSource != .workspace { return }
-        guard source != .cli || original.canUseCLI else { return }
+        guard original.allows(source), provider == .codex || selection != nil else { return }
         let acquire = update || original.needsPackage
-        guard acquire ? provider == .codex : ["installed", "signed_out", "failed"].contains(original.state)
+        guard acquire || ["installed", "signed_out", "failed"].contains(original.state)
         else { return }
         pendingUsage = nil
         usageFailure = nil
         active = provider
         cancelled = false
         interrupted = false
-        attemptedSource = source
+        attemptedSource[provider] = source
         messages[provider] = nil
         preparation = Task { [self] in
             defer { preparation = nil }
             do {
                 var candidate: ProviderCandidate?
                 if acquire && !update {
-                    await lookup?.value
+                    await lookup[provider]?.value
                     guard !cancelled else { throw CancellationError() }
-                    guard lookupTarget == target, host.isReady, host.snapshot?.main?.target == target,
+                    guard lookupTarget[provider] == target, host.isReady, host.snapshot?.main?.target == target,
                           original == info(provider) else { throw host.problem ?? NativeHostError.stale }
-                    if case .detected(let found) = discovery { candidate = found }
+                    if case .detected(let found) = discoveries[provider] { candidate = found }
                 }
                 let prompt = ProviderPrompt(provider: provider, acquire: acquire, update: update,
-                                            candidate: candidate, lookupFailed: discovery == .failed)
+                                            candidate: candidate, lookupFailed: discoveries[provider] == .failed)
                 let choice: ProviderPrompt.Consent
                 if let consent { choice = await consent(prompt) }
-                else if selection == .choose { choice = await ProviderPrompt.pickPackage() }
+                else if selection == .choose { choice = await ProviderPrompt.pickPackage(provider) }
                 else if let selection { choice = selection }
                 else { choice = await prompt.present() }
                 guard !cancelled, choice != .cancel else { throw CancellationError() }
-                guard source != .cli || !acquire || choice == .detected || choice == .download else {
+                guard source != .cli || !acquire || choice == .detected || choice == .download || selection == .choose else {
                     throw NativeHostError.stale
                 }
                 guard host.isReady, host.snapshot?.main?.target == target, original == info(provider) else {
@@ -338,6 +382,7 @@ import Combine
                         path = candidate.path
                         expectedVersion = candidate.version
                     case .download:
+                        guard provider == .codex else { throw NativeHostError.stale }
                         messages[provider] = "Downloading and verifying Codex…"
                         downloading = true
                         defer { downloading = false }
@@ -356,16 +401,16 @@ import Combine
                     guard receipt.status == "saved", info(provider)?.state == "installed",
                           download == nil || info(provider)?.version == ProviderDownload.version,
                           expectedVersion == nil || info(provider)?.version == expectedVersion else {
-                        throw NativeHostError(code: "unconfirmed", message: "The Codex installation couldn’t be confirmed. Check the version and try again.")
+                        throw NativeHostError(code: "unconfirmed", message: "The provider installation couldn’t be confirmed. Check the version and try again.")
                     }
                 } else if choice != .connect { throw CancellationError() }
                 guard !cancelled else { throw CancellationError() }
                 guard host.isReady, host.snapshot?.main?.target == target, acquire || original == info(provider),
                       let installed = info(provider), let version = installed.version, !version.isEmpty,
                       installed.supportsCLILogin == original.supportsCLILogin,
-                      source != .cli || installed.canUseCLI else { throw NativeHostError.stale }
+                      installed.supportsPrivateLogin == original.supportsPrivateLogin, installed.allows(source) else { throw NativeHostError.stale }
                 let id = UUID().uuidString
-                messages[provider] = source == .cli ? "Checking your Codex CLI profile…" : "Checking the account and models…"
+                messages[provider] = source == .cli ? "Checking your \(provider.displayName) CLI profile…" : "Checking the account and models…"
                 let receipt = try await host.connect(installed, target: target, source: source,
                                                      priorAccount: original.account, id: id)
                 guard receipt.status == "saved", receipt.id == id else { throw NativeHostError.stale }
@@ -381,7 +426,7 @@ import Combine
             } catch {
                 let failure = (error as? NativeHostError)?.message ?? "Couldn’t verify the provider. Check the installation and try again."
                 finish(cancelled || error is CancellationError ? "Connection cancelled." : failure)
-                if acquire && !update && !cancelled && !(error is CancellationError) { discover(again: true) }
+                if acquire && !update && !cancelled && !(error is CancellationError) { discover(provider, again: true) }
             }
         }
     }
@@ -394,7 +439,7 @@ import Combine
             return
         }
         if current.state != "connecting" {
-            finish(status(login.provider) == .connected ? nil : current.reason ?? "Couldn’t verify the account and model list.")
+            finish([.connected, .planReview].contains(status(login.provider)) ? nil : current.reason ?? "Couldn’t verify the account and model list.")
             return
         }
         guard current.connectID == login.id else {
@@ -460,7 +505,11 @@ import Combine
                 finish("Cancellation is unconfirmed. Check the account again.")
                 return
             }
-            finish(message)
+            if login.provider != .codex && login.source == .workspace {
+                finish("Stopped checking sign-in. Close any browser sign-in window separately.")
+            } else {
+                finish(message)
+            }
         }
     }
 

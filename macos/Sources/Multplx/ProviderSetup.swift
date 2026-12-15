@@ -10,7 +10,7 @@ struct ProviderSetup: Equatable {
     enum Action: Equatable {
         case use(ProviderPrompt.Consent)
         case useCLI(ProviderPrompt.Consent)
-        case open, cancel, check
+        case open, cancel, check, approvePlan
     }
     struct Option: Equatable {
         let title: String
@@ -19,8 +19,9 @@ struct ProviderSetup: Equatable {
     }
     enum Phase { case checking, package, account, signingIn, ready, unavailable }
 
+    let harness: ChatHarness
     private let target: NativeTarget?
-    private let version, request: String?
+    private let version, request, planAccount: String?
     private let discovery: ProviderConnections.Discovery
     private(set) var phase: Phase = .checking
     private(set) var title = "Checking Codex…"
@@ -41,11 +42,15 @@ struct ProviderSetup: Equatable {
 
     init(target: NativeTarget?, provider: NativeProviderInfo?, discovery: ProviderConnections.Discovery,
          browser: ProviderConnections.Browser?, active: Bool, interrupted: Bool, cancelling: Bool,
-         notice: String?, hostError: String?, attemptedSource: ProviderSignIn?) {
+         notice: String?, hostError: String?, attemptedSource: ProviderSignIn?,
+         harness: ChatHarness = .codex, blocked: Bool = false) {
+        self.harness = harness
+        title = "Checking " + harness.displayName + "…"
         self.target = target
         self.discovery = discovery
         version = provider?.version
         request = provider?.connectID
+        planAccount = provider?.id == "cursor" ? provider?.account : nil
         guard target != nil, let provider else {
             if let hostError {
                 phase = .unavailable
@@ -53,6 +58,14 @@ struct ProviderSetup: Equatable {
                 detail = hostError
                 primary = Option("Check again", .check)
             }
+            return
+        }
+        if blocked {
+            title = "Finish the current connection first."
+            return
+        }
+        if harness != .codex {
+            configureVendor(provider, active: active, cancelling: cancelling, notice: notice, attemptedSource: attemptedSource)
             return
         }
         if active {
@@ -143,5 +156,94 @@ struct ProviderSetup: Equatable {
             detail = notice ?? account.detail ?? "Check the workspace and try again."
             primary = Option("Check again", .check)
         }
+    }
+
+    private mutating func configureVendor(_ provider: NativeProviderInfo, active: Bool, cancelling: Bool,
+                                          notice: String?, attemptedSource: ProviderSignIn?) {
+        let name = harness == .claude ? "Claude Code" : "Cursor Agent"
+        guard provider.supportsSetup, !["unavailable", "changed"].contains(provider.state) else {
+            phase = .unavailable
+            title = name + " unavailable"
+            detail = provider.reason ?? "This build can’t verify this provider."
+            return
+        }
+        if active {
+            phase = .signingIn
+            working = true
+            title = notice ?? "Checking " + name + "…"
+            if !cancelling { cancel = Option("Stop setup", .cancel) }
+            if attemptedSource == .workspace, request != nil {
+                detail = "Complete sign-in in your browser if prompted. Stopping here won’t close the browser."
+            }
+            return
+        }
+        let account = ProviderAccount(provider)
+        if account.status == .planReview {
+            phase = .account
+            title = "Cursor signed in · " + account.display
+            detail = [notice, ProviderAccount.cursorTerms].compactMap { $0 }.joined(separator: "\n")
+            primary = Option("Use my Cursor plan", .approvePlan)
+            return
+        }
+        if account.status == .connected {
+            phase = .ready
+            title = name + " connected"
+            detail = account.display
+            return
+        }
+        guard provider.needsPackage || ["installed", "signed_out", "failed"].contains(provider.state) else {
+            phase = .unavailable
+            title = provider.state == "connecting" ? "Sign-in in progress" : name + " unavailable"
+            detail = notice ?? account.detail ?? "Check the connection again."
+            primary = Option("Check again", .check)
+            return
+        }
+        var choice = ProviderPrompt.Consent.connect
+        var lines: [String] = []
+        if provider.needsPackage {
+            let build = harness == .claude ? ProviderCandidate.claudeVersion : ProviderCandidate.cursorVersion
+            let size = harness == .claude ? "384 MB" : "619 MB"
+            switch discovery {
+            case .checking:
+                working = true
+                title = "Looking for " + name + " on this Mac…"
+                return
+            case .detected(let candidate):
+                title = notice ?? "\(name) \(candidate.version) detected"
+                choice = .detected
+            case .missing, .failed:
+                title = notice ?? (discovery == .failed ? "Couldn’t check for a local copy" : "Choose \(name) \(build)")
+                choice = .choose
+            }
+            phase = .package
+            lines.append("Multplx verifies \(name) \(build) and keeps a private copy (\(size)).")
+        } else {
+            phase = .account
+            title = notice ?? provider.reason ?? "\(name) in this workspace"
+        }
+        if harness == .claude { lines.append(ProviderAccount.claudeTerms) }
+        if provider.canUseCLI {
+            lines.append("Claude Code can refresh your login and save chats in Claude history. Multplx shows only its own chats.")
+            primary = Option(choice == .choose ? "Choose Claude Code…" : "Use Claude CLI profile", .useCLI(choice))
+        }
+        if provider.canUsePrivate {
+            let costs = harness == .cursor ? "You’ll choose whether to allow plan charges after sign-in." : "Plan limits apply."
+            lines.append("A private sign-in lets \(name) open your browser if needed. It can keep your sign-in and chat history in this workspace. \(costs)")
+            let option = Option(choice == .choose ? "Choose \(name) for private sign-in…" : "Connect \(name) privately", .use(choice))
+            if let existing = primary {
+                if attemptedSource == .cli && provider.state == "failed" {
+                    primary = option
+                    alternatives.append(existing)
+                } else {
+                    alternatives.append(option)
+                }
+            } else { primary = option }
+        }
+        if choice == .detected {
+            alternatives.append(Option("Choose Existing…", provider.canUseCLI ? .useCLI(.choose) : .use(.choose)))
+        } else if choice == .choose {
+            alternatives.append(Option("Check again", .check))
+        }
+        detail = lines.joined(separator: "\n\n")
     }
 }

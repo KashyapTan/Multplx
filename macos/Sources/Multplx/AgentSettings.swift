@@ -23,11 +23,19 @@ struct AgentSettings: Identifiable, Sendable {
     var id: NativeTarget { agent.target }
     let agent: NativeAgent
     let provider: NativeProviderInfo?
+    let eligible: [NativeProviderInfo]
     var preferences: NativePreferences? { agent.preferences }
 
     init(agent: NativeAgent, snapshot: NativeHostSnapshot) {
         self.agent = agent
         provider = snapshot.providers.first { $0.id == agent.provider }
+        let ids = agent.preferences?.providers ?? (agent.provider == "codex" ? ["codex"] : [])
+        let canSwitch = agent.target.taskID == "main" && agent.target.sessionID == nil &&
+            agent.target.turnID == nil && agent.state == "idle" && !agent.paused && agent.hasPendingEffects != true
+        eligible = snapshot.providers.filter {
+            ids.contains($0.id) && ($0.id == agent.provider || canSwitch) &&
+                !$0.models(for: agent.target.taskID == "main" ? "orchestrator" : agent.role).isEmpty
+        }
     }
 
     var name: String { agent.target.taskID == "main" ? "Orchestrator" : agent.name }
@@ -67,7 +75,7 @@ struct AgentSettings: Identifiable, Sendable {
         guard let permission, availablePermissions.contains(permission) else {
             return "The workspace couldn’t confirm this agent’s permissions."
         }
-        guard agent.provider == "codex", ProviderAccount(provider).status == .connected else {
+        guard !eligible.isEmpty else {
             return "Connect the assigned provider to edit this conversation."
         }
         return nil
@@ -82,29 +90,32 @@ struct AgentSettings: Identifiable, Sendable {
     }
 
     @MainActor func permits(_ choice: ModelChoice, permission: AgentPermission, host: NativeHostStore) -> Bool {
-        guard host.isReady, restriction == nil, let preferences, let provider,
+        guard host.isReady, restriction == nil, let preferences,
+              let selected = eligible.first(where: { $0.id == choice.harness.rawValue }),
               let snapshot = host.snapshot, let current = snapshot.settingsAgent(id),
-              current.preferences == preferences, current.provider == provider.id,
+              current.preferences == preferences, current.provider == agent.provider,
               !current.archived, current.queue.isEmpty,
-              snapshot.providers.contains(provider),
-              provider.id == choice.harness.rawValue, availablePermissions.contains(permission),
-              ProviderAccount(provider).models.contains(choice.model) else { return false }
-        return choice.effort == "default" || choice.efforts(in: provider).contains(choice.effort)
+              AgentSettings(agent: current, snapshot: snapshot).eligible.contains(selected),
+              availablePermissions.contains(permission),
+              selected.id == agent.provider || permission == .readOnly,
+              ProviderAccount(selected).models.contains(choice.model) else { return false }
+        return choice.effort == "default" || choice.efforts(in: selected).contains(choice.effort)
     }
 
     @MainActor func save(_ choice: ModelChoice, permission: AgentPermission, allowEditing: Bool,
                          host: NativeHostStore) async throws {
-        guard permits(choice, permission: permission, host: host), let account = provider?.account,
+        guard permits(choice, permission: permission, host: host),
+              let selected = eligible.first(where: { $0.id == choice.harness.rawValue }), let account = selected.account,
               let preferences, permission != .workspaceEdit || self.permission == .workspaceEdit || allowEditing
         else { throw NativeHostError.stale }
-        let request = Request(target: id, provider: agent.provider, account: account,
+        let request = Request(target: id, provider: selected.id, account: account,
                               model: choice.model, effort: choice.effort == "default" ? nil : choice.effort,
                               permission: permission.rawValue, revision: preferences.revision)
         let receipt: NativeReceipt = try await host.request("set_preferences", request)
         guard receipt.status == "saved", host.isReady, let snapshot = host.snapshot,
               let confirmed = snapshot.settingsAgent(id), confirmed.provider == request.provider,
               let current = snapshot.providers.first(where: { $0.id == request.provider }),
-              current.account == account, current.version == provider?.version,
+              current.account == account, current.version == selected.version, current.accountSource == selected.accountSource,
               ProviderAccount(current).models.contains(request.model),
               let value = confirmed.preferences, value.revision > request.revision,
               value.model == request.model, value.effort == request.effort, value.permission == request.permission

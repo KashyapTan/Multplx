@@ -9,6 +9,7 @@ extension ProviderStatus {
         case .signedOut: "Signed out"
         case .connecting: "Connecting…"
         case .connected: "Connected"
+        case .planReview: "Signed in"
         case .unavailable: "Unavailable"
         case .unknown: "Unverified"
         }
@@ -17,7 +18,7 @@ extension ProviderStatus {
     var icon: String {
         switch self {
         case .checking, .connecting, .missing: "circle-dashed"
-        case .signedOut, .installed: "circle"
+        case .signedOut, .installed, .planReview: "circle"
         case .connected: "circle-check"
         case .unknown, .unavailable: "circle-help"
         }
@@ -109,10 +110,11 @@ struct ModelsPane: View {
         .task { await refresh() }
         .alert(item: $signOut) { review in
             let disconnect = review.disconnect
+            let identity = review.source == .cli ? review.provider.displayName + " CLI" : "private profile"
             let impact = disconnect
-                ? "Your Codex CLI stays signed in. Saved chats still require the same CLI profile, account and workspace."
+                ? "Your \(identity) stays signed in. Saved chats still require the same profile, account and workspace."
                 : "Only Multplx signs out. Saved chats still require this account and workspace. Choose Connect to sign in again."
-            return Alert(title: Text(disconnect ? "Disconnect Codex from Multplx?" : "Sign out of Codex?"),
+            return Alert(title: Text(disconnect ? "Disconnect \(review.provider.displayName) from Multplx?" : "Sign out of Codex?"),
                          message: Text(verbatim: review.display + "\n\n" + impact),
                          primaryButton: .destructive(Text(disconnect ? "Disconnect" : "Sign Out")) {
                              Task { await connections.signOut(review) }
@@ -160,12 +162,16 @@ struct ModelsPane: View {
         let account = ProviderAccount(info)
         let details = expanded.contains(provider)
         let identified = info?.state == "connected" && host.isReady && info?.account?.isEmpty == false
-        let source: String? = identified && info?.supportsCLILogin == true ? info?.accountSource?.label : nil
+        let source: String? = if identified, let method = info?.accountSource {
+            method == .cli ? provider.displayName + " CLI profile" : method.label
+        } else { nil }
         let statusParts: [String?] = [status.label, source, identified ? account.display : nil,
                                       details ? "Expanded" : "Collapsed"]
         let spokenStatus = statusParts.compactMap { $0 }.joined(separator: " · ")
-        let pending = connections.active == provider || (provider == .codex && connections.pendingSignOut != nil)
-        let guided = provider == .codex && !identified && connections.pendingSignOut == nil && !connections.signingOut
+        let pending = connections.active == provider || connections.pendingSignOut?.provider == provider
+        let showSetup = provider == .codex || (info?.supportsSetup == true && (details || pending || connections.notice(provider) != nil))
+        let guided = !connections.signingOut && connections.pendingSignOut == nil &&
+            ((!identified && showSetup) || status == .planReview)
         let reason = connections.message(provider) ?? account.detail
         let important = pending || connections.notice(provider) != nil || status == .unknown || info?.state == "changed"
         return VStack(alignment: .leading, spacing: 6) {
@@ -194,13 +200,17 @@ struct ModelsPane: View {
                 .accessibilityValue(spokenStatus)
                 .accessibilityIdentifier("models-details-\(provider.rawValue)")
                 if guided {
-                    ProviderSetupPrimary(connections: connections, setup: connections.setup, settings: true)
+                    ProviderSetupPrimary(connections: connections, setup: connections.setup(for: provider), settings: true)
+                } else if info?.supportsSetup == true, !identified, !pending, status != .unavailable {
+                    Button("Set up…") { expanded.insert(provider) }
+                        .disabled(!canConnect)
+                        .accessibilityIdentifier("models-setup-" + provider.rawValue)
                 } else {
                     providerAction(provider, status: status)
                 }
             }
             if guided {
-                ProviderSetupControls(connections: connections, context: .settings).padding(.leading, 22)
+                ProviderSetupControls(connections: connections, context: .settings, provider: provider).padding(.leading, 22)
             } else if let reason, details || important {
                 Text(verbatim: reason).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     .foregroundStyle(AstraStyle.muted).padding(.leading, 22)
@@ -218,16 +228,24 @@ struct ModelsPane: View {
                     if let version = account.version { Text("Version \(version)") }
                     if status == .connected {
                         Text("\(account.models.count) models available")
-                        if let usage = info?.usage, usage.allowed == true, connections.usageMessage(provider) == nil {
+                        if provider == .cursor {
+                            Text(ProviderAccount.cursorTerms)
+                            if let review = connections.reviewSignOut(.cursor) {
+                                Button("Stop using my Cursor plan") { Task { await connections.changePlan(review, approved: false) } }
+                                    .accessibilityIdentifier("models-cursor-plan-off")
+                            }
+                        } else if provider == .claude {
+                            Text(ProviderAccount.claudeTerms)
+                        } else if let usage = info?.usage, usage.allowed == true, connections.usageMessage(provider) == nil {
                             Text(verbatim: usage.allowance)
                         }
                     } else if info == nil || (status == .unavailable && reason == nil) {
                         Text("This build can’t verify this provider.")
                     }
-                    if provider == .codex, let review = connections.reviewSignOut() {
+                    if let review = connections.reviewSignOut(provider) {
                         Button(review.disconnect ? "Disconnect…" : "Sign Out…") { signOut = review }
-                            .accessibilityLabel(review.disconnect ? "Disconnect Codex from Multplx" : "Sign Out of Codex")
-                            .accessibilityIdentifier(review.disconnect ? "models-disconnect-codex" : "models-sign-out-codex")
+                            .accessibilityLabel(review.disconnect ? "Disconnect \(provider.displayName) from Multplx" : "Sign Out of Codex")
+                            .accessibilityIdentifier(review.disconnect ? "models-disconnect-" + provider.rawValue : "models-sign-out-codex")
                     }
                     if provider == .codex, account.version == "0.174.0", [.installed, .signedOut, .connected].contains(status) {
                         if status == .connected && info?.accountSource == .cli {
@@ -247,14 +265,14 @@ struct ModelsPane: View {
     }
 
     private var canConnect: Bool {
-        host.isReady && connections.active == nil && !connections.signingOut &&
+        host.isReady && !connections.changingPlan && connections.active == nil && !connections.signingOut &&
             connections.pendingSignOut == nil && connections.refreshingUsage == nil
     }
 
     @ViewBuilder private func providerAction(_ provider: ChatHarness, status: ProviderStatus) -> some View {
-        if provider == .codex && connections.signingOut {
+        if connections.signingOut && connections.notice(provider) != nil {
             ProgressView().controlSize(.small).accessibilityLabel("Updating connection")
-        } else if provider == .codex, let pending = connections.pendingSignOut {
+        } else if let pending = connections.pendingSignOut, pending.provider == provider {
             Button(pending.disconnect ? "Check disconnect" : "Check sign-out") { Task { await connections.signOut(pending) } }
                 .disabled(!host.isReady)
                 .accessibilityIdentifier("models-check-sign-out")
