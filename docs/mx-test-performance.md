@@ -117,6 +117,7 @@ The accepted proof table is updated only from complete runner JSON artifacts.
 
 | Evidence | Date | Result |
 |---|---|---|
+| Native Mac resource isolation proof | 2026-12-15 UTC | 111 portable candidates × 2 rounds, 892,800 ms, 0 failed rounds, 0 leaks, 547 conflict pairs. The Pi typecheck skipped in each round because `tsc` was unavailable. |
 | Plan-06 serial boundary | 2026-07-29 UTC | 96 scripts, 3,127,519 ms, 1 known branch-topology failure, 9 expected skips |
 | Plan-6.5 split assertion map | 2026-07-29 UTC | 140 cases mapped exactly once |
 | Resource isolation proof | 2026-08-03 UTC | 100 portable candidates x 2 rounds, 518,489 ms, 0 failed rounds, 0 leaks, 503 conflict pairs |
