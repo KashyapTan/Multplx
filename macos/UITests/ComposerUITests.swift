@@ -182,7 +182,7 @@ extension ChatUITests {
         XCTAssertEqual(element("chat-composer", app).value as? String, "Review invoice")
         XCTAssertFalse(element("draft-attachments", app).exists)
         button("chat-composer-attach", app).click()
-        chooseSettingsItem("note.txt", in: try settingsRoot(), app: app)
+        try chooseSettingsItem("note.txt", in: try settingsRoot(), app: app)
         XCTAssertTrue(element("draft-attachments", app).waitForExistence(timeout: 5))
         button("chat-composer-send", app).click()
         XCTAssertTrue(element("draft-attachments", app).waitForNonExistence(timeout: 8))

@@ -59,7 +59,7 @@ extension MultplxUITests {
 
         click("Add project")
         click("Browse…")
-        chooseSettingsItem("store-api", in: root, app: app)
+        try chooseSettingsItem("store-api", in: root, app: app)
         XCTAssertEqual(input.value as? String, root + "/store-api")
         click("Register")
         XCTAssertTrue(sheet.staticTexts["2 registered"].waitForExistence(timeout: 10))

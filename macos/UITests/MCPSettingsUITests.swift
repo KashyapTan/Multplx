@@ -126,7 +126,7 @@ extension MultplxUITests {
         command.typeText("/usr/bin/false")
         sheet.buttons["Add argument"].click()
         sheet.buttons["Choose…"].click()
-        chooseSettingsItem("inert-server", in: root + "/commands", app: app)
+        try chooseSettingsItem("inert-server", in: root + "/commands", app: app)
         let first = sheet.textFields["mcp-argument-1"]
         first.click()
         first.typeText("--verbose")

@@ -413,32 +413,60 @@ class WorkspaceUITestCase: XCTestCase {
         XCTAssertTrue(button.isHittable, file: file, line: line)
     }
 
+    private enum SetupFailure: Error { case unmetPrerequisite }
+
+    // Async XCTest can keep running after a failed click even when
+    // continueAfterFailure is false. Never type or confirm in the wrong panel.
     @MainActor
-    func chooseSettingsItem(_ name: String, in directory: String, app: XCUIApplication) {
-        let open = app.buttons.matching(identifier: "OKButton").firstMatch
-        XCTAssertTrue(open.existsOrWait(timeout: 8))
-        // As in the composer picker, make the target row visible even in column view.
-        let options = app.descendants(matching: .any).matching(identifier: "View Options").firstMatch
+    private func requireSetup(_ predicate: @autoclosure () -> Bool, _ description: String,
+                              file: StaticString = #filePath, line: UInt = #line) throws {
+        guard (testRun?.failureCount ?? 0) == 0 else { throw SetupFailure.unmetPrerequisite }
+        guard predicate() else {
+            XCTFail(description, file: file, line: line)
+            throw SetupFailure.unmetPrerequisite
+        }
+    }
+
+    @MainActor
+    func sheetButton(_ title: String, _ app: XCUIApplication) throws -> XCUIElement {
+        // The Touch Bar can mirror the title of an NSAlert action. Its
+        // application-level button is separate from the actual sheet.
+        let matches = app.windows["Multplx"].sheets.buttons.matching(NSPredicate(format: "title == %@", title))
+        try requireSetup(matches.firstMatch.existsOrWait(timeout: 8), "Missing sheet action: " + title)
+        try requireSetup(matches.count == 1, "Expected one sheet action: " + title)
+        try requireSetup(matches.element.isEnabled, "Disabled sheet action: " + title)
+        return matches.element
+    }
+
+    @MainActor
+    func chooseSettingsItem(_ name: String, in directory: String, app: XCUIApplication) throws {
+        // Both standalone NSOpenPanels and attached sheets live in the app's windows.
+        let controls = app.windows.buttons.matching(identifier: "OKButton")
+        try requireSetup(controls.firstMatch.existsOrWait(timeout: 8), "Missing file chooser")
+        try requireSetup(controls.count == 1, "Expected one file chooser")
+        let open = controls.element
+        let options = app.windows.descendants(matching: .any).matching(identifier: "View Options").firstMatch
         if options.exists, options.label.localizedCaseInsensitiveContains("column") {
             options.click()
             let list = options.descendants(matching: .menuItem).matching(
                 NSPredicate(format: "identifier == %@ OR title == %@", "cmdViewAsList:", "List")
             ).firstMatch
-            XCTAssertTrue(list.existsOrWait(timeout: 5))
+            try requireSetup(list.existsOrWait(timeout: 5), "Missing list view")
             list.click()
         }
+        try requireSetup(open.exists, "File chooser closed before navigation")
         app.typeKey("g", modifierFlags: [.command, .shift])
         app.typeText(directory)
         app.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
-        let file = app.descendants(matching: .any).matching(
+        let file = app.windows.descendants(matching: .any).matching(
             NSPredicate(format: "label == %@ OR value == %@", name, name)
         ).firstMatch
-        XCTAssertTrue(file.existsOrWait(timeout: 8))
+        try requireSetup(file.existsOrWait(timeout: 8), "Missing fixture: " + name)
         file.click()
+        try requireSetup(open.isEnabled, "File chooser did not select " + name)
         open.click()
-        XCTAssertTrue(open.waitForNonExistence(timeout: 8))
+        try requireSetup(open.waitForNonExistence(timeout: 8), "File chooser remained open")
     }
-
 
     private let caseDirectory = "mx-ui-" + UUID().uuidString
 
@@ -521,7 +549,7 @@ class WorkspaceUITestCase: XCTestCase {
             }
         }
         app.launch()
-        XCTAssertTrue(app.windows["Multplx"].existsOrWait(timeout: 10))
+        try requireSetup(app.windows["Multplx"].existsOrWait(timeout: 10), "Missing workspace window")
         if connectedChat { try await connect(app) }
         return app
     }
@@ -559,40 +587,57 @@ class WorkspaceUITestCase: XCTestCase {
     }
 
     @MainActor
+    func chooseExistingCodex(_ app: XCUIApplication) throws {
+        let connect = app.windows["Multplx"].buttons["chat-connect"]
+        try requireSetup(connect.existsOrWait(timeout: 18), "Missing Connect button")
+        try requireSetup(connect.isEnabled, "Connect button disabled")
+        connect.click()
+        try sheetButton("Choose Existing…", app).click()
+        try chooseSettingsItem("codex", in: settingsRoot() + "/.host-e2e", app: app)
+    }
+
+    @MainActor
     func connect(_ app: XCUIApplication) async throws {
         try await observed([])
-        button("chat-connect", app).click()
-        button("Choose Existing…", app).click()
-        chooseSettingsItem("codex", in: try settingsRoot() + "/.host-e2e", app: app)
+        try chooseExistingCodex(app)
         try await chooseCurrentModel(app)
     }
 
     @MainActor
     func chooseCurrentModel(_ app: XCUIApplication) async throws {
-        XCTAssertTrue(app.buttons["Cancel sign-in"].waitForNonExistence(timeout: 12))
-        button("chat-model-settings", app).click()
-        let verified = app.buttons.matching(identifier: "models-provider-codex")
+        let window = app.windows["Multplx"]
+        try requireSetup(window.buttons["Cancel sign-in"].waitForNonExistence(timeout: 12), "Sign-in is pending")
+        let settings = window.buttons["chat-model-settings"]
+        try requireSetup(settings.existsOrWait(timeout: 8), "Missing model settings")
+        settings.click()
+        let sheet = window.sheets.firstMatch
+        let verified = sheet.buttons.matching(identifier: "models-provider-codex")
             .matching(NSPredicate(format: "label == %@", "Verify Codex")).firstMatch
-        XCTAssertTrue(verified.existsOrWait(timeout: 12))
-        button("models-edit-current", app).click()
+        try requireSetup(verified.existsOrWait(timeout: 12), "Controlled account not connected")
+        let row = sheet.buttons["models-edit-current"]
+        try requireSetup(row.existsOrWait(timeout: 8), "Missing current model")
+        row.click()
         let menu = element("models-provider", app)
-        XCTAssertTrue(menu.existsOrWait(timeout: 5))
+        try requireSetup(menu.existsOrWait(timeout: 5), "Missing provider menu")
         menu.click()
-        XCTAssertTrue(app.menuItems["Codex"].existsOrWait(timeout: 5))
-        XCTAssertTrue(app.menuItems["Codex"].isEnabled)
-        XCTAssertFalse(app.menuItems["Claude"].isEnabled)
-        XCTAssertFalse(app.menuItems["Cursor"].isEnabled)
+        try requireSetup(app.menuItems["Codex"].existsOrWait(timeout: 5), "Missing Codex option")
+        try requireSetup(app.menuItems["Codex"].isEnabled, "Codex option unavailable")
+        try requireSetup(app.menuItems["Claude"].exists && !app.menuItems["Claude"].isEnabled, "Check Claude availability")
+        try requireSetup(app.menuItems["Cursor"].exists && !app.menuItems["Cursor"].isEnabled, "Check Cursor availability")
         app.menuItems["Codex"].click()
         let model = element("models-model", app)
-        XCTAssertTrue(model.existsOrWait(timeout: 5))
+        try requireSetup(model.existsOrWait(timeout: 5), "Missing model menu")
         model.click()
+        try requireSetup(app.menuItems["fixture"].existsOrWait(timeout: 5), "Missing fixture model")
         app.menuItems["fixture"].click()
-        button("models-save", app).click()
-        XCTAssertTrue(app.buttons["models-save"].waitForNonExistence(timeout: 8))
-        let row = button("models-edit-current", app)
-        XCTAssertTrue((row.value as? String)?.contains("fixture") == true)
-        app.windows["Multplx"].sheets.firstMatch.buttons["Done"].click()
-        XCTAssertTrue(app.windows["Multplx"].sheets.firstMatch.waitForNonExistence(timeout: 5))
+        let save = window.buttons["models-save"]
+        try requireSetup(save.existsOrWait(timeout: 8), "Missing model save button")
+        save.click()
+        try requireSetup(save.waitForNonExistence(timeout: 8), "Model editor remained open")
+        try requireSetup(row.existsOrWait(timeout: 8), "Current model row disappeared")
+        try requireSetup((row.value as? String)?.contains("fixture") == true, "Fixture model was not saved")
+        sheet.buttons["Done"].click()
+        try requireSetup(sheet.waitForNonExistence(timeout: 5), "Model settings remained open")
         try await observed([])
     }
 
@@ -666,5 +711,6 @@ extension WorkspaceUITestCase {
             try await Task.sleep(for: .milliseconds(80))
         } while ContinuousClock.now < deadline
         XCTFail("Peer did not receive \(name) × \(count)", file: file, line: line)
+        throw SetupFailure.unmetPrerequisite
     }
 }

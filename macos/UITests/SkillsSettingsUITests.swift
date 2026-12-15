@@ -41,7 +41,7 @@ extension MultplxUITests {
         XCTAssertTrue(window.waitForExistence(timeout: 20))
         openSkills()
         app.buttons["skills-add"].click()
-        chooseSettingsItem("Original", in: root + "/imports", app: app)
+        try chooseSettingsItem("Original", in: root + "/imports", app: app)
         find("aaa-invoice")
         let row = matching("skills-row-custom-aaa-invoice-").firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10))
@@ -67,7 +67,7 @@ extension MultplxUITests {
 
         let imported = row
         app.buttons["skills-add"].click()
-        chooseSettingsItem("Conflict", in: root + "/imports", app: app)
+        try chooseSettingsItem("Conflict", in: root + "/imports", app: app)
         let error = sheet.descendants(matching: .any).matching(identifier: "skills-error").firstMatch
         XCTAssertTrue(error.waitForExistence(timeout: 8))
         XCTAssertFalse(error.label.isEmpty)

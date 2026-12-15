@@ -35,13 +35,13 @@ extension MultplxUITests {
         let choose = sheet.buttons["usage-cursor-import"]
         reveal(choose)
         choose.click()
-        chooseSettingsItem("mismatch.csv", in: exports, app: app)
+        try chooseSettingsItem("mismatch.csv", in: exports, app: app)
         let error = sheet.staticTexts["Couldn’t import Cursor usage. Choose a dashboard CSV with activity in the last 90 days."]
         XCTAssertTrue(error.waitForExistence(timeout: 8))
         XCTAssertTrue(empty.exists)
         reveal(choose)
         choose.click()
-        chooseSettingsItem("dashboard.csv", in: exports, app: app)
+        try chooseSettingsItem("dashboard.csv", in: exports, app: app)
         expectTokens(72_000)
         XCTAssertEqual(sheet.buttons["Reported cost"].value as? String, "$0.70")
         sheet.buttons["Tokens"].click()
