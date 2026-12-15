@@ -4,12 +4,11 @@
 # Design: data/cmux-backend-feasibility-c7/report.md (adapter design sketch,
 # section 4) plus the live-app verification pass recorded in
 # docs/cmux-backend.md (real cmux 0.64.17, macOS aarch64, 2026-07-03). cmux is
-# a session provider ONLY, exactly like herdr: the worktree provider
+# a session provider only. The worktree provider
 # is the built-in lifecycle. Sourced only through bin/mx-backend.sh's mx_backend_source
 # in normal operation; the unit tests source it directly.
 #
-# Container shape: cmux has no "session" layer to multiplex the way
-# tmux/herdr do - there is just "the app" (one running GUI instance).
+# Container shape: cmux has one running GUI instance and no session layer.
 # ONE cmux workspace PER TASK (mirrors tmux's one-window-per-task),
 # with exactly one surface inside it. cmux has no session
 # layer, so workspace titles are scoped by Multplx home and installation
@@ -17,7 +16,7 @@
 #
 # Target string shape: "<workspace_uuid>:<surface_uuid>" - both bare UUIDs
 # with no embedded colon, so splitting on the FIRST colon is trivially
-# correct (mirrors herdr's target-string convention).
+# correct.
 #
 # GUI-first, macOS-only (docs/cmux-backend.md "Setup"): explicit selection or
 # runtime auto-detection when broker itself is already running inside a
@@ -32,8 +31,8 @@
 #
 #   1. `send` (literal) does NOT auto-submit - confirmed, matches every other
 #      backend's "literal-then-separate-Enter" contract.
-#   2. Surface cwd is CREATION-TIME-FROZEN, not live-tracking
-#      (herdr-shape): `workspace list`'s `current_directory` field reflects a
+#   2. Surface cwd does not track subshells.
+#      `workspace list`'s `current_directory` field reflects a
 #      `cd` run directly in the surface's own top-level shell, but stays
 #      frozen at wherever that shell was when it launched a foreground
 #      subshell (for example, a nested shell) - verified live: a nested
@@ -41,8 +40,8 @@
 #      the PARENT shell's last cwd, never following into the subshell. Fixed
 #      with an active pwd-marker-probe workaround
 #      (mx_backend_cmux_current_path below).
-#   3. `read-screen --lines N` has NO herdr-style small-N empty-result bug -
-#      verified N=1..10 all return correctly-clamped, non-empty content. The
+#   3. `read-screen --lines N` returned correctly clamped, non-empty
+#      content for N=1..10 on populated surfaces. The
 #      "fetch generous, trim locally" pattern is still used for consistency
 #      and because the actual viewport height (not a bug - real behavior) can
 #      still cap a single `read-screen` call below a caller's requested bound.
@@ -59,8 +58,7 @@
 #      would fail its own pre-flight readiness check. `list-panes` has no such
 #      gap and is used instead (mx_backend_cmux_surface_exists), a
 #      structural pane-exists check.
-#   4. Closing a workspace's LAST surface is a different shape from
-#      herdr's (which auto-closes the workspace):
+#   4. Closing a workspace's LAST surface requires special handling.
 #      `close-surface` REFUSES outright with a typed error
 #      (`invalid_state: Cannot close the last surface`), leaving both the
 #      surface and the workspace untouched. `close-workspace` removes the
@@ -75,8 +73,7 @@
 #      No live app restart of the maintainer's own content was performed to
 #      confirm this; see docs/cmux-backend.md for the reasoning. Recovery
 #      therefore uses scoped-title matching from the caller-facing mx-<id>
-#      label, never a stored uuid, mirroring herdr's own recovery
-#      posture.
+#      label, never a stored uuid.
 #   6. NO title uniqueness enforcement for workspaces OR surfaces/tabs -
 #      verified live (two workspaces, and two surfaces in one workspace, all
 #      created successfully sharing one title). The duplicate check below is
@@ -292,7 +289,7 @@ mx_backend_cmux_ensure_running() {
 
 # mx_backend_cmux_container_ensure: the full spawn-time container-ensure
 # sequence (version gate, reachability/launch-if-needed). No per-home
-# container to stand up - cmux has no session layer (unlike herdr),
+# container to stand up. cmux has no session layer and
 # the app itself is the only container. Nothing to echo; callers proceed
 # straight to mx_backend_cmux_create_task.
 mx_backend_cmux_container_ensure() {
@@ -324,8 +321,7 @@ mx_backend_cmux_scoped_title() {  # <mx-task-label>
 
 # mx_backend_cmux_workspace_id_for_label: the live workspace id whose title
 # equals <label>, or empty. cmux enforces no title uniqueness (finding #6),
-# so this adopts the FIRST match `jq` returns, mirroring herdr's own
-# duplicate-check posture.
+# so this adopts the FIRST match `jq` returns.
 mx_backend_cmux_workspace_id_for_label() {  # <label>
   local label=$1 current legacy old_label
   current="mx-$(mx_backend_cmux_home_label)-"
@@ -493,7 +489,7 @@ mx_backend_cmux_send_key() {  # <target> <key> [expected-label]
 }
 
 # mx_backend_cmux_send_text_line: send one line of TEXT then submit. cmux has
-# no single-call atomic "run and submit" primitive (like herdr's `pane run`),
+# no single-call atomic "run and submit" primitive,
 # so this composes send (literal) + send-key enter - used for the fixed
 # spawn-time commands (the GOTMPDIR export).
 mx_backend_cmux_send_text_line() {  # <target> <text> [expected-label]
@@ -501,9 +497,8 @@ mx_backend_cmux_send_text_line() {  # <target> <text> [expected-label]
   mx_backend_cmux_send_key "$1" Enter "${3:-}"
 }
 
-# mx_backend_cmux_capture: bounded plain-text surface capture. No herdr-style
-# small-N empty-result bug was found (finding #3), but "fetch generous, trim
-# locally" is kept anyway: a single read-screen call is still bounded by the
+# mx_backend_cmux_capture: bounded plain-text surface capture.
+# Fetch extra lines and trim locally because each read-screen call is bounded by the
 # surface's actual current viewport height regardless of the requested
 # --lines value, so a caller asking for more than the viewport can see would
 # otherwise silently get less than it asked for with no way to tell why.
@@ -519,13 +514,8 @@ mx_backend_cmux_capture() {  # <target> <lines> [expected-label]
 }
 
 # mx_backend_cmux_composer_state: classify the composer's own row as
-# empty|pending|unknown. Adapted from the bordered-row branch of herdr's
-# structural classifier (mx_backend_herdr_composer_state) per the build task's
-# explicit direction - this is the highest-risk piece of a new backend's
-# send-and-verify logic, and cmux's `read-screen` gives plain-text capture
-# with no cursor-row primitive and no ANSI style channel like herdr's newer
-# `pane read --format ansi` path. The cmux classifier intentionally remains
-# border-row based: locate the
+# empty|pending|unknown. cmux's `read-screen` gives plain-text capture
+# with no cursor-row primitive or ANSI style channel. Locate the
 # composer row as the only captured line whose TRIMMED content both STARTS and
 # ENDS with the same border glyph (│, ┃, or a plain ASCII |), scanning forward
 # and keeping the LAST match so an earlier border-shaped line (scrollback, a
@@ -562,17 +552,12 @@ mx_backend_cmux_composer_state() {  # <target> [expected-label] -> empty|pending
 # mx_backend_cmux_send_text_submit: type <text> into <target> once (raw,
 # unsubmitted, via send_literal), then submit with a named Enter key, retried
 # (Enter only, never retyped) until the composer's own row reads empty.
-# Mirrors mx_backend_herdr_send_text_submit's ORIGINAL (composer-row)
-# verification strategy: a slash-command popup's first Enter can close the
+# A slash-command popup's first Enter can close the
 # popup and fill an argument-hint placeholder into the composer rather than
 # submitting, which a raw-diff check would misread as "submitted" -
 # classifying the composer row specifically avoids that false positive, so
-# the retry loop correctly sends a second Enter when needed. Herdr's adapter
-# has since moved its own confirmation to a native agent-state read instead
-# (docs/herdr-backend.md "Native agent-state submit confirmation"); cmux has
-# no analogous native primitive, so this composer-row approach remains
-# cmux's own confirmation strategy. Echoes empty|pending|unknown|send-failed, the
-# SAME vocabulary every existing backend already speaks.
+# the retry loop correctly sends a second Enter when needed.
+# Echoes empty|pending|unknown|send-failed.
 mx_backend_cmux_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <settle> [expected-label]
   local target=$1 text=$2 retries=$3 sleep_s=$4 settle=$5 expected_label=${6:-} i=0 state
   mx_backend_cmux_parse_target "$target" || { printf 'unknown'; return 0; }

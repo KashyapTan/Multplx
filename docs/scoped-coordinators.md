@@ -91,12 +91,12 @@ An answer also takes `--workflow-revision` when the question belongs to a workfl
 Each task has its own answer ID namespace, and an exact retry reuses its retained decision and delivery.
 New answers to the same question, including the same text under a different ID, remain historical after the first answer is accepted.
 The acceptance transition stores the current worker attempt and the pending handoff.
-The watcher or a channel relay repairs missing owner notifications and submits the decision only to a tmux or Herdr pane that still contains the recorded worker process in the foreground.
+The watcher or a channel relay repairs missing owner notifications and submits the decision only to a tmux pane that still contains the recorded worker process in the foreground.
 The pane must show an empty worker composer before staging and the complete marked answer before Enter.
 An endpoint without an exact live process binding, an unrecognized screen, an open modal or an existing draft stays pending.
 Restore the same live worker to the foreground and finish or dismiss any pending interaction so the watcher can retry.
 An answer that exceeds the visible input budget stays pending without staging.
-For cmux or a missing process receipt, use a managed launch on tmux or Herdr.
+For cmux or a missing process receipt, use a managed launch on tmux.
 A replacement attempt uses its own keyed question and current answer binding.
 An answer previously recorded without delivery intent stays in history without automatic replay.
 A worker can supply a current keyed question to establish a verified route.

@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 # tests/mx-backend-cmux-smoke.test.sh - real cmux smoke test for the cmux
 # session-provider adapter (bin/backends/cmux.sh), verified against the real
-# cmux 0.64.17 binary (docs/cmux-backend.md). Mirrors
-# tests/mx-backend-herdr-smoke.test.sh's
-# structure: every other suite fakes the CLI, this one talks to the REAL app -
-# but unlike herdr there is no isolated throwaway SESSION to spin up:
+# cmux 0.64.17 binary (docs/cmux-backend.md).
+# This test talks to the real app without a private session.
 # cmux is one shared, GUI-first, macOS-only instance.
 # So this test creates ONLY `mx-test-`-prefixed task labels, touches and
 # closes ONLY what it created, never enumerates-and-closes, never quits or

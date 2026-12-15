@@ -7,7 +7,7 @@ enum ChatReadingWidth: String, CaseIterable, Identifiable {
     var id: Self { self }
     var title: String {
         switch self {
-        case .fitWindow: "Fit Window"
+        case .fitWindow: "Wide"
         case .comfortable: "Comfortable"
         case .compact: "Compact"
         }
@@ -15,8 +15,8 @@ enum ChatReadingWidth: String, CaseIterable, Identifiable {
 
     var maximum: CGFloat {
         switch self {
-        case .fitWindow: .infinity
-        case .comfortable: 760
+        case .fitWindow: 880
+        case .comfortable: 740
         case .compact: 600
         }
     }
@@ -264,33 +264,18 @@ extension Binding where Value == Bool {
     }
 }
 
-/// Keep source messages intact for replay and pagination. Consecutive legacy
-/// fragments have no turn ID, so share their footer without hiding any text.
+/// Keep every source message independent, even within a single turn. Link
+/// the progress row to its answer without altering the answer's text.
 struct ChatMessageGroup: Identifiable {
     let first: ChatMessage
-    var continuations: [ChatMessage] = []
-    var activity: ChatTurnActivity?
-
+    var activity: ChatTurnActivity? { first.activity }
     var id: String { activity.map { "activity:" + $0.id } ?? first.id }
-    var timestamp: Date? { continuations.last?.timestamp ?? first.timestamp }
-    var copyText: String { ([first] + continuations).map(\.text).joined(separator: "\n\n") }
-    var hasAnswer: Bool { !first.text.isEmpty || !continuations.isEmpty }
+    var timestamp: Date? { first.timestamp }
+    var copyText: String { first.text }
+    var hasAnswer: Bool { !first.text.isEmpty }
 
     static func rows(_ messages: [ChatMessage]) -> [Self] {
-        var rows = [Self]()
-        for message in messages {
-            if message.role == .assistant, let previous = rows.last?.first, previous.role == .assistant,
-               previous.turnID == message.turnID, previous.model == message.model,
-               previous.attachments.isEmpty, message.attachments.isEmpty,
-               message.turnID != nil || (previous.activity == nil && message.activity == nil) {
-                let index = rows.count - 1
-                rows[index].continuations.append(message)
-                if let activity = message.activity { rows[index].activity = activity }
-            } else {
-                rows.append(Self(first: message, activity: message.activity))
-            }
-        }
-        return rows
+        messages.map(Self.init(first:))
     }
 }
 
@@ -361,9 +346,21 @@ struct ChatMessageRows<Actions: View>: View {
         }
     }
 
-    private func row(_ group: ChatMessageGroup) -> some View {
-        ChatMessageView(group: group, assistant: assistant) {
-            actions(group.first)
+    @ViewBuilder private func row(_ group: ChatMessageGroup) -> some View {
+        if group.first.role == .recovery {
+            VStack(alignment: .leading, spacing: 6) {
+                AstraLabel(group.first.status == "held" ? "Previous input held" : "Previous action unverified",
+                           icon: "circle-alert").foregroundStyle(.orange)
+                Text(verbatim: group.first.text).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(12).frame(maxWidth: .infinity, alignment: .leading).astraCard()
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("chat-unverified-action")
+        } else {
+            ChatMessageView(group: group, assistant: assistant) {
+                actions(group.first)
+            }
         }
     }
 }
@@ -371,132 +368,5 @@ struct ChatMessageRows<Actions: View>: View {
 extension ChatMessageRows where Actions == EmptyView {
     init(messages: [ChatMessage], assistant: String = "Multplx") {
         self.init(messages: messages, assistant: assistant) { _ in EmptyView() }
-    }
-}
-
-struct ChatImageCount: View {
-    let count: Int
-
-    var body: some View {
-        if count > 0 {
-            AstraLabel(count == 1 ? "Image" : "\(count) images", icon: "image")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(.primary.opacity(0.06), in: Capsule())
-        }
-    }
-}
-
-private struct ChatMessageView<Actions: View>: View {
-    let group: ChatMessageGroup
-    let assistant: String
-    private var message: ChatMessage { group.first }
-    @ViewBuilder var actions: () -> Actions
-
-    @Environment(\.chatTextSize) private var textSize
-    @State private var copied = false
-
-    private var isUser: Bool { message.role == .user }
-    private var attribution: String {
-        message.model.map { "\(assistant) — \($0)" } ?? assistant
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            VStack(alignment: .leading, spacing: 14) {
-                if isUser {
-                    if !message.text.isEmpty {
-                        Text(verbatim: message.text)
-                            .font(.system(size: textSize))
-                            .foregroundStyle(.primary)
-                            .lineSpacing(textSize * 0.32)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                } else {
-                    if let activity = group.activity {
-                        ChatWorkView(turn: activity).id(activity.id)
-                    }
-                    ForEach([message] + group.continuations) { fragment in
-                        if !fragment.text.isEmpty {
-                            ChatMarkdown(source: fragment.text, size: textSize).equatable()
-                        }
-                    }
-                }
-                if !message.attachments.isEmpty {
-                    AttachmentRow(attachments: message.attachments)
-                }
-                ChatImageCount(count: message.historicalImages.count)
-            }
-            .padding(.horizontal, isUser ? 20 : 0)
-            .padding(.vertical, isUser ? 16 : 3)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background {
-                if isUser {
-                    RoundedRectangle(cornerRadius: 15).fill(AstraStyle.hover)
-                }
-            }
-            if isUser || group.hasAnswer { footer }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(isUser ? "You" : attribution)
-        .accessibilityIdentifier(isUser ? "chat-message-user" : "chat-message-assistant")
-        .task(id: copied) {
-            guard copied else { return }
-            do {
-                try await Task.sleep(for: .seconds(1.5))
-                copied = false
-            } catch { }
-        }
-    }
-
-    private var footer: some View {
-        HStack(spacing: 8) {
-            if isUser {
-                timestamp
-                actions()
-                copyButton
-            } else {
-                copyButton
-                timestamp
-                if let model = message.model {
-                    Text(verbatim: model).lineLimit(1).font(.system(size: 12))
-                        .accessibilityIdentifier("chat-message-attribution")
-                }
-            }
-        }
-        .buttonStyle(.borderless)
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, isUser ? 5 : 0)
-        .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
-    }
-
-    @ViewBuilder private var timestamp: some View {
-        if let date = group.timestamp {
-            let today = Calendar.current.isDateInToday(date)
-            Text(date.formatted(date: today ? .omitted : .abbreviated, time: .shortened))
-                .font(.system(size: 12).monospacedDigit())
-                .help(date.formatted(date: .complete, time: .shortened))
-                .accessibilityLabel(date.formatted(date: .complete, time: .shortened))
-                .accessibilityIdentifier("chat-message-timestamp")
-        }
-    }
-
-    @ViewBuilder private var copyButton: some View {
-        if group.hasAnswer {
-            Button {
-                NSPasteboard.general.clearContents()
-                copied = NSPasteboard.general.setString(group.copyText, forType: .string)
-            } label: {
-                AstraIcon(copied ? "check" : "copy", size: 14)
-                    .frame(width: 22, height: 24)
-                    .contentShape(Rectangle())
-            }
-            .help(copied ? "Message copied" : "Copy message")
-            .accessibilityLabel(copied ? "Message copied" : "Copy message")
-            .accessibilityIdentifier("chat-message-copy")
-        }
     }
 }

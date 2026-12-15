@@ -33,8 +33,7 @@ DIRTY_TABS=$(printf '%s' "$DIRTY" | tr -cd '\t' | wc -c | tr -d '[:space:]')
 [ "$(mx_transition_to_status "$DIRTY")" = "blocked" ] || fail "stray-field scrub desynced to_status: $DIRTY"
 pass "mx_transition_record scrubs TAB/newline out of fields so the record stays exactly five columns"
 
-# Empty optional fields are allowed (herdr leaves workspace/agent empty on the
-# reconcile path).
+# Empty optional fields are allowed during reconciliation.
 REC2=$(mx_transition_record "w1:p3" "" "" "working" "")
 [ "$(mx_transition_pane_id "$REC2")" = "w1:p3" ] || fail "pane_id wrong with empty optionals: $REC2"
 [ "$(mx_transition_to_status "$REC2")" = "working" ] || fail "to_status wrong with empty optionals: $REC2"

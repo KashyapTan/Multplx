@@ -1,4 +1,6 @@
-# Multplx user guide
+# Multplx command-line user guide
+
+For the standalone app, use [Multplx for Mac](mac-app.md).
 
 Multplx gives one main orchestrator a durable way to coordinate work across several repositories, using managed standing workers and coordinators by default.
 You can open the workspace from any directory, submit work in chat or from the command line, and leave long-running work attached to its original project and revision.
@@ -14,10 +16,11 @@ It builds a complete installation with a separate runtime and operational home; 
 The [human command reference](commands.md) collects the commands and features in one place.
 
 Candidate acceptance is provider-specific.
-The current Codex package passed four five-task live trials covering flat and hierarchical delegation, independent repositories and coupled dependencies, with all 20 worker checks and integrated results passing.
+The earlier CLI Codex candidate passed four five-task live trials covering flat and hierarchical delegation, independent repositories and coupled dependencies, with all 20 worker checks and integrated results passing.
 The validation record also documents runtime repairs and observer assistance; these results do not establish unattended operation or live 10/20-task scalability.
 Cursor evidence is limited to its pinned version, authentication, and adapter checks, while Claude, Pi, and cmux still lack current candidate-package live acceptance.
-Treat deterministic adapter tests and older live evidence separately from a successful run of this candidate; the candidate validation record carries the exact evolving limits.
+Treat deterministic adapter tests and older live evidence separately from a successful run of the current build.
+Those trials do not establish live provider access in the standalone Mac app.
 
 ## The working model
 

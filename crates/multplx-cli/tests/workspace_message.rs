@@ -393,7 +393,7 @@ impl BackendFixture {
         fs::write(
             &backend.executable,
             r#"#!/usr/bin/env python3
-import json, pathlib, sys, textwrap
+import json, pathlib, sys
 root = pathlib.Path(__file__).parent
 trace = root / 'backend-calls.jsonl'
 index = len(trace.read_text().splitlines())
@@ -402,14 +402,7 @@ with trace.open('a') as file:
 responses = json.loads((root / 'backend-responses.json').read_text())
 assert index < len(responses), 'unexpected backend call'
 response = responses[index]
-if response == 'render answer':
-    calls = [json.loads(line) for line in trace.read_text().splitlines()]
-    sent = next(call for call in reversed(calls) if 'send-text' in call)
-    message = sent[sent.index('send-text') + 2]
-    limit = 80
-    body = textwrap.wrap(message, limit - 4)
-    print('\n'.join(['─'*limit, '› '+body[0], *body[1:], '─'*limit, '? for shortcuts']))
-elif isinstance(response, str):
+if isinstance(response, str):
     print(response)
 else:
     print(json.dumps(response))
@@ -432,6 +425,7 @@ else:
         let mut command = workspace.command("--workspace-console");
         command
             .env("MX_HERDR_BIN", &self.executable)
+            .env("MX_TMUX_BIN", &self.executable)
             .env("MX_BACKEND_CMUX_BIN", &self.executable);
         let outcome = request_output(
             command,
@@ -466,94 +460,66 @@ fn refusal(output: Output, reason: &str) {
 }
 
 #[test]
-fn workspace_console_binds_herdr_terminal_to_the_exact_pane_and_foreground_process() {
+fn retired_workspace_routes_cannot_open_focus_send_or_relay_to_a_reused_endpoint() {
     if !terminal_tools_available() {
         eprintln!("isolated terminal fixture needs tmux and python3");
         return;
     }
     let workspace = Fixture::new();
-    let (pid, input) = workspace.start("workspace-herdr", "worker", true);
-    let (decoy, decoy_input) = workspace.start("workspace-herdr", "decoy", false);
+    let (pid, input) = workspace.start("old-session", "worker", true);
+    let (decoy, decoy_input) = workspace.start("old-session", "decoy", false);
+    let owner = json!(SystemProcessProbe::default().launch_identity(pid).unwrap());
+    let replacement = json!(
+        SystemProcessProbe::default()
+            .launch_identity(decoy)
+            .unwrap()
+    );
     let backend = BackendFixture::new(&workspace.root);
-    let route = workspace.task(
-        &workspace.root,
-        "worker",
-        ("herdr", "isolated-session:w2:p3"),
-        pid,
-        false,
-    );
-    let process =
-        |pane, shell_pid| json!({"result":{"process_info":{"pane_id":pane,"shell_pid":shell_pid}}});
-    let pane = |pane, terminal| json!({"result":{"pane":{"pane_id":pane,"terminal_id":terminal}}});
-    let process_query = json!([
-        "pane",
-        "process-info",
-        "--pane",
-        "w2:p3",
-        "--session",
-        "isolated-session"
-    ]);
-    let pane_query = json!(["pane", "get", "w2:p3", "--session", "isolated-session"]);
-    let (outcome, calls) = backend.console(
-        &workspace,
-        &route,
-        None,
-        &[process("w2:p3", pid), pane("w2:p3", "term_aabbcc")],
-    );
-    let binding = receipt(outcome);
-    assert_eq!(binding["owner"]["pid"], pid);
-    assert_eq!(
-        binding["binding"],
-        json!({"session":"isolated-session","pane":"w2:p3","terminal":"term_aabbcc"})
-    );
-    assert_eq!(calls, [process_query.clone(), pane_query.clone()]);
-
-    let (outcome, calls) = backend.console(&workspace, &route, Some(&binding["owner"]), &[]);
-    refusal(
-        outcome,
-        "focus is only available for external terminal surfaces",
-    );
-    assert!(calls.is_empty(), "Herdr focus request touched the backend");
-
-    for (response, reason) in [
-        (process("w0:p1", pid), "process-info names a different pane"),
-        (
-            process("w2:p3", decoy),
-            "no longer contains the launched agent process",
-        ),
-        (process("w2:p3", 1), "pane shell process is unavailable"),
+    for (id, endpoint) in [
+        ("worker", "old-session:w2:p3"),
+        ("collision", "old-session:decoy"),
+        ("malformed", "unqualified"),
     ] {
-        let (outcome, calls) = backend.console(&workspace, &route, None, &[response]);
-        refusal(outcome, reason);
-        assert_eq!(calls.as_slice(), std::slice::from_ref(&process_query));
+        let route = workspace.task(&workspace.root, id, ("herdr", endpoint), pid, false);
+        let meta = workspace.state.join(format!("{id}.meta"));
+        let before = fs::read(&meta).unwrap();
+        for focus in [None, Some(&owner), Some(&replacement)] {
+            let (outcome, calls) = backend.console(&workspace, &route, focus, &[]);
+            refusal(outcome, "unsupported");
+            assert!(calls.is_empty());
+        }
+        let mut send = workspace.command("--workspace-task");
+        send.env("MX_HERDR_BIN", &backend.executable)
+            .env("MX_TMUX_BIN", &backend.executable)
+            .env("MX_BACKEND_CMUX_BIN", &backend.executable);
+        refusal(
+            request_output(send, json!({"route":route,"text":"private"})),
+            "unsupported",
+        );
+        assert_eq!(fs::read(&meta).unwrap(), before);
+        let accepted = workspace.record_decision(&route, id, "JSON");
+        for _ in 0..2 {
+            receipt(
+                workspace
+                    .decision_command(&route)
+                    .env("MX_HERDR_BIN", &backend.executable)
+                    .env("MX_TMUX_BIN", &backend.executable)
+                    .env("MX_BACKEND_CMUX_BIN", &backend.executable)
+                    .args(["parent-channel", "relay"])
+                    .output()
+                    .unwrap(),
+            );
+            let pending = workspace.decision_view(&route, id);
+            assert_eq!(pending["state"], "pending");
+            assert_eq!(
+                pending["correlation_id"],
+                accepted["delivery"]["correlation_id"]
+            );
+        }
+        assert!(fs::read(&backend.calls).unwrap().is_empty());
+        assert!(fs::read(&input).unwrap().is_empty());
+        assert!(fs::read(&decoy_input).unwrap().is_empty());
     }
-    for (response, reason) in [
-        (
-            pane("w0:p1", "term_aabbcc"),
-            "Herdr returned a different pane",
-        ),
-        (
-            pane("w2:p3", "not-a-terminal"),
-            "does not expose an exact direct-attach terminal",
-        ),
-    ] {
-        let (outcome, calls) =
-            backend.console(&workspace, &route, None, &[process("w2:p3", pid), response]);
-        refusal(outcome, reason);
-        assert_eq!(calls, [process_query.clone(), pane_query.clone()]);
-    }
-    let malformed = workspace.task(
-        &workspace.root,
-        "malformed",
-        ("herdr", "unqualified"),
-        pid,
-        false,
-    );
-    let (outcome, calls) = backend.console(&workspace, &malformed, None, &[]);
-    refusal(outcome, "selected Herdr endpoint is malformed");
-    assert!(calls.is_empty(), "malformed endpoint touched the backend");
-    assert!(fs::read(input).unwrap().is_empty());
-    assert!(fs::read(decoy_input).unwrap().is_empty());
 }
 
 #[test]
@@ -1038,147 +1004,6 @@ fn accepted_answer_targets_the_bound_tmux_worker_even_when_a_split_is_selected()
 }
 
 #[test]
-fn accepted_answer_rechecks_the_herdr_worker_before_enter_and_preserves_uncertainty() {
-    if !terminal_tools_available() {
-        eprintln!("isolated terminal fixture needs tmux and python3");
-        return;
-    }
-    let workspace = Fixture::new();
-    let (worker, _) = workspace.start("answer-herdr", "worker", true);
-    let (other, other_input) = workspace.start("answer-herdr", "decoy", false);
-    let route = workspace.task(
-        &workspace.root,
-        "worker",
-        ("herdr", "session:w1:p1"),
-        worker,
-        false,
-    );
-    let backend = BackendFixture::new(&workspace.root);
-    let process = |pid| json!({"result":{"process_info":{"pane_id":"w1:p1","shell_pid":pid}}});
-    let native = |status| json!({"result":{"agent":{"agent_status":status}}});
-    let empty = || {
-        let rule = "─".repeat(80);
-        json!(format!("{rule}\n›\n{rule}\n? for shortcuts"))
-    };
-    let run = |args: &[&str]| {
-        workspace
-            .decision_command(&route)
-            .env("MX_HERDR_BIN", &backend.executable)
-            .arg("parent-channel")
-            .args(args)
-            .output()
-            .unwrap()
-    };
-    let setup = |responses: &[Value]| {
-        fs::write(&backend.calls, "").unwrap();
-        fs::write(&backend.responses, serde_json::to_vec(responses).unwrap()).unwrap();
-    };
-    let calls = || fs::read_to_string(&backend.calls).unwrap();
-    let accepted = workspace.record_decision(&route, "format", "JSON");
-    let correlation = accepted["delivery"]["correlation_id"].as_str().unwrap();
-
-    // An endpoint for the wrong pane process has no authority even to paste.
-    setup(&[process(other)]);
-    receipt(run(&["relay"]));
-    assert!(!calls().contains("send-text"));
-    assert_eq!(
-        workspace.decision_view(&route, "format")["state"],
-        "pending"
-    );
-
-    // The pane was verified for paste, then replacement invalidated Enter.
-    setup(&[
-        process(worker),
-        native("idle"),
-        empty(),
-        process(worker),
-        native("idle"),
-        empty(),
-        json!({}),
-        native("idle"),
-        process(other),
-    ]);
-    refusal(
-        run(&["relay"]),
-        "Herdr pane could not be verified for input",
-    );
-    assert_eq!(calls().matches("send-text").count(), 1);
-    assert!(!calls().contains("send-keys"));
-    let pending = workspace.decision_view(&route, "format");
-    assert_eq!(pending["state"], "uncertain");
-    let token = pending["submission_token"].as_str().unwrap();
-    setup(&[]);
-    receipt(run(&["relay"]));
-    assert!(calls().is_empty());
-
-    // The fixture observed no Enter and no staged input remains before retry.
-    refusal(
-        run(&[
-            "recover-answer",
-            "worker",
-            "format",
-            "--retry-unsent",
-            "wrong",
-        ]),
-        "no longer uncertain",
-    );
-    receipt(run(&[
-        "recover-answer",
-        "worker",
-        "format",
-        "--retry-unsent",
-        token,
-    ]));
-    setup(&[
-        process(worker),
-        native("idle"),
-        empty(),
-        process(worker),
-        native("idle"),
-        empty(),
-        json!({}),
-        native("idle"),
-        process(worker),
-        native("idle"),
-        json!("render answer"),
-        json!({}),
-        native("working"),
-    ]);
-    let outcome = run(&["relay"]);
-    assert!(
-        outcome.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&outcome.stderr),
-        calls()
-    );
-    assert_eq!(calls().matches("send-keys").count(), 1);
-    assert_eq!(
-        workspace.decision_view(&route, "format")["state"],
-        "submitted"
-    );
-    receipt(workspace.decision_report(
-        &route,
-        &[
-            "--state",
-            "working",
-            "--correlation-id",
-            correlation,
-            "--reply-disposition",
-            "acknowledged",
-            "--message",
-            "Decision received",
-            "--message-id",
-            "herdr-answer-receipt",
-        ],
-    ));
-    assert_eq!(
-        workspace.decision_view(&route, "format")["state"],
-        "acknowledged"
-    );
-    assert!(fs::read(other_input).unwrap().is_empty());
-}
-
-#[test]
 fn accepted_answer_never_sends_enter_to_a_tmux_respawn_after_paste() {
     if !terminal_tools_available() {
         eprintln!("isolated terminal fixture needs tmux and python3");
@@ -1242,7 +1067,7 @@ fn accepted_answer_preserves_drafts_and_modals_and_does_not_enter_a_collapsed_pa
     let (worker, input) = workspace.start("answer-composer", "worker", true);
     let endpoint = "answer-composer:worker";
     let route = workspace.task(&workspace.root, "worker", ("tmux", endpoint), worker, false);
-    workspace.record_decision(&route, "format", "Markdown");
+    let accepted = workspace.record_decision(&route, "format", "Markdown");
     let relay = || {
         workspace
             .decision_command(&route)
@@ -1284,9 +1109,68 @@ fn accepted_answer_preserves_drafts_and_modals_and_does_not_enter_a_collapsed_pa
     let wire = fs::read_to_string(&input).unwrap();
     assert_eq!(wire.matches("Accepted human decision").count(), 1);
     assert!(!wire.contains('\r'));
+    let pending = workspace.decision_view(&route, "format");
+    assert_eq!(pending["state"], "uncertain");
+    let token = pending["submission_token"].as_str().unwrap();
+    receipt(relay());
+    assert_eq!(fs::read_to_string(&input).unwrap(), wire);
+    let retry = |token: &str| {
+        workspace
+            .decision_command(&route)
+            .args([
+                "parent-channel",
+                "recover-answer",
+                "worker",
+                "format",
+                "--retry-unsent",
+                token,
+            ])
+            .output()
+            .unwrap()
+    };
+    refusal(retry("wrong"), "no longer uncertain");
+    assert_eq!(workspace.decision_view(&route, "format"), pending);
+
+    // The controlled provider logged no Enter. Clear the staged paste and
+    // observe a fresh empty composer before authorizing the exact retry.
+    assert!(
+        workspace
+            .tmux()
+            .args(["send-keys", "-t", endpoint, "C-u"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    show("modal", "Enter to confirm");
+    show("", "? for shortcuts");
+    assert!(fs::read(&input).unwrap().ends_with(b"\x15"));
+    receipt(retry(token));
+    receipt(relay());
+    let retried = fs::read_to_string(&input).unwrap();
+    assert_eq!(retried.matches("Accepted human decision").count(), 2);
+    assert_eq!(retried.matches('\r').count(), 1);
     assert_eq!(
         workspace.decision_view(&route, "format")["state"],
-        "uncertain"
+        "submitted"
+    );
+    receipt(workspace.decision_report(
+        &route,
+        &[
+            "--state",
+            "working",
+            "--correlation-id",
+            accepted["delivery"]["correlation_id"].as_str().unwrap(),
+            "--reply-disposition",
+            "acknowledged",
+            "--message",
+            "Decision received",
+            "--message-id",
+            "retried-answer-receipt",
+        ],
+    ));
+    assert_eq!(
+        workspace.decision_view(&route, "format")["state"],
+        "acknowledged"
     );
 }
 

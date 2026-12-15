@@ -36,7 +36,8 @@ class Multplx < Formula
     <<~EOS
       Run multplx --app to open the Mac app, or multplx for the terminal.
       Quit Multplx and finish active sessions before brew upgrade multplx.
-      First use checks the bundled runtime against your user installation.
+      The Mac app uses its own workspace in Application Support.
+      First CLI use checks the bundled CLI runtime against your user installation.
     EOS
   end
 

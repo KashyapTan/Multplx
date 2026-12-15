@@ -109,9 +109,9 @@ test_stale_is_terminal_classifier() {
   dir=$(make_case classify-stale); state="$dir/state"
   printf 'done: ready in branch mx/x\n' > "$state/term.status"
   stale_is_terminal "sess:mx-term" "$state" || fail "terminal stale status not classified terminal"
-  mx_write_meta "$state/herdr-term.meta" "window=default:w1:p2" "backend=herdr"
-  printf 'done: ready in branch mx/herdr\n' > "$state/herdr-term.status"
-  stale_is_terminal "default:w1:p2" "$state" || fail "terminal herdr stale status not resolved through metadata"
+  mx_write_meta "$state/cmux-term.meta" "window=w1:s2" "backend=cmux"
+  printf 'done: ready in branch mx/cmux\n' > "$state/cmux-term.status"
+  stale_is_terminal "w1:s2" "$state" || fail "terminal cmux stale status not resolved through metadata"
   printf 'working: compiling\n' > "$state/nonterm.status"
   stale_is_terminal "sess:mx-nonterm" "$state" && fail "non-terminal stale classified terminal"
   stale_is_terminal "sess:mx-missing" "$state" && fail "stale with no status classified terminal"
@@ -158,8 +158,8 @@ test_classifier_primitives() {
   status_is_maintainer_relevant "PR ready https://x/pull/2" \
     || fail "legacy bare PR ready free-text not maintainer-relevant"
   [ "$(window_to_task "sess:mx-fix-login-k3")" = "fix-login-k3" ] || fail "window_to_task did not strip session+mx- prefix"
-  mx_write_meta "$state/herdr-task.meta" "window=default:w1:p2" "backend=herdr"
-  [ "$(window_to_task "default:w1:p2" "$state")" = "herdr-task" ] || fail "window_to_task did not resolve opaque backend target through metadata"
+  mx_write_meta "$state/cmux-task.meta" "window=w1:s2" "backend=cmux"
+  [ "$(window_to_task "w1:s2" "$state")" = "cmux-task" ] || fail "window_to_task did not resolve opaque backend target through metadata"
   MX_MAINTAINER_RE='custom-verb:' status_is_maintainer_relevant "custom-verb: x" || fail "MX_MAINTAINER_RE override not honored"
   MX_MAINTAINER_RE='custom-verb:' status_is_maintainer_relevant "done: x" && fail "MX_MAINTAINER_RE override did not replace the default verb set"
   MX_MAINTAINER_RE='merged|custom-verb:' status_is_maintainer_relevant "working: rebased onto merged #76" \
@@ -463,7 +463,7 @@ test_terminal_stale_report_overrides_busy_heuristic() {
 }
 
 # --- stale pane, STALE terminal status overridden by an active run: absorbed ---
-# Regression for the 2026-07 herdr false-surface incidents: an actor's own status
+# Regression for false escalations from an actor's own status
 # log gets no new entry once broker hands it to a deep-review validation
 # (AGENTS.md's sparse status-reporting contract), so the log keeps showing its
 # pre-validation "done:" line as the LAST line for the run's entire (possibly

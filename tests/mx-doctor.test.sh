@@ -103,10 +103,10 @@ tree_snapshot() {
   local root=$1 path kind payload
   find "$root" -print | LC_ALL=C sort | while IFS= read -r path; do
     if [ -L "$path" ]; then
-      kind=link
+      kind='link'
       payload=$(readlink "$path")
     elif [ -f "$path" ]; then
-      kind=file
+      kind='file'
       payload=$(shasum -a 256 "$path" | awk '{print $1}')
     elif [ -d "$path" ]; then
       kind=dir
@@ -275,34 +275,58 @@ SH
   run_doctor_capture "$CASE_DIR/session-lock-fix.out" now --fix --check session-lock
   expect_code 2 "$now" 'doctor must not repair the primary session lock'
   [ "$(cat "$HOME_DIR/state/.lock")" = 999999999 ] || fail 'doctor changed the primary session lock'
-  cat > "$FAKEBIN_DIR/ps" <<'SH'
-#!/usr/bin/env bash
-case " $* " in
-  *' comm='*) printf '%s\n' -zsh ;;
-  *' ppid='*) printf '%s\n' '1 -zsh' ;;
-esac
-SH
-  chmod +x "$FAKEBIN_DIR/ps"
-  MX_DOCTOR_TEST_CLAUDECODE=1 assert_check session-lock 2 'cannot locate the current Claude harness process in ancestry'
   rm "$HOME_DIR/state/.lock"
   mkdir "$HOME_DIR/state/.lock"
   assert_check session-lock 2 'session lock is not a regular PID record'
   rmdir "$HOME_DIR/state/.lock"
-  cat > "$FAKEBIN_DIR/ps" <<'SH'
-#!/usr/bin/env bash
-case " $* " in
-  *' comm='*) printf '%s\n' claude ;;
-  *' ppid='*) printf '%s\n' '1 claude' ;;
-  *' pid='*) printf '%s\n' "$2" ;;
-esac
+  # macOS reads /bin/ps directly. Use real, synchronous shell ancestors on
+  # both platforms and relative script names even under a path with spaces.
+  (
+    cd "$CASE_DIR" || exit 1
+    export FIXTURE_DOCTOR="$DOCTOR"
+    cat > non-harness <<'SH'
+#!/bin/bash
+# Fill the bounded ancestry walk even if a real harness started the test.
+if [ "${fixture_depth:-0}" -lt 8 ]; then
+  fixture_depth=$(( ${fixture_depth:-0} + 1 )) ./non-harness "$@"
+else
+  "$FIXTURE_DOCTOR" "$@"
+fi
+exit "$?"
 SH
-  chmod +x "$FAKEBIN_DIR/ps"
-  MX_DOCTOR_TEST_CLAUDECODE=1 assert_check session-lock 1 'Claude harness is detectable but has no session lock'
-  [ ! -e "$HOME_DIR/state/.lock" ] || fail 'doctor acquired a session lock'
-  printf '999999999\n' > "$HOME_DIR/state/.lock"
-  MX_DOCTOR_TEST_CLAUDECODE=1 assert_check session-lock 1 'session lock belongs to another harness pid 999999999'
-  assert_check session-lock 0 'session lock held by live verified harness pid 999999999'
-  [ "$(cat "$HOME_DIR/state/.lock")" = 999999999 ] || fail 'doctor replaced a foreign session lock'
+    cat > claude <<'SH'
+#!/bin/bash
+"$FIXTURE_DOCTOR" "$@"
+exit "$?"
+SH
+    cat > codex <<'SH'
+#!/bin/bash
+# Stay alive while the reporter verifies the owner and any nearer Claude.
+printf '%s\n' "$$" > "$MX_STATE_OVERRIDE/.lock"
+printf '%s\n' "$$" > expected-owner
+if [ "$CLAUDECODE" = 1 ]; then
+  ./claude "$@"
+else
+  "$FIXTURE_DOCTOR" "$@"
+fi
+exit "$?"
+SH
+    chmod +x non-harness claude codex
+    DOCTOR=./non-harness
+    MX_DOCTOR_TEST_CLAUDECODE=1 assert_check session-lock 2 'cannot locate the current Claude harness process in ancestry'
+    DOCTOR=./claude
+    MX_DOCTOR_TEST_CLAUDECODE=1 assert_check session-lock 1 'Claude harness is detectable but has no session lock'
+    [ ! -e "$HOME_DIR/state/.lock" ] || fail 'doctor acquired a session lock'
+
+    DOCTOR=./codex
+    MX_DOCTOR_TEST_CLAUDECODE=1 assert_check session-lock 1 'session lock belongs to another harness pid'
+    assert_grep "another harness pid $(cat expected-owner);" session-lock.out 'doctor reported the wrong foreign owner'
+    cmp expected-owner "$HOME_DIR/state/.lock" || fail 'doctor replaced a foreign session lock'
+    rm "$HOME_DIR/state/.lock"
+    assert_check session-lock 0 'session lock held by live verified harness pid'
+    assert_grep "live verified harness pid $(cat expected-owner)" session-lock.out 'doctor reported the wrong live owner'
+    cmp expected-owner "$HOME_DIR/state/.lock" || fail 'doctor changed a live session lock'
+  )
 
   read_case "$(make_case primary-tangle)"
   mx_git_init_commit "$ROOT_DIR"

@@ -35,6 +35,8 @@ struct GraphCardContent: Equatable {
             detail = "+\(placement.hiddenHistory) history"
         } else if root {
             detail = "\(placement.visibleChildren) direct"
+        } else if let agent = node.hostAgent {
+            detail = agent.queue.isEmpty ? GraphModel.display(agent.provider) : "\(agent.queue.count) queued"
         } else {
             detail = node.task?.taskID ?? node.native?.childID ?? ""
         }

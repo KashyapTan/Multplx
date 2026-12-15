@@ -1,0 +1,198 @@
+//! The same closed schemas are advertised to adapters and checked on receipt.
+//! The accepted shape is deliberately small: objects, strings, arrays and integers.
+
+use serde_json::{Value, json};
+
+const CHILD_ROLES: &[&str] = &[
+    "coordinator",
+    "sub-orchestrator",
+    "researcher",
+    "reviewer",
+    "implementer",
+];
+
+fn object(properties: Value, required: &[&str]) -> Value {
+    json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
+}
+
+fn text(max: usize) -> Value {
+    json!({"type":"string","minLength":1,"maxLength":max})
+}
+
+fn tool(name: &str, description: &str, schema: Value) -> Value {
+    json!({"name":name,"description":description,"inputSchema":schema})
+}
+
+pub(super) fn known_role(role: &str) -> bool {
+    role == "orchestrator" || CHILD_ROLES.contains(&role)
+}
+
+pub fn schemas(role: &str) -> Vec<Value> {
+    let main = role == "orchestrator";
+    if !known_role(role) {
+        return vec![];
+    }
+    let binding = json!({"type":"string","minLength":64,"maxLength":64,"description":"Opaque binding for a direct child from the latest mx_inspect."});
+    let directed = object(
+        json!({"binding":binding,"text":text(32768)}),
+        &["binding", "text"],
+    );
+    let item = object(
+        json!({
+            "id":text(64),"name":text(128),"role":{"type":"string","enum":CHILD_ROLES},
+            "text":{"type":"string","minLength":1,"maxLength":32768,"description":"Accepted outcome, scope, constraints, criteria, original references and dependencies."},
+            "provider":text(128),"model":text(256),
+            "project_id":text(512),
+            "priority":{"type":"integer","minimum":-32,"maximum":32},
+            "depends_on":{"type":"array","maxItems":127,"items":text(64),"description":"Prerequisite ids in this batch. Each requires current completion evidence before this assignment may start."},
+            "hold_seconds":{"type":"integer","minimum":0,"maximum":86400,"description":"Researcher only. Nonzero for an explicit timed hold."}
+        }),
+        &["id", "name", "role", "text"],
+    );
+    let mut tools = vec![
+        tool(
+            "mx_inspect",
+            "Read scoped work, direct child bindings, questions and evidence summaries.",
+            object(json!({}), &[]),
+        ),
+        tool(
+            "mx_delegate",
+            "Delegate a batch of managed standing assignments. Use unique task ids and approved projects only. Omit project_id for project-free research. Omit provider and model to use role settings.",
+            object(
+                json!({
+                    "items":{"type":"array","minItems":1,"maxItems":128,"items":item}
+                }),
+                &["items"],
+            ),
+        ),
+        tool(
+            "mx_send",
+            "Queue a message to one direct child within the active job.",
+            directed.clone(),
+        ),
+        tool(
+            "mx_revise",
+            "Replace an idle direct child's brief with a new revision.",
+            directed.clone(),
+        ),
+        tool(
+            "mx_deliver",
+            "Record acceptance of a verified completed direct child after review.",
+            directed,
+        ),
+        tool(
+            "mx_cancel",
+            "Request cancellation of one active direct child. Await verified termination. Descendants are separate.",
+            object(json!({"binding":binding}), &["binding"]),
+        ),
+        tool(
+            "mx_read_evidence",
+            "Read a direct child's verified inline artifact for the current assignment.",
+            object(
+                json!({"binding":binding,"evidence_id":text(512)}),
+                &["binding", "evidence_id"],
+            ),
+        ),
+        tool(
+            "mx_cleanup",
+            "Review retention of a finished direct child's worktree. No deletion.",
+            object(json!({"binding":binding}), &["binding"]),
+        ),
+        tool(
+            "mx_ask",
+            "Save an unresolved human question on this assignment.",
+            object(json!({"text":text(2048)}), &["text"]),
+        ),
+        tool(
+            "mx_reply",
+            "Acknowledge the exact answer delivered to this assignment.",
+            object(
+                json!({"answer_message_id":text(512),"text":text(2048)}),
+                &["answer_message_id", "text"],
+            ),
+        ),
+        tool(
+            "mx_wait",
+            "Wait for any inbox event with the given correlation ID. An answer can trigger the wait before the asking agent acknowledges it with mx_reply. The optional deadline is UTC epoch milliseconds. End your turn unless already triggered.",
+            object(
+                json!({
+                    "trigger":text(512),"deadline_ms":{"type":"integer","minimum":1}
+                }),
+                &["trigger"],
+            ),
+        ),
+    ];
+    if !main {
+        let required = if role == "implementer" {
+            &["summary", "commit", "checks"][..]
+        } else {
+            &["summary", "artifact"][..]
+        };
+        tools.push(tool(
+            "mx_record_evidence",
+            "Submit results for owner verification. Reports require inline artifact text. Implementation requires full commit and checks such as 'passed: cargo test'. Limits are in bytes.",
+            object(json!({
+                "summary":text(1024),"artifact":text(65536),"commit":text(64),
+                "checks":{"type":"array","minItems":1,"maxItems":32,"items":text(2048)},"limitations":text(4096)
+            }),required),
+        ));
+        tools.push(tool(
+            "mx_report_status",
+            "Report one short line to the recorded parent. Done requires the verified evidence_id returned by mx_record_evidence in this turn.",
+            object(json!({
+                "status":{"type":"string","enum":["progress","blocked","failed","done"]},"text":text(300),"evidence_id":text(512)
+            }), &["status","text"]),
+        ));
+    }
+    if role == "researcher" {
+        tools.push(tool("mx_start_hold","Accept the assigned timed hold and end this turn. The runtime owns timing and reporting.",object(json!({}), &[])));
+    }
+    tools
+}
+
+pub(super) fn validate(role: &str, name: &str, args: &Value) -> Result<(), String> {
+    let spec = schemas(role)
+        .into_iter()
+        .find(|tool| tool["name"] == name)
+        .ok_or("tool unavailable for this role")?;
+    check(&spec["inputSchema"], args)
+        .then_some(())
+        .ok_or_else(|| "invalid tool arguments, check required fields and size limits".into())
+}
+
+fn check(spec: &Value, value: &Value) -> bool {
+    let range = |size: u64, low: &str, high: &str| {
+        size >= spec[low].as_u64().unwrap_or_default()
+            && size <= spec[high].as_u64().unwrap_or(u64::MAX)
+    };
+    match spec["type"].as_str() {
+        Some("string") => value.as_str().is_some_and(|s| {
+            !s.trim().is_empty()
+                && !s.contains('\0')
+                && range(s.chars().count() as u64, "minLength", "maxLength")
+                && spec["enum"]
+                    .as_array()
+                    .is_none_or(|choices| choices.contains(value))
+        }),
+        Some("integer") if spec["minimum"].as_i64().is_some_and(|min| min < 0) => {
+            value.as_i64().is_some_and(|n| {
+                n >= spec["minimum"].as_i64().unwrap_or(i64::MIN)
+                    && n <= spec["maximum"].as_i64().unwrap_or(i64::MAX)
+            })
+        }
+        Some("integer") => value
+            .as_u64()
+            .is_some_and(|n| range(n, "minimum", "maximum")),
+        Some("array") => value.as_array().is_some_and(|a| {
+            range(a.len() as u64, "minItems", "maxItems")
+                && a.iter().all(|v| check(&spec["items"], v))
+        }),
+        Some("object") => value.as_object().is_some_and(|o| {
+            spec["required"].as_array().is_some_and(|keys| {
+                keys.iter()
+                    .all(|key| key.as_str().is_some_and(|key| o.contains_key(key)))
+            }) && o.iter().all(|(key, v)| check(&spec["properties"][key], v))
+        }),
+        _ => false,
+    }
+}

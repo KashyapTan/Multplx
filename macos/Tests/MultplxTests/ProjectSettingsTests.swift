@@ -3,7 +3,7 @@ import Testing
 @testable import Multplx
 
 @MainActor
-extension NativeSessionTests {
+@Suite(.serialized) struct ProjectSettingsTests {
     private func captureProjectView(_ name: String, host: NSView) async throws {
         guard let path = ProcessInfo.processInfo.environment["MX_PROJECT_SCREENSHOTS"] else { return }
         try await Task.sleep(for: .milliseconds(220))
@@ -25,7 +25,7 @@ extension NativeSessionTests {
                 if display.width >= 1440 { #expect(size.width > 764 && size.height > 542) }
             }
         }
-        let model = ProjectSettingsModel(environment: ["MX_MACOS_EXECUTABLE": "/nonexistent-test/mx", "HOME": "/test"])
+        let model = ProjectSettingsModel()
         let longPath = "/test/big/" + String(repeating: "repository/", count: 25)
         #expect(WorkspaceLocation.label(longPath) == "repository")
         #expect(WorkspaceLocation.label("/") == "Workspace")
@@ -35,15 +35,8 @@ extension NativeSessionTests {
         #expect(first.label(in: [first]) == "app")
         #expect(first.label(in: [first, second]) != second.label(in: [first, second]))
         #expect(!first.label(in: [second, first]).contains("/"))
-        let linked = RegisteredProjects.Project.Checkout(checkoutId: "linked", canonicalPath: "/private/test/link")
-        let project = RegisteredProjects.Project(projectId: "one", displayName: "app", aliases: [],
-            checkouts: [linked, .init(checkoutId: "source", canonicalPath: "/private/app")])
-        #expect(model.checkoutName(project, linked).hasPrefix("app · link · "))
-        #expect(!model.checkoutName(project, linked).contains("/"))
-        await model.run(home: nil)
-        #expect(model.error?.contains("Connect") == true)
-        await model.run(home: FileManager.default.temporaryDirectory)
-        #expect(model.error != nil && !model.busy)
+        #expect(model.connectionIssue?.contains("Connect") == true)
+        #expect(model.target == nil)
     }
 
     @Test func projectSettingsPickerCopiesWithoutSelectingOrShowingFolders() async throws {
@@ -54,9 +47,10 @@ extension NativeSessionTests {
                                        aliases: ["front-end", "/private/dev/one"], checkouts: [path], registered: true)
         var selection: String?
         let duplicate = PortfolioProject(id: "second", name: "Console", path: "/other/folder", aliases: ["legacy"], checkouts: [], registered: true)
+        let workspace = Workspace(demo: true)
         let view = HostedView(ProjectChooser(projects: [project, duplicate],
             selection: Binding(get: { selection }, set: { selection = $0 }), readOnly: true,
-            pasteboard: board, refresh: {}), width: 345, height: 360)
+            pasteboard: board, refresh: {}).environment(workspace.host), width: 345, height: 360)
         defer { view.close() }
         try await view.wait(for: "project list") {
             !view.views(NSScrollView.self).isEmpty
@@ -72,144 +66,193 @@ extension NativeSessionTests {
         try view.click(CGPoint(x: frame.midX, y: frame.minY + 64))
         try await view.wait(for: "separate selection") { selection == project.id }
 
-        let workspace = Workspace(demo: true)
         let snapshot = try #require(workspace.store.snapshot)
         let task = try #require(snapshot.tasks.first { $0.taskID == "checkout" })
         let detail = HostedView(TaskDetail(task: task, snapshot: snapshot, readOnly: true, reply: { _ in }, open: { _ in },
             message: { _ in }, showAgent: { _ in }, showTask: { _ in }).astraPanel(), width: 810, height: 660)
         defer { detail.close() }
         try await detail.wait(for: "project in task") {
-            detail.views(NSTextField.self).contains { $0.stringValue == task.title }
+            detail.displayedText(task.title) != nil
         }
-        #expect(!detail.views(NSTextField.self).contains { $0.stringValue == task.project.path })
+        #expect(detail.displayedText { $0 == task.project.path } == nil)
         try await captureProjectView("task", host: detail.host)
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["MX_MACOS_EXECUTABLE"] != nil))
-    func projectSettingsEditLiveRegistryInDisposableHome() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true).resolvingSymlinksInPath()
+    /// Git is used exclusively to construct synthetic, remote-free fixture sources.
+    private func fixtureCheckout(_ root: URL, name: String) throws -> URL {
+        let folder = root.appending(path: name)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let executable = try #require(["/Library/Developer/CommandLineTools/usr/bin/git",
+                                       "/Applications/Xcode.app/Contents/Developer/usr/bin/git"]
+            .first { FileManager.default.isExecutableFile(atPath: $0) })
+        for args in [["init", "--quiet"], ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                                           "commit", "-q", "--allow-empty", "-m", "Base"]] {
+            let git = Process()
+            git.executableURL = URL(filePath: executable)
+            git.arguments = args
+            git.currentDirectoryURL = folder
+            git.environment = ["HOME": root.path, "GIT_CONFIG_NOSYSTEM": "1", "PATH": ""]
+            try git.run()
+            git.waitUntilExit()
+            try #require(git.terminationStatus == 0)
+        }
+        return folder
+    }
+
+    @Test func projectSettingsEditLiveRegistryInDisposableHome() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString).resolvingSymlinksInPath()
+        let home = root.appending(path: "Workspace")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: root) }
-        let home = root.appendingPathComponent("workspace", isDirectory: true)
-        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-        let mx = try #require(ProcessInfo.processInfo.environment["MX_MACOS_EXECUTABLE"])
-        let environment = ["HOME": root.path, "MX_MACOS_EXECUTABLE": mx, "MX_ROOT_OVERRIDE": home.path,
-                           "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
-        let model = ProjectSettingsModel(environment: environment)
-        let workspace = Workspace(demo: false, settingsEnvironment: environment)
-        workspace.home = home
-        let size = RuntimeSetup.size(on: NSScreen.main?.visibleFrame.size, scale: 1)
-        let view = HostedView(RuntimeSetup(workspace: workspace, restoreStatusItem: { "" }, projects: model),
-                              width: size.width, height: size.height)
+        let environment = ProcessInfo.processInfo.environment
+        let path = try #require(environment["MX_TEST_PRIVATE_HOST"]
+            ?? environment["MX_MAC_TEST_BUNDLE"].map { $0 + "/Contents/MacOS/multplx-host" })
+        let transport = NativeHostPipe(home: home, executable: URL(filePath: path).resolvingSymlinksInPath())
+        let host = NativeHostStore(home: home, transport: transport)
+        await host.refresh()
+        let target = try #require(host.snapshot?.main?.target)
+        let model = ProjectSettingsModel()
+        let page = ProjectSettings(model: model, home: home).environment(host).buttonStyle(AstraButtonStyle())
+            .padding(12).astraPanel()
+        let view = HostedView(page, width: 880, height: 640)
         defer { view.close() }
-        try await view.wait(for: "navigation") { !view.views(NSScrollView.self).isEmpty }
-        try await captureProjectView("workspace", host: view.host)
-        try view.click(CGPoint(x: 52, y: 127))
-        try await view.wait(for: "project list") { model.catalog != nil || model.error != nil }
-        #expect(model.error == nil)
-        #expect(model.catalog?.projects.isEmpty == true)
+        try await view.wait(for: "project list") { model.catalog != nil && !model.busy }
+        #expect(model.connectionIssue == nil)
+        #expect(model.visibleProjects.isEmpty)
         try await captureProjectView("empty", host: view.host)
-        let right = view.host.bounds.maxX - 24
-        try view.click(CGPoint(x: right - 60, y: 90))
+        try view.click(CGPoint(x: 800, y: 30))
         try await view.wait(for: "add local project") { model.edit == .register }
         model.input = "relative/path"
-        await model.submit(home: home)
+        await model.submit()
         #expect(model.error?.contains("absolute path") == true)
         model.input = root.path
-        await model.submit(home: home)
+        await model.submit()
         #expect(model.error != nil && model.edit == .register)
         let names = ["checkout-app", "checkout-config", "checkout-deploy", "accounts", "storefront"]
-        let developer = root.appendingPathComponent("Developer")
-        try FileManager.default.createDirectory(at: developer, withIntermediateDirectories: true)
         for name in names {
-            let path = developer.appendingPathComponent(name).path
-            for args in [["init", "--quiet", path],
-                         ["-C", path, "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
-                          "commit", "-q", "--allow-empty", "-m", "Base"]] {
-                _ = try await ChatRuntime.command(URL(fileURLWithPath: "/usr/bin/git"), args, environment: environment)
-            }
             model.begin(.register)
-            model.input = path
-            await model.submit(home: home)
-            #expect(model.error == nil)
+            model.input = try fixtureCheckout(root, name: name).path
+            await model.submit()
+            try #require(model.error == nil)
         }
-        #expect(model.visibleProjects.count == names.count)
+        #expect(model.visibleProjects.count == 5)
         model.search = "CHECKOUT"
         #expect(model.visibleProjects.count == 3)
+        let member = try #require(model.visibleProjects.first)
+        await model.use(member, target: target)
+        #expect(model.catalog?.main?.projectID == member.id)
+        await model.use(member, target: target, review: true)
+        #expect(model.notice?.contains("Access verified at commit") == true)
+        model.begin(.author(member))
+        model.input = "Fixture"
+        await model.submit()
+        #expect(model.error != nil && model.input == "Fixture")
+        model.email = "fixture@example.invalid"
+        await model.submit()
+        #expect(model.error == nil && model.email.isEmpty && model.input.isEmpty)
+        model.begin(.clearAuthor(member))
+        await model.submit()
+        #expect(model.notice?.contains("cleared") == true)
+        model.begin(.locate(member))
+        model.input = root.appending(path: "storefront").path
+        await model.submit()
+        #expect(model.error != nil && model.visibleProjects.contains(member))
+        model.input = member.path
+        await model.submit()
+        #expect(model.error == nil)
         model.search = ""
-        try await captureProjectView("registered", host: view.host)
-        try view.click(CGPoint(x: right - 175, y: 90))
-        try await view.wait(for: "new group") { model.edit == .create }
+        #expect(!model.groupsExpanded)
+        try await captureProjectView("projects-overview", host: view.host)
+        try view.click(CGPoint(x: 65, y: 80))
+        try await view.wait(for: "service groups") { model.groupsExpanded }
+        model.begin(.create)
         model.input = "Payments"
-        try await captureProjectView("create", host: view.host)
-        try await view.wait(for: "group name field") { view.views(NSTextField.self).contains { $0.stringValue == "Payments" } }
-        try view.click(CGPoint(x: right - 42, y: 196))
-        try await view.wait(for: "saved group") { model.selection == "Payments" }
+        await model.submit()
+        let group = try #require(model.selected)
         model.begin(.create)
         model.input = "payments"
-        await model.submit(home: home)
+        await model.submit()
         #expect(model.error?.contains("already exists") == true)
-        model.begin(.rename("Payments"))
+        model.begin(.rename(group))
         model.input = "Checkout"
-        await model.submit(home: home)
-        #expect(model.selection == "Checkout")
-        model.search = "checkout-app"
-        try await view.wait(for: "single visible checkout") { view.views(NSTextField.self).contains { $0.stringValue == "checkout-app" } }
-        try view.click(CGPoint(x: right - 32, y: 341))
-        try await view.wait(for: "added checkout") { model.selected?.checkoutIds.count == 1 }
-        model.search = ""
-        #expect(model.visibleProjects.first?.displayName == "checkout-app")
-        for project in model.visibleProjects where project.displayName.hasPrefix("checkout-") && project.displayName != "checkout-app" {
-            let checkout = try #require(project.checkouts.first)
-            await model.run(home: home, arguments: ["group", "add", "Checkout", checkout.id])
+        await model.submit()
+        #expect(model.selection == group.id)
+        #expect(model.selected?.name == "Checkout")
+        for project in model.visibleProjects where project.name.hasPrefix("checkout-") {
+            let selected = try #require(model.selected)
+            await model.membership(selected, project, member: true, target: target)
         }
-        #expect(model.selected?.checkoutIds.count == 3)
+        let full = try #require(model.selected)
+        #expect(full.projectIDs.count == 3)
+        #expect(model.visibleProjects.first?.id == member.id)
         let visible = view.views(NSTextField.self).filter { !$0.isEditable }.map(\.stringValue)
-        #expect(!visible.contains { $0.contains("/Developer/") })
+        #expect(!visible.contains { $0.contains(root.path) })
         try await captureProjectView("projects", host: view.host)
-        if ProcessInfo.processInfo.environment["MX_PROJECT_SCREENSHOTS"] != nil {
-            view.window.appearance = NSAppearance(named: .aqua)
-            try await captureProjectView("projects-light", host: view.host)
-            view.window.appearance = nil
-        }
-        let second = ProjectSettingsModel(environment: environment)
+        let second = ProjectSettingsModel()
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
-        let compact = HostedView(ProjectSettings(model: second, home: home, pasteboard: board).buttonStyle(AstraButtonStyle())
-            .padding(10).astraPanel().workspaceScale(1.3), width: 618, height: 405)
+        let compact = HostedView(ProjectSettings(model: second, home: home, pasteboard: board)
+            .environment(host).buttonStyle(AstraButtonStyle()).padding(10).astraPanel(), width: 475, height: 312)
         defer { compact.close() }
-        try await compact.wait(for: "second project view") { second.catalog != nil }
-        second.selection = "Checkout"
-        #expect(second.groups.first?.checkoutIds == model.selected?.checkoutIds)
+        try await compact.wait(for: "second project view") { second.catalog != nil && !second.busy }
+        #expect(!second.groupsExpanded)
+        try await captureProjectView("compact-overview", host: compact.host)
+        try compact.click(CGPoint(x: 72, y: 72))
+        try await compact.wait(for: "compact group picker") { second.groupsExpanded }
+        second.selection = group.id
+        #expect(second.selected == full)
         try await captureProjectView("compact", host: compact.host)
-        // The compact fixture is 618 points wide with 130% zoom. Wait for
-        // the membership picker and click the icon beside the first member.
         try await compact.wait(for: "compact checkout list") {
-            compact.views(NSScrollView.self).contains { $0.bounds.height > 100 }
+            compact.views(NSScrollView.self).contains { $0.bounds.height > 80 }
         }
-        await Task.yield()
-        try compact.click(CGPoint(x: 182, y: 228))
-        let path = try #require(second.visibleProjects.first?.checkouts.first?.canonicalPath)
-        try await compact.wait(for: "exact checkout path") { board.string(forType: .string) == path }
-        try await captureProjectView("copied", host: compact.host)
-        second.begin(.delete("Checkout"))
-        await second.submit(home: root)
+        let list = try #require(compact.views(NSScrollView.self).first { $0.bounds.height > 80 })
+        let listFrame = list.convert(list.bounds, to: compact.host)
+        try compact.click(CGPoint(x: 140, y: listFrame.minY + 26))
+        try await compact.wait(for: "exact checkout path") { board.string(forType: .string) == member.path }
+        second.begin(.delete(full))
+        model.begin(.remove(full, member))
+        await model.submit()
+        #expect(second.needsReview)
+        await second.submit()
         #expect(second.error?.contains("workspace changed") == true)
-        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("data/projects.json").path))
-        let member = try #require(model.visibleProjects.first { $0.displayName == "checkout-app" }?.checkouts.first)
-        try view.click(CGPoint(x: right - 58, y: 348))
-        try await view.wait(for: "removal confirmation") { model.edit == .remove("Checkout", member.id, "checkout-app") }
-        #expect(model.selected?.checkoutIds.count == 3)
-        try await captureProjectView("remove", host: view.host)
-        await model.submit(home: home)
-        #expect(model.selected?.checkoutIds.count == 2)
-        try await view.wait(for: "restored membership controls") { view.views(NSScrollView.self).contains { $0.bounds.height <= 45 } }
-        try view.click(CGPoint(x: right - 46, y: 217))
-        try await view.wait(for: "group deletion confirmation") { model.edit == .delete("Checkout") }
-        #expect(model.selected?.checkoutIds.count == 2)
-        try await captureProjectView("delete", host: view.host)
-        await model.submit(home: home)
+        #expect(model.selected?.projectIDs.count == 2)
+        second.begin(nil)
+        second.groupsExpanded = false
+        #expect(second.selected == nil)
+        second.bind(home: root, host: host)
+        #expect(second.edit == nil && second.catalog == nil && second.target == nil)
+        let partial = try #require(model.selected)
+        let next = try #require(model.visibleProjects.first)
+        model.begin(.remove(partial, next))
+        #expect(model.selected?.projectIDs.count == 2)
+        await model.submit()
+        #expect(model.selected?.projectIDs.count == 1)
+        model.begin(.delete(try #require(model.selected)))
+        await model.submit()
         #expect(model.selection == nil && model.groups.isEmpty)
         #expect(model.visibleProjects.count == names.count)
-        #expect(FileManager.default.fileExists(atPath: member.canonicalPath + "/.git"))
+        #expect(FileManager.default.fileExists(atPath: member.path + "/.git"))
+        model.begin(.alias(member))
+        model.input = "accounts"
+        await model.submit()
+        let duplicates = model.visibleProjects.filter { $0.name == "accounts" }
+        #expect(Set(duplicates.map { model.checkoutName($0) }).count == 2)
+        #expect(model.catalog?.main?.projectID == member.id)
+
+        let cache = UsageCache()
+        let scope = try #require(UsageCache.Scope(host: host, home: home))
+        let report = try await cache.load(host: host, scope: scope, period: 7)
+        #expect(Set(report.providers.map(\.id)) == ["codex", "claude", "cursor"])
+        let csv = root.appending(path: "usage export.csv")
+        try """
+        Date,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost
+        \(Date.now.ISO8601Format()),fixture,10,20,30,40,100,$0.35
+        """.write(to: csv, atomically: true, encoding: .utf8)
+        try await cache.importCursor(csv, host: host, scope: scope)
+        #expect(report.series(providerID: "cursor", period: 7, cursor: cache.imported?.providers.first).totals.tokens == 100)
+        cache.clearImport()
+        #expect(cache.imported == nil)
+        let reviewed = try #require(host.snapshot)
+        try await host.stopForQuit(target: target, cursor: reviewed.cursor)
     }
 }

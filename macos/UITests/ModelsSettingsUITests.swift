@@ -1,112 +1,117 @@
-import AppKit
-import Foundation
 import XCTest
 
 extension MultplxUITests {
     @MainActor @objc
-    func testConnectProvidersAndSaveIndependentModelDefaults() throws {
-        let app = try launchSettings("models")
-        let window = app.windows["Multplx"]
-        let sheet = window.sheets.firstMatch
-
-        func openModels() {
-            app.typeKey(",", modifierFlags: .command)
-            let models = sheet.buttons["settings-models"]
-            XCTAssertTrue(models.waitForExistence(timeout: 5))
-            models.click()
-            XCTAssertTrue(sheet.buttons["models-edit-primary"].waitForExistence(timeout: 10))
-        }
-
-        func feedback(_ message: String) -> XCUIElement {
-            sheet.descendants(matching: .any)
-                .matching(NSPredicate(format: "label == %@ OR value == %@", message, message)).firstMatch
-        }
-
-        openModels()
-        let codex = sheet.buttons["models-provider-codex"]
-        XCTAssertTrue(codex.waitForExistence(timeout: 10))
-        XCTAssertEqual(codex.value as? String, "Signed out")
-        codex.click()
-        // The card becomes read-only once the CLI confirms the new account.
-        XCTAssertTrue(codex.waitForNonExistence(timeout: 10))
-
-        let cursor = sheet.buttons["models-provider-cursor"]
-        XCTAssertTrue(cursor.waitForExistence(timeout: 5))
-        cursor.click()
-        let cancelLogin = sheet.buttons["Cancel Cursor"]
-        XCTAssertTrue(cancelLogin.waitForExistence(timeout: 5))
-        XCTAssertFalse(sheet.buttons["models-refresh"].isEnabled)
-        cancelLogin.click()
-        let cancelled = feedback("Cancelled. Check again to see any changes.")
-        XCTAssertTrue(cancelled.waitForExistence(timeout: 5))
-        XCTAssertTrue(cancelLogin.waitForNonExistence(timeout: 5))
-        XCTAssertEqual(cursor.value as? String, "Signed out")
-
-        sheet.buttons["models-provider-pi"].click()
-        // The Touch Bar also mirrors this alert action.
-        let login = window.buttons["Sign in with ChatGPT"]
-        XCTAssertTrue(login.waitForExistence(timeout: 5))
-        login.click()
-        let failed = feedback("Sign-in didn’t finish. Check your browser or update Pi, then try again.")
-        XCTAssertTrue(failed.waitForExistence(timeout: 10))
-        sheet.buttons["models-refresh"].click()
-        XCTAssertTrue(failed.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(cancelled.waitForNonExistence(timeout: 5))
-
-        func choose(_ name: String, _ option: String) {
-            let menu = app.descendants(matching: .any).matching(identifier: "models-" + name).firstMatch
-            XCTAssertTrue(menu.waitForExistence(timeout: 5), name)
-            menu.click()
-            let item = app.menuItems[option]
-            XCTAssertTrue(item.waitForExistence(timeout: 5), option)
-            item.click()
-        }
-
-        let selections = [
-            (role: "primary", provider: "Codex", model: "gpt-5.4", effort: "High"),
-            (role: "worker", provider: "Claude", model: "sonnet", effort: "Medium"),
-            (role: "researcher", provider: "Codex", model: "gpt-5.4-mini", effort: "Low")
-        ]
-        let cancel = window.buttons["models-cancel"]
-        let save = window.buttons["models-save"]
-        for selection in selections {
-            let row = sheet.buttons["models-edit-" + selection.role]
+    func testConnectProvidersAndSaveIndependentModelDefaults() async throws {
+        let app = try await launch(connectedChat: true)
+        let sheet = app.windows["Multplx"].sheets.firstMatch
+        button("chat-model-settings", app).click()
+        let selections = ["primary", "worker", "researcher"]
+        for role in selections {
+            let row = button("models-edit-" + role, app)
             revealSettingsControl(row, in: sheet, paneAnchor: "models-edit-primary")
             row.click()
-            choose("provider", selection.provider)
-            if selection.role == "researcher" {
-                choose("model", "Custom ID…")
-                let field = app.textFields["models-custom-id"]
-                XCTAssertTrue(field.waitForExistence(timeout: 5))
-                field.click()
-                field.typeText("invalid id")
-                XCTAssertFalse(save.isEnabled)
-                app.typeKey("a", modifierFlags: .command)
-                field.typeText(selection.model)
-                XCTAssertEqual(field.value as? String, selection.model)
-            } else {
-                choose("model", selection.model)
+            let provider = element("models-provider", app)
+            XCTAssertTrue(provider.waitForExistence(timeout: 5))
+            provider.click()
+            XCTAssertFalse(app.menuItems["Claude"].isEnabled)
+            XCTAssertFalse(app.menuItems["Cursor"].isEnabled)
+            app.menuItems["Codex"].click()
+            if role == "researcher" {
+                element("models-effort", app).click()
+                app.menuItems["Medium"].click()
             }
-            choose("effort", selection.effort)
-            XCTAssertTrue(save.isEnabled)
-            save.click()
-            XCTAssertTrue(cancel.waitForNonExistence(timeout: 10))
-            XCTAssertEqual(row.value as? String, "\(selection.provider) · \(selection.model) · \(selection.effort)")
+            button("models-save", app).click()
+            XCTAssertTrue(app.buttons["models-save"].waitForNonExistence(timeout: 8))
         }
-
-        // Discard an actual change, then force a new read from the workspace.
-        let primary = sheet.buttons["models-edit-primary"]
-        revealSettingsControl(primary, in: sheet, paneAnchor: "models-edit-primary")
-        primary.click()
-        choose("effort", "Low")
-        cancel.click()
-        XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
+        let row = button("models-edit-primary", app)
+        revealSettingsControl(row, in: sheet, paneAnchor: "models-edit-primary")
+        row.click()
+        element("models-provider", app).click()
+        app.menuItems["Automatic"].click()
+        button("models-cancel", app).click()
         sheet.buttons["Done"].click()
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
-        openModels()
-        for selection in selections {
-            let row = sheet.buttons["models-edit-" + selection.role]
-            XCTAssertEqual(row.value as? String, "\(selection.provider) · \(selection.model) · \(selection.effort)")
+        button("chat-model-settings", app).click()
+        for role in selections {
+            XCTAssertEqual(button("models-edit-" + role, app).value as? String,
+                           "Codex · fixture" + (role == "researcher" ? " · Medium" : ""))
         }
+        XCTAssertFalse(app.buttons["models-provider-pi"].exists)
+        try await observed([])
+    }
+
+    @MainActor @objc
+    func testCancelledLoginDoesNotTurnIntoAnApprovalOnReconnect() async throws {
+        let app = try await launch(profile: "signed-out")
+        let window = app.windows["Multplx"]
+        func notice(_ message: String) -> XCUIElement {
+            let match = NSPredicate(format: "label == %@ OR value == %@", message, message)
+            return window.descendants(matching: .any).matching(match).firstMatch
+        }
+        try chooseExistingCodex(app)
+        try await waitForEvent("account/login/start")
+        // Cancel is also shown during installation, before a provider login can be cancelled.
+        let prompt = notice("Complete sign-in in your browser.")
+        XCTAssertTrue(prompt.waitForExistence(timeout: 8))
+        window.buttons["Cancel sign-in"].click()
+        try await waitForEvent("account/login/cancel")
+        XCTAssertTrue(notice("Connection cancelled.").waitForExistence(timeout: 8))
+        draft("Not yet sent", in: app)
+        XCTAssertFalse(button("chat-composer-send", app).isEnabled)
+        button("chat-connect", app).click()
+        try sheetButton("Connect", app).click()
+        try await waitForEvent("account/login/start", count: 2)
+        XCTAssertTrue(prompt.waitForExistence(timeout: 8))
+        try await peer("finish-login")
+        try await chooseCurrentModel(app)
+        XCTAssertEqual(element("chat-composer", app).value as? String, "Not yet sent")
+        XCTAssertTrue(button("chat-composer-send", app).isEnabled)
+        try await observed([])
+    }
+
+    @MainActor @objc
+    func testCurrentModelCannotChangeDuringABusyTurn() async throws {
+        let app = try await launch(connectedChat: true)
+        send("wait", in: app)
+        XCTAssertTrue(button("chat-stop", app).isEnabled)
+        button("chat-model-settings", app).click()
+        XCTAssertFalse(button("models-edit-current", app).isEnabled)
+        XCTAssertTrue(app.staticTexts["Wait for the turn and its queue to finish before changing the model."].exists)
+        try await peer("finish-wait")
+        expect(button("models-edit-current", app), NSPredicate(format: "enabled == true"))
+        try await observed(["wait"])
+    }
+}
+
+extension MultplxUITests {
+    @MainActor @objc
+    func testAccountSignOutRequiresConfirmationAndPreservesThePrivateDraft() async throws {
+        let app = try await launch(connectedChat: true)
+        draft("Keep after sign-out", in: app)
+        button("chat-model-settings", app).click()
+        let account = button("models-details-codex", app)
+        XCTAssertFalse(app.buttons["models-sign-out-codex"].exists)
+        account.click()
+        let review = button("models-sign-out-codex", app)
+        review.click()
+        let confirm = try sheetButton("Sign Out", app)
+        try sheetButton("Cancel", app).click()
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
+        let cancelled = try await observed([])
+        XCTAssertFalse(cancelled.contains { $0.name == "account/logout" })
+        review.click()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.click()
+        try await waitForEvent("account/logout")
+        let connect = button("models-provider-codex", app)
+        expect(connect, NSPredicate(format: "label == %@", "Connect Codex"))
+        app.windows["Multplx"].sheets.firstMatch.buttons["Done"].click()
+        XCTAssertTrue(button("chat-connect", app).isEnabled)
+        XCTAssertFalse(button("chat-composer-send", app).isEnabled)
+        XCTAssertEqual(element("chat-composer", app).value as? String, "Keep after sign-out")
+        let events = try await observed([])
+        XCTAssertEqual(events.filter { $0.name == "account/logout" }.count, 1)
+        XCTAssertFalse(events.contains { $0.name == "account/login/start" })
     }
 }

@@ -1,5 +1,8 @@
 # Multplx test performance
 
+Historical script counts, removed backends and old lane names describe their original measurements.
+Use [the current lane map](mx-test-portable-shards.md) for present coverage.
+
 This is the maintainer-verification owner for the Plan 6.5 baseline, targets, reproduction commands, and latest accepted proof.
 The runner owns execution and machine-readable timing.
 This document records evidence and does not redefine scheduler behavior.
@@ -105,7 +108,7 @@ Re-run the resource proof:
 target/release/mx test-isolation-proof --jobs 4 --repeats 2 --json /tmp/mx-isolation-proof.json
 ```
 
-The accepted local runs used Herdr 0.7.4 with the same headless default-session precondition as the required CI lane.
+The accepted measurements used a historical backend that has since been retired.
 Each run verified that no `mx-lab-*` session survived and stopped only the default server process started for that run.
 
 ## Accepted proof
@@ -114,6 +117,7 @@ The accepted proof table is updated only from complete runner JSON artifacts.
 
 | Evidence | Date | Result |
 |---|---|---|
+| Native Mac resource isolation proof | 2026-12-15 UTC | 111 portable candidates × 2 rounds, 892,800 ms, 0 failed rounds, 0 leaks, 547 conflict pairs. The Pi typecheck skipped in each round because `tsc` was unavailable. |
 | Plan-06 serial boundary | 2026-07-29 UTC | 96 scripts, 3,127,519 ms, 1 known branch-topology failure, 9 expected skips |
 | Plan-6.5 split assertion map | 2026-07-29 UTC | 140 cases mapped exactly once |
 | Resource isolation proof | 2026-08-03 UTC | 100 portable candidates x 2 rounds, 518,489 ms, 0 failed rounds, 0 leaks, 503 conflict pairs |

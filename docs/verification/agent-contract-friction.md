@@ -1,5 +1,7 @@
 # Native trial contract and command friction
 
+> Historical suite counts and measurements predate the [backend retirement](runtime-backends.md#retired-backend-evidence).
+
 This record diagnoses the post-merge five-project native Codex trial against starting runtime revision `b25a7b1`.
 The historical trial is evidence, not a reusable operational fixture or proof of the fixes below.
 Its private source report is `LIVE_FIVE_PROJECT_EXPERIMENTS_2026-10-14.md` in the original development checkout; the exact root filename is ignored because it contains machine-specific transcripts and absolute evidence references.

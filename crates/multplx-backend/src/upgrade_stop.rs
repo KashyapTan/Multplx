@@ -1,7 +1,6 @@
 //! Exact execution proof for the installer's consent boundary.
 use crate::command::{CommandRequest, CommandRunner, SystemCommandRunner};
 use crate::facade::{BackendName, BackendTarget, KillOutcome, RuntimeBackend};
-use multplx_core::locks::DirectoryLock;
 use multplx_core::process::{ProcessIdentity, ProcessProbe, SystemProcessProbe};
 use sha2::{Digest, Sha256};
 use std::ffi::OsString;
@@ -26,20 +25,7 @@ enum Proof {
         server: ProcessIdentity,
         process: ProcessIdentity,
     },
-    HerdrProjection(
-        Box<crate::herdr_presentation::ProjectionBinding>,
-        HerdrTerminal,
-    ),
-    HerdrFlat(HerdrTerminal),
     Scoped,
-}
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
-struct HerdrTerminal {
-    terminal: String,
-    pane: String,
-    tab: String,
-    workspace: String,
-    process: Option<ProcessIdentity>,
 }
 fn tmux(args: &[&str]) -> Result<String, String> {
     let request = CommandRequest::new("tmux", args.iter().map(OsString::from));
@@ -51,19 +37,8 @@ fn tmux(args: &[&str]) -> Result<String, String> {
     }
     String::from_utf8(output.stdout).map_err(|e| e.to_string())
 }
-fn scoped_backend(
-    name: BackendName,
-    root: &Path,
-    home: &Path,
-    endpoint: &str,
-) -> Box<dyn RuntimeBackend> {
+fn scoped_backend(name: BackendName, root: &Path, home: &Path) -> Box<dyn RuntimeBackend> {
     match name {
-        BackendName::Herdr => Box::new(crate::herdr::HerdrBackend::new(
-            SystemCommandRunner,
-            std::env::var_os("MX_HERDR_BIN").unwrap_or_else(|| "herdr".into()),
-            endpoint.split(':').next().unwrap_or("default"),
-            home.to_path_buf(),
-        )),
         BackendName::Cmux => Box::new(crate::cmux::CmuxBackend::system_for_home(
             root.into(),
             home.into(),
@@ -72,89 +47,6 @@ fn scoped_backend(
         BackendName::Tmux => Box::new(crate::tmux::TmuxBackend::system()),
     }
 }
-fn herdr_process(home: &Path, endpoint: &str, cwd: &Path) -> Result<HerdrTerminal, String> {
-    let (session, pane) = endpoint.split_once(':').ok_or("invalid Herdr endpoint")?;
-    let mut backend = crate::herdr::HerdrBackend::new(
-        SystemCommandRunner,
-        std::env::var_os("MX_HERDR_BIN").unwrap_or_else(|| "herdr".into()),
-        session,
-        home.to_path_buf(),
-    );
-    let output = backend
-        .scoped_cli(session, &["pane".into(), "get".into(), pane.into()])
-        .map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        return Err("Herdr exact pane identity probe failed".into());
-    }
-    let value: serde_json::Value =
-        serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
-    if value
-        .pointer("/result/pane/pane_id")
-        .and_then(serde_json::Value::as_str)
-        != Some(pane)
-        || std::fs::canonicalize(
-            value
-                .pointer("/result/pane/foreground_cwd")
-                .and_then(serde_json::Value::as_str)
-                .ok_or("Herdr pane cwd is unavailable")?,
-        )
-        .ok()
-        .as_ref()
-            != Some(&cwd.to_path_buf())
-    {
-        return Err("Herdr pane identity/directory does not match its recorded execution".into());
-    }
-    let field = |key: &str| -> Result<String, String> {
-        value
-            .pointer(&format!("/result/pane/{key}"))
-            .and_then(serde_json::Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .ok_or_else(|| format!("Herdr pane lacks stable {key}; retained"))
-    };
-    // Current Herdr exposes native process ownership through process-info,
-    // independently of the terminal's display/agent-status response.
-    let process_info = backend
-        .scoped_cli(
-            session,
-            &[
-                "pane".into(),
-                "process-info".into(),
-                "--pane".into(),
-                pane.into(),
-            ],
-        )
-        .map_err(|e| e.to_string())?;
-    if !process_info.status.success() {
-        return Err("Herdr pane process identity is unavailable; retained".into());
-    }
-    let process_info: serde_json::Value =
-        serde_json::from_slice(&process_info.stdout).map_err(|e| e.to_string())?;
-    if process_info
-        .pointer("/result/process_info/pane_id")
-        .and_then(serde_json::Value::as_str)
-        != Some(pane)
-    {
-        return Err("Herdr process-info pane binding changed; retained".into());
-    }
-    let pid = process_info
-        .pointer("/result/process_info/shell_pid")
-        .and_then(serde_json::Value::as_u64)
-        .and_then(|pid| u32::try_from(pid).ok())
-        .ok_or("Herdr pane has no stable native shell identity; retained")?;
-    let process = Some(
-        SystemProcessProbe::default()
-            .identity(pid)
-            .map_err(|e| e.to_string())?,
-    );
-    Ok(HerdrTerminal {
-        terminal: field("terminal_id")?,
-        pane: field("pane_id")?,
-        tab: field("tab_id")?,
-        workspace: field("workspace_id")?,
-        process,
-    })
-}
 /// Inventory check for a preallocation reservation whose receipt has no endpoint.
 /// This is read-only and grants no authority to stop or discard an external outcome.
 pub fn require_unsubmitted_task_absent(
@@ -162,18 +54,12 @@ pub fn require_unsubmitted_task_absent(
     home: &Path,
     task: &str,
     backend: &str,
-    predecessor_endpoint: Option<&str>,
 ) -> Result<(), String> {
     let name = BackendName::parse(backend).map_err(|e| e.to_string())?;
     let label = format!("mx-{task}");
-    let live = scoped_backend(
-        name,
-        root,
-        home,
-        predecessor_endpoint.unwrap_or("default:reserved"),
-    )
-    .list_live(None)
-    .map_err(|e| e.to_string())?;
+    let live = scoped_backend(name, root, home)
+        .list_live(None)
+        .map_err(|e| e.to_string())?;
     if live.iter().any(|entry| entry.label == label) {
         return Err("reservation has a matching live task endpoint; external creation outcome is retained for spawn recovery".into());
     }
@@ -237,86 +123,33 @@ pub fn inspect(
             process: process(fields[5])?,
         }
     } else {
-        let mut provider = scoped_backend(name, root, backend_home, endpoint);
-        let journal = home
-            .join("state")
-            .join(format!("{task}.herdr-presentation"));
-        let matching_journal = if name == BackendName::Herdr && journal.exists() {
-            match crate::herdr_presentation::read_journal(&journal, task)
-                .map_err(|e| e.to_string())?
-            {
-                crate::herdr_presentation::ProjectionJournal::V2(binding) => {
-                    format!("{}:{}", binding.session, binding.pane_id) == endpoint
-                }
-                _ => return Err("Herdr projection has no exact execution binding; retained".into()),
-            }
-        } else {
-            false
-        };
-        if matching_journal {
-            let crate::herdr_presentation::ProjectionJournal::V2(binding) =
-                crate::herdr_presentation::read_journal(&journal, task)
-                    .map_err(|e| e.to_string())?
-            else {
-                return Err("Herdr projection has no exact execution binding; retained".into());
-            };
-            let mut herdr = crate::herdr::HerdrBackend::new(
-                SystemCommandRunner,
-                std::env::var_os("MX_HERDR_BIN").unwrap_or_else(|| "herdr".into()),
-                &binding.session,
-                backend_home.to_path_buf(),
-            );
-            if binding.home != backend_home
-                || format!("{}:{}", binding.session, binding.pane_id) != endpoint
-                || !herdr.projection_live_binding_matches(&binding.session, &binding)
-            {
-                return Err("Herdr projection execution/home binding changed; retained".into());
-            }
-            if herdr
-                .focus_snapshot(&binding.session)
-                .map_err(|e| e.to_string())?
-                .tab_id
-                == binding.tab_id
-            {
-                return Err("Herdr projected task is the active tab; switch to another tab before retrying upgrade so its presentation owner can preserve focus".into());
-            }
-            Proof::HerdrProjection(binding, herdr_process(backend_home, endpoint, &cwd)?)
-        } else {
-            let matches = provider
-                .list_live(None)
-                .map_err(|e| e.to_string())?
-                .into_iter()
-                .filter(|entry| entry.target.endpoint() == endpoint && entry.label == label)
-                .count();
-            if matches != 1 {
-                return Err(format!(
-                    "{backend} endpoint {endpoint} lacks a unique managed home/task binding; retained"
-                ));
-            }
-            if name == BackendName::Cmux {
-                let mut cmux = crate::cmux::CmuxBackend::system_for_home(
-                    root.into(),
-                    backend_home.into(),
-                    backend_home.join("config"),
-                );
-                if !cmux
-                    .single_surface_execution(&target)
-                    .map_err(|e| e.to_string())?
-                {
-                    return Err(
-                        "cmux workspace contains other or uncertain surfaces; retained".into(),
-                    );
-                }
-            }
-            if name == BackendName::Herdr {
-                Proof::HerdrFlat(herdr_process(backend_home, endpoint, &cwd)?)
-            } else {
-                Proof::Scoped
-            }
+        let mut provider = scoped_backend(name, root, backend_home);
+        let matches = provider
+            .list_live(None)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter(|entry| entry.target.endpoint() == endpoint && entry.label == label)
+            .count();
+        if matches != 1 {
+            return Err(format!(
+                "{backend} endpoint {endpoint} lacks a unique managed home/task binding; retained"
+            ));
         }
+        let mut cmux = crate::cmux::CmuxBackend::system_for_home(
+            root.into(),
+            backend_home.into(),
+            backend_home.join("config"),
+        );
+        if !cmux
+            .single_surface_execution(&target)
+            .map_err(|e| e.to_string())?
+        {
+            return Err("cmux workspace contains other or uncertain surfaces; retained".into());
+        }
+        Proof::Scoped
     };
     if name == BackendName::Cmux {
-        let mut provider = scoped_backend(name, root, backend_home, endpoint);
+        let mut provider = scoped_backend(name, root, backend_home);
         if std::fs::canonicalize(provider.current_path(&target).map_err(|e| e.to_string())?)
             .ok()
             .as_ref()
@@ -416,48 +249,8 @@ pub fn stop(approved: &VerifiedEndpoint) -> Result<(), String> {
             Some(format!("mx-{}", approved.task)),
         )
         .map_err(|e| e.to_string())?;
-        let outcome = if let Proof::HerdrProjection(binding, _) = &approved.proof {
-            let mut herdr = crate::herdr::HerdrBackend::new(
-                SystemCommandRunner,
-                std::env::var_os("MX_HERDR_BIN").unwrap_or_else(|| "herdr".into()),
-                &binding.session,
-                approved.backend_home.clone(),
-            );
-            let lock_path = herdr
-                .presentation_session_lock_path(&binding.session)
-                .map_err(|e| e.to_string())?;
-            let _presentation_lock =
-                DirectoryLock::try_acquire(&lock_path, &SystemProcessProbe::default()).map_err(
-                    |e| format!("Herdr presentation session is busy; retry upgrade: {e}"),
-                )?;
-            let current = inspect(
-                &approved.root,
-                &approved.home,
-                &approved.backend_home,
-                &approved.task,
-                &approved.backend,
-                &approved.endpoint,
-                &approved.cwd,
-            )?;
-            if &current != approved {
-                return Err("approved Herdr presentation execution changed; rerun upgrade to review current users".into());
-            }
-            herdr
-                .close_pane_focus_preserving(&binding.session, &binding.pane_id, None)
-                .map_err(|e| e.to_string())?;
-            match herdr.observe_target(&target) {
-                Err(crate::facade::BackendError::Missing(_)) => KillOutcome::Gone,
-                _ => KillOutcome::Unknown,
-            }
-        } else {
-            scoped_backend(
-                name,
-                &approved.root,
-                &approved.backend_home,
-                &approved.endpoint,
-            )
-            .kill_verified(&target)
-        };
+        let outcome =
+            scoped_backend(name, &approved.root, &approved.backend_home).kill_verified(&target);
         if outcome == KillOutcome::Gone {
             Ok(())
         } else {
@@ -470,11 +263,6 @@ pub fn stop(approved: &VerifiedEndpoint) -> Result<(), String> {
 pub fn owns_process(target: &VerifiedEndpoint, pid: u32) -> bool {
     let process = match &target.proof {
         Proof::Tmux { process, .. } => process,
-        Proof::HerdrProjection(_, terminal) | Proof::HerdrFlat(terminal) => match &terminal.process
-        {
-            Some(process) => process,
-            None => return false,
-        },
         _ => return false,
     };
     let probe = SystemProcessProbe::default();
@@ -532,18 +320,21 @@ mod tests {
             *process = stale;
         }
         assert!(!owns_process(&target, child.id()));
-        target.proof = Proof::HerdrFlat(HerdrTerminal {
-            terminal: "owned-terminal".into(),
-            pane: "owned-pane".into(),
-            tab: "owned-tab".into(),
-            workspace: "owned-workspace".into(),
-            process: Some(identity),
-        });
-        assert!(owns_process(&target, child.id()));
-        if let Proof::HerdrFlat(terminal) = &mut target.proof {
-            terminal.process = None;
-        }
-        assert!(!owns_process(&target, child.id()));
+        let unused = Path::new("/unused-home");
+        assert!(
+            inspect(
+                unused,
+                unused,
+                unused,
+                "owned-lock",
+                "herdr",
+                "lab:w:p",
+                unused
+            )
+            .unwrap_err()
+            .contains("unsupported")
+        );
+        assert!(require_unsubmitted_task_absent(unused, unused, "owned-lock", "herdr").is_err());
         target.proof = Proof::Scoped;
         assert!(!owns_process(&target, child.id()));
     }

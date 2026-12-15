@@ -1,0 +1,120 @@
+//! A queue belongs to the account that accepted its work, even before the
+//! first provider handshake. Offline work requires a reviewed account at Resume.
+use super::*;
+use setup::Account;
+
+const CONNECT: &str = "Connect a verified provider before resuming saved work.";
+const REVIEW: &str = "Review the connected account before resuming saved work.";
+const ORIGINAL: &str = "Reconnect the original provider account to resume saved work.";
+const DENIED: &str = "This account has no available usage. Check usage before continuing.";
+
+impl Account {
+    pub(super) fn check_usage(&self) -> Result<(), &'static str> {
+        if usage::current(self.usage.as_ref()).and_then(|u| u.allowed) == Some(false) {
+            return Err(DENIED);
+        }
+        Ok(())
+    }
+}
+
+impl State {
+    pub(super) fn verified_account(&self, provider: &str) -> Option<&Account> {
+        self.providers
+            .get(provider)
+            .filter(|a| !a.identity.is_empty() && !a.digest.is_empty())
+    }
+
+    /// No permission to run follows from a local edit. In particular, editing
+    /// while signed out must neither erase the old pin nor adopt a new one.
+    pub(super) fn check_intake(&mut self, cid: &str, command: &Command) -> Result<(), Fault> {
+        let chat = &self.chats[cid];
+        let current = self.verified_account(&chat.agent.provider);
+        match command {
+            Command::Edit { .. } if chat.queue.paused() || chat.account.is_none() => return Ok(()),
+            Command::Resume { account, .. } => {
+                if let Some(expected) = account
+                    && current.map(|a| &a.identity) != Some(expected)
+                {
+                    return Err(Fault("stale_target", REVIEW.into()));
+                }
+                if chat.account.is_none() {
+                    if chat.queue.items().is_empty() {
+                        return Ok(());
+                    }
+                    if current.is_none() {
+                        return Err(Fault("blocked", CONNECT.into()));
+                    }
+                    if account.is_none() {
+                        return Err(Fault("blocked", REVIEW.into()));
+                    }
+                }
+            }
+            Command::Send { .. } if chat.account.is_none() => {
+                // An additional send never confirms older unbound inputs.
+                if current.is_none() {
+                    return Ok(());
+                }
+                if !chat.queue.items().is_empty() {
+                    return Err(Fault("blocked", REVIEW.into()));
+                }
+            }
+            Command::Send { .. } | Command::Edit { .. } => {}
+            _ => return Ok(()),
+        }
+        let account = current.ok_or_else(|| Fault("blocked", CONNECT.into()))?;
+        if chat
+            .account
+            .as_ref()
+            .is_some_and(|id| id != &account.identity)
+        {
+            return Err(Fault("stale_target", ORIGINAL.into()));
+        }
+        account
+            .check_usage()
+            .map_err(|e| Fault("blocked", e.into()))?;
+        if chat.account.is_none() {
+            let identity = account.identity.clone();
+            self.chats.get_mut(cid).unwrap().account = Some(identity);
+        }
+        Ok(())
+    }
+}
+
+impl Chat {
+    pub(super) fn launch_account<'a>(&self, state: &'a State) -> Result<&'a Account, &'static str> {
+        let current = state
+            .verified_account(&self.agent.provider)
+            .ok_or(CONNECT)?;
+        match &self.account {
+            None => return Err(REVIEW),
+            Some(id) if id != &current.identity => return Err(ORIGINAL),
+            _ => {}
+        }
+        current.check_usage()?;
+        Ok(current)
+    }
+
+    pub(super) fn project_account(&self, state: &State, agent: &mut Agent) {
+        if self.queue.active().is_some()
+            || agent.queue.is_empty()
+            || state.timing.active(&agent.target)
+            || matches!(agent.state.as_str(), "cancelled" | "retired")
+        {
+            return;
+        }
+        if let Err(reason) = self.launch_account(state) {
+            if reason == REVIEW {
+                // Legacy and offline queues can be locally ready without an
+                // account. Only explicit Resume can authorize their release.
+                agent.paused = true;
+                agent.state = "interrupted".into();
+            }
+            if reason != CONNECT || agent.paused {
+                agent.reason = Some(reason.into());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

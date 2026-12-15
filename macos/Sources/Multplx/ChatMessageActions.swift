@@ -102,7 +102,6 @@ struct ChatMessageActions: View {
                 if !request.message.attachments.isEmpty {
                     AttachmentRow(attachments: request.message.attachments)
                 }
-                ChatImageCount(count: request.message.historicalImages.count)
                 if let error {
                     AstraLabel(error, icon: "circle-alert")
                         .font(.callout)

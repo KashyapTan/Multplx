@@ -9,7 +9,7 @@ private enum ComposerMetrics {
 
 enum MessageComposerLayout {
     case inline
-    case primary(ChatSessionTelemetry?)
+    case primary
 
     var isPrimary: Bool {
         if case .primary = self { return true }
@@ -17,22 +17,29 @@ enum MessageComposerLayout {
     }
 }
 
-/// Graph sheets are transient. The graph retains unsent content for its exact recipient.
+/// State follows the original recipient when switching chats during an operation.
 @Observable final class MessageDraft {
-    var text = ""
-    var attachments: [ChatAttachment] = []
-    var releasedAttachmentIDs: Set<UUID> = []
+    var text = "" { didSet { changed?() } }
+    var attachments: [ChatAttachment] = [] { didSet { changed?() } }
+    var deliveryID: String? { didSet { changed?() } }
+    var missingAttachment = false { didSet { changed?() } }
+    var unconfirmed: Bool { deliveryID != nil || missingAttachment }
+    var sending = false
+    var importing = false
+    var error: String?
+    var busy: Bool { sending || importing }
     var hasContent: Bool { !text.isEmpty || !attachments.isEmpty }
+    @ObservationIgnored var changed: (() -> Void)?
+
+    func discardAttachments(using store: ChatAttachmentStore) {
+        for attachment in attachments { store.discard(attachment) }
+        attachments.removeAll()
+    }
 }
 
 struct MessageComposer: View {
     @Environment(\.isEnabled) private var isEnabled
     static let draftChangeMessage = "Send or clear your draft, including attachments, before changing conversations."
-
-    private struct Discovery: Equatable {
-        let sourceID: UUID?
-        let revision: Int
-    }
 
     let placeholder: String
     let editorID: String
@@ -41,7 +48,7 @@ struct MessageComposer: View {
     var editorHeight: CGFloat? = nil
     var expandsEditor = false
     var focusOnAppear = false
-    var slash: ComposerSlashContext? = nil
+    var onEscape: (() -> Void)? = nil
     var layout: MessageComposerLayout = .inline
     var canSend: (String, [ChatAttachment]) -> Bool = { _, _ in true }
     var retainedDraft: MessageDraft? = nil
@@ -63,64 +70,28 @@ struct MessageComposer: View {
         get { content.attachments }
         nonmutating set { content.attachments = newValue }
     }
-    private var releasedAttachmentIDs: Set<UUID> {
-        get { content.releasedAttachmentIDs }
-        nonmutating set { content.releasedAttachmentIDs = newValue }
-    }
-    @State private var sending = false
-    @State private var importing = false
     @State private var queuedImports: [ChatAttachmentSource] = []
     @State private var visible = false
-    @State private var error: String?
-    @State private var consoleDraft: ConsoleDraft?
-    @State private var slashResult: SlashResult?
-    @State private var submittedSlashDraft: String?
-    @State private var nativeCommands: (discovery: Discovery, capabilities: NativeSlashCapabilities)?
-    @State private var consoleCommands: (discovery: Discovery, commands: [SlashSuggestion])?
-    @State private var selectedSuggestion: String?
-    @State private var hiddenSuggestionsFor: String?
     @State private var focusRequest = 0
 
-    private let store = ChatAttachmentStore()
+    @Environment(NativeHostStore.self) private var host: NativeHostStore?
+    private var store: ChatAttachmentStore { host.map { ChatAttachmentStore(home: $0.home) } ?? ChatAttachmentStore() }
     private var trimmedText: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var busy: Bool { sending || importing }
-    private var isSlash: Bool { SlashInvocation.isCommand(draft) }
-    private var showsSlashMenu: Bool {
-        slash != nil && isSlash && attachments.isEmpty && hiddenSuggestionsFor != draft
-            && !draft.drop(while: \.isWhitespace).contains(where: \.isWhitespace)
-    }
-    private var discovery: Discovery? {
-        guard showsSlashMenu, let slash, slash.capabilities != nil else { return nil }
-        return Discovery(sourceID: slash.sourceID, revision: slash.revision)
-    }
-    private var consoleDiscovery: Discovery? {
-        guard showsSlashMenu, let slash, slash.consoleCommands != nil else { return nil }
-        return Discovery(sourceID: slash.sourceID, revision: 0)
-    }
+    private var busy: Bool { content.busy }
+    private var containsSkill: Bool { attachments.contains(where: \.isSkill) }
+    private var inputHint: String { containsSkill ? "Describe what you want this skill to do" : placeholder }
     private var ready: Bool {
-        !busy && (isSlash || ((!trimmedText.isEmpty || !attachments.isEmpty) && canSend(trimmedText, attachments)))
-    }
-    private var suggestions: [SlashSuggestion] {
-        guard let slash, hiddenSuggestionsFor != draft, attachments.isEmpty else { return [] }
-        let native = nativeCommands.flatMap { $0.discovery == discovery ? $0.capabilities.commands : nil }
-        let console = consoleCommands.flatMap { $0.discovery == consoleDiscovery ? $0.commands : nil }
-        if native != nil || console != nil {
-            let names = Set((native ?? []).map(\.name))
-            return SlashSuggestion.matching((native ?? []) + (console ?? []).filter { !names.contains($0.name) }, input: draft)
-        }
-        return slash.terminalSuggestions ? HarnessSlashCatalog.suggestions(for: slash.provider, input: draft) : []
+        !busy && !content.unconfirmed && (!trimmedText.isEmpty || (!attachments.isEmpty && !containsSkill))
+            && canSend(trimmedText, attachments)
     }
     private var cornerRadius: CGFloat { layout.isPrimary ? 20 : 13 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let slash, showsSlashMenu {
-                slashMenu(slash.provider)
-            }
             VStack(alignment: .leading, spacing: 6) {
                 if !attachments.isEmpty {
                     AttachmentRow(attachments: attachments, onRemove: remove)
-                        .disabled(busy)
+                        .disabled(busy || content.unconfirmed)
                         .padding(.leading, layout.isPrimary ? 6 : ComposerMetrics.controlSize + ComposerMetrics.controlSpacing)
                         .transition(.opacity.combined(with: .offset(y: 3)))
                 }
@@ -139,14 +110,34 @@ struct MessageComposer: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier(editorID + "-container")
-            .sessionPickerAnchor(primary: layout.isPrimary)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: attachments.map(\.id))
 
-            if let error {
+            if let error = content.error {
                 HStack(spacing: 7) {
                     AstraIcon("circle-alert")
                     Text(error).textSelection(.enabled).accessibilityIdentifier(editorID + "-error")
                 }.font(.callout).foregroundStyle(.orange)
+            }
+
+            if content.unconfirmed && !content.busy {
+                HStack {
+                    VStack(alignment: .leading) {
+                        if let id = content.deliveryID {
+                            Text("Check delivery before sending again.")
+                            Text(id).font(.caption.monospaced()).textSelection(.enabled)
+                        } else {
+                            Text("Review the draft for missing attachments.")
+                        }
+                    }
+                    Spacer()
+                    Button("I’ve checked") {
+                        content.deliveryID = nil
+                        content.missingAttachment = false
+                        content.error = nil
+                    }
+                    .accessibilityIdentifier(editorID + "-acknowledge")
+                }
+                .font(.callout)
             }
 
             if let onCancel {
@@ -156,7 +147,7 @@ struct MessageComposer: View {
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button("Cancel", role: .cancel) {
-                        discardDraftAttachments()
+                        content.discardAttachments(using: store)
                         onCancel()
                     }
                     .keyboardShortcut(.cancelAction)
@@ -172,44 +163,6 @@ struct MessageComposer: View {
                 }
             }
         }
-        .consoleDraft($consoleDraft)
-        .sheet(item: $slashResult, onDismiss: { focusRequest += 1 }) { result in
-            switch result {
-            case .console(let request): SlashConsoleView(request: request)
-            case .model(let request): CodexSlashModelView(request: request, onApplied: { finishSlash() })
-            case .setting(let request): NativeSettingView(request: request, onApplied: { finishSlash(inserting: $0) })
-            case .readout(let request): NativeCommandReadoutView(readout: request)
-            case .text(let request): NativeTextRequestView(request: request, onApplied: { finishSlash() })
-            case .completed: EmptyView()
-            }
-        }
-        .task(id: discovery) {
-            guard let discovery, let capabilities = slash?.capabilities else {
-                nativeCommands = nil
-                return
-            }
-            do {
-                let result = try await capabilities()
-                guard !Task.isCancelled else { return }
-                nativeCommands = (discovery, result)
-            } catch {
-                if !Task.isCancelled { nativeCommands = nil }
-            }
-        }
-        .task(id: consoleDiscovery) {
-            guard let consoleDiscovery, let discover = slash?.consoleCommands else {
-                consoleCommands = nil
-                return
-            }
-            do {
-                let commands = try await discover()
-                guard !Task.isCancelled else { return }
-                consoleCommands = (consoleDiscovery, commands)
-            } catch {
-                if !Task.isCancelled { consoleCommands = nil }
-            }
-        }
-        .onChange(of: draft) { _, _ in selectedSuggestion = nil }
         .onChange(of: busy) { _, value in onBusyChanged(value) }
         .onChange(of: busy || !draft.isEmpty || !attachments.isEmpty, initial: true) { _, hasDraft in
             onDraftStateChanged(hasDraft)
@@ -218,8 +171,10 @@ struct MessageComposer: View {
         .onDisappear {
             visible = false
             onDraftStateChanged(false)
-            queuedImports.removeAll()
-            if !sending && retainedDraft == nil { discardDraftAttachments() }
+            if retainedDraft == nil {
+                queuedImports.removeAll()
+                if !content.sending { content.discardAttachments(using: store) }
+            }
         }
     }
 
@@ -233,19 +188,19 @@ struct MessageComposer: View {
                     sendButton
                 } else if busy {
                     ProgressView().controlSize(.small)
-                        .accessibilityLabel(sending ? "Sending" : "Adding attachments")
+                        .accessibilityLabel(content.sending ? "Sending" : "Adding attachments")
                 }
             }
-        case .primary(let telemetry):
+        case .primary:
             VStack(alignment: .leading, spacing: 13) {
                 editor.padding(.horizontal, 6)
                 HStack(spacing: ComposerMetrics.controlSpacing) {
                     attachButton
                     Spacer(minLength: 8)
-                    if let telemetry {
-                        ChatSessionControls(telemetry: telemetry, slash: slash, onSettingClosed: { focusRequest += 1 })
-                            .disabled(busy)
-                    }
+                    Text(sendLabel)
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
                     sendButton
                 }
             }
@@ -253,13 +208,13 @@ struct MessageComposer: View {
     }
 
     private var editor: some View {
-        ComposerTextInput(text: Binding(get: { draft }, set: { draft = $0 }), placeholder: placeholder, identifier: editorID,
+        ComposerTextInput(text: Binding(get: { draft }, set: { draft = $0 }), placeholder: inputHint, identifier: editorID,
                           focusOnAppear: focusOnAppear, focusRequest: focusRequest, height: editorHeight, textSize: textSize,
-                          onSubmit: submit, onAttachments: importAttachments, onCommand: handleCommand,
+                          onSubmit: submit, onAttachments: importAttachments, onEscape: onEscape,
                           expands: expandsEditor)
             .overlay(alignment: .topLeading) {
                 if draft.isEmpty {
-                    Text(placeholder)
+                    Text(inputHint)
                         .font(.system(size: textSize))
                         .foregroundStyle(.secondary)
                         .padding(.top, ComposerMetrics.verticalTextInset)
@@ -268,7 +223,7 @@ struct MessageComposer: View {
                 }
             }
             .frame(maxHeight: expandsEditor ? (editorHeight ?? .infinity) : nil)
-            .disabled(sending)
+            .disabled(content.sending || content.unconfirmed)
     }
 
     private var attachButton: some View {
@@ -278,7 +233,7 @@ struct MessageComposer: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(busy)
+        .disabled(busy || content.unconfirmed)
         .help("Attach files")
         .accessibilityLabel("Attach files")
         .accessibilityIdentifier(editorID + "-attach")
@@ -289,7 +244,7 @@ struct MessageComposer: View {
             ProgressView()
                 .controlSize(.small)
                 .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
-                .accessibilityLabel(sending ? "Sending" : "Adding attachments")
+                .accessibilityLabel(content.sending ? "Sending" : "Adding attachments")
         } else {
             Button(action: submit) {
                 AstraIcon("arrow-up", size: layout.isPrimary ? 21 : 17)
@@ -303,144 +258,30 @@ struct MessageComposer: View {
         }
     }
 
-    private func slashMenu(_ provider: ChatHarness) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text("\(provider.displayName) commands")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 7)
-            if !suggestions.isEmpty {
-                let listHeight = CGFloat(min(suggestions.count, 6)) * 26
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        VStack(spacing: 1) {
-                            ForEach(suggestions) { suggestion in
-                                Button { select(suggestion) } label: {
-                                    HStack(spacing: 10) {
-                                        Text(suggestion.text).font(.system(.callout, design: .monospaced))
-                                        Spacer(minLength: 2)
-                                        if suggestion.consoleOnly {
-                                            AstraIcon("terminal", size: 14).foregroundStyle(.secondary)
-                                                .accessibilityLabel("Provider console")
-                                        }
-                                        if let detail = suggestion.detail ?? suggestion.inputHint {
-                                            Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                        }
-                                    }
-                                    .padding(.horizontal, 7)
-                                    .frame(height: 25)
-                                    .contentShape(Rectangle())
-                                    .astraSelection(selectedSuggestion == suggestion.id)
-                                }
-                                .buttonStyle(.plain)
-                                .id(suggestion.id)
-                                .accessibilityIdentifier(editorID + "-slash-" + suggestion.id)
-                            }
-                        }
-                    }
-                    .frame(minHeight: expandsEditor ? 26 : listHeight, idealHeight: listHeight, maxHeight: listHeight)
-                    .onChange(of: selectedSuggestion) { _, selection in
-                        if let selection { proxy.scrollTo(selection) }
-                    }
-                }
-            }
-            Button { submit(command: "/") } label: {
-                AstraLabel("Browse all in \(provider.displayName) console", icon: "square-terminal")
-                    .font(.callout)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(5)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier(editorID + "-slash-console")
-        }
-        .padding(7)
-        .astraCard()
-        .accessibilityIdentifier(editorID + "-slash-menu")
-    }
-
-    private func handleCommand(_ command: Selector) -> Bool {
-        let items = suggestions
-        guard !items.isEmpty else { return false }
-        let selected = items.firstIndex { $0.id == selectedSuggestion }
-        switch command {
-        case #selector(NSResponder.moveDown(_:)):
-            selectedSuggestion = items[min((selected ?? -1) + 1, items.count - 1)].id
-        case #selector(NSResponder.moveUp(_:)):
-            selectedSuggestion = items[max((selected ?? items.count) - 1, 0)].id
-        case #selector(NSResponder.insertTab(_:)):
-            draft = items[selected ?? 0].text
-        case #selector(NSResponder.cancelOperation(_:)):
-            hiddenSuggestionsFor = draft
-        default: return false
-        }
-        return true
-    }
-
     private func submit() {
-        if let selectedSuggestion, let suggestion = suggestions.first(where: { $0.id == selectedSuggestion }) {
-            select(suggestion)
-        } else {
-            submit(command: nil)
-        }
-    }
-
-    private func select(_ suggestion: SlashSuggestion) {
-        if suggestion.inputHint != nil {
-            draft = suggestion.text + " "
-        } else {
-            submit(command: suggestion.text)
-        }
-    }
-
-    private func finishSlash(inserting insertion: String? = nil) {
-        guard draft == submittedSlashDraft else { return }
-        draft = insertion ?? ""
-        submittedSlashDraft = nil
-    }
-
-    private func submit(command: String?) {
         guard isEnabled, ready else { return }
-        let text = command ?? trimmedText
-        let pending = attachments
-        sending = true
-        error = nil
+        let text = trimmedText
+        let draft = content
+        let pending = draft.attachments
+        draft.sending = true
+        draft.error = nil
+        // Save the uncertainty marker before the first possible host effect.
+        draft.deliveryID = UUID().uuidString
         Task {
-            defer { sending = false }
+            defer {
+                draft.sending = false
+                if visible { focusRequest += 1 }
+            }
             do {
-                if isSlash {
-                    guard pending.isEmpty else {
-                        throw ChatFailure.unavailable("Remove the attachments before running a slash command.")
-                    }
-                    guard let slash else {
-                        throw ChatFailure.unavailable(retainedDraft == nil
-                            ? "Connect to the selected provider before running a slash command."
-                            : "Use Chat to run provider commands.")
-                    }
-                    let originalDraft = draft
-                    let result = try await slash.execute(SlashInvocation(text))
-                    submittedSlashDraft = originalDraft
-                    if case .completed = result {
-                        finishSlash()
-                    } else {
-                        slashResult = result
-                        hiddenSuggestionsFor = originalDraft
-                    }
-                    return
-                }
                 try await onSend(text, pending)
-                draft = ""
-                attachments.removeAll()
-                releasedAttachmentIDs.removeAll()
+                draft.text = ""
+                draft.discardAttachments(using: store)
+                draft.deliveryID = nil
                 onSent?()
             } catch {
-                consoleDraft = error as? ConsoleDraft
-                if consoleDraft != nil {
-                    // The console draft contains local paths that can outlive the composer.
-                    releasedAttachmentIDs.formUnion(pending.map(\.id))
-                }
-                self.error = error.localizedDescription
-                if !visible && retainedDraft == nil { discardDraftAttachments() }
+                if (error as? ChatFailure)?.isDeliveryUnconfirmed != true { draft.deliveryID = nil }
+                draft.error = error.localizedDescription
+                if !visible && retainedDraft == nil { draft.discardAttachments(using: store) }
             }
         }
     }
@@ -463,11 +304,12 @@ struct MessageComposer: View {
     }
 
     private func importAttachments(_ sources: [ChatAttachmentSource]) {
-        guard visible, !sending, !sources.isEmpty else { return }
+        guard visible, !content.sending, !content.unconfirmed, !sources.isEmpty else { return }
         queuedImports.append(contentsOf: sources)
-        guard !importing else { return }
-        importing = true
-        error = nil
+        guard !content.importing else { return }
+        let store = store
+        content.importing = true
+        content.error = nil
         Task {
             var failures: [String] = []
             while !queuedImports.isEmpty {
@@ -479,30 +321,34 @@ struct MessageComposer: View {
                 for result in imported {
                     switch result {
                     case .success(let attachment):
-                        if visible || retainedDraft != nil { attachments.append(attachment) } else { store.discard(attachment) }
+                        if attachments.count >= 8 || attachments.reduce(attachment.byteCount, { $0 + $1.byteCount }) > 512 * 1024 {
+                            failures.append(ChatAttachmentError.limit.localizedDescription)
+                            store.discard(attachment)
+                        } else if visible || retainedDraft != nil {
+                            attachments.append(attachment)
+                        } else {
+                            store.discard(attachment)
+                        }
                     case .failure(let error): failures.append(error.localizedDescription)
                     }
                 }
             }
             if let first = failures.first {
-                error = failures.count == 1 ? first : "\(failures.count) attachments couldn’t be added. \(first)"
+                content.error = failures.count == 1 ? first : "\(failures.count) attachments couldn’t be added. \(first)"
             }
-            importing = false
+            content.importing = false
         }
     }
 
     private func remove(_ attachment: ChatAttachment) {
         guard !busy else { return }
         attachments.removeAll { $0.id == attachment.id }
-        if releasedAttachmentIDs.remove(attachment.id) == nil { store.discard(attachment) }
-    }
-
-    private func discardDraftAttachments() {
-        for attachment in attachments where !releasedAttachmentIDs.contains(attachment.id) {
+        if attachment.isSkill {
+            content.error = nil
+            focusRequest += 1
+        } else {
             store.discard(attachment)
         }
-        attachments.removeAll()
-        releasedAttachmentIDs.removeAll()
     }
 }
 
@@ -540,10 +386,41 @@ struct AttachmentRow: View {
         .accessibilityIdentifier(onRemove == nil ? "message-attachments" : "draft-attachments")
     }
 
+    private func skillChip(_ attachment: ChatAttachment) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: "book.closed").accessibilityHidden(true)
+            Text(verbatim: attachment.name)
+                .lineLimit(1).truncationMode(.middle)
+                .frame(maxWidth: 155, alignment: .leading)
+                .accessibilityLabel("Skill \(attachment.name)")
+                .accessibilityIdentifier("chat-skill")
+            if let onRemove {
+                Button { onRemove(attachment) } label: {
+                    AstraIcon("x", size: 13).frame(width: 22, height: 24).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Remove skill \(attachment.name)")
+                .accessibilityLabel("Remove skill \(attachment.name)")
+                .accessibilityIdentifier("chat-skill-remove")
+            }
+        }
+        .font(.system(size: 13, weight: .medium))
+        .padding(.leading, 9).padding(.trailing, onRemove == nil ? 9 : 3)
+        .frame(height: 28)
+        .foregroundStyle(AstraStyle.text)
+        .background(AstraStyle.rail, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AstraStyle.line).allowsHitTesting(false))
+        .help("Skill · \(attachment.name)")
+    }
+
     private var chips: some View {
         HStack(spacing: 6) {
             ForEach(attachments) { attachment in
-                AttachmentChip(attachment: attachment, onRemove: onRemove)
+                if attachment.isSkill {
+                    skillChip(attachment)
+                } else {
+                    AttachmentChip(attachment: attachment, onRemove: onRemove)
+                }
             }
         }
     }
@@ -668,7 +545,7 @@ private struct ComposerTextInput: NSViewRepresentable {
     let textSize: CGFloat
     let onSubmit: () -> Void
     let onAttachments: ([ChatAttachmentSource]) -> Void
-    let onCommand: (Selector) -> Bool
+    let onEscape: (() -> Void)?
     let expands: Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -681,7 +558,8 @@ private struct ComposerTextInput: NSViewRepresentable {
         scroll.borderType = .noBorder
 
         let initialHeight = expands ? ComposerMetrics.controlSize : height ?? ComposerMetrics.controlSize
-        let editor = Editor(frame: NSRect(x: 0, y: 0, width: 180, height: initialHeight))
+        let initialWidth = scroll.contentView.bounds.width
+        let editor = Editor(frame: NSRect(x: 0, y: 0, width: initialWidth, height: initialHeight))
         editor.isRichText = false
         editor.importsGraphics = false
         editor.drawsBackground = false
@@ -696,7 +574,7 @@ private struct ComposerTextInput: NSViewRepresentable {
         editor.autoresizingMask = expands ? [.width, .height] : [.width]
         editor.textContainer?.widthTracksTextView = true
         editor.textContainer?.heightTracksTextView = false
-        editor.textContainer?.containerSize = NSSize(width: 180, height: CGFloat.greatestFiniteMagnitude)
+        editor.textContainer?.containerSize = NSSize(width: initialWidth, height: CGFloat.greatestFiniteMagnitude)
         editor.textContainer?.lineFragmentPadding = 0
         editor.textContainerInset = NSSize(width: 0, height: ComposerMetrics.verticalTextInset)
         editor.setAccessibilityLabel(placeholder)
@@ -712,6 +590,7 @@ private struct ComposerTextInput: NSViewRepresentable {
         guard let editor = scroll.documentView as? Editor else { return }
         context.coordinator.parent = self
         editor.onAttachments = onAttachments
+        editor.setAccessibilityLabel(placeholder)
         editor.isEditable = context.environment.isEnabled
         if !editor.isEditable, let window = editor.window, window.firstResponder === editor {
             window.makeFirstResponder(nil)
@@ -763,8 +642,12 @@ private struct ComposerTextInput: NSViewRepresentable {
 
         func textView(_ textView: NSTextView, doCommandBy command: Selector) -> Bool {
             guard textView.isEditable, !textView.hasMarkedText() else { return false }
-            if parent.onCommand(command) { return true }
+            if command == #selector(NSResponder.cancelOperation(_:)), let onEscape = parent.onEscape {
+                onEscape()
+                return true
+            }
             guard command == #selector(NSResponder.insertNewline(_:)) else { return false }
+            if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return true }
             let modifiers = NSApp.currentEvent?.modifierFlags ?? []
             if modifiers.contains(.shift) || modifiers.contains(.option) {
                 textView.insertNewlineIgnoringFieldEditor(nil)
@@ -778,6 +661,13 @@ private struct ComposerTextInput: NSViewRepresentable {
     private final class Editor: NSTextView {
         var focusOnAppear = false
         var onAttachments: (([ChatAttachmentSource]) -> Void)?
+
+        // Keep the actual document (and hence wrapping and accessibility)
+        // within the viewport, including when a vertical scrollbar appears.
+        override func setFrameSize(_ newSize: NSSize) {
+            let width = (superview as? NSClipView)?.bounds.width ?? newSize.width
+            super.setFrameSize(NSSize(width: width, height: newSize.height))
+        }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()

@@ -22,7 +22,11 @@ final class FullscreenWindowFixture: NSObject, NSApplicationDelegate, NSWindowDe
         window.collectionBehavior = .fullScreenPrimary
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
-        DispatchQueue.main.async { window.toggleFullScreen(nil) }
+        if CommandLine.arguments.contains("--windowed") {
+            window.title = "Windowed fixture ready"
+        } else {
+            DispatchQueue.main.async { window.toggleFullScreen(nil) }
+        }
     }
 
     func windowDidEnterFullScreen(_ notification: Notification) {

@@ -17,9 +17,10 @@ multplx paths | grep -Fx "home=$XDG_DATA_HOME/multplx/home"
 mx spawn --help > /dev/null
 cmp "$resources/SHA256SUMS" "$config/package-SHA256SUMS"
 [[ ! -e "$XDG_BIN_HOME/multplx" && ! -e "$XDG_BIN_HOME/mx" ]] || exit 1
-# Test the same upgrade owner used by the Workspace settings console.
+# Only the compatibility CLI installs or upgrades this XDG runtime.
 echo retained > "$XDG_DATA_HOME/multplx/home/data/fixture"
 bash "$resources/RuntimeSetup.sh" upgrade </dev/null
+cmp "$resources/SHA256SUMS" "$config/package-SHA256SUMS"
 grep -Fx retained "$XDG_DATA_HOME/multplx/home/data/fixture"
 mx launcher-install --uninstall
 grep -Fx retained "$XDG_DATA_HOME/multplx/home/data/fixture"

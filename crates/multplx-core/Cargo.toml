@@ -11,7 +11,12 @@ rustix.workspace = true
 serde.workspace = true
 serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize"] }
 toml_edit.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+http = "1.5"
+getrandom = "0.4"
+csv.workspace = true
+time.workspace = true
+zstd.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true

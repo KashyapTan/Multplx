@@ -438,23 +438,40 @@ test_watch_restart_rejects_reused_pid() {
   pass "watch restart refuses to signal a reused pid"
 }
 
-test_watch_restart_attaches_to_healthy_peer() {
-  local dir state fakebin out peer_ready peer identity armpid status i
+test_watch_restart_attaches_to_healthy_peer() (
+  local dir state fakebin out ready identity status i
   dir=$(make_case restart-healthy-peer)
   state="$dir/state"
   fakebin="$dir/fakebin"
   out="$dir/restart.out"
-  peer_ready="$dir/peer.ready"
   mark_pr_check_migration_complete "$state"
-  node -e 'process.on("SIGTERM", () => {}); console.log("ready"); setTimeout(() => {}, 300000)' > "$peer_ready" &
+  # Scope cleanup to this case, including failures before the intentional kill.
+  peer=''
+  armpid=''
+  trap '
+    if [ -n "$peer" ]; then
+      kill -KILL "$peer" 2>/dev/null || true
+      wait "$peer" 2>/dev/null || true
+    fi
+    if [ -n "$armpid" ]; then
+      kill "$armpid" 2>/dev/null || true
+      wait "$armpid" 2>/dev/null || true
+    fi
+  ' EXIT
+
+  # Handshake after ignoring TERM. Park in a Bash builtin so the peer keeps
+  # one identity, with no runtime startup race or orphaned sleep process.
+  mkfifo "$dir/ready" "$dir/park" || fail "could not create peer pipes"
+  exec 8<>"$dir/ready" || fail "could not open peer readiness pipe"
+  (
+    trap '' TERM || exit 1
+    exec 9<>"$dir/park" || exit 1
+    printf 'ready\n' >&8 || exit 1
+    IFS= read -r -t 300 _ <&9
+  ) &
   peer=$!
-  i=0
-  while [ "$i" -lt 50 ]; do
-    grep -qF ready "$peer_ready" 2>/dev/null && break
-    sleep 0.02
-    i=$((i + 1))
-  done
-  grep -qF ready "$peer_ready" 2>/dev/null || fail "TERM-resistant peer did not report readiness"
+  IFS= read -r -t 1 ready <&8 && [ "$ready" = ready ] || fail "TERM-resistant peer did not report readiness"
+  exec 8>&-
   identity=$(MX_STATE_OVERRIDE="$state" bash -c '. "$1"; mx_pid_identity "$2"' _ "$LIB" "$peer") || fail "could not identify peer pid"
   mkdir "$state/.watch.lock"
   printf '%s\n' "$peer" > "$state/.watch.lock/pid"
@@ -475,12 +492,14 @@ test_watch_restart_attaches_to_healthy_peer() {
   is_live_non_zombie "$peer" || fail "restart killed a TERM-resistant peer unexpectedly"
   kill -KILL "$peer" 2>/dev/null || true
   wait "$peer" 2>/dev/null || true
+  peer=
   wait_for_exit "$armpid" 80
   status=$?
+  armpid=
   [ "$status" -ne 0 ] && [ "$status" -ne 124 ] || fail "restart arm did not fail after its attached peer ended without a successor (status $status)"
   grep -qF 'watcher: FAILED - cycle ended without an actionable reason' "$out" || fail "restart arm did not surface the attached cycle end"
   pass "watch restart attaches to a verified healthy peer and later surfaces a successor gap"
-}
+)
 
 test_watcher_self_evicts_on_lock_takeover() {
   local dir state fakebin out pid i lock_pid
@@ -1078,7 +1097,7 @@ test_lock_empty_pid_uses_minimum_grace
 test_lock_late_claim_loses_after_recreate
 test_lock_paused_mid_acquire_claim_fails_during_steal
 test_watch_restart_rejects_reused_pid
-test_watch_restart_attaches_to_healthy_peer
+test_watch_restart_attaches_to_healthy_peer || exit 1
 test_watcher_self_evicts_on_lock_takeover
 test_arm_self_eviction_is_loud_without_successor
 test_arm_attaches_and_waits_for_live_fresh_watcher

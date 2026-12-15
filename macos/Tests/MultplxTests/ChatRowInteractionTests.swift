@@ -12,7 +12,7 @@ private struct DraftProbe: View {
     }
 }
 
-extension NativeSessionTests {
+@Suite(.serialized) struct ChatRowInteractionTests {
     @Test @MainActor func chatRowsKeepExpandedWorkAndDraftWhenAnotherTurnArrives() async throws {
         var work = ChatTurnActivity.begin("build", at: nil)
         work.add(.init(id: "tool", kind: .command, title: "Command", detail: "swift test",
@@ -32,6 +32,8 @@ extension NativeSessionTests {
         let view = HostedView(transcript(messages), width: 760, height: 1050)
         defer { view.close() }
         func editor() -> NSTextView? { view.views(NSTextView.self).first { $0.isEditable } }
+        // Open the first prompt's details to mount the edit probe.
+        try view.click(CGPoint(x: 736, y: 131))
         try await view.wait(for: "draft editor") { editor() != nil }
         let draft = try #require(editor())
         func editorY() -> CGFloat {

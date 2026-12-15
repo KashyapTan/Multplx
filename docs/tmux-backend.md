@@ -10,7 +10,7 @@ The universal harness and toolchain requirements are in [`configuration.md`](con
 
 tmux is the hard default when no explicit setting or runtime auto-detection selects another backend.
 Select it explicitly with local `config/backend` containing `tmux`, with `MX_BACKEND=tmux` for one launch, or by asking Multplx to use tmux.
-An explicit selection is also the opt-out from Herdr or cmux runtime auto-detection.
+An explicit selection overrides cmux runtime auto-detection.
 
 No provisioning is required before the first task.
 
@@ -82,7 +82,6 @@ After the normal retry budget, a provably busy pane is accepted as queued, while
 
 - tmux is the reference path and supports persistent-sub-agent homes.
 - Existing Pi agent-process liveness is inconclusive, while an authoritatively missing Pi window can trigger recovery.
-- The busy-queue exception is tmux-specific; Herdr retains its separately documented gap.
 
 ```sh
 tests/mx-backend-tmux-smoke.test.sh

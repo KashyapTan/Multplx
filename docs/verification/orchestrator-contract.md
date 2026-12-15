@@ -1,5 +1,7 @@
 # Orchestrator contract and instruction distribution
 
+> Historical suite counts and measurements predate the [backend retirement](runtime-backends.md#retired-backend-evidence).
+
 This record covers the post-redesign role and instruction-distribution update requested on 2026-10-01.
 The user approved delegating substantive requested deliverables, retaining agent freedom within assignments, making the root contract self-contained, exposing operational skills and unifying the Claude entry point.
 The implementation starts from `f749bf9`, after PR #50 merged.

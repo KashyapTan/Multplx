@@ -1,0 +1,145 @@
+use super::*;
+
+fn status(host: &mut Host) -> Value {
+    let target = main_target(&host.read("snapshot")).clone();
+    let reply = host.ask(json!({"op":"update","target":target,"action":{"kind":"status"}}));
+    assert_eq!(reply["type"], "settings", "{reply}");
+    reply["value"]["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["component"] == "codex")
+        .unwrap()
+        .clone()
+}
+
+fn prepare(lab: &Lab) -> (Host, Value, Value) {
+    let mut host = lab.connected();
+    host.queue("wait");
+    host.busy();
+    host.queue("hold for editing");
+    let queued = host.read("snapshot");
+    host.main(json!({"op":"hold","item_id":agent(&queued,"main")["queue"][0]["id"]}));
+    lab.mark("finish-wait");
+    let before =
+        host.until(|s| agent(s, "main")["state"] == "idle" && main_target(s)["turn_id"].is_null());
+    let source = std::env::var("MULTPLX_TEST_CODEX_NEXT").unwrap();
+    host.main(json!({"op":"adopt_provider","provider":"codex","path":source}));
+    let entry = status(&mut host);
+    assert_eq!(entry["version"], "0.174.0", "{entry}");
+    assert_eq!(entry["candidate"], "0.177.4", "{entry}");
+    assert_eq!(entry["can_recover"], true, "{entry}");
+    assert_eq!(entry["can_rollback"], true, "{entry}");
+    let request = json!({"op":"update","id":"recover-pair","target":main_target(&before),"action":{"kind":"recover","component":"codex","expected":entry["expected"]}});
+    (host, before, request)
+}
+
+fn count(lab: &Lab, method: &str) -> usize {
+    lab.events().iter().filter(|e| e["event"] == method).count()
+}
+
+fn preserved(lab: &Lab, host: &mut Host, before: &Value) {
+    let after = host.read("snapshot");
+    assert_eq!(
+        main_target(&after)["session_id"],
+        main_target(before)["session_id"]
+    );
+    let a = agent(&after, "main");
+    assert_eq!(a["messages"], agent(before, "main")["messages"]);
+    assert_eq!(a["queue"], agent(before, "main")["queue"]);
+    assert_eq!(a["paused"], true);
+    assert_eq!(lab.inputs(), ["wait"]);
+    assert_eq!(count(lab, "thread/start"), 1);
+    assert_eq!(count(lab, "turn/start"), 1);
+    assert_eq!(count(lab, "thread/resume"), 1);
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "requires both build-time pins from host_e2e.sh"]
+fn verify_saved_session_without_a_model_turn() {
+    let lab = Lab::new();
+    let (mut host, before, request) = prepare(&lab);
+    host.accept(request.clone());
+    host.accept(request);
+    let entry = status(&mut host);
+    assert_eq!(entry["state"], "current", "{entry}");
+    assert_eq!(entry["version"], "0.177.4");
+    preserved(&lab, &mut host, &before);
+    host.main(json!({"op":"connect","provider":"codex"}));
+    host.until(|s| codex(s)["state"] == "connected");
+    let item = &agent(&before, "main")["queue"][0]["id"];
+    host.main(json!({"op":"edit","item_id":item,"text":"explicit continuation"}));
+    assert_eq!(lab.inputs(), ["wait"]);
+    host.main(json!({"op":"resume"}));
+    let after = host.idle();
+    assert_eq!(
+        main_target(&after)["session_id"],
+        main_target(&before)["session_id"]
+    );
+    assert_eq!(lab.inputs(), ["wait", "explicit continuation"]);
+    host.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "requires both build-time pins from host_e2e.sh"]
+fn rollback_before_recovery_never_loads_a_thread() {
+    let lab = Lab::new();
+    let (mut host, before, mut request) = prepare(&lab);
+    request["action"]["kind"] = json!("rollback");
+    host.accept(request);
+    assert_eq!(status(&mut host)["version"], "0.174.0");
+    assert_eq!(count(&lab, "thread/resume"), 0);
+    assert_eq!(lab.inputs(), ["wait"]);
+    assert_eq!(
+        agent(&host.read("snapshot"), "main")["queue"],
+        agent(&before, "main")["queue"]
+    );
+    host.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "requires both build-time pins from host_e2e.sh"]
+fn lost_or_mismatched_reply_fences_retries() {
+    for fault in ["lose-upgrade-reply", "mismatch-upgrade-reply"] {
+        let lab = Lab::new();
+        let (mut host, before, request) = prepare(&lab);
+        lab.mark(fault);
+        host.reject(request.clone());
+        host.reject(request);
+        let entry = status(&mut host);
+        assert_eq!(entry["state"], "blocked");
+        assert_eq!(entry["can_recover"], false);
+        assert_eq!(entry["can_rollback"], false);
+        preserved(&lab, &mut host, &before);
+        host.quit();
+    }
+}
+
+#[test]
+#[ignore = "requires both build-time pins from host_e2e.sh"]
+fn crash_after_resume_before_activation_does_not_replay() {
+    let lab = Lab::new();
+    let (mut host, before, mut request) = prepare(&lab);
+    lab.mark("hold-upgrade-reply");
+    request["v"] = json!(VERSION);
+    writeln!(host.child.stdin.as_mut().unwrap(), "{request}").unwrap();
+    let start = Instant::now();
+    while count(&lab, "thread/resume") == 0 {
+        assert!(start.elapsed() < LIMIT);
+        thread::sleep(STEP);
+    }
+    host.child.kill().unwrap();
+    host.exit();
+    let mut reopened = lab.launch();
+    reopened.read("hello");
+    let entry = status(&mut reopened);
+    assert_eq!(entry["state"], "blocked");
+    assert_eq!(entry["can_recover"], false);
+    assert_eq!(entry["can_rollback"], false);
+    reopened.reject(request);
+    preserved(&lab, &mut reopened, &before);
+    reopened.quit();
+}

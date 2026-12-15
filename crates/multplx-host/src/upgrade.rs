@@ -1,0 +1,506 @@
+//! Version and ownership fences for the private host. The host stores these
+//! records alongside its queues and effect reservations under the writer lease.
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+/// Both names matter. A changed symlink and a replacement at the same path
+/// are separate ways of invalidating an execution's launch identity.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Installation {
+    pub path: PathBuf,
+    pub resolved: PathBuf,
+    pub version: String,
+    pub origin: String,
+    pub sha256: String,
+    pub protocol: String,
+}
+
+mod continuity;
+mod runtime;
+use crate::{
+    protocol::{Agent, UpdateAction},
+    providers::Registry,
+};
+use continuity::Recovery;
+pub use runtime::Runtime;
+use rustix::process::{Pid, test_kill_process};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+
+const PROVIDERS: [&str; 3] = ["codex", "claude", "cursor"];
+const BUNDLE: [&str; 2] = ["app", "runtime"];
+const STALE: &str = "The installation or its work changed. Check again before continuing.";
+const BUSY: &str =
+    "Wait for active work, approvals and uncertain effects to settle. Then check again.";
+const CONTINUITY: &str = "This version pair cannot verify the saved session, history and permissions. Messages are held. Restore the verified installation and check again.";
+const UNVERIFIED: &str =
+    "Installation missing or changed. Check the selected release and reopen Multplx.";
+const OWNER: &str = "The prior owner has not been proven gone. Finish quitting it and check again.";
+const INCOMPATIBLE: &str = "The bundle identity, build order or runtime compatibility could not be verified. Restore the previous signed app.";
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Upgrades {
+    components: BTreeMap<String, Component>,
+    owner_pid: Option<u32>,
+    #[serde(default)]
+    pub(crate) recovery: Option<Recovery>,
+    #[serde(default)]
+    last_recovery: Option<Recovery>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Component {
+    active: Option<Installation>,
+    observed: Option<Installation>,
+    previous: Option<Installation>,
+    generation: u64,
+    phase: Phase,
+    reason: Option<String>,
+    binding: String,
+    #[serde(default)]
+    resume: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Phase {
+    #[default]
+    Missing,
+    Current,
+    Changed,
+    Blocked,
+    Deferred,
+}
+
+fn affected<'a>(component: &'a str, agents: &'a [Agent]) -> impl Iterator<Item = &'a Agent> {
+    agents
+        .iter()
+        .filter(move |a| BUNDLE.contains(&component) || a.provider == component)
+}
+
+fn drain(component: &str, agents: &[Agent]) -> Result<(), String> {
+    if affected(component, agents).any(|a| {
+        a.target.turn_id.is_some()
+            || !matches!(
+                a.state.as_str(),
+                "idle" | "completed" | "cancelled" | "interrupted" | "failed" | "unavailable"
+            )
+            || a.messages.iter().any(|m| m.status == "uncertain")
+    }) {
+        return Err(BUSY.into());
+    }
+    Ok(())
+}
+
+fn paused(id: &str, agents: &[Agent]) -> bool {
+    affected(id, agents).all(|a| a.queue.is_empty() || a.paused)
+}
+
+fn digest(data: impl Serialize) -> String {
+    format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&data).expect("serializable upgrade identity"))
+    )
+}
+
+fn binding(id: &str, agents: &[Agent]) -> String {
+    digest(affected(id, agents).collect::<Vec<_>>())
+}
+
+fn prior_gone(pid: u32) -> bool {
+    // Absence only. A live or reused PID never confers authority to signal.
+    i32::try_from(pid)
+        .ok()
+        .and_then(Pid::from_raw)
+        .is_some_and(|p| test_kill_process(p) == Err(rustix::io::Errno::SRCH))
+}
+
+fn build(identity: &Installation) -> Option<u64> {
+    identity
+        .version
+        .rsplit_once(" (")?
+        .1
+        .strip_suffix(')')?
+        .parse()
+        .ok()
+}
+
+fn compatible(old: &Installation, new: &Installation) -> bool {
+    old == new
+        || (old.origin == new.origin
+            && old.origin != "unbundled"
+            && old.path == new.path
+            && old.resolved == new.resolved
+            && old.protocol == new.protocol
+            && matches!((build(old), build(new)), (Some(a),Some(b)) if b>a))
+}
+
+impl Component {
+    fn pending(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::Changed | Phase::Blocked | Phase::Deferred
+        )
+    }
+    fn expected(&self) -> String {
+        digest(self)
+    }
+    fn activate(&mut self) {
+        if self.active != self.observed {
+            self.previous = self.active.take();
+        }
+        self.active = self.observed.clone();
+        self.phase = Phase::Current;
+        self.resume = false;
+        self.binding.clear();
+        self.reason = None;
+    }
+    fn observe(
+        &mut self,
+        id: &str,
+        seen: Option<Installation>,
+        agents: &[Agent],
+        fault: Option<&str>,
+        paired: bool,
+    ) {
+        let changed = self.observed != seen;
+        if changed {
+            self.generation = self.generation.saturating_add(1);
+            self.observed = seen;
+        }
+        if self.active.is_none() && self.observed.is_none() && fault.is_none() && !paired {
+            self.phase = Phase::Missing;
+            self.reason = Some("No verified installation selected.".into());
+            return;
+        }
+        // First verified installation has no earlier execution to adopt.
+        if !paired
+            && !self.pending()
+            && fault.is_none()
+            && (self.active == self.observed
+                || (self.active.is_none()
+                    && !affected(id, agents).any(|a| a.target.session_id.is_some())))
+        {
+            self.activate();
+            return;
+        }
+        self.binding = binding(id, agents);
+        let saved = PROVIDERS.contains(&id)
+            && self.active != self.observed
+            && affected(id, agents).any(|a| a.target.session_id.is_some());
+        self.resume =
+            saved && continuity::supported(id, self.active.as_ref(), self.observed.as_ref());
+        let issue = if self.observed.is_none() {
+            Some(UNVERIFIED)
+        } else if fault.is_some() {
+            fault
+        } else if drain(id, agents).is_err() || !paused(id, agents) {
+            Some(BUSY)
+        } else if saved && !self.resume {
+            Some(continuity::unsupported(id))
+        } else {
+            None
+        };
+        if let Some(reason) = issue {
+            self.phase = Phase::Blocked;
+            self.reason = Some(reason.into());
+        } else if changed || self.phase != Phase::Deferred {
+            self.phase = Phase::Changed;
+            self.reason = Some(if self.resume {
+                "Recover checks the exact saved Codex threads without sending a prompt. Roll back before recovery if you want to keep the previous version."
+            } else {
+                "Review the verified installation before reconnecting. Saved messages stay paused."
+            }.into());
+        }
+    }
+    fn can_rollback(&self, id: &str) -> bool {
+        PROVIDERS.contains(&id)
+            && self.pending()
+            && self.active.is_some()
+            && self.observed.is_some()
+            && self.active != self.observed
+            && (self.phase != Phase::Blocked
+                || self.reason.as_deref() == Some(continuity::unsupported(id)))
+    }
+}
+
+impl Upgrades {
+    /// Only a verified application and its exact current helper can
+    /// authorize an idle handoff for installation replacement.
+    pub fn bundle_current(&self) -> bool {
+        BUNDLE.iter().all(|id| {
+            self.components.get(*id).is_some_and(|record| {
+                record.phase == Phase::Current
+                    && record.active.is_some()
+                    && record.active == record.observed
+            })
+        })
+    }
+
+    /// Run under the current store lease. Persist a changed checkpoint before
+    /// dispatch. This method never starts, resumes, interrupts or loads a chat.
+    pub fn verify(&mut self, runtime: &Runtime, registry: &Registry, agents: &[Agent]) -> bool {
+        let image = runtime.observe();
+        self.inspect(image, |id| registry.installation(id), agents)
+    }
+
+    fn inspect(
+        &mut self,
+        image: Option<(Option<Installation>, Installation)>,
+        get: impl Fn(&str) -> Option<Installation>,
+        agents: &[Agent],
+    ) -> bool {
+        let before = self.clone();
+        let (app, host) = image.map(|(a, h)| (a, Some(h))).unwrap_or_default();
+        let bundle = [("app", app), ("runtime", host)];
+        let was_app = self
+            .components
+            .get("app")
+            .is_some_and(|m| m.active.is_some());
+        let switched = bundle.iter().any(|(id, seen)| {
+            self.components.get(*id).is_some_and(|m| {
+                m.pending()
+                    || m.active
+                        .as_ref()
+                        .is_some_and(|old| Some(old) != seen.as_ref())
+            })
+        });
+        let mut fault = None;
+        if switched {
+            if self.owner_pid.is_none_or(|pid| !prior_gone(pid)) {
+                fault = Some(OWNER);
+            } else if !was_app
+                || !bundle.iter().all(|(id, seen)| {
+                    self.components
+                        .get(*id)
+                        .and_then(|c| c.active.as_ref())
+                        .zip(seen.as_ref())
+                        .is_some_and(|(old, new)| compatible(old, new))
+                })
+            {
+                fault = Some(INCOMPATIBLE);
+            }
+        }
+        let invalid = bundle[1].1.is_none();
+        for (id, seen) in bundle {
+            let paired = switched && (id == "runtime" || was_app);
+            let problem = if invalid && id == "runtime" {
+                Some(UNVERIFIED)
+            } else if paired {
+                fault
+            } else {
+                None
+            };
+            self.components
+                .entry(id.into())
+                .or_default()
+                .observe(id, seen, agents, problem, paired);
+        }
+        if !switched && !invalid {
+            self.owner_pid = Some(std::process::id());
+        }
+        for id in PROVIDERS {
+            self.components
+                .entry(id.into())
+                .or_default()
+                .observe(id, get(id), agents, None, false);
+        }
+        self.fence_recovery();
+        *self != before
+    }
+
+    fn bundle_block(&self) -> Option<String> {
+        for id in BUNDLE {
+            let Some(record) = self.components.get(id) else {
+                return Some(UNVERIFIED.into());
+            };
+            if record.pending() || (id == "runtime" && record.phase != Phase::Current) {
+                return Some(record.reason.clone().unwrap_or_else(|| UNVERIFIED.into()));
+            }
+        }
+        None
+    }
+
+    /// Also check after terminal events. A turn in progress when the
+    /// installation changed may have settled since the first observation.
+    pub fn hold_required(&self, provider: &str) -> bool {
+        self.bundle_block().is_some()
+            || self
+                .components
+                .get(provider)
+                .is_some_and(Component::pending)
+    }
+
+    pub fn blocked(&self, provider: &str) -> Option<String> {
+        self.bundle_block()
+            .or_else(|| match self.components.get(provider) {
+                Some(c) if PROVIDERS.contains(&provider) && c.phase == Phase::Current => None,
+                Some(c) => Some(c.reason.clone().unwrap_or_else(|| UNVERIFIED.into())),
+                None => Some(UNVERIFIED.into()),
+            })
+    }
+
+    pub fn can_adopt(&self, provider: &str, agents: &[Agent]) -> Result<(), String> {
+        if !PROVIDERS.contains(&provider) {
+            return Err(STALE.into());
+        }
+        if let Some(reason) = self.bundle_block() {
+            return Err(reason);
+        }
+        if self.components.get(provider).is_none_or(Component::pending) {
+            return Err(STALE.into());
+        }
+        if affected(provider, agents).any(|a| a.target.session_id.is_some())
+            && self
+                .prior_installation(provider)
+                .is_none_or(|old| !continuity::supported(provider, Some(old), Some(old)))
+        {
+            return Err(continuity::unsupported(provider).into());
+        }
+        drain(provider, agents)
+    }
+
+    fn expected(&self, id: &str) -> String {
+        if BUNDLE.contains(&id) {
+            digest(BUNDLE.map(|key| self.components.get(key)))
+        } else {
+            self.components[id].expected()
+        }
+    }
+
+    pub fn status(&self) -> Value {
+        let rows = self
+            .components
+            .iter()
+            .map(|(id, c)| {
+                let available = !PROVIDERS.contains(&id.as_str()) || self.bundle_block().is_none();
+                let candidate = c
+                    .observed
+                    .as_ref()
+                    .filter(|a| Some(*a) != c.active.as_ref());
+                json!({
+                    "component": id,
+                    "expected": self.expected(id),
+                    "version": c.active.as_ref().map(|a| &a.version),
+                    "candidate": candidate.map(|a| &a.version),
+                    "state": c.phase,
+                    "reason": c.reason,
+                    "can_recover": available && matches!(c.phase, Phase::Changed | Phase::Deferred),
+                    "can_defer": available && c.phase == Phase::Changed,
+                    "can_rollback": available && c.can_rollback(id)
+                })
+            })
+            .collect::<Vec<_>>();
+        json!({"components":rows})
+    }
+
+    fn check(&self, id: &str, expected: &str, agents: &[Agent]) -> Result<(), String> {
+        let Some(c) = self.components.get(id) else {
+            return Err(STALE.into());
+        };
+        if !c.pending() || self.expected(id) != expected || c.binding != binding(id, agents) {
+            return Err(STALE.into());
+        }
+        if !BUNDLE.contains(&id)
+            && let Some(reason) = self.bundle_block()
+        {
+            return Err(reason);
+        }
+        if !paused(id, agents) {
+            return Err(BUSY.into());
+        }
+        drain(id, agents)
+    }
+
+    pub fn apply(&mut self, action: &UpdateAction, agents: &[Agent]) -> Result<String, String> {
+        let (id, expected, defer) = match action {
+            UpdateAction::Recheck => {
+                return Ok("Checked the active installations. Saved work is unchanged.".into());
+            }
+            UpdateAction::Defer {
+                component,
+                expected,
+            } => (component, expected, true),
+            UpdateAction::Recover {
+                component,
+                expected,
+            } => (component, expected, false),
+            _ => return Err(STALE.into()),
+        };
+        self.check(id, expected, agents)?;
+        if !defer && self.requires_resume(id) {
+            return Err(CONTINUITY.into());
+        }
+        let bundle = BUNDLE.contains(&id.as_str());
+        let keys = if bundle {
+            BUNDLE.to_vec()
+        } else {
+            vec![id.as_str()]
+        };
+        for key in &keys {
+            let c = &self.components[*key];
+            if !matches!(c.phase, Phase::Changed | Phase::Deferred)
+                || c.binding != binding(key, agents)
+            {
+                return Err(c.reason.clone().unwrap_or_else(|| STALE.into()));
+            }
+        }
+        if bundle && self.owner_pid.is_none_or(|p| !prior_gone(p)) {
+            return Err(OWNER.into());
+        }
+        for key in keys {
+            let c = self.components.get_mut(key).expect("checked component");
+            if defer {
+                c.phase = Phase::Deferred;
+                c.reason = Some("Update deferred. Messages remain paused.".into());
+            } else {
+                c.activate();
+            }
+        }
+        if !defer && bundle {
+            self.owner_pid = Some(std::process::id());
+        }
+        Ok(if defer {
+            "Update deferred."
+        } else {
+            "Installation confirmed. Check the connection before resuming saved work."
+        }
+        .into())
+    }
+
+    /// Rollback only while the candidate is fenced and unused. Once a build
+    /// can have changed its profile there is no safe automatic downgrade.
+    pub fn rollback(
+        &mut self,
+        registry: &Registry,
+        provider: &str,
+        expected: &str,
+        agents: &[Agent],
+    ) -> Result<String, String> {
+        self.check(provider, expected, agents)?;
+        let record = &self.components[provider];
+        if !record.can_rollback(provider) {
+            return Err(STALE.into());
+        }
+        let (Some(from), Some(to)) = (&record.observed, &record.active) else {
+            return Err(STALE.into());
+        };
+        registry
+            .rollback(provider, from, to)
+            .map_err(|_| STALE.to_owned())?;
+        if registry.installation(provider).as_ref() != Some(to) {
+            return Err(UNVERIFIED.into());
+        }
+        let c = self.components.get_mut(provider).expect("checked provider");
+        c.observed = c.active.clone();
+        c.activate();
+        Ok("Previous installation restored. Check the connection before resuming.".into())
+    }
+}
+
+#[cfg(test)]
+mod tests;

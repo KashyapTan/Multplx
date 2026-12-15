@@ -354,15 +354,10 @@ fn recorded_windows(state: &Path) -> Vec<RecordedWindow> {
         })
         .filter_map(|path| {
             let task = path.file_stem()?.to_str()?.to_owned();
-            let text = fs::read_to_string(path).ok()?;
+            let text = fs::read_to_string(&path).ok()?;
             let endpoint =
                 metadata_value(&text, "window").or_else(|| metadata_value(&text, "terminal"))?;
-            let backend = multplx_backend::facade::BackendName::parse(
-                metadata_value(&text, "backend")
-                    .as_deref()
-                    .unwrap_or("tmux"),
-            )
-            .ok()?;
+            let backend = multplx_backend::facade::backend_from_metadata(&text).ok()?;
             Some(RecordedWindow {
                 task,
                 endpoint,
@@ -394,11 +389,6 @@ fn backend_capture(window: &RecordedWindow) -> Option<(String, bool)> {
     let (bytes, native) = match window.backend {
         BackendName::Tmux => {
             let mut backend = multplx_backend::tmux::TmuxBackend::system();
-            let native = backend.native_state(&target).ok();
-            (backend.capture(&request).ok()?, native)
-        }
-        BackendName::Herdr => {
-            let mut backend = multplx_backend::herdr::HerdrBackend::system();
             let native = backend.native_state(&target).ok();
             (backend.capture(&request).ok()?, native)
         }
@@ -447,7 +437,6 @@ fn backend_agent_dead(window: &RecordedWindow) -> bool {
     };
     let state = match window.backend {
         BackendName::Tmux => multplx_backend::tmux::TmuxBackend::system().agent_state(&target),
-        BackendName::Herdr => multplx_backend::herdr::HerdrBackend::system().agent_state(&target),
         BackendName::Cmux => multplx_backend::cmux::CmuxBackend::system().agent_state(&target),
     };
     state == AgentState::Dead
@@ -485,7 +474,6 @@ fn backend_agent_alive(window: &RecordedWindow) -> bool {
                 multplx_backend::tmux::TmuxBackend::system().agent_state(&target)
             }
         }
-        BackendName::Herdr => multplx_backend::herdr::HerdrBackend::system().agent_state(&target),
         BackendName::Cmux => multplx_backend::cmux::CmuxBackend::system().agent_state(&target),
     };
     state == AgentState::Alive
@@ -984,64 +972,6 @@ fn stale_scan(source_root: &Path, state: &Path) -> Option<String> {
     None
 }
 
-fn backend_event_wait(state: &Path, poll: Duration) -> Result<Option<String>, String> {
-    let windows = recorded_windows(state)
-        .into_iter()
-        .filter(|window| {
-            window.backend == multplx_backend::facade::BackendName::Herdr && window.kind != "daemon"
-        })
-        .collect::<Vec<_>>();
-    let Some(first) = windows.first() else {
-        return Ok(None);
-    };
-    let Some(session) = first.endpoint.split(':').next() else {
-        return Ok(None);
-    };
-    let endpoints = windows
-        .iter()
-        .filter(|window| window.endpoint.split(':').next() == Some(session))
-        .map(|window| window.endpoint.clone())
-        .collect::<Vec<_>>();
-    let mut backend = multplx_backend::herdr::HerdrBackend::system();
-    let record = backend
-        .wait_transition_in_state(session, poll, state, &endpoints)
-        .map_err(|error| error.to_string())?;
-    let Some(record) = record else {
-        return Ok(None);
-    };
-    let window = format!("{session}:{}", record.pane_id);
-    let task = windows
-        .iter()
-        .find(|candidate| candidate.endpoint == window)
-        .map(|candidate| candidate.task.as_str())
-        .unwrap_or_default();
-    let last = status_line(state, task);
-    let reason = if multplx_core::classification::status_line_verb(&last) == "paused" {
-        format!(
-            "stale: {window} (native-event={}; herdr: agent {} - native event overruled declared pause, waiting on human)",
-            record.to_status, record.to_status
-        )
-    } else {
-        format!(
-            "stale: {window} (native-event={}; herdr: agent {} - waiting on human, escalated immediately, not via wedge timer)",
-            record.to_status, record.to_status
-        )
-    };
-    if append_wake(state, multplx_core::wake::WakeKind::Stale, &window, &reason)
-        && multplx_backend::herdr::commit_transition(state, session, &record).is_ok()
-    {
-        mark_status_surfaced(state, &state.join(format!("{task}.status")));
-        Ok(Some(reason))
-    } else {
-        Err("could not durably commit native transition wake".to_owned())
-    }
-}
-
-fn event_failure_state(failures: u64, maximum: u64) -> (u64, bool) {
-    let failures = failures.saturating_add(1);
-    (failures, failures >= maximum.max(1))
-}
-
 fn pending_reply_observation(state: &Path, task: &str) -> &'static str {
     use multplx_backend::facade::{BackendName, BackendTarget, NativeState, RuntimeBackend};
     let Some(window) = recorded_windows(state)
@@ -1057,7 +987,6 @@ fn pending_reply_observation(state: &Path, task: &str) -> &'static str {
     };
     let native = match window.backend {
         BackendName::Tmux => multplx_backend::tmux::TmuxBackend::system().native_state(&target),
-        BackendName::Herdr => multplx_backend::herdr::HerdrBackend::system().native_state(&target),
         BackendName::Cmux => multplx_backend::cmux::CmuxBackend::system().native_state(&target),
     };
     match native {
@@ -2089,10 +2018,13 @@ fn afk_record_read(state: &Path) -> Result<Option<AfkTerminalRecord>, String> {
         return Err("daemon terminal record is malformed; refusing to act on it".to_owned());
     }
     let valid = match fields[0] {
-        "herdr" => fields[1].contains(':') && !fields[2].is_empty(),
         "tmux" => true,
         "none" => fields[1] == "-" && fields[2] == "native",
-        _ => false,
+        _ => {
+            return Err(
+                "daemon terminal record is malformed or unsupported; refusing to act on it".into(),
+            );
+        }
     };
     if !valid {
         return Err("daemon terminal record is malformed; refusing to act on it".to_owned());
@@ -2120,27 +2052,6 @@ fn afk_terminal_absent(record: &AfkTerminalRecord) -> bool {
                 output.status.code() == Some(1)
                     && String::from_utf8_lossy(&output.stderr).contains("can't find session")
             }),
-        "herdr" => {
-            let Some((session, pane)) = record.target.split_once(':') else {
-                return false;
-            };
-            Command::new("herdr")
-                .args(["pane", "get", pane, "--session", session])
-                .env("HERDR_SESSION", session)
-                .output()
-                .ok()
-                .filter(|output| !output.status.success())
-                .and_then(|output| {
-                    [&output.stdout, &output.stderr]
-                        .into_iter()
-                        .find_map(|bytes| {
-                            let value = serde_json::from_slice::<serde_json::Value>(bytes).ok()?;
-                            value.pointer("/error/code")?.as_str().map(str::to_owned)
-                        })
-                })
-                .as_deref()
-                == Some("pane_not_found")
-        }
         _ => false,
     }
 }
@@ -2151,15 +2062,6 @@ fn afk_close_recorded(state: &Path, record: &AfkTerminalRecord) -> bool {
         "tmux" => {
             let _ = Command::new("tmux")
                 .args(["kill-session", "-t", &record.target])
-                .status();
-        }
-        "herdr" => {
-            let Some((session, pane)) = record.target.split_once(':') else {
-                return false;
-            };
-            let _ = Command::new("herdr")
-                .args(["pane", "close", pane, "--session", session])
-                .env("HERDR_SESSION", session)
                 .status();
         }
         _ => return false,
@@ -2252,112 +2154,6 @@ fn afk_launch_tmux(state: &Path, home: &Path, target: &str, source_root: &Path) 
     true
 }
 
-fn afk_herdr_output(session: &str, args: &[&str]) -> Option<std::process::Output> {
-    Command::new("herdr")
-        .args(args)
-        .args(["--session", session])
-        .env("HERDR_SESSION", session)
-        .output()
-        .ok()
-}
-
-fn afk_herdr_recover_created(session: &str, label: &str) -> Option<(String, String)> {
-    for _ in 0..20 {
-        let workspaces = afk_herdr_output(session, &["workspace", "list"])?;
-        let value = serde_json::from_slice::<serde_json::Value>(&workspaces.stdout).ok()?;
-        let matches = value
-            .pointer("/result/workspaces")?
-            .as_array()?
-            .iter()
-            .filter(|workspace| {
-                workspace.get("label").and_then(serde_json::Value::as_str) == Some(label)
-            })
-            .collect::<Vec<_>>();
-        if matches.len() == 1 {
-            let workspace = matches[0].get("workspace_id")?.as_str()?.to_owned();
-            let panes = afk_herdr_output(session, &["pane", "list", "--workspace", &workspace])?;
-            let panes = serde_json::from_slice::<serde_json::Value>(&panes.stdout).ok()?;
-            let panes = panes.pointer("/result/panes")?.as_array()?;
-            if panes.len() == 1 {
-                return Some((workspace, panes[0].get("pane_id")?.as_str()?.to_owned()));
-            }
-        } else if matches.len() > 1 {
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    None
-}
-
-fn afk_launch_herdr(state: &Path, home: &Path, target: &str, source_root: &Path) -> bool {
-    let Some((session, _)) = target.split_once(':') else {
-        return false;
-    };
-    let label = std::env::var("MX_AFK_LAUNCH_LABEL").unwrap_or_else(|_| {
-        format!(
-            "multplx-afk-service-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        )
-    });
-    let cwd = home.to_string_lossy();
-    let Some(output) = afk_herdr_output(
-        session,
-        &[
-            "workspace",
-            "create",
-            "--cwd",
-            &cwd,
-            "--label",
-            &label,
-            "--no-focus",
-        ],
-    ) else {
-        return false;
-    };
-    let parsed = serde_json::from_slice::<serde_json::Value>(&output.stdout).ok();
-    let exact = parsed.as_ref().and_then(|value| {
-        Some((
-            value
-                .pointer("/result/workspace/workspace_id")?
-                .as_str()?
-                .to_owned(),
-            value
-                .pointer("/result/root_pane/pane_id")?
-                .as_str()?
-                .to_owned(),
-        ))
-    });
-    let Some((workspace, pane)) = exact.or_else(|| afk_herdr_recover_created(session, &label))
-    else {
-        return false;
-    };
-    let record = AfkTerminalRecord {
-        backend: "herdr".to_owned(),
-        target: format!("{session}:{pane}"),
-        extra: workspace,
-    };
-    if afk_record_write(state, &record).is_err() {
-        let _ = afk_herdr_output(session, &["pane", "close", &pane]);
-        return false;
-    }
-    if !output.status.success() {
-        let _ = afk_close_recorded(state, &record);
-        return false;
-    }
-    let command = afk_launch_entry(home, target, "herdr", source_root);
-    if !afk_herdr_output(session, &["pane", "run", &pane, &command])
-        .is_some_and(|output| output.status.success())
-    {
-        let _ = afk_close_recorded(state, &record);
-        return false;
-    }
-    true
-}
-
 fn afk_launch_start_native(state: &Path, source_root: &Path) -> bool {
     if !afk_reconcile(state, source_root) {
         return false;
@@ -2393,6 +2189,12 @@ pub(crate) fn afk_launch(args: &[std::ffi::OsString], home: &Path, source_root: 
     if matches!(mode, "-h" | "--help" | "help") {
         println!("usage: mx-afk-launch.sh start|start-native|stop|reconcile");
         return 0;
+    }
+    if mode == "start"
+        && std::env::var("MX_SUPERVISOR_BACKEND").is_ok_and(|b| !b.is_empty() && b != "tmux")
+    {
+        eprintln!("mx-afk-launch: unsupported supervisor backend");
+        return 1;
     }
     let state = std::env::var_os("MX_STATE_OVERRIDE")
         .map(PathBuf::from)
@@ -2479,29 +2281,14 @@ pub(crate) fn afk_launch(args: &[std::ffi::OsString], home: &Path, source_root: 
         } else {
             let backend = std::env::var("MX_SUPERVISOR_BACKEND")
                 .ok()
-                .or_else(|| std::env::var_os("TMUX_PANE").map(|_| "tmux".to_owned()))
-                .or_else(|| {
-                    (std::env::var("HERDR_ENV").as_deref() == Ok("1")).then(|| "herdr".to_owned())
-                });
+                .or_else(|| std::env::var_os("TMUX_PANE").map(|_| "tmux".to_owned()));
             let target = std::env::var("MX_SUPERVISOR_TARGET")
                 .ok()
-                .or_else(|| std::env::var("TMUX_PANE").ok())
-                .or_else(|| {
-                    std::env::var("HERDR_PANE_ID").ok().map(|pane| {
-                        format!(
-                            "{}:{pane}",
-                            std::env::var("HERDR_SESSION").unwrap_or_else(|_| "default".to_owned())
-                        )
-                    })
-                });
+                .or_else(|| std::env::var("TMUX_PANE").ok());
             matches!(backend.as_deref(), Some("tmux"))
                 && target
                     .as_deref()
                     .is_some_and(|target| afk_launch_tmux(&state, home, target, source_root))
-                || matches!(backend.as_deref(), Some("herdr"))
-                    && target
-                        .as_deref()
-                        .is_some_and(|target| afk_launch_herdr(&state, home, target, source_root))
         }
     };
     if !success {
@@ -4100,9 +3887,6 @@ pub(crate) fn watch(_root: &Path, home: &Path, source_root: &Path) -> i32 {
     let check_concurrency = usize::try_from(environment_u64("MX_CHECK_CONCURRENCY", 4))
         .unwrap_or(4)
         .clamp(1, 32);
-    let event_failure_max = environment_u64("MX_EVENT_CAP_FAIL_MAX", 3);
-    let mut event_failures = 0;
-    let mut event_path_disabled = false;
     if !state.join(".last-heartbeat").exists() {
         let _ = fs::write(state.join(".last-heartbeat"), b"");
     }
@@ -4455,29 +4239,6 @@ pub(crate) fn watch(_root: &Path, home: &Path, source_root: &Path) -> i32 {
             let _ = fs::write(state.join(".heartbeat-streak"), format!("{}\n", streak + 1));
         }
         nudge.store(false, Ordering::SeqCst);
-        if !event_path_disabled
-            && recorded_windows(&state).iter().any(|window| {
-                window.backend == multplx_backend::facade::BackendName::Herdr
-                    && window.kind != "daemon"
-            })
-        {
-            match backend_event_wait(&state, poll) {
-                Ok(Some(reason)) => {
-                    println!("{reason}");
-                    return 0;
-                }
-                Ok(None) => {
-                    event_failures = 0;
-                    continue;
-                }
-                Err(error) => {
-                    triage_log(&state, &format!("native event wait unavailable: {error}"));
-                    let state = event_failure_state(event_failures, event_failure_max);
-                    event_failures = state.0;
-                    event_path_disabled = state.1;
-                }
-            }
-        }
         let deadline = std::time::Instant::now() + poll;
         while std::time::Instant::now() < deadline
             && !shutdown.load(Ordering::SeqCst)
@@ -4587,12 +4348,11 @@ pub(crate) fn supervise_daemon(
                     BackendName::Tmux,
                     Box::new(multplx_backend::tmux::TmuxBackend::system()),
                 ),
-                "herdr" => (
-                    BackendName::Herdr,
-                    Box::new(multplx_backend::herdr::HerdrBackend::system()),
-                ),
                 _ => return false,
             };
+        if multplx_backend::facade::reject_legacy_alias(state, &target_text).is_err() {
+            return false;
+        }
         let Ok(target) = BackendTarget::new(backend_name, target_text, None) else {
             return false;
         };
@@ -5612,9 +5372,9 @@ mod tests {
     use super::{
         ActorAbsorbClass, AuthenticatedCheck, BoundedCommandResult, CheckBatchOutcome, CycleRecord,
         PrPollSnapshot, append_cycle_record, authenticated_checks, coalesce_signals,
-        event_failure_state, parse_actor_absorb_class, publish_signal_markers,
-        record_human_merge_evidence, record_human_merge_evidence_with_head,
-        run_bounded_command_result, run_check_batch, scan_signals,
+        parse_actor_absorb_class, publish_signal_markers, record_human_merge_evidence,
+        record_human_merge_evidence_with_head, run_bounded_command_result, run_check_batch,
+        scan_signals,
     };
 
     #[test]
@@ -6166,12 +5926,13 @@ mod tests {
     }
 
     #[test]
-    fn event_failures_disable_the_fast_path_at_the_bounded_threshold() {
-        assert_eq!(event_failure_state(0, 3), (1, false));
-        assert_eq!(event_failure_state(1, 3), (2, false));
-        assert_eq!(event_failure_state(2, 3), (3, true));
-        assert_eq!(event_failure_state(u64::MAX, 3), (u64::MAX, true));
-        assert_eq!(event_failure_state(0, 0), (1, true));
+    fn legacy_window_cannot_supply_a_liveness_observation() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("legacy.meta");
+        let legacy = "backend=herdr\nwindow=lab:workspace:pane\n";
+        std::fs::write(&path, legacy).unwrap();
+        assert!(super::recorded_windows(temp.path()).is_empty());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), legacy);
     }
 
     #[test]
@@ -6493,13 +6254,13 @@ mod tests {
         let command = super::afk_launch_entry(
             home,
             "session:pane; touch /tmp/nope",
-            "herdr",
+            "tmux",
             std::path::Path::new("/tmp/source root"),
         );
         assert!(command.starts_with("exec env MX_AFK_STATE_PREPARED=1 "));
         assert!(command.contains("MX_HOME='/tmp/home with '\\'' quote'"));
         assert!(command.contains("MX_SUPERVISOR_TARGET='session:pane; touch /tmp/nope'"));
-        assert!(command.contains("MX_SUPERVISOR_BACKEND='herdr'"));
+        assert!(command.contains("MX_SUPERVISOR_BACKEND='tmux'"));
         let entry = std::env::var_os("MX_AFK_LAUNCH_ENTRY")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| std::path::PathBuf::from("/tmp/source root/bin/mx-afk-start.sh"));

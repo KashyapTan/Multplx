@@ -13,8 +13,9 @@ struct TaskFilter: Equatable, Sendable {
         guard project == nil || task.project.id == project else { return false }
         guard !term.isEmpty else { return true }
         let fields = [task.title, task.taskID, task.project.name, task.role, task.statusLabel,
-                      task.summary ?? "", task.latestChange ?? ""]
-        return fields.contains { $0.localizedCaseInsensitiveContains(term) }
+                      task.summary ?? "", task.latestChange ?? "", task.requestedModel ?? "",
+                      task.actualModel ?? "", task.provider ?? "", task.nativeTarget?.conversationID ?? ""]
+        return (fields + task.project.groupNames).contains { $0.localizedCaseInsensitiveContains(term) }
             || task.artifacts.contains { $0.matches(term) }
             || task.unavailableEvidence.contains { $0.matches(term) }
     }
@@ -172,7 +173,10 @@ struct TaskBrowser: View {
 
     private func sidebar(_ sections: TaskSections, current: PortfolioTask?, loading: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            SidebarHeading(scope: "task", visible: $sidebarVisible).frame(height: 56)
+            HStack {
+                SidebarHeading(scope: "task", visible: $sidebarVisible)
+                if !readOnly { TaskCreationButton().padding(.trailing, 12) }
+            }.frame(height: 56)
                 .padding(.bottom, 1 / displayScale)
             VStack(alignment: .leading, spacing: 8) {
                 Button { picking = true } label: {

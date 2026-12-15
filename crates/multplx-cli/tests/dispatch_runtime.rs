@@ -533,18 +533,35 @@ fn launcher_validation_and_retired_installer_refusal_are_observable() {
         "supervisor-owned launches must record their bounded route"
     );
 
-    let mut herdr_environment = environment.to_vec();
-    herdr_environment.extend([
+    let trap = temp.path().join("retired-backend");
+    executable(
+        &trap,
+        "#!/bin/sh\ntouch \"$MX_HOME/retired-called\"\nexit 99\n",
+    );
+    let mut ambient = environment.to_vec();
+    ambient.extend([
+        ("TMUX_PANE", Path::new("")),
+        ("MX_SUPERVISOR_TARGET", Path::new("")),
+        ("MX_HERDR_BIN", trap.as_path()),
+        ("HERDR_ENV", Path::new("1")),
         ("HERDR_MANAGED", Path::new("1")),
         ("HERDR_PANE_ID", Path::new("pane-2")),
         ("HERDR_SESSION", Path::new("fixture")),
     ]);
     assert!(
-        run(&home, &["launch-harness", "codex"], &herdr_environment)
+        run(&home, &["launch-harness", "codex"], &ambient)
             .status
             .success(),
-        "Herdr-owned launches must record their bounded route"
+        "retired shell markers must not prevent an independent launch"
     );
+    assert!(!home.join("retired-called").exists());
+    let connection: serde_json::Value =
+        serde_json::from_slice(&fs::read(home.join("state/workspace-connection.json")).unwrap())
+            .unwrap();
+    assert_eq!(connection["harness"], "codex");
+    assert!(connection["backend"].is_null());
+    assert!(connection["target"].is_null());
+    assert!(connection["pane"].is_null());
 
     let mut tmux_environment = environment.to_vec();
     tmux_environment.extend([

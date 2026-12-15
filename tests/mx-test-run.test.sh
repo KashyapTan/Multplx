@@ -101,7 +101,7 @@ init_changed_fixture_repo() {
     mx-maintainer-translation-contract.test.sh \
     mx-cd-pretool-check.test.sh \
     mx-daemon.test.sh \
-    mx-backend-herdr-smoke.test.sh \
+    mx-backend-retired.test.sh \
     mx-daemon-safety.test.sh \
     mx-daemon-harness-model-resolution.test.sh \
     mx-daemon-harness-reread-retry.test.sh \
@@ -109,7 +109,7 @@ init_changed_fixture_repo() {
     mx-session-start-digest-render.test.sh \
     mx-session-start-lock-bootstrap.test.sh \
     mx-session-start-process-liveness.test.sh \
-    mx-afk-pi-herdr-return-e2e.test.sh \
+    mx-pi-primary-live-e2e.test.sh \
     mx-backend.test.sh \
     mx-pr-check-security-fault-quarantine.test.sh \
     mx-pr-check-security-parser-entrypoints.test.sh \
@@ -126,7 +126,8 @@ init_changed_fixture_repo() {
     chmod +x "$repo/tests/$script"
   done
   : >"$repo/tests/lib.sh"
-  : >"$repo/tests/mx-backend-herdr-eventwait.test.py"
+  : >"$repo/tests/fixture-helper.py"
+  printf '# fixture-helper.py\n' >>"$repo/tests/mx-backend.test.sh"
   : >"$repo/bin/mx-supervisor-target-lib.sh"
   : >"$repo/bin/unmapped-source.sh"
   printf '# .claude/settings.json\n# .pi/extensions/mx-primary-turnend-guard.ts\n' \
@@ -156,7 +157,7 @@ test_changed_dependency_selection_and_unmapped_failure() {
   printf '\n' >>"$repo/Cargo.lock"
   listed=$(cd "$repo" && bin/mx-test-run.sh --list --changed --base HEAD)
   assert_contains "$listed" "tests/mx-brief.test.sh" "Cargo changes select Rust contract coverage"
-  assert_contains "$listed" "tests/mx-backend-herdr-smoke.test.sh" "Cargo changes select backend integration coverage"
+  assert_contains "$listed" "tests/mx-backend-retired.test.sh" "Cargo changes select backend integration coverage"
   git -C "$repo" add Cargo.lock
   git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm cargo-change
 
@@ -168,12 +169,12 @@ test_changed_dependency_selection_and_unmapped_failure() {
   git -C "$repo" add tests/lib.sh
   git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm helper-change
 
-  printf '\n' >>"$repo/tests/mx-backend-herdr-eventwait.test.py"
+  printf '\n' >>"$repo/tests/fixture-helper.py"
   listed=$(cd "$repo" && bin/mx-test-run.sh --list --changed --base HEAD)
-  assert_contains "$listed" "tests/mx-backend-herdr-smoke.test.sh" "eventwait test selects Herdr coverage"
-  assert_contains "$listed" "tests/mx-backend.test.sh" "eventwait test selects backend coverage"
-  git -C "$repo" add tests/mx-backend-herdr-eventwait.test.py
-  git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm eventwait-change
+  assert_contains "$listed" "tests/mx-backend-retired.test.sh" "shared fixture selects retirement coverage"
+  assert_contains "$listed" "tests/mx-backend.test.sh" "shared fixture selects backend coverage"
+  git -C "$repo" add tests/fixture-helper.py
+  git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm fixture-change
 
   printf '\n' >>"$repo/bin/mx-supervisor-target-lib.sh"
   listed=$(cd "$repo" && bin/mx-test-run.sh --list --changed --base HEAD)
@@ -331,7 +332,7 @@ test_gate_skip_accounting() {
   json="$tmp/timing.json"
   cat >"$skip_f" <<'SH'
 #!/usr/bin/env bash
-echo "skip: herdr not found"
+echo "skip: fixture missing"
 exit 0
 SH
   chmod +x "$skip_f"
@@ -359,34 +360,34 @@ test_fail_on_gate_skip_token() {
   out="$tmp/out.txt"
   cat >"$skip_f" <<'SH'
 #!/usr/bin/env bash
-echo "skip: herdr not found"
+echo "skip: fixture missing"
 exit 0
 SH
   chmod +x "$skip_f"
   set +e
-  "$RUNNER" --fail-on-gate-skip 'herdr not found' "$skip_f" >"$out" 2>"$tmp/err.txt"
+  "$RUNNER" --fail-on-gate-skip 'fixture missing' "$skip_f" >"$out" 2>"$tmp/err.txt"
   rc=$?
   set -e
-  [ "$rc" -ne 0 ] || fail "fail-on-gate-skip must make herdr-not-found a hard failure"
+  [ "$rc" -ne 0 ] || fail "fail-on-gate-skip must make missing fixture a hard failure"
   grep -q 'MX_TEST_SUMMARY total=1 failed=1' "$out" \
     || fail "summary must report failed=1 under fail-on-gate-skip: $(grep MX_TEST_SUMMARY "$out")"
   grep -q 'required gate skip token' "$tmp/err.txt" \
     || fail "runner must log the required gate skip token"
   rm -rf "$tmp"
-  pass "fail-on-gate-skip converts herdr-not-found into a hard failure"
+  pass "fail-on-gate-skip converts missing fixture into a hard failure"
 }
 
 test_exclude_family() {
   local listed
-  listed=$("$RUNNER" --list --all --exclude-family real-herdr-gated)
-  printf '%s\n' "$listed" | grep -Fq 'tests/mx-backend-herdr-smoke.test.sh' \
-    && fail "exclude-family real-herdr-gated left a real-herdr script"
+  listed=$("$RUNNER" --list --all --exclude-family backend-dispatch)
+  printf '%s\n' "$listed" | grep -Fq 'tests/mx-backend-retired.test.sh' \
+    && fail "exclude-family backend-dispatch left a backend script"
   printf '%s\n' "$listed" | grep -Fq 'tests/mx-transition-lib.test.sh' \
     || fail "exclude-family must retain pure-contract-unit scripts"
   # Explicit family mode still works; exclude of a different family is a no-op.
-  listed=$("$RUNNER" --list --family real-herdr-gated)
-  printf '%s\n' "$listed" | grep -Fq 'tests/mx-backend-herdr-smoke.test.sh' \
-    || fail "family real-herdr-gated must list smoke test"
+  listed=$("$RUNNER" --list --family backend-dispatch)
+  printf '%s\n' "$listed" | grep -Fq 'tests/mx-backend-retired.test.sh' \
+    || fail "family backend-dispatch must list smoke test"
   pass "exclude-family drops the named primary family after selection"
 }
 
@@ -411,17 +412,13 @@ test_ci_and_docs_call_the_owner() {
     || fail "CI portable serial must invoke --lane portable-serial"
   grep -Fq 'target/release/mx test-run --check-coverage' "$CI" \
     || fail "CI must run the coverage guard"
-  grep -Fq 'tests-herdr:' "$CI" \
-    || fail "CI must define the required tests-herdr job"
-  grep -Fq 'target/release/mx test-run --family real-herdr-gated' "$CI" \
-    || fail "Herdr CI job must run the real-herdr-gated family via mx-test-run"
-  grep -Fq -- "--fail-on-gate-skip 'herdr not found'" "$CI" \
-    || fail "Herdr CI job must fail on herdr-not-found skips"
-  grep -Fq 'target/release/mx install-herdr' "$CI" \
-    || fail "Herdr CI job must install via the Rust binary"
-  if grep -Fq 'install-treehouse' "$CI"; then fail "CI still installs the retired worktree provider"; fi
-  grep -Fq 'target/release/mx herdr-ci-cleanup' "$CI" \
-    || fail "Herdr CI job must use Rust-owned bounded lab cleanup"
+  grep -Fq 'bash crates/multplx-host/tests/host_e2e.sh' "$CI" \
+    || fail "CI must exercise private host ownership with real child processes"
+  grep -Fq "grep -Fx 'MX_HOST_E2E ok'" "$CI" \
+    || fail "CI must require the complete host proof"
+  grep -Fq './macos/test-bundle.sh --swift-tests' "$CI" \
+    || fail "CI must verify the signed private helper and transport"
+  if grep -Eqi 'install-treehouse|herdr' "$CI"; then fail "CI invokes a retired backend or installer"; fi
   grep -Fq 'tests-timing-aggregate:' "$CI" \
     || fail "CI must aggregate per-lane timing artifacts"
   for budget in rust-coverage:30 tests-portable-parallel-1:15 tests-portable-parallel-2:15 tests-portable-serial:20; do
@@ -462,28 +459,24 @@ test_ci_and_docs_call_the_owner() {
 }
 
 test_portable_shard_union_and_coverage_guard() {
-  local s1 s2 serial herdr all_count union_count overlap out
+  local s1 s2 serial all_count union_count overlap out
   s1=$("$RUNNER" --list --lane portable-parallel-1)
   s2=$("$RUNNER" --list --lane portable-parallel-2)
   serial=$("$RUNNER" --list --lane portable-serial)
-  herdr=$("$RUNNER" --list --family real-herdr-gated)
   [ -n "$s1" ] && [ -n "$s2" ] || fail "portable parallel shards must be non-empty"
   # Shards disjoint.
   overlap=$(comm -12 <(printf '%s\n' "$s1" | LC_ALL=C sort) <(printf '%s\n' "$s2" | LC_ALL=C sort) || true)
   [ -z "$overlap" ] || fail "portable parallel shards overlap: $overlap"
-  # No herdr in portable lanes.
-  printf '%s\n' "$s1" "$s2" "$serial" | grep -Fq 'tests/mx-backend-herdr-smoke.test.sh' \
-    && fail "portable lanes must not include real-herdr-gated smoke"
-  printf '%s\n' "$herdr" | grep -Fq 'tests/mx-backend-herdr-smoke.test.sh' \
-    || fail "herdr family must include smoke"
+  printf '%s\n' "$s1" "$s2" | grep -Fxq 'tests/mx-backend-retired.test.sh' \
+    || fail "portable lanes must include retired backend rejection"
   out=$("$RUNNER" --check-coverage)
   assert_contains "$out" "MX_TEST_COVERAGE ok" "coverage guard success marker"
   all_count=$("$RUNNER" --list --all | wc -l | tr -d ' ')
-  union_count=$(printf '%s\n' "$s1" "$s2" "$serial" "$herdr" | LC_ALL=C sort -u | wc -l | tr -d ' ')
+  union_count=$(printf '%s\n' "$s1" "$s2" "$serial" | LC_ALL=C sort -u | wc -l | tr -d ' ')
   [ "$union_count" = "$all_count" ] \
     || fail "union of lanes ($union_count) must equal --all ($all_count)"
-  # No duplicates across the four partitions.
-  [ "$(printf '%s\n' "$s1" "$s2" "$serial" "$herdr" | LC_ALL=C sort | uniq -d | wc -l | tr -d ' ')" = "0" ] \
+  # No duplicates across the three partitions.
+  [ "$(printf '%s\n' "$s1" "$s2" "$serial" | LC_ALL=C sort | uniq -d | wc -l | tr -d ' ')" = "0" ] \
     || fail "lanes must not duplicate scripts"
   pass "portable shard union, disjointness, and coverage guard hold"
 }
@@ -536,8 +529,8 @@ test_resource_manifest_is_exact_and_unknown_fails_closed() {
   resources_count=$(printf '%s\n' "$listed" | wc -l | tr -d ' ')
   [ "$resources_count" = "$all_count" ] \
     || fail "resource manifest count $resources_count does not match inventory $all_count"
-  printf '%s\n' "$listed" | grep -Fxq $'tests/mx-backend-herdr-presentation-e2e.test.sh\therdr-session' \
-    || fail "real Herdr presentation resource declaration missing"
+  printf '%s\n' "$listed" | grep -Fxq $'tests/mx-backend-autodetect-smoke.test.sh\ttmux-server' \
+    || fail "backend auto-detection must own its server resource"
   printf '%s\n' "$listed" | grep -Fxq $'tests/mx-test-run.test.sh\tglobal' \
     || fail "runner self-contract must be globally exclusive"
 
@@ -657,12 +650,12 @@ SH
 
   cat >"$repo/$d" <<'SH'
 #!/usr/bin/env bash
-echo "skip: herdr not found" >&2
+echo "skip: fixture missing" >&2
 exit 0
 SH
   chmod +x "$repo/$d"
   set +e
-  "$runner" --jobs 2 --fail-on-gate-skip 'herdr not found' "$d" >"$tmp/out5" 2>"$tmp/err5"
+  "$runner" --jobs 2 --fail-on-gate-skip 'fixture missing' "$d" >"$tmp/out5" 2>"$tmp/err5"
   rc=$?
   set -e
   [ "$rc" -ne 0 ] || { rm -rf "$tmp"; fail "parallel stderr gate skip must hard-fail"; }

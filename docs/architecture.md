@@ -1,8 +1,27 @@
 # Architecture
 
-How the orchestrator works, in depth.
+## Native Mac workspace
 
-The [README](../README.md) carries the high-level diagram and a short synopsis.
+The [Mac app](mac-app.md) communicates with its private Rust host through a versioned protocol.
+One writer owns the root and verifies each assignment and provider execution before applying effects.
+Foreground connections use private pipes.
+A verified background service can relay the same requests.
+An unavailable owner leaves writes unavailable.
+The selected agent's current binding includes the owner, conversation, attempt, generation, revision and live execution.
+A durable receipt acknowledges a request without claiming provider completion.
+After disconnection the app refreshes the snapshot and preserves uncertain submissions.
+
+The host supplies a private role-specific digest alongside the first request.
+Tools are scoped to that role and assignment.
+The private resource tree supplies enabled guidance and workflow templates.
+The app does not run the CLI bootstrap, inspect terminal panes or send a second startup message.
+See [verification boundaries](verification/runtime-backends.md#native-mac-app).
+
+## Command-line architecture
+
+The following script, launcher, session and dashboard sections describe the separate CLI installation.
+
+The [README](../README.md) introduces the two entry points.
 The [documentation index](README.md) provides audience-specific reading paths.
 This document expands every part of it.
 The lean operating target is maintained in the [operating contract](../AGENTS.md); this is the human-facing companion.
@@ -20,7 +39,6 @@ The exact maintainer-override state machine plugs into the session-lock primitiv
 The [scoped coordinator reference](scoped-coordinators.md) describes domain assignments, canonical parent routes and mechanical outcome relay.
 Coordinator summaries supplement original task facts; each home retains its own inbox consumption boundary.
 Portion 04 makes `multplx-backend` the typed owner of the runtime-backend interface, bounded subprocess transport, tmux adapter, selector resolution, and sub-agent-state reconciliation.
-Portion 05 adds the typed Herdr runtime, bounded AF_UNIX event and workspace-move transports, presentation journals and focus safety, restored-shell cleanup, isolated lab and CI cleanup, and pinned installer verification.
 Portion 06 adds the typed cmux runtime, harness detection and primary launch, configured concurrency headroom and durable dispatch queue.
 Portion 07 adds typed task and persistent-sub-agent lifecycle state machines behind the stable lifecycle entry points.
 Portion 08 makes Rust the production entry owner for supervision, watcher, wake, hook, reporting, and away-mode paths.
@@ -78,7 +96,7 @@ The wrapper owns the closed sub-agent-writable vocabulary `working|paused|blocke
 Claude and Codex receive session-scoped MCP configuration from `mx-spawn.sh`; Cursor and Pi use the wrapper because no project-scoped MCP registration contract is verified for them.
 The MCP adapter delegates every accepted call to the wrapper, so validation and append behavior have one owner.
 After a successful durable append, `mx-report` may send a payload-free `USR1` nudge to the live watcher only when the PID and PID identity advertised by that home's singleton lock still match.
-The signal interrupts the watcher's ordinary terminal poll wait and causes the same scan loop to run early; native Herdr event waits remain bounded and unchanged.
+The signal interrupts the ordinary CLI watcher wait and causes the same scan loop to run early.
 Missing, stale, disabled, or undeliverable nudges are silent, and the durable event plus the normal `MX_POLL` cycle remain authoritative.
 This is a latency optimization over the existing reconstructable disk state, not a status-ingest daemon, socket, or second supervision path.
 `bin/mx-actor-state.sh <id>` is the cheap current-state read for an actionable heartbeat review: it attributes a deep-review run, active or terminal, only when it matches the sub-agent's branch and current code identity, and retains that run-step across a closed pane unless a stronger native runtime verdict is present.
@@ -87,8 +105,6 @@ Native runtime evidence outranks an attributed deep-review run, which in turn ou
 When no native verdict or matching run exists, a schema-valid status event whose verb maps to a recognized run-state outranks the pane busy-signature; a dead pane without stronger evidence reports unknown instead of trusting a stale log.
 Decision-only events such as `resolved` never become current state or leak their prose into the current-state detail.
 In that status-log fallback, a declared external wait reports the distinct `paused` state with its reason.
-For Herdr, exact `working`, `blocked`, and `done` levels contribute native verdicts, while `idle` is not treated as task-progress evidence because it can occur between tool calls or while a foreground process continues.
-Herdr `idle` and unknown levels therefore leave the lower report and rendered busy-signature tiers available.
 For whole-system read-only review, the Rust-default `bin/mx-system-snapshot.sh --json` entry emits schema `mx-system-snapshot.v1` from the backlog, task metadata, current sub-agent state, endpoint probes, PR/report pointers, researcher reports, bounded current summaries from registered persistent-sub-agent homes, and persistent-sub-agent return-channel guidance.
 The native Rust `bin/mx-system-view.sh` path parses that JSON into its typed snapshot model and renders it as Markdown for humans, while `bin/mx-status-snapshot.sh` provides the bounded catchup projection, so both views consume one structured contract instead of reparsing raw system files.
 `multplx-cli::system_snapshot` and the typed snapshot model own the exact JSON schema.
@@ -167,11 +183,12 @@ Terminal verbs remain maintainer-relevant, while a nonterminal progress verb can
 The always-on watcher also uses that library's absorb classification on no-verb signals and first-sighting stale panes before status-log terminality is trusted, while the service daemon maintains distinct wedge and declared-pause recheck cadences.
 In away mode, seen-status dedupe does not clear possible-wedge aging for nonterminal progress, so housekeeping still re-escalates an unchanged idle pane at the configured bound.
 The service daemon escalates maintainer-relevant events, plus a bounded recheck for a declared pause that remains idle, as one batched, single-line digest using the canonical `away-supervisor` kind from `multplx-domain::operational_input` so the orchestrator can distinguish it structurally from real messages.
-Its supervisor injection path supports tmux and herdr panes, with `MX_SUPERVISOR_BACKEND` and `MX_SUPERVISOR_TARGET` resolved independently from the task-spawn backend.
-Pane existence, busy checks, composer checks, capture, and verified submit route through `bin/mx-backend.sh`: tmux keeps the same submit core used by the tmux send backend, while herdr uses native busy state, native agent-state submit confirmation on idle baselines, and its ANSI-aware structural composer classifier for pending-input guards and submit fallback.
-The tmux submit core (shared `mx_tmux_submit_enter_core`) treats a busy pane + retries-exhausted + composer-still-pending as a queued Enter (some harness TUIs accept Enter mid-turn and queue it for after the turn without clearing the composer), reported as `empty` so the service daemon and `mx-send` do not re-send; an idle pane keeps the `pending` verdict as a genuine swallow. The same busy-queue case is a known gap on the herdr adapter and is recorded in `docs/herdr-backend.md` rather than patched here.
-Composer-content classification has one shared owner, `bin/mx-composer-lib.sh`, used by tmux, herdr, and cmux after each adapter performs its own capture and composer-row recognition.
-The service daemon injects only into an affirmatively `empty` composer, so both `pending` and `unknown` defer and a bare dead-shell prompt cannot receive an escalation; the current boundary is in [Composer and injection safety](herdr-backend.md#composer-and-injection-safety).
+The CLI away-mode supervisor targets a tmux pane independently of the worker backend.
+Pane checks, capture and verified submission use the shared tmux backend.
+If a busy pane still has pending text after submission retries, the CLI treats Enter as queued to avoid resending.
+An idle pane with pending text still requires attention.
+The tmux and cmux adapters share the composer classifier in `bin/mx-composer-lib.sh`.
+The supervisor only sends into a confirmed empty composer.
 Unsupported supervisor backends refuse when the service daemon starts.
 Stalled escalation delivery writes `state/.subsuper-inject-wedged` and attempts a configured backend-independent active alert after `MX_MAX_DEFER_SECS` instead of silently deferring forever.
 On an unmarked return, `multplx-cli::supervision` owns ordered shutdown, durable catch-up evidence, and the fail-closed gate entered through `bin/mx-afk-return.sh` that keeps ordinary work behind every live orchestrator-actionable blocker.
@@ -182,25 +199,21 @@ On an unmarked return, `multplx-cli::supervision` owns ordered shutdown, durable
 The runtime backend is the session-provider layer below the orchestrator's scripts.
 It owns task endpoint creation at the allocated path, bounded capture, text/key sends, current-path observations, live-window fallback lookup, agent-process liveness probes where verified, and endpoint teardown.
 The Rust CLI and `multplx-backend` centralize backend selection, `state/<id>.meta` handling, target resolution, and operation dispatch.
-The public `bin/mx-backend.sh` and backend-specific shell filenames retain only transport or sourced compatibility surfaces; tmux is the verified reference backend ([`docs/tmux-backend.md`](tmux-backend.md)), while Herdr and cmux remain experimental.
-New spawns select a backend from `--backend`, then `MX_BACKEND`, then local `config/backend`, then runtime auto-detection from `$TMUX`, `HERDR_ENV=1`, or cmux runtime signals, then default `tmux`.
-Runtime auto-detection is innermost-first: `$TMUX` wins over `HERDR_ENV=1`, which wins over cmux's primary `CMUX_WORKSPACE_ID` marker and documented fallback signals; auto-detected herdr or cmux prints a one-time opt-out notice, and auto-detected tmux stays silent.
+The CLI uses [tmux](tmux-backend.md) by default and supports experimental [cmux](cmux-backend.md).
+An explicit backend option takes precedence over `MX_BACKEND`, local `config/backend` and runtime detection.
+Detection checks tmux before cmux and defaults to tmux when neither is detected.
 Unknown backend names fail loudly.
 For compatibility, default tmux tasks do not write `backend=tmux`; every reader treats a missing `backend=` field as `tmux`.
-The Rust watcher entered through `mx-watch.sh` polls each window's backend for a busy state: tmux and cmux have no native primitive and report unknown, preserving pane-tail-regex detection unchanged; Herdr's `agent.get` semantic state (working/idle/done/blocked) is consulted first for stale detection, with unknown native states falling back to the same regex.
+The command-line watcher uses rendered pane signatures when the provider has no native busy state.
 That poll loop is the default event source for backends with no native push events, so this stays an extraction of the abstraction rather than a watcher rewrite.
-For capable Herdr sessions, the same watcher replaces its terminal sleep with a bounded native event wait that immediately surfaces `blocked`; [Push events and polling fallback](herdr-backend.md#push-events-and-polling-fallback) owns the current mechanism and capability gates, while [runtime backend verification](verification/runtime-backends.md#native-blocked-event) owns the active evidence.
-The deeper session-start agent-process liveness probe is separate from that busy-state poll: tmux and Herdr have verified classifiers for persistent-sub-agent recovery, and cmux does not support persistent-sub-agent spawns.
-Herdr is experimental and can be selected explicitly or by runtime auto-detection: the built-in Git lifecycle supplies its worktrees, [`herdr-backend.md`](herdr-backend.md) owns current setup and safety limits, and [`verification/runtime-backends.md`](verification/runtime-backends.md#herdr) owns active empirical evidence.
-Herdr's durable default container shape is workspace-per-home plus tab-per-task: the primary home uses workspace label `primary`, standing-agent homes use `agent-<agent-id>`, and recovery/list-live scopes to the current `MX_HOME`'s workspace.
-Its optional default-off presentation projection may place one clean new task in a disposable workspace without changing endpoint authority or lifecycle ownership; [Optional presentation spaces](herdr-backend.md#optional-presentation-spaces) owns that conditional design and its narrow home-local restored-shell cleanup at locked session start.
+Persistent worker recovery checks process liveness separately on tmux.
 cmux is experimental, GUI-first, macOS-only, and can be selected explicitly or by runtime auto-detection from its primary `CMUX_WORKSPACE_ID` marker plus documented fallback signals: the built-in Git lifecycle supplies its worktrees, [`cmux-backend.md`](cmux-backend.md) owns current setup and limits, and [`verification/runtime-backends.md`](verification/runtime-backends.md#cmux) owns active source and live evidence.
 cmux's container shape is one workspace per task with one surface, no per-home container split; workspace titles are scoped by the active home label plus a short hash of the resolved `MX_ROOT` path, and `--persistent` spawns (including the historical `--daemon` alias) are refused.
 Codex App support is recorded in `docs/codex-app-backend.md`; it is not selectable as a runtime backend.
 
 ## Worktrees, not branches in your checkout
 
-Sub-agents never intentionally touch your project clone; the [built-in worktree owner](worktrees.md) acquires isolated Git worktrees before creating tmux, Herdr, or cmux task sessions.
+The [built-in worktree owner](worktrees.md) acquires isolated Git worktrees before creating tmux or cmux task sessions.
 The resource owner records exact project, base, path, attempt and lease generation before endpoint launch.
 For implementation and research work, `mx-spawn.sh` refuses to launch unless the resolved task path is a real git worktree root that is distinct from the project primary checkout.
 
@@ -266,7 +279,6 @@ Persistent implementers launch at a separate exact-base project allocation using
 `mx-home-seed.sh` provisions a private home, remembers selected project checkouts, copies the charter to `data/charter.md`, and `mx spawn --persistent` launches it through the common session-provider and report path; `--daemon` remains a compatibility alias.
 A deliberate `--no-projects` seed creates a project-less home; later project work receives isolated allocations from its explicitly selected repository.
 The signal cannot be mixed with project names or omitted accidentally, and a populated home cannot be converted in place; the full seed contract is in [configuration.md](configuration.md#persistent-sub-agent-routes-datadaemonsmd).
-On the herdr backend, a persistent-sub-agent launch lands in that sub-agent home's labeled workspace, and child sub-agents spawned from that home land in the same workspace.
 When seeded with `-`, a private home has a durable identity and reservation that survives zero live processes.
 See [worktrees](worktrees.md) for allocation, retention and retirement mechanics.
 Retirement archives private home material through its exact lease; deliberate Git-backed homes remain retained in place.
@@ -350,8 +362,7 @@ The update command owns mechanics; the optional [updatemultplx reference](../.ag
 
 ## Restart-proof
 
-System state lives in each task's session-provider backend (tmux by hard default, herdr or cmux when selected or auto-detected), private `state/<id>.gate/` deep-review records, status event logs, local markdown under `data/` including `data/maintainer.md`, `data/maintainer-shared.md`, and `data/learnings.md`, and persistent-sub-agent homes.
-For herdr, respawning after a server-restored layout closes and replaces confirmed no-agent or dead task-tab husks instead of requiring manual tab cleanup.
+System state lives in each task's session-provider backend (tmux by default, cmux when selected or auto-detected), private `state/<id>.gate/` deep-review records, status event logs, local markdown under `data/` including `data/maintainer.md`, `data/maintainer-shared.md`, and `data/learnings.md`, and persistent-sub-agent homes.
 At session start, confirmed-dead persistent-sub-agent endpoints are closed and relaunched through the same compatibility spawn path, while ambiguous liveness reads are left untouched to avoid duplicate supervisors.
 Use `/stow` before an intentional reset when the conversation may hold durable knowledge that has not yet been written to disk; after that, the next orchestrator session can reconcile and carry on.
 

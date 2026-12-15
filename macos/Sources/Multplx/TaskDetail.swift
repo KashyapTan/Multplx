@@ -14,16 +14,16 @@ struct TaskDetail: View {
     var body: some View {
         let attention = snapshot.attention.filter { $0.taskKey == task.id }
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 26) {
+            LazyVStack(alignment: .leading, spacing: 20) {
                 header
                 ForEach(attention) { notice($0) }
                 if let summary = task.summary, summary != task.title, summary != task.latestChange, !summary.isEmpty {
-                    Text(summary).textSelection(.enabled)
+                    AgentDisclosure(text: summary, subject: "details")
                 }
                 if let change = task.latestChange, change != task.title, !change.isEmpty {
                     VStack(alignment: .leading, spacing: 11) {
                         sectionTitle("Latest update")
-                        Text(change).textSelection(.enabled)
+                        AgentDisclosure(text: change, subject: "update")
                     }
                 }
                 ForEach(task.dependencies.filter(\.blocking)) { dependency in
@@ -40,8 +40,11 @@ struct TaskDetail: View {
                 if let url = task.reviewURL, !attention.contains(where: { $0.url == url }) {
                     reviewLink(url)
                 }
+                if let agent = task.nativeAgent {
+                    AgentInspection(agent: agent, snapshot: snapshot, readOnly: readOnly, showsTaskContext: false)
+                }
                 artifacts
-                recordedState
+                if task.nativeAgent == nil { recordedState }
             }
             .lineSpacing(4)
             .font(.system(size: 15))
@@ -58,17 +61,19 @@ struct TaskDetail: View {
                 let projectName = task.project.label(in: snapshot.projects)
                 Text(verbatim: projectName).lineLimit(1).truncationMode(.middle).help(projectName)
                 if let path = task.project.path { WorkspacePathButton(path: path, actionLabel: "Copy project path") }
-                Text("/").foregroundStyle(AstraStyle.muted)
-                Text(task.taskID).foregroundStyle(AstraStyle.muted).lineLimit(1)
-                    .truncationMode(.middle).help(task.taskID).textSelection(.enabled)
+                if task.nativeAgent == nil || snapshot.tasks.contains(where: { $0.title == task.title && $0.id != task.id }) {
+                    Text("/").foregroundStyle(AstraStyle.muted)
+                    Text(verbatim: task.taskID).foregroundStyle(AstraStyle.muted).lineLimit(1)
+                        .truncationMode(.middle).help(task.taskID).textSelection(.enabled)
+                }
                 Spacer()
                 HStack(spacing: 2) {
                     WorkspaceToolbarButton(symbol: "message-square", label: "Message agent",
-                        help: task.chatRoute == nil ? "No verified message route" : nil) {
+                        help: !task.canMessage ? "No verified message route" : nil) {
                         message(GraphComposeRequest(mode: .message, recipient: .managedTask(task),
                             title: task.title, symbol: "bubble.left"))
                     }
-                    .disabled(readOnly || task.chatRoute == nil)
+                    .disabled(readOnly || !task.canMessage)
                     .accessibilityIdentifier("task-message-agent")
                     WorkspaceToolbarButton(symbol: "workflow", label: "View agent") { showAgent(task.id) }
                         .accessibilityIdentifier("task-view-agent")
@@ -98,7 +103,7 @@ struct TaskDetail: View {
                 Text(item.kind == .question ? "Your answer is needed" : "Pull request")
                     .font(.system(size: 14, weight: .semibold))
             }
-            Text(item.text).textSelection(.enabled)
+            AgentDisclosure(text: item.text, subject: item.kind == .question ? "question" : "details")
             if item.kind == .question {
                 Button { reply(item) } label: {
                     HStack { AstraIcon("reply"); Text("Answer in conversation") }
@@ -136,6 +141,7 @@ struct TaskDetail: View {
                         ForEach(task.unavailableEvidence) { file in
                             HStack {
                                 Text(verbatim: file.displayTitle)
+                                Text(file.kind)
                                 if let path = file.sourcePath { WorkspacePathButton(path: path, actionLabel: "Copy artifact path") }
                             }
                         }
@@ -193,7 +199,6 @@ struct ReplySheet: View {
     let item: PortfolioAttention
     let answer: (PortfolioAttention, String) async throws -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var consoleDraft: ConsoleDraft?
     @State private var text = ""
     @State private var failure: String?
     @State private var sending = false
@@ -220,13 +225,12 @@ struct ReplySheet: View {
                 if sending { WorkspaceLoading("Sending answer…") }
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(sending)
                     .buttonStyle(AstraButtonStyle())
-                Button("Send to orchestrator") {
+                Button("Send answer") {
                     sending = true
                     Task {
                         defer { sending = false }
                         do { try await answer(item, text); dismiss() }
                         catch {
-                            consoleDraft = error as? ConsoleDraft
                             failure = error.localizedDescription
                         }
                     }
@@ -236,6 +240,6 @@ struct ReplySheet: View {
             }
         }
         .font(.system(size: 15)).padding(24).readerFrame().background(AstraStyle.base)
-        .interactiveDismissDisabled(sending).consoleDraft($consoleDraft)
+        .interactiveDismissDisabled(sending)
     }
 }

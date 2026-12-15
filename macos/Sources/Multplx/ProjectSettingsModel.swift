@@ -1,54 +1,19 @@
 import Foundation
+import Observation
 
-struct RegisteredProjects: Decodable, Sendable {
-    struct Project: Decodable, Identifiable, Sendable {
-        struct Checkout: Decodable, Identifiable, Sendable {
-            let checkoutId: String
-            let canonicalPath: String
-            var id: String { checkoutId }
-        }
-        let projectId: String
-        let displayName: String
-        let aliases: [String]
-        let checkouts: [Checkout]
-        var id: String { projectId }
-
-        func matches(_ query: String) -> Bool {
-            query.isEmpty || ([displayName] + aliases + checkouts.map(\.canonicalPath))
-                .contains { $0.localizedCaseInsensitiveContains(query) }
-        }
-    }
-    struct Group: Decodable, Identifiable, Sendable {
-        let name: String
-        let checkoutIds: [String]
-        var id: String { name }
-    }
-    let projects: [Project]
-    let groups: [Group]?
-
-    static func load(home: URL, arguments: [String], environment: [String: String]) async throws -> Self {
-        var environment = environment
-        environment["MX_HOME"] = home.path
-        let executable = try PortfolioRuntime.defaultExecutable(environment: environment)
-        func run(_ args: [String]) async throws -> Data {
-            let result = try await WorkspaceCommand.run(executable, ["project"] + args, environment: environment,
-                timeout: .seconds(30), timeoutMessage: "The project command timed out. Refresh before retrying.")
-            guard result.status == 0 else {
-                throw WorkspaceFailure(result.diagnostic.isEmpty ? "Could not update projects." : result.diagnostic)
-            }
-            return result.output
-        }
-        if arguments.first == "register" { _ = try await run(arguments) }
-        let data = try await run(arguments.first == "group" ? arguments : ["list"])
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        return try decoder.decode(Self.self, from: data)
-    }
+struct ProjectRegistration: Encodable, Sendable {
+    let target: NativeTarget
+    let path: String
 }
 
 @MainActor @Observable final class ProjectSettingsModel {
     enum Edit: Equatable {
-        case register, create, rename(String), delete(String), remove(String, String, String)
+        case register, create
+        case rename(NativeProjectGroup), delete(NativeProjectGroup)
+        case remove(NativeProjectGroup, NativeProject)
+        case alias(NativeProject), locate(NativeProject)
+        case author(NativeProject), clearAuthor(NativeProject)
+
         var title: String {
             switch self {
             case .register: "Register"
@@ -56,96 +21,228 @@ struct RegisteredProjects: Decodable, Sendable {
             case .rename: "Rename"
             case .delete: "Delete group"
             case .remove: "Remove from group"
+            case .alias: "Save alias"
+            case .locate: "Update location"
+            case .author: "Save author"
+            case .clearAuthor: "Clear author"
+            }
+        }
+
+        var pathEntry: Bool {
+            switch self {
+            case .register, .locate: true
+            default: false
             }
         }
     }
 
-    private let environment: [String: String]
-    private var loadedHome: URL?
-    private(set) var catalog: RegisteredProjects?
+    private struct ProjectAction: Encodable, Sendable {
+        let target: NativeTarget
+        let projectID: String
+        var name: String?
+        var path: String?
+        var email: String?
+    }
+
+    private struct GroupAction: Encodable, Sendable {
+        let target: NativeTarget
+        var groupID: String?
+        var name: String?
+    }
+
+    private struct Membership: Encodable, Sendable {
+        let target: NativeTarget
+        let groupID, projectID: String
+        let member: Bool
+    }
+
+    private var host: NativeHostStore?
+    private var editTarget: NativeTarget?
     private(set) var busy = false
     private(set) var error: String?
-    var edit: Edit?
+    private(set) var notice: String?
+    private(set) var edit: Edit?
     var input = ""
+    var email = ""
+    var groupsExpanded = false {
+        didSet { if !groupsExpanded { selection = nil } }
+    }
     var selection: String?
     var search = ""
 
-    init(environment: [String: String] = PortfolioRuntime.environment) { self.environment = environment }
-    var groups: [RegisteredProjects.Group] { catalog?.groups ?? [] }
-    var selected: RegisteredProjects.Group? { groups.first { $0.name == selection } }
-    var visibleProjects: [RegisteredProjects.Project] {
-        let members = Set(selected?.checkoutIds ?? [])
-        return (catalog?.projects ?? []).filter { $0.matches(search) }.sorted { first, second in
-            let firstMember = first.checkouts.contains { members.contains($0.id) }
-            let secondMember = second.checkouts.contains { members.contains($0.id) }
-            if firstMember != secondMember { return firstMember }
-            return first.displayName.localizedStandardCompare(second.displayName) == .orderedAscending
+    init(environment _: [String: String] = [:]) {}
+
+    var catalog: NativeHostSnapshot? { host?.snapshot }
+    var groups: [NativeProjectGroup] { catalog?.groups ?? [] }
+    var selected: NativeProjectGroup? { groups.first { $0.id == selection } }
+    var target: NativeTarget? {
+        guard host?.isReady == true, let main = catalog?.main, !main.archived else { return nil }
+        return main.target
+    }
+    var connectionIssue: String? {
+        guard let host else { return "Connect a workspace to manage projects." }
+        return host.problem?.message ?? (target == nil ? "Projects are read-only until the workspace reconnects." : nil)
+    }
+
+    var visibleProjects: [NativeProject] {
+        let members = Set(selected?.projectIDs ?? [])
+        return (catalog?.projects ?? []).filter { project in
+            search.isEmpty || project.id == search || [project.name, project.path].contains { $0.localizedCaseInsensitiveContains(search) }
+        }.sorted { first, second in
+            if members.contains(first.id) != members.contains(second.id) { return members.contains(first.id) }
+            let order = first.name.localizedStandardCompare(second.name)
+            return order == .orderedSame ? first.id < second.id : order == .orderedAscending
         }
     }
 
-    func checkoutName(_ project: RegisteredProjects.Project, _ checkout: RegisteredProjects.Project.Checkout) -> String {
+    func checkoutName(_ project: NativeProject) -> String {
+        let name = WorkspaceLocation.label(project.name)
         let duplicate = catalog?.projects.contains {
-            $0.id != project.id && $0.displayName == project.displayName
+            $0.id != project.id && WorkspaceLocation.label($0.name) == name
         } == true
-        let name = WorkspaceLocation.label(project.displayName)
-        if project.checkouts.count > 1 {
-            let leaf = WorkspaceLocation.label(checkout.canonicalPath)
-            return WorkspaceLocation.distinguish(leaf == name ? name : name + " · " + leaf, id: checkout.id)
-        }
         return duplicate ? WorkspaceLocation.distinguish(name, id: project.id) : name
+    }
+
+    func bind(home: URL?, host: NativeHostStore) {
+        let next = home?.path == host.home.path ? host : nil
+        if next !== self.host {
+            self.host = next
+            groupsExpanded = false
+            search = ""
+            begin(nil)
+        }
+    }
+
+    func refresh() async {
+        guard !busy, let host else { return }
+        busy = true
+        defer { busy = false }
+        await host.refresh()
+        guard host === self.host else { return }
+        if selected == nil { selection = nil }
+        error = nil
+        notice = nil
     }
 
     func begin(_ edit: Edit?) {
         self.edit = edit
+        editTarget = edit == nil ? nil : target
         error = nil
-        if case .rename(let name) = edit { input = name } else { input = "" }
+        notice = nil
+        email = ""
+        switch edit {
+        case .rename(let group): input = group.name
+        case .alias(let project): input = project.name
+        default: input = ""
+        }
     }
 
-    func submit(home: URL?) async {
+    // A pending confirmation stays bound to the exact group, member, and
+    // conversation that the user saw, even when a new snapshot arrives.
+    var needsReview: Bool { edit != nil && (editTarget != target || !matchesCurrentCatalog) }
+
+    private var matchesCurrentCatalog: Bool {
+        switch edit {
+        case .rename(let group), .delete(let group): groups.contains(group)
+        case .remove(let group, let project): groups.contains(group) && catalog?.projects.contains(project) == true
+        case .alias(let project), .locate(let project), .author(let project), .clearAuthor(let project):
+            catalog?.projects.contains(project) == true
+        default: true
+        }
+    }
+
+    func reviewChanges() {
+        guard matchesCurrentCatalog else {
+            error = "The project or group changed. Cancel and review the latest details before continuing."
+            return
+        }
+        editTarget = target
+        error = nil
+    }
+
+    func submit() async {
+        guard !busy, let edit else { return }
+        guard let target = editTarget, !needsReview else {
+            error = "The workspace changed. Review your edit before continuing."
+            return
+        }
+        if edit.pathEntry && !input.hasPrefix("/") {
+            error = "Choose a local Git folder or enter its absolute path."
+            return
+        }
         let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
         switch edit {
         case .register:
-            guard input.hasPrefix("/") else { error = "Choose a local Git folder or enter its absolute path."; return }
-            await run(home: home, arguments: ["register", input])
-        case .create: await run(home: home, arguments: ["group", "create", value], selecting: value)
-        case .rename(let name): await run(home: home, arguments: ["group", "rename", name, value], selecting: value)
-        case .delete(let name): await run(home: home, arguments: ["group", "delete", name])
-        case .remove(let name, let id, _): await run(home: home, arguments: ["group", "remove", name, id])
-        case nil: return
+            await perform("add_project", ProjectRegistration(target: target, path: input), target: target)
+        case .create:
+            await perform("create_group", GroupAction(target: target, name: value), target: target)
+        case .rename(let group):
+            await perform("rename_group", GroupAction(target: target, groupID: group.id, name: value), target: target)
+        case .delete(let group):
+            await perform("delete_group", GroupAction(target: target, groupID: group.id), target: target)
+        case .remove(let group, let project):
+            await membership(group, project, member: false, target: target)
+        case .alias(let project):
+            await perform("rename_project", ProjectAction(target: target, projectID: project.id, name: value), target: target)
+        case .author(let project):
+            let address = email.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty && !address.isEmpty else {
+                error = "Enter both a name and an email address."
+                return
+            }
+            await perform("set_commit_identity",
+                          ProjectAction(target: target, projectID: project.id, name: value, email: address), target: target)
+        case .clearAuthor(let project):
+            await perform("set_commit_identity",
+                          ProjectAction(target: target, projectID: project.id, name: "", email: ""), target: target)
+        case .locate(let project):
+            await perform("locate_project", ProjectAction(target: target, projectID: project.id, path: input), target: target)
         }
     }
 
-    func run(home: URL?, arguments: [String] = [], selecting name: String? = nil) async {
+    func use(_ project: NativeProject, target: NativeTarget, review: Bool = false) async {
+        guard edit == nil, catalog?.projects.contains(project) == true else { error = NativeHostError.stale.message; return }
+        await perform(review ? "review_project" : "select_project",
+                      ProjectAction(target: target, projectID: project.id), target: target)
+    }
+
+    func membership(_ group: NativeProjectGroup, _ project: NativeProject, member: Bool, target: NativeTarget) async {
+        guard edit == (member ? nil : .remove(group, project)),
+              selected == group, catalog?.projects.contains(project) == true,
+              group.projectIDs.contains(project.id) != member else { error = NativeHostError.stale.message; return }
+        await perform("set_group_member",
+                      Membership(target: target, groupID: group.id, projectID: project.id, member: member), target: target)
+    }
+
+    private func perform<Payload: Encodable & Sendable>(_ operation: String, _ payload: Payload, target: NativeTarget) async {
         guard !busy else { return }
-        guard let home else {
-            begin(nil)
-            loadedHome = nil
-            catalog = nil
-            error = "Connect a workspace to manage projects."
-            return
-        }
-        if home != loadedHome {
-            begin(nil)
-            selection = nil
-            search = ""
-            catalog = nil
-            guard arguments.isEmpty else {
-                error = "The workspace changed. Refresh before editing projects."
-                return
-            }
-        }
+        guard let host, self.target == target else { error = NativeHostError.stale.message; return }
         busy = true
         error = nil
+        notice = nil
         defer { busy = false }
+        let submitted = edit
+        let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            catalog = try await RegisteredProjects.load(home: home, arguments: arguments, environment: environment)
-            loadedHome = home
-            if let name { selection = name }
-            if selected == nil { selection = nil }
-            if arguments.first == "register" { search = "" }
+            let receipt: NativeReceipt = try await host.request(operation, payload)
+            guard host === self.host else { return }
+            guard receipt.status == "saved" else {
+                error = "The workspace did not confirm this change. Refresh projects before trying again."
+                return
+            }
             begin(nil)
+            switch submitted {
+            case .register: search = ""
+            case .author: notice = "Commit author saved for future implementation tasks."
+            case .clearAuthor: notice = "Commit author override cleared for future implementation tasks."
+            case .create: selection = groups.first { $0.name == name }?.id
+            case .rename(let group): selection = group.id
+            case .delete: selection = nil
+            default: break
+            }
+            if operation == "review_project" { notice = receipt.message }
         } catch {
-            if arguments.isEmpty { catalog = nil }
+            guard host === self.host else { return }
             self.error = error.localizedDescription
         }
     }

@@ -24,7 +24,6 @@ const HELP: &str = "Run Multplx behavior tests with the audited resource schedul
 const FAMILIES: &[&str] = &[
     "pure-contract-unit",
     "watcher-wake-lock",
-    "real-herdr-gated",
     "daemon",
     "session-bootstrap",
     "live-harness-optin",
@@ -39,7 +38,6 @@ const LANES: &[&str] = &[
     "portable-parallel-1",
     "portable-parallel-2",
     "portable-serial",
-    "real-herdr-gated",
 ];
 const RESOURCE_NAMES: &[&str] = &[
     "afk-watcher-process",
@@ -48,7 +46,6 @@ const RESOURCE_NAMES: &[&str] = &[
     "daemon-process-signal",
     "daemon-reread-process-signal",
     "global",
-    "herdr-session",
     "live-harness",
     "none",
     "pr-security-process",
@@ -162,9 +159,7 @@ fn family(path: &str) -> &'static str {
         | "mx-documentation-audiences.test.sh"
         | "mx-ensure-agents-md.test.sh"
         | "mx-naming.test.sh"
-        | "mx-herdr-lab.test.sh"
         | "mx-instruction-owners.test.sh"
-        | "mx-install-herdr.test.sh"
         | "mx-source-install.test.sh"
         | "mx-deep-review-lib.test.sh"
         | "mx-deep-review.test.sh"
@@ -209,16 +204,6 @@ fn family(path: &str) -> &'static str {
         | "mx-watch-checkpoint.test.sh"
         | "mx-watch-triage.test.sh"
         | "mx-watcher-lock.test.sh" => "watcher-wake-lock",
-        "mx-afk-inject-herdr-e2e.test.sh"
-        | "mx-afk-launch.test.sh"
-        | "mx-backend-autodetect-smoke.test.sh"
-        | "mx-backend-herdr-eventwait-smoke.test.sh"
-        | "mx-backend-herdr-presentation-e2e.test.sh"
-        | "mx-backend-herdr-prune-safety-e2e.test.sh"
-        | "mx-backend-herdr-respawn-idem-e2e.test.sh"
-        | "mx-herdr-session-cleanup-e2e.test.sh"
-        | "mx-backend-herdr-smoke.test.sh"
-        | "mx-backend-herdr-workspace-per-home-e2e.test.sh" => "real-herdr-gated",
         "mx-backlog-handoff.test.sh"
         | "mx-daemon-harness-model-resolution.test.sh"
         | "mx-daemon-harness-reread-retry.test.sh"
@@ -240,18 +225,16 @@ fn family(path: &str) -> &'static str {
         | "mx-sessionstart-nudge.test.sh"
         | "mx-tangle-guard.test.sh"
         | "mx-update.test.sh" => "session-bootstrap",
-        "mx-afk-pi-herdr-return-e2e.test.sh"
-        | "mx-codex-continuity-live-e2e.test.sh"
+        "mx-codex-continuity-live-e2e.test.sh"
         | "mx-cursor-live-e2e.test.sh"
         | "mx-launcher-live-e2e.test.sh"
-        | "mx-pi-primary-live-e2e.test.sh"
-        | "mx-send-daemon-marker-herdr-e2e.test.sh" => "live-harness-optin",
-        "mx-backend-herdr.test.sh"
+        | "mx-pi-primary-live-e2e.test.sh" => "live-harness-optin",
+        "mx-backend-autodetect-smoke.test.sh"
+        | "mx-backend-retired.test.sh"
         | "mx-backend-tmux-smoke.test.sh"
         | "mx-backend.test.sh"
         | "mx-launcher-connection.test.sh"
         | "mx-dispatch-queue.test.sh"
-        | "mx-herdr-session-cleanup.test.sh"
         | "mx-send-strict.test.sh"
         | "mx-spawn-batch.test.sh"
         | "mx-spawn-dispatch-profile.test.sh"
@@ -266,7 +249,7 @@ fn family(path: &str) -> &'static str {
         | "mx-review-diff.test.sh"
         | "mx-teardown.test.sh"
         | "mx-worktree.test.sh" => "pr-forge",
-        "mx-afk-inject-e2e.test.sh" | "mx-afk-return.test.sh" => "afk",
+        "mx-afk-inject-e2e.test.sh" | "mx-afk-launch.test.sh" | "mx-afk-return.test.sh" => "afk",
         "mx-status-snapshot-catchup-forge.test.sh"
         | "mx-status-snapshot-landed-bounds.test.sh"
         | "mx-status-snapshot-projection-reconciliation.test.sh"
@@ -278,7 +261,6 @@ fn family(path: &str) -> &'static str {
 
 fn expected_skip(family: &str) -> &'static str {
     match family {
-        "real-herdr-gated" => "herdr",
         "live-harness-optin" => "optin-env",
         "cmux" | "snapshot-catchup" => "optional-binary",
         _ => "none",
@@ -320,10 +302,9 @@ fn scheduler_pool(root: &Path) -> Result<Vec<String>, String> {
         .into_iter()
         .filter(|path| {
             let resource = resources(path);
-            family(path) != "real-herdr-gated"
-                && !resource
-                    .split(',')
-                    .any(|value| matches!(value, "global" | "live-harness"))
+            !resource
+                .split(',')
+                .any(|value| matches!(value, "global" | "live-harness"))
         })
         .collect())
 }
@@ -387,15 +368,10 @@ fn lane(root: &Path, name: &str) -> Result<Vec<String>, String> {
             .into_iter()
             .filter(|path| {
                 let resource = resources(path);
-                family(path) != "real-herdr-gated"
-                    && resource
-                        .split(',')
-                        .any(|value| matches!(value, "global" | "live-harness"))
+                resource
+                    .split(',')
+                    .any(|value| matches!(value, "global" | "live-harness"))
             })
-            .collect()),
-        "real-herdr-gated" => Ok(inventory(root)?
-            .into_iter()
-            .filter(|path| family(path) == "real-herdr-gated")
             .collect()),
         _ => Err(format!("unknown lane '{name}' (see --list-lanes)")),
     }
@@ -419,14 +395,8 @@ fn coverage(root: &Path) -> Result<String, String> {
     }
     let shards = portable_shards(root)?;
     let serial = lane(root, "portable-serial")?;
-    let herdr = lane(root, "real-herdr-gated")?;
     let mut union = BTreeSet::new();
-    for path in shards[0]
-        .iter()
-        .chain(&shards[1])
-        .chain(&serial)
-        .chain(&herdr)
-    {
+    for path in shards[0].iter().chain(&shards[1]).chain(&serial) {
         if !union.insert(path.clone()) {
             return Err(format!(
                 "coverage guard: duplicate script across lanes: {path}"
@@ -434,14 +404,16 @@ fn coverage(root: &Path) -> Result<String, String> {
         }
     }
     if union != all {
-        return Err("coverage guard: union of portable shards + portable serial + Herdr must equal tests/*.test.sh".to_owned());
+        return Err(
+            "coverage guard: union of portable shards + portable serial must equal tests/*.test.sh"
+                .to_owned(),
+        );
     }
     Ok(format!(
-        "MX_TEST_COVERAGE ok total={} accelerated={} serial={} herdr={} manifest={}",
+        "MX_TEST_COVERAGE ok total={} accelerated={} serial={} manifest={}",
         all.len(),
         shards[0].len() + shards[1].len(),
         serial.len(),
-        herdr.len(),
         rows.len()
     ))
 }
@@ -641,15 +613,8 @@ fn changed_families(
         || path.starts_with(".github/")
     {
         FAMILIES.to_vec()
-    } else if path == "tests/mx-backend-herdr-eventwait.test.py" {
-        vec!["real-herdr-gated", "backend-dispatch"]
     } else if path.contains("mx-supervisor-target-lib") {
-        vec![
-            "watcher-wake-lock",
-            "real-herdr-gated",
-            "live-harness-optin",
-            "afk",
-        ]
+        vec!["watcher-wake-lock", "live-harness-optin", "afk"]
     } else if path.contains("mx-probe-lib") {
         vec!["pure-contract-unit", "session-bootstrap"]
     } else if path.starts_with(".agents/skills/")
@@ -676,8 +641,6 @@ fn changed_families(
         || path == ".deep-review.yaml"
     {
         vec!["pure-contract-unit"]
-    } else if path.starts_with("bin/backends/herdr") || path.contains("mx-herdr") {
-        vec!["real-herdr-gated", "backend-dispatch", "pure-contract-unit"]
     } else if path.starts_with("bin/")
         || (path.contains('/')
             && path.ends_with(".md")
@@ -989,7 +952,6 @@ fn configure_test_environment(
     command: &mut Command,
     fixture: &Path,
     source_root: &Path,
-    host_home: Option<&OsStr>,
 ) -> Result<(), String> {
     let mut inherited = [
         "PATH",
@@ -1004,11 +966,8 @@ fn configure_test_environment(
         "MX_CLAUDE_LIVE_E2E",
         "MX_CODEX_LIVE_E2E",
         "MX_CURSOR_LIVE_TESTS",
-        "MX_HERDR_SMOKE_REAL_CLAUDE",
         "MX_LAUNCHER_LIVE_E2E",
         "MX_PI_LIVE_E2E",
-        "MX_AFK_PI_HERDR_E2E",
-        "MX_SEND_MARKER_HERDR_E2E",
     ]
     .into_iter()
     .filter_map(|key| std::env::var_os(key).map(|value| (OsString::from(key), value)))
@@ -1044,7 +1003,7 @@ fn configure_test_environment(
     }
     command
         .env("SHELL", "/bin/bash")
-        .env("HOME", host_home.unwrap_or(home.as_os_str()))
+        .env("HOME", &home)
         .env("TMPDIR", &temporary)
         .env("TMP", &temporary)
         .env("MX_TEST_RUN_HERMETIC", "1")
@@ -1121,11 +1080,7 @@ fn run_child(root: &Path, path: &str, timeout: Duration, cancellation: &Cancella
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
-    let host_home = (family(path) == "real-herdr-gated")
-        .then(|| std::env::var_os("HOME"))
-        .flatten();
-    let configured =
-        configure_test_environment(&mut command, directory.path(), root, host_home.as_deref());
+    let configured = configure_test_environment(&mut command, directory.path(), root);
     let output = configured
         .and_then(|()| command.spawn().map_err(|error| error.to_string()))
         .and_then(|mut child| {
@@ -1348,15 +1303,7 @@ fn parallel(
                 .stdout(Stdio::from(stdout))
                 .stderr(Stdio::from(stderr))
                 .process_group(0);
-            let host_home = (family(&paths[index]) == "real-herdr-gated")
-                .then(|| std::env::var_os("HOME"))
-                .flatten();
-            let configured = configure_test_environment(
-                &mut command,
-                directory.path(),
-                root,
-                host_home.as_deref(),
-            );
+            let configured = configure_test_environment(&mut command, directory.path(), root);
             match configured.and_then(|()| command.spawn().map_err(|error| error.to_string())) {
                 Ok(child) => running.push(Running {
                     index,
@@ -1914,12 +1861,9 @@ fn proof_candidates() -> Vec<ManifestRow> {
     manifest()
         .into_iter()
         .filter(|row| {
-            !row.resources.split(',').any(|value| {
-                matches!(
-                    value,
-                    "global" | "live-harness" | "herdr-session" | "cmux-app"
-                )
-            })
+            !row.resources
+                .split(',')
+                .any(|value| matches!(value, "global" | "live-harness" | "cmux-app"))
         })
         .collect()
 }
@@ -1939,12 +1883,6 @@ fn proof_exclusions() -> Vec<(String, &'static str)> {
                 .any(|value| value == "live-harness")
             {
                 "live harness opt-in is not a portable stress resource"
-            } else if row
-                .resources
-                .split(',')
-                .any(|value| value == "herdr-session")
-            {
-                "real Herdr remains in its dedicated owned lab lane"
             } else if row.resources.split(',').any(|value| value == "cmux-app") {
                 "GUI-owned cmux resource is environment gated"
             } else {
@@ -2208,7 +2146,7 @@ pub(super) fn run_isolation_proof(args: &[OsString]) -> i32 {
             .env("MX_CONFIG_OVERRIDE", sentinel.path().join("config"))
             .env("MX_PROJECTS_OVERRIDE", sentinel.path().join("projects"))
             .env("MX_TASK_ID", "isolation-sentinel-task")
-            .env("HERDR_SESSION", "isolation-sentinel-session")
+            .env("TMUX", "isolation-sentinel-session")
             .env("GH_TOKEN", "isolation-sentinel-secret")
             .env("GIT_CONFIG_COUNT", "1")
             .env("GIT_CONFIG_KEY_0", "credential.helper")
@@ -2376,18 +2314,17 @@ mod tests {
         command
             .env("MX_TASK_ID", "live-task")
             .env("MX_REPORT_STATE_OVERRIDE", "/live/state")
-            .env("HERDR_SESSION", "live-session")
+            .env("TMUX", "live-session")
             .env("GH_TOKEN", "secret")
             .env("GIT_CONFIG_COUNT", "9");
-        configure_test_environment(&mut command, fixture.path(), source.path(), None)
-            .expect("configure");
+        configure_test_environment(&mut command, fixture.path(), source.path()).expect("configure");
         let output = command.output().expect("environment");
         assert!(output.status.success());
         let text = String::from_utf8(output.stdout).expect("UTF-8 environment");
         for forbidden in [
             "MX_TASK_ID=",
             "MX_REPORT_STATE_OVERRIDE=",
-            "HERDR_SESSION=",
+            "TMUX=",
             "GH_TOKEN=",
             "GIT_CONFIG_COUNT=",
         ] {
@@ -2428,20 +2365,9 @@ mod tests {
             );
         }
 
-        let host = tempfile::tempdir().expect("host home");
-        let mut command = Command::new("/usr/bin/env");
-        configure_test_environment(
-            &mut command,
-            fixture.path(),
-            source.path(),
-            Some(host.path().as_os_str()),
-        )
-        .expect("configure real backend");
-        let text = String::from_utf8(command.output().expect("environment").stdout)
-            .expect("UTF-8 environment");
         assert!(
             text.lines()
-                .any(|line| line == format!("HOME={}", host.path().display()))
+                .any(|line| line == format!("HOME={}", fixture.path().join("home").display()))
         );
     }
 
@@ -2463,8 +2389,8 @@ mod tests {
     fn family_examples_are_stable() {
         assert_eq!(family("tests/mx-test-run.test.sh"), "pure-contract-unit");
         assert_eq!(
-            family("tests/mx-backend-herdr-smoke.test.sh"),
-            "real-herdr-gated"
+            family("tests/mx-backend-retired.test.sh"),
+            "backend-dispatch"
         );
         assert_eq!(
             family("tests/mx-launcher-connection.test.sh"),

@@ -1,0 +1,893 @@
+//! Versioned NDJSON messages for the app's private, inherited pipes.
+//!
+//! Targets are comparisons against a current binding, never bearer credentials.
+//! Resolve process authority inside the owner and recheck it at the effect.
+//! Receipts acknowledge a durable disposition, not provider completion. Events
+//! invalidate the read model; a missing cursor calls for a new snapshot.
+
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
+
+pub const VERSION: u32 = 1;
+/// Pilot limits for the shared root, including the main conversation.
+pub const MIN_ACTIVE_TURNS: u16 = 1;
+pub const MAX_ACTIVE_TURNS: u16 = 20;
+pub const DEFAULT_ACTIVE_TURNS: u16 = 8;
+pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
+pub const MAX_ARTIFACT_BYTES: usize = 512 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Request {
+    pub v: u32,
+    pub id: String,
+    #[serde(flatten)]
+    pub command: Command,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BusyMode {
+    Queue,
+    Steer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServiceMode {
+    Foreground,
+    Background,
+    Recovery,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Command {
+    Hello,
+    Snapshot,
+    Send {
+        target: Target,
+        text: String,
+        mode: BusyMode,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<String>,
+    },
+    Stop {
+        target: Target,
+    },
+    Resume {
+        target: Target,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
+    },
+    Hold {
+        target: Target,
+        item_id: String,
+    },
+    Edit {
+        target: Target,
+        item_id: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<String>,
+    },
+    CancelEdit {
+        target: Target,
+        item_id: String,
+    },
+    Delete {
+        target: Target,
+        item_id: String,
+    },
+    Answer {
+        target: Target,
+        question_id: String,
+        text: String,
+    },
+    Decide {
+        target: Target,
+        question_id: String,
+        allow: bool,
+    },
+    Archive {
+        target: Target,
+    },
+    Open {
+        target: Target,
+    },
+    Cleanup {
+        target: Target,
+    },
+    Retire {
+        target: Target,
+    },
+    Cancel {
+        target: Target,
+    },
+    AddAttachment {
+        target: Target,
+        path: String,
+    },
+    RemoveAttachment {
+        target: Target,
+        attachment_id: String,
+    },
+    AdoptProvider {
+        target: Target,
+        provider: String,
+        path: String,
+    },
+    CreateGroup {
+        target: Target,
+        name: String,
+    },
+    RenameGroup {
+        target: Target,
+        group_id: String,
+        name: String,
+    },
+    DeleteGroup {
+        target: Target,
+        group_id: String,
+    },
+    SetGroupMember {
+        target: Target,
+        group_id: String,
+        project_id: String,
+        member: bool,
+    },
+    RenameProject {
+        target: Target,
+        project_id: String,
+        name: String,
+    },
+    ReviewProject {
+        target: Target,
+        project_id: String,
+    },
+    LocateProject {
+        target: Target,
+        project_id: String,
+        path: String,
+    },
+    AddProject {
+        target: Target,
+        path: String,
+    },
+    SelectProject {
+        target: Target,
+        project_id: String,
+    },
+    Connect {
+        target: Target,
+        provider: String,
+    },
+    RefreshUsage {
+        target: Target,
+        provider: String,
+        account: String,
+    },
+    SignOut {
+        target: Target,
+        provider: String,
+        account: String,
+    },
+    Reconcile {
+        target: Target,
+    },
+    CancelLogin {
+        target: Target,
+        provider: String,
+        connect_id: String,
+    },
+    Update {
+        target: Target,
+        action: UpdateAction,
+    },
+    Settings {
+        target: Target,
+        action: SettingsAction,
+    },
+    SetModel {
+        target: Target,
+        provider: String,
+        model: String,
+    },
+    InspectBatch {
+        target: Target,
+        request_id: String,
+        original_target: Target,
+        items: Vec<BatchItem>,
+    },
+    Batch {
+        target: Target,
+        items: Vec<BatchItem>,
+    },
+    /// Exact main snapshot on which the user confirmed a foreground stop.
+    QuitConfirmed {
+        target: Target,
+        cursor: u64,
+    },
+    /// Refuse an update whenever the snapshot changed or any work remains.
+    QuitForUpdate {
+        target: Target,
+        cursor: u64,
+    },
+    EndSession {
+        target: Target,
+    },
+    Transfer {
+        target: Target,
+        parent: Target,
+    },
+    Quit {
+        target: Target,
+    },
+    /// Project checkout preview. The owner returns an Artifact with evidence_id "work".
+    ReadWork {
+        target: Target,
+    },
+    SetCommitIdentity {
+        target: Target,
+        project_id: String,
+        name: String,
+        email: String,
+    },
+    ReadEvidence {
+        target: Target,
+        evidence_id: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SettingsAction {
+    InspectLegacy {
+        path: String,
+    },
+    ImportLegacy {
+        path: String,
+        digest: String,
+    },
+    RollbackLegacy {
+        digest: String,
+    },
+    LegacyStatus {
+        digest: String,
+    },
+    Concurrency,
+    SaveConcurrency {
+        expected: u16,
+        limit: u16,
+    },
+    Models,
+    SaveModels {
+        defaults: serde_json::Value,
+        expected: serde_json::Value,
+    },
+    Skills,
+    ImportSkill {
+        path: String,
+    },
+    SetSkill {
+        skill_id: String,
+        enabled: bool,
+    },
+    Mcp,
+    AddMcp {
+        server: serde_json::Value,
+    },
+    ReviewMcp {
+        name: String,
+        revision: String,
+    },
+    SetMcpEnabled {
+        name: String,
+        revision: String,
+        enabled: bool,
+    },
+    RemoveMcp {
+        name: String,
+        revision: String,
+    },
+    Usage {
+        days: u16,
+        cursor_csv: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum UpdateAction {
+    Status,
+    Recheck,
+    Defer { component: String, expected: String },
+    Recover { component: String, expected: String },
+    Rollback { component: String, expected: String },
+}
+
+impl SettingsAction {
+    pub fn is_read(&self) -> bool {
+        matches!(
+            self,
+            Self::Concurrency
+                | Self::Models
+                | Self::Skills
+                | Self::Mcp
+                | Self::ReviewMcp { .. }
+                | Self::Usage { .. }
+                | Self::InspectLegacy { .. }
+                | Self::LegacyStatus { .. }
+        )
+    }
+}
+
+impl Command {
+    pub fn target(&self) -> Option<&Target> {
+        match self {
+            Self::Hello | Self::Snapshot => None,
+            Self::Send { target, .. }
+            | Self::Stop { target }
+            | Self::Resume { target, .. }
+            | Self::Hold { target, .. }
+            | Self::Edit { target, .. }
+            | Self::CancelEdit { target, .. }
+            | Self::Delete { target, .. }
+            | Self::Answer { target, .. }
+            | Self::Decide { target, .. }
+            | Self::Archive { target }
+            | Self::Open { target }
+            | Self::Cleanup { target }
+            | Self::Retire { target }
+            | Self::Cancel { target }
+            | Self::AddAttachment { target, .. }
+            | Self::RemoveAttachment { target, .. }
+            | Self::AdoptProvider { target, .. }
+            | Self::CreateGroup { target, .. }
+            | Self::RenameGroup { target, .. }
+            | Self::DeleteGroup { target, .. }
+            | Self::SetGroupMember { target, .. }
+            | Self::RenameProject { target, .. }
+            | Self::ReviewProject { target, .. }
+            | Self::LocateProject { target, .. }
+            | Self::AddProject { target, .. }
+            | Self::SelectProject { target, .. }
+            | Self::Connect { target, .. }
+            | Self::RefreshUsage { target, .. }
+            | Self::SignOut { target, .. }
+            | Self::Reconcile { target }
+            | Self::CancelLogin { target, .. }
+            | Self::Update { target, .. }
+            | Self::Settings { target, .. }
+            | Self::SetModel { target, .. }
+            | Self::InspectBatch { target, .. }
+            | Self::Batch { target, .. }
+            | Self::QuitConfirmed { target, .. }
+            | Self::QuitForUpdate { target, .. }
+            | Self::EndSession { target }
+            | Self::Transfer { target, .. }
+            | Self::Quit { target }
+            | Self::ReadWork { target }
+            | Self::SetCommitIdentity { target, .. }
+            | Self::ReadEvidence { target, .. } => Some(target),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Frame {
+    pub v: u32,
+    #[serde(flatten)]
+    pub body: Reply,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Reply {
+    Settings {
+        id: String,
+        value: serde_json::Value,
+    },
+    Snapshot {
+        id: String,
+        snapshot: Snapshot,
+    },
+    Receipt {
+        id: String,
+        cursor: u64,
+        status: String,
+        message: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        attachment_id: Option<String>,
+    },
+    Error {
+        id: String,
+        code: String,
+        message: String,
+        retryable: bool,
+    },
+    Event {
+        cursor: u64,
+        owner_id: String,
+        kind: String,
+    },
+    Artifact {
+        id: String,
+        evidence_id: String,
+        text: String,
+        truncated: bool,
+    },
+}
+
+impl Frame {
+    pub fn new(body: Reply) -> Self {
+        Self { v: VERSION, body }
+    }
+
+    /// Encode a single bounded record without the line terminator.
+    pub fn encode(&self) -> Result<Vec<u8>, String> {
+        if self.v != VERSION {
+            return Err("unsupported version".into());
+        }
+        if matches!(&self.body, Reply::Artifact{text,..} if text.len() > MAX_ARTIFACT_BYTES) {
+            return Err("artifact too large".into());
+        }
+        let bytes = serde_json::to_vec(self).map_err(|e| e.to_string())?;
+        if bytes.len() > MAX_FRAME_BYTES {
+            return Err("frame too large".into());
+        }
+        Ok(bytes)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Target {
+    pub home_id: String,
+    pub owner_id: String,
+    pub epoch: u64,
+    pub conversation_id: String,
+    pub task_id: String,
+    pub attempt_id: String,
+    pub generation: u64,
+    pub revision: u64,
+    pub execution_id: String,
+    pub session_id: Option<String>,
+    pub turn_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BatchItem {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+    pub text: String,
+    pub provider: String,
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub hold_seconds: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub owner_id: String,
+    pub home_id: String,
+    pub cursor: u64,
+    pub service: ServiceMode,
+    pub read_only: bool,
+    pub observed_at_ms: u64,
+    #[serde(default)]
+    pub agents: Vec<Agent>,
+    #[serde(default)]
+    pub questions: Vec<Question>,
+    #[serde(default)]
+    pub evidence: Vec<Evidence>,
+    #[serde(default)]
+    pub providers: Vec<ProviderInfo>,
+    #[serde(default)]
+    pub projects: Vec<Project>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<ProjectGroup>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectGroup {
+    pub id: String,
+    pub name: String,
+    pub project_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Agent {
+    pub target: Target,
+    pub name: String,
+    pub role: String,
+    pub provider: String,
+    pub state: String,
+    #[serde(default)]
+    pub queue: Vec<QueueItem>,
+    #[serde(default)]
+    pub messages: Vec<Message>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actual_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
+    #[serde(default)]
+    pub paused: bool,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub history_truncated: bool,
+    /// Computed from the full chat and its isolation receipts before clipping.
+    /// Absent on older frames and stored chat records, never proof of idleness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_pending_effects: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueItem {
+    pub id: String,
+    pub text: String,
+    pub held: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Message {
+    pub id: String,
+    /// Time this row first entered the conversation, in Unix milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp_ms: Option<u64>,
+    /// Verified generator of an assistant item. Older or unattributed rows omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_model: Option<String>,
+    pub role: String,
+    pub text: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Question {
+    pub id: String,
+    pub target: Target,
+    pub kind: String,
+    pub text: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Evidence {
+    pub id: String,
+    pub summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    pub verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<Target>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountUsage {
+    pub observed_at_ms: u64,
+    pub allowed: Option<bool>,
+    pub primary: Option<u64>,
+    pub secondary: Option<u64>,
+    pub primary_reset_at: Option<u64>,
+    pub secondary_reset_at: Option<u64>,
+    pub primary_minutes: Option<u64>,
+    pub secondary_minutes: Option<u64>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderInfo {
+    /// Ephemeral. Send only on the active connection. Never persist this URL.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub login_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_display: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<AccountUsage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connect_id: Option<String>,
+    pub id: String,
+    pub state: String,
+    #[serde(default)]
+    pub models: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub efforts: BTreeMap<String, Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+}
+
+impl std::fmt::Debug for ProviderInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderInfo")
+            .field("id", &self.id)
+            .field("state", &self.state)
+            .field("version", &self.version)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Request {
+    /// Parse a single bounded line. The transport must cap reads before allocation.
+    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() > MAX_FRAME_BYTES {
+            return Err("frame too large".into());
+        }
+        let request: Self = serde_json::from_slice(bytes).map_err(|_| "malformed request")?;
+        // Internally tagged unit variants in Serde ignore extra fields even
+        // with deny_unknown_fields. Bare reads cannot carry routing data.
+        if request.command.target().is_none() {
+            let fields: BTreeMap<String, serde::de::IgnoredAny> =
+                serde_json::from_slice(bytes).map_err(|_| "malformed request")?;
+            if fields.len() != 3 {
+                return Err("unexpected request fields".into());
+            }
+        }
+        request.validate()?;
+        Ok(request)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.v != VERSION {
+            return Err("unsupported version".into());
+        }
+        identifier(&self.id)?;
+        if let Some(target) = self.command.target() {
+            target.validate()?;
+        }
+        match &self.command {
+            Command::Send {
+                text, attachments, ..
+            }
+            | Command::Edit {
+                text, attachments, ..
+            } => {
+                if let Command::Edit { item_id, .. } = &self.command {
+                    identifier(item_id)?;
+                }
+                if attachments.is_empty() {
+                    nonempty(text)?;
+                }
+                for attachment in attachments {
+                    identifier(attachment)?;
+                }
+            }
+            Command::Hold { item_id, .. }
+            | Command::CancelEdit { item_id, .. }
+            | Command::Delete { item_id, .. } => identifier(item_id)?,
+            Command::Answer {
+                question_id, text, ..
+            } => {
+                identifier(question_id)?;
+                nonempty(text)?;
+            }
+            Command::Decide { question_id, .. } => identifier(question_id)?,
+            Command::AddAttachment { path, .. }
+            | Command::AddProject { path, .. }
+            | Command::LocateProject { path, .. }
+            | Command::AdoptProvider { path, .. } => absolute_path(path)?,
+            Command::RemoveAttachment { attachment_id, .. } => identifier(attachment_id)?,
+            Command::ReadEvidence { evidence_id, .. } => identifier(evidence_id)?,
+            Command::SetCommitIdentity {
+                target,
+                project_id,
+                name,
+                email,
+            } => {
+                if target.task_id != "main" || target.conversation_id != "main" {
+                    return Err("commit identity requires the main conversation".into());
+                }
+                identifier(project_id)?;
+                // An explicitly empty pair clears the project override.
+                if !name.is_empty() || !email.is_empty() {
+                    nonempty(name)?;
+                    nonempty(email)?;
+                }
+            }
+            Command::Transfer { parent, .. } => parent.validate()?,
+            Command::QuitConfirmed { target, .. } | Command::QuitForUpdate { target, .. }
+                if target.task_id != "main" || target.conversation_id != "main" =>
+            {
+                return Err("quit requires the main conversation".into());
+            }
+            Command::RefreshUsage {
+                provider, account, ..
+            }
+            | Command::SignOut {
+                provider, account, ..
+            } => {
+                identifier(provider)?;
+                identifier(account)?;
+            }
+            Command::Resume {
+                account: Some(account),
+                ..
+            } => identifier(account)?,
+            Command::CancelLogin { connect_id, .. } => identifier(connect_id)?,
+            Command::Batch { items, .. } | Command::InspectBatch { items, .. } => {
+                if let Command::InspectBatch {
+                    target,
+                    request_id,
+                    original_target,
+                    ..
+                } = &self.command
+                {
+                    identifier(request_id)?;
+                    original_target.validate()?;
+                    if target.home_id != original_target.home_id
+                        || target.conversation_id != original_target.conversation_id
+                        || target.task_id != original_target.task_id
+                    {
+                        return Err("batch lookup target changed".into());
+                    }
+                }
+                if items.is_empty() {
+                    return Err("empty batch".into());
+                }
+                let mut ids = HashSet::new();
+                for item in items {
+                    identifier(&item.id)?;
+                    if !ids.insert(&item.id) {
+                        return Err("duplicate batch item".into());
+                    }
+                    nonempty(&item.text)?;
+                }
+            }
+            Command::Update { target, action } => {
+                if target.task_id != "main" {
+                    return Err("updates require the main conversation".into());
+                }
+                if let UpdateAction::Defer {
+                    component,
+                    expected,
+                }
+                | UpdateAction::Recover {
+                    component,
+                    expected,
+                }
+                | UpdateAction::Rollback {
+                    component,
+                    expected,
+                } = action
+                {
+                    identifier(expected)?;
+                    if !matches!(
+                        component.as_str(),
+                        "app" | "runtime" | "codex" | "claude" | "cursor"
+                    ) {
+                        return Err("unknown update component".into());
+                    }
+                }
+            }
+            Command::Settings { target, action } => {
+                if target.task_id != "main" {
+                    return Err("settings require the main conversation".into());
+                }
+                match action {
+                    SettingsAction::ReviewMcp { name, revision }
+                    | SettingsAction::SetMcpEnabled { name, revision, .. } => {
+                        identifier(name)?;
+                        identifier(revision)?;
+                    }
+                    SettingsAction::SaveConcurrency { expected, limit } => {
+                        let supported = MIN_ACTIVE_TURNS..=MAX_ACTIVE_TURNS;
+                        if !supported.contains(expected) || !supported.contains(limit) {
+                            return Err("invalid active turn limit".into());
+                        }
+                    }
+                    SettingsAction::Usage { days, cursor_csv } => {
+                        if !(1..=365).contains(days) {
+                            return Err("invalid usage interval".into());
+                        }
+                        if let Some(path) = cursor_csv {
+                            absolute_path(path)?;
+                        }
+                    }
+                    SettingsAction::ImportSkill { path }
+                    | SettingsAction::InspectLegacy { path } => absolute_path(path)?,
+                    SettingsAction::ImportLegacy { path, digest } => {
+                        absolute_path(path)?;
+                        archive_digest(digest)?;
+                    }
+                    SettingsAction::RollbackLegacy { digest }
+                    | SettingsAction::LegacyStatus { digest } => archive_digest(digest)?,
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+fn archive_digest(value: &str) -> Result<(), String> {
+    if value.len() != 64
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return Err("invalid archive digest".into());
+    }
+    Ok(())
+}
+
+fn absolute_path(value: &str) -> Result<(), String> {
+    if !Path::new(value).is_absolute() || value.contains('\0') {
+        return Err("expected an absolute path".into());
+    }
+    Ok(())
+}
+
+fn nonempty(text: &str) -> Result<(), String> {
+    if text.trim().is_empty() {
+        return Err("empty text".into());
+    }
+    Ok(())
+}
+
+fn identifier(value: &str) -> Result<(), String> {
+    if value.is_empty()
+        || value.len() > 512
+        || value.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err("invalid identifier".into());
+    }
+    Ok(())
+}
+
+impl Target {
+    /// Shape checks only. The owner verifies equality and custody before acting.
+    pub fn validate(&self) -> Result<(), String> {
+        for field in [
+            &self.home_id,
+            &self.owner_id,
+            &self.conversation_id,
+            &self.task_id,
+            &self.attempt_id,
+            &self.execution_id,
+        ]
+        .into_iter()
+        .chain(self.session_id.iter())
+        .chain(self.turn_id.iter())
+        {
+            identifier(field)?;
+        }
+        if self.epoch == 0 || self.revision == 0 || self.generation == 0 {
+            return Err("invalid target generation or revision".into());
+        }
+        Ok(())
+    }
+}

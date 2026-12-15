@@ -14,7 +14,7 @@
 #   - status-tail bounding, default and MX_SESSION_START_STATUS_TAIL override
 #   - orphan status logs whose task meta has already disappeared
 #   - per-task endpoint-liveness lines for a live and a dead recorded target,
-#     tmux and herdr both
+#     tmux and cmux both
 #   - composition: the script invokes the real mx-lock.sh/mx-bootstrap.sh/
 #     mx-wake-drain.sh (their real, distinctive output appears verbatim), it
 #     does not reimplement their logic
@@ -30,9 +30,7 @@ BASE_PATH=${MX_TEST_BASE_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}
 TMP_ROOT=$(mx_test_tmproot mx-session-start-tests)
 SESSION_START_DAEMON_ID="fmtest-sm-${TMP_ROOT##*.}"
 SESSION_START_DAEMON_TMP="/tmp/mx-$SESSION_START_DAEMON_ID"
-SESSION_START_HERDR_DAEMON_ID="fmtest-herdr-${TMP_ROOT##*.}"
-SESSION_START_HERDR_DAEMON_TMP="/tmp/mx-$SESSION_START_HERDR_DAEMON_ID"
-MX_TEST_CLEANUP_DIRS+=("$TMP_ROOT" "$SESSION_START_DAEMON_TMP" "$SESSION_START_HERDR_DAEMON_TMP")
+MX_TEST_CLEANUP_DIRS+=("$TMP_ROOT" "$SESSION_START_DAEMON_TMP")
 trap mx_test_cleanup EXIT
 mx_git_identity fmtest fmtest@example.invalid
 SESSION_ROOT_TEMPLATE="$TMP_ROOT/.root-template"
@@ -353,125 +351,27 @@ SH
   chmod +x "$fakebin/tmux"
 }
 
-make_fake_herdr_daemon_recovery() {
+# Only the exact task label and live surface succeed. Log every call to
+# distinguish a failed read from an unsupported backend or an implicit launch.
+make_fake_cmux() {
   local fakebin=$1
-  cat > "$fakebin/herdr" <<'SH'
+  cat > "$fakebin/cmux" <<'SH'
 #!/usr/bin/env bash
-set -u
-log=${MX_FAKE_HERDR_LOG:?}
-state=${MX_FAKE_HERDR_STATE:?}
-mate_id=${MX_FAKE_DAEMON_ID:?}
-killed="${state}.killed"
-spawned="${state}.spawned"
-printf '%s\n' "$*" >> "$log"
-case "${1:-} ${2:-}" in
-  "--version ")
-    printf '%s\n' 'herdr test'
-    ;;
-  "status --json")
-    printf '%s\n' '{"client":{"protocol":14,"version":"test"},"server":{"running":true}}'
-    ;;
-  "workspace list")
-    printf '{"result":{"workspaces":[{"workspace_id":"ws1","label":"daemon-%s"}]}}\n' "$mate_id"
-    ;;
-  "tab list")
-    if [ "${MX_FIXTURE_INITIAL:-0}" = 1 ] && [ ! -e "$spawned" ]; then
-      printf '%s\n' '{"result":{"tabs":[]}}'
-    elif [ -e "$spawned" ]; then
-      printf '{"result":{"tabs":[{"tab_id":"t-new","workspace_id":"ws1","label":"mx-%s"}]}}\n' "$mate_id"
-    elif [ -e "$killed" ]; then
-      printf '%s\n' '{"result":{"tabs":[]}}'
-    else
-      printf '{"result":{"tabs":[{"tab_id":"t-old","workspace_id":"ws1","label":"mx-%s"}]}}\n' "$mate_id"
-    fi
-    ;;
-  "tab create")
-    : > "$spawned"
-    if [ "${MX_FIXTURE_INITIAL:-0}" = 1 ]; then
-      printf '%s\n' '{"result":{"tab":{"tab_id":"t-old"},"root_pane":{"pane_id":"p-old"}}}'
-      exit 0
-    fi
-    printf '%s\n' '{"result":{"tab":{"tab_id":"t-new"},"root_pane":{"pane_id":"p-new"}}}'
-    ;;
-  "pane list")
-    if [ -e "$spawned" ]; then
-      printf '%s\n' '{"result":{"panes":[{"pane_id":"p-new","tab_id":"t-new"}]}}'
-    elif [ ! -e "$killed" ]; then
-      printf '%s\n' '{"result":{"panes":[{"pane_id":"p-old","tab_id":"t-old"}]}}'
-    else
-      printf '%s\n' '{"result":{"panes":[]}}'
-    fi
-    ;;
-  "pane get")
-    pane=${3:-}
-    if [ "$pane" = p-new ] && [ -e "$spawned" ]; then
-      printf '%s\n' '{"result":{"pane":{"pane_id":"p-new"}}}'
-    elif [ "$pane" = p-old ] && [ ! -e "$killed" ]; then
-      printf '%s\n' '{"result":{"pane":{"pane_id":"p-old"}}}'
-    else
-      printf '%s\n' '{"error":{"code":"pane_not_found"}}' >&2
-      exit 1
-    fi
-    ;;
-  "agent get")
-    if [ "${3:-}" = p-new ] && [ -e "$spawned" ]; then
-      printf '%s\n' '{"result":{"agent":{"agent_status":"idle"}}}'
-    else
-      printf '%s\n' '{"error":{"code":"agent_not_found"}}' >&2
-      exit 1
-    fi
-    ;;
-  "pane close")
-    [ "${3:-}" = p-old ] && : > "$killed"
-    ;;
-  "pane send-text") printf '%s' "${4:-}" > "${state}.launch-input" ;;
-  "pane send-keys")
-    if [ "${4:-}" = enter ]; then
-      MX_TEST_INERT_PID_LOG="$(dirname "$0")/.inert-launch-pids" \
-        bash "$(dirname "$0")/inert-terminal-start.sh" "$(cat "${state}.launch-input")"
-    fi
-    ;;
-  "pane run"|"tab close") ;;
-
-  *)
-    printf 'unexpected fake Herdr command: %s\n' "$*" >&2
-    exit 1
-    ;;
-esac
-exit 0
+printf '%s %s\n' "${MX_EXPECTED_LABEL:-}" "$*" >> "$MX_HOME/cmux.log"
+[ "${MX_EXPECTED_LABEL:-}" = mx-task-live ] && [ "$*" = "pane read --pane sess:p-live --lines 1" ]
 SH
-  cp "$ROOT/tests/inert-terminal-start.sh" "$fakebin/inert-terminal-start.sh"
-  chmod +x "$fakebin/herdr"
-}
-
-# make_fake_herdr <fakebin> <live-pane>: `herdr pane get <pane>` succeeds only
-# for the given pane id - the exact primitive mx_backend_target_exists uses
-# for a herdr endpoint liveness read. No version/server-start calls: a
-# liveness check must never auto-start a server (mx-backend.sh's contract).
-make_fake_herdr() {
-  local fakebin=$1 live=$2
-  cat > "$fakebin/herdr" <<SH
-#!/usr/bin/env bash
-set -u
-if [ "\${1:-}" = pane ] && [ "\${2:-}" = get ]; then
-  [ "\${3:-}" = "$live" ] && exit 0
-  exit 1
-fi
-exit 1
-SH
-  chmod +x "$fakebin/herdr"
+  chmod +x "$fakebin/cmux"
 }
 
 # run_session_start <home> <root> <path>
-# Drop every harness env marker from bin/mx-harness.sh detect_own so the
-# surrounding interactive shell cannot leak past the suite's fake ps harness.
-# Markers today: CLAUDECODE (claude), PI_CODING_AGENT (pi).
-# codex has no env marker (ancestry only). Without this, a local
-# claude/pi session fails cases that pin a different fake harness while CI
-# (no ambient markers) still passes.
+# Clear caller markers. The macOS Rust resolver uses /bin/ps directly,
+# so explicitly identify Pi fixtures even when the test has other ancestors.
+# The lock adapter still validates the synthetic process and its exact PID.
 run_session_start() {
   local home=$1 root=$2 path=$3
-  env -u CLAUDECODE -u PI_CODING_AGENT \
+  local marker=(-u PI_CODING_AGENT)
+  if [ "${MX_FAKE_HARNESS:-}" = pi ]; then marker=(PI_CODING_AGENT=true); fi
+  env -u CLAUDECODE "${marker[@]}" \
     MX_HOME="$home" MX_ROOT_OVERRIDE="$root" PATH="$path" \
     MX_FAKE_HARNESS_PID="${MX_FAKE_HARNESS_PID:-$$}" \
     "$SESSION_START"
@@ -518,47 +418,6 @@ run_session_start_daemon() {
   MX_BACKEND=tmux MX_FAKE_TMUX_MODE="$mode" MX_FAKE_TMUX_LOG="$log" \
     MX_FAKE_TMUX_SPAWNED="$spawned" MX_FAKE_DAEMON_HOME="$mate" \
     MX_FAKE_DAEMON_ID="$SESSION_START_DAEMON_ID" \
-    run_session_start "$home" "$root" "$fakebin:$BASE_PATH"
-}
-
-prepare_session_start_herdr_daemon() {
-  local name=$1 rec root home fakebin w mate log state id=$SESSION_START_HERDR_DAEMON_ID
-  rec=$(new_world "$name")
-  IFS='|' read -r root home fakebin <<EOF
-$rec
-EOF
-  w=${root%/root}
-  mate="$w/daemon-$id"
-  log="$w/herdr.log"
-  state="$w/herdr.state"
-  mkdir -p "$mate/bin" "$mate/data" "$mate/state" "$mate/config" "$mate/projects"
-  printf '%s\n' "$id" > "$mate/.mx-daemon-home"
-  printf '# Multplx\n' > "$mate/AGENTS.md"
-  printf 'Daemon charter.\n' > "$mate/data/charter.md"
-  printf '%s\n' herdr > "$home/config/backend"
-  printf '%s\n' pi > "$home/config/daemon-harness"
-  printf '%s\n' manual > "$home/config/backlog-backend"
-  touch "$home/state/.last-watcher-beat"
-  ln -s "$ROOT/bin" "$root/bin"
-  make_fake_toolchain "$fakebin"
-  make_fake_ps_claude "$fakebin"
-  make_fake_herdr_daemon_recovery "$fakebin"
-  : > "$log"
-  MX_BACKEND=herdr MX_FAKE_HERDR_LOG="$log" MX_FAKE_HERDR_STATE="$state" \
-    MX_FAKE_DAEMON_ID="$id" MX_FIXTURE_INITIAL=1 MX_HOME="$home" MX_ROOT_OVERRIDE="$root" \
-    MX_SPAWN_NO_GUARD=1 PATH="$fakebin:$BASE_PATH" \
-    "$ROOT/bin/mx-spawn.sh" "$id" "$mate" pi --daemon > "$w/initial-spawn.out" 2>&1 \
-    || fail "canonical Herdr recovery fixture launch failed: $(cat "$w/initial-spawn.out")"
-  rm -f "${state}.spawned" "${state}.killed"
-  : > "$log"
-  printf '%s|%s|%s|%s|%s|%s\n' "$root" "$home" "$fakebin" "$mate" "$log" "$state"
-}
-
-run_session_start_herdr_daemon() {
-  local root=$1 home=$2 fakebin=$3 mate=$4 log=$5 state=$6
-  MX_BACKEND=herdr \
-    MX_FAKE_HERDR_LOG="$log" MX_FAKE_HERDR_STATE="$state" \
-    MX_FAKE_DAEMON_ID="$SESSION_START_HERDR_DAEMON_ID" \
     run_session_start "$home" "$root" "$fakebin:$BASE_PATH"
 }
 
@@ -866,17 +725,17 @@ EOF
   pass "digest sections are ordered diagnostics-first, bulk-context-last"
 }
 
-test_herdr_backend_diagnostics_follow_real_session_start() {
+test_cmux_backend_diagnostics_follow_real_session_start() {
   local mode rec root home fakebin mask out
   for mode in configured autodetected; do
-    rec=$(new_world "herdr-$mode")
+    rec=$(new_world "cmux-$mode")
     IFS='|' read -r root home fakebin <<EOF
 $rec
 EOF
     make_fake_toolchain "$fakebin"
     make_fake_ps_claude "$fakebin"
     rm -f "$fakebin/tmux"
-    mx_fake_exit0 "$fakebin" herdr jq
+    mx_fake_exit0 "$fakebin" cmux jq
     printf '%s\n' manual > "$home/config/backlog-backend"
     mask="$home/mask-tmux.bash"
     cat > "$mask" <<'SH'
@@ -888,22 +747,22 @@ command() {
 }
 SH
     if [ "$mode" = configured ]; then
-      printf '%s\n' herdr > "$home/config/backend"
-      out=$(TMUX='' HERDR_ENV='' BASH_ENV="$mask" run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
-      assert_not_contains "$out" "NOTICE: auto-detected herdr runtime" \
-        "an explicit Herdr home should not be reported as auto-detected"
+      printf '%s\n' cmux > "$home/config/backend"
+      out=$(TMUX='' CMUX_WORKSPACE_ID='' BASH_ENV="$mask" run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+      assert_not_contains "$out" "NOTICE: auto-detected cmux runtime" \
+        "an explicit cmux home should not be reported as auto-detected"
     else
-      out=$(TMUX='' HERDR_ENV=1 BASH_ENV="$mask" run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
-      assert_contains "$out" "NOTICE: auto-detected herdr runtime (HERDR_ENV=1)" \
-        "session start did not preserve the Herdr runtime auto-detection fallback"
+      out=$(TMUX='' CMUX_WORKSPACE_ID=ws-fixture BASH_ENV="$mask" run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+      assert_contains "$out" "NOTICE: auto-detected cmux runtime (CMUX_WORKSPACE_ID)" \
+        "session start did not preserve the cmux runtime auto-detection fallback"
     fi
     assert_contains "$out" "SESSION START - $home" "the real session-start path did not run in the throwaway home"
-    assert_not_contains "$out" "MISSING: tmux" "Herdr session start falsely required masked tmux"
-    assert_not_contains "$out" "MISSING: herdr" "Herdr session start missed its available session CLI"
-    assert_not_contains "$out" "MISSING: jq" "Herdr session start missed its available JSON dependency"
-    assert_not_contains "$out" "MISSING: treehouse" "Herdr session start missed its available worktree provider"
+    assert_not_contains "$out" "MISSING: tmux" "cmux session start falsely required masked tmux"
+    assert_not_contains "$out" "MISSING: cmux" "cmux session start missed its available session CLI"
+    assert_not_contains "$out" "MISSING: jq" "cmux session start missed its available JSON dependency"
+    assert_not_contains "$out" "MISSING: treehouse" "cmux session start missed its available worktree provider"
   done
-  pass "session start: configured and auto-detected Herdr homes never require tmux"
+  pass "session start: configured and auto-detected cmux homes never require tmux"
 }
 
 # --- status tail bounding -----------------------------------------------------
@@ -1044,29 +903,48 @@ EOF
   assert_contains "$(cat "$log")" "new-window" "the proven bare-shell path did not relaunch"
   assert_contains "$out" "endpoint: alive (backend=tmux window=primary:mx-$SESSION_START_DAEMON_ID)" \
     "the later system read did not confirm the bare-shell relaunch"
+  assert_grep "window=primary:mx-$SESSION_START_DAEMON_ID" "$home/state/$SESSION_START_DAEMON_ID.meta" \
+    "the respawn path did not retain the exact replacement window"
   pass "session start: the proven bare-shell recovery path remains intact"
 }
 
-test_session_start_relaunches_herdr_husk_daemon() {
-  local rec root home fakebin mate log state out
-  rec=$(prepare_session_start_herdr_daemon daemon-herdr-husk)
-  IFS='|' read -r root home fakebin mate log state <<EOF
+test_session_start_preserves_retired_daemon() {
+  local rec root home fakebin mate log spawned out meta journal
+  rec=$(prepare_session_start_daemon daemon-retired)
+  IFS='|' read -r root home fakebin mate log spawned <<EOF
 $rec
 EOF
+  meta="$home/state/$SESSION_START_DAEMON_ID.meta"
+  journal="$home/state/$SESSION_START_DAEMON_ID.herdr-presentation"
+  sed '/^backend=/d; /^window=/d' "$meta" > "$home/meta.before"
+  printf '%s\n' 'backend=herdr' 'window=named:w1:p2' 'herdr_session=named' \
+    'herdr_pane_id=w1:p2' >> "$home/meta.before"
+  cp "$home/meta.before" "$meta"
+  printf '%s\n' 'version=1' "task_id=$SESSION_START_DAEMON_ID" \
+    'projection_id=AbCdEfGhIjKlMnOpQrStUv' > "$journal"
+  cp "$journal" "$home/journal.before"
+  cat > "$fakebin/herdr" <<'SH'
+#!/bin/sh
+: > "$0.invoked"
+exit 97
+SH
+  chmod +x "$fakebin/herdr"
 
-  out=$(run_session_start_herdr_daemon "$root" "$home" "$fakebin" "$mate" "$log" "$state")
-
-  assert_not_contains "$out" "AGENT_LIVENESS:" "successful Herdr husk recovery should stay non-actionable"
-  assert_contains "$(cat "$log")" "pane close p-old" "session start did not close the confirmed Herdr husk"
-  assert_contains "$(cat "$log")" "tab create" "session start did not relaunch the Herdr daemon"
-  assert_contains "$out" "endpoint: alive (backend=herdr window=default:p-new)" \
-    "the later system read did not confirm the relaunched Herdr endpoint"
-  assert_grep 'herdr_pane_id=p-new' "$home/state/$SESSION_START_HERDR_DAEMON_ID.meta" \
-    "the real respawn path did not record the replacement Herdr pane"
-  pass "session start: a confirmed Herdr husk is closed and relaunched"
+  # Even when the configured fallback would report a bare shell, the old
+  # endpoint cannot authorize a probe, teardown or automatic replacement.
+  out=$(run_session_start_daemon "$root" "$home" "$fakebin" "$mate" "$log" "$spawned" shell)
+  assert_contains "$out" "AGENT_LIVENESS: standing agent $SESSION_START_DAEMON_ID: skipped: agent recovery classifier unverified (backend=herdr) unsupported backend" \
+    "retired standing agent was not explicitly skipped"
+  assert_contains "$out" "endpoint: unknown (unsupported backend) (backend=herdr window=named:w1:p2)" \
+    "retired endpoint was incorrectly classified live or dead"
+  [ ! -e "$fakebin/herdr.invoked" ] || fail "startup invoked the retired backend"
+  [ ! -s "$log" ] || fail "startup used tmux to replace a retired endpoint: $(cat "$log")"
+  cmp -s "$home/meta.before" "$meta" || fail "startup changed retired daemon metadata"
+  cmp -s "$home/journal.before" "$journal" || fail "startup changed the retired presentation journal"
+  pass "session start: a retired daemon is preserved without probing or relaunch"
 }
 
-# --- endpoint liveness: tmux and herdr, live and dead ------------------------
+# --- endpoint liveness: tmux and cmux, live and dead ------------------------
 
 test_endpoint_liveness_tmux() {
   local rec root home fakebin out
@@ -1088,24 +966,30 @@ EOF
   pass "tmux endpoint liveness is reported per task: alive for a live window, dead for a gone one"
 }
 
-test_endpoint_liveness_herdr() {
+test_endpoint_liveness_cmux() {
   local rec root home fakebin out
-  rec=$(new_world liveness-herdr)
+  rec=$(new_world liveness-cmux)
   IFS='|' read -r root home fakebin <<EOF
 $rec
 EOF
   make_fake_toolchain "$fakebin"
   make_fake_ps_claude "$fakebin"
-  make_fake_herdr "$fakebin" "p-live"
+  make_fake_cmux "$fakebin"
 
-  printf 'window=sess:p-live\nkind=delivery\nbackend=herdr\n' > "$home/state/task-live.meta"
-  printf 'window=sess:p-dead\nkind=delivery\nbackend=herdr\n' > "$home/state/task-dead.meta"
+  printf 'window=sess:p-live\nkind=delivery\nbackend=cmux\n' > "$home/state/task-live.meta"
+  printf 'window=sess:p-dead\nkind=delivery\nbackend=cmux\n' > "$home/state/task-dead.meta"
+  printf 'window=sess:p-orphan\nkind=delivery\nbackend=retired\n' > "$home/state/task-orphan.meta"
+  cp "$home/state/task-orphan.meta" "$home/orphan.before"
 
   out=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
-  assert_contains "$out" "endpoint: alive (backend=herdr window=sess:p-live)" "live herdr endpoint not reported alive"
-  assert_contains "$out" "endpoint: dead (backend=herdr window=sess:p-dead)" "dead herdr endpoint not reported dead"
+  assert_contains "$out" "endpoint: unknown (unsupported backend) (backend=retired window=sess:p-orphan)" "unsupported endpoint incorrectly classified live or dead"
+  cmp -s "$home/orphan.before" "$home/state/task-orphan.meta" || fail "unsupported endpoint was rewritten"
+  assert_contains "$out" "endpoint: alive (backend=cmux window=sess:p-live)" "live cmux endpoint not reported alive"
+  assert_contains "$out" "endpoint: dead (backend=cmux window=sess:p-dead)" "dead cmux endpoint not reported dead"
 
-  pass "herdr endpoint liveness is reported per task: alive for a live pane, dead for a gone one"
+  printf '%s\n' 'mx-task-dead pane read --pane sess:p-dead --lines 1' 'mx-task-live pane read --pane sess:p-live --lines 1' > "$home/expected-reads"
+  sort "$home/cmux.log" | diff -u "$home/expected-reads" - || fail "unexpected cmux launch, probe or task label"
+  pass "cmux endpoint liveness is reported per task: alive for a live pane, dead for a gone one"
 }
 
 # --- composition: real scripts run, not reimplemented ------------------------
@@ -1436,7 +1320,7 @@ case "${MX_TEST_CASE_GROUP:-all}" in
     test_lock_refusal_read_only_path
     test_lock_write_failure_read_only_path
     test_session_lock_concurrent_single_winner
-    test_herdr_backend_diagnostics_follow_real_session_start
+    test_cmux_backend_diagnostics_follow_real_session_start
     test_composition_invokes_real_scripts
     ;;
   process-liveness)
@@ -1444,9 +1328,9 @@ case "${MX_TEST_CASE_GROUP:-all}" in
     test_session_start_preserves_ambiguous_pi_process
     test_session_start_preserves_transiently_unreadable_tmux
     test_session_start_preserves_proven_bare_shell_recovery
-    test_session_start_relaunches_herdr_husk_daemon
+    test_session_start_preserves_retired_daemon
     test_endpoint_liveness_tmux
-    test_endpoint_liveness_herdr
+    test_endpoint_liveness_cmux
     test_pi_diagnostic_rejects_stale_loaded_marker
     test_pi_diagnostic_accepts_prelock_loaded_marker
     test_pi_diagnostic_rejects_missing_turnend_guard_marker
@@ -1458,16 +1342,16 @@ case "${MX_TEST_CASE_GROUP:-all}" in
     test_lock_write_failure_read_only_path
     test_session_lock_concurrent_single_winner
     test_output_ordering_diagnostics_lead
-    test_herdr_backend_diagnostics_follow_real_session_start
+    test_cmux_backend_diagnostics_follow_real_session_start
     test_session_start_relaunches_missing_pi_daemon
     test_session_start_preserves_ambiguous_pi_process
     test_session_start_preserves_transiently_unreadable_tmux
     test_session_start_preserves_proven_bare_shell_recovery
-    test_session_start_relaunches_herdr_husk_daemon
+    test_session_start_preserves_retired_daemon
     test_status_tail_bounding
     test_orphan_status_logs_are_printed
     test_endpoint_liveness_tmux
-    test_endpoint_liveness_herdr
+    test_endpoint_liveness_cmux
     test_composition_invokes_real_scripts
     test_backlog_compact_owned_omits_bodies_and_keeps_metadata
     test_backlog_compact_manual_backend_skips_indented_bodies

@@ -48,22 +48,91 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
 
     func register(window: OpenWindowAction) { openWorkspace = window }
 
-    func applicationWillFinishLaunching(_ notification: Notification) {
-        let environment = ProcessInfo.processInfo.environment
-        guard environment["MX_TEST_CONSOLE_FIXTURE"] == "1" else { return }
-        switch environment["MX_TEST_CONSOLE_APPEARANCE"] {
-        case "light": NSApp.appearance = NSAppearance(named: .aqua)
-        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
-        default: break
+    @objc private func revalidateConnection(_ note: Notification) {
+        guard !workspace.demo else { return }
+        Task { await workspace.host.revalidateAfterWake() }
+    }
+
+    private var quitting = false
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if MacAppUpdateLaunch.handingOff { return .terminateNow }
+        if MacAppUpdateLaunch.installing { return .terminateCancel }
+        guard !quitting else { return .terminateLater }
+        guard workspace.companionTools.confirmClosingShells() else { return .terminateCancel }
+        let host = workspace.host
+        guard !workspace.demo, let snapshot = host.snapshot, let main = snapshot.main else { return .terminateNow }
+        let affected = snapshot.affectedAttempts
+        let background = snapshot.service == "background" && host.isReady
+        if !host.isReady && !affected.isEmpty {
+            let prompt = NSAlert()
+            prompt.messageText = "Work could still be running"
+            prompt.informativeText = "The workspace connection is unverified. Reconnect to check active work before quitting."
+            prompt.addButton(withTitle: "Cancel Quit")
+            prompt.addButton(withTitle: "Quit Without Confirmation")
+            return prompt.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
         }
+        if !affected.isEmpty {
+            let prompt = NSAlert()
+            prompt.messageText = background ? "Keep active work running?" : "Stop active work and quit?"
+            let details = affected.map { "\($0.name) · \($0.target.attemptID)" }.joined(separator: "\n")
+            let explanation = background
+                ? "The background service will continue these attempts after Quit."
+                : "Quit & Stop will pause admission and checkpoint these attempts. Unconfirmed work will need review."
+            prompt.informativeText = explanation + "\n\n" + details
+            prompt.addButton(withTitle: "Cancel Quit")
+            if background { prompt.addButton(withTitle: "Quit") }
+            prompt.addButton(withTitle: "Quit & Stop")
+            let answer = prompt.runModal()
+            if answer == .alertFirstButtonReturn { return .terminateCancel }
+            if background && answer == .alertSecondButtonReturn { return .terminateNow }
+        } else if background || !host.isReady { return .terminateNow }
+        quitting = true
+        Task {
+            do {
+                try await host.stopForQuit(target: main.target, cursor: snapshot.cursor)
+                sender.reply(toApplicationShouldTerminate: true)
+            } catch {
+                quitting = false
+                let failure = NSAlert()
+                failure.messageText = "Couldn’t confirm that work stopped"
+                failure.informativeText = error.localizedDescription
+                failure.addButton(withTitle: "Return to Workspace")
+                failure.runModal()
+                showWorkspace()
+                sender.reply(toApplicationShouldTerminate: false)
+            }
+        }
+        return .terminateLater
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        guard MacAppUpdateLaunch.mayOpenWorkspace() else {
+            NSApp.terminate(nil)
+            return
+        }
+        #if MULTPLX_UI_TESTS
+        // Exercise both system appearances without writing a preference or
+        // changing the runner's desktop. AppKit can ignore -AppleInterfaceStyle.
+        switch ProcessInfo.processInfo.environment["MX_UI_TEST_APPEARANCE"] {
+        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+        case "light": NSApp.appearance = NSAppearance(named: .aqua)
+        default: break
+        }
+        #endif
         installStatusItem()
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(revalidateConnection),
+                                                         name: NSWorkspace.didWakeNotification, object: nil)
         workspace.start { [weak self] key in
             guard let self else { return }
             workspace.openNotice(task: key)
             showWorkspace()
+        }
+        if MacAppUpdateLaunch.reviewAfterLaunch {
+            Task {
+                await workspace.host.refresh()
+                workspace.sheet = .setup
+            }
         }
     }
 
@@ -228,6 +297,9 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
             StatusPanel(workspace: workspace, notices: workspace.notices, size: frame.size) { [weak self] in
                 self?.showWorkspace()
             }
+            .environment(workspace.host)
+            .environment(workspace.store)
+            .environmentObject(workspace.chat)
         }
     }
 

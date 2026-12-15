@@ -117,9 +117,10 @@ test_backend_detect_precedence() {
     fail "mx_backend_detect should return 1 (undetected) with no markers set, got '$out'"
   fi
 
-  out=$(unset TMUX CMUX_WORKSPACE_ID; HERDR_ENV=1 mx_backend_detect) \
-    || fail "mx_backend_detect should succeed when HERDR_ENV=1"
-  [ "$out" = herdr ] || fail "mx_backend_detect should report herdr for HERDR_ENV=1 alone, got '$out'"
+  if out=$(unset TMUX CMUX_WORKSPACE_ID __CFBundleIdentifier; PATH="$FAKE_NONDARWIN_BIN:$PATH" HERDR_ENV=1 mx_backend_detect); then
+    fail "obsolete marker selected a backend: $out"
+  fi
+  [ -z "$out" ] || fail "obsolete marker produced a target"
 
   out=$(unset HERDR_ENV CMUX_WORKSPACE_ID; TMUX='fake,1,0' mx_backend_detect) \
     || fail "mx_backend_detect should succeed when \$TMUX is set"
@@ -142,18 +143,17 @@ test_backend_detect_precedence() {
     || fail "mx_backend_detect should succeed with tmux and cmux markers present"
   [ "$out" = tmux ] || fail "mx_backend_detect should resolve nesting innermost-first (tmux over cmux), got '$out'"
 
-  # Nesting: herdr started inside a cmux-provided shell carries BOTH markers.
-  # Same reasoning: herdr (the innermost multiplexer) must win over cmux.
+  # A hostile legacy environment must not mask a supported provider.
   out=$(unset TMUX; HERDR_ENV=1 CMUX_WORKSPACE_ID='fake-uuid' mx_backend_detect) \
     || fail "mx_backend_detect should succeed with herdr and cmux markers present"
-  [ "$out" = herdr ] || fail "mx_backend_detect should resolve nesting innermost-first (herdr over cmux), got '$out'"
+  [ "$out" = cmux ] || fail "obsolete marker hid cmux, got $out"
 
   # Pathological: all three markers present. tmux still wins (innermost of all).
   out=$(TMUX='fake,1,0' HERDR_ENV=1 CMUX_WORKSPACE_ID='fake-uuid' mx_backend_detect) \
     || fail "mx_backend_detect should succeed with all three markers present"
   [ "$out" = tmux ] || fail "mx_backend_detect should resolve nesting innermost-first with all three markers (tmux wins), got '$out'"
 
-  pass "mx_backend_detect: no markers -> undetected, HERDR_ENV=1 -> herdr, \$TMUX -> tmux, CMUX_WORKSPACE_ID -> cmux, nested combinations resolve innermost-first"
+  pass "mx_backend_detect: no markers -> undetected, HERDR_ENV=1 -> undetected, \$TMUX -> tmux, CMUX_WORKSPACE_ID -> cmux, nested combinations resolve innermost-first"
 }
 
 # mx_backend_detect's cmux FALLBACK signals (docs/cmux-backend.md "Runtime
@@ -197,8 +197,7 @@ test_backend_detect_cmux_fallback_requires_darwin() {
 # server started from a cmux tab inherits __CFBundleIdentifier=com.cmuxterm.app
 # into every pane (verified live, docs/cmux-backend.md), so the bundle-id
 # fallback WILL match inside such panes - $TMUX winning first is what keeps
-# the result correct. Same for a herdr pane whose server was started from a
-# cmux tab.
+# the result correct.
 test_backend_detect_cmux_fallback_tmux_nested_false_positive() {
   local dir fb out
   dir="$TMP_ROOT/detect-fallback-nested"; mkdir -p "$dir"
@@ -210,9 +209,9 @@ test_backend_detect_cmux_fallback_tmux_nested_false_positive() {
 
   out=$(unset TMUX CMUX_WORKSPACE_ID; PATH="$fb:$PATH" HERDR_ENV=1 __CFBundleIdentifier='com.cmuxterm.app' mx_backend_detect) \
     || fail "mx_backend_detect should still succeed with HERDR_ENV=1 plus an inherited cmux bundle id"
-  [ "$out" = herdr ] || fail "HERDR_ENV=1 must win over an inherited cmux bundle id (herdr-inside-cmux pane), got '$out'"
+  [ "$out" = cmux ] || fail "obsolete marker hid cmux bundle detection, got $out"
 
-  pass "mx_backend_detect: an inherited cmux bundle id never outranks \$TMUX or HERDR_ENV (tmux/herdr-inside-cmux false positive absorbed)"
+  pass "cmux bundle fallback respects tmux and ignores obsolete ambient markers"
 }
 
 test_backend_detect_cmux_fallback_ancestry_pid_match() {
@@ -307,7 +306,7 @@ test_backend_name_cmux_fallback_notice() {
 
 # mx_backend_name's auto-detect step: fires only when MX_BACKEND/config/backend
 # are both absent, selects between the three markers exactly as
-# mx_backend_detect does, and is loud only when it selects herdr or cmux -
+# mx_backend_detect does, and is loud only when it selects cmux -
 # never when it selects tmux (today's default-path behavior must stay
 # byte-for-byte silent).
 test_backend_auto_restores_detection() {
@@ -315,8 +314,8 @@ test_backend_auto_restores_detection() {
   cfg="$TMP_ROOT/auto-config"
   mkdir -p "$cfg"
   printf '%s\n' auto > "$cfg/backend"
-  out=$(unset TMUX CMUX_WORKSPACE_ID; HERDR_ENV=1 MX_BACKEND=auto MX_BACKEND_CONFIG_DIR="$cfg" mx_backend_name 2>/dev/null)
-  [ "$out" = herdr ] || fail "auto environment/config must reach runtime detection, got '$out'"
+  out=$(unset TMUX; HERDR_ENV=1 CMUX_WORKSPACE_ID=fake-uuid MX_BACKEND=auto MX_BACKEND_CONFIG_DIR="$cfg" mx_backend_name 2>/dev/null)
+  [ "$out" = cmux ] || fail "auto environment/config must reach runtime detection, got $out"
   printf '%s\n' tmux > "$cfg/backend"
   out=$(unset TMUX CMUX_WORKSPACE_ID; HERDR_ENV=1 MX_BACKEND=auto MX_BACKEND_CONFIG_DIR="$cfg" mx_backend_name 2>/dev/null)
   [ "$out" = tmux ] || fail "auto environment must preserve explicit home configuration, got '$out'"
@@ -335,12 +334,9 @@ test_backend_name_autodetect_notice() {
   [ -s "$errfile" ] && fail "mx_backend_name must stay silent with no detection markers"$'\n'"$(cat "$errfile")"
 
   : > "$errfile"
-  out=$(unset TMUX CMUX_WORKSPACE_ID; HERDR_ENV=1 MX_BACKEND='' MX_BACKEND_CONFIG_DIR="$cfg" mx_backend_name 2>"$errfile")
-  [ "$out" = herdr ] || fail "mx_backend_name should auto-detect herdr from HERDR_ENV=1, got '$out'"
-  assert_contains "$(cat "$errfile")" "EXPERIMENTAL herdr backend" \
-    "mx_backend_name did not print a loud notice when auto-detecting herdr"
-  assert_contains "$(cat "$errfile")" "config/backend" \
-    "mx_backend_name's auto-detect notice did not name the opt-out"
+  out=$(unset TMUX CMUX_WORKSPACE_ID __CFBundleIdentifier; PATH="$FAKE_NONDARWIN_BIN:$PATH" HERDR_ENV=1 MX_BACKEND='' MX_BACKEND_CONFIG_DIR="$cfg" mx_backend_name 2>"$errfile")
+  [ "$out" = tmux ] || fail "obsolete ambient marker changed default backend"
+  [ ! -s "$errfile" ] || fail "obsolete ambient marker triggered a notice"
 
   : > "$errfile"
   out=$(unset HERDR_ENV CMUX_WORKSPACE_ID; TMUX='fake,1,0' MX_BACKEND='' MX_BACKEND_CONFIG_DIR="$cfg" mx_backend_name 2>"$errfile")
@@ -367,7 +363,7 @@ test_backend_name_autodetect_notice() {
   [ "$out" = tmux ] || fail "nested tmux-in-cmux should auto-detect tmux (innermost first), got '$out'"
   [ -s "$errfile" ] && fail "nested tmux-in-cmux auto-detect (result tmux) must stay silent"$'\n'"$(cat "$errfile")"
 
-  pass "mx_backend_name: auto-detect selects herdr or cmux (loud notice) or tmux (silent, including nested tmux-in-herdr/tmux-in-cmux)"
+  pass "mx_backend_name: auto-detect selects cmux (loud notice) or tmux (silent, including nested tmux-in-herdr/tmux-in-cmux)"
 }
 
 # Explicit configuration (MX_BACKEND env or config/backend) always wins over
@@ -404,14 +400,14 @@ test_backend_name_explicit_beats_detection() {
 test_backend_validate_refuses_unknown() {
   mx_backend_validate tmux 2>/dev/null || fail "mx_backend_validate should accept tmux"
   local out
-  # bogus names a backend with no adapter at all; tmux, herdr,
-  # and cmux are all known adapters and spawn-supported.
+  out=$(mx_backend_validate herdr 2>&1) && fail "retired backend validated"
+  assert_contains "$out" "unknown backend 'herdr'" "retired registry entry"
   out=$(mx_backend_validate bogus 2>&1) && fail "mx_backend_validate should refuse bogus (no such adapter)"
   assert_contains "$out" "unknown backend 'bogus'" "mx_backend_validate did not name the rejected backend"
   out=$(mx_backend_validate codex-app 2>&1) && fail "mx_backend_validate should refuse codex-app"
   assert_contains "$out" "unknown backend 'codex-app'" "mx_backend_validate accepted codex-app"
-  out=$(mx_backend_validate "tmux herdr" 2>&1) && fail "mx_backend_validate should refuse a multi-token backend name"
-  assert_contains "$out" "unknown backend 'tmux herdr'" "mx_backend_validate accepted a multi-token backend name"
+  out=$(mx_backend_validate "tmux cmux" 2>&1) && fail "mx_backend_validate should refuse a multi-token backend name"
+  assert_contains "$out" "unknown backend 'tmux cmux'" "mx_backend_validate accepted a multi-token backend name"
   pass "mx_backend_validate: implemented adapters accepted, unknown and blocked codex-app backends refused loudly"
 }
 
@@ -420,8 +416,8 @@ test_backend_source_shell_portable() {
   # zsh does not word-split unquoted expansions; sourcing mx-backend.sh from
   # an interactive zsh session must still recognize known backend names.
   if command -v zsh >/dev/null 2>&1; then
-    zsh -c "cd '$ROOT' && source bin/mx-backend.sh && mx_backend_source herdr && whence -w mx_backend_herdr_capture >/dev/null" 2>/dev/null \
-      || fail "zsh: mx_backend_source herdr should load the adapter when sourced"
+    zsh -c "cd '$ROOT' && source bin/mx-backend.sh && mx_backend_source cmux && whence -w mx_backend_cmux_capture >/dev/null" 2>/dev/null \
+      || fail "zsh: mx_backend_source cmux should load the adapter when sourced"
     out=$(zsh -c "cd '$ROOT' && source bin/mx-backend.sh && mx_backend_source bogus" 2>&1) \
       && fail "zsh: mx_backend_source bogus should fail"
     assert_contains "$out" "unknown backend 'bogus'" \
@@ -431,8 +427,8 @@ test_backend_source_shell_portable() {
     pass "zsh: shell-portable backend matching skipped (zsh not found)"
   fi
 
-  bash -c "cd '$ROOT' && source bin/mx-backend.sh && mx_backend_source herdr && declare -F mx_backend_herdr_capture >/dev/null" 2>/dev/null \
-    || fail "bash: mx_backend_source herdr should load the adapter when sourced"
+  bash -c "cd '$ROOT' && source bin/mx-backend.sh && mx_backend_source cmux && declare -F mx_backend_cmux_capture >/dev/null" 2>/dev/null \
+    || fail "bash: mx_backend_source cmux should load the adapter when sourced"
   out=$(bash -c "cd '$ROOT' && source bin/mx-backend.sh && mx_backend_source bogus" 2>&1) \
     && fail "bash: mx_backend_source bogus should fail"
   assert_contains "$out" "unknown backend 'bogus'" \
@@ -443,14 +439,15 @@ test_backend_source_shell_portable() {
 test_backend_validate_spawn_accepts_known() {
   local out
   mx_backend_validate_spawn tmux 2>/dev/null || fail "mx_backend_validate_spawn should accept tmux"
-  mx_backend_validate_spawn herdr 2>/dev/null || fail "mx_backend_validate_spawn should accept herdr"
+  out=$(mx_backend_validate_spawn herdr 2>&1) && fail "retired backend accepted for spawn"
+  assert_contains "$out" "unknown backend 'herdr'" "spawn accepted retired backend"
   mx_backend_validate_spawn cmux 2>/dev/null || fail "mx_backend_validate_spawn should accept cmux"
   out=$(mx_backend_validate_spawn bogus 2>&1) && fail "mx_backend_validate_spawn should still refuse unknown backends"
   assert_contains "$out" "unknown backend 'bogus'" "mx_backend_validate_spawn did not preserve unknown-backend validation"
   out=$(mx_backend_validate_spawn codex-app 2>&1) && fail "mx_backend_validate_spawn should refuse codex-app"
   assert_contains "$out" "unknown backend 'codex-app'" "mx_backend_validate_spawn accepted codex-app"
-  out=$(mx_backend_validate_spawn "tmux herdr" 2>&1) && fail "mx_backend_validate_spawn should refuse a multi-token backend name"
-  assert_contains "$out" "unknown backend 'tmux herdr'" "mx_backend_validate_spawn accepted a multi-token backend name"
+  out=$(mx_backend_validate_spawn "tmux cmux" 2>&1) && fail "mx_backend_validate_spawn should refuse a multi-token backend name"
+  assert_contains "$out" "unknown backend 'tmux cmux'" "mx_backend_validate_spawn accepted a multi-token backend name"
   pass "mx_backend_validate_spawn: all implemented lifecycle backends are spawn-supported"
 }
 
@@ -471,21 +468,21 @@ test_resolve_selector_three_forms() {
   local state=$TMP_ROOT/resolve-state fakebin out
   mkdir -p "$state"
   mx_write_meta "$state/task1.meta" "window=broker:mx-task1"
-  mx_write_meta "$state/dotfiles-d6.meta" "window=default:wA:p2" "backend=herdr"
-  mx_write_meta "$state/mx-turnend-all-harnesses-v9.meta" "window=default:wB:p3" "backend=herdr"
+  mx_write_meta "$state/dotfiles-d6.meta" "window=wA:s2" "backend=cmux"
+  mx_write_meta "$state/mx-turnend-all-harnesses-v9.meta" "window=wB:s3" "backend=cmux"
 
   [ "$(mx_backend_resolve_selector 'sess:win' "$state")" = "sess:win" ] \
     || fail "explicit session:window should be used as-is"
 
-  [ "$(mx_backend_resolve_selector 'dotfiles-d6' "$state")" = "default:wA:p2" ] \
+  [ "$(mx_backend_resolve_selector 'dotfiles-d6' "$state")" = "wA:s2" ] \
     || fail "bare non-fm task id should resolve through exact metadata"
-  [ "$(mx_backend_of_selector 'dotfiles-d6' 'default:wA:p2' "$state")" = herdr ] \
+  [ "$(mx_backend_of_selector 'dotfiles-d6' 'wA:s2' "$state")" = cmux ] \
     || fail "bare non-fm task id should use its recorded backend"
   [ "$(mx_backend_expected_label_of_selector 'dotfiles-d6' "$state")" = "mx-dotfiles-d6" ] \
     || fail "bare non-fm task id should report the spawned mx-<id> label"
-  [ "$(mx_backend_resolve_selector 'mx-turnend-all-harnesses-v9' "$state")" = "default:wB:p3" ] \
+  [ "$(mx_backend_resolve_selector 'mx-turnend-all-harnesses-v9' "$state")" = "wB:s3" ] \
     || fail "exact mx-* task id should resolve through its exact metadata"
-  [ "$(mx_backend_of_selector 'mx-turnend-all-harnesses-v9' 'default:wB:p3' "$state")" = herdr ] \
+  [ "$(mx_backend_of_selector 'mx-turnend-all-harnesses-v9' 'wB:s3' "$state")" = cmux ] \
     || fail "exact mx-* task id should use exact metadata without stripping mx-"
   [ "$(mx_backend_expected_label_of_selector 'mx-turnend-all-harnesses-v9' "$state")" = "mx-mx-turnend-all-harnesses-v9" ] \
     || fail "exact mx-* task id should report the spawned mx-<id> label"
@@ -523,21 +520,21 @@ SH
 test_backend_of_selector_matches_explicit_target_meta() {
   local state=$TMP_ROOT/backend-selector-state
   mkdir -p "$state"
-  mx_write_meta "$state/herdr-task.meta" "window=default:w1:p2" "backend=herdr"
-  mx_write_meta "$state/dotfiles-d6.meta" "window=default:wA:p2" "backend=herdr"
-  mx_write_meta "$state/mx-turnend-all-harnesses-v9.meta" "window=default:wB:p3" "backend=herdr"
+  mx_write_meta "$state/cmux-task.meta" "window=w1:s2" "backend=cmux"
+  mx_write_meta "$state/dotfiles-d6.meta" "window=wA:s2" "backend=cmux"
+  mx_write_meta "$state/mx-turnend-all-harnesses-v9.meta" "window=wB:s3" "backend=cmux"
   mx_write_meta "$state/tmux-task.meta" "window=broker:mx-tmux-task"
   mx_write_meta "$state/custom-window-task.meta" "window=custom-window"
 
-  [ "$(mx_backend_of_selector 'dotfiles-d6' 'default:wA:p2' "$state")" = herdr ] \
+  [ "$(mx_backend_of_selector 'dotfiles-d6' 'wA:s2' "$state")" = cmux ] \
     || fail "bare non-fm task id selector should use its recorded backend"
-  [ "$(mx_backend_of_selector 'mx-turnend-all-harnesses-v9' 'default:wB:p3' "$state")" = herdr ] \
+  [ "$(mx_backend_of_selector 'mx-turnend-all-harnesses-v9' 'wB:s3' "$state")" = cmux ] \
     || fail "exact mx-* task id selector should use exact metadata before legacy stripping"
-  [ "$(mx_backend_of_selector 'mx-herdr-task' 'default:w1:p2' "$state")" = herdr ] \
+  [ "$(mx_backend_of_selector 'mx-cmux-task' 'w1:s2' "$state")" = cmux ] \
     || fail "legacy mx-<id> selector should use its recorded backend"
   [ "$(mx_backend_resolve_selector 'custom-window' "$state")" = custom-window ] \
     || fail "raw window selector matching metadata should not require tmux fallback"
-  [ "$(mx_backend_of_selector 'default:w1:p2' 'default:w1:p2' "$state")" = herdr ] \
+  [ "$(mx_backend_of_selector 'w1:s2' 'w1:s2' "$state")" = cmux ] \
     || fail "explicit backend target matching metadata should use that task's backend"
   [ "$(mx_backend_of_selector 'broker:mx-tmux-task' 'broker:mx-tmux-task' "$state")" = tmux ] \
     || fail "explicit tmux-shaped target with absent backend= should default to tmux"
@@ -952,3 +949,15 @@ test_spawn_refuses_unknown_mx_backend_env
 test_spawn_default_backend_writes_no_meta_field
 test_spawn_explicit_backend_flag_beats_autodetect_herdr_env
 test_spawn_autodetect_nesting_resolves_tmux_silently
+
+test_dispatch_busy_state_unknown_for_tmux() {
+  # shellcheck source=bin/mx-backend.sh
+  . "$ROOT/bin/mx-backend.sh"
+  [ "$(mx_backend_busy_state tmux 'sess:win')" = unknown ] \
+    || fail "mx_backend_busy_state should report unknown for tmux (no native agent-state primitive; watcher falls back to regex)"
+  [ "$(mx_backend_native_state tmux 'sess:win')" = unknown ] \
+    || fail "mx_backend_native_state should report unknown for tmux (no native agent-state primitive)"
+  pass "mx_backend_busy_state: tmux (no native primitive) always reports unknown, preserving the P1 regex-only path"
+}
+
+test_dispatch_busy_state_unknown_for_tmux

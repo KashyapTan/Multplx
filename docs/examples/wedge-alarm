@@ -7,8 +7,7 @@
 #   off              position-independent kill switch: disable every active
 #                    alert (the durable marker and tmux status-line flash remain)
 #   auto | default   platform default: no platform has a built-in OS channel
-#                    (configure a herdr or command: line instead)
-#   herdr            herdr UI notification (herdr notification show)
+#                    (configure a command line instead)
 #   command:<cmd>    run <cmd> via `sh -c`; the alarm summary is passed as $1 and
 #                    on stdin, so it can reach a phone/pager while you are away
 #
@@ -16,7 +15,6 @@
 # signal until you configure a channel here, so wire one up - the alarm exists
 # precisely so a wedged away-mode primary is never silent.
 #
-# Example: a herdr notification plus a push to a phone via ntfy.sh, so a wedge
-# that happens overnight reaches you even away from the machine.
-herdr
-command: curl -fsS -H "Title: broker wedge alarm" -d "$1" https://ntfy.sh/replace-with-your-topic
+# Example for an operator-selected notification endpoint.
+# Review the destination before enabling delivery of potentially private summaries.
+# command: curl -fsS -H "Title: broker wedge alarm" -d "$1" https://ntfy.sh/replace-with-your-topic

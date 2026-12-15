@@ -1,5 +1,7 @@
 # Rust port final cutover verification
 
+> Historical suite counts and measurements predate the [backend retirement](runtime-backends.md#retired-backend-evidence).
+
 This record owns the local closeout evidence for Rust-port Portion 13 on 2026-08-13 EDT.
 It supplements the subsystem-specific records under `docs/verification/` and does not replace their safety contracts.
 

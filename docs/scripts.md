@@ -36,10 +36,7 @@ The shared deep-review gate refusal for system lifecycle entrypoints is summariz
 | `mx-workflow.sh`         | Validate, launch, inspect, reconcile, abort, and dry-run linear workflow definitions |
 | `mx-upstream-diff.sh`    | Fetch upstream into a private review artifact, classify touched paths, render the report, and advance the validated review cursor |
 | `mx-decision-hold.sh`    | Create, verify, complete, and resolve durable maintainer-held decisions                 |
-| `mx-brief.sh`            | Scaffold common role/output assignments, persistent charters and Herdr-lab briefs |
-| `mx-herdr-lab.sh`        | Provision and guardedly operate an isolated, never-default Herdr lab session         |
-| `mx-install-herdr.sh`    | Install CI's exact-version Herdr pin with official asset URL, SHA-256, and protocol checks |
-| `mx-herdr-ci-cleanup.sh` | Snapshot and tear down only job-owned `mx-lab-*` sessions in the Herdr CI lane       |
+| `mx-brief.sh`            | Scaffold common role/output assignments and persistent charters |
 | `mx-test-run.sh`         | Compatibility transport to the Rust behavior-test runner |
 | `mx-test-isolation-proof.sh` | Compatibility transport to the Rust repeated conflict-matrix and leak proof |
 | `mx-ensure-agents-md.sh` | Ensure a project's real `AGENTS.md`, its `CLAUDE.md` symlink, and the canonical self-governance section |
@@ -65,7 +62,6 @@ The shared deep-review gate refusal for system lifecycle entrypoints is summariz
 | `mx-backend-hometag-lib.sh` | Shared per-installation home-tag derivation for cmux workspace titles |
 | `mx-composer-lib.sh`     | Single system-wide owner of composer-content classification for all backends          |
 | `backends/tmux.sh`       | Verified tmux session-provider adapter                                               |
-| `backends/herdr.sh`      | Experimental herdr session-provider adapter                                          |
 | `backends/cmux.sh`       | Experimental cmux session-provider adapter                                           |
 | `mx-config-push.sh`      | Push declared inherited local material to live persistent sub-agents mid-session and send a pointer to the literal-content config reread when config changed |
 | `mx-deliver.sh`          | Publish a task branch and reconcile its canonical PR with ordinary authentication and durable receipts |

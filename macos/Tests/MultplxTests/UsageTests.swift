@@ -2,28 +2,84 @@ import SwiftUI
 import Testing
 @testable import Multplx
 
-private struct UsageFixture {
-    let home: URL
-    let environment: [String: String]
-    let today = Date()
+actor UsageFixture: NativeHostTransport {
+    private let today = Date()
+    private var account = "test"
+    private var turn = "turn"
+    private var recovery = false
+    private let verified: Bool
+    private var reading: [String: Any]?
+    private var denyQuota = false
+    private(set) var checks = 0
+    private var waiting: CheckedContinuation<Void, Never>?
+    private var held = false
+    private let signal = AsyncStream.makeStream(of: Void.self)
+    private(set) var queries: [Int] = []
+    private(set) var imports: [String] = []
 
-    init() throws {
-        home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
-        let mx = home.appendingPathComponent("mx")
-        environment = ["MX_MACOS_EXECUTABLE": mx.path, "HOME": home.path, "PATH": "/usr/bin:/bin"]
-        try """
-        #!/bin/sh
-        [ "$HOME" = "$MX_HOME" ] && [ "$1 $2 $3" = 'usage --json --days' ] || exit 1
-        if [ "$5" = --cursor-only ]; then
-          [ "$4" = 90 ] && [ "$#" = 5 ] && [ "$MX_USAGE_CURSOR_CSV" = "$MX_HOME/valid.csv" ] || exit 1
-          exec cat "$MX_HOME/import"
-        fi
-        [ -z "$MX_USAGE_CURSOR_CSV" ] || exit 2
-        echo "$4" >> "$MX_HOME/commands"
-        sed "s/DAY_COUNT/$4/" "$MX_HOME/report"
-        """.write(to: mx, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: mx.path)
+    func nextTurn() { turn = "next" }
+    init(verified: Bool = false) { self.verified = verified }
+    func failQuota() { denyQuota = true }
+    func changeAccount() { account = "other"; reading = nil }
+    func disconnect() { recovery = true }
+    func hold() { held = true }
+    func release() { held = false; waiting?.resume(); waiting = nil }
+    func waitForRead() async {
+        for await _ in signal.stream { return }
+    }
+
+    @MainActor func store() async -> NativeHostStore {
+        let host = NativeHostStore(home: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString),
+                                   transport: self)
+        await host.refresh()
+        return host
+    }
+
+    func exchange(_ request: Data, id: String, observe: @escaping @Sendable (NativeHostChange) -> Void) async throws -> Data {
+        let body = try #require(JSONSerialization.jsonObject(with: request) as? [String: Any])
+        let target: [String: Any] = ["home_id": "home", "owner_id": "owner", "epoch": 1,
+            "task_id": "main", "conversation_id": "main", "execution_id": "execution",
+            "attempt_id": "first", "generation": 1, "revision": 2, "session_id": "verified", "turn_id": turn]
+        let operation = try #require(body["op"] as? String)
+        if operation == "hello" || operation == "snapshot" {
+            var provider: [String: Any] = ["id": "codex", "state": "connected", "account": account]
+            if verified {
+                provider["models"] = ["test-model"]
+                provider["version"] = "1.2.3"
+                provider["usage"] = reading
+                provider["account_display"] = "ChatGPT · Personal · plus"
+            }
+            let snapshot: [String: Any] = [
+                "home_id": "home", "owner_id": "owner", "cursor": 1, "observed_at_ms": 1,
+                "service": recovery ? "recovery" : "foreground", "read_only": recovery,
+                "agents": [["target": target, "name": "Root", "state": "busy", "provider": "codex", "role": "orchestrator"]],
+                "providers": [provider]
+            ]
+            return try JSONSerialization.data(withJSONObject: ["v": 1, "type": "snapshot", "id": id, "snapshot": snapshot])
+        }
+        if operation == "refresh_usage" {
+            checks += 1
+            guard verified, body["provider"] as? String == "codex", body["account"] as? String == account,
+                  (body["target"] as? NSDictionary)?.isEqual(to: target) == true else { throw NativeHostError.stale }
+            if denyQuota {
+                return try JSONSerialization.data(withJSONObject: [
+                    "v": 1, "type": "error", "id": id, "code": "denied", "message": "private-test-binding"
+                ])
+            }
+            reading = ["observed_at_ms": Int(Date.now.timeIntervalSince1970 * 1_000), "allowed": true,
+                       "primary": 17, "primary_minutes": 45, "primary_reset_at": Int(today.timeIntervalSince1970) + 900,
+                       "secondary": 34, "secondary_minutes": 2880]
+            return try JSONSerialization.data(withJSONObject: [
+                "v": 1, "type": "receipt", "id": id, "cursor": 1, "status": "saved", "message": "Saved"
+            ])
+        }
+        guard operation == "settings", (body["target"] as? NSDictionary)?.isEqual(to: target) == true,
+              let action = body["action"] as? [String: Any], action["kind"] as? String == "usage",
+              let count = action["days"] as? Int else { throw NativeHostError.invalidFrame }
+        if held {
+            signal.continuation.yield(())
+            await withCheckedContinuation { waiting = $0 }
+        }
         let now = Int(today.timeIntervalSince1970)
         let observations = [29, 35, 25, 43, 72, 53, 31, 66, 56, 17, 64, 88, 72, 47, 0, 28, 48, 84,
                             94, 66, 27, 38, 61, 46, 68, 92, 58, 31, 49, 43]
@@ -39,7 +95,7 @@ private struct UsageFixture {
         let days = observations.enumerated().compactMap { offset, value in
             value == 0 ? nil : row(29 - offset, value, prices: "\"estimated_usd\":\(Double(value) * 0.017), \"unpriced_tokens\":0")
         }
-        let pi = row(2, 9, prices: "\"reported_usd\":0.4, \"unpriced_tokens\":0")
+        let reported = row(2, 9, prices: "\"reported_usd\":0.4, \"unpriced_tokens\":0")
         let claude = row(0, 5, prices: "\"unpriced_tokens\":50000")
         let json = """
         {"generated_at":\(now),"days":DAY_COUNT,"providers":[
@@ -48,68 +104,80 @@ private struct UsageFixture {
         "limits":[{"window_minutes":300,"used_percent":62,"resets_at":\(now+7800),"observed_at":\(now-60)},
                   {"window_minutes":10080,"used_percent":34,"resets_at":\(now+230000),"observed_at":\(now-60)}],
         "daily":[\(days.joined(separator: ","))]},
-        {"id":"pi","status":"available","has_tokens":true,"has_tools":true,
-        "source":"Pi session logs","note":"","limits":[],"daily":[\(pi)]},
         {"id":"claude","status":"partial","has_tokens":true,"has_tools":false,
-        "source":"Claude Code session logs","note":"Missing prices for one model.","limits":[],"daily":[\(claude)]},
+        "source":"Claude Code session logs","note":"Missing prices for one model.","limits":[],"daily":[\(claude),\(reported)]},
         {"id":"cursor","status":"unavailable","has_tokens":false,"has_tools":false,
         "source":"Cursor usage export","note":"No export found.","limits":[],"daily":[]}]}
         """
-        try json.write(to: home.appendingPathComponent("report"), atomically: true, encoding: .utf8)
         let cursor = """
         {"generated_at":\(now),"days":90,"providers":[
         {"id":"cursor","status":"available","has_tokens":true,"has_tools":false,
-        "source":"Cursor usage export","note":"","limits":[],"daily":[\(pi)]}]}
+        "source":"Cursor usage export","note":"","limits":[],"daily":[\(reported)]}]}
         """
-        try cursor.write(to: home.appendingPathComponent("import"), atomically: true, encoding: .utf8)
+        let value: String
+        if let path = action["cursor_csv"] as? String {
+            imports.append(path)
+            #expect(count == 90)
+            value = path == "/fixture/valid.csv" ? cursor : json.replacingOccurrences(of: "DAY_COUNT", with: "90")
+        } else {
+            queries.append(count)
+            value = json.replacingOccurrences(of: "DAY_COUNT", with: String(count))
+        }
+        return Data("{\"v\":1,\"type\":\"settings\",\"id\":\"\(id)\",\"value\":\(value)}".utf8)
     }
-
-    func remove() { try? FileManager.default.removeItem(at: home) }
 }
 
-struct UsageTests {
-    @Test @MainActor func cacheExpandsOnDemandAndRefreshInvalidates() async throws {
-        let fixture = try UsageFixture()
-        defer { fixture.remove() }
+@MainActor @Suite(.serialized) struct UsageTests {
+    @Test func cacheExpandsOnDemandAndRefreshInvalidates() async throws {
+        let fixture = UsageFixture()
+        let host = await fixture.store()
+        let scope = try #require(UsageCache.Scope(host: host, home: host.home))
         let cache = UsageCache()
         for period in [30, 7, 90, 30] {
-            let result = try await cache.load(home: fixture.home, period: period, environment: fixture.environment)
+            let result = try await cache.load(host: host, scope: scope, period: period)
             #expect(result.days >= period)
         }
         cache.clear()
-        _ = try await cache.load(home: fixture.home, period: 7, environment: fixture.environment)
-        let commands = try String(contentsOf: fixture.home.appendingPathComponent("commands"), encoding: .utf8)
-        #expect(commands == "30\n90\n30\n")
+        _ = try await cache.load(host: host, scope: scope, period: 7)
+        #expect(await fixture.queries == [30, 90, 30])
     }
 
-    @Test @MainActor func cursorImportReplacesOnlyAfterValidationAndNeverCrossesScopes() async throws {
-        let fixture = try UsageFixture()
-        defer { fixture.remove() }
+    @Test func cursorImportReplacesOnlyAfterValidationAndNeverCrossesScopes() async throws {
+        let fixture = UsageFixture()
+        let host = await fixture.store()
+        let scope = try #require(UsageCache.Scope(host: host, home: host.home))
         let cache = UsageCache()
-        let report = try await cache.load(home: fixture.home, period: 30, environment: fixture.environment)
-        try await cache.importCursor(fixture.home.appendingPathComponent("valid.csv"),
-                                     home: fixture.home, environment: fixture.environment)
+        let report = try await cache.load(host: host, scope: scope, period: 30)
+        try await cache.importCursor(URL(filePath: "/fixture/valid.csv"), host: host, scope: scope)
         do {
-            try await cache.importCursor(fixture.home.appendingPathComponent("bad.csv"),
-                                         home: fixture.home, environment: fixture.environment)
+            try await cache.importCursor(URL(filePath: "/fixture/bad.csv"), host: host, scope: scope)
             Issue.record("Invalid import should fail")
         } catch is WorkspaceFailure {}
+        #expect(await fixture.imports == ["/fixture/valid.csv", "/fixture/bad.csv"])
         let series = report.series(providerID: "cursor", period: 7, cursor: cache.imported?.providers.first)
         #expect(series.totals.tokens == 90_000)
         #expect(series.totals.reported == 0.4)
+        #expect(UsageMetric.cost.title(series.totals) == "Reported cost")
+        #expect(series.totals.billingNote == "Values come from usage reports. See your provider for billed amounts.")
         #expect(series.totals.tools == nil)
-        var other = fixture.environment
-        other["CURSOR_CONFIG_DIR"] = fixture.home.appendingPathComponent("other").path
-        _ = try await cache.load(home: fixture.home, period: 30, environment: other)
+        await fixture.nextTurn()
+        await host.refresh()
+        let next = try #require(UsageCache.Scope(host: host, home: host.home))
+        _ = try await cache.load(host: host, scope: next, period: 30)
+        #expect(cache.imported != nil)
+        await fixture.changeAccount()
+        await host.refresh()
+        let current = try #require(UsageCache.Scope(host: host, home: host.home))
+        _ = try await cache.load(host: host, scope: current, period: 30)
         #expect(cache.imported == nil)
-        let commands = try String(contentsOf: fixture.home.appendingPathComponent("commands"), encoding: .utf8)
-        #expect(commands == "30\n30\n")
+        #expect(await fixture.queries == [30, 30, 30])
     }
 
     @Test func sparseUTCWindowsAndDistinctCosts() async throws {
-        let fixture = try UsageFixture()
-        defer { fixture.remove() }
-        let report = try await UsageReport.load(home: fixture.home, days: 90, environment: fixture.environment)
+        let fixture = UsageFixture()
+        let host = await fixture.store()
+        let scope = try #require(UsageCache.Scope(host: host, home: host.home))
+        let report = try await UsageCache().load(host: host, scope: scope, period: 90)
         let month = report.series(providerID: nil, period: 30)
         #expect(month.points.count == 30)
         #expect(month.points[0].amounts.tokens == 290_000)
@@ -118,46 +186,40 @@ struct UsageTests {
         #expect(month.points[29].amounts.tools == 86)
         #expect(month.totals.reported == 0.4)
         #expect(month.totals.unpriced == 50_000)
+        #expect(UsageMetric.cost.title(month.totals) == "Est. value")
+        #expect(month.totals.billingNote == "Value includes API estimates. See your provider for billed amounts.")
         let codex = report.series(providerID: "codex", period: 7)
         #expect(codex.points.count == 7)
         #expect(codex.totals.tokens == 3_870_000)
         #expect(codex.totals.reported == nil)
+        #expect(UsageMetric.cost.title(codex.totals) == "API estimate")
+        #expect(codex.totals.billingNote == "Value uses API rates. See your provider for billed amounts.")
         #expect(codex.totals.estimated == codex.totals.cost)
         #expect(codex.sources.first?.limits.map(\.window) == ["5-hour", "7-day"])
         let week = report.series(providerID: nil, period: 7)
         #expect(week.totals.cost == (codex.totals.estimated ?? 0) + 0.4)
-        let claude = report.series(providerID: "claude", period: 90)
+        let claude = report.series(providerID: "claude", period: 1)
         #expect(claude.totals.tools == nil)
         #expect(claude.totals.cost == nil)
+        #expect(claude.totals.billingNote == nil)
         #expect(UsageMetric.cost.formatted(claude.totals) == "Unavailable")
         #expect(UsageAmounts.usd(0.001) == "<$0.01")
         let cursor = report.series(providerID: "cursor", period: 90)
         #expect(cursor.totals.tokens == nil)
         #expect(cursor.sources.first?.status == "unavailable")
     }
-}
-
-@MainActor
-extension NativeSessionTests {
     @Test func usageSettingsLoadsChangesPeriodAndResetsWhenDisconnected() async throws {
-        let fixture = try UsageFixture()
-        defer { fixture.remove() }
-        let workspace = Workspace(demo: false, settingsEnvironment: fixture.environment)
-        workspace.home = fixture.home
+        let fixture = UsageFixture()
+        let host = await fixture.store()
+        let workspace = Workspace(demo: false, host: host)
+        workspace.home = host.home
         let filters = UsageFilters()
-        var checks = 0
-        let page = UsageSettings(workspace: workspace, readCodex: { home in
-            #expect(home == fixture.home)
-            checks += 1
-            return CodexUsageSnapshot(plan: "Pro", limits: [
-                .init(windowMinutes: 300, usedPercent: 43, resetsAt: .now.addingTimeInterval(3600), observedAt: .now)
-            ], spend: .init(unit: .credit, used: 120, limit: 500, resetsAt: nil))
-        }, filters: filters).buttonStyle(AstraButtonStyle())
+        let page = UsageSettings(workspace: workspace, filters: filters).buttonStyle(AstraButtonStyle())
             .font(.system(size: 14)).padding(20).astraPanel()
         let view = HostedView(page, width: 1010, height: 810)
         defer { view.close() }
         try await view.wait(for: "local usage") {
-            workspace.usageCache.cached != nil && view.views(NSScrollView.self).contains { ($0.documentView?.frame.height ?? 0) > 650 }
+            workspace.usageCache.cached != nil && !view.views(NSScrollView.self).isEmpty
         }
         view.window.appearance = NSAppearance(named: .aqua)
         try await captureUsage("usage-light", host: view.host)
@@ -166,16 +228,22 @@ extension NativeSessionTests {
         let compact = HostedView(page, width: 575, height: 380)
         defer { compact.close() }
         try await compact.wait(for: "compact usage") {
-            compact.views(NSScrollView.self).contains { ($0.documentView?.frame.height ?? 0) > 650 }
+            !compact.views(NSScrollView.self).isEmpty
         }
         try await captureUsage("usage-compact", host: compact.host)
+        #expect(!filters.chartExpanded && !filters.sourcesExpanded)
+        filters.chartExpanded = true
+        filters.sourcesExpanded = true
+        try await view.wait(for: "expanded activity and sources") {
+            view.views(NSScrollView.self).contains { ($0.documentView?.frame.height ?? 0) > 720 }
+        }
         filters.period = 7
         let report = try #require(workspace.usageCache.cached?.report)
         let week = report.series(providerID: nil, period: filters.period)
         // Host the plot directly so its click target is independent of limit
         // card height, locale, and whether the Sources list is scrolled.
         let selection = Binding(get: { filters.day }, set: { filters.day = $0 })
-        let chart = HostedView(UsageChart(series: week, pinned: selection), width: 760, height: 390)
+        let chart = HostedView(UsageChart(series: week, pinned: selection, expanded: .constant(true)), width: 760, height: 390)
         defer { chart.close() }
         chart.window.displayIfNeeded()
         await Task.yield()
@@ -184,18 +252,67 @@ extension NativeSessionTests {
         #expect(week.totals.tokens == 4_010_000)
         #expect(week.points[3].amounts.tokens == 580_000)
         try await captureUsage("usage-week", host: view.host)
-        let commands = try String(contentsOf: fixture.home.appendingPathComponent("commands"), encoding: .utf8)
-        #expect(commands == "30\n")
-        #expect(checks == 0)
+        #expect(await fixture.queries == [30])
         try view.click(CGPoint(x: view.host.bounds.maxX - 40, y: 36))
-        try await view.wait(for: "explicit Codex check and local refresh") {
-            checks == 1 && workspace.usageCache.cached != nil
+        try await view.wait(for: "explicit local refresh") { workspace.usageCache.cached != nil }
+        await fixture.disconnect()
+        await host.refresh()
+        try await view.wait(for: "workspace disconnect") { view.views(NSScrollView.self).isEmpty }
+        #expect(await fixture.queries == [30, 30])
+        #expect(await fixture.checks == 0)
+    }
+
+    @Test func quotaChecksOnlyOnRefreshAndHidesThePriorAccount() async throws {
+        let fixture = UsageFixture(verified: true)
+        let host = await fixture.store()
+        let workspace = Workspace(demo: false, host: host)
+        workspace.home = host.home
+        let filters = UsageFilters()
+        let page = UsageSettings(workspace: workspace, filters: filters).buttonStyle(AstraButtonStyle())
+            .font(.system(size: 14)).padding(20).astraPanel()
+        let view = HostedView(page, width: 760, height: 760)
+        defer { view.close() }
+        func quota() -> UsageQuota {
+            let connections = workspace.providerConnections
+            return UsageQuota(info: host.snapshot?.providers.first, previous: nil,
+                              checking: connections.refreshingUsage != nil,
+                              failure: connections.usageMessage(.codex), now: Date())
         }
-        try await captureUsage("usage-live", host: view.host)
-        workspace.home = nil
-        try await view.wait(for: "workspace disconnect") {
-            view.views(NSScrollView.self).allSatisfy { ($0.documentView?.frame.height ?? 0) <= $0.bounds.height }
+        try await view.wait(for: "local history without a live request") {
+            workspace.usageCache.cached != nil && quota().status == .unavailable
         }
+        try await captureUsage("quota-unavailable", host: view.host)
+        filters.period = 90
+        try await view.wait(for: "expanded local history") { workspace.usageCache.cached?.report.days == 90 }
+        #expect(await fixture.checks == 0)
+        let refresh = CGPoint(x: view.host.bounds.maxX - 40, y: 36)
+        try view.click(refresh)
+        try await view.wait(for: "current Codex usage") {
+            quota().status == .observed(true) && workspace.usageCache.cached != nil
+        }
+        #expect(await fixture.checks == 1)
+        #expect(quota().windows.first?.name == "45-minute window")
+        #expect(quota().windows.first?.used == 17)
+        #expect(quota().windows.compactMap(\.summary) == ["45 min · 17% used", "2 days · 34% used"])
+        #expect(!filters.quotaExpanded)
+        try await captureUsage("quota-current", host: view.host)
+        let compact = HostedView(page, width: 475, height: 380)
+        defer { compact.close() }
+        try await compact.wait(for: "compact account usage") { !compact.views(NSScrollView.self).isEmpty }
+        try await captureUsage("quota-compact", host: compact.host)
+        filters.quotaExpanded = true
+        try await captureUsage("quota-expanded", host: view.host)
+        await fixture.failQuota()
+        try view.click(refresh)
+        try await view.wait(for: "stale Codex usage") { quota().status == .stale }
+        #expect(workspace.providerConnections.usageMessage(.codex)?.contains("private-test-binding") == false)
+        try await captureUsage("quota-stale", host: view.host)
+        await fixture.changeAccount()
+        await host.refresh()
+        try await view.wait(for: "new account without a previous reading") {
+            quota().status == .unavailable && quota().windows.isEmpty
+        }
+        #expect(await fixture.checks == 2)
     }
 
     private func captureUsage(_ name: String, host: NSView) async throws {

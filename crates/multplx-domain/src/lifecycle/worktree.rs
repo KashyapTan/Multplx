@@ -299,24 +299,86 @@ pub(super) fn command_output_with(
     })
 }
 
-fn git(path: &Path, args: &[&str]) -> Result<String> {
-    let output = command_output(
-        Command::new("git")
-            .arg("-C")
-            .arg(path)
-            .args(args)
-            .env("GIT_TERMINAL_PROMPT", "0"),
-    )?;
-    if !output.status.success() {
-        return Err(format!(
-            "Git {}: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+/// CLI callers inherit their normal Git configuration. App callers supply a
+/// verified absolute executable and isolate local operations from user setup.
+#[derive(Clone, Debug, Default)]
+pub struct Git {
+    program: Option<PathBuf>,
+    support: Option<PathBuf>,
+}
+
+impl Git {
+    pub fn isolated(program: &Path, support: Option<&Path>) -> Result<Self> {
+        if program.file_name().is_none()
+            || !program.is_absolute()
+            || support.is_some_and(|path| !path.is_absolute())
+        {
+            return Err("absolute Git paths required".into());
+        }
+        Ok(Self {
+            program: Some(program.to_owned()),
+            support: support.map(Path::to_owned),
+        })
     }
-    String::from_utf8(output.stdout)
-        .map(|s| s.trim_end_matches(['\n', '\r']).to_owned())
-        .map_err(|e| e.to_string())
+
+    pub(crate) fn command(&self) -> Command {
+        let Some(program) = &self.program else {
+            return Command::new("git");
+        };
+        let mut command = Command::new(program);
+        command
+            .env_clear()
+            .env("LC_ALL", "C")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_ATTR_NOSYSTEM", "1")
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .args([
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "credential.helper=",
+                "-c",
+                "submodule.recurse=false",
+                "-c",
+                "gc.auto=0",
+                "-c",
+                "maintenance.auto=false",
+            ]);
+        if let Some(root) = &self.support {
+            command
+                .env(
+                    "GIT_EXEC_PATH",
+                    program.parent().expect("absolute Git program"),
+                )
+                .env("GIT_TEMPLATE_DIR", root.join("share/git-core/templates"));
+        }
+        command
+    }
+
+    pub fn run(&self, path: &Path, args: &[&str]) -> Result<String> {
+        let output = command_output(self.command().arg("-C").arg(path).args(args))?;
+        if !output.status.success() {
+            return Err(format!(
+                "Git {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        String::from_utf8(output.stdout)
+            .map(|s| s.trim_end_matches(['\n', '\r']).to_owned())
+            .map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+fn git(path: &Path, args: &[&str]) -> Result<String> {
+    Git::default().run(path, args)
 }
 
 fn text(path: &Path) -> Result<&str> {
@@ -354,6 +416,7 @@ fn crash_boundary(point: &str) {
 
 /// Repository-scoped store. No project registry or task authority is duplicated.
 pub struct Store {
+    git: Git,
     root: PathBuf,
     paths: PathBuf,
     project: ProjectBinding,
@@ -392,7 +455,11 @@ impl Drop for Operation {
 
 impl Store {
     pub fn new(project: &ProjectBinding) -> Result<Self> {
-        crate::project_registry::verify_location(project)?;
+        Self::with_git(project, Git::default())
+    }
+
+    pub fn with_git(project: &ProjectBinding, git: Git) -> Result<Self> {
+        crate::project_registry::verify_location_with_git(project, &git)?;
         let root = project.common_git_dir.join("multplx-worktrees");
         let parent = project
             .common_git_dir
@@ -407,6 +474,7 @@ impl Store {
             return Err("allocation storage traverses a symlink".into());
         }
         Ok(Self {
+            git,
             root,
             paths,
             project: project.clone(),
@@ -620,7 +688,7 @@ impl Store {
     }
 
     fn inventory(&self) -> Result<Vec<PathBuf>> {
-        let value = git(
+        let value = self.git.run(
             &self.project.canonical_path,
             &["worktree", "list", "--porcelain", "-z"],
         )?;
@@ -644,9 +712,9 @@ impl Store {
         {
             return Err("allocation directory identity changed or unproven; retained".into());
         }
-        let top = fs::canonicalize(git(path, &["rev-parse", "--show-toplevel"])?)
+        let top = fs::canonicalize(self.git.run(path, &["rev-parse", "--show-toplevel"])?)
             .map_err(|e| e.to_string())?;
-        let common = fs::canonicalize(git(
+        let common = fs::canonicalize(self.git.run(
             path,
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
         )?)
@@ -655,7 +723,7 @@ impl Store {
         {
             return Err("worktree identity mismatch; retained".into());
         }
-        if base && git(path, &["rev-parse", "HEAD"])? != allocation.binding.base_revision {
+        if base && self.git.run(path, &["rev-parse", "HEAD"])? != allocation.binding.base_revision {
             return Err("acquisition HEAD differs from recorded base; retained".into());
         }
         Ok(())
@@ -726,7 +794,7 @@ impl Store {
             if fs::symlink_metadata(&path).is_ok() || self.inventory()?.contains(&path) {
                 return Err("unexplained allocation path; retained".into());
             }
-            let resolved = git(
+            let resolved = self.git.run(
                 &self.project.canonical_path,
                 &[
                     "rev-parse",
@@ -769,7 +837,7 @@ impl Store {
         }
         let path = Path::new(&allocation.binding.path);
         if !path.exists() && !self.inventory()?.contains(&path.to_path_buf()) {
-            git(
+            self.git.run(
                 &self.project.canonical_path,
                 &[
                     "worktree",
@@ -898,9 +966,9 @@ impl Store {
         let inventory = self.inventory()?;
         if legacy.path.exists() {
             let source = fs::canonicalize(&legacy.path).map_err(|e| e.to_string())?;
-            let top = fs::canonicalize(git(&source, &["rev-parse", "--show-toplevel"])?)
+            let top = fs::canonicalize(self.git.run(&source, &["rev-parse", "--show-toplevel"])?)
                 .map_err(|e| e.to_string())?;
-            let common = fs::canonicalize(git(
+            let common = fs::canonicalize(self.git.run(
                 &source,
                 &["rev-parse", "--path-format=absolute", "--git-common-dir"],
             )?)
@@ -918,7 +986,7 @@ impl Store {
             if destination.exists() || inventory.contains(&destination.to_path_buf()) {
                 return Err("both legacy source and relocation destination exist; retained".into());
             }
-            git(
+            self.git.run(
                 &self.project.canonical_path,
                 &["worktree", "move", "--", text(&source)?, text(destination)?],
             )?;
@@ -1134,23 +1202,25 @@ impl Store {
         self.verify_worktree(allocation, false)?;
         let path = Path::new(&allocation.binding.path);
         super::teardown::git_status_after_stale_lock_cleanup(path)?;
-        if !git(
-            path,
-            &[
-                "status",
-                "--porcelain=v1",
-                "--untracked-files=all",
-                "--ignored",
-            ],
-        )?
-        .is_empty()
+        if !self
+            .git
+            .run(
+                path,
+                &[
+                    "status",
+                    "--porcelain=v1",
+                    "--untracked-files=all",
+                    "--ignored",
+                ],
+            )?
+            .is_empty()
         {
             return Err("dirty, untracked or unclassified ignored content; retained".into());
         }
         if super::teardown::publication_blocked(path, None) {
             return Err("open pull request or uncertain publication evidence; retained".into());
         }
-        let head = git(path, &["rev-parse", "HEAD"])?;
+        let head = self.git.run(path, &["rev-parse", "HEAD"])?;
         if head != allocation.binding.base_revision
             && !super::teardown::allocation_landed(path, &self.project.canonical_path)
         {
@@ -1201,7 +1271,7 @@ impl Store {
         {
             return Err("allocation directory changed before removal; retained".into());
         }
-        git(
+        self.git.run(
             &self.project.canonical_path,
             &["worktree", "remove", "--", &current.binding.path],
         )?;
@@ -1216,8 +1286,16 @@ impl Store {
 }
 
 pub(super) fn occupants(path: &Path) -> Result<()> {
-    let output = command_output(Command::new("lsof").args(["-nP", "-t", "+D"]).arg(path))
-        .map_err(|e| format!("occupant liveness unknown; retained: {e}"))?;
+    let output = command_output(
+        Command::new(if cfg!(target_os = "macos") {
+            "/usr/sbin/lsof"
+        } else {
+            "lsof"
+        })
+        .args(["-nP", "-t", "+D"])
+        .arg(path),
+    )
+    .map_err(|e| format!("occupant liveness unknown; retained: {e}"))?;
     if output.status.code() == Some(1) && output.stdout.is_empty() && output.stderr.is_empty() {
         return Ok(());
     }

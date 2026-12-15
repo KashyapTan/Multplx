@@ -2,6 +2,7 @@ import SwiftUI
 
 struct MCPServerForm: View {
     @Binding var draft: MCPDraft
+    @State private var panel: NSOpenPanel?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -22,7 +23,7 @@ struct MCPServerForm: View {
                 } else {
                     command
                 }
-                Text("Keep secrets out of these fields. Providers store server settings on disk.")
+                Text("Keep secrets out of these fields. Multplx stores server settings on disk.")
                     .font(.system(size: 13)).foregroundStyle(AstraStyle.muted)
             }
             VStack(alignment: .leading, spacing: 10) {
@@ -33,11 +34,23 @@ struct MCPServerForm: View {
                             draft.targets.contains(provider)
                         }, set: { include in
                             if include { draft.targets.insert(provider) }
-                            else { draft.targets.remove(provider) }
+                            else {
+                                draft.targets.remove(provider)
+                                if provider == .codex { draft.enableCodex = false }
+                            }
                         })).toggleStyle(.checkbox)
                     }
                 }
-                Text("Applies to all agents using these providers, including sessions outside Multplx.")
+                if draft.targets.contains(.codex) {
+                    Divider()
+                    Toggle("Enable in new Codex sessions", isOn: $draft.enableCodex)
+                        .toggleStyle(.checkbox).accessibilityIdentifier("mcp-enable-codex")
+                    Text(draft.remote
+                         ? "This lets Codex contact the server and share data when using its tools."
+                         : "This lets Codex start this executable with your account’s access.")
+                        .font(.callout).foregroundStyle(AstraStyle.muted)
+                }
+                Text("This workspace only. Claude and Cursor save the configuration without starting the server.")
                     .font(.system(size: 13)).foregroundStyle(AstraStyle.muted)
             }.padding(16).astraCard()
         }.autocorrectionDisabled()
@@ -46,13 +59,24 @@ struct MCPServerForm: View {
     @ViewBuilder private var command: some View {
         Text("Executable").fontWeight(.medium)
         HStack {
-            MCPLiteralInput(title: "Executable", prompt: "Command name or absolute path", value: $draft.command)
+            MCPLiteralInput(title: "Executable", prompt: "Absolute executable path", value: $draft.command)
                 .accessibilityIdentifier("mcp-command")
             Button("Choose…") {
                 let panel = NSOpenPanel()
                 panel.canChooseDirectories = false
                 panel.allowsMultipleSelection = false
-                if panel.runModal() == .OK, let url = panel.url { draft.command = url.path }
+                self.panel = panel
+                panel.begin { response in
+                    guard self.panel === panel else { return }
+                    self.panel = nil
+                    if response == .OK, let url = panel.url { draft.command = url.path }
+                }
+            }
+            .disabled(panel != nil)
+            .onDisappear {
+                let previous = panel
+                panel = nil
+                previous?.cancel(nil)
             }
         }
         ForEach(Array(draft.arguments.enumerated()), id: \.element.id) { index, argument in

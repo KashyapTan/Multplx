@@ -249,7 +249,13 @@ impl SystemProcessProbe {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        let output = Command::new("ps")
+        // The app host has no user shell or inherited search path.
+        let program = if cfg!(target_os = "macos") {
+            "/bin/ps"
+        } else {
+            "ps"
+        };
+        let output = Command::new(program)
             .args(args)
             .env("LC_ALL", "C")
             .output()

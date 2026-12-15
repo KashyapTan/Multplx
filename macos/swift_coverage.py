@@ -13,17 +13,12 @@ ROOT = Path(__file__).resolve().parent
 SOURCES = ROOT / "Sources"
 SUITES = ("unit", "workspace", "chat")
 MINIMUM = 85
-# These opt-in checks require an installed provider, private session or account.
-# A missing fixture or dependency in any other test must fail CI.
-LIVE_TESTS = {
-    "MultplxTests.ProviderNativeControlsTests.claudeControlsKeepTheLiveDraftAndApplyOnlyInTheCurrentSession()",
-    "MultplxTests.ProviderNativeControlsTests.cursorReadsItsLiveCommandsAndOpensItsProviderModelPicker()",
-    "MultplxTests.installedCodexHistory()",
-    "MultplxTests.installedCodexConnectsChatToThePackagedLauncher()",
-    "MultplxTests.SlashCommandTests.isolatedCodexTerminalDiscoveriesComeFromTheInstalledCLI()",
-    "MultplxTests.SlashCommandTests.isolatedCodexAppServerReportsProviderOptionsAndEffectiveSettings()",
-    "MultplxTests.SlashCommandTests.workerSlashUsesTheRealHerdrEmbeddedTerminalAndCodexPicker()",
-    "MultplxTests.SlashCommandTests.detachedCodexUsesTheRealPickerWithoutTouchingAProviderDraft()",
+# Require these integration boundaries even if discovery itself regresses.
+REQUIRED_TESTS = {
+    "MultplxTests.packagedRuntimeServesPrivateSnapshotsWithoutShell()",
+    "MultplxTests.NativeHostTests.realPipeHandshake()",
+    "MultplxTests.NativeBoundaryTests.agentCodeHasNoTerminalOrLegacyProviderRoute()",
+    "HostBridgeTests.BridgeTests.testRealProcessReconnectAndScopedQuit(operation:)",
 }
 
 
@@ -72,8 +67,17 @@ def validate(report, suite, digest, sizes):
     if report["suite"] != suite or report["sources"] != digest:
         raise ValueError(f"{suite}: wrong suite or Swift source revision")
     files = report["files"]
-    if set(files) != set(sizes):
-        raise ValueError(f"{suite}: missing or unexpected Swift files: {sorted(set(files) ^ set(sizes))}")
+    expected = set(sizes)
+    # Both signed shards must measure the launch guard. SwiftPM compiles
+    # without MULTPLX_UI_TESTS, so it cannot emit counters for this file.
+    guard = "Multplx/NativeUITestHome.swift"
+    if suite == "unit" and guard in expected and guard not in files:
+        text = (SOURCES / guard).read_text().strip().splitlines()
+        if (text and text[0] == "#if MULTPLX_UI_TESTS" and text[-1] == "#endif"
+                and all(not line.lstrip().startswith("#") for line in text[1:-1])):
+            expected.remove(guard)
+    if set(files) != expected:
+        raise ValueError(f"{suite}: missing or unexpected Swift files: {sorted(set(files) ^ expected)}")
     for name, data in files.items():
         lines = data["hit"] + data["miss"]
         if (not lines or len(lines) != len(set(lines))
@@ -83,10 +87,28 @@ def validate(report, suite, digest, sizes):
         raise ValueError(f"{suite}: no Swift code exercised")
 
 
-def collect(suite, binary, profile, destination):
+def unit_binaries(products):
+    # SwiftPM emits either one combined test bundle or one per test target.
+    def binary(target):
+        return products / f"{target}.xctest" / "Contents/MacOS" / target
+
+    combined = binary("MultplxPackageTests")
+    if combined.is_file():
+        return [combined]
+    targets = [binary(path.name) for path in sorted((ROOT / "Tests").glob("*Tests")) if path.is_dir()]
+    if not targets or not all(path.is_file() for path in targets):
+        raise ValueError(f"Missing Swift test bundles in {products}")
+    return targets
+
+
+def collect(suite, binary, profile, destination, additional=()):
     digest, sizes = inventory()
+    # The service entry point is a separate executable. Include its coverage
+    # map even when the foreground-only suite never registers the service.
+    service = (binary.parents[3] if suite == "unit" else binary.parent) / "MultplxService"
     lcov = subprocess.check_output([
-        "xcrun", "llvm-cov", "export", "-format=lcov", "-instr-profile", profile, binary, SOURCES
+        "xcrun", "llvm-cov", "export", "-format=lcov", "-instr-profile", profile, binary,
+        *(arg for obj in (*additional, service) for arg in ("-object", obj)), SOURCES
     ], text=True)
     report = {
         "suite": suite, "sources": digest, "files": lines_from_lcov(lcov),
@@ -99,19 +121,20 @@ def collect(suite, binary, profile, destination):
 def verify_swift_tests(discovered, results):
     # A GUI test can exit the test process before Swift Testing emits a failure.
     # Require the complete xUnit result and an actual packaged-runtime test.
-    expected = sorted(line.replace("/", ".") for line in discovered.splitlines() if line.startswith("MultplxTests."))
+    expected = sorted(line.replace("/", ".") for line in discovered.splitlines()
+                      if re.match(r"^\w+Tests\.", line))
     cases = list(ET.parse(results).iter("testcase"))
     names = [f'{case.attrib["classname"]}.{case.attrib["name"]}' for case in cases]
     actual = sorted(names)
     if actual != expected or any(case.find("failure") is not None or case.find("error") is not None for case in cases):
         raise ValueError(f"Swift test results failed or incomplete. Expected {len(expected)}, found {len(cases)}.")
     skipped = {name for name, case in zip(names, cases) if case.find("skipped") is not None}
-    if skipped - LIVE_TESTS:
-        raise ValueError(f"Unexpected skipped tests: {sorted(skipped - LIVE_TESTS)}")
-    passed = set(names) - skipped
-    if "MultplxTests.packagedRuntimeFeedsPortfolioAndRecoversVizConnection()" not in passed:
-        raise ValueError("Packaged runtime test did not run")
-    print(f"Swift Testing passed {len(passed)} tests and skipped {len(cases) - len(passed)} of {len(cases)} discovered.\n")
+    if skipped:
+        raise ValueError(f"Unexpected skipped tests: {sorted(skipped)}")
+    missing = REQUIRED_TESTS - set(names)
+    if missing:
+        raise ValueError(f"Missing private host checks: {sorted(missing)}")
+    print(f"Swift Testing passed all {len(cases)} discovered tests.\n")
 
 
 def unit(directory):
@@ -121,8 +144,8 @@ def unit(directory):
     path = Path(subprocess.check_output(["swift", "test", "--package-path", ROOT, "--show-codecov-path"],
                                         text=True).strip())
     shutil.copyfile(path, directory / "multplx-swift-coverage.json")
-    binary = path.parent.parent / "MultplxPackageTests.xctest/Contents/MacOS/MultplxPackageTests"
-    collect("unit", binary, path.parent / "default.profdata", directory / "multplx-swift-unit.json")
+    binary, *additional = unit_binaries(path.parent.parent)
+    collect("unit", binary, path.parent / "default.profdata", directory / "multplx-swift-unit.json", additional)
     summaries = [f["summary"] for unit in json.loads(path.read_text())["data"] for f in unit["files"]
                  if Path(f["filename"]).is_relative_to(SOURCES)]
     for key, label in [("lines", "mapped lines"), ("functions", "functions")]:
@@ -141,6 +164,8 @@ def union(reports, digest, sizes):
     for name in sizes:
         measured, hit = set(), set()
         for suite in SUITES:
+            if name not in reports[suite]["files"]:
+                continue  # validate() permits only the fully guarded UI source in SwiftPM.
             data = reports[suite]["files"][name]
             measured.update(data["miss"])
             hit.update(data["hit"])

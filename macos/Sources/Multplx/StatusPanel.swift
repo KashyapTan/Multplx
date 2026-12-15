@@ -14,7 +14,12 @@ enum StatusScope: String, CaseIterable, Identifiable {
     func tasks(in snapshot: PortfolioSnapshot?) -> [PortfolioTask] {
         guard let snapshot else { return [] }
         switch self {
-        case .attention: return []
+        case .attention:
+            return snapshot.tasks.filter { task in
+                guard let agent = task.nativeAgent, !agent.archived, task.observationQuality == "current",
+                      !task.decisions.contains(where: \.isOpen) else { return false }
+                return ["failed", "interrupted", "uncertain", "unavailable"].contains(agent.state)
+            }
         case .active: return snapshot.active.filter { !$0.isCompletedForStatus }
         case .completed: return snapshot.tasks.filter(\.isCompletedForStatus)
         }
@@ -39,7 +44,7 @@ struct StatusPanel: View {
     let openWorkspace: () -> Void
     @State private var scope: StatusScope?
 
-    private var selection: StatusScope { scope ?? (workspace.attentionCount > 0 ? .attention : .active) }
+    private var selection: StatusScope { scope ?? (count(for: .attention) > 0 ? .attention : .active) }
 
     private func reveal(_ tab: SectionTab, task: String? = nil) {
         if let task { workspace.showTask(task) }
@@ -49,7 +54,8 @@ struct StatusPanel: View {
     }
 
     private func count(for section: StatusScope) -> Int {
-        section == .attention ? workspace.attentionCount : section.tasks(in: workspace.store.snapshot).count
+        let tasks = section.tasks(in: workspace.store.snapshot)
+        return section == .attention ? workspace.attentionCount + tasks.count : tasks.count
     }
 
     @State private var confirmQuit = false
@@ -86,7 +92,7 @@ struct StatusPanel: View {
             Divider()
             if confirmQuit {
                 Text("Quit Multplx?").font(.system(size: 18, weight: .semibold))
-                Text("Menu bar alerts will stop until you open Multplx again.").foregroundStyle(AstraStyle.muted)
+                Text("Review active work before quitting. Saved conversations will remain available.").foregroundStyle(AstraStyle.muted)
                 Spacer()
                 HStack {
                     Spacer()
@@ -200,17 +206,27 @@ struct StatusPanel: View {
     @ViewBuilder
     private func attentionRows(_ snapshot: PortfolioSnapshot) -> some View {
         ForEach(workspace.prompts, id: \.key) { prompt in
-            StatusRow(title: prompt.body, detail: "Orchestrator prompt", icon: "terminal", expanded: inWorkspace) { reveal(.chat) }
+            StatusRow(title: prompt.body, detail: prompt.title, icon: "circle-help", expanded: inWorkspace) {
+                workspace.openNotice(task: prompt.task)
+                openWorkspace()
+            }
         }
         ForEach(snapshot.attention) { item in
             StatusRow(title: item.title,
                       detail: item.kind == .question ? item.text : "Pull request ready for review",
                       icon: item.kind == .question ? "circle-help" : "git-pull-request", expanded: inWorkspace) {
-                reveal(.tasks, task: item.taskKey)
+                if item.taskKey == GraphModel.rootID { reveal(.chat) }
+                else { reveal(.tasks, task: item.taskKey) }
             }
             .accessibilityIdentifier("status-attention-\(item.id)")
         }
-        if workspace.attentionCount == 0 { empty("Nothing needs your attention") }
+        ForEach(StatusScope.attention.tasks(in: snapshot)) { task in
+            StatusRow(title: task.title, detail: task.summary.map { task.statusLabel + " · " + $0 } ?? task.statusLabel,
+                      icon: "circle-alert", expanded: inWorkspace) {
+                reveal(.tasks, task: task.id)
+            }.accessibilityIdentifier("status-recovery-\(task.id)")
+        }
+        if count(for: .attention) == 0 { empty("Nothing needs your attention") }
     }
 
     @ViewBuilder
@@ -242,9 +258,9 @@ private struct StatusRow: View {
             HStack(spacing: 10) {
                 AstraIcon(icon)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: title).lineLimit(expanded ? nil : 1)
+                    Text(verbatim: title).lineLimit(expanded ? 2 : 1)
                     Text(verbatim: detail).font(.system(size: expanded ? 14 : 12))
-                        .foregroundStyle(AstraStyle.muted).lineLimit(expanded ? nil : 3)
+                        .foregroundStyle(AstraStyle.muted).lineLimit(3)
                 }
                 Spacer(minLength: 4)
                 AstraIcon("chevron-right", size: 14).foregroundStyle(AstraStyle.muted)
@@ -265,8 +281,7 @@ private struct ConversationStatus: View {
     let open: () -> Void
 
     var body: some View {
-        let status = controller.needsNativeInput ? "Review console prompt" :
-            controller.isWorking ? "Working" : controller.status.label
+        let status = controller.main?.portfolioLabel ?? "Connection unverified"
         let detail = [controller.primaryProvider?.displayName, status].compactMap { $0 }.joined(separator: " · ")
         StatusRow(title: "Orchestrator", detail: detail, icon: "messages-square", action: open)
     }
@@ -277,14 +292,12 @@ struct NotificationOptions: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            AstraSettingRow(title: "Questions and pull requests", detail: "Show a notification when a task needs you.") {
+            AstraSettingRow(title: "Questions and pull requests", detail: "Alerts include task titles while Multplx is running.") {
                 Toggle("Notify me about questions and pull requests", isOn: Binding(
                     get: { notices.enabled }, set: { value in Task { await notices.setEnabled(value) } }))
                     .toggleStyle(.switch).labelsHidden()
                     .accessibilityIdentifier("notification-preference")
             }
-            Text("Alerts include task titles. Click an alert to open its task. Keep Multplx running in the menu bar to receive updates.")
-                .fixedSize(horizontal: false, vertical: true).foregroundStyle(AstraStyle.muted)
             if let issue = notices.issue {
                 AstraLabel(issue, icon: "circle-alert").padding(12).astraCard()
             }

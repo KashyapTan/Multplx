@@ -21,4 +21,4 @@ Use `bin/mx-afk-launch.sh stop` for explicit shutdown; it preserves the flag thr
 Report real blockers and retained work without prescribed acknowledgement wording.
 Away mode changes notification cadence, never task scope or human-only PR merging.
 
-[Configuration](../../../docs/configuration.md), [Herdr operations](../../../docs/herdr-backend.md) and [supervision evidence](../../../docs/verification/supervision.md) own timing, supported transports, composer guards and recovery details.
+[Configuration](../../../docs/configuration.md) and [supervision evidence](../../../docs/verification/supervision.md) own timing, supported transports, composer guards and recovery details.

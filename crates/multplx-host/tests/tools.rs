@@ -1,0 +1,495 @@
+//! Typed calls from authenticated synthetic sessions. No provider or live home.
+use multplx_host::protocol::{Agent, Evidence, Snapshot};
+use multplx_host::store::{Domain, Home, Store, StoreError};
+use multplx_host::tools::{Action, dispatch, instructions, request_id, schemas};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+fn agent(id: &str, parent: Option<&str>, role: &str, project: Option<&str>) -> Agent {
+    serde_json::from_value(json!({
+        "target":{"home_id":format!("home-{id}"),"owner_id":"private-owner","epoch":1,
+          "conversation_id":id,"task_id":id,"attempt_id":"attempt","generation":2,"revision":3,
+          "execution_id":"private-execution","session_id":"private-session","turn_id":"private-turn"},
+        "name":id,"parent_id":parent,"role":role,"project_id":project,
+        "provider":"codex","state":"busy","messages":[{"id":"1","role":"user","status":"sent","text":"private-transcript"}]
+    })).unwrap()
+}
+
+fn fixture() -> Snapshot {
+    let agents = [
+        agent("main", None, "orchestrator", None),
+        agent("lead", Some("main"), "coordinator", Some("p")),
+        agent("task", Some("lead"), "researcher", Some("p")),
+        agent("sibling", Some("main"), "implementer", Some("q")),
+    ];
+    serde_json::from_value(json!({
+        "owner_id":"private-owner","home_id":"home-main","cursor":1,"service":"foreground","read_only":false,
+        "observed_at_ms":17,"agents":agents,
+        "providers":[{"id":"codex","models":["supported"],"state":"connected","account":"private-account","login_url":"private-url"}],
+        "projects":[{"id":"p","name":"Assigned","path":"private-path"},{"id":"q","name":"Other","path":"private-path"}],
+        "questions":[
+            {"id":"q1","text":"Need scope","kind":"question","target":agents[2].target,"status":"pending"},
+            {"id":"q2","text":"private-approval","kind":"permission","target":agents[2].target,"status":"pending"},
+            {"id":"q3","text":"private-question","kind":"question","target":agents[3].target,"status":"pending"}
+        ],
+        "evidence":[{"id":"ev1","summary":"Research artifact","target":agents[2].target,"path":"private-path","verified":true}]
+    })).unwrap()
+}
+
+fn call(s: &Snapshot, index: usize, name: &str, args: Value) -> Result<Action, String> {
+    dispatch(s, &s.agents[index].target, "provider-call", name, args).map(|i| i.action)
+}
+
+fn inspect(s: &Snapshot, actor: usize) -> Value {
+    let Action::Inspect(view) = call(s, actor, "mx_inspect", json!({})).unwrap() else {
+        panic!()
+    };
+    view
+}
+fn child(s: &Snapshot, actor: usize, id: &str) -> Value {
+    inspect(s, actor)["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["task"] == id)
+        .unwrap()["binding"]
+        .clone()
+}
+
+#[test]
+fn role_scoped_bootstrap_and_inspection_share_only_needed_data() {
+    let mut s = fixture();
+    for (i, expected) in [
+        "main orchestrator",
+        "assigned domain",
+        "Research",
+        "Implement",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let boot = instructions(&s, &s.agents[i].target, "accepted work").unwrap();
+        assert!(
+            boot.contains(expected)
+                && boot.contains("accepted work")
+                && boot.contains("Only humans merge")
+        );
+        for secret in [
+            "private-session",
+            "private-turn",
+            "private-owner",
+            "private-execution",
+            "private-account",
+            "private-url",
+            "private-approval",
+            "private-path",
+            "private-transcript",
+        ] {
+            assert!(!boot.contains(secret));
+        }
+    }
+    s.agents[2].role = "reviewer".into();
+    let view = inspect(&s, 1);
+    assert_eq!(view["agents"].as_array().unwrap().len(), 2);
+    assert_eq!(view["questions"].as_array().unwrap().len(), 1);
+    assert_eq!(view["recent_evidence"][0]["id"], "ev1");
+    assert_eq!(view["projects"].as_array().unwrap().len(), 1);
+    assert!(!view.to_string().contains("private-question"));
+    assert!(child(&s, 0, "task").is_null());
+    assert!(child(&s, 1, "task").is_string());
+    s.agents[2].target.session_id = None;
+    s.agents[2].target.turn_id = None;
+    s.agents[2].state = "starting".into();
+    assert!(
+        instructions(&s, &s.agents[2].target, "review")
+            .unwrap()
+            .contains("Review the assigned")
+    );
+    assert!(call(&s, 2, "mx_inspect", json!({})).is_err());
+}
+
+#[test]
+fn schemas_reject_authority_and_operator_fields_even_for_the_main_agent() {
+    assert!(schemas("unknown").is_empty());
+    let s = fixture();
+    for (i, a) in s.agents.iter().enumerate() {
+        for spec in schemas(&a.role) {
+            let name = spec["name"].as_str().unwrap();
+            let shape = &spec["inputSchema"];
+            assert_eq!(shape["additionalProperties"], false);
+            for key in [
+                "actor",
+                "target",
+                "session_id",
+                "role",
+                "owner_id",
+                "parent_id",
+                "attempt_id",
+                "token",
+                "verified",
+                "allow",
+                "mode",
+                "path",
+            ] {
+                assert!(shape["properties"].get(key).is_none());
+            }
+            assert!(call(&s, i, name, json!({"actor":"main"})).is_err());
+        }
+    }
+    for op in [
+        "mx_answer",
+        "mx_decide",
+        "mx_merge",
+        "mx_steer",
+        "mx_native_delegate",
+        "mx_shell",
+        "mx_report_status",
+        "mx_start_hold",
+    ] {
+        assert!(call(&s, 0, op, json!({})).is_err());
+    }
+    for args in [
+        json!({"text":"q","revision":1}),
+        json!({"text":"q","parent_id":"sibling"}),
+        json!({"text":"  "}),
+        json!({"text":"x".repeat(2049)}),
+        json!([]),
+    ] {
+        assert!(call(&s, 2, "mx_ask", args).is_err());
+    }
+}
+
+#[test]
+fn lineage_and_exact_execution_fence_calls() {
+    let actor = fixture().agents[2].target.clone();
+    for change in 0..15 {
+        let mut s = fixture();
+        match change {
+            0 => s.read_only = true,
+            1 => s.owner_id = "replacement".into(),
+            2 => s.agents[2].target.turn_id = Some("another".into()),
+            3 => s.agents[2].target.execution_id = "other".into(),
+            4 => s.agents[1].parent_id = Some("task".into()),
+            5 => s.agents[1].parent_id = None,
+            6 => s.agents[0].role = "researcher".into(),
+            7 => s.agents[2].role = "orchestrator".into(),
+            8 => s.agents[1].target.epoch += 1,
+            9 => s.agents[2].archived = true,
+            10 => s.agents[2].paused = true,
+            11 => s.agents[2].state = "uncertain".into(),
+            12 => s.agents[2].target.revision += 1,
+            13 => s.agents.push(s.agents[2].clone()),
+            _ => s.agents[3].target.conversation_id = "task".into(),
+        }
+        assert!(
+            dispatch(&s, &actor, "call", "mx_inspect", json!({})).is_err(),
+            "case {change}"
+        );
+    }
+}
+
+#[test]
+fn recipient_is_an_exact_current_direct_child() {
+    let mut s = fixture();
+    let token = child(&s, 1, "task");
+    let args = json!({"binding":token,"text":"message"});
+    assert_eq!(
+        call(&s, 1, "mx_send", args.clone()).unwrap(),
+        Action::Send {
+            target: s.agents[2].target.clone(),
+            text: "message".into()
+        }
+    );
+    for i in [0, 2, 3] {
+        assert!(call(&s, i, "mx_send", args.clone()).is_err());
+    }
+    for change in 0..6 {
+        let mut next = s.clone();
+        let t = &mut next.agents[2].target;
+        match change {
+            0 => t.turn_id = Some("turn-b".into()),
+            1 => t.generation += 1,
+            2 => t.revision += 1,
+            3 => t.execution_id = "e2".into(),
+            4 => t.session_id = Some("different".into()),
+            _ => next.agents[2].parent_id = Some("sibling".into()),
+        }
+        assert!(call(&next, 1, "mx_send", args.clone()).is_err());
+    }
+    assert!(call(&s, 1, "mx_revise", args.clone()).is_err());
+    assert!(call(&s, 1, "mx_cleanup", json!({"binding":token})).is_err());
+    s.agents[2].target.turn_id = None;
+    s.agents[2].state = "idle".into();
+    assert!(matches!(
+        call(
+            &s,
+            1,
+            "mx_revise",
+            json!({"binding":child(&s,1,"task"),"text":"change"})
+        ),
+        Ok(Action::Revise { .. })
+    ));
+    s.agents[2].state = "completed".into();
+    let token = child(&s, 1, "task");
+    assert!(matches!(
+        call(&s, 1, "mx_cleanup", json!({"binding":token})),
+        Ok(Action::Cleanup { .. })
+    ));
+    assert!(matches!(
+        call(
+            &s,
+            1,
+            "mx_deliver",
+            json!({"binding":token,"text":"accepted"})
+        ),
+        Ok(Action::Deliver { .. })
+    ));
+    assert!(call(&s, 1, "mx_send", json!({"binding":token,"text":"nudge"})).is_err());
+    s.agents[2].state = "uncertain".into();
+    assert!(call(&s, 1, "mx_cleanup", json!({"binding":child(&s,1,"task")})).is_err());
+}
+
+#[test]
+fn nested_batches_keep_scope_and_provider_and_reject_identity_injection() {
+    let s = fixture();
+    let mut item = json!({"id":"facts","name":"Research","role":"researcher","provider":"codex","model":"supported","text":"Find dates","hold_seconds":120});
+    for i in 0..4 {
+        let Action::Batch(items) = call(&s, i, "mx_delegate", json!({"items":[item]})).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(items[0].model, "supported");
+        assert_eq!(items[0].hold_seconds, 120);
+        assert!(items[0].project_id.is_none());
+    }
+    assert!(call(&s, 1, "mx_delegate", json!({"items":[item,item]})).is_err());
+    for (k, v) in [
+        ("hold_seconds", json!(86401)),
+        ("id", json!("../path")),
+        ("id", json!("main")),
+        ("role", json!("orchestrator")),
+        ("parent_id", json!("main")),
+        ("native", json!(true)),
+        ("provider", json!(["codex"])),
+        ("role", json!("coordinator")),
+        ("project_id", json!("q")),
+    ] {
+        let mut bad = item.clone();
+        bad[k] = v;
+        assert!(call(&s, 1, "mx_delegate", json!({"items":[bad]})).is_err());
+    }
+    item["role"] = json!("implementer");
+    item["hold_seconds"] = json!(0);
+    assert!(call(&s, 1, "mx_delegate", json!({"items":[item]})).is_err());
+    item["project_id"] = json!("p");
+    assert!(call(&s, 1, "mx_delegate", json!({"items":[item]})).is_ok());
+    assert!(call(&s, 3, "mx_delegate", json!({"items":[item]})).is_err());
+}
+
+#[test]
+fn human_questions_waits_holds_and_answers_are_distinct() {
+    let s = fixture();
+    assert!(matches!(
+        call(&s, 2, "mx_ask", json!({"text":"Which project?"})),
+        Ok(Action::Ask { .. })
+    ));
+    assert!(matches!(
+        call(
+            &s,
+            2,
+            "mx_reply",
+            json!({"answer_message_id":"a","text":"Received"})
+        ),
+        Ok(Action::Reply { .. })
+    ));
+    assert_eq!(
+        call(&s, 2, "mx_wait", json!({"trigger":"q","deadline_ms":120})).unwrap(),
+        Action::Wait {
+            trigger: "q".into(),
+            deadline_ms: Some(120)
+        }
+    );
+    assert!(call(&s, 2, "mx_wait", json!({"trigger":"q","deadline_ms":-1})).is_err());
+    assert_eq!(
+        call(&s, 2, "mx_start_hold", json!({})).unwrap(),
+        Action::StartHold
+    );
+    assert!(call(&s, 2, "mx_start_hold", json!({"seconds":1})).is_err());
+    assert!(call(&s, 3, "mx_start_hold", json!({})).is_err());
+}
+
+#[test]
+fn completion_requires_the_owners_verified_current_evidence() {
+    let mut s = fixture();
+    let done = json!({"status":"done","text":"Ready","evidence_id":"ev1"});
+    assert!(matches!(
+        call(&s, 2, "mx_report_status", done.clone()),
+        Ok(Action::Report { .. })
+    ));
+    for bad in [
+        json!({"status":"done","text":"Ready"}),
+        json!({"status":"progress","text":"bad\ntext"}),
+        json!({"status":"failed","text":"Failed","evidence_id":"ev1"}),
+        json!({"status":"merged","text":"Ready"}),
+    ] {
+        assert!(call(&s, 2, "mx_report_status", bad).is_err());
+    }
+    assert!(call(&s, 1, "mx_report_status", done.clone()).is_err());
+    s.evidence[0].verified = false;
+    assert!(call(&s, 2, "mx_report_status", done.clone()).is_err());
+    s.evidence[0].verified = true;
+    let Evidence {
+        target: Some(t), ..
+    } = &mut s.evidence[0]
+    else {
+        panic!()
+    };
+    t.turn_id = Some("old".into());
+    assert!(call(&s, 2, "mx_report_status", done).is_err());
+    let evidence =
+        json!({"summary":"Changed file","checks":["passed: cargo test"],"commit":"a".repeat(40)});
+    assert!(matches!(
+        call(&s, 3, "mx_record_evidence", evidence.clone()),
+        Ok(Action::Record { .. })
+    ));
+    assert!(call(&s, 2, "mx_record_evidence", evidence).is_err());
+    let report = json!({"summary":"Findings","artifact":"Original findings"});
+    assert!(matches!(
+        call(&s, 2, "mx_record_evidence", report.clone()),
+        Ok(Action::Record { .. })
+    ));
+    assert!(call(&s, 3, "mx_record_evidence", report).is_err());
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Writes {
+    root: String,
+    questions: Vec<String>,
+}
+impl Domain for Writes {
+    fn homes(&self) -> Vec<Home> {
+        vec![Home {
+            id: self.root.clone(),
+            generation: 1,
+            parent: None,
+        }]
+    }
+}
+
+#[test]
+fn restart_resolves_receipt_without_repeating_the_effect() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("isolated");
+    let mut store = Store::open(&path, |lease| Writes {
+        root: lease.root_id.clone(),
+        questions: vec![],
+    })
+    .unwrap();
+    let mut s = fixture();
+    s.home_id = store.lease().root_id.clone();
+    s.owner_id = store.lease().owner_id.clone();
+    s.agents.truncate(1);
+    s.agents[0].target.home_id = s.home_id.clone();
+    s.agents[0].target.owner_id = s.owner_id.clone();
+    let actor = &s.agents[0].target;
+    let args = json!({"text":"Need scope"});
+    let intent = ("mx_ask", &args);
+    let key = request_id(actor, "stable-id");
+    assert_eq!(store.lookup(&key, &intent).unwrap(), None);
+    let request = dispatch(&s, actor, "stable-id", "mx_ask", args.clone()).unwrap();
+    assert_eq!(request.id, key);
+    let Action::Ask { text } = request.action else {
+        panic!()
+    };
+    let mut next = store.state().clone();
+    next.questions.push(text);
+    let receipt = store
+        .accept(&key, &intent, next, "saved", "accepted")
+        .unwrap();
+    drop(store);
+    let store = Store::<Writes>::open(&path, |_| panic!()).unwrap();
+    let mut resumed = actor.clone();
+    resumed.owner_id = store.lease().owner_id.clone();
+    resumed.epoch = store.lease().epoch;
+    resumed.execution_id = "next-execution".into();
+    resumed.turn_id = Some("next-turn".into());
+    let key = request_id(&resumed, "stable-id");
+    assert_eq!(store.lookup(&key, &intent).unwrap(), Some(receipt));
+    assert!(matches!(
+        store.lookup(&key, &("mx_ask", json!({"text":"Changed"}))),
+        Err(StoreError::Conflict)
+    ));
+    assert_eq!(store.state().questions, ["Need scope"]);
+    resumed.revision += 1;
+    assert_ne!(key, request_id(&resumed, "stable-id"));
+}
+
+#[test]
+fn cancel_and_read_evidence_are_separate_direct_child_actions() {
+    let mut s = fixture();
+    let token = child(&s, 1, "task");
+    let cancel = json!({"binding":token});
+    let read = json!({"binding":token,"evidence_id":"ev1"});
+    assert_eq!(
+        call(&s, 1, "mx_cancel", cancel.clone()).unwrap(),
+        Action::Cancel {
+            target: s.agents[2].target.clone()
+        }
+    );
+    assert!(matches!(
+        call(&s, 1, "mx_read_evidence", read.clone()),
+        Ok(Action::ReadEvidence { .. })
+    ));
+    assert!(call(&s, 0, "mx_cancel", cancel).is_err());
+    assert!(call(&s, 0, "mx_read_evidence", read.clone()).is_err());
+    s.evidence[0].target.as_mut().unwrap().revision += 1;
+    assert!(call(&s, 1, "mx_read_evidence", read).is_err());
+    let batch =
+        json!({"items":[{"id":"dates","name":"dates","role":"researcher","text":"Check date"}]});
+    let Action::Batch(items) = call(&s, 1, "mx_delegate", batch).unwrap() else {
+        panic!()
+    };
+    assert!(items[0].provider.is_empty() && items[0].model.is_empty());
+}
+
+#[test]
+fn invalid_call_identity_or_oversized_context_is_refused() {
+    let mut s = fixture();
+    let actor = s.agents[2].target.clone();
+    for id in ["", " ", "line\nfeed", &"a".repeat(513)] {
+        assert!(dispatch(&s, &actor, id, "mx_inspect", json!({})).is_err());
+    }
+    assert!(instructions(&s, &actor, &"a".repeat(128 * 1024 + 1)).is_err());
+    s.questions[0].text = "a".repeat(128 * 1024);
+    assert!(call(&s, 2, "mx_inspect", json!({})).is_err());
+}
+
+#[test]
+fn schedule_edges_can_only_reference_this_batch() {
+    let s = fixture();
+    let mut args = json!({"items":[
+        {"id":"write","name":"write","role":"researcher","text":"Summarize","priority":-1,"depends_on":["read"]},
+        {"id":"read","name":"read","role":"researcher","text":"Read inputs","priority":32}
+    ]});
+    let Action::ScheduleBatch { items, schedule } =
+        call(&s, 1, "mx_delegate", args.clone()).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(items.len(), schedule.len());
+    assert_eq!(schedule[0].prerequisites, [1]);
+    assert_eq!(schedule[0].priority, -1);
+    assert_eq!(schedule[1].priority, 32);
+    for bad in [
+        json!(["write"]),
+        json!(["read", "read"]),
+        json!(["sibling"]),
+        json!([0]),
+    ] {
+        args["items"][0]["depends_on"] = bad;
+        assert!(call(&s, 1, "mx_delegate", args.clone()).is_err());
+    }
+    args["items"][0]["depends_on"] = json!([]);
+    args["items"][1]["priority"] = json!(33);
+    assert!(call(&s, 1, "mx_delegate", args).is_err());
+}

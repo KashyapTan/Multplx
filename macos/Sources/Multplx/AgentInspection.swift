@@ -1,0 +1,231 @@
+import SwiftUI
+
+extension PortfolioDecision {
+    var isSettled: Bool { state == "answered" || state == "superseded" }
+}
+
+struct AgentInspection: View {
+    let agent: NativeAgent
+    let snapshot: PortfolioSnapshot
+    let readOnly: Bool
+    var showsTaskContext = true
+
+    var body: some View {
+        let target = agent.target
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Assignment").font(.headline)
+            if let parentID = agent.parentID {
+                let parent = snapshot.tasks.first { $0.nativeTarget?.conversationID == parentID }
+                value("Parent", parent?.title ?? (parentID == snapshot.primary?.nativeTarget?.conversationID
+                      ? "Orchestrator" : "Unavailable"))
+            }
+            if showsTaskContext { value("State", agent.portfolioLabel) }
+            value("Provider", GraphModel.display(agent.provider))
+            if agent.historyTruncated { value("History", "Only recent messages are available") }
+            if agent.messages.isEmpty { value("Transcript", "No public messages reported") }
+            value("Requested model", agent.requestedModel ?? "No request recorded")
+            value("Actual model", agent.actualModel ?? "Unverified · Provider did not report a model")
+            if let actual = agent.actualModel, let requested = agent.requestedModel, actual != requested {
+                Label("Reported model differs from the request", systemImage: "exclamationmark.triangle")
+            }
+            if !agent.queue.isEmpty || agent.paused {
+                value("Queue", "\(agent.queue.count) saved · \(agent.queue.filter(\.held).count) held")
+            }
+            if showsTaskContext, let reason = agent.reason {
+                AgentDisclosure(text: reason, subject: "details")
+            }
+            if let task = snapshot.tasks.first(where: { $0.nativeTarget == target }) {
+                decisions(task.decisions)
+            }
+            DisclosureGroup("Identity and ownership") {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let parentID = agent.parentID { value("Parent conversation", parentID) }
+                    if let usage = agent.usage {
+                        value("Tokens", "\(usage.inputTokens.formatted()) in · \(usage.outputTokens.formatted()) out")
+                    }
+                    value("Recorded state", agent.state)
+                    value("Provider ID", agent.provider)
+                    value("Home", target.homeID)
+                    value("Owner", target.ownerID)
+                    value("Epoch", String(target.epoch))
+                    value("Conversation", target.conversationID)
+                    value("Assignment", target.taskID)
+                    value("Attempt", target.attemptID)
+                    value("Generation", String(target.generation))
+                    value("Revision", String(target.revision))
+                    value("Execution", target.executionID)
+                    value("Session", target.sessionID ?? "Unverified")
+                    value("Turn", target.turnID ?? "No verified turn")
+                    if let observed = snapshot.generatedAt { value("Observed", observed.formatted()) }
+                }.padding(.top, 10)
+            }
+            if !readOnly, agent.projectID != nil, target.taskID != "main" {
+                ProjectWorkReview(target: target)
+            }
+            AgentLifecycle(agent: agent, readOnly: readOnly)
+            if !readOnly {
+                AgentTransferButton(agent: agent)
+                AgentTeamStopButton(root: target)
+            }
+        }
+        .font(.system(size: 13))
+    }
+
+    @ViewBuilder
+    private func decisions(_ items: [PortfolioDecision]) -> some View {
+        let history = items.filter(\.isSettled)
+        let current = items.filter { !$0.isSettled && (showsTaskContext || !$0.isOpen) }
+        ForEach(current) { decision($0) }
+        if !history.isEmpty {
+            DisclosureGroup("Decision history (\(history.count))") {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(history) { decision($0) }
+                }.padding(.top, 10)
+            }
+        }
+    }
+
+    private func decision(_ item: PortfolioDecision) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Question · \(GraphModel.display(item.state))").fontWeight(.medium)
+            AgentDisclosure(text: item.question, subject: "question")
+        }
+    }
+
+    private func value(_ title: String, _ value: String) -> some View {
+        LabeledContent {
+            Text(verbatim: value).textSelection(.enabled).multilineTextAlignment(.trailing)
+        } label: {
+            Text(verbatim: title).foregroundStyle(AstraStyle.muted)
+        }
+    }
+}
+
+private struct AgentLifecycle: View {
+    let agent: NativeAgent
+    let readOnly: Bool
+    @Environment(NativeHostStore.self) private var host
+    @State private var confirmation: Intent?
+    @State private var discard: CancelledQueueDiscard?
+    @State private var working = false
+    @State private var result: String?
+
+    private struct Intent: Identifiable {
+        let id = UUID()
+        let action: AgentAction
+        let target: NativeTarget
+        let label: String
+        let resume: AgentResume?
+    }
+
+    var body: some View {
+        let actions = host.snapshot.map { AgentAction.available(for: agent.target, in: $0) } ?? []
+        VStack(alignment: .leading, spacing: 10) {
+            Divider()
+            if agent.state == "uncertain" {
+                Text("The last operation is unconfirmed. Checking delivery only refreshes the record. Saved work stays paused until the host can verify the result.")
+            } else if agent.state == "cancelled" && !agent.queue.isEmpty {
+                Text("This assignment is cancelled. You can copy unsent text or discard an individual draft. Routed messages are protected.")
+                ForEach(agent.queue) { item in
+                    let request = CancelledQueueDiscard(target: agent.target, item: item)
+                    Text(verbatim: item.text).textSelection(.enabled)
+                    if !item.attachments.isEmpty { Text("Attachments · \(item.attachments.count)") }
+                    Button("Discard unsent draft…") { discard = request }
+                        .disabled(working || readOnly || !host.isReady || !request.available(in: host.snapshot))
+                }
+            } else if !agent.queue.isEmpty && agent.target.taskID != "main" && agent.allowsConversation {
+                Text("Unsent drafts block cancellation. Send or delete your drafts in Chat first.")
+            } else if actions.isEmpty && !agent.allowsConversation {
+                Text("This entry is read-only. The current record does not allow changes.")
+            }
+            if let result { Text(verbatim: result).textSelection(.enabled) }
+            if let issue = host.problem { AgentDisclosure(text: issue.message, subject: "error") }
+            ViewThatFits(in: .horizontal) {
+                HStack { controls(actions) }
+                VStack(alignment: .leading) { controls(actions) }
+            }
+            .buttonStyle(AstraButtonStyle())
+            .disabled(working)
+        }
+        .alert("Discard this unsent draft?", isPresented: Binding(presenting: $discard), presenting: discard) { request in
+            Button("Discard Draft", role: .destructive) {
+                guard !working, !readOnly, agent.target == request.target else { return }
+                working = true
+                Task {
+                    defer { working = false }
+                    do {
+                        try await request.perform(host: host)
+                        result = "Draft discarded. The assignment remains cancelled."
+                    } catch { result = error.localizedDescription }
+                }
+            }
+            .disabled(!request.available(in: host.snapshot) || agent.target != request.target || readOnly || !host.isReady)
+            Button("Cancel", role: .cancel) {}
+        } message: { request in
+            Text("This permanently removes the queued draft and its attachment references. Nothing will be sent.\n\n\(request.item.text.prefix(200))")
+        }
+        .sheet(item: $confirmation) { intent in
+            VStack(alignment: .leading, spacing: 14) {
+                Text("\(intent.action.title) for \(intent.label)?").font(.headline)
+                Text(intent.action.detail)
+                if intent.action == .cancel && !agent.queue.isEmpty {
+                    Text("Routed messages will stay in the assignment history. If any unsent drafts remain, cancellation will stop without deleting them.")
+                }
+                if let review = intent.resume?.review { Text(verbatim: review) }
+                let children = host.snapshot?.agents.filter { $0.parentID == intent.target.conversationID } ?? []
+                if !children.isEmpty {
+                    Text("Only this agent is affected. These direct reports keep their own work and questions.")
+                    Text(verbatim: children.map(\.name).joined(separator: ", ")).textSelection(.enabled)
+                }
+                Text("Conversation \(intent.target.conversationID) · Revision \(intent.target.revision)")
+                    .foregroundStyle(AstraStyle.muted).textSelection(.enabled)
+                HStack {
+                    Spacer()
+                    Button("Go back") { confirmation = nil }.keyboardShortcut(.cancelAction)
+                    Button(intent.action.title) { perform(intent) }
+                        .disabled(working || readOnly || intent.target != agent.target || !actions.contains(intent.action)
+                                  || (intent.action == .resume && intent.resume != AgentResume(agent.target, in: host.snapshot)))
+                        .accessibilityIdentifier("agent-confirm-action")
+                }.buttonStyle(AstraButtonStyle())
+            }.padding(24).frame(width: 420).astraPanel()
+        }
+    }
+
+    @ViewBuilder private func controls(_ actions: [AgentAction]) -> some View {
+        Button("Check delivery") {
+            working = true
+            Task {
+                defer { working = false }
+                await host.refresh()
+                if let updated = host.snapshot?.agents.first(where: { $0.target.belongsToAssignment(agent.target) }),
+                   host.problem == nil {
+                    result = "Last recorded state · \(updated.portfolioLabel)"
+                } else { result = "Delivery remains unverified." }
+            }
+        }
+        .accessibilityIdentifier("agent-check-delivery")
+        ForEach(actions) { action in
+            let resume = action == .resume ? AgentResume(agent.target, in: host.snapshot) : nil
+            Button(action.title) {
+                confirmation = Intent(action: action, target: agent.target, label: agent.name, resume: resume)
+            }
+            .disabled(readOnly || !host.isReady || (action == .resume && resume == nil))
+            .accessibilityIdentifier("agent-action-" + action.rawValue)
+        }
+    }
+
+    private func perform(_ intent: Intent) {
+        guard !working, !readOnly, intent.target == agent.target else { return }
+        confirmation = nil
+        working = true
+        Task {
+            defer { working = false }
+            do {
+                let receipt = try await intent.action.perform(on: intent.target, host: host, id: intent.id.uuidString, reviewed: intent.resume)
+                result = "\(GraphModel.display(receipt.status)) · \(receipt.message)"
+            } catch {
+                result = error.localizedDescription
+            }
+        }
+    }
+}

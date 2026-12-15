@@ -22,7 +22,8 @@ impl From<TmuxInputScreen> for Screen {
 }
 
 impl Screen {
-    pub(super) fn herdr(capture: Vec<u8>) -> Self {
+    #[cfg(test)]
+    fn without_cursor(capture: Vec<u8>) -> Self {
         Self {
             capture,
             cursor: None,
@@ -323,7 +324,7 @@ mod tests {
         assert!(!codex.verifies("unrecognized", "answer", false));
         assert!(!codex.verifies("codex", &"l".repeat(700), false));
         assert!(!codex.verifies("codex", "first line\nsecond line", false));
-        assert!(!Screen::herdr(vec![0xff]).verifies("codex", "answer", false));
+        assert!(!Screen::without_cursor(vec![0xff]).verifies("codex", "answer", false));
     }
 
     #[test]

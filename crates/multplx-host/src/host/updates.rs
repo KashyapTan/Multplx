@@ -1,0 +1,95 @@
+//! Runtime identity is separate from provider authentication. A changed
+//! installation fences starts, while exact stops and inspection stay available.
+mod continuity;
+use super::*;
+impl State {
+    pub(super) fn inventory(&self) -> Vec<Agent> {
+        self.chats
+            .values()
+            .map(|chat| {
+                let mut agent = chat.project(self);
+                // Quarantined historical messages remain visible in the app.
+                // Only unresolved current effects participate in this drain.
+                if !chat.has_pending_effects() {
+                    agent.messages.retain(|m| m.status != "uncertain");
+                }
+                if chat.queue.active().is_none() && !self.timing.active(&agent.target) {
+                    agent.state = chat.queue.state().into();
+                }
+                agent
+            })
+            .collect()
+    }
+}
+impl Host {
+    pub(super) fn recheck(&mut self) -> Result<(), Fault> {
+        self.store.verify()?;
+        let mut state = self.store.state().clone();
+        let changed = state
+            .upgrades
+            .verify(&self.runtime, &self.registry, &state.inventory());
+        let mut paused = false;
+        for chat in state.chats.values_mut() {
+            if state.upgrades.hold_required(&chat.agent.provider)
+                && chat.queue.active().is_none()
+                && !chat.queue.paused()
+                && !chat.queue.items().is_empty()
+            {
+                chat.queue.recover();
+                paused = true;
+            }
+        }
+        if paused {
+            state
+                .upgrades
+                .verify(&self.runtime, &self.registry, &state.inventory());
+        }
+        if changed || paused {
+            self.store.commit(state)?;
+        }
+        Ok(())
+    }
+}
+
+impl Host {
+    /// This check runs on the same owner as publication of the quit intent.
+    /// No call into the provider, allocation or timer scheduler can interleave.
+    pub(super) fn require_drain(&self, cursor: u64, for_update: bool) -> Result<(), Fault> {
+        if cursor != self.store.cursor() {
+            return Err(Fault(
+                "stale_target",
+                "Work changed. Review the latest activity before quitting.".into(),
+            ));
+        }
+        if !for_update {
+            return Ok(());
+        }
+        let state = self.store.state();
+        if !state.upgrades.bundle_current() {
+            return Err("Recheck the running app and helper before updating."
+                .to_owned()
+                .into());
+        }
+        if !self.runs.is_empty()
+            || !self.deferred.is_empty()
+            || !self.readers.is_empty()
+            || !state.pending_quits.is_empty()
+            || state.operations.values().any(|op| !op.completed)
+        {
+            return Err("Wait for setup, recovery and active operations to finish."
+                .to_owned()
+                .into());
+        }
+        for chat in state.chats.values() {
+            let target = &chat.agent.target;
+            state.idle(target)?;
+            state.tree.quiescent(target)?;
+            if target.turn_id.is_some() || chat.has_pending_effects() {
+                return Err("Resolve uncertain turn activity before updating."
+                    .to_owned()
+                    .into());
+            }
+        }
+        Ok(())
+    }
+}

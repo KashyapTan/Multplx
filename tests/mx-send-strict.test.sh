@@ -123,9 +123,7 @@ test_prefixless_herdr_pane_id_fails() {
   PATH="$fb:$PATH" MX_HOME="$home" MX_ROOT_OVERRIDE="$home" MX_TMUX_LOG="$log" MX_SEND_SETTLE=0 \
     "$SEND" wB:p2 "nudge" >/dev/null 2>"$err"; rc=$?
   [ "$rc" -ne 0 ] || fail "prefixless herdr pane id should fail"
-  assert_contains "$(cat "$err")" "matches herdr_pane_id" "herdr pane diagnostic should name the meta match"
-  assert_contains "$(cat "$err")" "expected <herdr-session>:<pane-id>" "herdr pane diagnostic should show expected shape"
-  assert_contains "$(cat "$err")" "default:wB:p2" "herdr pane diagnostic should show the canonical target"
+  grep -Eiq 'unsupported|invalid|unknown backend' "$err" || fail "missing retired backend refusal: $(cat "$err")"
   [ ! -s "$log" ] || fail "prefixless herdr pane id fell through to tmux send"$'\n'"$(cat "$log")"
   pass "mx-send strict: prefixless herdr pane ids are rejected before tmux fallback"
 }

@@ -1,0 +1,265 @@
+//! Provider selection belongs to the private host. A request can name a
+//! candidate for import, never an executable to launch. Vendor account state
+//! stays in a separate private profile, shared only within this owner.
+//!
+//! The host serializes adoption with draining and execution. It persists both
+//! the digest and the adapter's account binding at successful Connect and
+//! checks both again before sending work. A new release needs a new probe.
+
+mod package;
+#[cfg(test)]
+mod tests;
+
+use super::common::{Config, Error};
+use crate::protocol::{ProviderInfo, Target};
+use crate::store::private_directory;
+use crate::upgrade::Installation;
+use package::{Installed, Release};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+
+const PROVIDERS: [&str; 3] = ["codex", "claude", "cursor"];
+type Slot = Result<Option<Installed>, Error>;
+
+#[derive(Default, Clone)]
+pub struct Registry {
+    root: PathBuf,
+    slots: Arc<RwLock<BTreeMap<&'static str, Slot>>>,
+    importing: Arc<Mutex<()>>,
+}
+
+impl Registry {
+    /// No executable discovery, creation, provider startup or network I/O.
+    /// Rehash published releases once on open. Subsequent observations compare
+    /// the same files' disk identities. Driver hashes the entry at launch.
+    pub fn load(root: &Path) -> Self {
+        if crate::store::private_directory_handle(root, false).is_err() {
+            return Self::default();
+        }
+        let Ok(root) = root.canonicalize() else {
+            return Self::default();
+        };
+        if package::private(&root).is_err() {
+            return Self::default();
+        }
+        let slots = PROVIDERS
+            .into_iter()
+            .map(|id| (id, Installed::load(&location(&root, id), id)))
+            .collect();
+        Self {
+            root,
+            slots: Arc::new(RwLock::new(slots)),
+            ..Self::default()
+        }
+    }
+
+    fn selected(&self, id: &str) -> Slot {
+        let installation = self
+            .slots
+            .read()
+            .map_err(|_| Error::Uncertain)?
+            .get(id)
+            .ok_or(Error::Unsupported)?
+            .clone()?;
+        if let Some(installed) = &installation {
+            installed.check()?;
+        }
+        Ok(installation)
+    }
+
+    pub fn installation(&self, provider: &str) -> Option<Installation> {
+        self.selected(provider)
+            .ok()
+            .flatten()
+            .map(|s| identity(provider, &s))
+    }
+
+    /// Only the owner can request a rollback after exclusive drain. Compare
+    /// both ends, rehash the retained package and leave the profile untouched.
+    pub fn rollback(
+        &self,
+        provider: &str,
+        from: &Installation,
+        to: &Installation,
+    ) -> Result<(), Error> {
+        let _guard = self.importing.try_lock().map_err(|_| Error::Busy)?;
+        let current = self.selected(provider)?.ok_or(Error::Stale)?;
+        if &identity(provider, &current) != from {
+            return Err(Error::Stale);
+        }
+        let previous = current.previous(provider)?;
+        if &identity(provider, &previous) != to {
+            return Err(Error::Stale);
+        }
+        let mut slots = self.slots.write().map_err(|_| Error::Uncertain)?;
+        let slot = slots.get_mut(provider).ok_or(Error::Stale)?;
+        current.restore(&previous)?;
+        *slot = Ok(Some(previous));
+        Ok(())
+    }
+
+    pub fn digest(&self, provider: &str) -> Result<String, Error> {
+        let installed = self.selected(provider)?.ok_or(Error::Unsupported)?;
+        Ok(installed.release.sha256.into())
+    }
+
+    pub fn info(&self) -> Vec<ProviderInfo> {
+        PROVIDERS.into_iter().map(|id| self.describe(id)).collect()
+    }
+
+    fn describe(&self, id: &str) -> ProviderInfo {
+        let (state, version, reason) = match self.selected(id) {
+            Ok(Some(installed)) => (
+                "installed",
+                Some(installed.release.version.to_owned()),
+                "Connect to verify the account and available models.",
+            ),
+            Err(Error::Unsupported) => ("unavailable", None, "This workspace is unavailable."),
+            Err(_) => (
+                "changed",
+                None,
+                "The installation or profile changed. Work is held until verified again.",
+            ),
+            Ok(None) if Release::available(id) => (
+                "missing",
+                None,
+                "Choose a supported release to install it privately for this workspace.",
+            ),
+            Ok(None) if id == "claude" => (
+                "unavailable",
+                None,
+                "Claude Code sign-in and subscription access have not been verified for this app.",
+            ),
+            Ok(None) if id == "cursor" => (
+                "unavailable",
+                None,
+                "Cursor account identity and billing cannot be verified for this app.",
+            ),
+            Ok(None) => (
+                "unavailable",
+                None,
+                "A verified Codex release requires an Apple silicon Mac.",
+            ),
+        };
+        ProviderInfo {
+            id: id.into(),
+            state: state.into(),
+            version,
+            reason: Some(reason.into()),
+            login_url: None,
+            connect_id: None,
+            models: vec![],
+            account: None,
+            account_display: None,
+            usage: None,
+            efforts: BTreeMap::new(),
+        }
+    }
+
+    /// Blocking. Call only after explicit user selection, acceptance by the
+    /// durable owner and verified drain. Staging never changes a live release.
+    pub fn adopt(&self, provider: &str, path: &Path) -> Result<(), Error> {
+        let _guard = self.importing.try_lock().map_err(|_| Error::Busy)?;
+        let id = PROVIDERS
+            .into_iter()
+            .find(|id| *id == provider)
+            .ok_or(Error::Unsupported)?;
+        if !self.root.is_absolute() || !path.is_absolute() || !Release::available(id) {
+            return Err(Error::Unsupported);
+        }
+        let base = location(&self.root, id);
+        let previous = self.selected(id)?;
+        let source = path.canonicalize().map_err(|_| Error::InvalidConfig)?;
+        let release = Release::identify(id, &source)?;
+        if previous
+            .as_ref()
+            .is_some_and(|old| old.release.order > release.order)
+        {
+            return Err(Error::Policy);
+        }
+        for directory in [
+            self.root.join("artifacts"),
+            self.root.join("artifacts/providers"),
+            base.clone(),
+        ] {
+            private_directory(&directory).map_err(|_| Error::InvalidConfig)?;
+        }
+        let staged = release.stage(&base, &source)?;
+        let mut slots = self.slots.write().map_err(|_| Error::Uncertain)?;
+        // Do not overwrite a concurrent or out-of-band change during staging.
+        if let Some(old) = &previous {
+            old.check()?;
+        } else if base.join("current.json").symlink_metadata().is_ok() {
+            return Err(Error::Stale);
+        }
+        let installed = staged.publish(&base, previous.as_ref())?;
+        slots.insert(id, Ok(Some(installed)));
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare(
+        &self,
+        target: &Target,
+        provider: &str,
+        role: &str,
+        instructions: &str,
+        cwd: &Path,
+        model: Option<&str>,
+        writable: bool,
+    ) -> Result<Config, Error> {
+        target.validate().map_err(|_| Error::InvalidConfig)?;
+        let installed = self.selected(provider)?.ok_or(Error::Unsupported)?;
+        if target.turn_id.is_some() || !cwd.is_absolute() || !cwd.is_dir() {
+            return Err(Error::InvalidConfig);
+        }
+        let cwd = cwd.canonicalize().map_err(|_| Error::InvalidConfig)?;
+        let home = installed.profile();
+        if cwd.starts_with(self.root.join("artifacts/providers"))
+            || (writable && (self.root.starts_with(&cwd) || home.starts_with(&cwd)))
+        {
+            return Err(Error::Policy);
+        }
+        Ok(Config {
+            provider: provider.into(),
+            executable: installed.executable(),
+            version: installed.release.version.into(),
+            sha256: installed.release.sha256.into(),
+            role: role.into(),
+            instructions: instructions.into(),
+            cwd,
+            home,
+            writable,
+            model: model.map(str::to_owned),
+            resume: target.session_id.clone(),
+            ..Config::default()
+        })
+    }
+}
+
+fn location(root: &Path, id: &str) -> PathBuf {
+    root.join("artifacts/providers").join(id)
+}
+
+fn identity(id: &str, installed: &Installed) -> Installation {
+    let release = installed.release;
+    Installation {
+        path: installed.executable(),
+        resolved: installed.executable(),
+        version: release.version.into(),
+        sha256: release.sha256.into(),
+        origin: if release.order == 0 {
+            "controlled-peer"
+        } else {
+            "openai-github"
+        }
+        .into(),
+        protocol: match id {
+            "codex" => "app-server-v2",
+            "claude" => "stream-json",
+            _ => "acp-v1",
+        }
+        .into(),
+    }
+}

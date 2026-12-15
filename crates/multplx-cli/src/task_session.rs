@@ -93,6 +93,7 @@ pub(super) fn current_provider_owner(
     state: &Path,
     task: &TaskRecord,
 ) -> Option<multplx_core::process::ProcessIdentity> {
+    multplx_backend::facade::BackendName::parse(&task.runtime.provider).ok()?;
     let attempt = task.attempt.as_ref()?;
     let path = receipt_path(state, &task.task_id, attempt);
     let receipt = read_receipt(&path).ok()?;
@@ -232,6 +233,8 @@ fn register(
     )
     .map_err(|e| e.to_string())?;
     let (current, meta) = record(state, id)?;
+    multplx_backend::facade::BackendName::parse(&current.runtime.provider)
+        .map_err(|e| e.to_string())?;
     if harness(&meta)? != provider
         || provider != "codex"
             && (!payload["parent_tool_call_id"].is_null()
@@ -485,6 +488,7 @@ fn history(state: &Path, id: &str) -> Result<serde_json::Value, String> {
         let bound = current.as_ref().is_some_and(|(task, meta)| {
             task.attempt.as_ref() == Some(&receipt.attempt)
                 && task.runtime.endpoint.is_some()
+                && multplx_backend::facade::BackendName::parse(&receipt.backend).is_ok()
                 && harness(meta).ok() == Some(receipt.provider.as_str())
                 && receipt.matches_runtime(task)
         });
@@ -573,7 +577,7 @@ pub(super) fn run(args: &[OsString], state: &Path) -> i32 {
         }
         let available = checkout(&meta).is_ok_and(|cwd| available(&receipt, &cwd, &path).is_some());
         Ok(
-            serde_json::json!({"task_id":id,"provider_session":receipt,"transcript_available":available,"model_acceptance_proven":false,"resumability_proven":false,"binding":if current.runtime.endpoint.is_some() && current.runtime.provider == receipt.backend {"current-task-attempt"} else {"retained-after-retirement"},"retained_receipt":path}),
+            serde_json::json!({"task_id":id,"provider_session":receipt,"transcript_available":available,"model_acceptance_proven":false,"resumability_proven":false,"binding":if current.runtime.endpoint.is_some() && multplx_backend::facade::BackendName::parse(&receipt.backend).is_ok() && current.runtime.provider == receipt.backend {"current-task-attempt"} else {"retained-after-retirement"},"retained_receipt":path}),
         )
     })();
     match outcome {
@@ -620,7 +624,7 @@ mod tests {
             root.path().to_str().unwrap().into(),
         );
         task.briefs[0].scope = "fixture".into();
-        task.runtime.provider = "herdr".into();
+        task.runtime.provider = "tmux".into();
         let meta = write_meta(
             &format!("harness=codex\nworktree={}\n", root.path().display()),
             &task,
@@ -742,6 +746,67 @@ mod tests {
         );
     }
 
+    #[test]
+    fn task_session_registration_rejects_retired_execution_and_preserves_history() {
+        let (root, state, mut task) = fixture();
+        let attempt = task.attempt.clone().unwrap();
+        let expected = (
+            attempt.id.as_str(),
+            attempt.generation,
+            attempt.brief_revision,
+        );
+        let payload = serde_json::json!({"cwd":root.path(),"session_id":SESSION});
+        register(
+            &state,
+            "worker",
+            &payload,
+            expected,
+            std::process::id(),
+            ("codex", "reconcile"),
+        )
+        .unwrap();
+        let path = receipt_path(&state, "worker", &attempt);
+        let mut receipt = read_receipt(&path).unwrap();
+        task.runtime.provider = "herdr".into();
+        task.runtime.endpoint = Some("lab:old:pane".into());
+        receipt.backend = task.runtime.provider.clone();
+        receipt.endpoint = task.runtime.endpoint.clone();
+        let prior = receipt_bytes(&receipt).unwrap();
+        fs::write(&path, &prior).unwrap();
+        let text = write_meta(
+            &format!(
+                "harness=codex\nworktree={}\nbackend=herdr\nwindow=lab:old:pane\n",
+                root.path().display()
+            ),
+            &task,
+        )
+        .unwrap();
+        fs::write(state.join("worker.meta"), &text).unwrap();
+        assert!(
+            register(
+                &state,
+                "worker",
+                &payload,
+                expected,
+                std::process::id(),
+                ("codex", "reconcile")
+            )
+            .unwrap_err()
+            .contains("unsupported")
+        );
+        assert!(current_provider_owner(&state, &task).is_none());
+        let historical = history(&state, "worker").unwrap();
+        assert_eq!(
+            historical["retained_sessions"][0]["current_attempt_bound"],
+            false
+        );
+        assert_eq!(
+            historical["retained_sessions"][0]["provider_session"]["session_id"],
+            SESSION
+        );
+        assert_eq!(fs::read(path).unwrap(), prior);
+        assert_eq!(fs::read_to_string(state.join("worker.meta")).unwrap(), text);
+    }
     #[test]
     fn task_session_registration_rejects_stale_attempt_and_preserves_historical_uuid() {
         let (root, state, mut task) = fixture();

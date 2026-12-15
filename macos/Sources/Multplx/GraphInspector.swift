@@ -26,7 +26,6 @@ import SwiftUI
 }
 
 struct GraphInlineAnswer: View {
-    @State private var consoleDraft: ConsoleDraft?
     let item: PortfolioAttention
     let isReadOnly: Bool
     let selection: GraphAgentSelection
@@ -49,7 +48,7 @@ struct GraphInlineAnswer: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             if submissions.status[key] == .submitted {
-                Label("Sent to orchestrator", systemImage: "checkmark.circle")
+                Label("Answer saved", systemImage: "checkmark.circle")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
             } else if !isReadOnly {
@@ -75,7 +74,6 @@ struct GraphInlineAnswer: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8))
         .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.primary.opacity(0.12), lineWidth: 1) }
-        .consoleDraft($consoleDraft)
     }
 
     private func send() {
@@ -83,7 +81,7 @@ struct GraphInlineAnswer: View {
             do {
                 try await submissions.submit(item, from: selection, send: onAnswer)
             } catch {
-                consoleDraft = error as? ConsoleDraft
+                // GraphAnswerSubmissions retains the draft and displays the error.
             }
         }
     }
@@ -91,15 +89,6 @@ struct GraphInlineAnswer: View {
 
 enum GraphComposeMode {
     case message, task
-    var title: String { self == .task ? "New task" : "New message" }
-    var placeholder: String { self == .task ? "Describe the task…" : "Write a message…" }
-
-    func message(for draft: String) -> String {
-        switch self {
-        case .message: draft
-        case .task: "Please start a new task for this request.\n\n\(draft)"
-        }
-    }
 }
 
 struct GraphComposeRequest: Identifiable {

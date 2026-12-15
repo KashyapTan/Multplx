@@ -67,7 +67,6 @@ A replacement preserves its recorded backend unless `--backend` explicitly selec
 Interrupted replacement reservations freeze immutable invocation fields separately from the successor attempt/allocation.
 Retry the original command shown by `mx task-model inspect TASK --compact`; the owner restores the exact reserved successor instead of consuming another generation.
 A submitted action or an endpoint whose absence cannot be proven remains retained with a specific blocker.
-Herdr projection recovery quiesces its exact restored shell through a recorded holding pane in the owning home before the allocation owner checks occupants and transfers the worker lease.
 The session owner then replaces that holding pane at the exact worker path; uncertain intermediate topology retains both receipts for recovery.
 Projected teardown holds the same session presentation lock as spawn and recovery through endpoint proof, pane close, focus restoration and journal retirement.
 No ignored content is classified as disposable cache.

@@ -114,9 +114,54 @@ test_no_pruned_harness_references() {
 # --- structural pins ---------------------------------------------------------
 
 test_backend_registry_is_pruned() {
-  grep -q 'MX_BACKEND_KNOWN="tmux herdr cmux"' bin/mx-backend.sh \
-    || fail "MX_BACKEND_KNOWN must be exactly \"tmux herdr cmux\""
-  pass "backend registry is exactly tmux herdr cmux"
+  grep -q 'MX_BACKEND_KNOWN="tmux cmux"' bin/mx-backend.sh \
+    || fail "MX_BACKEND_KNOWN must be exactly \"tmux cmux\""
+  pass "backend registry is exactly tmux cmux"
+}
+
+test_retired_backend_absent() {
+  local ci=.github/workflows/ci.yml lane
+  for lane in portable-parallel-1 portable-parallel-2 portable-serial; do
+    assert_grep "lane $lane" "$ci" "required CI lane missing: $lane"
+  done
+  assert_grep 'mx test-run --check-coverage' "$ci" 'missing inventory partition check'
+  assert_grep 'host-e2e:' "$ci" 'missing replacement host gate'
+  assert_grep 'MX_HOST_E2E ok' "$ci" 'native transport gate lacks explicit success check'
+  assert_no_grep 'install-treehouse' "$ci" 'retired worktree installer in CI'
+  assert_no_grep 'live-harness-optin' "$ci" 'credential tests in required lanes'
+  # Keep inert record decoding and rejection fixtures. Forbid operational entry points.
+  python3 - <<'PYGUARD' || fail "retired backend dependency"
+from pathlib import Path
+import re
+
+def reject(path, pattern):
+    if pattern.search(path.read_text(errors="replace")):
+        raise SystemExit(f"retired backend dependency in {path}")
+
+name = re.compile("herdr", re.I)
+for root in ("bin", "share/shell", ".github/workflows", "packaging/homebrew"):
+    directory = Path(root)
+    if not directory.is_dir():
+        raise SystemExit(f"missing dependency scan root {root}")
+    for path in directory.rglob("*"):
+        if name.search(path.name):
+            raise SystemExit(f"retired backend entry point {path}")
+        if path.is_file():
+            reject(path, name)
+
+probe = re.compile(
+    r"herdr::|::herdr\b|herdrbackend|mx_herdr_bin|herdr_(env|managed|socket_path)\b"
+    r"|(?:command::new|which|find_executable|executable|probe|spawn)\s*\(\s*\x22herdr\x22"
+    r"|https?://[^\s\x22]*herdr", re.I,
+)
+for source in Path("crates").glob("*/src"):
+    for path in source.rglob("*"):
+        if name.search(path.name):
+            raise SystemExit(f"retired backend module {path}")
+        if path.suffix == ".rs":
+            reject(path, probe)
+PYGUARD
+  pass "no retired backend adapters, deployment steps, environment probes or runtime launchers"
 }
 
 test_ci_has_no_lint_step() {
@@ -141,5 +186,6 @@ test_no_osascript_references
 test_no_pruned_backend_references
 test_no_pruned_harness_references
 test_backend_registry_is_pruned
+test_retired_backend_absent
 test_ci_has_no_lint_step
 test_no_retired_plan13_runtime_paths

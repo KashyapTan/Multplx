@@ -3,9 +3,9 @@ import XCTest
 
 extension MultplxUITests {
     @MainActor @objc
-    func testProjectsRegisterCheckoutsAndManageServiceGroup() throws {
-        let root = try settingsRoot("projects") + "/Local Checkouts"
-        let app = try launchSettings("projects")
+    func testProjectsRegisterCheckoutsAndManageServiceGroup() async throws {
+        let root = try settingsRoot() + "/Local Checkouts"
+        let app = try await launch(profile: "projects")
         let sheet = app.windows["Multplx"].sheets.firstMatch
         let input = sheet.textFields["projects-input"]
         let error = sheet.descendants(matching: .any).matching(identifier: "projects-error").firstMatch
@@ -59,7 +59,7 @@ extension MultplxUITests {
 
         click("Add project")
         click("Browse…")
-        chooseSettingsItem("store-api", in: root, app: app)
+        try chooseSettingsItem("store-api", in: root, app: app)
         XCTAssertEqual(input.value as? String, root + "/store-api")
         click("Register")
         XCTAssertTrue(sheet.staticTexts["2 registered"].waitForExistence(timeout: 10))
@@ -75,6 +75,8 @@ extension MultplxUITests {
         XCTAssertTrue(sheet.staticTexts["store-api"].waitForExistence(timeout: 5))
 
         // The registry rejects invalid group names. Correct the draft without leaving the editor.
+        XCTAssertFalse(sheet.buttons["New group"].exists)
+        click("projects-groups")
         click("New group")
         replaceInput("Bad/name")
         click("Create")
@@ -97,6 +99,8 @@ extension MultplxUITests {
 
         // Reopening the sheet creates a fresh model backed by the same workspace registry.
         openProjects()
+        XCTAssertFalse(sheet.buttons["projects-group-Checkout"].exists)
+        click("projects-groups")
         XCTAssertFalse(sheet.buttons["projects-group-Store"].exists)
         click("projects-group-Checkout")
         XCTAssertTrue(sheet.buttons["Remove store-web from Checkout"].waitForExistence(timeout: 5))

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ProjectSettings: View {
+    @Environment(NativeHostStore.self) private var host
     @Bindable var model: ProjectSettingsModel
     let home: URL?
     var pasteboard: NSPasteboard = .general
@@ -10,7 +11,10 @@ struct ProjectSettings: View {
             content(compact: bounds.size.height < 430)
         }
         .disabled(model.busy)
-        .task { await model.run(home: home) }
+        .task(id: home) {
+            model.bind(home: home, host: host)
+            await model.refresh()
+        }
     }
 
     private func content(compact: Bool) -> some View {
@@ -19,35 +23,23 @@ struct ProjectSettings: View {
                 Text("Projects").font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
                 if model.busy { ProgressView().controlSize(.small) }
-                Button { Task { await model.run(home: home) } } label: { AstraIcon("rotate-cw") }
+                Button { Task { await model.refresh() } } label: { AstraIcon("rotate-cw") }
                     .accessibilityLabel("Refresh projects").help("Refresh projects")
-                Button("New group") { model.begin(.create) }
-                    .disabled(model.catalog == nil)
                 Button { model.begin(.register) } label: { AstraLabel("Add project", icon: "plus") }
-                    .buttonStyle(AstraButtonStyle(primary: true)).disabled(model.catalog == nil)
+                    .buttonStyle(AstraButtonStyle(primary: true)).disabled(model.target == nil || model.edit != nil)
             }
-            .disabled(model.edit != nil)
-            if let error = model.error {
+            if let error = model.error ?? model.connectionIssue {
                 AstraLabel(error, icon: "circle-alert").lineLimit(4).textSelection(.enabled)
                     .accessibilityIdentifier("projects-error")
                     .help(error).padding(10).astraCard()
             }
+            if let notice = model.notice {
+                AstraLabel(notice, icon: "circle-info").textSelection(.enabled).padding(10).astraCard()
+            }
             if let edit = model.edit {
                 editor(edit)
             } else if model.catalog != nil {
-                if compact && !model.groups.isEmpty {
-                    HStack {
-                        Picker("Service groups", selection: $model.selection) {
-                            Text("All projects").tag(String?.none)
-                            ForEach(model.groups) { group in
-                                Text(verbatim: "\(group.name)  ·  \(group.checkoutIds.count)").tag(Optional(group.name))
-                            }
-                        }.labelsHidden().lineLimit(1)
-                        if let group = model.selected { groupActions(group.name) }
-                    }.padding(8).astraCard()
-                } else {
-                    groups
-                }
+                groups(compact: compact)
             }
             if let catalog = model.catalog, !compact || model.edit == nil {
                 HStack {
@@ -75,92 +67,154 @@ struct ProjectSettings: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    @ViewBuilder private func groupActions(_ name: String) -> some View {
-        Button("Rename") { model.begin(.rename(name)) }
-        Button("Delete") { model.begin(.delete(name)) }
+    @ViewBuilder private func groupActions(_ group: NativeProjectGroup) -> some View {
+        Button("Rename") { model.begin(.rename(group)) }.disabled(model.target == nil)
+        Button("Delete") { model.begin(.delete(group)) }.disabled(model.target == nil)
     }
 
-    private var groups: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Service groups").font(.system(size: 14, weight: .semibold))
-            if model.groups.isEmpty {
-                Text("Group related repositories, such as an app, its configuration and deployment scripts.")
-                    .foregroundStyle(AstraStyle.muted)
-            } else {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 4) {
-                        AstraSegment(title: "All projects", selected: model.selection == nil) { model.selection = nil }
-                        ForEach(model.groups) { group in
-                            AstraSegment(title: "\(group.name)  ·  \(group.checkoutIds.count)", selected: group.name == model.selection) {
-                                model.selection = group.name
-                            }
-                            .accessibilityIdentifier("projects-group-\(group.name)")
-                        }
-                    }
-                }.scrollBounceBehavior(.basedOnSize)
-                if let group = model.selected {
-                    HStack {
-                        Text("Manage membership in \(group.name)").lineLimit(2).help(group.name)
+    private func groups(compact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Button { model.groupsExpanded.toggle() } label: {
+                    HStack(spacing: 8) {
+                        AstraIcon(model.groupsExpanded ? "chevron-down" : "chevron-right", size: 14)
+                        Text("Service groups").font(.system(size: 14, weight: .medium))
+                        Text("\(model.groups.count)").foregroundStyle(AstraStyle.muted)
                         Spacer()
-                        groupActions(group.name)
-                    }
+                    }.contentShape(Rectangle()).frame(minHeight: 24)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("projects-groups")
+                .accessibilityValue(model.groupsExpanded ? "Expanded" : "Collapsed")
+                if model.groupsExpanded {
+                    Button("New group") { model.begin(.create) }.disabled(model.target == nil)
                 }
             }
-        }.padding(14).frame(maxWidth: .infinity, alignment: .leading).astraCard()
+            if model.groupsExpanded {
+                if model.groups.isEmpty {
+                    Text("Group related repositories, such as an app and its deployment scripts.")
+                        .foregroundStyle(AstraStyle.muted)
+                } else if compact {
+                    HStack {
+                        Picker("Service groups", selection: $model.selection) {
+                            Text("All projects").tag(String?.none)
+                            ForEach(model.groups) { group in
+                                Text(verbatim: "\(group.name)  ·  \(group.projectIDs.count)").tag(Optional(group.id))
+                            }
+                        }.labelsHidden().lineLimit(1)
+                        if let group = model.selected { groupActions(group) }
+                    }
+                } else {
+                    groupList
+                }
+            }
+        }.padding(compact ? 8 : 10).frame(maxWidth: .infinity, alignment: .leading).astraCard()
     }
 
-    private func row(_ project: RegisteredProjects.Project) -> some View {
-        ForEach(project.checkouts) { checkout in
-            let name = model.checkoutName(project, checkout)
+    @ViewBuilder private var groupList: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 4) {
+                AstraSegment(title: "All projects", selected: model.selection == nil) { model.selection = nil }
+                ForEach(model.groups) { group in
+                    AstraSegment(title: "\(group.name)  ·  \(group.projectIDs.count)", selected: group.id == model.selection) {
+                        model.selection = group.id
+                    }
+                    .accessibilityIdentifier("projects-group-\(group.name)")
+                }
+            }
+        }.scrollBounceBehavior(.basedOnSize)
+        if let group = model.selected {
             HStack {
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 6) {
-                        AstraLabel(name, icon: "folder").fontWeight(.semibold).lineLimit(1).help(name)
-                        WorkspacePathButton(path: checkout.canonicalPath, actionLabel: "Copy \(name) path", pasteboard: pasteboard)
-                        let aliases = WorkspaceLocation.aliases(project.aliases)
-                        if !aliases.isEmpty {
-                            Text(verbatim: aliases).foregroundStyle(AstraStyle.muted).lineLimit(1)
-                        }
-                    }
-                    let labels = model.groups.filter { $0.checkoutIds.contains(checkout.id) }.map(\.name)
-                    if !labels.isEmpty {
-                        AstraLabel(labels.joined(separator: "  ·  "), icon: "folders").font(.system(size: 12))
-                            .padding(.leading, 24).foregroundStyle(AstraStyle.muted)
-                    }
-                }
+                Text("Manage membership in \(group.name)").lineLimit(2).help(group.name)
                 Spacer()
-                if let group = model.selected {
-                    if group.checkoutIds.contains(checkout.id) {
-                        Button("Remove from group…") { model.begin(.remove(group.name, checkout.id, name)) }
-                            .accessibilityLabel("Remove \(name) from \(group.name)")
-                    } else {
-                        Button("Add") {
-                            Task { await model.run(home: home, arguments: ["group", "add", group.name, checkout.id]) }
-                        }
-                        .disabled(project.checkouts.contains { group.checkoutIds.contains($0.id) })
-                        .accessibilityLabel("Add \(name) to \(group.name)")
-                    }
-                }
-            }.padding(.vertical, 14).padding(.trailing, 6)
+                groupActions(group)
+            }
         }
+    }
+
+    private func row(_ project: NativeProject) -> some View {
+        let name = model.checkoutName(project)
+        let target = model.target
+        let current = model.catalog?.main?.projectID == project.id
+        return HStack {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    AstraLabel(name, icon: "folder").fontWeight(.semibold).lineLimit(1).help(name)
+                    WorkspacePathButton(path: project.path, actionLabel: "Copy \(name) path", pasteboard: pasteboard)
+                }
+                let labels = model.groups.filter { $0.projectIDs.contains(project.id) }.map(\.name)
+                if !labels.isEmpty {
+                    AstraLabel(labels.joined(separator: "  ·  "), icon: "folders").font(.system(size: 12))
+                        .padding(.leading, 24).foregroundStyle(AstraStyle.muted).lineLimit(2)
+                }
+            }
+            Spacer()
+            if let group = model.selected {
+                if group.projectIDs.contains(project.id) {
+                    Button("Remove from group…") { model.begin(.remove(group, project)) }
+                        .disabled(target == nil).accessibilityLabel("Remove \(name) from \(group.name)")
+                } else {
+                    Button("Add") {
+                        if let target { Task { await model.membership(group, project, member: true, target: target) } }
+                    }
+                    .disabled(target == nil).accessibilityLabel("Add \(name) to \(group.name)")
+                }
+            } else if current {
+                AstraLabel("Selected", icon: "check").foregroundStyle(AstraStyle.muted)
+            } else {
+                Button("Use") {
+                    if let target { Task { await model.use(project, target: target) } }
+                }
+                .disabled(target == nil)
+                .accessibilityLabel("Use \(name)").help("Use for new work. Existing tasks keep their checkouts.")
+            }
+            Menu {
+                Button("Set commit author…") { model.begin(.author(project)) }
+                Button("Clear commit author…") { model.begin(.clearAuthor(project)) }
+                Divider()
+                Button("Set alias…") { model.begin(.alias(project)) }
+                Button("Review access") {
+                    if let target { Task { await model.use(project, target: target, review: true) } }
+                }
+                Button("Locate moved folder…") { model.begin(.locate(project)) }
+            } label: { Image(systemName: "ellipsis.circle") }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .accessibilityLabel("Manage \(name)").disabled(target == nil)
+        }.padding(.vertical, 14).padding(.trailing, 6)
     }
 
     private func editor(_ edit: ProjectSettingsModel.Edit) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             switch edit {
-            case .remove(let name, _, let project):
-                Text("Remove \(project) from \(name)?")
+            case .author(let project):
+                Text("Commit author for \(model.checkoutName(project))")
+                HStack {
+                    TextField("Author name", text: $model.input).accessibilityIdentifier("projects-author-name").astraField()
+                    TextField("Author email", text: $model.email).accessibilityIdentifier("projects-author-email").astraField()
+                }
+                Text("Applies to future implementation tasks only. Git settings stay unchanged.")
+                    .foregroundStyle(AstraStyle.muted)
+            case .clearAuthor(let project):
+                Text("Clear the commit author override for \(model.checkoutName(project))?")
+                Text("Future implementation tasks will use the default Git identity.").foregroundStyle(AstraStyle.muted)
+            case .remove(let group, let project):
+                Text("Remove \(model.checkoutName(project)) from \(group.name)?")
                 Text("The project stays registered. Files and tasks stay in place.").foregroundStyle(AstraStyle.muted)
-            case .delete(let name):
-                Text("Delete the group “\(name)”?")
+            case .delete(let group):
+                Text("Delete the group “\(group.name)”?")
                 Text("Only the group and its memberships will be deleted. Projects, files and tasks stay in place.")
                     .foregroundStyle(AstraStyle.muted)
             default:
+                if case .locate(let project) = edit {
+                    Text("Locate the original checkout for \(model.checkoutName(project)).")
+                }
+                let alias = if case .alias = edit { true } else { false }
                 HStack {
-                    TextField(edit == .register ? "Absolute path to a Git repository" : "Group name", text: $model.input)
+                    TextField(edit.pathEntry ? "Absolute path to a Git repository" : alias ? "Project alias" : "Group name",
+                              text: $model.input)
                         .accessibilityIdentifier("projects-input")
-                        .astraField().onSubmit { Task { await model.submit(home: home) } }
-                    if edit == .register {
+                        .astraField().onSubmit { Task { await model.submit() } }
+                    if edit.pathEntry {
                         Button("Browse…") {
                             let panel = NSOpenPanel()
                             panel.canChooseFiles = false
@@ -171,15 +225,19 @@ struct ProjectSettings: View {
                     }
                 }
                 if edit == .register {
-                    Text("Registration remembers this checkout without changing files or granting provider access.")
+                    Text("Choose a local Git repository with a commit. Registration leaves files unchanged and grants no provider access.")
                         .foregroundStyle(AstraStyle.muted)
                 }
             }
             HStack {
                 Spacer()
                 Button("Cancel") { model.begin(nil) }
-                Button(edit.title) { Task { await model.submit(home: home) } }
-                    .buttonStyle(AstraButtonStyle(primary: true))
+                if model.needsReview {
+                    Button("Review changes") { model.reviewChanges() }.disabled(model.target == nil)
+                } else {
+                    Button(edit.title) { Task { await model.submit() } }
+                        .buttonStyle(AstraButtonStyle(primary: true))
+                }
             }
         }.padding(14).astraCard()
     }

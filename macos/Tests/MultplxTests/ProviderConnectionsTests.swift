@@ -1,204 +1,193 @@
-import Darwin
 import Foundation
 import Testing
 @testable import Multplx
 
-private final class ConnectionFixture {
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("provider " + UUID().uuidString)
-    var environment: [String: String] { ["HOME": directory.path, "PATH": directory.path] }
-
-    init() throws { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false) }
-    deinit { try? FileManager.default.removeItem(at: directory) }
-
-    func command(_ name: String, script: String) throws {
-        let url = directory.appendingPathComponent(name)
-        try ("#!/bin/sh\nset -eu\necho \"\(name) $*\" >> \"$HOME/calls\"\n" + script)
-            .write(to: url, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
-    }
-
-    var calls: [String] {
-        let log = try? String(contentsOf: directory.appendingPathComponent("calls"), encoding: .utf8)
-        return (log ?? "").split(separator: "\n").map(String.init)
+@MainActor @Test func providerConnectionsCancelBeforeConsentOrRejectChangedTarget() async throws {
+    for revise in [false, true] {
+        let peer = SettingsPeer()
+        let host = await settingsHost(peer)
+        let connections = ProviderConnections(consent: { _, _, _ in
+            guard revise else { return .cancel }
+            await peer.revise()
+            await host.refresh()
+            return .connect
+        }, open: { _ in Issue.record("Unsolicited login"); return false })
+        connections.bind(host: host)
+        connections.connect(.codex)
+        try await waitForSettings { connections.active == nil }
+        #expect(await peer.changes.isEmpty)
+        #expect(connections.message(.codex) != nil)
     }
 }
 
-@MainActor @Test func providerConnectionsReadOnlyStatusAndCatalogs() async throws {
-    let cli = try ConnectionFixture()
-    try cli.command("codex", script: #"""
-        case "$*" in
-        "login status") echo "Logged in using ChatGPT" >&2 ;;
-        "debug models --bundled") echo '{"models":[{"slug":"core","visibility":"list"},{"slug":"hidden","visibility":"hide"}]}' ;;
-        *) exit 99 ;;
-        esac
-        """#)
-    try cli.command("claude", script: #"echo '{"loggedIn":true,"email":"private@example.com","loginExpiresAt":null}'"#)
-    try cli.command("cursor-agent", script: #"""
-        if test "$*" = "models"; then
-            echo "Available models"
-            echo "selected - A model (default)"
-            echo "selected - Duplicate"
-            echo "not valid - Bad"
-        else
-            echo '{"status":"authenticated","isAuthenticated":true}'
-        fi
-        """#)
-    try cli.command("pi", script: #"""
-        echo "provider model context max-out thinking images"
-        echo "openai-codex core 100K 10K yes yes"
-        echo "anthropic example 50K 10K no yes"
-        """#)
-    let connections = ProviderConnections(environment: cli.environment)
-    await connections.refresh()
-    for provider in ChatHarness.allCases {
-        #expect(connections.status(provider) == .connected)
-        #expect(connections.message(provider) == nil)
+@MainActor @Test func providerConnectionsCancelTimeoutAndRejectUntrustedURL() async throws {
+    for mode in ["cancel", "timeout", "untrusted"] {
+        let trusted = mode != "untrusted"
+        let peer = SettingsPeer(loginURL: trusted ? "https://auth.openai.com/authorize?token=secret"
+                                                  : "https://auth.openai.com.example.org/login?token=secret")
+        let host = await settingsHost(peer)
+        var opened = 0
+        let connections = ProviderConnections(loginTimeout: mode == "timeout" ? .milliseconds(20) : .seconds(60),
+                                               consent: { _, _, _ in .connect }, open: { _ in opened += 1; return true })
+        connections.bind(host: host)
+        connections.connect(.codex)
+        if mode == "cancel" {
+            try await waitForSettings { opened == 1 }
+            connections.cancel()
+        }
+        try await waitForSettings { connections.active == nil }
+        #expect(opened == (trusted ? 1 : 0))
+        #expect(connections.status(.codex) == .signedOut)
+        #expect(connections.message(.codex)?.contains("secret") == false)
+        #expect(await peer.changes == ["connect", "cancel_login"])
     }
-    #expect(connections.models(.codex) == ["core"])
-    #expect(connections.models(.claude).contains("opus"))
-    #expect(connections.models(.cursor) == ["selected"])
-    #expect(connections.models(.pi) == ["openai-codex/core", "anthropic/example"])
-    #expect(cli.calls.sorted() == ["codex login status", "codex debug models --bundled", "claude auth status --json",
-                                   "cursor-agent status --format json", "cursor-agent models",
-                                   "pi --list-models --no-extensions"].sorted())
 }
 
-@MainActor @Test func providerConnectionsDoNotAssumeExitZeroMeansSignedIn() async throws {
-    let cli = try ConnectionFixture()
-    try cli.command("codex", script: "echo 'Not logged in' >&2; exit 1")
-    try cli.command("claude", script: #"echo '{"loggedIn":true,"loginExpiresAt":"2020-01-01T01:00:00.000Z"}'"#)
-    try cli.command("agent", script: #"echo '{"status":"partially-authenticated","isAuthenticated":false}'"#)
-    try cli.command("pi", script: "echo 'No models available. Use /login.'")
-    let connections = ProviderConnections(environment: cli.environment)
-    await connections.refresh()
-    for provider in ChatHarness.allCases { #expect(connections.status(provider) == .signedOut) }
-    try cli.command("claude", script: "echo 'secret-123'; exit 42")
-    await connections.refresh()
-    #expect(connections.status(.claude) == .unknown)
-    #expect(connections.message(.claude)?.contains("secret-123") == false)
+@Test func providerDownloadPinsOriginSizeAndDigest() throws {
+    for value in ["http://auth.openai.com/", "https://user@auth.openai.com/", "https://auth.openai.com:8443/",
+                  "file:///tmp/login", "https://example.org/"] {
+        #expect(ProviderAccount.authorizationURL(value, provider: .codex) == nil)
+    }
+    let asset = URL(string: "https://release-assets.githubusercontent.com/download?example")!
+    #expect(ProviderDownload.permitsRedirect(asset))
+    #expect(!ProviderDownload.permitsRedirect(URL(string: "https://release-assets.githubusercontent.com.example.org/")!))
+    #expect(!ProviderDownload.permitsRedirect(URL(string: "http://release-assets.githubusercontent.com/")!))
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    try Data("abc".utf8).write(to: file)
+    let download = ProviderDownload(url: asset, size: 3,
+                                    digest: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    try download.verify(file)
+    for invalid in ["", "aa", "abcd", "def"] {
+        try Data(invalid.utf8).write(to: file)
+        #expect(throws: ProviderDownload.Failure.self) { try download.verify(file) }
+    }
 }
 
-@MainActor @Test(arguments: [ChatHarness.codex, .claude, .cursor, .pi])
-func providerConnectionsInstallThenSignInIsTwoExplicitActions(provider: ChatHarness) async throws {
-    let cli = try ConnectionFixture()
-    let name = provider == .cursor ? "agent" : provider.rawValue
-    let package: String = switch provider {
-    case .codex: "--cask codex"
-    case .claude: "--cask claude-code"
-    case .cursor: "--cask cursor-cli"
-    case .pi: "pi-coding-agent"
+@Test func maskedAccountDisplayRejectsSecretsAndHandlesUnknownPlans() throws {
+    #expect(ProviderAccount.maskedLabel("te…@ex… · Acme… · plus") == "te…@ex… · Workspace Acme… · Plan Plus")
+    #expect(ProviderAccount.maskedLabel("ChatGPT · Personal · pro") == "ChatGPT · Workspace Personal · Plan Pro")
+    #expect(ProviderAccount.maskedLabel("ChatGPT · Workspace · secret") == "ChatGPT · Workspace Unavailable · Plan Unknown")
+    for raw in ["private-account", "test@example.org · Acme… · plus", "te…@ex… · Acme Corp · plus",
+                "te…@ex… · sk-secret… · plus", "ChatGPT · Personal · plus · token", "ChatGPT\n · Personal · pro"] {
+        #expect(ProviderAccount.maskedLabel(raw) == nil)
     }
-    let login: String = switch provider {
-    case .codex, .cursor: "login"
-    case .pi: "auth login google-ai-ultra"
-    case .claude: "auth login"
-    }
-    try cli.command("uninstalled", script: #"""
-        if test "$*" = "\#(login)"; then
-            test -t 0 && test -t 1 && test -t 2 || exit 99
-            echo "https://untrusted.invalid/login?token=secret"
-            echo "signed in" > "$HOME/connected"
-        elif ! test -f "$HOME/connected"; then
-            case "$*" in
-            "login status") echo "Not logged in" >&2; exit 1 ;;
-            "auth status --json") echo '{"loggedIn":false}'; exit 1 ;;
-            "status --format json") echo '{"status":"unauthenticated","isAuthenticated":false}' ;;
-            "--list-models --no-extensions") echo 'No models available.' ;;
-            *) exit 99 ;;
-            esac
-        else
-            case "$*" in
-            "login status") echo 'Logged in using ChatGPT' >&2 ;;
-            "auth status --json") echo '{"loggedIn":true}' ;;
-            "status --format json") echo '{"status":"authenticated","isAuthenticated":true}' ;;
-            "--list-models --no-extensions") echo "provider model context max-out thinking images"
-                echo "google-ai-ultra core 100K 10K yes yes" ;;
-            esac
-        fi
-        """#)
-    let connections = ProviderConnections(environment: cli.environment)
-    await connections.refresh()
-    #expect(connections.status(provider) == .missing)
-    #expect(connections.needsHomebrew(provider))
-    try cli.command("brew", script: #"/bin/mv "$HOME/uninstalled" "$HOME/\#(name)""#)
-    #expect(cli.calls.isEmpty)
-    #expect(ProviderConnections.installDescription(provider).contains(package))
-    connections.install(provider)
-    connections.install(provider)
-    try #require(await chatEventually { connections.active == nil })
-    #expect(connections.status(provider) == .signedOut)
-    #expect(cli.calls.first == "brew install " + package)
-    #expect(cli.calls.count == 2)
-    connections.signIn(provider, piProvider: .google)
-    try #require(await chatEventually { connections.active == nil })
-    #expect(connections.status(provider) == .connected)
-    #expect(connections.message(provider) == nil)
-    #expect(cli.calls.filter { $0 == "uninstalled " + login }.count == 1)
+    let failed = try JSONDecoder().decode(NativeProviderInfo.self, from: Data("""
+    {"id":"codex","state":"failed","account":"private","version":"1","models":["model"],
+     "reason":"Billing could not be verified","account_display":"te…@ex… · Acme… · plus"}
+    """.utf8))
+    let account = ProviderAccount(failed)
+    #expect(account.status == .unknown && account.models.isEmpty)
+    #expect(account.detail == "Billing could not be verified")
+    #expect(!account.display.contains("private"))
 }
 
-@MainActor @Test func providerConnectionsCancelTimeoutAndRetry() async throws {
-    let cli = try ConnectionFixture()
-    try cli.command("codex", script: #"""
-        if test "$*" = "login"; then
-            echo "https://untrusted.invalid/login?token=secret" >&2
-            /bin/sleep 15 &
-            echo "$$ $!" >> "$HOME/pids"
-            wait
-        fi
-        echo "Not logged in" >&2; exit 1
-        """#)
-    func loginProcesses() -> [Int32] {
-        let ids = try? String(contentsOf: cli.directory.appendingPathComponent("pids"), encoding: .utf8)
-        return (ids ?? "").split(whereSeparator: \.isWhitespace).compactMap { Int32($0) }
-    }
-    func exited(_ pid: Int32) -> Bool { kill(pid, 0) == -1 && errno == ESRCH }
-    let connections = ProviderConnections(environment: cli.environment, loginTimeout: .seconds(1))
-    await connections.refresh()
-    connections.signIn(.codex)
-    try #require(await chatEventually { loginProcesses().count == 2 })
-    #expect(connections.message(.codex)?.contains("secret") == false)
-    connections.cancel()
-    try #require(await chatEventually { connections.active == nil })
-    #expect(connections.message(.codex)?.contains("Cancelled") == true)
-    try #require(await chatEventually { loginProcesses().allSatisfy(exited) })
-    connections.signIn(.codex)
-    try #require(await chatEventually { connections.active == nil })
-    #expect(connections.message(.codex)?.contains("expired") == true)
-    #expect(loginProcesses().count == 4)
-    try #require(await chatEventually { loginProcesses().allSatisfy(exited) })
-    try cli.command("codex", script: "echo 'https://example.invalid/?token=secret'; exit 12")
-    connections.signIn(.codex)
-    try #require(await chatEventually { connections.active == nil })
-    #expect(connections.message(.codex)?.contains("secret") == false)
-    #expect(connections.status(.codex) == .unknown)
-}
-
-@MainActor @Test func providerConnectionsRejectStaleAndUnconfirmedOperations() async throws {
-    let cli = try ConnectionFixture()
-    try cli.command("brew", script: "echo 'https://example.invalid/?token=secret' >&2; exit 1")
-    let connections = ProviderConnections(environment: cli.environment)
-    // Both actions require a finished inventory and an appropriate state.
-    connections.install(.claude)
-    connections.signIn(.codex)
+@MainActor @Test func signOutNeedsCurrentAccountAndSeparateConnect() async throws {
+    let peer = SettingsPeer("connected")
+    let host = await settingsHost(peer)
+    let connections = ProviderConnections(consent: { _, _, _ in .connect }, open: { _ in false })
+    connections.bind(host: host)
+    let stale = try #require(connections.reviewSignOut())
+    #expect(stale.display == "te…@ex… · Workspace Acme… · Plan Plus")
+    let diagnostic = try RuntimeSetup.diagnostics(snapshot: host.snapshot, ready: host.isReady)
+    #expect(!String(decoding: diagnostic, as: UTF8.self).contains("Acme"))
+    connections.connect(.codex)
     #expect(connections.active == nil)
+    await peer.changeAccount()
+    await host.refresh()
+    await connections.signOut(stale)
+    #expect(await peer.signOutIDs.isEmpty)
+    let current = try #require(connections.reviewSignOut())
+    await connections.signOut(current)
+    #expect(await peer.signOutIDs == [current.id])
+    #expect(await peer.changes == ["sign_out"])
+    #expect(connections.status(.codex) == .installed && connections.models(.codex).isEmpty)
+    #expect(connections.reviewSignOut() == nil)
+    connections.connect(.codex)
+    try await waitForSettings { connections.active == nil }
+    #expect(await peer.changes == ["sign_out", "connect"])
+    #expect(connections.status(.codex) == .connected)
+}
+
+@MainActor @Test func pendingSignOutKeepsIdentityAndBlocksAnotherAccount() async throws {
+    let peer = SettingsPeer("connected")
+    await peer.setSignOutMode("pending")
+    let host = await settingsHost(peer)
+    let connections = ProviderConnections()
+    connections.bind(host: host)
+    let review = try #require(connections.reviewSignOut())
+    await connections.signOut(review)
     await connections.refresh()
-    connections.signIn(.claude)
+    let pending = try #require(connections.pendingSignOut)
+    #expect(pending == review)
+    #expect(await peer.signOutIDs == [review.id])
+    connections.connect(.codex)
     #expect(connections.active == nil)
-    connections.install(.claude)
-    try #require(await chatEventually { connections.active == nil })
-    #expect(connections.status(.claude) == .missing)
-    #expect(connections.message(.claude)?.contains("secret") == false)
-    try cli.command("claude", script: #"""
-        if test "$*" = "auth login"; then exit 0; fi
-        echo '{"loggedIn":false}'
-        exit 1
-        """#)
-    connections.install(.claude)
-    try #require(await chatEventually { connections.active == nil })
-    #expect(cli.calls.filter { $0.hasPrefix("brew ") }.count == 1)
-    #expect(connections.status(.claude) == .signedOut)
-    connections.signIn(.claude)
-    try #require(await chatEventually { connections.active == nil })
-    #expect(connections.status(.claude) == .signedOut)
-    #expect(connections.message(.claude)?.contains("still reports") == true)
+    await connections.signOut(pending)
+    #expect(await peer.signOutIDs == [review.id, review.id])
+    #expect(connections.pendingSignOut == nil)
+    #expect(connections.status(.codex) == .installed)
+}
+
+@MainActor @Test func failedOrContradictorySignOutNeverShowsSuccess() async throws {
+    for mode in ["denied", "contradictory"] {
+        let peer = SettingsPeer("connected")
+        await peer.setSignOutMode(mode)
+        let host = await settingsHost(peer)
+        let connections = ProviderConnections()
+        connections.bind(host: host)
+        let review = try #require(connections.reviewSignOut())
+        await connections.signOut(review)
+        let message = try #require(connections.message(.codex))
+        #expect(message.contains("couldn’t be confirmed"))
+        #expect(!message.contains("private-account"))
+        #expect(await peer.signOutIDs == [review.id])
+    }
+}
+
+@MainActor @Test func accountUsageIsExplicitBoundAndFailsWithoutLeaking() async throws {
+    let peer = SettingsPeer("connected")
+    let host = await settingsHost(peer)
+    let connections = ProviderConnections()
+    connections.bind(host: host)
+    #expect(await peer.usageIDs.isEmpty)
+    #expect(connections.canRefreshUsage(.codex))
+    #expect(!connections.canRefreshUsage(.claude))
+    await peer.setUsageMode("no-models")
+    await connections.refresh()
+    #expect(!connections.canRefreshUsage(.codex))
+    await connections.refreshUsage(.codex)
+    #expect(await peer.usageIDs.isEmpty)
+    await peer.setUsageMode("pending")
+    await connections.refresh()
+    await connections.refreshUsage(.codex)
+    #expect(connections.usageMessage(.codex) != nil)
+    await connections.refreshUsage(.codex)
+    let ids = await peer.usageIDs
+    #expect(ids.count == 2 && Set(ids).count == 1)
+    #expect(connections.usageMessage(.codex) == nil)
+    let sample = try #require(host.snapshot?.providers.first?.usage)
+    #expect(sample.allowed == true)
+    #expect(sample.primary == 40 && sample.primaryMinutes == 300)
+    #expect(sample.secondary == 20 && sample.secondaryMinutes == 10_080)
+    #expect(sample.primaryResetAt == 1_800_010_000 && sample.secondaryResetAt == nil)
+    await peer.setUsageMode("denied")
+    await connections.refreshUsage(.codex)
+    #expect(host.snapshot?.providers.first?.usage == sample)
+    #expect(connections.usageMessage(.codex)?.contains("private-account") == false)
+    await peer.setUsageMode("unknown")
+    await connections.refreshUsage(.codex)
+    let unknown = try #require(host.snapshot?.providers.first?.usage)
+    #expect(unknown.allowed == nil && unknown.allowance.contains("unverified"))
+    await peer.setUsageMode("exhausted")
+    await connections.refreshUsage(.codex)
+    let exhausted = try #require(host.snapshot?.providers.first?.usage)
+    #expect(exhausted.allowed == false && exhausted.allowance.contains("limit reached"))
+}
+
+@Test func codexPackageOriginAndDigestArePinned() throws {
+    let package = try ProviderDownload.codex
+    #expect(package.url.absoluteString == "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-package-aarch64-apple-darwin.tar.gz")
+    #expect(package.size == 170_807_262)
+    #expect(package.digest == "3bde8796924a26ba7a424aca76c739634bad495517d605b712dbf0a1c565c32c")
 }

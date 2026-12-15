@@ -24,15 +24,15 @@ import Testing
     #expect(ChatWorkLabel.duration(3_661_000) == "1h 1m")
 }
 
-@Test func chatPresentationSharesOneFooterAndKeepsEveryAnswer() throws {
+@Test func chatPresentationKeepsSeparateDetailsAndExactCopyForEveryAnswer() throws {
     let question = ChatMessage(id: "q", role: .user, text: "**verbatim**")
     let first = ChatMessage(id: "1", role: .assistant, text: "First")
     let next = ChatMessage(id: "2", role: .assistant, text: "**Second**", timestamp: .now)
     let other = ChatMessage(id: "3", role: .assistant, text: "Third", model: "Other")
     let rows = ChatMessageGroup.rows([question, first, next, other])
-    #expect(rows.map(\.id) == ["q", "1", "3"])
-    #expect(rows.map(\.copyText) == ["**verbatim**", "First\n\n**Second**", "Third"])
-    #expect(rows[1].timestamp == next.timestamp)
+    #expect(rows.map(\.id) == ["q", "1", "2", "3"])
+    #expect(rows.map(\.copyText) == ["**verbatim**", "First", "**Second**", "Third"])
+    #expect(rows[2].timestamp == next.timestamp)
 
     var turn = ChatTurnActivity.begin("a", at: nil)
     turn.add(.init(id: "step", kind: .command, title: "Command", detail: "pwd", status: .running))
@@ -71,23 +71,6 @@ import Testing
     #expect(blocks.contains { $0.text.runs.contains { $0.inlinePresentationIntent == .stronglyEmphasized } })
     #expect(blocks.last?.rows.map { $0.map { String($0.characters) } } == [["Key", "Value"], ["One", "Two"]])
     #expect(blocks.contains { $0.kind == .code && String($0.text.characters).contains("*code*") })
-}
-
-@Test @MainActor func chatWorkSurvivesFixtureHistoryLoading() async throws {
-    let fixture = try ChatProviderFixture()
-    try await fixture.bind(webSocket: false, managed: true)
-    var environment = fixture.environment
-    environment["MX_TEST_CHAT_WORK"] = "1"
-    let controller = ChatController(environment: environment)
-    defer { controller.configure(home: nil) }
-    controller.configure(home: fixture.home)
-    try #require(await chatEventually { controller.status == .ready && !controller.messages.isEmpty })
-    let groups = ChatMessageGroup.rows(controller.messages)
-    #expect(groups.map(\.copyText) == ["Is the sidebar fix ready?", "The sidebar is ready for review."])
-    let work = try #require(groups.last?.activity)
-    #expect(ChatWorkLabel.summary(work, now: .now) == "Worked for 2m 14s")
-    #expect(work.entries.map(\.kind) == [.commentary, .reasoning, .agent, .command])
-    #expect(work.entries.last?.output == "All layout tests passed.")
 }
 
 @Test func chatWorkingStatusCoversQuietTurnsWithoutDuplicatingWork() throws {

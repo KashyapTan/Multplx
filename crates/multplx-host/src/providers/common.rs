@@ -1,0 +1,199 @@
+//! Wire-independent adapter contract. Credentials remain inside vendor tools.
+use serde_json::Value;
+use std::path::PathBuf;
+/// Issued only by the host for a reviewed, enabled Codex session.
+#[derive(Clone, PartialEq)]
+pub struct ApprovedServer {
+    pub name: String,
+    pub revision: String,
+    pub entry: Value,
+    pub executable_sha256: Option<String>,
+}
+#[derive(Clone, PartialEq)]
+pub struct McpStatus {
+    pub name: String,
+    pub revision: String,
+    pub status: String,
+    pub tools: Vec<String>,
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct Config {
+    pub provider: String,
+    pub executable: PathBuf,
+    pub sha256: String,
+    pub version: String,
+    pub cwd: PathBuf,
+    pub git_scope: Option<super::policy::GitScope>,
+    pub home: PathBuf, // dedicated isolated provider home
+    pub role: String,
+    pub instructions: String,
+    pub account: Option<String>, // expected opaque binding (provider/account hash)
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub resume: Option<String>, // verified session ID or None
+    pub probe: bool,
+    pub usage_only: bool,  // read the pinned account without sign-in or a turn
+    pub logout: bool,      // explicit Codex-only probe of the pinned account
+    pub tools: Vec<Value>, // {name,description,inputSchema} for direct integration only
+    pub mcp_servers: Vec<ApprovedServer>,
+    pub writable: bool,
+    pub bridge: Option<PathBuf>, // scoped bundled MCP executable
+}
+#[derive(Clone, PartialEq)]
+pub enum Input {
+    Open, // begins handshake
+    Login,
+    CancelLogin, // explicit only
+    Start {
+        id: String,
+        text: String,
+    }, // only after Ready
+    StartAttached {
+        id: String,
+        text: String,
+        attachments: Vec<crate::attachments::Attachment>,
+    },
+    Interrupt {
+        session: String,
+        turn: String,
+    },
+    Decide {
+        id: String,
+        allow: bool,
+    }, // exact pending permission id
+    ToolResult {
+        id: String,
+        result: Value,
+        error: bool,
+    },
+    Frame(Value),
+}
+#[derive(Clone, PartialEq)]
+pub enum Output {
+    Send(Value),
+    CloseStdin,
+    Event(Event),
+}
+#[derive(Clone, PartialEq)]
+pub enum Event {
+    Probed, // terminal for probe-only config (no session)
+    Call {
+        id: String,
+        name: String,
+        args: Value,
+    }, // direct tool invocation
+    SignedOut,
+    LoginUrl(String), // ephemeral, no logging!
+    Account(String),
+    AccountUsage {
+        account: String,
+        observed_at_ms: u64,
+        allowed: Option<bool>,
+        primary: Option<u64>,
+        secondary: Option<u64>,
+        primary_reset_at: Option<u64>,
+        secondary_reset_at: Option<u64>,
+        primary_minutes: Option<u64>,
+        secondary_minutes: Option<u64>,
+    },
+    AccountDisplay(String), // masked display only, never an identity key
+    LoggedOut,              // terminal explicit logout confirmed by the provider
+    Models(Vec<String>),
+    McpStatus(Vec<McpStatus>),
+    Efforts {
+        model: String,
+        efforts: Vec<String>,
+    },
+    Ready {
+        session: String,
+        model: String,
+    }, // negotiated verified idle + account and requested model
+    Started {
+        turn: String,
+    },
+    Delta {
+        item: String,
+        text: String,
+    },
+    Final {
+        item: String,
+        text: String,
+    },
+    Progress(String),
+    Usage {
+        input: u64,
+        output: u64,
+    },
+    Permission {
+        id: String,
+        summary: String,
+    },
+    Resolved(String), // pending and expired
+    Tool {
+        id: String,
+        name: String,
+        active: bool,
+    }, // false settles
+    Ended {
+        turn: String,
+        status: End,
+    }, // verified terminal, must settle tools/permissions before new send
+    Blocked(Error),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    Completed,
+    Interrupted,
+    Failed,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Error {
+    #[error("Check the approved installation and provider profile")]
+    InvalidConfig,
+    #[error("This provider or version is unavailable")]
+    Unsupported,
+    #[error("Verify the provider account and sign in again")]
+    Auth,
+    #[error("The selected billing source could not be verified")]
+    Billing,
+    #[error("The requested model is unavailable")]
+    Model,
+    #[error("The provider has reached a usage limit")]
+    Quota,
+    #[error("Provider safety controls could not be verified")]
+    Policy,
+    #[error("The saved conversation needs recovery")]
+    Resume,
+    #[error("Unexpected response from the provider")]
+    Protocol,
+    #[error("The provider message exceeded the size limit")]
+    Oversize,
+    #[error("The execution has changed")]
+    Stale,
+    #[error("The provider is busy")]
+    Busy,
+    #[error("The provider connection failed")]
+    Transport,
+    #[error("Reconcile outstanding work before retrying")]
+    Uncertain,
+}
+
+pub trait AdapterProtocol: Send {
+    fn args(&self) -> Vec<String>;
+    fn env(&self) -> Vec<(String, String)> {
+        vec![]
+    } // provider home ONLY, driver clears inherited env and sets HOME to Config.home
+    fn handle(&mut self, input: Input) -> Result<Vec<Output>, Error>;
+}
+
+// Never emit raw login URLs, RPC payloads or user prompts to a diagnostic log.
+macro_rules! private_debug {
+    ($($ty:ty),+) => {$(
+        impl std::fmt::Debug for $ty {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(concat!(stringify!($ty), "(redacted)"))
+            }
+        }
+    )+};
+}
+private_debug!(Config, Input, Output, Event, ApprovedServer, McpStatus);

@@ -8,10 +8,10 @@ private struct ComposerLayers: View {
     var body: some View {
         ZStack {
             MessageComposer(placeholder: "Message primary", editorID: "primary",
-                            layout: .primary(nil)) { _, _ in }
-                .conversationLayer(visible: !showWorker)
+                            layout: .primary) { _, _ in }
+                .opacity(showWorker ? 0 : 1).disabled(showWorker).allowsHitTesting(!showWorker).accessibilityHidden(showWorker)
             MessageComposer(placeholder: "Message worker", editorID: "worker") { _, _ in }
-                .conversationLayer(visible: showWorker)
+                .opacity(showWorker ? 1 : 0).disabled(!showWorker).allowsHitTesting(showWorker).accessibilityHidden(!showWorker)
         }
     }
 }
@@ -44,26 +44,5 @@ private struct ComposerLayers: View {
         #expect(host.hitTest(active.convert(center, to: host.superview)) === active)
         let point = window.convertPoint(toScreen: active.convert(center, to: nil))
         #expect(window.accessibilityHitTest(point) as? NSTextView === active)
-    }
-}
-
-@Test func sessionPickerFitsAboveDraftAtEitherEdgeAndAfterResizing() {
-    for width: CGFloat in [256, 310, 440, 850, 1440] {
-        for height: CGFloat in [160, 360, 800] {
-            let viewport = CGRect(x: 33, y: 17, width: width, height: height)
-            let composer = CGRect(x: 33, y: viewport.maxY - 115, width: width, height: 100)
-            for x in [viewport.minX, viewport.midX, viewport.maxX] {
-                let button = CGRect(x: x - 15, y: composer.midY, width: 30, height: 28)
-                for desired: CGFloat in [310, 440] {
-                    let area = SessionPickerPlacement(viewport: viewport, composer: composer,
-                                                      button: button, width: desired).area
-                    #expect(viewport.contains(area))
-                    #expect(area.width == min(desired, width - 20))
-                    #expect(area.maxY == composer.minY - 10)
-                    #expect(area.minY == viewport.minY + 10)
-                    if x == viewport.midX { #expect(area.midX == button.midX) }
-                }
-            }
-        }
     }
 }

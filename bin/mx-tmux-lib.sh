@@ -28,8 +28,7 @@
 # surfaced (mx-peek and every human/LLM-facing path stay plain), and only the
 # single composer row is captured, so no escape-laden pane bulk is produced. This
 # is harness-generic: any harness that de-emphasises placeholder/ghost text
-# benefits, and the herdr adapter routes through the same owner (task
-# afk-herdr-false-pending), so the two backends cannot drift.
+# benefits.
 #
 # Busy-queued Enter (on the tmux backend only for now): some harnesses accept
 # Enter while the agent is mid-turn as a "send when the turn ends" keystroke
@@ -40,10 +39,7 @@
 # maintainer instruction. The submit core now falls back to `mx_pane_is_busy` once
 # the Enter-retry budget is spent: a busy pane means the harness accepted and
 # queued the Enter (report `empty` so the caller does not re-send), while an
-# idle pane keeps the `pending` verdict (a genuine swallow). The herdr backend
-# observes the same behavior but needs a separate fix; it is recorded
-# as a known gap in `docs/herdr-backend.md` rather than patched here, so the
-# tmux adapter does not paper over a herdr-specific shape.
+# idle pane keeps the `pending` verdict (a genuine swallow).
 #
 # Per-harness override: MX_COMPOSER_IDLE_RE matches an empty composer after
 # ghost and structural border stripping. MX_BUSY_REGEX overrides the busy
@@ -69,8 +65,7 @@ MX_TMUX_BUSY_REGEX_DEFAULT='esc (to )?interrupt|Working(\.\.\.)?|ctrl\+c to stop
 # ghost/placeholder runs - dim/faint (SGR 2, claude's/codex's ghost) AND a
 # dark/muted truecolor foreground placeholder - from one captured,
 # styled composer line and prints the plain, real-typed text. Kept as a named
-# tmux entry point (and for existing callers/tests) but owns no logic of its own,
-# so the tmux and herdr adapters cannot drift apart on what counts as ghost text.
+# tmux entry point for existing callers and tests.
 mx_tmux_strip_ghost() { mx_composer_strip_ghost; }
 
 # mx_tmux_composer_state: classify the cursor/composer line of <target> as

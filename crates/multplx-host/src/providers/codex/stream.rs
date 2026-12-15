@@ -1,0 +1,259 @@
+use super::*;
+use crate::attachments::{Attachment, base64};
+
+impl Adapter {
+    pub(super) fn start(
+        &mut self,
+        id: String,
+        text: String,
+        attachments: Vec<Attachment>,
+    ) -> Outputs {
+        if self.phase != Phase::Ready {
+            return Err(Error::Busy);
+        }
+        if id.is_empty() || (text.is_empty() && attachments.is_empty()) {
+            return Err(Error::InvalidConfig);
+        }
+        let mut input = vec![json!({"type":"text","text":text,"text_elements":[]})];
+        let mut size = 0;
+        for file in attachments {
+            size += file.bytes.len();
+            if size > 512 * 1024 {
+                return Err(Error::Oversize);
+            }
+            let content = match file.mime.as_str() {
+                "text/plain" => {
+                    let contents = String::from_utf8(file.bytes).map_err(|_| Error::Unsupported)?;
+                    json!({"type":"text","text":format!("Attachment {}\n{}",json!(file.name),contents),"text_elements":[]})
+                }
+                "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+                    if self.images.contains(&self.model) =>
+                {
+                    json!({"type":"image","url":format!("data:{};base64,{}",file.mime,base64(&file.bytes))})
+                }
+                _ => return Err(Error::Unsupported),
+            };
+            input.push(content);
+        }
+        let mut p = json!({
+            "threadId": self.session, "clientUserMessageId": id, "input": input,
+            "model": self.model, "effort": self.config.effort
+        });
+        // Resume stays ID-only. The next intentional turn carries the
+        // current assignment even if its accepted brief changed on disk.
+        if self.config.resume.is_some() && !self.config.instructions.is_empty() {
+            p["additionalContext"] = json!({
+                "multplx": {"kind": "application", "value": self.config.instructions}
+            });
+        }
+        self.phase = Phase::Starting;
+        Ok(vec![self.request(Rpc::Turn, p)])
+    }
+
+    // Require both RPC acceptance and a matching live start notification.
+    pub(super) fn started(&mut self, turn: &Value, notification: bool) -> Outputs {
+        let id = key(&turn["id"])?;
+        if self.phase != Phase::Starting
+            || turn["status"] != "inProgress"
+            || self.history.contains(&id)
+        {
+            return Err(Error::Uncertain);
+        }
+        let evidence = if notification {
+            &mut self.observed_start
+        } else {
+            &mut self.accepted_start
+        };
+        if evidence.replace(id.clone()).is_some() {
+            return Err(Error::Stale);
+        }
+        if self.observed_start.is_none() || self.accepted_start.is_none() {
+            return Ok(vec![]);
+        }
+        if self.observed_start != self.accepted_start {
+            return Err(Error::Uncertain);
+        }
+        self.turn = id.clone();
+        self.phase = Phase::Active;
+        Ok(vec![event(Event::Started { turn: id })])
+    }
+
+    fn complete(&mut self, t: &Value) -> Outputs {
+        if !matches!(self.phase, Phase::Active | Phase::Stopping) || t["id"] != self.turn {
+            return Err(Error::Stale);
+        }
+        self.end = Some(match text(&t["status"])? {
+            "completed" => End::Completed,
+            "interrupted" => End::Interrupted,
+            "failed" => End::Failed,
+            _ => return Err(Error::Uncertain),
+        });
+        // During approval cancellation, serverRequest/resolved may follow
+        // turn/completed. Check for outstanding effects *after* verification.
+        self.phase = Phase::Settling;
+        Ok(vec![self.check_thread(Rpc::Read)])
+    }
+
+    pub(super) fn notify(&mut self, method: &str, p: &Value) -> Outputs {
+        if p.get("threadId").is_some() && p["threadId"] != self.session {
+            return Err(Error::Stale);
+        }
+        let running = matches!(self.phase, Phase::Active | Phase::Stopping);
+        match method {
+            "account/login/completed" => return self.login_completed(p),
+            "account/updated" if self.phase == Phase::LoggingOut => {}
+            "account/updated" => {
+                if !matches!(
+                    self.phase,
+                    Phase::Login | Phase::Cancel | Phase::Opening | Phase::SignedOut
+                ) || self
+                    .waiting
+                    .values()
+                    .any(|r| matches!(r, Rpc::Models | Rpc::Sessions))
+                    || !self.models.is_empty()
+                {
+                    return Err(Error::Auth);
+                }
+            }
+            "account/rateLimits/updated" => setup::quota(p)?,
+            "model/rerouted" => return Err(Error::Model),
+            "thread/started" => self.context(&p["thread"], "idle")?,
+            "thread/settings/updated" => self.settings(&p["threadSettings"], "sandboxPolicy")?,
+            "thread/status/changed" => match text(&p["status"]["type"])? {
+                "idle" => {}
+                "active" if running || self.phase == Phase::Starting => {}
+                _ => return Err(Error::Uncertain),
+            },
+            "thread/goal/updated"
+            | "thread/queue/changed"
+            | "thread/closed"
+            | "thread/archived"
+            | "thread/deleted"
+            | "thread/reverted" => return Err(Error::Uncertain),
+            "serverRequest/resolved" => return self.resolved(p),
+            "turn/started" | "turn/completed" => {
+                if p["threadId"] != self.session {
+                    return Err(Error::Stale);
+                }
+                return if method == "turn/started" {
+                    self.started(&p["turn"], true)
+                } else {
+                    self.complete(&p["turn"])
+                };
+            }
+            // Codex re-emits historical token totals just after resume.
+            "thread/tokenUsage/updated" if !running => {}
+            "thread/tokenUsage/updated"
+            | "error"
+            | "turn/diff/updated"
+            | "turn/plan/updated"
+            | "item/started"
+            | "item/completed"
+            | "item/agentMessage/delta"
+            | "item/mcpToolCall/progress"
+            | "item/fileChange/patchUpdated"
+            | "item/plan/delta" => {
+                if !running || p["threadId"] != self.session || p["turnId"] != self.turn {
+                    return Err(Error::Stale);
+                }
+                return self.progress(method, p);
+            }
+            // Never forward raw logs, reasoning, command output or unknown
+            // notifications to the transcript or treat them as completion.
+            _ => {}
+        }
+        Ok(vec![])
+    }
+
+    fn progress(&mut self, method: &str, p: &Value) -> Outputs {
+        let update = match method {
+            "thread/tokenUsage/updated" => {
+                let total = &p["tokenUsage"]["total"];
+                Event::Usage {
+                    input: total["inputTokens"].as_u64().ok_or(Error::Protocol)?,
+                    output: total["outputTokens"].as_u64().ok_or(Error::Protocol)?,
+                }
+            }
+            "item/agentMessage/delta" => {
+                let item = key(&p["itemId"])?;
+                if self.finals.contains(&item) {
+                    return Err(Error::Stale);
+                }
+                Event::Delta {
+                    item,
+                    text: text(&p["delta"])?.into(),
+                }
+            }
+            "item/started" | "item/completed" => {
+                return self.item(&p["item"], method == "item/started");
+            }
+            "item/fileChange/patchUpdated" => {
+                let item = key(&p["itemId"])?;
+                if self
+                    .tools
+                    .get(&item)
+                    .is_none_or(|kind| kind != "fileChange")
+                {
+                    return Err(Error::Stale);
+                }
+                return Ok(self.file_change(&item, Some(&p["changes"])));
+            }
+            "turn/diff/updated" => Event::Progress("Updated changes".into()),
+            "turn/plan/updated" | "item/plan/delta" => Event::Progress("Updated plan".into()),
+            "error" if p["willRetry"] == true => Event::Progress("Codex is retrying".into()),
+            "error" => Event::Progress("Codex reported a turn error".into()),
+            _ => Event::Progress("Running a tool".into()),
+        };
+        Ok(vec![event(update)])
+    }
+
+    fn item(&mut self, v: &Value, active: bool) -> Outputs {
+        let kind = text(&v["type"])?;
+        let id = key(&v["id"])?;
+        let update = match kind {
+            "collabAgentToolCall" | "subAgentActivity" | "hookPrompt" => return Err(Error::Policy),
+            "agentMessage" if !active => {
+                if !self.finals.insert(id.clone()) {
+                    return Err(Error::Stale);
+                }
+                Event::Final {
+                    item: id,
+                    text: v["text"].as_str().ok_or(Error::Protocol)?.into(),
+                }
+            }
+            "commandExecution" | "fileChange" | "dynamicToolCall" | "mcpToolCall" | "webSearch"
+            | "imageGeneration" => {
+                let name = if kind == "mcpToolCall" {
+                    self.mcp_tool(v)?
+                } else if kind == "dynamicToolCall" {
+                    key(&v["tool"])?
+                } else {
+                    kind.into()
+                };
+                if active {
+                    if self.tools.insert(id.clone(), name.clone()).is_some() {
+                        return Err(Error::Stale);
+                    }
+                } else if self.tools.remove(&id).as_ref() != Some(&name)
+                    || (matches!(
+                        kind,
+                        "commandExecution" | "fileChange" | "dynamicToolCall" | "mcpToolCall"
+                    ) && !matches!(
+                        v["status"].as_str(),
+                        Some("completed" | "failed" | "declined")
+                    ))
+                {
+                    return Err(Error::Uncertain);
+                }
+                if kind == "fileChange" {
+                    let mut out = self.file_change(&id, active.then_some(&v["changes"]));
+                    out.push(event(Event::Tool { id, name, active }));
+                    return Ok(out);
+                }
+                Event::Tool { id, name, active }
+            }
+            _ => return Ok(vec![]),
+        };
+        Ok(vec![event(update)])
+    }
+}

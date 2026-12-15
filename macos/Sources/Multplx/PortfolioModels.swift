@@ -31,6 +31,7 @@ struct PortfolioProject: Identifiable, Sendable {
     let aliases: [String]
     let checkouts: [String]
     let registered: Bool
+    var groupNames: [String] = []
 }
 
 struct PortfolioTask: Identifiable, Sendable {
@@ -75,34 +76,23 @@ struct PortfolioTask: Identifiable, Sendable {
     var harness: ChatHarness? = nil
     var updatedAt: Date? = nil
 
-    var chatRoute: ManagedChatRoute? {
-        guard !isHistory, let ownerHome, let ownerState, let attemptID, let attemptGeneration,
-              let briefRevision, ownerHome.hasPrefix("/"), ownerState.hasPrefix("/"),
-              key == "\(ownerHome)#task:\(taskID)" else { return nil }
-        let current = sessions.filter { $0.current && $0.source != "native-observation" }
-        guard current.count == 1, let session = current.first,
-              session.attemptID == attemptID, let endpoint = session.endpoint,
-              let backend = session.provider, ["tmux", "herdr", "cmux"].contains(backend) else { return nil }
-        return ManagedChatRoute(task: taskID, ownerHome: ownerHome, ownerState: ownerState,
-                                attempt: attemptID, generation: attemptGeneration, revision: briefRevision,
-                                backend: backend, endpoint: endpoint)
+    var nativeAgent: NativeAgent?
+    var nativeTarget: NativeTarget? { nativeAgent?.target }
+    var parentKey: String?
+    var requestedModel: String? { nativeAgent?.requestedModel }
+    var actualModel: String? { nativeAgent?.actualModel }
+    var canMessage: Bool { observationQuality == "current" && nativeAgent?.allowsConversation == true }
+
+    // Stable across host restarts and turn changes. A short task name is
+    // unique only within its own scope. This display key grants no authority.
+    static func key(for target: NativeTarget) -> String {
+        "agent:\(target.homeID.utf8.count):\(target.homeID)\(target.conversationID)"
     }
 }
 
 enum ChatRecipient {
     case orchestrator
     case managedTask(PortfolioTask)
-}
-
-struct ManagedChatRoute: Encodable, Equatable, Sendable {
-    let task: String
-    let ownerHome: String
-    let ownerState: String
-    let attempt: String
-    let generation: Int
-    let revision: Int
-    let backend: String
-    let endpoint: String
 }
 
 struct PortfolioDependency: Identifiable, Sendable {
@@ -149,14 +139,24 @@ struct PortfolioAttention: Identifiable, Sendable {
     let kind: Kind
     let decision: PortfolioDecision?
     let url: URL?
+    var nativeQuestion: NativeQuestion?
 }
 
 struct PortfolioArtifact: Identifiable, Hashable, Sendable {
-    var id: String { route ?? sourcePath ?? title }
+    var id: String {
+        if let nativeTarget, let evidenceID {
+            return "\(PortfolioTask.key(for: nativeTarget))#\(evidenceID.utf8.count):\(evidenceID)"
+        }
+        return route ?? sourcePath ?? title
+    }
     let title: String
     let kind: String
     let sourcePath: String?
     let route: String?
+    var nativeTarget: NativeTarget?
+    var evidenceTarget: NativeTarget?
+    var evidenceID: String?
+    var isHistorical = false
 }
 
 struct PortfolioPrimary: Sendable {
@@ -166,6 +166,8 @@ struct PortfolioPrimary: Sendable {
     let reason: String?
     let provider: String?
     let identityVerified: Bool
+    var nativeAgent: NativeAgent?
+    var nativeTarget: NativeTarget? { nativeAgent?.target }
 }
 
 struct PortfolioDescendant: Sendable {
@@ -201,10 +203,6 @@ struct PortfolioNativeChild: Identifiable, Sendable {
 }
 
 enum PortfolioError: LocalizedError {
-    case runtimeMissing
-    case runtimeFailed(String)
-    case runtimeTimedOut
-    case invalidEndpoint
     case invalidSnapshot
     case unsupportedSnapshot(String)
     case serviceUnavailable(String)
@@ -214,26 +212,18 @@ enum PortfolioError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .runtimeMissing:
-            return "Multplx could not find the mx command. Install Multplx or launch the app with MX_MACOS_EXECUTABLE set to the full path to mx."
-        case .runtimeFailed(let detail):
-            return detail.isEmpty ? "Multplx could not connect to Viz." : detail
-        case .runtimeTimedOut:
-            return "The mx command timed out while connecting to Viz."
-        case .invalidEndpoint:
-            return "mx did not return a valid localhost Viz address."
         case .invalidSnapshot:
-            return "Viz returned an incomplete or invalid portfolio snapshot."
+            return "The workspace returned an incomplete or invalid portfolio snapshot."
         case .unsupportedSnapshot(let schema):
             return "This app does not support the portfolio schema \(schema)."
         case .serviceUnavailable(let detail):
             return detail
         case .responseTooLarge:
-            return "Viz returned more data than the app can display."
+            return "The workspace returned more data than the app can display."
         case .artifactUnavailable:
-            return "This artifact has no current Viz preview."
+            return "This artifact has no verified preview."
         case .artifactIsBinary:
-            return "This artifact is available as a download from Viz."
+            return "This artifact cannot be displayed as text."
         }
     }
 }

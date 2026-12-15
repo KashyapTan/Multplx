@@ -1,65 +1,108 @@
 #!/bin/bash
+# Create a sealed app. Only --install performs a first-time local copy.
 set -euo pipefail
 cd "$(dirname "$0")"
-case "${1:-}" in
-  ""|--install|--homebrew|--ui-coverage) ;;
-  *) echo "Usage: ./macos/build.sh [--install|--homebrew|--ui-coverage]" >&2; exit 2 ;;
-esac
-swift_args=(-c release)
+root=$(cd .. && pwd -P)
 output="$PWD/dist"
-if [[ ${1:-} == --ui-coverage ]]; then
-  # Instrument only this disposable UI bundle. Never install it or bottle it.
-  swift_args+=(--enable-code-coverage)
-  # SwiftPM also instruments sandboxed build tools such as the SwiftTerm
-  # metadata generator. Only app launches in XCTest need profile files.
-  export LLVM_PROFILE_FILE=/dev/null
-  output="$output/coverage"
+channel=development
+identity=-
+swift_args=(-c release --force-resolved-versions --jobs 2)
+export CARGO_BUILD_JOBS=2
+export CARGO_TARGET_DIR="$root/target"
+export MACOSX_DEPLOYMENT_TARGET=14.0
+unset MULTPLX_TEST_CODEX_SHA256 MULTPLX_TEST_CLAUDE_SHA256 MULTPLX_TEST_CURSOR_SHA256 MULTPLX_TEST_CODEX_PEER
+[[ $# -le 1 ]] || exit 2
+case "${1:-}" in
+  ""|--install)
+    identity=${MULTPLX_SIGN_IDENTITY:--}
+    if [[ ${1:-} == --install ]]; then
+      output="$HOME/Applications"
+      if [[ -e "$output/Multplx.app" || -L "$output/Multplx.app" ]] || pgrep -x Multplx >/dev/null; then
+        echo "An app is installed or running. Review the existing installation before replacing it." >&2
+        exit 1
+      fi
+    fi ;;
+  --ui-tests|--ui-coverage)
+    channel=testing
+    swift_args+=(-Xswiftc -DMULTPLX_UI_TESTS)
+    if [[ $1 == --ui-coverage ]]; then
+      swift_args+=(--enable-code-coverage)
+      export LLVM_PROFILE_FILE=/dev/null
+      output="$output/coverage"
+    else
+      output="$output/testing"
+    fi ;;
+  --homebrew)
+    channel=homebrew
+    swift_args+=(--disable-sandbox) ;;
+  --distribution)
+    channel=release
+    identity=${MULTPLX_SIGN_IDENTITY:?Developer ID Application identity required}
+    [[ $identity == "Developer ID Application: "* ]] || exit 2
+    : "${MULTPLX_VERSION:?}" "${MULTPLX_BUILD_NUMBER:?}" "${MULTPLX_PREVIOUS_BUILD:?}"
+    [[ $MULTPLX_BUILD_NUMBER =~ ^[1-9][0-9]{0,14}$ && $MULTPLX_PREVIOUS_BUILD =~ ^(0|[1-9][0-9]{0,14})$ ]]
+    (( MULTPLX_BUILD_NUMBER > MULTPLX_PREVIOUS_BUILD )) || { echo 'Build number must advance.' >&2; exit 1; }
+    output="$output/release"
+    swift_args+=(-Xswiftc -DMULTPLX_DISTRIBUTION) ;;
+  *) echo "Usage: ./macos/build.sh [--install|--homebrew|--ui-tests|--ui-coverage|--distribution]" >&2; exit 2 ;;
+esac
+if [[ $identity != - ]]; then
+  [[ ${MULTPLX_TEAM_ID:?Apple team ID required} =~ ^[A-Z0-9]{10}$ ]]
 fi
-if [[ ${1:-} == --homebrew ]]; then
-  # Homebrew already sandboxes this build. macOS rejects nested sandboxes.
-  swift_args+=(--force-resolved-versions --disable-sandbox)
+build=${MULTPLX_BUILD_NUMBER:-$(date -u +%s)}
+version=${MULTPLX_VERSION:-$(awk '/^version = / {gsub(/"/,"",$3); print $3; exit}' ../Cargo.toml)}
+[[ $build =~ ^[1-9][0-9]{0,14}$ && $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 2
+mkdir -p "$output"
+stage=$(mktemp -d "$output/.multplx-build.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+scratch="$PWD/.build"
+if [[ $channel == release ]]; then
+  scratch="$stage/swift"
+  swift_args+=(--scratch-path "$scratch")
+  export CARGO_TARGET_DIR="$stage/target"
 fi
 swift build "${swift_args[@]}"
 bin=$(swift build "${swift_args[@]}" --show-bin-path)
-root=$(git rev-parse --show-toplevel)
-cargo build --manifest-path "$root/Cargo.toml" --release --workspace --locked --target-dir "$root/target"
-if [[ ${1:-} == --install ]]; then
-  output="$HOME/Applications"
-  if pgrep -x Multplx >/dev/null; then
-    echo "Quit Multplx before installing the update." >&2
-    exit 1
-  fi
+if [[ $channel == testing ]]; then
+  (cd "$root" && bash crates/multplx-host/tests/host_e2e.sh --build-only) > "$stage/paths"
+  host=$(sed -n '1p' "$stage/paths")
+  peer=$(sed -n '2p' "$stage/paths")
+  [[ -x "$host" && -x "$peer" ]]
+  cp "$peer" "$stage/codex"
+else
+  cargo build --locked --release -p multplx-host --bin multplx-host
+  host="$CARGO_TARGET_DIR/release/multplx-host"
 fi
-mkdir -p "$output"
-dest="$output/Multplx.app"
-stage=$(mktemp -d "$output/.multplx-build.XXXXXXXX")
-trap 'if [[ -d "$stage/previous.app" && ! -e "$dest" ]]; then mv "$stage/previous.app" "$dest"; fi; rm -rf "$stage"' EXIT
+
 app="$stage/Multplx.app"
-mkdir -p "$app/Contents/"{MacOS,Resources} "$stage/Multplx.iconset"
-cp "$bin/Multplx" "$app/Contents/MacOS/"
-cp Info.plist "$app/Contents/"
-cp Sources/Multplx/Resources/multplx-orbit{,-white}.svg "$app/Contents/Resources/"
-cp -R Sources/Multplx/Resources/NativeKit "$app/Contents/Resources/"
-cp -R Sources/Multplx/Resources/Reservoir "$app/Contents/Resources/"
-"$root/bin/mx-release-package.sh" "$stage/package" "$root/target/release/mx"
-cp "$stage/package.tar.gz" RuntimeSetup.sh "$app/Contents/Resources/"
-if [[ ${1:-} == --homebrew ]]; then
-  resources="$app/Contents/Resources"
-  cp "$stage/package/SHA256SUMS" "$resources/"
+contents="$app/Contents"
+resources="$contents/Resources"
+mkdir -p "$contents/MacOS" "$resources" "$stage/Multplx.iconset"
+cp "$bin/Multplx" "$bin/MultplxService" "$contents/MacOS/"
+cp "$host" "$contents/MacOS/multplx-host"
+cp Info.plist "$contents/"
+cp Sources/Multplx/Resources/multplx-orbit{,-white}.svg "$resources/"
+cp -R Sources/Multplx/Resources/{NativeKit,Reservoir} "$resources/"
+cp -R Runtime "$resources/"
+cp ../LICENSE "$resources/Multplx-LICENSE"
+for dependency in SwiftTerm h swift-png; do
+  cp "$scratch/checkouts/$dependency/LICENSE" "$resources/$dependency-LICENSE"
+  if [[ -f "$scratch/checkouts/$dependency/NOTICE" ]]; then
+    cp "$scratch/checkouts/$dependency/NOTICE" "$resources/$dependency-NOTICE"
+  fi
+done
+cp "$scratch/checkouts/swift-argument-parser/LICENSE.txt" "$resources/swift-argument-parser-LICENSE"
+swift Icon.swift "$resources/multplx-orbit-white.svg" "$stage/Multplx.iconset" "$resources/StatusLogo.png"
+iconutil -c icns "$stage/Multplx.iconset" -o "$resources/Multplx.icns"
+if [[ $channel == homebrew ]]; then
+  # Existing formula only. Public wrapper assets are never in standalone builds.
+  cargo build --release --workspace --locked
+  "$root/bin/mx-release-package.sh" "$stage/package" "$CARGO_TARGET_DIR/release/mx"
+  cp "$stage/package.tar.gz" "$stage/package/SHA256SUMS" RuntimeSetup.sh "$resources/"
   cp Homebrew.sh "$resources/multplx"
   cp Homebrew.sh "$resources/mx"
+else
+  Packaging/private-git.sh "$contents" "$PWD/.build/private-git"
 fi
-cp .build/checkouts/SwiftTerm/LICENSE "$app/Contents/Resources/SwiftTerm-LICENSE"
-swift Icon.swift "$app/Contents/Resources/multplx-orbit-white.svg" "$stage/Multplx.iconset" \
-  "$app/Contents/Resources/StatusLogo.png"
-iconutil -c icns "$stage/Multplx.iconset" -o "$app/Contents/Resources/Multplx.icns"
-codesign --force --sign "${MULTPLX_SIGN_IDENTITY:--}" "$app"
-codesign --verify --strict "$app"
-if [[ -e "$dest" || -L "$dest" ]]; then
-  [[ ! -L "$dest" && $(plutil -extract CFBundleIdentifier raw "$dest/Contents/Info.plist") == com.kashyaptan.multplx ]] || {
-    echo "Another app occupies $dest" >&2; exit 1
-  }
-  mv "$dest" "$stage/previous.app"
-fi
-mv "$app" "$dest"
-echo "Built $dest"
+python3 Packaging/seal.py "$app" "$channel" "$identity" "$version" "$build" "${1:-}"
+echo "Built $output/Multplx.app"

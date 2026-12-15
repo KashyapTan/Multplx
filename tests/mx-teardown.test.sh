@@ -1221,38 +1221,6 @@ test_exact_override_cannot_discard_nonempty_unlanded_allocation() {
   pass 'exact legacy override retains nonempty unlanded allocation content'
 }
 
-test_herdr_teardown_clears_escalation_marker() {
-  local case_dir marker
-  case_dir=$(make_case herdr-marker-cleanup)
-  write_meta "$case_dir" local-only delivery
-  sed -i.bak 's/^window=.*/window=default:wG:pQ/' "$case_dir/state/task-x1.meta"
-  rm -f "$case_dir/state/task-x1.meta.bak"
-  printf '%s\n' 'backend=herdr' >> "$case_dir/state/task-x1.meta"
-  refresh_fixture_endpoint "$case_dir"
-  cat > "$case_dir/fakebin/herdr" <<'SH'
-#!/usr/bin/env bash
-case " $* " in
-  *" pane close "*) : > "$0.dead"; printf '{"result":{}}\n' ;;
-  *" pane get "*)
-    if [ -f "$0.dead" ]; then
-      printf '{"error":{"code":"pane_not_found"}}\n'
-    else
-      printf '{"result":{"pane":{"pane_id":"wG:pQ"}}}\n'
-    fi ;;
-  *" agent get "*) printf '{"error":{"code":"agent_not_found"}}\n' ;;
-  *) printf '{"result":{}}\n' ;;
-esac
-SH
-  chmod +x "$case_dir/fakebin/herdr"
-  marker="$case_dir/state/.herdr-escalated-default_wG_pQ"
-  : > "$marker"
-
-  run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr" \
-    || { cat "$case_dir/stderr" >&2; fail "herdr-marker-cleanup: forced teardown failed"; }
-  [ ! -e "$marker" ] || fail "herdr-marker-cleanup: teardown left the pane's escalation marker behind"
-  pass "herdr teardown removes pane-owned escalation dedupe state"
-}
-
 configure_herdr_projection_teardown_case() {  # <case-dir>
   local case_dir=$1 token=AbCdEfGhIjKlMnOpQrStUv
   sed -i.bak 's/^window=.*/window=fmtest:w1:p2/' "$case_dir/state/task-x1.meta"
@@ -1268,159 +1236,37 @@ configure_herdr_projection_teardown_case() {  # <case-dir>
     'version=1' \
     'task_id=task-x1' \
     "projection_id=$token" > "$case_dir/state/task-x1.herdr-presentation"
-  cat > "$case_dir/fakebin/herdr" <<'SH'
-#!/usr/bin/env bash
-set -u
-printf '%s\n' "$*" >> "${MX_FAKE_HERDR_LOG:?}"
-case "${1:-} ${2:-}" in
-  "workspace list")
-    if [ -e "${MX_FAKE_HERDR_RESTORED:?}" ]; then
-      printf '%s\n' '{"result":{"workspaces":[{"workspace_id":"w2","active_tab_id":"w2:t2","label":"daemon-bravo","focused":true},{"workspace_id":"w3","active_tab_id":"w3:t1","label":"daemon-alpha","focused":false}]}}'
-    elif [ -e "${MX_FAKE_HERDR_CLOSED:?}" ]; then
-      printf '%s\n' '{"result":{"workspaces":[{"workspace_id":"w2","active_tab_id":"w2:t2","label":"daemon-bravo","focused":false},{"workspace_id":"w3","active_tab_id":"w3:t1","label":"daemon-alpha","focused":true}]}}'
-    else
-      printf '%s\n' '{"result":{"workspaces":[{"workspace_id":"w1","active_tab_id":"w1:t2","label":"broker/task-x1 · p:AbCdEfGhIjKlMnOpQrStUv","focused":false},{"workspace_id":"w2","active_tab_id":"w2:t2","label":"daemon-bravo","focused":true},{"workspace_id":"w3","active_tab_id":"w3:t1","label":"daemon-alpha","focused":false}]}}'
-    fi
-    ;;
-  "tab list")
-    case "$*" in
-      *"--workspace w2"*) printf '%s\n' '{"result":{"tabs":[{"tab_id":"w2:t2","focused":true}]}}' ;;
-      *"--workspace w3"*) printf '%s\n' '{"result":{"tabs":[{"tab_id":"w3:t1","focused":true}]}}' ;;
-      *) printf '%s\n' '{"result":{"tabs":[]}}' ;;
-    esac
-    ;;
-  "status --json")
-    printf '%s\n' '{"server":{"running":true}}'
-    ;;
-  "session list")
-    if [ "${MX_FAKE_HERDR_BAD_SOCKET:-0}" = 1 ]; then
-      printf '%s\n' '{"sessions":[{"name":"fmtest","running":true,"socket_path":"relative.sock"}]}'
-    else
-      printf '{"sessions":[{"name":"fmtest","running":true,"socket_path":"%s/session.sock"}]}\n' "$(cd "$(dirname "$MX_FAKE_HERDR_LOG")" && pwd -P)"
-    fi
-    ;;
-  "pane close")
-    if [ "${MX_FAKE_HERDR_CLOSE_FAIL:-0}" = 1 ]; then
-      exit 1
-    fi
-    : > "${MX_FAKE_HERDR_CLOSED:?}"
-    ;;
-  "pane get")
-    if [ -e "${MX_FAKE_HERDR_CLOSED:?}" ]; then
-      printf '%s\n' '{"error":{"code":"pane_not_found"}}' >&2
-      exit 1
-    fi
-    printf '%s\n' '{"result":{"pane":{"pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1"}}}'
-    ;;
-  "tab get")
-    printf '%s\n' '{"result":{"tab":{"tab_id":"w2:t2","workspace_id":"w2"}}}'
-    ;;
-  "tab focus")
-    : > "${MX_FAKE_HERDR_RESTORED:?}"
-    printf '%s\n' '{"result":{"tab":{"tab_id":"w2:t2","workspace_id":"w2","focused":true}}}'
-    ;;
-  "agent get")
-    printf '%s\n' '{"error":{"code":"agent_not_found"}}' >&2
-    exit 1
-    ;;
-esac
-SH
-  chmod +x "$case_dir/fakebin/herdr"
 }
 
-test_herdr_projection_teardown_retires_journal_only_after_confirmed_close() {
-  local case_dir log closed restored
-  case_dir=$(make_case herdr-projection-confirmed-close)
-  write_meta "$case_dir" local-only delivery
-  configure_herdr_projection_teardown_case "$case_dir"
-  log="$case_dir/herdr.log"; closed="$case_dir/closed"; restored="$case_dir/restored"; : > "$log"
-
-  MX_FAKE_HERDR_LOG="$log" MX_FAKE_HERDR_CLOSED="$closed" MX_FAKE_HERDR_RESTORED="$restored" \
-    run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr" \
-    || fail "herdr-projection-confirmed-close: forced teardown failed"
-  [ ! -e "$case_dir/state/task-x1.herdr-presentation" ] \
-    || fail "confirmed exact-pane close did not retire the presentation journal"
-  assert_not_contains "$(cat "$log")" "workspace close" \
-    "projected teardown must never call workspace close"
-  assert_contains "$(cat "$log")" "tab focus w2:t2" \
-    "projected teardown did not restore the exact pre-close active tab"
-  pass "herdr projection teardown retires its journal only after confirming the exact recorded pane is gone"
-}
-
-test_herdr_projection_teardown_retains_journal_when_close_unconfirmed() {
-  local case_dir log closed restored rc
-  case_dir=$(make_case herdr-projection-unconfirmed-close)
-  write_meta "$case_dir" local-only delivery
-  configure_herdr_projection_teardown_case "$case_dir"
-  log="$case_dir/herdr.log"; closed="$case_dir/closed"; restored="$case_dir/restored"; : > "$log"
-
-  set +e
-  MX_FAKE_HERDR_LOG="$log" MX_FAKE_HERDR_CLOSED="$closed" MX_FAKE_HERDR_RESTORED="$restored" MX_FAKE_HERDR_CLOSE_FAIL=1 \
-    run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr"
-  rc=$?
-  set -e
-  expect_code 1 "$rc" "herdr-projection-unconfirmed-close: teardown must retain lifecycle state when endpoint absence is unproved"
-  [ -e "$case_dir/state/task-x1.herdr-presentation" ] \
-    || fail "unconfirmed task-pane close incorrectly retired the presentation journal"
-  [ -e "$case_dir/state/task-x1.meta" ] \
-    || fail "unconfirmed task-pane close incorrectly retired canonical metadata"
-  assert_grep "close could not be confirmed" "$case_dir/stderr" \
-    "unconfirmed projected close did not explain why lifecycle state was retained"
-  assert_not_contains "$(cat "$log")" "workspace close" \
-    "unconfirmed projected close must not escalate to workspace cleanup"
-  pass "herdr projection teardown fails closed, retains state, and attempts no workspace cleanup when exact-pane close is unconfirmed"
-}
-
-test_herdr_projection_teardown_refuses_without_session_lock_ownership() {
-  local case_dir log closed restored lock ready release owner tick rc before after reason
-  for reason in invalid-socket live-owner; do
-    case_dir=$(make_case "herdr-projection-lock-$reason")
+test_retired_endpoint_retains_work_and_journal() {
+  local case_dir mode record
+  for mode in normal override; do
+    case_dir=$(make_case "retired-$mode")
     write_meta "$case_dir" local-only delivery
     configure_herdr_projection_teardown_case "$case_dir"
-    log="$case_dir/herdr.log"; closed="$case_dir/closed"; restored="$case_dir/restored"; : > "$log"
-    cp "$case_dir/state/task-x1.meta" "$case_dir/meta.before"
-    cp "$case_dir/state/task-x1.herdr-presentation" "$case_dir/journal.before"
-    if [ "$reason" = live-owner ]; then
-      lock=$(PATH="$case_dir/fakebin:$PATH" MX_HOME="$case_dir" MX_FAKE_HERDR_LOG="$log" MX_HERDR_BIN="$case_dir/fakebin/herdr" \
-        bash -c '. "$0/bin/backends/herdr.sh"; mx_backend_herdr_presentation_session_lock_path fmtest' "$ROOT") || fail 'cannot resolve fixture presentation lock'
-      ready="$case_dir/lock-ready"; release="$case_dir/lock-release"
-      ROOT="$ROOT" MX_HOME="$case_dir" MX_STATE_OVERRIDE="$case_dir/state" LOCK="$lock" READY="$ready" RELEASE="$release" bash -c '
-        . "$ROOT/bin/mx-wake-lib.sh"
-        mx_lock_try_acquire "$LOCK" || exit 1
-        trap '\''mx_lock_release "$LOCK"'\'' EXIT
-        mx_pid_identity "${BASHPID:-$$}" > "$LOCK/pid-identity" || exit 1
-        : > "$READY"
-        count=0
-        while [ ! -e "$RELEASE" ] && [ "$count" -lt 1000 ]; do sleep 0.05; count=$((count + 1)); done
-        [ -e "$RELEASE" ]
-      ' &
-      owner=$!
-      tick=0
-      while [ ! -e "$ready" ] && kill -0 "$owner" 2>/dev/null && [ "$tick" -lt 100 ]; do sleep 0.05; tick=$((tick + 1)); done
-      [ -e "$ready" ] || { kill "$owner" 2>/dev/null || true; wait "$owner" 2>/dev/null || true; fail 'fixture presentation owner did not acquire lock'; }
-      before=$("$MX_RUST_BIN" primitive process-identity "$owner") || { : > "$release"; wait "$owner"; fail 'fixture presentation owner has no process identity'; }
-      rc=0
-      MX_FAKE_HERDR_LOG="$log" MX_FAKE_HERDR_CLOSED="$closed" MX_FAKE_HERDR_RESTORED="$restored" \
-        run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-      after=$("$MX_RUST_BIN" primitive process-identity "$owner") || { : > "$release"; wait "$owner"; fail 'teardown lost existing session lock owner'; }
-      : > "$release"; wait "$owner" || fail 'fixture session owner did not release lock'
-      [ "$before" = "$after" ] || fail 'teardown replaced live session lock owner'
-      assert_grep 'lock' "$case_dir/stderr" 'presentation lock refusal lost its reason'
-    else
-      rc=0
-      MX_FAKE_HERDR_LOG="$log" MX_FAKE_HERDR_CLOSED="$closed" MX_FAKE_HERDR_RESTORED="$restored" MX_FAKE_HERDR_BAD_SOCKET=1 \
-        run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-      assert_grep 'named-session socket is ambiguous' "$case_dir/stderr" 'invalid session identity refusal lost its reason'
+    printf 'retained\n' > "$case_dir/state/.herdr-escalated-fmtest_w1_p2"
+    for record in task-x1.meta task-x1.herdr-presentation .herdr-escalated-fmtest_w1_p2; do
+      cp "$case_dir/state/$record" "$case_dir/$record.before"
+    done
+    cat > "$case_dir/fakebin/herdr" <<'SH'
+#!/bin/sh
+echo called >> "$0.invoked"
+exit 99
+SH
+    chmod +x "$case_dir/fakebin/herdr"
+    set --
+    if [ "$mode" = override ]; then set -- --force; fi
+    if MX_HERDR_BIN="$case_dir/fakebin/herdr" run_teardown "$case_dir" "$@" > "$case_dir/out" 2>&1; then
+      fail "$mode teardown accepted a retired endpoint"
     fi
-    expect_code 1 "$rc" 'projected teardown without session lock ownership'
-    cmp "$case_dir/state/task-x1.meta" "$case_dir/meta.before" || fail 'unowned session teardown changed task metadata'
-    cmp "$case_dir/state/task-x1.herdr-presentation" "$case_dir/journal.before" || fail 'unowned session teardown changed journal'
-    assert_present "$case_dir/wt" 'unowned session teardown removed allocation'
-    assert_absent "$closed" 'unowned session teardown closed pane'
-    assert_absent "$restored" 'unowned session teardown changed focus'
-    assert_not_contains "$(cat "$log")" 'workspace list' 'unowned session teardown observed focus before acquiring lock'
+    grep -Eiq 'unsupported|invalid backend|unknown backend' "$case_dir/out" || fail "wrong refusal: $(cat "$case_dir/out")"
+    for record in task-x1.meta task-x1.herdr-presentation .herdr-escalated-fmtest_w1_p2; do
+      cmp "$case_dir/state/$record" "$case_dir/$record.before" || fail "$mode teardown modified $record"
+    done
+    assert_present "$case_dir/wt" "$mode teardown removed retained work"
+    assert_absent "$case_dir/fakebin/herdr.invoked" "$mode teardown probed a retired backend"
   done
-  pass 'projected teardown requires exact live session lock ownership before focus, endpoint, journal or allocation mutation'
+  pass "unsupported execution retains its endpoint, escalation marker, journal and worktree even with a cleanup override"
 }
 
 test_local_only_fork_remote_allows
@@ -1432,10 +1278,7 @@ test_deep_review_origin_remote_allows
 test_ready_to_push_record_refuses_even_after_partial_push
 test_deep_review_truly_unpushed_refuses
 test_exact_override_cannot_discard_nonempty_unlanded_allocation
-test_herdr_teardown_clears_escalation_marker
-test_herdr_projection_teardown_retires_journal_only_after_confirmed_close
-test_herdr_projection_teardown_retains_journal_when_close_unconfirmed
-test_herdr_projection_teardown_refuses_without_session_lock_ownership
+test_retired_endpoint_retains_work_and_journal
 test_squash_merged_branch_deleted_allows
 test_squash_merged_pr_allows_when_head_ancestor_of_pr_head
 test_no_pr_recorded_discovers_merged_pr_by_branch_allows

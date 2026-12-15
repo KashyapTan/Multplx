@@ -66,25 +66,15 @@ extension NativeSessionTests {
     }
 
     @Test func readerShowsStaticHTMLAndPreservesSource() async throws {
-        let fixture = try ChatProviderFixture()
-        let server = Process()
-        server.executableURL = fixture.executable
-        server.arguments = ["serve-composer-viz"]
-        server.environment = fixture.environment
-        try server.run()
-        defer { if server.isRunning { server.terminate() } }
-        let address = fixture.root.appendingPathComponent("composer-viz-url")
-        try #require(await chatEventually { FileManager.default.fileExists(atPath: address.path) })
-        let url = try #require(URL(string: String(contentsOf: address, encoding: .utf8)))
-        let resource = url.appendingPathComponent("test-fixture/reader-resource")
+        let resource = "https://example.invalid/blocked"
         let source = """
         <!doctype html><style>body { background: #30b060; }</style>
         <h1>Checkout &amp; inventory</h1>
         <img src="\(resource)"><link rel="stylesheet" href="\(resource)">
         <script>document.body.style.background = 'red'</script>
         """
-        try source.write(to: fixture.root.appendingPathComponent("reader.html"), atomically: true, encoding: .utf8)
-        let store = PortfolioStore(client: PortfolioClient(endpoint: url))
+        let peer = NativePortfolioPeer(source: source)
+        let store = PortfolioStore(host: NativeHostStore(transport: peer))
         await store.refresh()
         let file = try #require(store.snapshot?.artifacts.first)
         let view = HostedView(ArtifactReader(artifact: file, store: store))
@@ -103,10 +93,10 @@ extension NativeSessionTests {
         let bitmap = try #require(NSBitmapImageRep(data: image))
         let pixel = try #require(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
         #expect(pixel.greenComponent > pixel.redComponent + 0.2)
-        #expect(fixture.calls("unexpected-reader-request").isEmpty)
+        #expect(await peer.calls == ["hello", "read_evidence"])
         try view.click(CGPoint(x: view.host.bounds.maxX - 115, y: 38))
         try await view.wait(for: "verbatim HTML") {
-            view.views(NSTextField.self).contains { $0.stringValue == source }
+            view.displayedText(source) != nil
         }
         #expect(view.views(WKWebView.self).isEmpty)
         try view.click(CGPoint(x: view.host.bounds.maxX - 115, y: 38))
@@ -115,7 +105,7 @@ extension NativeSessionTests {
         let delegate = try #require(restored.navigationDelegate as? ArtifactHTML.Coordinator)
         delegate.webViewWebContentProcessDidTerminate(restored)
         try await view.wait(for: "source after unavailable preview") {
-            view.views(NSTextField.self).contains { $0.stringValue == source }
+            view.displayedText(source) != nil
         }
     }
 }

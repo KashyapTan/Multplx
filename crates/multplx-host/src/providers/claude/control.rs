@@ -1,0 +1,224 @@
+//! Permission decisions and MCP calls are distinct requests. Neither is chat.
+use super::*;
+use crate::tools::{McpEvent, mcp_result};
+
+pub(super) struct Tool {
+    pub name: String,
+    input: Value,
+    approved: bool,
+    called: bool,
+}
+
+fn response(id: &str, value: Value) -> Output {
+    Output::Send(
+        json!({"type":"control_response","response":{"subtype":"success","request_id":id,"response":value}}),
+    )
+}
+fn denial(id: &str) -> Output {
+    Output::Send(
+        json!({"type":"control_response","response":{"subtype":"error","request_id":id,"error":"Unavailable operation"}}),
+    )
+}
+
+impl Adapter {
+    pub(super) fn control_response(&mut self, v: &Value) -> Reply {
+        let id = token(&v["request_id"])?;
+        // --replay-user-messages also echoes our own control responses.
+        if self.seen.contains(&format!("rpc:{id}")) {
+            return Ok(vec![]);
+        }
+        if v["subtype"] != "success" {
+            return Err(Error::Protocol);
+        }
+        if [
+            "pending_permission_requests",
+            "pending_user_dialog_requests",
+        ]
+        .iter()
+        .any(|k| v[k].as_array().is_some_and(|a| !a.is_empty()))
+        {
+            return Err(Error::Uncertain);
+        }
+        let r = &v["response"];
+        match id {
+            "init" if self.phase == Phase::Initializing => self.initialized(r),
+            "settings" if self.phase == Phase::Checking => self.settings(r),
+            _ if self.interrupt.as_deref() == Some(id) && !self.interrupt_confirmed => {
+                if r["still_queued"] != json!([]) {
+                    return Err(Error::Uncertain);
+                }
+                self.interrupt_confirmed = true;
+                self.finish()
+            }
+            _ => Err(Error::Stale),
+        }
+    }
+
+    pub(super) fn control(&mut self, v: &Value) -> Reply {
+        let id = token(&v["request_id"])?;
+        if v["type"] == "control_cancel_request" {
+            if self.pending.remove(id).is_some() {
+                return Ok(vec![event(Event::Resolved(id.into()))]);
+            }
+            if self.calls.values().any(|(r, _)| r == id) {
+                return Err(Error::Uncertain);
+            }
+            return Ok(vec![]);
+        }
+        if matches!(id, "init" | "settings")
+            || id.starts_with("stop-")
+            || !self.seen.insert(format!("rpc:{id}"))
+        {
+            return Err(Error::Protocol);
+        }
+        let r = &v["request"];
+        let can_call = self.phase == Phase::Running
+            && self.initialized
+            && self.result.is_none()
+            && self.interrupt.is_none();
+        match r["subtype"].as_str() {
+            Some("can_use_tool") if can_call => {
+                let tool_id = token(&r["tool_use_id"])?;
+                let tool = self.tools.get(tool_id).ok_or(Error::Stale)?;
+                if tool.approved
+                    || self.pending.values().any(|p| p == tool_id)
+                    || tool.name != r["tool_name"]
+                    || tool.input != r["input"]
+                {
+                    return Err(Error::Policy);
+                }
+                // Do not show a truncated operation and then approve the hidden remainder.
+                let summary = format!("Allow {} once?\n{}", tool.name, tool.input);
+                if summary.len() > 8192 {
+                    return Ok(vec![response(
+                        id,
+                        json!({"behavior":"deny","message":"Request too large for review"}),
+                    )]);
+                }
+                self.pending.insert(id.into(), tool_id.into());
+                Ok(vec![event(Event::Permission {
+                    id: id.into(),
+                    summary,
+                })])
+            }
+            Some("mcp_message")
+                if r["server_name"] == "multplx"
+                    && !self.config.tools.is_empty()
+                    && !self.config.probe =>
+            {
+                let msg = &r["message"];
+                match self
+                    .mcp
+                    .receive(msg.clone(), &self.config.tools)
+                    .map_err(|_| Error::Protocol)?
+                {
+                    McpEvent::Reply(reply) => Ok(vec![response(id, json!({"mcp_response":reply}))]),
+                    McpEvent::Notification => Ok(vec![response(id, json!({}))]),
+                    McpEvent::Call {
+                        id: rpc_id,
+                        name,
+                        args,
+                    } if can_call => {
+                        let tool_id = token(&msg["params"]["_meta"]["claudecode/toolUseId"])?;
+                        let tool = self.tools.get_mut(tool_id).ok_or(Error::Stale)?;
+                        if !tool.approved
+                            || tool.called
+                            || tool.input != args
+                            || tool.name != format!("mcp__multplx__{name}")
+                        {
+                            return Err(Error::Policy);
+                        }
+                        tool.called = true;
+                        self.calls.insert(tool_id.into(), (id.into(), rpc_id));
+                        Ok(vec![event(Event::Call {
+                            id: tool_id.into(),
+                            name,
+                            args,
+                        })])
+                    }
+                    McpEvent::Call { .. } => Ok(vec![denial(id)]),
+                }
+            }
+            _ => Ok(vec![denial(id)]),
+        }
+    }
+
+    pub(super) fn decision(&mut self, id: String, allow: bool) -> Reply {
+        if self.interrupt.is_some() || self.result.is_some() {
+            return Err(Error::Stale);
+        }
+        let key = self.pending.remove(&id).ok_or(Error::Stale)?;
+        let tool = self.tools.get_mut(&key).ok_or(Error::Stale)?;
+        tool.approved = allow;
+        let body = if allow {
+            json!({"behavior":"allow","updatedInput":tool.input})
+        } else {
+            json!({"behavior":"deny","message":"User declined"})
+        };
+        Ok(vec![response(&id, body), event(Event::Resolved(id))])
+    }
+
+    pub(super) fn tool_result(&mut self, id: String, result: Value, error: bool) -> Reply {
+        let (request, rpc_id) = self.calls.remove(&id).ok_or(Error::Stale)?;
+        Ok(vec![response(
+            &request,
+            json!({"mcp_response":mcp_result(rpc_id,result,error)}),
+        )])
+    }
+
+    pub(super) fn begin_tool(&mut self, block: &Value) -> Result<Output, Error> {
+        let id = token(&block["id"])?;
+        let name = token(&block["name"])?;
+        let input = &block["input"];
+        if !self.permitted(name) || !input.is_object() || !self.seen.insert(format!("tool:{id}")) {
+            return Err(Error::Policy);
+        }
+        self.tools.insert(
+            id.into(),
+            Tool {
+                name: name.into(),
+                input: input.clone(),
+                approved: false,
+                called: false,
+            },
+        );
+        Ok(event(Event::Tool {
+            id: id.into(),
+            name: name.into(),
+            active: true,
+        }))
+    }
+
+    pub(super) fn permitted(&self, name: &str) -> bool {
+        self.file_tools().contains(&name)
+            || name
+                .strip_prefix("mcp__multplx__")
+                .is_some_and(|n| self.config.tools.iter().any(|s| s["name"] == n))
+    }
+
+    pub(super) fn user(&mut self, v: &Value) -> Reply {
+        if v["isReplay"] == true {
+            if v["uuid"] != self.turn {
+                return Err(Error::Stale);
+            }
+            return Ok(vec![]);
+        }
+        let mut out = vec![];
+        for block in v["message"]["content"].as_array().ok_or(Error::Protocol)? {
+            if block["type"] != "tool_result" {
+                continue;
+            }
+            let id = token(&block["tool_use_id"])?;
+            if self.calls.contains_key(id) || self.pending.values().any(|p| p == id) {
+                return Err(Error::Uncertain);
+            }
+            let tool = self.tools.remove(id).ok_or(Error::Stale)?;
+            out.push(event(Event::Tool {
+                id: id.into(),
+                name: tool.name,
+                active: false,
+            }));
+        }
+        Ok(out)
+    }
+}

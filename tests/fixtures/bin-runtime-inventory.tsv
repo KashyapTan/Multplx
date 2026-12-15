@@ -1,7 +1,5 @@
 # path	class	reason
 bin/backends/cmux-rust.sh	sourced-shell-abi	Sourced transport ABI for shell callers; operational functions dispatch to typed native owners.
-bin/backends/herdr-eventwait	minimal-adapter	Exec-only Herdr event-reader transport.
-bin/backends/herdr-workspace-move	minimal-adapter	Exec-only Herdr workspace-move transport.
 bin/backends/tmux-rust.sh	sourced-shell-abi	Sourced transport ABI for shell callers; operational functions dispatch to typed native owners.
 bin/mx-actor-state.sh	minimal-adapter	Stable actor-state command name.
 bin/mx-afk-launch.sh	minimal-adapter	Stable away-mode launch command name.
@@ -33,11 +31,7 @@ bin/mx-gate-refuse-lib.sh	sourced-shell-abi	Focused compatibility fixtures sourc
 bin/mx-guard.sh	minimal-adapter	Stable supervision guard command name.
 bin/mx-harness.sh	minimal-adapter	Stable harness detection command name.
 bin/mx-headroom.sh	minimal-adapter	Stable headroom command name.
-bin/mx-herdr-ci-cleanup.sh	minimal-adapter	Stable Herdr CI cleanup command name.
-bin/mx-herdr-lab.sh	sourced-shell-abi	Herdr safety tests source the guarded lab-session ABI.
-bin/mx-herdr-session-cleanup.sh	sourced-shell-abi	Cleanup tests source the guarded Herdr cleanup ABI.
 bin/mx-home-seed.sh	minimal-adapter	Stable daemon-home seed command name.
-bin/mx-install-herdr.sh	minimal-adapter	Stable Herdr installer command name.
 bin/mx-journal-lib.sh	sourced-shell-abi	Spawn, transitions, and focused tests source the journal ABI.
 bin/mx-launch-harness.sh	minimal-adapter	Stable harness launch command name.
 bin/mx-launcher-install.sh	minimal-adapter	Stable launcher installer command name.

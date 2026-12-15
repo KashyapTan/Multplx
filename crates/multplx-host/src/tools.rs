@@ -1,0 +1,338 @@
+//! Typed agent operations. Only the owner may apply an operation after
+//! authenticating the provider, turn and home through its live custody ticket.
+//! There is no public transport, independent state writer or command runner.
+
+mod mcp;
+mod schema;
+mod scope;
+
+pub use mcp::{Mcp, McpEvent, mcp_result};
+pub use schema::schemas;
+pub use scope::instructions;
+
+use crate::protocol::{BatchItem, MAX_FRAME_BYTES, Snapshot, Target};
+use scope::Scope;
+use serde::Serialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+
+#[derive(Debug, PartialEq)]
+pub struct Invocation {
+    pub id: String,
+    pub action: Action,
+}
+
+/// Edges are indices into this batch only. The coordinator resolves these
+/// to exact accepted Targets and rejects cycles before publication.
+#[derive(Debug, PartialEq, Default)]
+pub struct Schedule {
+    pub priority: i32,
+    pub prerequisites: Vec<usize>,
+}
+
+/// Host-local intents only. Do not implement Deserialize on this type.
+/// Human answers, approvals, merge, steering and credential management
+/// intentionally have no corresponding operation here.
+#[derive(Debug, PartialEq)]
+pub enum Action {
+    Inspect(Value),
+    Batch(Vec<BatchItem>),
+    ScheduleBatch {
+        items: Vec<BatchItem>,
+        schedule: Vec<Schedule>,
+    },
+    Send {
+        target: Target,
+        text: String,
+    },
+    Revise {
+        target: Target,
+        text: String,
+    },
+    Deliver {
+        target: Target,
+        text: String,
+    },
+    Cancel {
+        target: Target,
+    },
+    ReadEvidence {
+        target: Target,
+        evidence_id: String,
+    },
+    Cleanup {
+        target: Target,
+    },
+    Ask {
+        text: String,
+    },
+    Reply {
+        answer_message_id: String,
+        text: String,
+    },
+    Report {
+        status: String,
+        text: String,
+        evidence_id: Option<String>,
+    },
+    Wait {
+        trigger: String,
+        deadline_ms: Option<u64>,
+    },
+    StartHold,
+    Record {
+        summary: String,
+        artifact: Option<String>,
+        commit: Option<String>,
+        checks: Vec<String>,
+        limitations: String,
+    },
+}
+
+fn digest(data: &impl Serialize) -> String {
+    let bytes = serde_json::to_vec(data).expect("infallible binding tuple");
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+/// The durable store keys the exact (name, arguments) receipt by this ID.
+/// Exclude process/transport lifetime from retry identity. The provider call
+/// ID must be stable within its session, never an ephemeral RPC sequence.
+pub fn request_id(actor: &Target, call_id: &str) -> String {
+    let hash = digest(&(
+        "mx-tool/v1",
+        &actor.home_id,
+        &actor.conversation_id,
+        &actor.task_id,
+        &actor.attempt_id,
+        actor.generation,
+        actor.revision,
+        &actor.session_id,
+        call_id,
+    ));
+    format!("tool-{hash}")
+}
+
+fn batch(scope: &Scope<'_>, args: &Value) -> Result<Action, String> {
+    let mut requested = args["items"].clone();
+    let mut edges = Vec::<(i32, Vec<String>)>::new();
+    // Omission chooses the host's per-role setting. Explicit selections
+    // must survive unchanged, including an unavailable requested model.
+    for item in requested.as_array_mut().ok_or("expected assignments")? {
+        let fields = item.as_object_mut().ok_or("invalid assignment")?;
+        let priority = fields
+            .remove("priority")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as i32;
+        let dependencies = fields
+            .remove("depends_on")
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|_| "invalid prerequisites")?
+            .unwrap_or_default();
+        edges.push((priority, dependencies));
+        for key in ["provider", "model"] {
+            fields
+                .entry(key)
+                .or_insert_with(|| Value::String(String::new()));
+        }
+    }
+    let items: Vec<BatchItem> =
+        serde_json::from_value(requested).map_err(|_| "invalid assignments")?;
+    let mut ids = BTreeMap::new();
+    for (index, item) in items.iter().enumerate() {
+        if item.id == "main"
+            || item.id.starts_with('.')
+            || !item
+                .id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+            || ids.insert(&item.id, index).is_some()
+        {
+            return Err("invalid or duplicate task id".into());
+        }
+        if item
+            .project_id
+            .as_deref()
+            .is_some_and(|id| !scope.project(id))
+            || (item.role == "implementer" && item.project_id.is_none())
+        {
+            return Err("select an available in-scope project for this assignment".into());
+        }
+        if item.hold_seconds != 0 && item.role != "researcher" {
+            return Err("timed holds require a researcher".into());
+        }
+    }
+    if edges
+        .iter()
+        .all(|(priority, deps)| *priority == 0 && deps.is_empty())
+    {
+        return Ok(Action::Batch(items));
+    }
+    let mut schedule = Vec::with_capacity(items.len());
+    for (index, (priority, deps)) in edges.into_iter().enumerate() {
+        let mut prerequisites = Vec::with_capacity(deps.len());
+        for id in deps {
+            let dep = *ids.get(&id).ok_or("unknown prerequisite in batch")?;
+            if index == dep || prerequisites.contains(&dep) {
+                return Err("invalid or repeated prerequisite".into());
+            }
+            prerequisites.push(dep);
+        }
+        schedule.push(Schedule {
+            priority,
+            prerequisites,
+        });
+    }
+    Ok(Action::ScheduleBatch { items, schedule })
+}
+
+/// Resolve the exact current assignment and produce one intent for an
+/// authenticated call. The host checks the durable receipt before dispatch,
+/// validates each affected target with its owner and commits the receipt
+/// together with all changes before responding to the provider.
+pub fn dispatch(
+    current: &Snapshot,
+    actor: &Target,
+    call_id: &str,
+    name: &str,
+    args: Value,
+) -> Result<Invocation, String> {
+    let scope = Scope::resolve(current, actor)?;
+    if actor.session_id.is_none() || actor.turn_id.is_none() || scope.actor.state != "busy" {
+        return Err("active provider turn required".into());
+    }
+    if call_id.trim().is_empty()
+        || call_id.len() > 512
+        || call_id.chars().any(char::is_control)
+        || args.to_string().len() > MAX_FRAME_BYTES
+    {
+        return Err("invalid provider call".into());
+    }
+    schema::validate(&scope.actor.role, name, &args)?;
+    // The closed schema has already established field presence and types.
+    let string = |key: &str| args[key].as_str().map(str::to_owned);
+    let required = |key: &str| string(key).ok_or("missing required tool field");
+    let action = match name {
+        "mx_inspect" => Action::Inspect(scope.inspect()?),
+        "mx_delegate" => batch(&scope, &args)?,
+        "mx_send" | "mx_revise" | "mx_cleanup" | "mx_deliver" | "mx_cancel"
+        | "mx_read_evidence" => {
+            let child = scope.child(&required("binding")?)?;
+            let target = child.target.clone();
+            match name {
+                "mx_cancel"
+                    if matches!(
+                        child.state.as_str(),
+                        "idle" | "starting" | "busy" | "blocked" | "interrupted"
+                    ) =>
+                {
+                    Action::Cancel { target }
+                }
+                "mx_read_evidence" => {
+                    let evidence_id = required("evidence_id")?;
+                    if !current.evidence.iter().any(|e| {
+                        e.verified
+                            && e.id == evidence_id
+                            && e.target
+                                .as_ref()
+                                .is_some_and(|t| scope::same_assignment(t, &target))
+                    }) {
+                        return Err("verified child evidence unavailable".into());
+                    }
+                    Action::ReadEvidence {
+                        target,
+                        evidence_id,
+                    }
+                }
+                "mx_send"
+                    if !matches!(child.state.as_str(), "completed" | "cancelled" | "failed") =>
+                {
+                    Action::Send {
+                        target,
+                        text: required("text")?,
+                    }
+                }
+                "mx_revise"
+                    if target.turn_id.is_none()
+                        && child.queue.is_empty()
+                        && !child.paused
+                        && matches!(child.state.as_str(), "idle" | "completed" | "failed") =>
+                {
+                    Action::Revise {
+                        target,
+                        text: required("text")?,
+                    }
+                }
+                "mx_deliver" if target.turn_id.is_none() && child.state == "completed" => {
+                    Action::Deliver {
+                        target,
+                        text: required("text")?,
+                    }
+                }
+                "mx_cleanup"
+                    if target.turn_id.is_none()
+                        && child.queue.is_empty()
+                        && matches!(child.state.as_str(), "completed" | "cancelled" | "failed") =>
+                {
+                    Action::Cleanup { target }
+                }
+                _ => return Err("child is ineligible for this operation".into()),
+            }
+        }
+        "mx_ask" => Action::Ask {
+            text: required("text")?,
+        },
+        "mx_reply" => Action::Reply {
+            answer_message_id: required("answer_message_id")?,
+            text: required("text")?,
+        },
+        "mx_wait" => Action::Wait {
+            trigger: required("trigger")?,
+            deadline_ms: args["deadline_ms"].as_u64(),
+        },
+        "mx_start_hold" => Action::StartHold,
+        "mx_record_evidence" => Action::Record {
+            summary: required("summary")?,
+            artifact: string("artifact"),
+            commit: string("commit"),
+            checks: args["checks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+            limitations: string("limitations").unwrap_or_default(),
+        },
+        "mx_report_status" => {
+            let status = required("status")?;
+            let text = required("text")?;
+            let evidence_id = string("evidence_id");
+            if text.contains(['\n', '\r']) {
+                return Err("status must fit one line".into());
+            }
+            if status == "done" {
+                if !current.evidence.iter().any(|e| {
+                    e.verified
+                        && e.target.as_ref() == Some(actor)
+                        && Some(&e.id) == evidence_id.as_ref()
+                }) {
+                    return Err("done requires verified evidence from this turn".into());
+                }
+            } else if evidence_id.is_some() {
+                return Err("evidence_id is valid only for done".into());
+            }
+            Action::Report {
+                status,
+                text,
+                evidence_id,
+            }
+        }
+        _ => return Err("tool unavailable".into()),
+    };
+    Ok(Invocation {
+        id: request_id(actor, call_id),
+        action,
+    })
+}

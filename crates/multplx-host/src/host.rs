@@ -1,0 +1,805 @@
+//! The private foreground controller. Only this serialized handler commits the
+//! root state. Provider I/O and each direction of transport run independently.
+
+use crate::{
+    attachments::Attachments,
+    coordinator::{Tree, evidence::Ledger, timing::Timing},
+    projects::Projects,
+    protocol::*,
+    providers::{Control, Registry},
+    queue::{self, QueueCommand, QueueEffect, QueueState},
+    queue::{Outcome, TurnEvent},
+    settings,
+    store::{Domain, Home, Lease, Receipt, Store, StoreError},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::{Arc, mpsc},
+    time::{Duration, Instant},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+mod accounts;
+mod actions;
+mod inspection;
+mod lifecycle;
+mod provider;
+mod recovery;
+mod servers;
+mod setup;
+mod skills;
+mod transport;
+mod updates;
+mod usage;
+use provider::{Run, Update};
+pub use transport::serve;
+
+const MAIN: &str = "main";
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct State {
+    chats: BTreeMap<String, Chat>,
+    #[serde(default)]
+    upgrades: crate::upgrade::Upgrades,
+    tree: Tree,
+    timing: Timing,
+    ledger: Ledger,
+    projects: Projects,
+    attachments: Attachments,
+    providers: BTreeMap<String, setup::Account>,
+    operations: BTreeMap<String, setup::Operation>,
+    #[serde(default)]
+    pending_quits: std::collections::BTreeSet<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Chat {
+    agent: Agent,
+    queue: QueueState,
+    execution: Option<provider::Dispatch>,
+    #[serde(default)]
+    recovery: Vec<recovery::Orphan>,
+    permissions: Vec<Question>,
+    #[serde(default)]
+    routed: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    account: Option<String>,
+    #[serde(default)]
+    exits: BTreeMap<String, crate::owner::ExitProof>,
+}
+
+impl Domain for State {
+    fn homes(&self) -> Vec<Home> {
+        self.chats
+            .values()
+            .map(|chat| Home {
+                id: chat.agent.target.home_id.clone(),
+                parent: chat
+                    .agent
+                    .parent_id
+                    .as_ref()
+                    .and_then(|id| self.chats.get(id))
+                    .map(|c| c.agent.target.home_id.clone()),
+                generation: chat.agent.target.generation,
+            })
+            .collect()
+    }
+}
+
+impl State {
+    fn initial(lease: &Lease) -> Self {
+        let target = Target {
+            home_id: lease.root_id.clone(),
+            owner_id: lease.owner_id.clone(),
+            epoch: lease.epoch,
+            conversation_id: MAIN.into(),
+            task_id: MAIN.into(),
+            attempt_id: "main-1".into(),
+            generation: 1,
+            revision: 1,
+            execution_id: "initial".into(),
+            session_id: None,
+            turn_id: None,
+        };
+        let agent = Agent {
+            target,
+            name: "Orchestrator".into(),
+            role: "orchestrator".into(),
+            provider: "codex".into(),
+            state: "idle".into(),
+            queue: vec![],
+            messages: vec![],
+            reason: None,
+            parent_id: None,
+            project_id: None,
+            requested_model: None,
+            actual_model: None,
+            usage: None,
+            paused: false,
+            archived: false,
+            history_truncated: false,
+            has_pending_effects: None,
+        };
+        Self {
+            upgrades: crate::upgrade::Upgrades::default(),
+            tree: Tree::new(&agent.target, usize::from(DEFAULT_ACTIVE_TURNS), 1),
+            timing: Timing::default(),
+            ledger: Ledger::default(),
+            projects: Projects::default(),
+            attachments: Attachments::default(),
+            providers: BTreeMap::new(),
+            operations: BTreeMap::new(),
+            pending_quits: Default::default(),
+            chats: BTreeMap::from([(
+                MAIN.into(),
+                Chat {
+                    agent,
+                    queue: QueueState::new(MAIN),
+                    execution: None,
+                    recovery: vec![],
+                    permissions: vec![],
+                    routed: Default::default(),
+                    account: None,
+                    exits: Default::default(),
+                },
+            )]),
+        }
+    }
+
+    fn check(&self, target: &Target) -> Result<(), Fault> {
+        if self
+            .chats
+            .get(&target.conversation_id)
+            .is_some_and(|c| c.agent.target == *target)
+        {
+            Ok(())
+        } else {
+            Err(Fault(
+                "stale_target",
+                "This conversation changed. Refresh before continuing.".into(),
+            ))
+        }
+    }
+}
+
+struct Fault(&'static str, String);
+
+impl From<StoreError> for Fault {
+    fn from(err: StoreError) -> Self {
+        if matches!(err, StoreError::Conflict) {
+            Self(
+                "conflict",
+                "Request ID already used for another action.".into(),
+            )
+        } else {
+            Self("storage", err.to_string())
+        }
+    }
+}
+
+impl From<String> for Fault {
+    fn from(message: String) -> Self {
+        Self("invalid_state", message)
+    }
+}
+
+impl Chat {
+    fn project(&self, state: &State) -> Agent {
+        let mut agent = self.agent.clone();
+        agent.has_pending_effects = Some(self.has_pending_effects());
+        agent.queue = self.queue.items();
+        agent.paused = self.queue.paused();
+        agent.state = self.queue.state().into();
+        agent.reason = self.queue.reason().map(str::to_owned).or(agent.reason);
+        if self.queue.active().is_none() && state.timing.active(&agent.target) {
+            agent.state = "busy".into();
+            agent.reason = Some("Waiting on runtime timer".into());
+        } else if self.queue.active().is_none()
+            && let Ok(status) = state.tree.state(&agent.target)
+            && status != "idle"
+        {
+            agent.state = status.into();
+            if status == "blocked" && agent.reason.is_none() {
+                agent.reason = state.tree.waiting_reason(&agent.target).map(str::to_owned);
+            }
+        } else if self.queue.ready() {
+            agent.state = "blocked".into();
+            agent.reason.get_or_insert_with(|| {
+                if state.providers.contains_key(&agent.provider) {
+                    state
+                        .tree
+                        .waiting_reason(&agent.target)
+                        .unwrap_or("Waiting for provider or prerequisite verification.")
+                        .into()
+                } else {
+                    "Connect a verified provider to start saved messages.".into()
+                }
+            });
+        }
+        self.project_account(state, &mut agent);
+        agent
+    }
+
+    fn apply(&mut self, id: &str, command: &Command) -> Result<Option<QueueEffect>, Fault> {
+        if let Command::Edit { item_id, .. }
+        | Command::Hold { item_id, .. }
+        | Command::Delete { item_id, .. }
+        | Command::CancelEdit { item_id, .. } = command
+            && item_id
+                .rsplit_once('@')
+                .is_some_and(|(id, _)| self.routed.contains(id))
+        {
+            return Err(Fault(
+                "invalid_state",
+                "A routed assignment or answer cannot be edited as a draft.".into(),
+            ));
+        }
+        let operation = match command.clone() {
+            Command::Send {
+                target,
+                text,
+                mode,
+                attachments,
+            } => QueueCommand::Send {
+                message: queue::Message {
+                    id: id.into(),
+                    text,
+                    attachments,
+                },
+                mode,
+                expected_turn: target.turn_id,
+            },
+            Command::Edit {
+                item_id,
+                text,
+                attachments,
+                ..
+            } => QueueCommand::Edit {
+                item_id,
+                text,
+                attachments,
+            },
+            Command::Hold { item_id, .. } => QueueCommand::Hold { item_id },
+            Command::CancelEdit { item_id, .. } => QueueCommand::CancelEdit { item_id },
+            Command::Delete { item_id, .. } => QueueCommand::Delete { item_id },
+            Command::Stop { target } => QueueCommand::Stop {
+                turn_id: target.turn_id,
+            },
+            Command::Resume { .. } => QueueCommand::Resume,
+            Command::Archive { .. }
+                if self.agent.parent_id.is_some()
+                    && self.queue.active().is_none()
+                    && self.queue.items().is_empty() =>
+            {
+                self.agent.archived = true;
+                return Ok(None);
+            }
+            Command::Open { .. } => {
+                self.agent.archived = false;
+                return Ok(None);
+            }
+            _ => {
+                return Err(Fault(
+                    "unsupported",
+                    "This action is unavailable for this conversation.".into(),
+                ));
+            }
+        };
+        Ok(self.queue.apply(&format!("command:{id}"), operation)?)
+    }
+}
+
+struct Host {
+    store: Store<State>,
+    connected: bool,
+    quitting: bool,
+    home: PathBuf,
+    registry: Arc<Registry>,
+    runtime: crate::upgrade::Runtime,
+    runs: BTreeMap<String, Run>,
+    inbox: mpsc::Receiver<Update>,
+    updates: mpsc::SyncSender<Update>,
+    last_tick: Instant,
+    schedule: bool,
+    diagnostics: BTreeMap<String, String>,
+    deferred: BTreeMap<String, Request>,
+    readers: BTreeMap<String, Target>,
+    results: Vec<Reply>,
+}
+
+impl Host {
+    fn open(home: &Path) -> Result<Self, String> {
+        let mut store = Store::open(home, State::initial).map_err(|e| e.to_string())?;
+        let lease = store.lease();
+        let mut state = store.state().clone();
+        if state
+            .chats
+            .get(MAIN)
+            .ok_or("Missing main conversation")?
+            .agent
+            .target
+            .owner_id
+            != lease.owner_id
+        {
+            for op in state.operations.values_mut().filter(|op| !op.completed) {
+                op.completed = true;
+                op.failed = Some(
+                    "Setup was interrupted. Recheck the installed state before retrying.".into(),
+                );
+            }
+            for chat in state.chats.values_mut() {
+                let previous = chat.agent.target.clone();
+                if let Some(execution) = chat.execution.as_mut() {
+                    execution.lost.get_or_insert_with(|| previous.clone());
+                }
+                chat.agent.target.owner_id.clone_from(&lease.owner_id);
+                chat.agent.target.epoch = lease.epoch;
+                chat.queue.recover();
+                state.tree.update_target(&chat.agent.target)?;
+                state.timing.recover(&previous, &chat.agent.target);
+                // Earlier hosts paused unsent internal messages on cancellation.
+                // Never infer disposition for a running or uncertain execution.
+                if state.tree.state(&chat.agent.target)? == "cancelled"
+                    && chat.no_execution_effects()
+                    && !state.timing.active(&chat.agent.target)
+                    && state.tree.quiescent(&chat.agent.target).is_ok()
+                {
+                    chat.retain_cancelled_routes();
+                }
+                for question in &mut chat.permissions {
+                    question.status = "uncertain".into();
+                }
+            }
+            store.commit(state).map_err(|e| e.to_string())?;
+        }
+        let home = home.canonicalize().map_err(|e| e.to_string())?;
+        let registry = Arc::new(Registry::load(&home));
+        let (updates, inbox) = mpsc::sync_channel(128);
+        let mut host = Self {
+            runtime: crate::upgrade::Runtime::current(),
+            registry,
+            home,
+            updates,
+            inbox,
+            runs: BTreeMap::new(),
+            last_tick: Instant::now(),
+            schedule: false,
+            diagnostics: BTreeMap::new(),
+            deferred: BTreeMap::new(),
+            readers: BTreeMap::new(),
+            results: vec![],
+            store,
+            connected: false,
+            quitting: false,
+        };
+        host.recheck().map_err(|e| e.1)?;
+        let _ = host.store.state().attachments.collect(&host.home);
+        Ok(host)
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        let lease = self.store.lease();
+        let state = self.store.state();
+        let mut agents: Vec<_> = state
+            .chats
+            .values()
+            .map(|chat| chat.project(state))
+            .collect();
+        agents.sort_by_key(|a| a.target.conversation_id != MAIN);
+        let mut questions = state.tree.questions();
+        for chat in state.chats.values() {
+            questions.extend(chat.permissions.iter().cloned());
+        }
+        let mut snapshot = Snapshot {
+            owner_id: lease.owner_id.clone(),
+            home_id: lease.root_id.clone(),
+            cursor: self.store.cursor(),
+            service: ServiceMode::Foreground,
+            read_only: false,
+            observed_at_ms: now(),
+            agents,
+            questions,
+            evidence: state.tree.evidence(),
+            providers: self.provider_info(),
+            projects: state.projects.list(),
+            groups: state.projects.groups(),
+        };
+        // Keep full transcripts on disk. Clip only older conversation history
+        // from a large projection so a verbose peer cannot hide controls.
+        while serde_json::to_vec(&snapshot).is_ok_and(|b| b.len() > MAX_FRAME_BYTES - 4096) {
+            let mut changed = false;
+            for agent in &mut snapshot.agents {
+                let n = agent.messages.len().div_ceil(2);
+                changed |= n > 0;
+                agent.history_truncated |= n > 0;
+                agent.messages.drain(..n);
+            }
+            if !changed {
+                break;
+            }
+        }
+        snapshot
+    }
+
+    fn handle(&mut self, req: &Request) -> Result<Reply, Fault> {
+        self.store.verify()?;
+        let id = req.id.clone();
+        if matches!(req.command, Command::Hello) {
+            self.connected = true;
+        }
+        if !self.connected {
+            return Err(Fault("hello_required", "Connect first.".into()));
+        }
+        let Some(target) = req.command.target() else {
+            return Ok(Reply::Snapshot {
+                id,
+                snapshot: self.snapshot(),
+            });
+        };
+        let key = format!("app:{id}");
+        if let Some(prior) = self.store.lookup(&key, req)? {
+            return self.recover_receipt(req, prior);
+        }
+        self.store.state().check(target)?;
+        if matches!(
+            &req.command,
+            Command::Connect { .. }
+                | Command::SignOut { .. }
+                | Command::RefreshUsage { .. }
+                | Command::AdoptProvider { .. }
+                | Command::Update { .. }
+                | Command::Resume { .. }
+        ) {
+            self.recheck()?;
+        }
+        let main = target.conversation_id == MAIN;
+        let mut next = self.store.state().clone();
+        let mut control = None;
+        let mut message = "Saved".to_owned();
+        let mut setup = false;
+        let mut quit = false;
+        let cid = &target.conversation_id;
+        match &req.command {
+            Command::Update { action, .. } if main => {
+                let agents = next.inventory();
+                match action {
+                    UpdateAction::Status => {
+                        return Ok(Reply::Settings {
+                            id,
+                            value: next.upgrades.status(),
+                        });
+                    }
+                    UpdateAction::Rollback {
+                        component,
+                        expected,
+                    } => {
+                        if self.runs.values().any(|r| r.provider == *component)
+                            || !self.deferred.is_empty()
+                        {
+                            return Err("Drain setup and active sessions first.".to_owned().into());
+                        }
+                        next.operations
+                            .insert(id.clone(), setup::Operation::default());
+                        let accepted =
+                            self.store
+                                .accept(&key, req, next, "saved", "Rollback saved")?;
+                        let mut state = self.store.state().clone();
+                        self.store.verify()?;
+                        let result =
+                            state
+                                .upgrades
+                                .rollback(&self.registry, component, expected, &agents);
+                        if result.is_ok() {
+                            state.providers.remove(component);
+                        }
+                        let op = state.operations.get_mut(&id).unwrap();
+                        op.completed = true;
+                        op.failed = result.err();
+                        self.store.commit(state)?;
+                        self.recheck()?;
+                        return self.recover_receipt(req, accepted);
+                    }
+                    UpdateAction::Recover {
+                        component,
+                        expected,
+                    } if next.upgrades.requires_resume(component) => {
+                        return self.start_upgrade(req, component, expected);
+                    }
+                    _ => message = next.upgrades.apply(action, &agents)?,
+                }
+            }
+            Command::InspectBatch {
+                request_id,
+                original_target,
+                items,
+                ..
+            } if main => {
+                let original = Request {
+                    v: VERSION,
+                    id: request_id.clone(),
+                    command: Command::Batch {
+                        target: original_target.clone(),
+                        items: items.clone(),
+                    },
+                };
+                let prior = self
+                    .store
+                    .lookup(&format!("app:{request_id}"), &original)?
+                    .ok_or_else(|| Fault("unconfirmed", "Batch receipt not found".into()))?;
+                return Ok(receipt(id, prior));
+            }
+            Command::ReadWork { .. } => return self.inspect(req, target),
+            Command::SetCommitIdentity {
+                project_id,
+                name,
+                email,
+                ..
+            } if main => {
+                next.projects.set_commit_identity(project_id, name, email)?;
+            }
+            Command::ReadEvidence { evidence_id, .. } => {
+                return Ok(Reply::Artifact {
+                    id,
+                    evidence_id: evidence_id.clone(),
+                    text: next.ledger.read(target, evidence_id)?,
+                    truncated: false,
+                });
+            }
+            Command::AddAttachment { path, .. } => {
+                next.attachments
+                    .add(&self.home, target, &id, Path::new(path))?;
+            }
+            Command::RemoveAttachment { attachment_id, .. } => {
+                next.attachments.remove(target, attachment_id)?
+            }
+            Command::AddProject { path, .. } if main => {
+                next.projects.add(&self.home, Path::new(path))?;
+            }
+            Command::SelectProject { project_id, .. } if main => {
+                next.projects.select(project_id)?;
+                next.chat(target)?.agent.project_id = Some(project_id.clone());
+            }
+            Command::CreateGroup { .. }
+            | Command::RenameGroup { .. }
+            | Command::DeleteGroup { .. }
+            | Command::SetGroupMember { .. }
+                if main =>
+            {
+                next.projects.change_group(&req.command)?
+            }
+            Command::RenameProject { .. }
+            | Command::ReviewProject { .. }
+            | Command::LocateProject { .. }
+                if main =>
+            {
+                message = next.projects.change_project(&self.home, &req.command)?
+            }
+            Command::Batch { items, .. } if main => {
+                next.batch(&self.home, target, &key, items)?;
+            }
+            Command::Answer {
+                question_id, text, ..
+            } => {
+                let answer = next.tree.answer(target, &key, question_id, text)?;
+                next.route(target, answer)?;
+            }
+            Command::Decide {
+                question_id, allow, ..
+            } => {
+                let chat = next.chat(target)?;
+                if chat.queue.state() != "blocked" {
+                    return Err("Permission is no longer live".to_owned().into());
+                }
+                let q = chat
+                    .permissions
+                    .iter_mut()
+                    .find(|q| q.id == *question_id && q.target == *target && q.status == "pending")
+                    .ok_or("Permission is no longer pending".to_owned())?;
+                q.status = "saved".into();
+                control = Some(Control::Decide {
+                    id: question_id.clone(),
+                    allow: *allow,
+                });
+            }
+            Command::Cleanup { .. } if !main => message = next.cleanup(target)?,
+            Command::Retire { .. } if !main => {
+                next.idle(target)?;
+                if next.projects.retained(target) {
+                    return Err("Worktree retention prevents retirement.".to_owned().into());
+                }
+                next.tree.retire(target)?;
+                next.chat(target)?.agent.archived = true;
+            }
+            Command::Cancel { .. } if !main => {
+                control = next.cancel(target, &key)?.map(|_| Control::Interrupt);
+            }
+            Command::Resume { .. }
+                if matches!(next.tree.state(target)?, "cancelled" | "retired") =>
+            {
+                return Err("This assignment is closed.".to_owned().into());
+            }
+            Command::Quit { .. }
+            | Command::QuitConfirmed { .. }
+            | Command::QuitForUpdate { .. }
+                if main =>
+            {
+                match req.command {
+                    Command::QuitForUpdate { cursor, .. } => {
+                        self.recheck()?;
+                        self.require_drain(cursor, true)?;
+                    }
+                    Command::QuitConfirmed { cursor, .. } => self.require_drain(cursor, false)?,
+                    _ => {}
+                }
+                quit = true;
+                next.pending_quits.insert(id.clone());
+                next.fence()?;
+            }
+            Command::SetModel {
+                provider, model, ..
+            } => {
+                next.idle(target)?;
+                let account = next
+                    .providers
+                    .get(provider)
+                    .ok_or("Connect this provider first".to_owned())?;
+                if !account.models.contains(model) {
+                    return Err("Model not verified".to_owned().into());
+                }
+                let agent = &mut next.chat(target)?.agent;
+                if agent.provider != *provider && target.session_id.is_some() {
+                    return Err(
+                        "Switching this bound session requires explicit replacement."
+                            .to_owned()
+                            .into(),
+                    );
+                }
+                agent.provider = provider.clone();
+                agent.requested_model = Some(model.clone());
+            }
+            Command::Reconcile { .. } => {
+                message = self.reconcile(&mut next, req)?;
+            }
+            Command::EndSession { .. } | Command::Transfer { .. } => {
+                control = self.lifecycle(&mut next, req)?;
+            }
+            Command::Settings {
+                action: SettingsAction::Concurrency,
+                ..
+            } if main => {
+                return Ok(Reply::Settings {
+                    id,
+                    value: serde_json::json!({
+                        "limit": next.tree.concurrency(), "active": next.tree.active(),
+                        "min": MIN_ACTIVE_TURNS, "max": MAX_ACTIVE_TURNS
+                    }),
+                });
+            }
+            Command::Settings {
+                action: SettingsAction::SaveConcurrency { expected, limit },
+                ..
+            } if main => {
+                if usize::from(*expected) != next.tree.concurrency() {
+                    return Err(Fault(
+                        "conflict",
+                        "The active turn limit changed. Refresh settings.".into(),
+                    ));
+                }
+                // This setting lives in the tree. Publish it with the app
+                // receipt, then let normal scheduling recheck pending work.
+                next.tree.set_concurrency(*limit)?;
+            }
+            Command::Settings { action, .. } if main && action.is_read() => {
+                return self.inspect(req, target);
+            }
+            Command::AdoptProvider { .. }
+            | Command::Connect { .. }
+            | Command::SignOut { .. }
+            | Command::RefreshUsage { .. }
+            | Command::CancelLogin { .. }
+            | Command::Settings { .. }
+                if main =>
+            {
+                self.stage_setup(&mut next, req)?;
+                setup = true;
+            }
+            command => {
+                next.check_intake(cid, command)?;
+                match command {
+                    Command::Send {
+                        text,
+                        mode,
+                        attachments,
+                        ..
+                    } => {
+                        next.pin_human(&self.home, target, text, attachments)?;
+                        match next.tree.state(target)? {
+                            "completed" | "failed" => {
+                                next.idle(target)?;
+                                let new = next.tree.follow_up(target, &key, text)?;
+                                next.chat(target)?.agent.target = new;
+                            }
+                            "retired" | "cancelled" => {
+                                return Err("This assignment is closed.".to_owned().into());
+                            }
+                            _ => {}
+                        }
+                        if *mode == BusyMode::Steer {
+                            next.timing.cancel(target);
+                        }
+                    }
+                    Command::Edit {
+                        text, attachments, ..
+                    } => {
+                        next.pin_human(&self.home, target, text, attachments)?;
+                    }
+                    Command::Stop { .. } => {
+                        next.timing.cancel(target);
+                    }
+                    _ => {}
+                }
+                control = next
+                    .chats
+                    .get_mut(cid)
+                    .unwrap()
+                    .apply(&id, command)?
+                    .map(|_| Control::Interrupt);
+            }
+        }
+        if matches!(
+            req.command,
+            Command::Send { .. } | Command::Batch { .. } | Command::Edit { .. }
+        ) {
+            next.check_space()?;
+        }
+        let receipt = self.store.accept(&key, req, next, "saved", &message)?;
+        if matches!(req.command, Command::RemoveAttachment { .. }) {
+            let _ = self.store.state().attachments.collect(&self.home);
+        }
+        self.quitting = quit;
+        self.schedule = !quit;
+        if let Some(control) = control {
+            self.submit(target, control)?;
+        }
+        if setup {
+            self.begin_setup(req)?;
+            if matches!(
+                req.command,
+                Command::AdoptProvider { .. }
+                    | Command::CancelLogin { .. }
+                    | Command::SignOut { .. }
+                    | Command::RefreshUsage { .. }
+                    | Command::Settings {
+                        action: SettingsAction::ImportLegacy { .. }
+                            | SettingsAction::RollbackLegacy { .. },
+                        ..
+                    }
+            ) {
+                self.deferred.insert(id.clone(), req.clone());
+            }
+        }
+        self.recover_receipt(req, receipt)
+    }
+}
+
+fn receipt(id: String, receipt: Receipt) -> Reply {
+    Reply::Receipt {
+        id,
+        attachment_id: None,
+        cursor: receipt.cursor,
+        status: receipt.status,
+        message: receipt.message,
+    }
+}
+
+#[cfg(test)]
+mod tests;

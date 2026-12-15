@@ -23,27 +23,22 @@ jobs:
       fail-fast: false
       matrix:
         ui: [workspace, chat]
-    # Workspace runs SwiftPM and the isolated Settings journeys before exporting UI results.
-    timeout-minutes: ${{ matrix.ui == 'workspace' && 40 || 30 }}
+    # Hosted builds take ~9 minutes, plus ~5 for packaging and SwiftPM
+    # on workspace. Keep a few minutes after XCTest for result uploads.
+    timeout-minutes: ${{ matrix.ui == 'workspace' && 60 || 42 }}
     env:
       NATIVE_BUILD_CACHE_PATHS: |
         ~/.cargo/registry
-        target/release/.fingerprint
-        target/release/build
-        target/release/deps
-        !target/release/deps/mx-*
         macos/.build/repositories
     steps:
       - uses: actions/checkout@v6
-      - name: Install runtime test dependencies
+        with:
+          persist-credentials: false
+      - name: Identify the native build toolchain
         id: native_tools
         run: |
           set -euo pipefail
-          command -v jq >/dev/null || brew install jq
-          command -v rg >/dev/null || brew install ripgrep
-          command -v tmux >/dev/null || brew install tmux
           swift --version
-          tmux -V
           fingerprint=$( (rustc -vV && xcodebuild -version) | shasum -a 256 | cut -d ' ' -f 1)
           echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
       - name: Restore native build dependencies
@@ -51,12 +46,12 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.NATIVE_BUILD_CACHE_PATHS }}
-          key: multplx-native-deps-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.native_tools.outputs.fingerprint }}-${{ hashFiles('Cargo.lock', 'macos/Package.resolved') }}
+          key: multplx-native-deps-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.native_tools.outputs.fingerprint }}-${{ hashFiles('Cargo.lock', 'macos/Package.resolved') }}
       - name: Build signed application bundle
         id: mac_build
         run: ./macos/build.sh --ui-coverage
       - name: Save native build dependencies
-        if: ${{ matrix.ui == 'workspace' && steps.native_cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.event_name == 'push' && matrix.ui == 'workspace' && steps.native_cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
           path: ${{ env.NATIVE_BUILD_CACHE_PATHS }}
@@ -66,16 +61,13 @@ jobs:
         id: swift_tests
         run: |
           ./macos/test-bundle.sh --swift-tests macos/dist/coverage/Multplx.app \
-            --enable-code-coverage --xunit-output "$RUNNER_TEMP/swift.xml"
+            --jobs 2 --enable-code-coverage --xunit-output "$RUNNER_TEMP/swift.xml"
       - name: Lint Swift safety rules
         if: matrix.ui == 'workspace'
         run: ./macos/lint.sh
-      - name: Verify the bundled Pi extension
+      - name: Verify isolated UI fixtures and result guards
         if: matrix.ui == 'workspace'
-        run: |
-          set -euo pipefail
-          tar -xOf macos/dist/coverage/Multplx.app/Contents/Resources/package.tar.gz \
-            package/runtime/.pi/extensions/mx-native-chat.ts | cmp .pi/extensions/mx-native-chat.ts -
+        run: python3 -B macos/test_ui_harness.py
       - name: Report Swift line coverage
         if: ${{ !cancelled() && steps.swift_tests.outcome == 'success' }}
         run: python3 macos/swift_coverage.py unit "$RUNNER_TEMP" >>"$GITHUB_STEP_SUMMARY"
@@ -90,6 +82,9 @@ jobs:
           if-no-files-found: error
       - name: Exercise the native app with XCTest
         id: native_ui
+        # Run 49437141981 averaged 52s per workspace and 66s per chat
+        # case. Allow ~25% headroom for 39 and 22 serial cases respectively.
+        timeout-minutes: ${{ matrix.ui == 'workspace' && 43 || 30 }}
         env:
           MULTPLX_COVERAGE_DIR: ${{ runner.temp }}
         if: ${{ !cancelled() && steps.mac_build.outcome == 'success' }}
@@ -126,6 +121,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           pattern: multplx-swift-*
@@ -137,12 +134,36 @@ jobs:
         run: python3 macos/swift_coverage.py check "$RUNNER_TEMP/coverage" | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
 
+  mac-distribution:
+    name: Standalone Mac app from a clean local clone
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      # Ad hoc signing only. The protected distribution candidate, notarization
+      # and installed-system checks stay outside the public CLI release graph.
+      - name: Verify the sealed app with no global installation
+        run: |
+          set -euo pipefail
+          clone="$RUNNER_TEMP/Multplx"
+          git clone --no-hardlinks --no-checkout "$GITHUB_WORKSPACE" "$clone"
+          cd "$clone"
+          git checkout --detach "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          ./macos/build.sh
+          ./macos/test-bundle.sh
+
+  # Optional public CLI compatibility, separate from the standalone app.
   mac-pi:
     name: Pi CLI compatibility on macOS
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version: '24.14.1'
@@ -194,6 +215,8 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Install stable Rust toolchain
         run: |
           rustup set profile minimal
@@ -226,6 +249,12 @@ jobs:
         run: cargo build --release --workspace --locked
       - name: Build and verify platform release package
         run: packaging/verify-platform.sh
+      - name: Verify the Pi extension in the CLI archive
+        run: |
+          set -euo pipefail
+          name="multplx-${{ runner.os }}-${{ runner.arch }}"
+          tar -xOf "$RUNNER_TEMP/$name.tar.gz" "$name/runtime/.pi/extensions/mx-native-chat.ts" \
+            | cmp .pi/extensions/mx-native-chat.ts -
       - name: Exercise production Rust command boundaries
         run: target/release/mx test-run --family pure-contract-unit --jobs auto
 
@@ -234,6 +263,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Install cargo-audit
         run: cargo install cargo-audit --version 0.22.2 --locked
       - name: Audit Cargo.lock
@@ -252,6 +283,8 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Install Rust coverage tools
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component llvm-tools-preview --no-self-update
@@ -263,13 +296,28 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y lsof ripgrep tmux python3 zsh
       - name: Enforce workspace line coverage
         id: coverage
-        # Behavior lanes own the named process-driven CLI modules, the PTY-driven workspace dashboard, home seeding, upstream review, and the three OS-lifecycle Herdr modules.
+        # Behavior lanes own the named process-driven CLI modules, the PTY-driven workspace dashboard, home seeding, and upstream review.
         # Pure CLI entrypoint and dispatch code remains in the coverage denominator.
-        run: >-
-          cargo llvm-cov --locked --workspace --all-targets
-          --ignore-filename-regex
-          '(multplx-cli/src/(authority|deep_review|launcher|review|supervision|workflow_runtime|workspace_tui)\.rs|multplx-cli/src/tooling/(documentation|runner)\.rs|multplx-domain/src/lifecycle/(home_seed|upstream_diff)\.rs|herdr_(cleanup|presentation|tools)\.rs)'
-          --fail-under-lines 93
+        run: |
+          set -euo pipefail
+          cargo llvm-cov clean --locked --workspace
+          cargo llvm-cov --locked --workspace --all-targets --no-report
+          # Add instrumented host runs with the controlled peer. Build the peer
+          # separately so its digest stays stable across instrumented builds.
+          MULTPLX_TEST_CODEX_VERSION=0.177.4 cargo build --locked --package multplx-host --example host_e2e_peer
+          export MULTPLX_TEST_CODEX_NEXT="$PWD/target/host_e2e_next"
+          cp "$PWD/target/debug/examples/host_e2e_peer" "$MULTPLX_TEST_CODEX_NEXT"
+          pin=$(sha256sum "$MULTPLX_TEST_CODEX_NEXT")
+          export MULTPLX_TEST_CODEX_NEXT_SHA256="${pin%% *}"
+          cargo build --locked --package multplx-host --example host_e2e_peer
+          export MULTPLX_TEST_CODEX_PEER="$PWD/target/debug/examples/host_e2e_peer"
+          pin=$(sha256sum "$MULTPLX_TEST_CODEX_PEER")
+          export MULTPLX_TEST_CODEX_SHA256="${pin%% *}"
+          cargo llvm-cov --locked --no-report -p multplx-host \
+            --features host-fixtures --test host_e2e -- --include-ignored --test-threads=1
+          cargo llvm-cov report --locked --ignore-filename-regex \
+            '(multplx-cli/src/(authority|deep_review|launcher|review|supervision|workflow_runtime|workspace_tui)\.rs|multplx-cli/src/tooling/(documentation|runner)\.rs|multplx-domain/src/lifecycle/(home_seed|upstream_diff)\.rs)' \
+            --fail-under-lines 93
       - name: Preserve failed coverage inputs and diagnostics
         if: failure() && steps.coverage.outcome == 'failure'
         run: |
@@ -334,13 +382,15 @@ jobs:
           path: ${{ runner.temp }}/rust-coverage-failure
           if-no-files-found: error
 
-  # Deterministic proof that portable parallel shards + portable serial + Herdr
+  # Deterministic proof that portable parallel shards + portable serial
   # equal the complete tests/*.test.sh inventory with no missing or duplicates.
   test-coverage:
     name: Test coverage guard
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Build Rust runtime
         run: cargo build --release --workspace --locked
       - name: Prove complete regression partition
@@ -360,6 +410,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Install runtime test dependencies
         run: sudo apt-get update && sudo apt-get install -y lsof ripgrep tmux python3 zsh
       - name: Build Rust runtime
@@ -389,6 +440,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Install runtime test dependencies
         run: sudo apt-get update && sudo apt-get install -y lsof ripgrep tmux python3 zsh
       - name: Build Rust runtime
@@ -415,7 +467,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       timing_artifact_id: ${{ steps.upload_timing.outputs.artifact-id }}
-    # Measured serial remainder is ~13 min wall without Herdr. Cap is a hang
+    # Measured serial remainder is ~13 min wall. Cap is a hang
     # tripwire above observed p99 script cost and suite wall, not the expected
     # healthy end (interim 25m full-suite slack reduced after sharding).
     timeout-minutes: 20
@@ -423,6 +475,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Install runtime test dependencies
         run: sudo apt-get update && sudo apt-get install -y lsof ripgrep tmux python3 zsh
       - name: Build Rust runtime
@@ -460,118 +513,34 @@ jobs:
           path: ${{ runner.temp }}/mx-test/mx-test-timing-portable-serial.json
           if-no-files-found: warn
 
-  # Required real-Herdr lane: pinned install, serial real-herdr-gated family,
-  # hard-fail on "skip: herdr not found". Starts on Linux x86_64; if a genuine
-  # platform invariant fails (focus, cleanup, default-session tripwire), keep
-  # the failure evidence and move the job to macOS rather than skip assertions.
-  tests-herdr:
-    name: Behavior tests (Herdr)
-    runs-on: ubuntu-latest
-    env:
-      MX_RUST_BIN: ${{ github.workspace }}/target/release/mx
-    # Real Herdr is slower than the portable suite; this is a hang tripwire,
-    # not the expected healthy end of the lane (estimate 15-40 min first cut).
-    timeout-minutes: 40
+  host-e2e:
+    name: Private host ownership and recovery (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v6
         with:
-          fetch-depth: 0
-      - name: Install runtime test dependencies
-        run: sudo apt-get update && sudo apt-get install -y lsof ripgrep tmux python3 zsh
-      - name: Build Rust runtime
-        run: cargo build --release --workspace --locked
-      - name: Require tools for real Herdr
+          persist-credentials: false
+      - name: Require system lsof for writable worktree tests
+        if: runner.os == 'Linux'
         run: |
-          set -eu
-          command -v jq >/dev/null || { echo "::error::jq is required"; exit 1; }
-          command -v curl >/dev/null || { echo "::error::curl is required"; exit 1; }
-          command -v tar >/dev/null || { echo "::error::tar is required"; exit 1; }
-          jq --version
-      - name: Install pinned Herdr
+          set -euo pipefail
+          if [[ ! -x /usr/bin/lsof ]]; then
+            sudo apt-get update
+            sudo apt-get install -y lsof
+          fi
+          test -x /usr/bin/lsof
+      - name: Exercise the release host and pinned controlled child processes
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/host-e2e
         run: |
-          set -eu
-          target/release/mx install-herdr "$RUNNER_TEMP/bin"
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - name: Assert Herdr pin and protocol floor
-        run: |
-          set -eu
-          command -v herdr >/dev/null || { echo "::error::herdr not on PATH after install"; exit 1; }
-          herdr --version
-          status=$(herdr status --json)
-          printf '%s\n' "$status"
-          version=$(printf '%s' "$status" | jq -r '.client.version // empty')
-          protocol=$(printf '%s' "$status" | jq -r '.client.protocol // empty')
-          [ "$version" = "0.7.4" ] || {
-            echo "::error::expected exact Herdr pin 0.7.4, got ${version:-<empty>}"
-            exit 1
-          }
-          case "$protocol" in
-            ''|*[!0-9]*) echo "::error::could not read client protocol"; exit 1 ;;
-          esac
-          [ "$protocol" -ge 16 ] || {
-            echo "::error::herdr protocol $protocol is below the required floor 16"
-            exit 1
-          }
-      - name: Start default Herdr session for system-state tripwire
-        run: |
-          set -eu
-          # Lab provision requires exactly one running default session so the
-          # default-session tripwire can arm. Start it headless; never use it
-          # for lab work (tests still refuse default and use mx-lab-* only).
-          mkdir -p "$RUNNER_TEMP/mx-herdr"
-          nohup herdr server >"$RUNNER_TEMP/mx-herdr/default-server.log" 2>&1 &
-          echo $! >"$RUNNER_TEMP/mx-herdr/default-server.pid"
-          attempt=0
-          while [ "$attempt" -lt 150 ]; do
-            running=$(herdr status --json 2>/dev/null | jq -r '.server.running // false' || echo false)
-            if [ "$running" = true ]; then
-              herdr session list --json | jq -e '
-                [.sessions[]? | select(.default == true and .name == "default" and .running == true)]
-                | length == 1
-              ' >/dev/null
-              echo "default Herdr session is running"
-              exit 0
-            fi
-            sleep 0.2
-            attempt=$((attempt + 1))
-          done
-          echo "::error::default Herdr server did not become ready"
-          cat "$RUNNER_TEMP/mx-herdr/default-server.log" || true
-          exit 1
-      - name: Snapshot pre-suite Herdr sessions
-        run: |
-          set -eu
-          mkdir -p "$RUNNER_TEMP/mx-herdr"
-          target/release/mx herdr-ci-cleanup snapshot "$RUNNER_TEMP/mx-herdr/sessions-before.json"
-      - name: Run real-Herdr family (serial, required)
-        run: |
-          set -eu
-          mkdir -p "$RUNNER_TEMP/mx-test"
-          # Serial only. Fail if any script reports herdr not found. Live
-          # harness credential tests stay outside this family (opt-in env only).
-          target/release/mx test-run --family real-herdr-gated \
-            --fail-on-gate-skip 'herdr not found' \
-            --json "$RUNNER_TEMP/mx-test/mx-test-timing-herdr.json"
-      - name: Cleanup job-owned Herdr lab sessions
-        if: always()
-        run: |
-          set -eu
-          target/release/mx herdr-ci-cleanup teardown "$RUNNER_TEMP/mx-herdr/sessions-before.json" || {
-            echo "::warning::lab session cleanup reported a problem; see logs"
-            # Surface diagnostics without weakening the suite result above.
-            herdr session list --json || true
-            exit 1
-          }
-      - name: Upload Herdr timing and diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: mx-test-timing-herdr
-          path: |
-            ${{ runner.temp }}/mx-test/mx-test-timing-herdr.json
-            ${{ runner.temp }}/mx-herdr/sessions-before.json
-            ${{ runner.temp }}/mx-herdr/default-server.log
-          if-no-files-found: warn
+          set -euo pipefail
+          bash crates/multplx-host/tests/host_e2e.sh | tee "$RUNNER_TEMP/host-e2e.log"
+          grep -Fx 'MX_HOST_E2E ok' "$RUNNER_TEMP/host-e2e.log"
 
   # Aggregate per-lane timing into one summary artifact for critical-path review.
   tests-timing-aggregate:
@@ -581,10 +550,11 @@ jobs:
       - tests-portable-parallel-1
       - tests-portable-parallel-2
       - tests-portable-serial
-      - tests-herdr
     if: always()
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Build Rust runtime
         run: cargo build --release --workspace --locked
       - name: Download lane timing artifacts
@@ -625,6 +595,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Require every test lane before uploading installable packages
         run: ruby packaging/homebrew/test-gate.rb
       - name: Symlinks must stay intact
@@ -668,6 +640,8 @@ jobs:
     if: &green_main success() && !cancelled() && github.event_name == 'push' && github.repository == 'KashyapTan/Multplx' && github.ref == 'refs/heads/main'
     needs:
       - mac-app
+      - mac-distribution
+      - host-e2e
       - swift-coverage
       - mac-pi
       - rust
@@ -677,7 +651,6 @@ jobs:
       - tests-portable-parallel-1
       - tests-portable-parallel-2
       - tests-portable-serial
-      - tests-herdr
       - tests-timing-aggregate
       - invariants
     runs-on: macos-latest

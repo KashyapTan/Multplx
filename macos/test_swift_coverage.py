@@ -5,9 +5,11 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+import subprocess
 from unittest.mock import patch
 
 import swift_coverage as coverage
+import swift_test_monitor as monitor
 
 
 class CoverageTests(unittest.TestCase):
@@ -48,21 +50,78 @@ class CoverageTests(unittest.TestCase):
             coverage.lines_from_lcov("SF:/tmp/Tests.swift\nDA:1,1\nend_of_record\n")
 
     def test_an_early_exit_or_skipped_runtime_cannot_pass(self):
-        runtime = "packagedRuntimeFeedsPortfolioAndRecoversVizConnection()"
-        discovery = f"MultplxTests.{runtime}\nMultplxTests.Suite/viewTest()"
-        result = f'<testsuite><testcase classname="MultplxTests" name="{runtime}">{{}}</testcase>'
-        partial = result.format("") + "</testsuite>"
-        complete = result + '<testcase classname="MultplxTests.Suite" name="viewTest()"/></testsuite>'
+        def result(tests, problem=""):
+            xml = "<testsuite>"
+            for test in tests:
+                suite, name = test.rsplit(".", 1)
+                xml += f'<testcase classname="{suite}" name="{name}">{problem}</testcase>'
+            return io.StringIO(xml + "</testsuite>")
+
+        def discover(tests):
+            return "\n".join(test if test.count(".") == 1
+                              else "/".join(test.rsplit(".", 1)) for test in tests)
+
+        tests = sorted(coverage.REQUIRED_TESTS) + ["MultplxTests.Suite.viewTest()"]
+        discovery = discover(tests)
         with redirect_stdout(io.StringIO()):
-            coverage.verify_swift_tests(discovery, io.StringIO(complete.format("")))
-        skipped = partial.replace("</testsuite>", '<testcase classname="MultplxTests" name="installedCodexHistory()">'
-                                                  '<skipped/></testcase></testsuite>')
-        with redirect_stdout(io.StringIO()):
-            coverage.verify_swift_tests(discovery.replace("Suite/viewTest", "installedCodexHistory"), io.StringIO(skipped))
-        unplanned = complete.format("").replace('name="viewTest()"/>', 'name="viewTest()"><skipped/></testcase>')
-        for invalid in (partial, unplanned, complete.format("<skipped/>"), complete.format("<failure/>")):
+            coverage.verify_swift_tests(discovery, result(tests))
+        for invalid in (result(tests[:-1]), result(tests, "<skipped/>"), result(tests, "<failure/>"),
+                        result(tests, "<error/>"), result(tests + [tests[-1]])):
             with self.assertRaises(ValueError):
-                coverage.verify_swift_tests(discovery, io.StringIO(invalid))
+                coverage.verify_swift_tests(discovery, invalid)
+        for missing in coverage.REQUIRED_TESTS:
+            incomplete = [test for test in tests if test != missing]
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, "Missing private host"):
+                coverage.verify_swift_tests(discover(incomplete), result(incomplete))
+
+    def test_service_executable_is_measured_in_every_suite(self):
+        for suite in coverage.SUITES:
+            binary = Path("/products/MultplxPackageTests.xctest/Contents/MacOS/MultplxPackageTests"
+                          if suite == "unit" else "/products/Multplx")
+            source = "MultplxService/main.swift"
+            lcov = f"SF:{coverage.SOURCES}/{source}\nDA:1,1\nend_of_record\n"
+            with self.subTest(suite=suite), TemporaryDirectory() as tmp, patch.object(
+                coverage, "inventory", return_value=("revision", {source: 1})
+            ), patch.object(coverage.subprocess, "check_output", side_effect=[lcov, "Swift"]) as export:
+                coverage.collect(suite, binary, "profile", Path(tmp) / "coverage.json")
+                command = export.call_args_list[0].args[0]
+                self.assertEqual(command[command.index("-object") + 1], Path("/products/MultplxService"))
+
+    def test_unit_binaries_cover_combined_and_per_target_layouts(self):
+        with TemporaryDirectory() as tmp, patch.object(coverage, "ROOT", Path(tmp)):
+            products = Path(tmp) / "Products"
+
+            def target(name):
+                path = products / f"{name}.xctest" / "Contents/MacOS" / name
+                path.parent.mkdir(parents=True)
+                path.touch()
+                return path
+
+            for name in ("HostBridgeTests", "MultplxTests"):
+                (Path(tmp) / "Tests" / name).mkdir(parents=True)
+            host = target("HostBridgeTests")
+            with self.assertRaises(ValueError):
+                coverage.unit_binaries(products)
+            app = target("MultplxTests")
+            self.assertEqual(coverage.unit_binaries(products), [host, app])
+            combined = target("MultplxPackageTests")
+            self.assertEqual(coverage.unit_binaries(products), [combined])
+
+    def test_ui_only_file_is_required_in_each_signed_shard_and_counted_in_union(self):
+        with TemporaryDirectory() as tmp, patch.object(coverage, "SOURCES", Path(tmp)):
+            name = "Multplx/NativeUITestHome.swift"
+            source = Path(tmp) / name
+            source.parent.mkdir()
+            source.write_text("#if MULTPLX_UI_TESTS\nfunc check() {}\n#endif\n")
+            self.sizes[name] = 3
+            for suite in ("chat", "workspace"):
+                with self.assertRaises(ValueError):
+                    self.combine()
+                self.reports[suite]["files"][name] = {"hit": [], "miss": [2]}
+            self.assertEqual(self.combine()[name], (0, 1))
+            source.write_text(source.read_text() + "func alsoInProduction() {}\n")
+            with self.assertRaises(ValueError):
+                self.combine()
 
     def test_requires_all_suites_and_does_not_round_up_to_threshold(self):
         with TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()), patch.object(
@@ -82,3 +141,56 @@ class CoverageTests(unittest.TestCase):
                 else:
                     with self.assertRaises(SystemExit):
                         coverage.check(root)
+
+
+class SwiftProgressTests(unittest.TestCase):
+    def test_combined_and_split_streams_only_report_source_names(self):
+        record = json.dumps({"kind": "event", "payload": {
+            "kind": "testStarted",
+            "testID": "MultplxTests.Scope/click(secret:)/Fixture.swift:1:2",
+            "messages": [{"text": "private fixture"}],
+        }})
+        for name in ["events.jsonl", "swiftpm-test-output-abc/event-stream-0-MultplxTests.jsonl"]:
+            with self.subTest(name=name), TemporaryDirectory() as tmp:
+                directory = Path(tmp)
+                stream = directory / name
+                stream.parent.mkdir(exist_ok=True)
+                offsets = {}
+                stream.write_text(record[:20])
+                self.assertEqual(list(monitor.updates(directory, offsets)), [])
+                with stream.open("a") as handle:
+                    handle.write(record[20:] + "\n")
+                self.assertEqual(list(monitor.updates(directory, offsets)), ["MultplxTests.Scope/click"])
+                self.assertEqual(list(monitor.updates(directory, offsets)), [])
+
+    def test_ignore_arguments_and_reject_untrusted_identifiers(self):
+        for kind, name, expected in [
+            ("testCaseStarted", "MultplxTests.click", None),
+            ("testStarted", "MultplxTests.bad\n::warning::", "Swift test"),
+            ("testStarted", "HostBridgeTests.reconnect()/Test.swift:2:4", "HostBridgeTests.reconnect"),
+        ]:
+            record = {"kind": "event", "payload": {"kind": kind, "testID": name}}
+            self.assertEqual(monitor.progress(json.dumps(record)), expected)
+
+    def test_zero_exit_during_a_gui_test_fails_before_export(self):
+        with TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as output:
+            path = Path(tmp) / "results.xml"
+            command = ["swift", "test", "--xunit-output", str(path)]
+            name = "MultplxTests.Scope/navigation"
+            self.assertEqual(monitor.result_status(command, 7, name), 7)
+            self.assertEqual(monitor.result_status(command, 0, name), 1)
+            for broken in ("<testsuites>\n", "<testsuites/>"):
+                path.write_text(broken)
+                self.assertEqual(monitor.result_status(command, 0, name), 1)
+            self.assertIn(f"Last test event was {name}", output.getvalue())
+            self.assertNotIn(str(path), output.getvalue())
+            path.write_text("<testsuites><testsuite><testcase/></testsuite></testsuites>")
+            self.assertEqual(monitor.result_status(command, 0, name), 0)
+
+    def test_only_direct_swiftpm_helpers_qualify_for_diagnostics(self):
+        responses = [b"1 2 3", "42 /tools/swiftpm-testing-helper", "42 /tools/swiftc",
+                     "77 /tools/swiftpm-testing-helper"]
+        with patch.object(monitor.subprocess, "run", side_effect=[
+            subprocess.CompletedProcess([], 0, stdout=response) for response in responses
+        ]):
+            self.assertEqual(list(monitor.helpers(42)), [1])

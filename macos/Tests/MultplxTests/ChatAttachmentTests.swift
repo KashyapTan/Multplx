@@ -19,13 +19,14 @@ import UniformTypeIdentifiers
     #expect(first.byteCount == bytes.count)
     #expect(!first.isImage)
     #expect(first.id != second.id)
-    #expect(try Data(contentsOf: first.url) == bytes)
-    #expect(try Data(contentsOf: second.url) == bytes)
+    #expect(try Data(contentsOf: #require(first.url)) == bytes)
+    #expect(try Data(contentsOf: #require(second.url)) == bytes)
     #expect(fixture.store.validated(first))
     #expect(fixture.store.restored(id: first.id, name: first.name, isImage: false, byteCount: bytes.count) == first)
 
     fixture.store.discard(first)
-    #expect(!FileManager.default.fileExists(atPath: first.url.path))
+    let file = try #require(first.url)
+    #expect(!FileManager.default.fileExists(atPath: file.path))
     #expect(fixture.store.validated(second))
 }
 
@@ -59,10 +60,10 @@ import UniformTypeIdentifiers
     let first = try #require(attachments.first)
     let screenshot = try #require(attachments.last)
     #expect(first.name == "Pasted Report.txt")
-    #expect(try Data(contentsOf: first.url) == Data(text.utf8))
+    #expect(try Data(contentsOf: #require(first.url)) == Data(text.utf8))
     #expect(screenshot.name == "Pasted Image.png")
     #expect(screenshot.isImage)
-    #expect(try Data(contentsOf: screenshot.url) == png)
+    #expect(try Data(contentsOf: #require(screenshot.url)) == png)
     #expect(screenshot.preview(maxPixelSize: 32) != nil)
 
     pasteboard.clearContents()
@@ -70,7 +71,7 @@ import UniformTypeIdentifiers
     let converted = try #require(ChatAttachmentSource.read(from: pasteboard).first)
     let convertedAttachment = try fixture.store.importAttachment(converted)
     #expect(convertedAttachment.name == "Pasted Image.png")
-    #expect(try Data(contentsOf: convertedAttachment.url).prefix(8) == png.prefix(8))
+    #expect(try Data(contentsOf: #require(convertedAttachment.url)).prefix(8) == png.prefix(8))
 }
 
 @Test func attachmentStoreRejectsUntrustedPathsAndModifiedFiles() throws {
@@ -88,16 +89,17 @@ import UniformTypeIdentifiers
     #expect(throws: ChatAttachmentError.self) { try fixture.store.importAttachment(.file(fixture.root)) }
     #expect(throws: ChatAttachmentError.self) { try fixture.store.importAttachment(.image(Data("Not an image".utf8))) }
 
-    try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: original.url.path)
+    try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: #require(original.url).path)
     #expect(!fixture.store.validated(original))
-    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: original.url.path)
-    try Data("Changed".utf8).write(to: original.url)
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: #require(original.url).path)
+    try Data("Changed".utf8).write(to: #require(original.url))
     #expect(!fixture.store.validated(original))
 
-    try FileManager.default.removeItem(at: original.url)
-    try FileManager.default.createSymbolicLink(at: original.url, withDestinationURL: source)
+    try FileManager.default.removeItem(at: #require(original.url))
+    try FileManager.default.createSymbolicLink(at: #require(original.url), withDestinationURL: source)
     #expect(!fixture.store.validated(original))
-    #expect(throws: ChatAttachmentError.self) { try fixture.store.importAttachment(.file(original.url)) }
+    let invalidURL = try #require(original.url)
+    #expect(throws: ChatAttachmentError.self) { try fixture.store.importAttachment(.file(invalidURL)) }
 }
 
 private struct AttachmentFixture {
@@ -125,4 +127,30 @@ private struct AttachmentFixture {
         try #require(CGImageDestinationFinalize(destination))
         return data as Data
     }
+}
+
+@Test func registeredAttachmentsNeverOpenOpaqueHandlesAsFiles() throws {
+    let fixture = try AttachmentFixture()
+    defer { fixture.remove() }
+    let url = fixture.root.appending(path: "do-not-open.png")
+    try fixture.imageData(type: .png).write(to: url)
+    let handle = ChatAttachment(reference: url.path)
+    #expect(handle == ChatAttachment(reference: url.path))
+    #expect(handle.url == nil)
+    #expect(!handle.name.contains(url.lastPathComponent))
+    #expect(handle.preview(maxPixelSize: 8) == nil)
+    #expect(!fixture.store.validated(handle))
+    fixture.store.discard(handle)
+    #expect(FileManager.default.fileExists(atPath: url.path))
+}
+
+@Test func attachmentStagingUsesWorkspaceParentAndRejectsOversizeFiles() throws {
+    let fixture = try AttachmentFixture()
+    defer { fixture.remove() }
+    let store = ChatAttachmentStore(home: fixture.root.appending(path: "Workspace", directoryHint: .isDirectory))
+    #expect(store.directory == fixture.store.directory)
+    let url = fixture.root.appending(path: "too-large.bin")
+    try Data(repeating: 0, count: 512 * 1024 + 1).write(to: url)
+    #expect(throws: ChatAttachmentError.limit) { try store.importAttachment(.file(url)) }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: store.directory.path).isEmpty)
 }

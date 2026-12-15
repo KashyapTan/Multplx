@@ -25,8 +25,6 @@ use multplx_core::identifiers::TaskId;
 pub enum BackendName {
     /// Reference tmux backend.
     Tmux,
-    /// Herdr compatibility backend, ported in Portion 05.
-    Herdr,
     /// cmux compatibility backend, ported in Portion 06.
     Cmux,
 }
@@ -36,7 +34,6 @@ impl BackendName {
     pub fn parse(value: &str) -> Result<Self, BackendError> {
         match value {
             "tmux" => Ok(Self::Tmux),
-            "herdr" => Ok(Self::Herdr),
             "cmux" => Ok(Self::Cmux),
             _ => Err(BackendError::UnknownBackend(value.to_owned())),
         }
@@ -47,7 +44,6 @@ impl BackendName {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Tmux => "tmux",
-            Self::Herdr => "herdr",
             Self::Cmux => "cmux",
         }
     }
@@ -57,7 +53,6 @@ impl BackendName {
     pub fn required_tools(self) -> &'static [&'static str] {
         match self {
             Self::Tmux => &["tmux"],
-            Self::Herdr => &["herdr"],
             Self::Cmux => &["cmux", "jq"],
         }
     }
@@ -164,11 +159,7 @@ impl ContainerId {
             || value
                 .bytes()
                 .any(|byte| byte == 0 || byte.is_ascii_control())
-            || (backend != BackendName::Herdr && value.contains(':'))
-            || (backend == BackendName::Herdr
-                && value
-                    .split_once(':')
-                    .is_none_or(|(session, workspace)| session.is_empty() || workspace.is_empty()))
+            || value.contains(':')
         {
             return Err(BackendError::InvalidContainer(value));
         }
@@ -320,7 +311,7 @@ pub enum KillOutcome {
 #[derive(Debug, thiserror::Error)]
 pub enum BackendError {
     /// Unknown backend token.
-    #[error("unknown backend '{0}'")]
+    #[error("unknown backend '{0}' (unsupported, recorded execution retained)")]
     UnknownBackend(String),
     /// Invalid target identity.
     #[error("invalid backend target '{0}'")]
@@ -425,11 +416,10 @@ pub trait LiveInventory {
     ) -> Result<Vec<LiveTarget>, BackendError>;
 }
 
-/// Last `key=` value in one bounded metadata file.
-pub fn meta_get(path: &Path, key: &str) -> Result<Option<String>, BackendError> {
+fn read_metadata(path: &Path) -> Result<String, BackendError> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
         Err(error) => return Err(BackendError::Metadata(error.to_string())),
     };
     if bytes.len() > 1024 * 1024 {
@@ -437,20 +427,48 @@ pub fn meta_get(path: &Path, key: &str) -> Result<Option<String>, BackendError> 
             "metadata exceeds 1048576 bytes".to_owned(),
         ));
     }
-    let prefix = format!("{key}=");
-    Ok(String::from_utf8_lossy(&bytes)
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn last_field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    text.lines().rev().find_map(|line| {
+        line.split_once('=')
+            .filter(|(field, _)| *field == key)
+            .map(|(_, value)| value)
+    })
+}
+
+/// Last `key=` value in one bounded metadata file.
+pub fn meta_get(path: &Path, key: &str) -> Result<Option<String>, BackendError> {
+    Ok(last_field(&read_metadata(path)?, key).map(str::to_owned))
+}
+
+/// Parse the same metadata snapshot as the caller. A legacy execution must not
+/// inherit terminal control from a missing or conflicting compatibility field.
+pub fn backend_from_metadata(text: &str) -> Result<BackendName, BackendError> {
+    if text
         .lines()
-        .filter_map(|line| line.strip_prefix(&prefix))
-        .next_back()
-        .map(str::to_owned))
+        .any(|line| line == "backend=herdr" || line.starts_with("herdr_pane_id="))
+        || last_field(text, "window").is_some_and(|target| target.matches(':').count() > 1)
+        || last_field(text, "canonical_model").is_some_and(|model| {
+            serde_json::from_str::<serde_json::Value>(model).is_ok_and(|value| {
+                value.pointer("/runtime/provider").and_then(|v| v.as_str()) == Some("herdr")
+            })
+        })
+    {
+        return Err(BackendError::Metadata(
+            "unsupported legacy backend. Recorded execution retained".into(),
+        ));
+    }
+    match last_field(text, "backend") {
+        Some(value) if !value.is_empty() => BackendName::parse(value),
+        _ => Ok(BackendName::Tmux),
+    }
 }
 
 /// Backend recorded by metadata, defaulting an absent field to tmux.
 pub fn backend_of_meta(path: &Path) -> Result<BackendName, BackendError> {
-    match meta_get(path, "backend")? {
-        Some(value) if !value.is_empty() => BackendName::parse(&value),
-        _ => Ok(BackendName::Tmux),
-    }
+    backend_from_metadata(&read_metadata(path)?)
 }
 
 /// Recorded endpoint in metadata.
@@ -515,12 +533,39 @@ pub fn meta_for_selector(
     Ok(None)
 }
 
+/// Old pane aliases can look like tmux windows. Never route one through a default.
+pub fn reject_legacy_alias(state: &Path, raw: &str) -> Result<(), BackendError> {
+    if raw.matches(':').count() > 1 {
+        return Err(BackendError::Metadata(format!(
+            "unsupported legacy endpoint '{raw}'"
+        )));
+    }
+    if state.is_dir() {
+        for path in metadata_paths(state)? {
+            let text = read_metadata(&path)?;
+            if last_field(&text, "herdr_pane_id") == Some(raw)
+                || last_field(&text, "window").is_some_and(|window| {
+                    window.matches(':').count() > 1
+                        && window.split_once(':').is_some_and(|(_, pane)| pane == raw)
+                })
+            {
+                return Err(BackendError::Metadata(format!(
+                    "unsupported legacy pane in {}. Recorded execution retained",
+                    path.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Resolve a selector without weakening the legacy metadata precedence.
 pub fn resolve_selector(
     raw: &str,
     state: &Path,
     tmux: &mut impl LiveInventory,
 ) -> Result<BackendTarget, BackendError> {
+    reject_legacy_alias(state, raw)?;
     if raw.contains(':') {
         let backend = meta_for_target(state, raw)?
             .as_deref()
@@ -564,7 +609,6 @@ pub fn resolve_selector(
 pub fn system_backend(name: BackendName) -> Box<dyn RuntimeBackend> {
     match name {
         BackendName::Tmux => Box::new(crate::tmux::TmuxBackend::system()),
-        BackendName::Herdr => Box::new(crate::herdr::HerdrBackend::system()),
         BackendName::Cmux => Box::new(crate::cmux::CmuxBackend::system()),
     }
 }
@@ -668,7 +712,6 @@ mod tests {
     fn backend_vocabulary_capabilities_and_targets_are_typed() {
         for (text, backend, tools) in [
             ("tmux", BackendName::Tmux, &["tmux"][..]),
-            ("herdr", BackendName::Herdr, &["herdr"][..]),
             ("cmux", BackendName::Cmux, &["cmux", "jq"][..]),
         ] {
             assert_eq!(BackendName::parse(text).expect("backend"), backend);
@@ -676,6 +719,13 @@ mod tests {
             assert_eq!(backend.required_tools(), tools);
         }
         assert!(BackendName::parse("codex-app").is_err());
+        for stale in [
+            "backend=herdr\nbackend=tmux\n",
+            "window=lab:w:p\n",
+            r#"canonical_model={"runtime":{"provider":"herdr"}}"#,
+        ] {
+            assert!(super::backend_from_metadata(stale).is_err());
+        }
         assert!(BackendTarget::new(BackendName::Tmux, "", None).is_err());
         let target = BackendTarget::new(
             BackendName::Tmux,
@@ -713,7 +763,7 @@ mod tests {
         .expect("meta");
         std::fs::write(
             state.join("other.meta"),
-            "window=default:w:p\nbackend=herdr\n",
+            "window=default:w:p\nbackend=herdr\nherdr_pane_id=w:p\n",
         )
         .expect("meta");
         assert_eq!(
@@ -778,11 +828,25 @@ mod tests {
                 .expected_label(),
             Some("mx-task")
         );
-        assert_eq!(
-            resolve_selector("default:w:p", state, &mut inventory)
-                .expect("explicit")
-                .backend(),
-            BackendName::Herdr
+        for raw in [
+            "other",
+            "mx-other",
+            "default:w:p",
+            "w:p",
+            "unregistered:w:p",
+        ] {
+            assert!(
+                resolve_selector(raw, state, &mut inventory)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("unsupported")
+            );
+        }
+        assert!(
+            super::observe_endpoint("herdr", "default:w:p", None, true)
+                .unwrap_err()
+                .to_string()
+                .contains("unsupported")
         );
         assert_eq!(
             resolve_selector("adhoc", state, &mut inventory)

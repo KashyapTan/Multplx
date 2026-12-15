@@ -1,5 +1,7 @@
 # Supervision integration verification
 
+> Historical suite counts and measurements predate the [backend retirement](runtime-backends.md#retired-backend-evidence).
+
 Audience: maintainer verification.
 
 This record supports current session-start, turn-end, watcher-continuity, and wedge-alarm guarantees.
@@ -27,7 +29,7 @@ The status path proved append-before-best-effort journal and identity-checked nu
 
 The deterministic AFK suite and its real tmux injection path passed.
 The live Herdr AFK path could not prepare its isolated lab because the maintainer-owned `default` Herdr session was stopped; this run did not mutate or restart that external session.
-The required CI Herdr lane provisions its own pinned 0.7.4 server and remains the authoritative real-Herdr cutover gate.
+That historical CI lane used its own pinned server and has since been retired.
 
 The full local inventory run selected all 125 behavior scripts and reported the ten live-Herdr-family failures caused by that stopped external session plus one launch-shape assertion that still assumed the pre-MCP option order.
 After making that assertion order-independent, its complete daemon harness-model matrix passed and the portable full-suite rerun passed all 115 selected scripts with zero failures and nine intentional opt-in skips in 328,047 ms.
@@ -166,22 +168,9 @@ tests/mx-turnend-guard.test.sh
 
 ## Wedge-alarm channels
 
-The real herdr notification channel was bounded manually on 2026-07-10 on macOS 26.5.2 with Herdr 0.7.3.
-Automated suites never execute this real notification command.
-
-Herdr command:
-
-```sh
-herdr notification show 'MULTPLX TEST - IGNORE' \
-  --body 'MULTPLX TEST - IGNORE (wedge-alarm channel verification)' \
-  --sound request
-```
-
-Observed output:
-
-```json
-{"id":"cli:notification:show","result":{"reason":"shown","shown":true,"type":"notification_show"}}
-```
+The July 2026 notification test concerned a retired backend.
+Its original observation remains in this document's history.
+Use the [current command-channel configuration](../configuration.md#away-mode-wedge-alarm-channels-configwedge-alarm).
 
 The safe command-channel contract is covered without a notification by `tests/mx-daemon.test.sh`: the summary reaches both `$1` and stdin, every channel is process-group bounded, and a failed channel falls through.
 
@@ -206,7 +195,7 @@ The concurrent lock-acquisition and wake-append tests each passed 20 consecutive
 The final directly named legacy behavior selection passed 11 of 11 scripts in 56,088 ms after the coverage additions and malformed-trust parser fix.
 The broader backend, daemon, Claude auto-arm, tangle-guard, and turn-end-guard selection passed five of five scripts in 113,487 ms.
 The unrestricted local `--all` run was not a valid portable gate because an installed Herdr instance failed the lab helper's pre-existing exact-system-state tripwire, causing the ten tests in the real-Herdr family to refuse setup before exercising product behavior.
-After that external family was excluded through the runner's owned gate, `bin/mx-test-run.sh --all --exclude-family real-herdr-gated --jobs auto` passed all 115 selected scripts with nine expected optional-tool or opt-in skips in 323,179 ms.
+After that external family was excluded, the historical portable run passed all 115 selected scripts with nine expected optional-tool or opt-in skips in 323,179 ms.
 
 A 200-process comparison of the same `blocked` transition-policy decision took 0.29 seconds through Bash and 0.32 seconds through the release Rust compatibility command on this host.
 The comparison is a process-bound shadow check rather than a claim about future in-process service performance, and it shows no material regression at the current compatibility boundary.

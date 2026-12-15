@@ -19,6 +19,7 @@ pub mod identifiers;
 pub mod journal;
 pub mod locks;
 pub mod marker;
+pub mod mcp;
 pub mod model_selection;
 pub mod paths;
 pub mod primary_scope;
@@ -31,6 +32,7 @@ pub mod supervisor_target;
 pub mod tangle;
 pub mod tmux;
 pub mod transition;
+pub mod usage;
 pub mod wake;
 
 #[cfg(test)]

@@ -15,6 +15,13 @@ struct SkillCatalog: Decodable, Sendable {
         let explicitOnly: Bool?
         let project: String?
         let aliases: [String]
+        let invocation: String?
+
+        var usableInvocation: String? {
+            guard available, enabled, source == "project" || source == "custom",
+                  let invocation, ChatAttachment.skillName(invocation) == name else { return nil }
+            return invocation
+        }
 
         var sourceLabel: String {
             switch source {
@@ -65,34 +72,6 @@ struct SkillCatalog: Decodable, Sendable {
         }
         return labels
     }
-
-    enum Action: Equatable {
-        case list, add(URL), set(String, Bool)
-
-        var arguments: [String] {
-            switch self {
-            case .list: ["list"]
-            case .add(let url): ["add", url.path]
-            case .set(let id, let enabled): [enabled ? "enable" : "disable", id]
-            }
-        }
-    }
-
-    static func load(home: URL, action: Action, environment: [String: String]) async throws -> Self {
-        var environment = environment
-        environment["MX_HOME"] = home.path
-        let executable = try PortfolioRuntime.defaultExecutable(environment: environment)
-        let arguments = ["skills"] + action.arguments + ["--json", "--home", home.path]
-        let result = try await WorkspaceCommand.run(executable, arguments, environment: environment,
-            timeout: .seconds(30), timeoutMessage: "The skills command timed out. Refresh before retrying.")
-        guard result.status == 0 else {
-            throw WorkspaceFailure(result.diagnostic.isEmpty ? "Could not update skills." : result.diagnostic)
-        }
-        guard let catalog = try? JSONDecoder().decode(Self.self, from: result.output) else {
-            throw WorkspaceFailure("Could not read the skill list. Check the Multplx runtime and refresh.")
-        }
-        return catalog
-    }
 }
 
 @MainActor @Observable final class SkillsSettingsModel {
@@ -109,9 +88,8 @@ struct SkillCatalog: Decodable, Sendable {
         }
     }
 
-    private let environment: [String: String]
-    private var loadedHome: URL?
-    private var request: UUID?
+    private(set) var target: NativeTarget?
+    private(set) var busy = false
     private(set) var catalog: SkillCatalog? {
         didSet { checkoutLabels = catalog?.checkoutLabels ?? [:] }
     }
@@ -120,9 +98,6 @@ struct SkillCatalog: Decodable, Sendable {
     var search = ""
     var source: String?
     var filter = Filter.all
-    var busy: Bool { request != nil }
-
-    init(environment: [String: String] = PortfolioRuntime.environment) { self.environment = environment }
 
     var visible: [SkillCatalog.Skill] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -137,36 +112,73 @@ struct SkillCatalog: Decodable, Sendable {
         filter = .all
     }
 
-    func run(home: URL?, action: SkillCatalog.Action = .list) async {
-        if loadedHome != home {
-            catalog = nil
-            request = nil
-            loadedHome = home
-            resetFilters()
-        }
-        guard let home else {
-            error = "Connect a workspace to manage skills."
-            return
-        }
+    func refresh(host: NativeHostStore) async {
         guard !busy else { return }
-        guard action == .list || catalog != nil else {
-            error = "Refresh skills for this workspace before making changes."
+        busy = true
+        defer { busy = false }
+        error = nil
+        await load(host: host)
+    }
+
+    private func load(host: NativeHostStore) async {
+        target = nil
+        guard let current = ExtensionSettings.current(host) else {
+            catalog = nil
+            error = "Reconnect to the workspace to manage skills."
             return
         }
-        let token = UUID()
-        request = token
-        error = nil
-        defer { if request == token { request = nil } }
         do {
-            let next = try await SkillCatalog.load(home: home, action: action, environment: environment)
-            guard request == token else { return }
+            let next: SkillCatalog = try await ExtensionSettings.read(.skills, host: host, target: current)
+            guard Set(next.skills.map(\.id)).count == next.skills.count,
+                  !next.skills.contains(where: { $0.id.isEmpty }) else { throw NativeHostError.invalidFrame }
             catalog = next
+            target = current
             if let source, !next.sources.contains(source) { self.source = nil }
-            if case .add = action { resetFilters() }
         } catch {
-            guard request == token else { return }
-            if action == .list { catalog = nil }
+            catalog = nil
+            self.error = ExtensionSettings.message(error, writing: false)
+        }
+    }
+
+    func use(_ skill: SkillCatalog.Skill, host: NativeHostStore, expected: NativeTarget?,
+             place: @MainActor (String, String, NativeTarget) throws -> Void) {
+        guard !busy else { return }
+        do {
+            guard let expected, target == expected, expected == ExtensionSettings.current(host),
+                  let invocation = skill.usableInvocation,
+                  catalog?.skills.contains(where: { $0.id == skill.id && $0.usableInvocation == invocation }) == true else {
+                throw NativeHostError.stale
+            }
+            try place(skill.name, invocation, expected)
+            error = nil
+        } catch {
             self.error = error.localizedDescription
+        }
+    }
+
+    func update(_ change: ExtensionSettings.Change, host: NativeHostStore, expected: NativeTarget?) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        error = nil
+        do {
+            guard let expected, expected == target, let catalog else { throw NativeHostError.stale }
+            switch change {
+            case .setSkill(let id, let enabled):
+                guard catalog.skills.contains(where: { $0.id == id && $0.available && $0.enabled != enabled }) else {
+                    throw NativeHostError.stale
+                }
+            case .importSkill: break
+            default: return
+            }
+            try await ExtensionSettings.save(change, host: host, target: expected)
+            if case .importSkill = change { resetFilters() }
+            await load(host: host)
+            if self.catalog == nil { error = "Saved. Refresh to see the updated skills." }
+        } catch {
+            target = nil
+            self.catalog = nil
+            self.error = ExtensionSettings.message(error, writing: true)
         }
     }
 }

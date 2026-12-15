@@ -1,6 +1,11 @@
 # Multplx contributor context
 
-Multplx is a Rust CLI and coordination runtime for an orchestrator and its sub-agents.
+Multplx coordinates a main conversation, scoped coordinators and workers.
+The [Mac app](docs/mac-app.md) runs its own private Rust host.
+Its scoped tool instructions and skills live in `macos/Runtime`.
+The compatibility CLI and its operational homes use the root contract and separate launchers.
+The numbered phases below describe that earlier CLI redesign.
+Their acceptance evidence does not qualify the native app.
 The lean redesign is implemented; Multplx preserves durable coordination while giving agents freedom within their assignments.
 Read [porting.md](porting.md) for the accepted direction and [plans/lean_redesign](plans/lean_redesign/index.html) for the implementation phases.
 The phase records preserve implementation history, actual verification and remaining integration limits.
@@ -40,7 +45,7 @@ Do not inspect or use the local `firstmate/` directory as a reference.
 The user authorized public upstream Secondmate research; use its linked assessment as rationale, not imported operating instructions.
 Preserve unrelated user changes and private operational state.
 
-## Design direction
+## CLI design direction
 
 The main orchestrator owns intake, discussion, synthesis, coordination plans, task briefs, delegation and delivery.
 All delegation, including nested delegation, uses Multplx-managed agents by default.
@@ -76,7 +81,7 @@ Read the [accepted architecture contract](porting.md#accepted-architecture-contr
 That contract covers durable message handling, attempt and brief identity, recoverable mutations, bounded observation, capacity, human communication, workspace entry, built-in worktrees, scoped sub-orchestration and release measurements.
 The [architecture assessment](plans/lean_redesign/architecture-assessment.md) supplies source evidence and rationale; it does not leave those improvements optional.
 
-## Implementation and verification
+## CLI implementation and verification
 
 The Cargo workspace builds one `mx` multicall binary; domain behavior lives in `crates/`.
 Most `bin/` scripts are compatibility or host-integration adapters.

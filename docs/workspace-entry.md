@@ -1,5 +1,8 @@
 # Workspace entry and local projects
 
+This page covers the command-line workspace.
+For native Mac onboarding, see [Multplx for Mac](mac-app.md).
+
 One configured operational home and one main orchestrator conversation coordinate every selected repository.
 The installed runtime supplies code and instructions, the operational home holds durable work, and optional discovery roots identify places to search.
 These paths are independent of the directory from which `multplx` is launched.
@@ -12,7 +15,7 @@ The exact command grammar is available through `multplx --help`, `multplx projec
 Run `multplx usage` or `mx usage --days 90 --json` for daily tokens, observed tool calls and dollar values.
 The default is 30 UTC days including today, with a range of 1 to 365.
 The command reads local files without starting a provider, reading credentials or sending requests.
-The Mac app can also [refresh current limits](mac-app.md#workspace-settings) through a connected Codex chat.
+The [Mac app](mac-app.md#workspace-settings) has a separate private workspace and provider profiles.
 Only aggregate data is returned.
 It covers retained activity across projects and potentially multiple accounts on this machine.
 A day with no records is omitted.
@@ -63,8 +66,6 @@ multplx projects resolve my-app
 Exact aliases, project and checkout identifiers, and validated paths select a known checkout.
 Ambiguous names report candidate paths instead of choosing a clone by basename or remote URL.
 Distinct clones retain distinct checkout identity; linked worktrees share repository identity while retaining separate checkout locations.
-Fresh Herdr task tabs share one repository workspace across those linked worktrees and private standing-agent homes within the same validated root context.
-Different repositories remain separate, and the primary conversation keeps its control workspace; [the backend guide](herdr-backend.md#watching-and-task-containers) owns presentation and exact endpoint recovery.
 The registry revalidates location identity before dispatch and retains history when a checkout is missing or replaced.
 A project context applies to the next request; changing it never rebinds accepted work.
 Outside a repository, the launcher shows the workspace overview without silently selecting the last project.
@@ -197,18 +198,18 @@ State recovery does not promise restoration of a provider transcript that the pr
 
 ### Managed Codex conversations
 
-New Codex conversations started from the Mac app use a launcher-owned Codex app server.
+CLI-managed Codex conversations use the launcher's own Codex app server.
 The launcher verifies the provider executable and process lifetime, private Unix socket, Codex home, workspace and exact thread ID.
 It loads the thread, starts the normal Multplx startup turn and waits for the native SessionStart hook before exposing the route.
 Use the foreground Codex console for initial sign-in and native hook review in the same workspace and `CODEX_HOME`, then exit it before starting a managed conversation.
-If the startup turn requests approval, Chat or the attached Console presents it for a human decision.
+Review any startup approval in the verified CLI frontend.
 
 To move a saved Codex conversation, finish its current turn and any approval or queued input, then exit its original terminal.
-Choose **Resume in Chat** in the Mac app, or run `multplx chat codex --mx-app-server THREAD_ID` in the foreground.
+For the CLI's own managed route, run `multplx chat codex --mx-app-server THREAD_ID` in the foreground.
 This command refuses to move an active writer, a thread still loaded by the default Codex daemon, a different workspace, or an unresolved native wake receipt.
-The provider-owned process stays alive when the app window or its console closes.
+The CLI owner is independent of the standalone Mac app.
 Use `multplx chat codex --mx-codex-console` for a terminal client on the same private socket.
-Close Chat's connection or exit the other console before switching frontends so one Multplx client handles approvals.
+Exit the other console before switching frontends so one client handles approvals.
 Use `multplx chat codex --mx-codex-stop` to stop the verified idle owner without discarding its saved history or durable work.
 
 The watcher sends pending wakes to the same thread and socket.

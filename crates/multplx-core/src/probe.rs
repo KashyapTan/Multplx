@@ -11,8 +11,6 @@ use crate::tangle::{default_branch, primary_tangle_branch, render_bootstrap_tang
 pub enum Backend {
     /// tmux session provider.
     Tmux,
-    /// Herdr session provider.
-    Herdr,
     /// cmux session provider.
     Cmux,
 }
@@ -22,7 +20,6 @@ impl Backend {
     pub fn parse(value: &str) -> Result<Self> {
         match value {
             "tmux" => Ok(Self::Tmux),
-            "herdr" => Ok(Self::Herdr),
             "cmux" => Ok(Self::Cmux),
             _ => Err(CoreError::UnknownValue {
                 kind: "backend",
@@ -36,7 +33,6 @@ impl Backend {
     pub fn required_tools(self) -> &'static [&'static str] {
         match self {
             Self::Tmux => &["tmux"],
-            Self::Herdr => &["herdr", "jq"],
             Self::Cmux => &["cmux", "jq"],
         }
     }
@@ -47,8 +43,6 @@ impl Backend {
 pub enum ToolRecord {
     /// Installable through a package command.
     Missing { tool: String, command: String },
-    /// Requires manual installation guidance.
-    MissingManual { tool: String, url: String },
     /// Requested backend is not current.
     BackendInvalid { backend: String },
 }
@@ -59,9 +53,8 @@ impl ToolRecord {
     pub fn render_record(&self) -> String {
         match self {
             Self::Missing { tool, command } => format!("MISSING\t{tool}\t{command}\n"),
-            Self::MissingManual { tool, url } => format!("MISSING_MANUAL\t{tool}\t{url}\n"),
             Self::BackendInvalid { backend } => {
-                format!("BACKEND_INVALID\t{backend}\ttmux herdr cmux\n")
+                format!("BACKEND_INVALID\t{backend}\ttmux cmux\n")
             }
         }
     }
@@ -71,11 +64,8 @@ impl ToolRecord {
     pub fn render_bootstrap(&self) -> String {
         match self {
             Self::Missing { tool, command } => format!("MISSING: {tool} (install: {command})\n"),
-            Self::MissingManual { tool, url } => {
-                format!("MISSING_MANUAL: {tool} (instructions: {url})\n")
-            }
             Self::BackendInvalid { backend } => {
-                format!("BACKEND_INVALID: {backend} (known: tmux herdr cmux)\n")
+                format!("BACKEND_INVALID: {backend} (known: tmux cmux)\n")
             }
         }
     }
@@ -93,11 +83,6 @@ pub fn install_command(tool: &str) -> Option<&'static str> {
         "cmux" => Some("brew install --cask cmux  # or see https://cmux.com"),
         _ => None,
     }
-}
-
-/// Manual installation URL for a current tool.
-pub fn manual_install_url(tool: &str) -> Option<&'static str> {
-    (tool == "herdr").then_some("https://herdr.dev")
 }
 
 /// Abstract PATH/tool observation.
@@ -137,16 +122,9 @@ fn executable_candidates(tool: &str) -> impl Iterator<Item = PathBuf> {
 }
 
 fn missing(tool: &str) -> ToolRecord {
-    if let Some(url) = manual_install_url(tool) {
-        ToolRecord::MissingManual {
-            tool: tool.to_owned(),
-            url: url.to_owned(),
-        }
-    } else {
-        ToolRecord::Missing {
-            tool: tool.to_owned(),
-            command: install_command(tool).unwrap_or("").to_owned(),
-        }
+    ToolRecord::Missing {
+        tool: tool.to_owned(),
+        command: install_command(tool).unwrap_or("").to_owned(),
     }
 }
 
@@ -197,10 +175,7 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
-    use super::{
-        Backend, SystemToolProbe, ToolProbe, ToolRecord, install_command, manual_install_url,
-        tool_records,
-    };
+    use super::{Backend, SystemToolProbe, ToolProbe, ToolRecord, install_command, tool_records};
 
     struct FixtureProbe {
         tools: HashSet<String>,
@@ -220,19 +195,17 @@ mod tests {
                 "missing guidance for {tool}"
             );
         }
-        assert_eq!(manual_install_url("herdr"), Some("https://herdr.dev"));
-        assert_eq!(manual_install_url("other"), None);
+        assert!(install_command("herdr").is_none());
         assert_eq!(install_command("other"), None);
         assert_eq!(Backend::Tmux.required_tools(), ["tmux"]);
-        assert_eq!(Backend::Herdr.required_tools(), ["herdr", "jq"]);
+        assert!(Backend::parse("herdr").is_err());
         assert_eq!(Backend::Cmux.required_tools(), ["cmux", "jq"]);
     }
 
     #[test]
     fn tool_records_cover_invalid_backend_without_external_worktree_provider() {
-        let all = HashSet::from_iter(
-            ["tmux", "herdr", "cmux", "node", "git", "gh", "jq"].map(str::to_owned),
-        );
+        let all =
+            HashSet::from_iter(["tmux", "cmux", "node", "git", "gh", "jq"].map(str::to_owned));
         assert!(tool_records("tmux", &FixtureProbe { tools: all.clone() }).is_empty());
         let lease_missing = tool_records("tmux", &FixtureProbe { tools: all });
         assert!(lease_missing.is_empty());

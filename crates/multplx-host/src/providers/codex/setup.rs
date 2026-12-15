@@ -1,0 +1,373 @@
+//! No login side effects on Open. Codex owns credentials and OAuth callbacks.
+use super::*;
+
+pub(super) fn validate(c: &Config) -> Result<()> {
+    if c.provider != "codex"
+        || !matches!(c.version.as_str(), "0.174.0" | "0.177.4")
+        || c.bridge.is_some()
+    {
+        return Err(Error::Unsupported);
+    }
+    if !c.home.is_absolute()
+        || !c.cwd.is_absolute()
+        || c.home.to_str().is_none()
+        || c.cwd.to_str().is_none_or(|s| s.contains(char::is_control))
+        || (c.writable && (c.home.starts_with(&c.cwd) || c.cwd.starts_with(&c.home)))
+    {
+        return Err(Error::InvalidConfig);
+    }
+    if (c.logout || c.usage_only)
+        && (!c.probe || c.account.is_none() || c.resume.is_some() || (c.logout && c.usage_only))
+    {
+        return Err(Error::InvalidConfig);
+    }
+    if c.effort.as_deref() == Some("ultra") {
+        return Err(Error::Model);
+    }
+    if c.resume.is_some() && !c.probe && (c.account.is_none() || key(&json!(c.resume)).is_err()) {
+        return Err(Error::Resume);
+    }
+    mcp::validate(c)?;
+    let mut names = BTreeSet::new();
+    for tool in &c.tools {
+        let name = text(&tool["name"])?;
+        if !name.starts_with("mx_")
+            || !names.insert(name)
+            || tool["inputSchema"]["type"] != "object"
+            || !tool["description"].is_string()
+        {
+            return Err(Error::InvalidConfig);
+        }
+    }
+    crate::providers::policy::validate(c)
+}
+
+pub(super) fn args(c: &Config) -> Vec<String> {
+    let mut args = vec!["app-server".into(), "--listen".into(), "stdio://".into()];
+    // Without an explicit trust decision, thread/start with a writable cwd
+    // persists trust in the provider home. Keep project config disabled even
+    // when the user authorized edits to the checkout.
+    let trust = format!(
+        "projects={{{}={{trust_level=\"untrusted\"}}}}",
+        json!(c.cwd)
+    );
+    crate::providers::policy::args(c, &mut args);
+    for flag in [
+        &trust[..],
+        "agents.enabled=false",
+        "features.multi_agent=false",
+        "features.multi_agent_v2=false",
+        "features.hooks=false",
+        "features.apps=false",
+        "features.plugins=false",
+        "features.goals=false",
+        "features.shell_snapshot=false",
+        "features.in_app_browser=false",
+        "features.in_app_local_automation=false",
+        "features.remote_control=false",
+        "features.memories=false",
+        "allow_login_shell=false",
+        "model_provider=\"openai\"",
+        "forced_login_method=\"chatgpt\"",
+        "cli_auth_credentials_store=\"file\"",
+        "approval_policy=\"on-request\"",
+        "approvals_reviewer=\"user\"",
+    ] {
+        args.extend(["-c".into(), flag.into()]);
+    }
+    mcp::args(c, &mut args);
+    // ID-only thread/resume inherits the launch profile. Model and effort
+    // are public choices, never put instructions or credentials on argv.
+    if let Some(model) = &c.model {
+        args.extend(["-c".into(), format!("model={}", json!(model))]);
+    }
+    if let Some(effort) = &c.effort {
+        args.extend([
+            "-c".into(),
+            format!("model_reasoning_effort={}", json!(effort)),
+        ]);
+    }
+    args
+}
+
+fn policy(c: &Config, v: &Value) -> Result<()> {
+    let blocked = [
+        "hooks",
+        "apps",
+        "plugins",
+        "goals",
+        "multi_agent",
+        "multi_agent_v2",
+    ];
+    if v["agents"]["enabled"] != false
+        || blocked.iter().any(|f| v["features"][f] != false)
+        || v["model_provider"] != "openai"
+        || v["forced_login_method"] != "chatgpt"
+        || v["cli_auth_credentials_store"] != "file"
+        || v["approval_policy"] != "on-request"
+        || v["approvals_reviewer"] != "user"
+        || !crate::providers::policy::effective(c, v)
+        || v["projects"][c.cwd.to_str().ok_or(Error::InvalidConfig)?]["trust_level"] != "untrusted"
+        || !v["notify"].is_null()
+        || !v["openai_base_url"].is_null()
+        || (!v["chatgpt_base_url"].is_null()
+            && v["chatgpt_base_url"] != "https://chatgpt.com/backend-api/")
+    {
+        return Err(Error::Policy);
+    }
+    Ok(())
+}
+
+pub(super) fn quota(v: &Value) -> Result<()> {
+    let limit = &v["rateLimits"];
+    if !limit.is_object() {
+        return Err(Error::Protocol);
+    }
+    if v["ordinaryUsageAllowed"] == false
+        || limit["spendControlReached"] == true
+        || !limit["rateLimitReachedType"].is_null()
+        || ["primary", "secondary"].iter().any(|field| {
+            limit[field]["usedPercent"]
+                .as_f64()
+                .is_some_and(|p| p >= 100.)
+        })
+    {
+        return Err(Error::Quota);
+    }
+    Ok(())
+}
+
+impl Adapter {
+    fn authenticated(&mut self) -> Outputs {
+        let binding = self.identity.binding()?;
+        if self
+            .config
+            .account
+            .as_ref()
+            .is_some_and(|old| old != &binding)
+        {
+            return Err(Error::Auth);
+        }
+        if self.config.logout {
+            self.phase = Phase::LoggingOut;
+            return Ok(vec![self.request(Rpc::Logout, json!({}))]);
+        }
+        let request = if self.config.usage_only {
+            self.request(Rpc::Quota, json!({"supportsLunaReserve":false}))
+        } else {
+            self.request(Rpc::Models, json!({"limit":100}))
+        };
+        Ok(vec![event(Event::Account(binding)), request])
+    }
+
+    pub(super) fn setup(&mut self, rpc: Rpc, v: &Value) -> Outputs {
+        let next = match rpc {
+            Rpc::Init => {
+                if v["codexHome"] != json!(self.config.home)
+                    || !text(&v["userAgent"])?
+                        .starts_with(&format!("multplx/{} ", self.config.version))
+                {
+                    return Err(Error::Unsupported);
+                }
+                return Ok(vec![
+                    Output::Send(json!({"method":"initialized","params":{}})),
+                    self.request(
+                        Rpc::ConfigRead,
+                        json!({"cwd":self.config.cwd,"includeLayers":false}),
+                    ),
+                ]);
+            }
+            Rpc::ConfigRead => {
+                policy(&self.config, &v["config"])?;
+                if !mcp::effective(&self.config, &v["config"]) {
+                    return self.mcp_changed();
+                }
+                self.request(Rpc::Requirements, json!({}))
+            }
+            Rpc::Requirements => {
+                let r = v.get("requirements").ok_or(Error::Policy)?;
+                if (!r.is_null() && !r.is_object())
+                    || !r["hooks"].is_null()
+                    || r["allowedLoginMethods"]
+                        .as_array()
+                        .is_some_and(|a| !a.iter().any(|m| m == "chatgpt"))
+                {
+                    return Err(Error::Policy);
+                }
+                self.request(Rpc::Account, json!({"refreshToken":false}))
+            }
+            Rpc::Account if v.get("account") == Some(&Value::Null) && !self.config.logout => {
+                if self.config.usage_only {
+                    return Err(Error::Auth);
+                }
+                self.phase = Phase::SignedOut;
+                return Ok(vec![event(Event::SignedOut)]);
+            }
+            Rpc::ConfirmLogout | Rpc::Account if v.get("account") == Some(&Value::Null) => {
+                self.phase = Phase::Done;
+                return Ok(vec![event(Event::LoggedOut)]);
+            }
+            Rpc::Account => {
+                self.identity = account::Identity::read(v)?;
+                if !self.identity.needs_session() {
+                    return self.authenticated();
+                }
+                self.request(Rpc::Sessions, json!({"refreshWorkspaceMetadata":false}))
+            }
+            Rpc::Sessions => {
+                self.identity.session(v)?;
+                return self.authenticated();
+            }
+            Rpc::Logout => self.request(Rpc::ConfirmLogout, json!({"refreshToken":false})),
+            Rpc::ConfirmLogout => return Err(Error::Auth),
+            Rpc::Login => {
+                if v["type"] != "chatgpt" {
+                    return Err(Error::Billing);
+                }
+                self.login = Some(key(&v["loginId"])?);
+                if self.phase == Phase::Cancel {
+                    return self.cancel_login();
+                }
+                let url = text(&v["authUrl"])?;
+                if !url.starts_with("https://auth.openai.com/")
+                    || url.len() > 8192
+                    || url.contains(char::is_whitespace)
+                    || url.contains(char::is_control)
+                {
+                    return Err(Error::Auth);
+                }
+                return Ok(vec![event(Event::LoginUrl(url.into()))]);
+            }
+            Rpc::Cancel => {
+                if v["status"] != "canceled" {
+                    return Err(Error::Auth);
+                }
+                self.login = None;
+                self.phase = Phase::SignedOut;
+                return Ok(vec![event(Event::SignedOut)]);
+            }
+            Rpc::Models => return self.models(v),
+            Rpc::Quota => {
+                let (snapshot, allowed) = self.identity.usage(v)?;
+                let mut out = vec![event(snapshot)];
+                if self.config.probe {
+                    self.phase = Phase::Done;
+                    if !self.config.usage_only {
+                        out.push(event(Event::AccountDisplay(self.identity.display())));
+                    }
+                    out.push(event(Event::Probed));
+                } else if allowed == Some(true) {
+                    out.extend(self.open_thread()?);
+                } else {
+                    self.phase = Phase::Done;
+                    out.push(event(Event::Blocked(if allowed.is_some() {
+                        Error::Quota
+                    } else {
+                        Error::Billing
+                    })));
+                }
+                return Ok(out);
+            }
+            _ => return Err(Error::Protocol),
+        };
+        Ok(vec![next])
+    }
+
+    pub(super) fn cancel_login(&mut self) -> Outputs {
+        self.phase = Phase::Cancel;
+        if self.login.is_none() {
+            return Ok(vec![]);
+        }
+        Ok(vec![
+            self.request(Rpc::Cancel, json!({"loginId":self.login})),
+        ])
+    }
+    pub(super) fn login_completed(&mut self, p: &Value) -> Outputs {
+        if self.login.is_none() || p["loginId"] != json!(self.login) {
+            return Err(Error::Stale);
+        }
+        if self.phase == Phase::Cancel {
+            // A failed login notification can accompany cancellation. A
+            // successful one contradicts cancellation, even if the RPC wins.
+            if p["success"] != false {
+                return Err(Error::Auth);
+            }
+            return Ok(vec![]);
+        }
+        if self.phase != Phase::Login || p["success"] != true {
+            return Err(Error::Auth);
+        }
+        self.login = None;
+        self.phase = Phase::Opening;
+        Ok(vec![
+            self.request(Rpc::Account, json!({"refreshToken":false})),
+        ])
+    }
+
+    fn models(&mut self, v: &Value) -> Outputs {
+        for m in v["data"].as_array().ok_or(Error::Model)? {
+            if m["hidden"] == true {
+                continue;
+            }
+            let name = key(&m["model"])?;
+            if m["isDefault"] == true && self.model.is_empty() {
+                self.model = name.clone();
+            }
+            if m["inputModalities"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|m| m == "image"))
+            {
+                self.images.insert(name.clone());
+            }
+            let efforts = m["supportedReasoningEfforts"]
+                .as_array()
+                .ok_or(Error::Model)?
+                .iter()
+                .map(|e| key(&e["reasoningEffort"]))
+                .filter(|e| !matches!(e,Ok(s) if s=="ultra"))
+                .collect::<Result<Vec<_>>>()?;
+            if self.models.insert(name, efforts).is_some() {
+                return Err(Error::Model);
+            }
+        }
+        if let Some(cursor) = v["nextCursor"].as_str() {
+            if self.next > 64 {
+                return Err(Error::Oversize);
+            }
+            return Ok(vec![
+                self.request(Rpc::Models, json!({"cursor":cursor,"limit":100})),
+            ]);
+        }
+        if self.models.is_empty() {
+            return Err(Error::Model);
+        }
+        if !self.config.probe {
+            let supported = self.models.get(&self.model).ok_or(Error::Model)?;
+            if self
+                .config
+                .effort
+                .as_ref()
+                .is_some_and(|e| !supported.contains(e))
+            {
+                return Err(Error::Model);
+            }
+        }
+        // The host uses the first entry for Account default. Preserve
+        // Codex's explicit selection ahead of the alphabetic list.
+        let mut order: Vec<_> = self.models.keys().cloned().collect();
+        if let Some(index) = order.iter().position(|m| m == &self.model) {
+            order[..=index].rotate_right(1);
+        } else if self.config.probe {
+            return Err(Error::Model);
+        }
+        let mut out = vec![event(Event::Models(order))];
+        for (model, efforts) in &self.models {
+            out.push(event(Event::Efforts {
+                model: model.clone(),
+                efforts: efforts.clone(),
+            }));
+        }
+        out.push(self.request(Rpc::Quota, json!({"supportsLunaReserve":false})));
+        Ok(out)
+    }
+}

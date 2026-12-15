@@ -1,0 +1,578 @@
+//! Scripted app-server for the private-host integration tests. No provider,
+//! network, shell, credentials or application-state access. Only runs after
+//! adoption under a disposable workspace with a private sibling control dir.
+//! For a delayed nested handoff, mark omit-defaults, hold-leaf-after-done
+//! and deliver-leaf, then release finish-scope before finish-leaf. After the
+//! leaf-held record, settle-leaf lets the terminal event reach the host.
+
+use serde_json::{Value, json};
+use std::{
+    env,
+    fs::{self, File, OpenOptions},
+    io::{self, BufRead, Write},
+    os::unix::fs::MetadataExt,
+    path::PathBuf,
+    process,
+    sync::mpsc,
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+fn reply(id: &Value, result: Value) {
+    println!("{}", json!({"id":id, "result":result}));
+}
+
+fn notify(method: &str, params: Value) {
+    println!("{}", json!({"method":method, "params":params}));
+}
+
+struct Peer {
+    controls: PathBuf,
+    cwd: PathBuf,
+    writable: bool,
+    loaded: bool,
+    session: String,
+    turn: String,
+    text: String,
+    login: bool,
+    waiting: Option<&'static str>,
+    call: Option<String>,
+    history: Vec<Value>,
+}
+
+impl Peer {
+    fn record(&self, event: &str, data: Value) {
+        let mut log = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.controls.join("events"))
+            .unwrap();
+        log.lock().unwrap();
+        writeln!(
+            log,
+            "{}",
+            json!({"event":event, "session":self.session,
+            "timestamp_ms":SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis(),
+            "turn":self.turn, "pid":process::id(), "data":data})
+        )
+        .unwrap();
+    }
+
+    fn thread(&self) -> Value {
+        let status = if self.loaded { "idle" } else { "notLoaded" };
+        json!({"id":self.session,"status":{"type":status},"modelProvider":"openai",
+            "cwd":self.cwd,"turns":[]})
+    }
+
+    fn history_path(&self) -> PathBuf {
+        assert!(
+            self.session
+                .strip_prefix("thread")
+                .unwrap()
+                .parse::<u32>()
+                .is_ok()
+        );
+        self.controls.join(&self.session)
+    }
+
+    fn profile(&self) -> (&'static str, Value) {
+        let name = if self.writable {
+            "multplx-workspace-write"
+        } else {
+            "multplx-read-only"
+        };
+        let prefix = format!("permissions.{name}.filesystem=");
+        let rules = env::args()
+            .find_map(|arg| {
+                arg.strip_prefix(&prefix)
+                    .map(|s| s.replace("\"=\"", "\":\""))
+            })
+            .unwrap();
+        (name, serde_json::from_str(&rules).unwrap())
+    }
+
+    fn handle(&mut self, request: Value) {
+        let id = &request["id"];
+        let p = &request["params"];
+        let method = request["method"].as_str().unwrap_or("result");
+        self.record(method, Value::Null);
+        let result = match method {
+            "initialize" => {
+                json!({"userAgent":format!("multplx/{} (fixture)",option_env!("MULTPLX_TEST_CODEX_VERSION").unwrap_or("0.174.0")),
+                "codexHome":env::var("CODEX_HOME").unwrap()})
+            }
+            "initialized" => return,
+            "config/read" => {
+                self.cwd = PathBuf::from(p["cwd"].as_str().unwrap());
+                assert!(self.cwd.is_absolute());
+                let (profile, files) = self.profile();
+                let mut response = json!({"config":{"agents":{"enabled":false},
+                    "projects":{(self.cwd.to_str().unwrap()):{"trust_level":"untrusted"}},
+                    "features":{"hooks":false,"apps":false,"plugins":false,"goals":false,
+                        "multi_agent":false,"multi_agent_v2":false},
+                    "model_provider":"openai","forced_login_method":"chatgpt",
+                    "cli_auth_credentials_store":"file","approval_policy":"on-request",
+                    "approvals_reviewer":"user","sandbox_mode":null,"default_permissions":profile,"permissions":{
+                        (profile):{"network":{"enabled":false},"filesystem":files}},"mcp_servers":{}}});
+                if let Some(arg) = env::args().find(|arg| arg.starts_with("mcp_servers=")) {
+                    assert_eq!(
+                        arg,
+                        r#"mcp_servers={"docs"={url="https://example.invalid/mcp"}}"#
+                    );
+                    for flag in [
+                        "features.mcp_connection_sharing=false",
+                        "features.mcp_lazy_stdio_startup=false",
+                        r#"mcp_oauth_credentials_store="file""#,
+                    ] {
+                        assert!(env::args().any(|a| a == flag));
+                    }
+                    response["config"]["features"]["mcp_connection_sharing"] = json!(false);
+                    response["config"]["features"]["mcp_lazy_stdio_startup"] = json!(false);
+                    response["config"]["mcp_oauth_credentials_store"] = json!("file");
+                    response["config"]["mcp_servers"]["docs"] = json!({"url":"https://example.invalid/mcp","environment_id":"local","enabled":true,"tool_timeout_sec":null});
+                    self.record("reviewed-server", Value::Null);
+                }
+                response
+            }
+            "mcpServerStatus/list" => {
+                assert_eq!(
+                    p,
+                    &json!({"threadId":self.session,"serverName":"docs","detail":"toolsAndAuthOnly"})
+                );
+                json!({"data":[{"name":"docs","runtimeStatus":"connected","httpOrigin":"https://example.invalid","authStatus":"unsupported","toolsError":null,
+                    "tools":{"lookup":{"name":"lookup"}}}],"nextCursor":null})
+            }
+            "account/rateLimits/read" if self.controls.join("quota-expired").exists() => {
+                json!({"accountId":"personal-1","ordinaryUsageAllowed":true,
+                    "rateLimits":{"primary":{"usedPercent":1,"resetsAt":1}}})
+            }
+            "account/rateLimits/read" if self.controls.join("quota-other").exists() => {
+                json!({"accountId":"other-account","ordinaryUsageAllowed":true,
+                    "rateLimits":{"primary":{"usedPercent":1}}})
+            }
+            "account/rateLimits/read" if self.controls.join("quota-unknown").exists() => {
+                json!({"accountId":"personal-1","rateLimits":{"primary":{"usedPercent":0}}})
+            }
+            "account/rateLimits/read" if self.controls.join("quota-refresh").exists() => {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs();
+                json!({"accountId":"personal-1","ordinaryUsageAllowed":false,
+                    "rateLimits":{"primary":{"usedPercent":99.25,"windowDurationMins":360,"resetsAt":now+360},
+                    "secondary":{"usedPercent":23,"windowDurationMins":7200,"resetsAt":now+7200}}})
+            }
+            "configRequirements/read" => json!({"requirements":null}),
+            "account/read" if self.controls.join("hold-account-read").exists() => return,
+            "account/read" if self.controls.join("signed-out").exists() => {
+                json!({"account":null,"requiresOpenaiAuth":true})
+            }
+            "account/read" => json!({"account":{"type":"chatgpt","email":"user@example.invalid",
+                "planType":"plus","workspaceName":"Personal"},"userId":"u1","requiresOpenaiAuth":true,
+                 "workspaceRouting":{"chatgptAccountId":"personal-1"}}),
+            "account/logout" => {
+                File::create(self.controls.join("signed-out")).unwrap();
+                json!({})
+            }
+            "account/login/start" if self.controls.join("hold-login-id").exists() => return,
+            "account/login/start" => {
+                self.login = true;
+                json!({"type":"chatgpt","loginId":format!("login-{}",process::id()),
+                    "authUrl":"https://auth.openai.com/oauth/authorize?state=fixture-only"})
+            }
+            "account/login/cancel" => {
+                assert!(self.login);
+                assert_eq!(p, &json!({"loginId":format!("login-{}",process::id())}));
+                self.record("cancel-matched", Value::Null);
+                self.login = false;
+                if self.controls.join("hold-cancel-ack").exists() {
+                    return;
+                }
+                if self.controls.join("cancel-not-found").exists() {
+                    return reply(id, json!({"status":"notFound"}));
+                }
+                notify(
+                    "account/login/completed",
+                    json!({"loginId":p["loginId"],"success":self.controls.join("race-cancel").exists()}),
+                );
+                json!({"status":"canceled"})
+            }
+            "model/list" => json!({"data":[{"model":"fixture","hidden":false,"isDefault":true,
+                "inputModalities":["text","image"],
+                "supportedReasoningEfforts":[{"reasoningEffort":"medium"}]}],"nextCursor":null}),
+            "account/rateLimits/read" => {
+                json!({"ordinaryUsageAllowed":true,"accountId":"personal-1","rateLimits":{"primary":{"usedPercent":10}}})
+            }
+            "thread/loaded/list" | "thread/backgroundTerminals/list" => {
+                json!({"data":[],"nextCursor":null})
+            }
+            "thread/queue/list" => {
+                let cursor = self
+                    .controls
+                    .join("foreign-queue")
+                    .exists()
+                    .then_some("unseen-page");
+                json!({"data":[],"nextCursor":cursor})
+            }
+            "thread/turns/list" => json!({"data":self.history,"nextCursor":null}),
+            "thread/read" => {
+                if !self.loaded {
+                    self.session = p["threadId"].as_str().unwrap().to_owned();
+                    self.history =
+                        serde_json::from_slice(&fs::read(self.history_path()).unwrap()).unwrap();
+                }
+                assert_eq!(p["threadId"], self.session);
+                json!({"thread":self.thread()})
+            }
+            "thread/start" | "thread/resume" => {
+                if method == "thread/resume" {
+                    assert_eq!(p, &json!({"threadId":self.session}));
+                    assert!(!self.controls.join("foreign-queue").exists());
+                    if self.controls.join("lose-upgrade-reply").exists() {
+                        process::exit(1);
+                    }
+                    if self.controls.join("hold-upgrade-reply").exists() {
+                        return;
+                    }
+                    if self.controls.join("mismatch-upgrade-reply").exists() {
+                        self.session = "thread999".into();
+                    }
+                }
+                self.loaded = true;
+                let (profile, files) = self.profile();
+                let roots = files
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|(key, value)| {
+                        (value == "write" && std::path::Path::new(key) != self.cwd).then_some(key)
+                    })
+                    .collect::<Vec<_>>();
+                let sandbox = if self.writable {
+                    json!({"type":"workspaceWrite","writableRoots":roots,"networkAccess":false,
+                        "excludeTmpdirEnvVar":true,"excludeSlashTmp":true})
+                } else {
+                    json!({"type":"readOnly","networkAccess":false})
+                };
+                let model = if self.controls.join("hold-ready").exists() {
+                    self.record("ready-held", Value::Null);
+                    let start = std::time::Instant::now();
+                    while !self.controls.join("release-ready").exists() {
+                        assert!(start.elapsed() < Duration::from_secs(12));
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    "fixture"
+                } else if self.controls.join("substitute-model").exists() {
+                    "unexpected-model"
+                } else {
+                    "fixture"
+                };
+                json!({"thread":self.thread(),"model":model,"modelProvider":"openai",
+                    "cwd":self.cwd,"runtimeWorkspaceRoots":[self.cwd],"instructionSources":[],
+                    "approvalPolicy":"on-request","approvalsReviewer":"user","activePermissionProfile":{"id":profile,"extends":null},"sandbox":sandbox})
+            }
+            "turn/start" => return self.start(id, p),
+            "turn/interrupt" => {
+                assert_eq!(p["threadId"], self.session);
+                assert_eq!(p["turnId"], self.turn);
+                if self.text == "ignore-stop" {
+                    process::exit(1);
+                }
+                reply(id, json!({}));
+                self.waiting = None;
+                self.finish("interrupted");
+                return;
+            }
+            "result" => return self.result(id, &request["result"]),
+            _ => panic!("unexpected host request {method}"),
+        };
+        reply(id, result);
+    }
+
+    fn start(&mut self, id: &Value, p: &Value) {
+        assert!(self.loaded && self.text.is_empty(), "overlapping turns");
+        assert_eq!(p["threadId"], self.session);
+        self.text = p["input"][0]["text"].as_str().unwrap().to_owned();
+        self.record("input", json!(self.text));
+        for attachment in p["input"].as_array().unwrap().iter().skip(1) {
+            let observed = match attachment["type"].as_str() {
+                Some("text") => attachment["text"].clone(),
+                Some("image") => attachment["url"].clone(),
+                _ => panic!("unexpected input type"),
+            };
+            self.record("attachment", observed);
+        }
+        if self.text == "no-ack" {
+            return;
+        }
+        let turn = json!({"id":self.turn,"status":"inProgress"});
+        reply(id, json!({"turn":turn}));
+        notify("turn/started", json!({"threadId":self.session,"turn":turn}));
+        notify(
+            "thread/tokenUsage/updated",
+            json!({"threadId":self.session, "turnId":self.turn,
+            "tokenUsage":{"total":{"inputTokens":12,"outputTokens":3}}}),
+        );
+        match self.text.as_str() {
+            text if self.controls.join("deliver-leaf").exists()
+                && text.contains("Research complete") =>
+            {
+                self.tool("mx_inspect", json!({}))
+            }
+            text if text.starts_with("Decision for ") => self.tool(
+                "mx_reply",
+                json!({
+                    "answer_message_id":p["clientUserMessageId"], "text":"Decision understood"
+                }),
+            ),
+            text if text.starts_with("capacity-chain-") => {
+                let count = text
+                    .strip_prefix("capacity-chain-")
+                    .unwrap()
+                    .parse::<usize>()
+                    .unwrap();
+                assert!((1..=20).contains(&count));
+                let items: Vec<_> = (0..count)
+                    .map(|i| {
+                        let mut item = json!({"id":format!("r{i}"),"name":format!("Research {i}"),
+                        "text":format!("capacity-item-{i}"),"role":"researcher",
+                        "provider":"codex","model":"fixture"});
+                        if i > 0 {
+                            item["depends_on"] = json!([format!("r{}", i - 1)]);
+                        }
+                        item
+                    })
+                    .collect();
+                self.tool("mx_delegate", json!({"items":items}));
+            }
+            text if text.starts_with("capacity-item-") => self.waiting = Some("finish-leaf"),
+            text if text.starts_with("capacity-stall-") => self.waiting = Some("finish-wait"),
+            "wait" => self.waiting = Some("finish-wait"),
+            "fail" => self.finish("failed"),
+            "ignore-stop" => (),
+            "delegate" => self.delegate("scope", "coordinator", "coordinate"),
+            "coordinate" => self.delegate("leaf", "researcher", "investigate"),
+            "investigate" => self.waiting = Some("finish-leaf"),
+            "question" => self.tool("mx_ask", json!({"text":"Choose the release name"})),
+            "permission" => {
+                self.command("item/started", "inProgress");
+                println!(
+                    "{}",
+                    json!({"id":"approval","method":"item/commandExecution/requestApproval",
+                    "params":{"threadId":self.session,"turnId":self.turn,"itemId":"cmd1",
+                    "command":"echo fixture","kind":"command","cwd":self.cwd,
+                    "availableDecisions":["accept","decline"]}})
+                );
+            }
+            _ => self.finish("completed"),
+        }
+    }
+
+    fn command(&self, method: &str, status: &str) {
+        notify(
+            method,
+            json!({"threadId":self.session,"turnId":self.turn,"item":{
+            "type":"commandExecution","id":"cmd1","command":"echo fixture","status":status}}),
+        );
+    }
+
+    fn delegate(&mut self, id: &str, role: &str, text: &str) {
+        let mut item = json!({"id":id,"name":id,"role":role,"text":text});
+        if !self.controls.join("omit-defaults").exists() {
+            item["provider"] = json!("codex");
+            item["model"] = json!("fixture");
+        }
+        self.record("delegate", item.clone());
+        self.tool("mx_delegate", json!({"items":[item]}));
+    }
+
+    fn tool(&mut self, name: &str, arguments: Value) {
+        let id = format!("{}-{name}", self.turn);
+        self.call = Some(id.clone());
+        println!(
+            "{}",
+            json!({"id":id,"method":"item/tool/call","params":{
+            "threadId":self.session,"turnId":self.turn,"callId":id,"tool":name,
+            "arguments":arguments}})
+        );
+    }
+
+    fn result(&mut self, id: &Value, result: &Value) {
+        if id == "approval" {
+            let decision = &result["decision"];
+            self.record("permission", decision.clone());
+            notify(
+                "serverRequest/resolved",
+                json!({"threadId":self.session,"requestId":id}),
+            );
+            self.command(
+                "item/completed",
+                if decision == "accept" {
+                    "completed"
+                } else {
+                    "declined"
+                },
+            );
+            self.finish("completed");
+            return;
+        }
+        let call = self.call.take().unwrap();
+        assert_eq!(id, &call);
+        self.record("tool-result", result.clone());
+        if call.ends_with("mx_deliver") {
+            // One attempt per incoming notice. Never poll or resend on failure.
+            self.record("delivery", result["success"].clone());
+            self.finish("completed");
+            return;
+        }
+        assert_eq!(result["success"], true);
+        if call.ends_with("mx_inspect") {
+            let payload: Value =
+                serde_json::from_str(result["contentItems"][0]["text"].as_str().unwrap()).unwrap();
+            let leaf = payload["agents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|agent| agent["task"] == "leaf" && agent["binding"].is_string())
+                .unwrap();
+            self.tool(
+                "mx_deliver",
+                json!({"binding":leaf["binding"],"text":"Accepted leaf research"}),
+            );
+        } else if call.ends_with("mx_report_status")
+            && self.controls.join("hold-leaf-after-done").exists()
+        {
+            self.record("leaf-held", Value::Null);
+            self.waiting = Some("settle-leaf");
+        } else if call.ends_with("mx_delegate") {
+            self.waiting = Some(if self.text == "delegate" {
+                "finish-main"
+            } else {
+                "finish-scope"
+            });
+        } else if call.ends_with("mx_record_evidence") {
+            let payload: Value =
+                serde_json::from_str(result["contentItems"][0]["text"].as_str().unwrap()).unwrap();
+            self.tool(
+                "mx_report_status",
+                json!({"status":"done","text":"Research complete",
+                "evidence_id":payload["evidence_id"]}),
+            );
+        } else {
+            self.finish("completed");
+        }
+    }
+
+    fn progress(&mut self) {
+        if self.login && self.controls.join("finish-login").exists() {
+            self.login = false;
+            fs::remove_file(self.controls.join("signed-out")).unwrap();
+            notify(
+                "account/login/completed",
+                json!({"loginId":format!("login-{}",process::id()),"success":true}),
+            );
+        }
+        if let Some(marker) = self.waiting
+            && self.controls.join(marker).exists()
+        {
+            self.waiting = None;
+            if marker == "finish-leaf" {
+                self.tool(
+                    "mx_record_evidence",
+                    json!({"summary":"Research complete",
+                    "artifact":"Verified leaf report"}),
+                );
+            } else {
+                self.finish("completed");
+            }
+        }
+    }
+
+    fn finish(&mut self, status: &str) {
+        let mut items = Vec::new();
+        if status == "completed" {
+            let text = format!("Received: {}", self.text);
+            let item =
+                json!({"id":format!("reply-{}",self.turn),"type":"agentMessage","text":text});
+            notify(
+                "item/started",
+                json!({"threadId":self.session,"turnId":self.turn,
+                "item":{"id":item["id"],"type":"agentMessage","text":""}}),
+            );
+            notify(
+                "item/agentMessage/delta",
+                json!({"threadId":self.session,"turnId":self.turn,
+                "itemId":item["id"],"delta":text}),
+            );
+            notify(
+                "item/completed",
+                json!({"threadId":self.session,"turnId":self.turn,"item":item}),
+            );
+            items.push(item);
+        }
+        self.history.insert(
+            0,
+            json!({"id":self.turn,"status":status,"itemsView":"full","items":items}),
+        );
+        fs::write(
+            self.history_path(),
+            serde_json::to_vec(&self.history).unwrap(),
+        )
+        .unwrap();
+        self.record("terminal", json!(status));
+        notify(
+            "turn/completed",
+            json!({"threadId":self.session,"turn":{"id":self.turn,"status":status}}),
+        );
+    }
+}
+
+fn main() {
+    let exe = env::current_exe().unwrap();
+    let root = exe.ancestors().nth(6).unwrap();
+    assert!(exe.starts_with(root.join("artifacts/providers/codex")));
+    let controls = root.parent().unwrap().join(".host-e2e");
+    let metadata = controls.symlink_metadata().unwrap();
+    assert!(metadata.is_dir() && metadata.mode() & 0o777 == 0o700);
+    let pid = process::id();
+    // Kernel releases this even on SIGKILL. The parent never signals a recorded PID.
+    let lease = File::create_new(controls.join(format!("live-{pid}"))).unwrap();
+    lease.lock().unwrap();
+    let mut peer = Peer {
+        cwd: PathBuf::new(),
+        controls,
+        writable: env::args().any(|arg| arg == r#"default_permissions="multplx-workspace-write""#),
+        loaded: false,
+        session: format!("thread{pid}"),
+        turn: format!("turn{pid}"),
+        text: String::new(),
+        login: false,
+        waiting: None,
+        call: None,
+        history: Vec::new(),
+    };
+    let (tx, rx) = mpsc::sync_channel(8);
+    thread::spawn(move || {
+        for line in io::stdin().lock().lines() {
+            if tx
+                .send(serde_json::from_str(&line.unwrap()).unwrap())
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    loop {
+        match rx.recv_timeout(Duration::from_millis(10)) {
+            Ok(request) => peer.handle(request),
+            Err(mpsc::RecvTimeoutError::Timeout) => (),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if peer.loaded && peer.controls.join("observe-shutdown").exists() {
+                    peer.record("stdin-closed", Value::Null);
+                }
+                break;
+            }
+        }
+        peer.progress();
+    }
+}

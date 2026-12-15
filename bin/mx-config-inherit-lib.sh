@@ -5,8 +5,7 @@
 # (e.g. primary config/actor-dispatch.json makes a standing agent use the same dispatch
 # profile rules, primary config/actor-harness=codex makes an agent's children
 # spawn on codex too, primary config/backlog-backend=manual makes that home
-# hand-edit backlog files too, and primary config/herdr-presentation-spaces
-# enables the same default-off Herdr presentation projection). It also pushes
+# hand-edit backlog files too). It also pushes
 # the one primary-authoritative shared maintainer-preference file,
 # data/maintainer-shared.md, into each standing-agent home's data/ as a read-only copy.
 #
@@ -40,7 +39,7 @@ MX_SHARED_MAINTAINER_MODE="444"
 # callers while Rust owns all active behavior.
 # Items are space-separated config-dir-relative paths and must not contain
 # whitespace.
-MX_INHERITABLE_CONFIG="${MX_INHERITABLE_CONFIG:-subagent-dispatch.json subagent-harness standing-agent-harness persistent-subagent-harness actor-dispatch.json actor-harness backlog-backend herdr-presentation-spaces herdr-workspace-layout}"
+MX_INHERITABLE_CONFIG="${MX_INHERITABLE_CONFIG:-subagent-dispatch.json subagent-harness standing-agent-harness persistent-subagent-harness actor-dispatch.json actor-harness backlog-backend}"
 
 mx_inherit_file_mode() {
   if [ "$(uname)" = Darwin ]; then

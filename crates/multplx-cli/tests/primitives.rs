@@ -319,6 +319,7 @@ fn supervisor_and_probe_rendering_match_legacy() {
         ],
     ];
     for environment in environments {
+        let retired = environment.iter().any(|(name, _)| *name == "HERDR_ENV");
         let mut legacy = legacy_bash();
         legacy
             .arg("-c")
@@ -340,17 +341,30 @@ fn supervisor_and_probe_rendering_match_legacy() {
             legacy.env(key, value);
             rust.env(key, value);
         }
-        assert_same(
-            &legacy.output().expect("legacy target"),
-            &rust.output().expect("Rust target"),
-        );
+        let target = rust.output().expect("Rust target");
+        if retired {
+            assert_eq!(target.status.code(), Some(1));
+            assert_eq!(target.stdout, b"broker:0");
+        }
+        assert_same(&legacy.output().expect("legacy target"), &target);
     }
 
     for tool in ["tmux", "cmux", "herdr"] {
         let legacy = shell(&format!(
-            ". \"$ROOT/bin/mx-probe-lib.sh\"; mx_probe_install_cmd '{tool}' 2>/dev/null || mx_probe_manual_install_url '{tool}'"
+            ". \"$ROOT/bin/mx-probe-lib.sh\"; mx_probe_install_cmd '{tool}'"
         ));
-        assert_same(&legacy, &rust(&["probe-install", tool]));
+        let probe = rust(&["probe-install", tool]);
+        if tool == "herdr" {
+            assert!(!probe.status.success() && probe.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&probe.stderr).contains("unknown tool"));
+            assert_eq!(legacy.status.code(), Some(1));
+            assert!(legacy.stdout.is_empty() && legacy.stderr.is_empty());
+            let guidance =
+                shell(r#". "$ROOT/bin/mx-probe-lib.sh"; declare -F mx_probe_manual_install_url"#);
+            assert!(!guidance.status.success() && guidance.stdout.is_empty());
+        } else {
+            assert_same(&legacy, &probe);
+        }
     }
 }
 

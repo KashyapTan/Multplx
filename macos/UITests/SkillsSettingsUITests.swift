@@ -3,9 +3,9 @@ import XCTest
 
 extension MultplxUITests {
     @MainActor @objc
-    func testSkillsFilterPersistChoicesAndImportWithoutOverwriting() throws {
-        let root = try settingsRoot("skills")
-        let app = try launchSettings("skills")
+    func testSkillsFilterPersistChoicesAndImportWithoutOverwriting() async throws {
+        let root = try settingsRoot()
+        let app = try await launch(profile: "settings")
         let window = app.windows["Multplx"]
         let sheet = window.sheets.firstMatch
         let search = sheet.textFields["skills-search"]
@@ -40,14 +40,15 @@ extension MultplxUITests {
 
         XCTAssertTrue(window.waitForExistence(timeout: 20))
         openSkills()
-        find("qa-shared")
-        let row = matching("skills-row-global-qa-shared-").firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        app.buttons["skills-add"].click()
+        try chooseSettingsItem("Original", in: root + "/imports", app: app)
+        find("aaa-invoice")
+        let row = matching("skills-row-custom-aaa-invoice-").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.click()
         XCTAssertEqual(row.value as? String, "Expanded")
-        XCTAssertTrue(sheet.staticTexts["Discovered in ~/.agents/skills."].waitForExistence(timeout: 5))
         filter("skills-availability", by: "Enabled")
-        let toggle = matching("skills-toggle-global-qa-shared-").firstMatch
+        let toggle = matching("skills-toggle-custom-aaa-invoice-").firstMatch
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         toggle.click()
         XCTAssertTrue(empty.waitForExistence(timeout: 8))
@@ -56,7 +57,7 @@ extension MultplxUITests {
         sheet.buttons["Done"].click()
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
         openSkills()
-        find("qa-shared")
+        find("aaa-invoice")
         filter("skills-availability", by: "Disabled")
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         toggle.click()
@@ -64,42 +65,28 @@ extension MultplxUITests {
         filter("skills-availability", by: "Enabled")
         XCTAssertTrue(row.waitForExistence(timeout: 5))
 
-        find("qa-receipts")
-        filter("skills-source", by: "Project")
-        let namesakes = matching("skills-row-project-qa-receipts-")
-        let both = XCTNSPredicateExpectation(predicate: NSPredicate(format: "count == 2"), object: namesakes)
-        XCTAssertEqual(XCTWaiter.wait(for: [both], timeout: 5), .completed)
-        let labels = namesakes.allElementsBoundByIndex.map(\.label)
-        XCTAssertEqual(Set(labels).count, 2)
-        XCTAssertTrue(labels.allSatisfy { $0.contains("Storefront · ") && !$0.contains(root) })
-
-        find("qaeast")
-        let east = namesakes.firstMatch
-        XCTAssertTrue(east.waitForExistence(timeout: 5))
-        let eastLabel = east.label
-        east.click()
-        prepareClipboard()
-        let copy = sheet.buttons.matching(NSPredicate(format: "label ENDSWITH %@", " checkout path")).firstMatch
-        XCTAssertTrue(copy.waitForExistence(timeout: 5))
-        copy.click()
-        XCTAssertEqual(NSPasteboard.general.string(forType: .string), root + "/qaeast/Storefront")
-        matching("skills-toggle-project-qa-receipts-").firstMatch.click()
-        XCTAssertTrue(empty.waitForExistence(timeout: 8))
-        find("qa-receipts")
-        XCTAssertTrue(namesakes.firstMatch.waitForExistence(timeout: 5))
-        XCTAssertEqual(namesakes.count, 1)
-        XCTAssertNotEqual(namesakes.firstMatch.label, eastLabel)
-
+        let importedID = row.identifier
         app.buttons["skills-add"].click()
-        chooseSettingsItem("Original", in: root + "/imports", app: app)
-        let imported = matching("skills-row-custom-aaa-invoice-").firstMatch
-        XCTAssertTrue(imported.waitForExistence(timeout: 10))
-        app.buttons["skills-add"].click()
-        chooseSettingsItem("Conflict", in: root + "/imports", app: app)
+        try chooseSettingsItem("Conflict", in: root + "/imports", app: app)
         let error = sheet.descendants(matching: .any).matching(identifier: "skills-error").firstMatch
         XCTAssertTrue(error.waitForExistence(timeout: 8))
-        XCTAssertTrue(error.label.contains("without overwriting an existing skill"))
-        XCTAssertTrue(imported.exists)
+        XCTAssertFalse(error.label.isEmpty)
+        // A failed write invalidates the catalog. Read back the saved copy before trusting it.
+        XCTAssertFalse(sheet.buttons["skills-add"].isEnabled)
+        sheet.buttons["skills-refresh"].click()
+        let imported = sheet.descendants(matching: .any).matching(identifier: importedID).firstMatch
+        XCTAssertTrue(imported.waitForExistence(timeout: 8))
+        XCTAssertFalse(error.exists)
+        XCTAssertEqual(matching("skills-row-custom-aaa-invoice-").count, 1)
+        XCTAssertTrue(imported.label.contains("Enabled."))
+        imported.click()
+        XCTAssertEqual(imported.value as? String, "Expanded")
+        func description(_ text: String) -> XCUIElement {
+            let match = NSPredicate(format: "label == %@ OR value == %@", text, text)
+            return sheet.descendants(matching: .any).matching(match).firstMatch
+        }
+        XCTAssertTrue(description("Record the invoice.").waitForExistence(timeout: 5))
+        XCTAssertFalse(description("Replace the invoice.").exists)
         sheet.buttons["Done"].click()
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
     }

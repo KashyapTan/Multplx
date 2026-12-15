@@ -1,0 +1,175 @@
+//! Check the compiled digest against the private catalog and packaged sources.
+use multplx_core::skills::Catalog;
+use multplx_domain::workflow::{self, StageType};
+use multplx_host::{protocol::Snapshot, tools};
+use serde_json::{Value, json};
+use std::{collections::BTreeSet, fs, os::unix::fs::PermissionsExt, path::Path};
+
+const RUNTIME: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../macos/Runtime");
+const CONTRACT: &str = include_str!("../../../macos/Runtime/AGENTS.md");
+
+fn inspected_files(path: &Path) -> usize {
+    let meta = fs::symlink_metadata(path).unwrap();
+    if meta.is_dir() {
+        return fs::read_dir(path)
+            .unwrap()
+            .map(|p| inspected_files(&p.unwrap().path()))
+            .sum();
+    }
+    assert!(
+        meta.is_file() && meta.permissions().mode() & 0o111 == 0,
+        "{path:?}"
+    );
+    assert_eq!(path.extension().unwrap(), "md");
+    let text = fs::read_to_string(path).unwrap().to_lowercase();
+    for retired in [
+        "mx ",
+        "bin/",
+        "mx-",
+        "multplx --",
+        "sessionstart",
+        "hook",
+        "terminal",
+        "homebrew",
+        "tmux",
+        "cmux",
+        "herdr",
+        "shell",
+        "mx_home",
+        "/users/",
+        "$home",
+        "#!/",
+        "watcher",
+        ".status",
+        "auto-approve",
+    ] {
+        assert!(!text.contains(retired), "{path:?} contains {retired}");
+    }
+    1
+}
+
+#[test]
+fn private_payload_is_data_only_with_valid_workflows() {
+    let root = Path::new(RUNTIME);
+    assert_eq!(inspected_files(root), 8);
+    for name in ["new-feature", "upstream-sync"] {
+        let file = root.join("workflows").join(format!("{name}.workflow.md"));
+        let definition = workflow::parse(&file).unwrap();
+        assert_eq!(definition.workflow_version, 2);
+        assert_eq!(definition.name, name);
+        assert!(
+            definition
+                .stages
+                .iter()
+                .all(|s| s.kind != StageType::Command && s.run.is_none())
+        );
+        assert!(
+            definition
+                .stages
+                .iter()
+                .any(|s| s.kind == StageType::Interactive)
+        );
+        assert!(
+            definition
+                .stages
+                .iter()
+                .any(|s| s.fresh_session == Some(true))
+        );
+    }
+}
+
+fn starting(role: &str) -> Snapshot {
+    let agent = |id: &str, role: &str, parent: Option<&str>| {
+        json!({
+            "target": {"home_id":format!("home-{id}"),"owner_id":"test-owner","epoch":1,
+                "conversation_id":id,"task_id":id,"attempt_id":"attempt","generation":2,
+                "revision":3,"execution_id":"private-execution"},
+            "name":id,"parent_id":parent,"role":role,"provider":"codex","state":"starting"
+        })
+    };
+    let mut agents = vec![agent("main", "orchestrator", None)];
+    if role != "orchestrator" {
+        agents.push(agent("worker", role, Some("main")));
+    }
+    serde_json::from_value(json!({
+        "owner_id":"test-owner","home_id":"home-main","cursor":1,"service":"foreground",
+        "read_only":false,"observed_at_ms":1,"agents":agents
+    }))
+    .unwrap()
+}
+
+fn tool_names(text: &str) -> BTreeSet<&str> {
+    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|s| s.starts_with("mx_"))
+        .collect()
+}
+
+#[test]
+fn every_role_receives_one_private_contract_and_only_available_actions() {
+    let home = tempfile::tempdir().unwrap();
+    let root = Path::new(RUNTIME).canonicalize().unwrap();
+    let catalog = Catalog::private(&root, home.path(), &[], &[]).unwrap();
+    assert!(catalog.warnings.is_empty(), "{:?}", catalog.warnings);
+    assert_eq!(catalog.skills.len(), 5);
+    for role in [
+        "orchestrator",
+        "coordinator",
+        "sub-orchestrator",
+        "researcher",
+        "reviewer",
+        "implementer",
+    ] {
+        let snapshot = starting(role);
+        let actor = &snapshot.agents.last().unwrap().target;
+        let startup = tools::instructions(&snapshot, actor, "Accepted scope").unwrap();
+        assert_eq!(startup.matches(CONTRACT).count(), 1);
+        assert!(startup.contains("Only humans merge"));
+        assert!(!startup.contains("private-execution"));
+        let (directions, data) = startup.rsplit_once('\n').unwrap();
+        let digest: Value = serde_json::from_str(data).unwrap();
+        assert_eq!(digest["brief"], "Accepted scope");
+        assert_eq!(digest["context"]["role"], role);
+        assert_eq!(digest["context"]["revision"], 3);
+        let mut guidance = String::from(directions);
+        for row in &catalog.skills {
+            assert!(row.available && row.enabled && !row.explicit_only);
+            assert_eq!(row.source, "builtin");
+            assert_eq!(
+                row.path
+                    .parent()
+                    .unwrap()
+                    .file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap(),
+                row.name
+            );
+            if role == "orchestrator" && row.name == "task-delivery" {
+                continue;
+            }
+            let source = fs::read_to_string(&row.path).unwrap();
+            let (_, body) = source.split_once("\n---\n").unwrap();
+            guidance.push_str(body);
+        }
+        let inventory = tools::schemas(role);
+        let names = inventory
+            .iter()
+            .map(|v| v["name"].as_str().unwrap())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(tool_names(&guidance), names, "{role}");
+        assert_eq!(tool_names(data), names, "{role}");
+    }
+}
+
+#[test]
+fn recovery_requires_a_current_assignment_and_owner() {
+    let mut snapshot = starting("reviewer");
+    let old = snapshot.agents[1].target.clone();
+    snapshot.agents[1].target.revision += 1;
+    assert!(tools::instructions(&snapshot, &old, "stale brief").is_err());
+    let current = &snapshot.agents[1].target;
+    let digest = tools::instructions(&snapshot, current, "revised scope").unwrap();
+    assert!(digest.contains("revised scope"));
+    snapshot.read_only = true;
+    assert!(tools::instructions(&snapshot, current, "revised scope").is_err());
+}

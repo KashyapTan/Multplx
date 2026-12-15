@@ -10,13 +10,9 @@
 #   E2E TOPOLOGY (per backend, skipped when its tool is absent): the anti-
 #   regression for the pane split/shrink - entering AND exiting away mode leaves
 #   the maintainer's active tab topology UNCHANGED, because the daemon lands in a
-#   NON-VISIBLE separate terminal (a herdr dedicated workspace, a detached tmux
-#   session), never a split of the maintainer's pane. The herdr path runs on a
-#   throwaway, NEVER-default HERDR_SESSION and asserts the default session is
-#   byte-identical via the mx-herdr-lab.sh system-state tripwire; the tmux path
-#   uses uniquely-named throwaway sessions killed by exact name. A harmless
-#   sleeper replaces the real daemon (MX_AFK_LAUNCH_ENTRY) so the test observes
-#   only the terminal lifecycle.
+#   separate detached tmux session. The test uses throwaway sessions killed
+#   by exact name. A harmless sleeper replaces the real daemon so the test
+#   observes only the terminal lifecycle.
 set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -30,6 +26,11 @@ pass() { printf 'ok - %s\n' "$1"; }
 SLEEPER=$(mktemp "${TMPDIR:-/tmp}/mx-afk-sleeper.XXXXXX")
 printf '#!/usr/bin/env bash\nexec sleep 600\n' > "$SLEEPER"
 chmod +x "$SLEEPER"
+# Keep all real session operations, including subprocess cleanup, on a
+# disposable server even if the caller already has an active session.
+unset TMUX TMUX_PANE
+TMUX_TMPDIR=$(mktemp -d /tmp/mx-afk-sockets.XXXXXX) || exit 1
+export TMUX_TMPDIR
 TRACK_TMUX_SESSIONS=""
 GLOBAL_CLEANUP() {
   rm -f "$SLEEPER" 2>/dev/null || true
@@ -37,6 +38,7 @@ GLOBAL_CLEANUP() {
   for s in $TRACK_TMUX_SESSIONS; do
     tmux kill-session -t "$s" 2>/dev/null || true
   done
+  rm -rf "$TMUX_TMPDIR"
 }
 trap GLOBAL_CLEANUP EXIT
 
@@ -264,90 +266,36 @@ unit_signal_exits_with_lock_cleanup() {
   rm -rf "$st"
 }
 
-unit_herdr_partial_create_recovery() {
-  local st recorded
-  st=$(mktemp -d "${TMPDIR:-/tmp}/mx-afk-herdr-partial.XXXXXX")
-  recorded="$st/recorded"
-  MX_HOME="$st" MX_STATE_OVERRIDE="$st/state" MX_AFK_LAUNCH_ENTRY=/bin/true \
-    MX_AFK_LAUNCH_LABEL=afk-exact-label RECORDED="$recorded" bash -c '
-    . "$1"
-    mx_backend_source() { return 0; }
-    mx_backend_herdr_server_ensure() { return 0; }
-    mx_backend_herdr_cli() {
-      if [ "$2 $3" = "workspace create" ]; then
-        printf %s '\''truncated'\''
-        return 1
-      elif [ "$2 $3" = "workspace list" ]; then
-        printf %s '\''{"result":{"workspaces":[{"workspace_id":"ws-partial","label":"afk-exact-label"}]}}'\''
-      else
-        printf %s '\''{"result":{"panes":[{"pane_id":"pane-exact"}]}}'\''
-      fi
-    }
-    mx_afk_launch_record_write() { printf "%s:%s:%s" "$1" "$2" "$3" > "$RECORDED"; }
-    mx_afk_launch_create_herdr lab:maintainer herdr
-  ' _ "$LAUNCH"
-  if [ "$(cat "$recorded" 2>/dev/null || true)" = "herdr:lab:pane-exact:ws-partial" ]; then
-    pass "herdr create: malformed response recovers durable exact ownership"
-  else
-    fail "herdr create: malformed response left terminal ownership unknown"
-  fi
+# Exercise the actual Rust owner. An unsupported terminal record cannot
+# authorize fallback cleanup, and a failed close needs durable evidence.
+unit_retains_unknown_or_unconfirmed_terminal() {
+  local st backend record
+  st=$(mktemp -d "${TMPDIR:-/tmp}/mx-afk-owned.XXXXXX")
+  mkdir -p "$st/state" "$st/bin"
+  record="$st/state/.afk-daemon-terminal"
+  cat > "$st/bin/tmux" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$MX_HOME/probes"
+exit 1
+SH
+  chmod +x "$st/bin/tmux"
+  for backend in unsupported tmux; do
+    : > "$st/state/.afk"
+    printf '%s\tfixture-exact\towned\n' "$backend" > "$record"
+    cp "$record" "$st/before"
+    if PATH="$st/bin:$PATH" MX_HOME="$st" MX_STATE_OVERRIDE="$st/state" "$LAUNCH" stop >"$st/out" 2>&1; then
+      fail "$backend stop claimed success without confirmed absence"
+    fi
+    cmp -s "$record" "$st/before" || fail "$backend stop discarded exact identity"
+    if [ "$backend" = unsupported ]; then
+      [ ! -e "$st/probes" ] && [ -f "$st/state/.afk" ] || fail 'unsupported record triggered fallback cleanup'
+    else
+      grep -Fxq 'kill-session -t fixture-exact' "$st/probes" || fail 'missing exact stop attempt'
+      grep -Fxq 'has-session -t fixture-exact' "$st/probes" || fail 'missing exact absence probe'
+    fi
+  done
   rm -rf "$st"
-}
-
-unit_herdr_error_with_exact_ids_closes_exact() {
-  local st
-  st=$(mktemp -d "${TMPDIR:-/tmp}/mx-afk-herdr-error-exact.XXXXXX")
-  MX_HOME="$st" MX_STATE_OVERRIDE="$st/state" bash -c '
-    . "$1"
-    mx_backend_source() { return 0; }
-    mx_backend_herdr_server_ensure() { return 0; }
-    mx_backend_herdr_cli() {
-      if [ "$2 $3" = "workspace create" ]; then
-        printf %s '\''{"result":{"workspace":{"workspace_id":"ws-exact"},"root_pane":{"pane_id":"pane-exact"}}}'\''
-        return 1
-      elif [ "$2 $3" = "pane get" ]; then
-        printf %s '\''{"error":{"code":"transport_error"}}'\''
-        return 2
-      fi
-      return 2
-    }
-    ! mx_afk_launch_create_herdr lab:maintainer herdr
-  ' _ "$LAUNCH"
-  if [ "$(cut -f2 "$st/state/.afk-daemon-terminal" 2>/dev/null || true)" = "lab:pane-exact" ]; then
-    pass "herdr create error: unconfirmed exact id is persisted for reconciliation"
-  else
-    fail "herdr create error: unconfirmed exact cleanup id was discarded"
-  fi
-  rm -rf "$st"
-}
-
-unit_herdr_run_failure_preserves_unconfirmed_record() {
-  local st
-  st=$(mktemp -d "${TMPDIR:-/tmp}/mx-afk-herdr-run-fail.XXXXXX")
-  MX_HOME="$st" MX_STATE_OVERRIDE="$st/state" bash -c '
-    . "$1"
-    mx_backend_source() { return 0; }
-    mx_backend_herdr_server_ensure() { return 0; }
-    mx_backend_herdr_cli() {
-      if [ "$2 $3" = "workspace create" ]; then
-        printf %s '\''{"result":{"workspace":{"workspace_id":"ws-exact"},"root_pane":{"pane_id":"pane-exact"}}}'\''
-        return 0
-      elif [ "$2 $3" = "pane run" ]; then
-        return 1
-      elif [ "$2 $3" = "pane get" ]; then
-        printf %s '\''{"error":{"code":"transport_error"}}'\''
-        return 2
-      fi
-      return 2
-    }
-    ! mx_afk_launch_create_herdr lab:maintainer herdr
-  ' _ "$LAUNCH"
-  if [ "$(cut -f2 "$st/state/.afk-daemon-terminal" 2>/dev/null || true)" = "lab:pane-exact" ]; then
-    pass "herdr run failure: unconfirmed exact id remains reconcilable"
-  else
-    fail "herdr run failure: unconfirmed exact id was discarded"
-  fi
-  rm -rf "$st"
+  pass 'unsupported and unconfirmed terminals preserve ownership for reconciliation'
 }
 
 unit_record_failure_closes_terminal() {
@@ -766,75 +714,6 @@ unit_flag_write_failure_aborts() {
 }
 
 # ---------------------------------------------------------------------------
-# E2E herdr: topology invariant.
-# ---------------------------------------------------------------------------
-e2e_herdr() {
-  command -v herdr >/dev/null 2>&1 || { echo "skip: herdr not found (herdr e2e)"; return 0; }
-  command -v jq >/dev/null 2>&1 || { echo "skip: jq not found (herdr e2e)"; return 0; }
-  # shellcheck source=tests/herdr-test-safety.sh
-  . "$ROOT/tests/herdr-test-safety.sh"
-  # shellcheck source=/dev/null
-  . "$ROOT/bin/mx-backend.sh"
-
-  local SESSION home_tmp cap_ws cap_tab cap_pane target
-  local before during after ws_before ws_during ws_after out dtgt dtab
-  SESSION="mx-lab-afk-launch-e2e-$$"
-  export HERDR_SESSION="$SESSION"
-  home_tmp=$(mktemp -d "${TMPDIR:-/tmp}/mx-afk-e2e-home.XXXXXX")
-  E2E_HERDR_CLEANUP() {
-    MX_HOME="$home_tmp" MX_STATE_OVERRIDE="$home_tmp/state" \
-      MX_SUPERVISOR_TARGET="$target" MX_SUPERVISOR_BACKEND=herdr "$LAUNCH" stop >/dev/null 2>&1 || true
-    herdr_safe_stop_and_delete "$SESSION" >/dev/null 2>&1 || true
-    rm -rf "$home_tmp" 2>/dev/null || true
-  }
-  mx_herdr_lab_prepare "$SESSION" || { fail "herdr e2e: could not prepare isolated lab session"; return 0; }
-  mx_backend_source herdr || { E2E_HERDR_CLEANUP; fail "herdr e2e: mx_backend_source herdr failed"; return 0; }
-  mx_backend_herdr_server_ensure "$SESSION" || { E2E_HERDR_CLEANUP; fail "herdr e2e: lab server did not start"; return 0; }
-
-  out=$(mx_backend_herdr_cli "$SESSION" workspace create --cwd "$ROOT" --label maintainer --no-focus 2>/dev/null)
-  cap_ws=$(printf '%s' "$out" | jq -r '.result.workspace.workspace_id // empty')
-  cap_tab=$(printf '%s' "$out" | jq -r '.result.tab.tab_id // empty')
-  cap_pane=$(printf '%s' "$out" | jq -r '.result.root_pane.pane_id // empty')
-  if [ -z "$cap_ws" ] || [ -z "$cap_pane" ]; then E2E_HERDR_CLEANUP; fail "herdr e2e: could not create maintainer workspace"; return 0; fi
-  target="$SESSION:$cap_pane"
-  before=$(mx_backend_herdr_cli "$SESSION" pane list --workspace "$cap_ws" 2>/dev/null | jq --arg t "$cap_tab" '[.result.panes[]?|select(.tab_id==$t)]|length')
-  ws_before=$(mx_backend_herdr_cli "$SESSION" workspace list 2>/dev/null | jq '[.result.workspaces[]?]|length')
-
-  MX_HOME="$home_tmp" MX_STATE_OVERRIDE="$home_tmp/state" \
-    MX_SUPERVISOR_TARGET="$target" MX_SUPERVISOR_BACKEND=herdr MX_AFK_LAUNCH_ENTRY="$SLEEPER" \
-    "$LAUNCH" start >/dev/null 2>&1
-
-  during=$(mx_backend_herdr_cli "$SESSION" pane list --workspace "$cap_ws" 2>/dev/null | jq --arg t "$cap_tab" '[.result.panes[]?|select(.tab_id==$t)]|length')
-  ws_during=$(mx_backend_herdr_cli "$SESSION" workspace list 2>/dev/null | jq '[.result.workspaces[]?]|length')
-  dtgt=$(cut -f2 "$home_tmp/state/.afk-daemon-terminal" 2>/dev/null || true)
-  dtab=$(mx_backend_herdr_cli "$SESSION" pane get "${dtgt#*:}" 2>/dev/null | jq -r '.result.pane.tab_id // empty')
-
-  if [ "$before" = "$during" ]; then pass "herdr e2e: maintainer tab pane count unchanged after start (no split)"; else fail "herdr e2e: maintainer tab pane count changed ($before -> $during)"; fi
-  if [ "$ws_during" -gt "$ws_before" ]; then pass "herdr e2e: daemon launched in a separate non-visible workspace"; else fail "herdr e2e: no separate daemon workspace created"; fi
-  if [ -n "$dtab" ] && [ "$dtab" != "$cap_tab" ]; then pass "herdr e2e: daemon pane is NOT in the maintainer's tab"; else fail "herdr e2e: daemon pane shares the maintainer tab ($dtab)"; fi
-  case "$dtgt" in "$SESSION":*) pass "herdr e2e: daemon terminal scoped to the lab session" ;; *) fail "herdr e2e: daemon terminal not in the lab session ($dtgt)" ;; esac
-
-  local stop_status=0
-  MX_HOME="$home_tmp" MX_STATE_OVERRIDE="$home_tmp/state" \
-    MX_SUPERVISOR_TARGET="$target" MX_SUPERVISOR_BACKEND=herdr "$LAUNCH" stop \
-    >"$home_tmp/stop.stdout" 2>"$home_tmp/stop.stderr" || stop_status=$?
-
-  after=$(mx_backend_herdr_cli "$SESSION" pane list --workspace "$cap_ws" 2>/dev/null | jq --arg t "$cap_tab" '[.result.panes[]?|select(.tab_id==$t)]|length')
-  ws_after=$(mx_backend_herdr_cli "$SESSION" workspace list 2>/dev/null | jq '[.result.workspaces[]?]|length')
-  if [ "$after" = "$before" ]; then pass "herdr e2e: maintainer tab pane count restored after stop"; else fail "herdr e2e: maintainer tab pane count not restored ($before -> $after)"; fi
-  if [ "$ws_after" = "$ws_before" ]; then pass "herdr e2e: daemon workspace removed by exact id on stop"; else fail "herdr e2e: daemon workspace leaked ($ws_before -> $ws_after)"; fi
-  if [ "$stop_status" -eq 0 ] \
-    && [ ! -e "$home_tmp/state/.afk-daemon-terminal" ] \
-    && [ ! -e "$home_tmp/state/.afk" ]; then
-    pass "herdr e2e: record + .afk cleared on stop"
-  else
-    fail "herdr e2e: stop=$stop_status record=$([ -e "$home_tmp/state/.afk-daemon-terminal" ] && echo present || echo absent) afk=$([ -e "$home_tmp/state/.afk" ] && echo present || echo absent): $(cat "$home_tmp/stop.stderr" 2>/dev/null); probe=$(herdr pane get "${dtgt#*:}" --session "$SESSION" 2>&1)"
-  fi
-
-  E2E_HERDR_CLEANUP
-}
-
-# ---------------------------------------------------------------------------
 # E2E tmux: topology invariant (maintainer window untouched; daemon in a separate
 # detached session).
 # ---------------------------------------------------------------------------
@@ -878,8 +757,8 @@ unit_failed_start_rolls_back_state
 unit_concurrent_start_serialized
 unit_native_lifecycle
 unit_stop_validates_before_signal
+unit_retains_unknown_or_unconfirmed_terminal
 unit_flag_write_failure_aborts
-e2e_herdr
 e2e_tmux
 
 [ "$FAILED" -eq 0 ] || exit 1

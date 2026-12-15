@@ -2,74 +2,7 @@ import SwiftUI
 import Testing
 @testable import Multplx
 
-extension NativeSessionTests {
-    @Test @MainActor func mountedComposerCompletesProviderCommandsAndRetriesFailedSubmissions() async throws {
-        var executed: [String] = []
-        var discoveries: Set<String> = []
-        let slash = ComposerSlashContext(provider: .codex, capabilities: {
-            discoveries.insert("native")
-            return NativeSlashCapabilities(sessionID: "fixture", version: nil, commands: [
-                SlashSuggestion(name: "inspect", detail: "Inspect a file", inputHint: "path"),
-                SlashSuggestion(name: "status")
-            ])
-        }, consoleCommands: {
-            discoveries.insert("console")
-            return [SlashSuggestion(name: "status", consoleOnly: true), SlashSuggestion(name: "resume", consoleOnly: true)]
-        }, terminalSuggestions: false, sourceID: UUID()) { invocation in
-            executed.append(invocation.text)
-            if executed.count == 1 { throw ChatFailure.unavailable("Fixture rejected command") }
-            return .completed()
-        }
-        var hasDraft = false
-        let view = HostedView(MessageComposer(
-            placeholder: "Send", editorID: "commands", focusOnAppear: true, slash: slash,
-            layout: .primary(nil), onDraftStateChanged: { hasDraft = $0 }
-        ) { _, _ in Issue.record("Slash commands must never be delivered as chat messages") },
-        width: 500, height: 340)
-        defer { view.close() }
-        func field() -> NSTextView? {
-            view.views(NSTextView.self).first { $0.accessibilityIdentifier() == "commands" }
-        }
-        try await view.wait(for: "composer focus") { field() != nil && view.window.firstResponder === field() }
-        let editor = try #require(field())
-        func enter(_ value: String) {
-            editor.insertText(value, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
-        }
-        func menu() -> NSScrollView? {
-            view.views(NSScrollView.self).first { $0 !== editor.enclosingScrollView }
-        }
-        func command(_ selector: Selector) throws {
-            let handled = editor.delegate?.textView?(editor, doCommandBy: selector)
-            try #require(handled == true)
-        }
-        enter("/")
-        try await view.wait(for: "merged suggestions") {
-            discoveries.count == 2 && hasDraft && menu()?.frame.height == 3 * 26
-        }
-        try command(#selector(NSResponder.moveUp(_:)))
-        try command(#selector(NSResponder.insertTab(_:)))
-        try await view.wait(for: "provider console completion") { editor.string == "/resume" }
-        try command(#selector(NSResponder.cancelOperation(_:)))
-        try await view.wait(for: "dismissed commands") { menu() == nil }
-        #expect(editor.string == "/resume")
-        #expect(executed.isEmpty)
-
-        enter("/ins")
-        try await view.wait(for: "one matching command") { menu()?.frame.height == 26 }
-        try command(#selector(NSResponder.moveDown(_:)))
-        try command(#selector(NSResponder.insertNewline(_:)))
-        try await view.wait(for: "argument placeholder") { editor.string == "/inspect " }
-        #expect(executed.isEmpty)
-        enter("/inspect two words")
-        try command(#selector(NSResponder.insertNewline(_:)))
-        try await view.wait(for: "rejected command") { executed.count == 1 && editor.isEditable }
-        #expect(editor.string == "/inspect two words")
-        #expect(hasDraft)
-        try command(#selector(NSResponder.insertNewline(_:)))
-        try await view.wait(for: "completed command") { editor.string.isEmpty && !hasDraft }
-        #expect(executed == ["/inspect two words", "/inspect two words"])
-    }
-
+struct ComposerInteractionTests {
     @Test @MainActor func mountedComposerIgnoresInvalidInputAndRejectsRepeatReturnDuringDelivery() async throws {
         var delivered: [String] = []
         var busy: [Bool] = []

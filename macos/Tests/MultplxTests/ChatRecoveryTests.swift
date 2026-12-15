@@ -1,0 +1,148 @@
+import Foundation
+import Testing
+@testable import Multplx
+
+@MainActor @Suite struct ChatRecoveryTests {
+    private func previous(_ agent: NativeAgent, status: String = "uncertain") -> NativeQuestion {
+        let current = agent.target
+        let target = NativeTarget(homeID: current.homeID, ownerID: "previous-owner", epoch: 0,
+            conversationID: current.conversationID, taskID: current.taskID, attemptID: current.attemptID,
+            generation: current.generation, revision: current.revision, executionID: current.executionID,
+            sessionID: current.sessionID, turnID: current.turnID)
+        return NativeQuestion(id: "permission", target: target, kind: "permission", text: "Review file change", status: status)
+    }
+
+    @Test func unresolvedRequestsAreScopedHistoryAndNeverAuthorize() async throws {
+        let main = ChatFixture.agent()
+        let worker = ChatFixture.agent("worker", state: "uncertain")
+        let original = previous(worker)
+        let oldBrief = previous(ChatFixture.agent("worker", revision: 1))
+        let pending = previous(worker, status: "pending")
+        let (chat, peer) = try await ChatFixture.open(ChatFixture.projection(
+            [main, worker], questions: [original, pending, oldBrief, previous(ChatFixture.agent("other"))]))
+        #expect(chat.questions(for: worker) == [original])
+        #expect(chat.questions(for: main).isEmpty)
+        #expect(chat.pendingPrompts.isEmpty)
+        #expect(!chat.canManageQueue(worker.target))
+        #expect(chat.canReconcile(worker.target))
+        await #expect(throws: NativeHostError.self) { try await chat.decide(original, allow: true) }
+        await #expect(throws: NativeHostError.self) { try await chat.decide(pending, allow: true) }
+        await #expect(throws: NativeHostError.self) { try await chat.reconcile(original.target) }
+        await #expect(throws: NativeHostError.self) { try await chat.reconcile(main.target) }
+        await chat.refresh()
+        #expect(await peer.writes.isEmpty)
+    }
+
+    @Test(arguments: [true, false])
+    func recoveryOnlyClosesTheCurrentExecutionAndKeepsDraftAndEdit(submitted: Bool) async throws {
+        var interrupted = ChatFixture.agent(state: "uncertain")
+        let held = NativeQueueItem(id: "slot@2", text: "Original", held: true)
+        interrupted.queue = [held, .init(id: "later@0", text: "Later", held: false)]
+        let original = previous(interrupted)
+        let worker = ChatFixture.agent("independent")
+        let peer = ChatPeer(ChatFixture.projection([interrupted, worker], questions: [original]))
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let chat = ChatController()
+        chat.bind(host: NativeHostStore(home: folder.appending(path: "Workspace"), transport: peer))
+        await chat.refresh()
+        let drafts = chat.drafts.drafts(for: interrupted.target)
+        drafts.draft.text = "Unsent"
+        drafts.beginEditing(held)
+        drafts.current.text = "Edited locally"
+
+        let next = NativeTarget(homeID: "main", ownerID: "owner", epoch: 1, conversationID: "main",
+            taskID: "main", attemptID: submitted ? "successor" : "a", generation: submitted ? 4 : 3,
+            revision: 2, executionID: "recovered-1",
+            sessionID: nil, turnID: nil)
+        var recovered = NativeAgent(target: next, name: "Main", role: "orchestrator", provider: "codex", state: "interrupted")
+        recovered.paused = true
+        recovered.queue = interrupted.queue
+        recovered.messages = [.init(id: "prior", role: "system", text: original.text, status: "uncertain")]
+        await peer.afterWrite(ChatFixture.projection([recovered, worker]))
+        try await chat.reconcile(interrupted.target)
+        #expect(chat.main?.queue == interrupted.queue)
+        #expect(chat.main?.canResumeQueue == true)
+        #expect(!chat.canSend(recovered))
+        #expect(chat.drafts.drafts(for: next).draft.text == "Unsent")
+        #expect(chat.drafts.drafts(for: next).edit?.text == "Edited locally")
+        #expect(chat.questions(for: recovered).isEmpty)
+        #expect(chat.displayedAgent(for: interrupted.target)?.target == next)
+        let reopened = ChatDraftShelf()
+        reopened.bind(home: folder.appending(path: "Workspace"))
+        #expect(reopened.drafts(for: next).draft.text == "Unsent")
+        #expect(reopened.drafts(for: next).edit?.text == "Edited locally")
+        let row = try #require(chat.messages.first)
+        #expect(row.role == .recovery)
+        #expect(row.text == original.text)
+        #expect(ChatReplay.unavailableReason(for: row) != nil)
+        await #expect(throws: NativeHostError.self) { try await chat.reconcile(interrupted.target) }
+        let writes = await peer.writes
+        #expect(writes.map(\.op) == ["reconcile"])
+        #expect(writes.first?.target == interrupted.target)
+        #expect(writes.first?.allow == nil && writes.first?.text == nil && writes.first?.questionID == nil)
+    }
+
+    @Test func readOnlyAndArchivedRecoveryAreUnavailable() async throws {
+        var agent = ChatFixture.agent(state: "uncertain")
+        for readOnly in [true, false] {
+            agent.archived = !readOnly
+            let (chat, peer) = try await ChatFixture.open(ChatFixture.projection([agent], readOnly: readOnly))
+            #expect(!chat.canReconcile(agent.target))
+            await #expect(throws: NativeHostError.self) { try await chat.reconcile(agent.target) }
+            #expect(await peer.writes.isEmpty)
+        }
+    }
+
+    @Test func noRecoveryClaimFromSavedReceiptAloneOrLostResponse() async throws {
+        let main = ChatFixture.agent(state: "uncertain")
+        for lost in [false, true] {
+            let (chat, peer) = try await ChatFixture.open(ChatFixture.projection([main], questions: [previous(main)]))
+            if lost { await peer.loseReply() }
+            await #expect(throws: ChatFailure.self) { try await chat.reconcile(main.target) }
+            await chat.refresh()
+            #expect(chat.main?.state == "uncertain")
+            #expect(chat.questions(for: main).count == 1)
+            #expect(chat.outcome(for: main)?.contains("unconfirmed") == true)
+            #expect(await peer.writes.map(\.op) == ["reconcile"])
+        }
+    }
+}
+
+extension ChatRecoveryTests {
+    @Test(arguments: ["closed", "successor", "session", "unpaused", "unverified"])
+    func cancelledRecoveryClosesOnlyTheCurrentAttempt(_ result: String) async throws {
+        let main = ChatFixture.agent()
+        let worker = ChatFixture.agent("worker", state: "uncertain")
+        let snapshot = ChatFixture.projection([main, worker])
+        let (chat, peer) = try await ChatFixture.open(snapshot)
+        let portfolio = try PortfolioSnapshot(native: snapshot, home: AgentFixture.home)
+        let rows = ChatSidebarRow.rows(snapshot: portfolio, project: nil, collapsed: [])
+        let task = try #require(rows.first { $0.node.task?.nativeTarget == worker.target }?.node.task)
+        var selection = ChatSelection()
+        let selected = selection.select(WorkerChatTarget(task: task, statePath: nil), in: chat)
+        #expect(selected)
+        #expect(chat.canReconcile(worker.target))
+
+        let next = NativeTarget(homeID: "worker", ownerID: "owner", epoch: 1, conversationID: "worker",
+            taskID: "task", attemptID: result == "successor" ? "new" : "a", generation: result == "successor" ? 4 : 3,
+            revision: 2, executionID: result == "unverified" ? "exec" : "recovered-1",
+            sessionID: result == "session" ? "still-open" : nil, turnID: nil)
+        var closed = NativeAgent(target: next, name: "Worker", role: "researcher", provider: "codex", state: "cancelled")
+        closed.paused = result != "unpaused"
+        closed.queue = [NativeQueueItem(id: "first@0", text: "Unsent", held: true)]
+        await peer.afterWrite(ChatFixture.projection([main, closed]))
+        if result == "closed" {
+            try await chat.reconcile(worker.target)
+            #expect(chat.displayedAgent(for: worker.target) == closed)
+            #expect(chat.outcome(for: closed)?.contains("remains cancelled") == true)
+            #expect(!closed.canResumeQueue)
+            #expect(!chat.canManageQueue(next))
+            #expect(!chat.canSend(closed))
+            #expect(!chat.canReconcile(next))
+        } else {
+            await #expect(throws: ChatFailure.self) { try await chat.reconcile(worker.target) }
+        }
+        #expect(await peer.writes.map(\.op) == ["reconcile"])
+    }
+}

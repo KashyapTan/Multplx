@@ -76,91 +76,22 @@ struct TaskBrowserTests {
     }
 }
 
-@Test @MainActor func largeTaskHistoryIsDeferredAndPollsStayConditional() async throws {
-    let fixture = try ChatProviderFixture()
-    try fixture.mark("large-history")
-    let server = Process()
-    server.executableURL = fixture.executable
-    server.arguments = ["serve-composer-viz"]
-    server.environment = fixture.environment
-    try server.run()
-    defer { if server.isRunning { server.terminate() } }
-    let address = fixture.root.appendingPathComponent("composer-viz-url")
-    try #require(await chatEventually { FileManager.default.fileExists(atPath: address.path) })
-    let url = try #require(URL(string: String(contentsOf: address, encoding: .utf8)))
-    let client = PortfolioClient(endpoint: url)
-    let initial = try await client.poll()
-    let snapshot = try #require(initial.snapshot)
-    #expect(snapshot.tasks.count == 1002)
-    #expect(snapshot.artifacts.count == 1000)
-    let collapsed = TaskSections(snapshot: snapshot, filter: TaskFilter(), history: false)
-    #expect(collapsed.archived.count == 1)
-    #expect(collapsed.archived.first?.artifacts.count == 1000)
-    #expect(collapsed.urgent.first?.taskID == "coordinator")
-    let sections = await PortfolioWork.run {
-        #expect(!Thread.isMainThread)
-        return TaskSections(snapshot: snapshot, filter: TaskFilter(project: "reports"), history: true)
-    }
-    #expect(sections.archived.count == 1000)
-    #expect(sections.active.isEmpty && sections.urgent.isEmpty)
-    let last = try #require(sections.archived.last)
-    #expect(sections.current(selected: last.id, history: true)?.taskID == "history-0999")
-    #expect(sections.current(selected: last.id, history: false) == nil)
-    let search = TaskFilter(search: "report-0999.md")
-    let matching = TaskSections(snapshot: snapshot, filter: search, history: true)
-    #expect(matching.archived.map(\.taskID) == ["history-0000"])
-    let answer = try snapshot.answerMessage(for: #require(snapshot.attention.first), text: "Use the final report")
-    #expect(answer.contains("decision fixture-answer"))
-    #expect(answer.contains("brief 3"))
-
-    let oversized = try #require(snapshot.artifacts.first { $0.route == "/artifact/data/report-0002.md" })
-    do {
-        _ = try await client.artifactPreview(oversized)
-        Issue.record("Accepted oversized response without Content-Length")
-    } catch PortfolioError.responseTooLarge {}
-
-    let unchanged = try await client.poll()
-    #expect(unchanged.snapshot == nil)
-    try fixture.mark("poll-stale")
-    let stale = try await client.poll()
-    #expect(stale.isStale && stale.revalidating)
-    #expect(stale.snapshot == nil && stale.observationAge == 2.6)
-    var warning = PortfolioFreshnessWarning()
-    let now = ContinuousClock.now
-    let start = warning.update(stale, now: now)
-    #expect(!start)
-    let prolonged = warning.update(stale, now: now + .seconds(4))
-    #expect(prolonged)
-    let recovered = warning.update(unchanged, now: now + .seconds(5))
-    #expect(!recovered)
-    try fixture.unmark("poll-stale")
-    func history(_ stage: String) async throws {
-        var request = URLRequest(url: url.appendingPathComponent("test-fixture/large-history/" + stage))
-        request.httpMethod = "POST"
-        let (_, result) = try await URLSession.shared.data(for: request)
-        try #require((result as? HTTPURLResponse)?.statusCode == 200)
-    }
-    let store = PortfolioStore(client: PortfolioClient(endpoint: url))
+@Test @MainActor func largeTaskHistorySharesOneProjectionAndRetainsRecordsOnFailure() async throws {
+    let peer = NativePortfolioPeer(count: 1002)
+    let host = NativeHostStore(transport: peer)
+    let store = PortfolioStore(host: host)
     await store.refresh()
-    try #require(store.snapshot?.tasks.count == 1002)
-    try await history("failed")
-    let failed = try await client.poll()
-    #expect(failed.error == "Fixture unavailable")
-    let failure = warning.update(failed, now: now + .seconds(6))
-    #expect(failure)
+    let first = try #require(store.snapshot)
+    #expect(first.tasks.count == 1002)
+    #expect(first.active.count == 1)
+    #expect(first.tasks.filter(\.isHistory).count == 1001)
+    #expect(await peer.calls == ["hello"])
+    await peer.fail(.disconnected)
     await store.refresh()
+    #expect(store.snapshot?.revision == first.revision)
     #expect(store.isStale && store.showsStaleWarning)
-    #expect(store.error == "Fixture unavailable")
-    #expect(store.snapshot?.tasks.count == 1002)
-    try await history("1")
+    await peer.fail(nil)
     await store.refresh()
-    #expect(!store.isStale && !store.showsStaleWarning && store.error == nil)
+    #expect(!store.isStale && store.error == nil)
     #expect(store.snapshot?.tasks.count == 1002)
-    try fixture.mark("poll-redirect")
-    do {
-        _ = try await client.poll()
-        Issue.record("Unexpected redirect accepted")
-    } catch PortfolioError.serviceUnavailable(let reason) {
-        #expect(reason.contains("302"))
-    }
 }

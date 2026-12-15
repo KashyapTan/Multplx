@@ -1,0 +1,518 @@
+//! Per-home durable relays. Since all homes share the same root commit, the
+//! immutable fact, all hop receipts and each mechanical disposition are saved
+//! atomically. The inbox cursor belongs to a home and cannot acknowledge any
+//! other home. Judgment is linked to a single staged queue message.
+use super::*;
+use crate::{protocol::Question, queue::Message};
+use multplx_domain::lifecycle::subagent_model::{
+    Acknowledgement, HumanDecision, MessageEnvelope, SCHEMA_VERSION,
+};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Wake {
+    pub origin: Target,
+    pub envelope: MessageEnvelope,
+    pub hops: Vec<Receipt>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Receipt {
+    pub home: String,
+    pub cursor: u64,
+    pub epoch: u64,
+    pub disposition: Disposition,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Disposition {
+    Handled,
+    FollowUp(String),
+    Waiting(String),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub(super) struct Inbox {
+    received: Vec<String>,
+    questions: BTreeMap<String, Decision>,
+    waits: BTreeMap<String, Wait>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Decision {
+    original: Target,
+    question: String,
+    answer: Option<Answer>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Answer {
+    request: String,
+    message: String,
+    text: String,
+    submitted: bool,
+    reply: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Wait {
+    target: Target,
+    trigger: String,
+    deadline: Option<u64>,
+    resolved: bool,
+    notify: bool,
+}
+
+impl Inbox {
+    pub(super) fn waiting_for_human(&self, target: &Target) -> bool {
+        self.questions
+            .values()
+            .any(|q| same_assignment(target, &q.original) && q.answer.is_none())
+    }
+
+    pub(super) fn pending(&self, target: &Target) -> bool {
+        self.questions.values().any(|q| {
+            same_assignment(target, &q.original)
+                && q.answer.as_ref().is_none_or(|a| a.reply.is_none())
+        })
+    }
+
+    pub(super) fn digest(&self, target: &Target) -> String {
+        let pending: Vec<_> = self
+            .questions
+            .iter()
+            .filter(|(_, q)| same_assignment(target, &q.original))
+            .filter_map(|(id, q)| {
+                q.answer
+                    .as_ref()
+                    .filter(|a| a.reply.is_none())
+                    .map(|a| format!("Question {id} awaits a reply to {}.", a.message))
+            })
+            .take(32)
+            .collect();
+        pending.join("\n")
+    }
+}
+
+impl Node {
+    // Cancellation supersedes the inbox, including waits that can no longer
+    // fire. Keep the facts intact, even for records saved by earlier hosts.
+    // Provider reservations and unfinished children are independent fences.
+    pub(super) fn live_inbox(&self) -> Option<&Inbox> {
+        (!matches!(self.phase, Phase::Cancelled | Phase::Retired)).then_some(&self.inbox)
+    }
+}
+
+pub(super) fn message(id: String, text: String) -> Message {
+    Message {
+        id,
+        text,
+        attachments: vec![],
+    }
+}
+
+impl Tree {
+    /// No action is still owned by this assignment or an unfinished child.
+    /// Check the caller's current authority before disclosing readiness.
+    pub fn quiescent(&self, target: &Target) -> Result<()> {
+        let node = self.node(target)?;
+        if node.admitted
+            || node.live_inbox().is_some_and(|inbox| {
+                inbox.pending(target)
+                    || inbox
+                        .waits
+                        .values()
+                        .any(|wait| !wait.resolved && same_assignment(&wait.target, target))
+            })
+        {
+            return Err("An execution, answer or scheduled action remains pending.".into());
+        }
+        for child in self.children(target)? {
+            let child = self.node(&child)?;
+            if child.admitted
+                || !matches!(
+                    child.phase,
+                    Phase::Delivered(_) | Phase::Cancelled | Phase::Retired
+                )
+            {
+                return Err("A child assignment still needs its parent's attention.".into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Route an authenticated local event using the stored chain. The caller
+    /// may specify the operation ID but never the recipient or the route.
+    pub(super) fn relay(
+        &mut self,
+        actor: &Target,
+        id: &str,
+        kind: &str,
+        text: &str,
+        artifact: Option<&str>,
+        disposition: Disposition,
+    ) -> Result<bool> {
+        check_text(text)?;
+        check_id(id)?;
+        let source = self.node(actor)?;
+        let event_id = key("fact", &[&actor.home_id, kind, id]);
+        if let Some(prior) = self.events.get(&event_id) {
+            if !same_assignment(&prior.origin, actor)
+                || prior.envelope.summary != text
+                || prior.envelope.artifact.as_deref() != artifact
+            {
+                return Err("conflicting event id".into());
+            }
+            return Ok(false);
+        }
+        let parent = source.parent.as_ref().map(|p| &self.nodes[p].target);
+        let task = source.assignment.as_ref().map(|a| &a.task);
+        let recipient = parent.unwrap_or(actor);
+        let envelope = MessageEnvelope {
+            schema_version: SCHEMA_VERSION,
+            message_id: event_id.clone(),
+            task_id: actor.task_id.clone(),
+            task_home: task.and_then(|t| t.owner_home.clone()),
+            parent_home: parent.map(|p| p.home_id.clone()),
+            attempt: task.and_then(|t| t.attempt.clone()),
+            parent_id: source.parent.clone(),
+            sender: actor.conversation_id.clone(),
+            recipient: recipient.conversation_id.clone(),
+            brief_revision: Some(actor.revision),
+            kind: kind.into(),
+            correlation_id: id.to_string(),
+            created_at: OffsetDateTime::now_utc()
+                .format(&Rfc3339)
+                .map_err(|e| e.to_string())?,
+            summary: text.into(),
+            artifact: artifact.map(String::from),
+            acknowledgement: Acknowledgement::Acknowledged,
+            automatic_wake: Some(matches!(disposition, Disposition::FollowUp(_))),
+        };
+        if let Some(task) = task {
+            envelope.validate_current(task, &actor.conversation_id, &recipient.conversation_id)?;
+        }
+        if serde_json::to_vec(&envelope)
+            .map_err(|e| e.to_string())?
+            .len()
+            > MAX_RECORD
+        {
+            return Err("event exceeds 64 KiB".into());
+        }
+        let mut hops = vec![];
+        let mut next = Some(recipient.conversation_id.clone());
+        while let Some(address) = next {
+            let node = self
+                .nodes
+                .get_mut(&address)
+                .expect("validated parent route");
+            node.inbox.received.push(event_id.clone());
+            for w in node.inbox.waits.values_mut() {
+                if !w.resolved && w.trigger == id && same_assignment(&w.target, &node.target) {
+                    w.resolved = true;
+                    // A direct parent report already has a linked queue item.
+                    // All other explicit waits need one durable continuation.
+                    w.notify = !hops.is_empty() || !matches!(disposition, Disposition::FollowUp(_));
+                }
+            }
+            hops.push(Receipt {
+                home: node.target.home_id.clone(),
+                cursor: node.inbox.received.len() as u64,
+                epoch: node.target.epoch,
+                disposition: if hops.is_empty() {
+                    disposition.clone()
+                } else {
+                    Disposition::Handled
+                },
+            });
+            next = node.parent.clone();
+        }
+        self.events.insert(
+            event_id,
+            Wake {
+                origin: actor.clone(),
+                envelope,
+                hops,
+            },
+        );
+        Ok(true)
+    }
+
+    /// Home-local page only. A read cannot consume or settle a wake.
+    pub fn inbox(&self, actor: &Target, cursor: u64) -> Result<Vec<&Wake>> {
+        let inbox = &self.node(actor)?.inbox;
+        Ok(inbox
+            .received
+            .iter()
+            .skip(cursor as usize)
+            .take(32)
+            .map(|id| &self.events[id])
+            .collect())
+    }
+
+    pub fn startup(&mut self, target: &Target, id: &str, phase: &str, text: &str) -> Result<()> {
+        if !matches!(
+            phase,
+            "starting" | "started" | "acknowledged" | "blocked" | "failed" | "uncertain"
+        ) {
+            return Err("unknown startup observation".into());
+        }
+        self.relay(
+            target,
+            id,
+            "task-note",
+            &format!("{phase} · {text}"),
+            None,
+            Disposition::Handled,
+        )?;
+        Ok(())
+    }
+
+    pub fn ask(&mut self, actor: &Target, id: &str, text: &str) -> Result<Question> {
+        let node = self.open(actor)?;
+        if node.inbox.questions.len() >= MAX_OPEN && !node.inbox.questions.contains_key(id) {
+            return Err("decision backlog full".into());
+        }
+        if self.relay(
+            actor,
+            id,
+            "question",
+            text,
+            None,
+            Disposition::Waiting(id.into()),
+        )? {
+            let node = self.edit(actor);
+            if let Some(a) = &mut node.assignment {
+                a.task.schedule.decisions.push(HumanDecision {
+                    id: id.into(),
+                    task_id: actor.task_id.clone(),
+                    brief_revision: actor.revision,
+                    workflow_revision: None,
+                    attempt: a.task.attempt.clone(),
+                    question: text.into(),
+                    answer: None,
+                });
+            }
+            node.inbox.questions.insert(
+                id.into(),
+                Decision {
+                    original: actor.clone(),
+                    question: text.into(),
+                    answer: None,
+                },
+            );
+        }
+        Ok(self.question(&self.nodes[&actor.conversation_id], id))
+    }
+
+    fn question(&self, node: &Node, id: &str) -> Question {
+        let q = &node.inbox.questions[id];
+        let live = node.live_inbox().is_some() && same_assignment(&q.original, &node.target);
+        let status = match &q.answer {
+            Some(a) if a.reply.is_some() => "answered",
+            _ if !live => "superseded",
+            Some(a) if a.submitted => "sent",
+            Some(_) => "saved",
+            None => "pending",
+        };
+        Question {
+            id: id.to_string(),
+            target: if live {
+                node.target.clone()
+            } else {
+                q.original.clone()
+            },
+            text: q.question.clone(),
+            kind: "question".into(),
+            status: status.into(),
+        }
+    }
+
+    pub fn questions(&self) -> Vec<Question> {
+        self.nodes
+            .values()
+            .flat_map(|node| {
+                node.inbox
+                    .questions
+                    .keys()
+                    .map(move |id| self.question(node, id))
+            })
+            .collect()
+    }
+
+    pub fn answer(
+        &mut self,
+        target: &Target,
+        request_id: &str,
+        question_id: &str,
+        text: &str,
+    ) -> Result<Message> {
+        check_id(request_id)?;
+        check_text(text)?;
+        let node = self.open(target)?;
+        let decision = node
+            .inbox
+            .questions
+            .get(question_id)
+            .ok_or("unknown question")?;
+        if !same_assignment(&decision.original, target) {
+            return Err("obsolete question".into());
+        }
+        if let Some(answer) = &decision.answer
+            && (answer.request != request_id || answer.text != text)
+        {
+            return Err("decision already accepted".into());
+        }
+        let correlation = key("answer", &[&target.home_id, question_id, request_id]);
+        let result = message(
+            correlation.clone(),
+            format!("Decision for {question_id}. Reply using correlation {correlation}.\n{text}"),
+        );
+        if decision.answer.is_some() {
+            return Ok(result);
+        }
+        let node = self.edit(target);
+        if let Some(a) = &mut node.assignment {
+            a.task
+                .answer_decision(question_id, target.revision, None, text.into())?;
+        }
+        node.inbox
+            .questions
+            .get_mut(question_id)
+            .expect("known decision")
+            .answer = Some(Answer {
+            request: request_id.into(),
+            message: correlation.clone(),
+            text: text.into(),
+            submitted: false,
+            reply: None,
+        });
+        self.relay(
+            target,
+            &correlation,
+            "human-decision",
+            text,
+            Some(question_id),
+            Disposition::Waiting(correlation.clone()),
+        )?;
+        Ok(result)
+    }
+
+    /// A reply can precede the receipt. Do not demote it back to sent.
+    pub fn submitted(&mut self, target: &Target, message_id: &str) -> Result<()> {
+        self.node(target)?;
+        if let Some(answer) = self.answer_mut(target, message_id) {
+            answer.submitted = true;
+        }
+        Ok(())
+    }
+
+    fn answer_mut(&mut self, target: &Target, message_id: &str) -> Option<&mut Answer> {
+        self.edit(target)
+            .inbox
+            .questions
+            .values_mut()
+            .filter(|q| same_assignment(target, &q.original))
+            .filter_map(|q| q.answer.as_mut())
+            .find(|a| a.message == message_id)
+    }
+
+    pub fn reply(&mut self, actor: &Target, answer_message_id: &str, text: &str) -> Result<()> {
+        self.open(actor)?;
+        check_text(text)?;
+        let answer = self
+            .answer_mut(actor, answer_message_id)
+            .ok_or("unknown reply correlation")?;
+        if answer
+            .reply
+            .as_ref()
+            .is_some_and(|previous| previous != text)
+        {
+            return Err("conflicting reply".into());
+        }
+        answer.reply = Some(text.into());
+        self.relay(
+            actor,
+            answer_message_id,
+            "resolved",
+            text,
+            None,
+            Disposition::Handled,
+        )?;
+        Ok(())
+    }
+
+    /// The triggering fact may have arrived before the wait registration.
+    pub fn wait(
+        &mut self,
+        actor: &Target,
+        id: &str,
+        trigger: &str,
+        deadline_ms: Option<u64>,
+    ) -> Result<bool> {
+        check_id(id)?;
+        check_id(trigger)?;
+        let inbox = &self.open(actor)?.inbox;
+        if let Some(previous) = inbox.waits.get(id) {
+            if previous.trigger != trigger
+                || previous.deadline != deadline_ms
+                || !same_assignment(&previous.target, actor)
+            {
+                return Err("conflicting wait".into());
+            }
+            return Ok(previous.resolved);
+        }
+        if inbox.waits.values().filter(|w| !w.resolved).count() >= MAX_OPEN {
+            return Err("wait backlog full".into());
+        }
+        let resolved = inbox
+            .received
+            .iter()
+            .any(|event| self.events[event].envelope.correlation_id == trigger);
+        self.edit(actor).inbox.waits.insert(
+            id.into(),
+            Wait {
+                target: actor.clone(),
+                trigger: trigger.into(),
+                deadline: deadline_ms,
+                resolved,
+                notify: false,
+            },
+        );
+        Ok(resolved)
+    }
+
+    /// The host enqueues these follow-ups inside the transaction, never as
+    /// an interrupt. Closed assignments have no timer-driven contact.
+    pub fn due(&mut self, now_ms: u64) -> Vec<(Target, Message)> {
+        let mut due = vec![];
+        for node in self.nodes.values_mut().filter(|n| n.phase == Phase::Open) {
+            for (id, wait) in &mut node.inbox.waits {
+                let expired = !wait.resolved && wait.deadline.is_some_and(|v| v <= now_ms);
+                if (wait.notify || expired) && same_assignment(&wait.target, &node.target) {
+                    let cause = if expired {
+                        "is due"
+                    } else {
+                        "has been triggered"
+                    };
+                    wait.resolved = true;
+                    wait.notify = false;
+                    due.push((
+                        node.target.clone(),
+                        message(
+                            key("deadline", &[&node.target.home_id, id]),
+                            format!(
+                                "The wait for {} {cause}. Inspect current evidence.",
+                                wait.trigger
+                            ),
+                        ),
+                    ));
+                    if due.len() == 32 {
+                        return due;
+                    }
+                }
+            }
+        }
+        due
+    }
+}
