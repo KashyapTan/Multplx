@@ -147,6 +147,8 @@ impl Registry {
         ProviderInfo {
             auth_source: None,
             supports_cli_login: Self::supports_cli_login(id),
+            supports_private_login: Self::supports_private_login(id),
+            roles: vec![],
             id: id.into(),
             state: state.into(),
             version,

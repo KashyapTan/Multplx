@@ -709,6 +709,10 @@ pub struct ProviderInfo {
     pub auth_source: Option<AuthSource>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_cli_login: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_private_login: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<String>,
     /// Ephemeral. Send only on the active connection. Never persist this URL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub login_url: Option<String>,

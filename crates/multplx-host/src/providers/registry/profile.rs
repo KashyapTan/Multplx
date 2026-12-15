@@ -27,8 +27,11 @@ fn standard() -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn standard_profile() -> Result<PathBuf, Error> {
+pub(crate) fn standard_home() -> Result<PathBuf, Error> {
     use nix::unistd::{Uid, User};
+    if !standard() {
+        return Err(Error::Unsupported);
+    }
     let uid = Uid::effective();
     if uid != Uid::current() || uid.is_root() {
         return Err(Error::Policy);
@@ -39,11 +42,11 @@ fn standard_profile() -> Result<PathBuf, Error> {
     if user.uid != uid || !user.dir.is_absolute() || user.dir.parent().is_none() {
         return Err(Error::Auth);
     }
-    Ok(user.dir.join(".codex"))
+    Ok(user.dir)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn standard_profile() -> Result<PathBuf, Error> {
+pub(crate) fn standard_home() -> Result<PathBuf, Error> {
     Err(Error::Unsupported)
 }
 
@@ -62,6 +65,10 @@ fn binding(config: &Config, profile: &Path) -> Result<String, Error> {
 }
 
 impl Registry {
+    pub(crate) fn supports_private_login(provider: &str) -> bool {
+        provider == "codex"
+    }
+
     pub(crate) fn supports_cli_login(provider: &str) -> bool {
         provider == "codex" && (controlled() || standard())
     }
@@ -93,7 +100,7 @@ impl Registry {
             }
             fixture
         } else if standard() && installed.release.order != 0 {
-            standard_profile()?
+            standard_home()?.join(".codex")
         } else {
             return Err(Error::Unsupported);
         };
@@ -115,7 +122,7 @@ impl Registry {
             return Err(Error::Unsupported);
         }
         let profile = config.codex_home.as_deref().ok_or(Error::Policy)?;
-        if standard() && profile != standard_profile()? {
+        if standard() && profile != standard_home()?.join(".codex") {
             return Err(Error::Policy);
         }
         if config.existing_codex.as_ref() != Some(&binding(config, profile)?) {
