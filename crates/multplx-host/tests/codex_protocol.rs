@@ -1220,6 +1220,19 @@ fn file_approval_rejects_missing_malformed_external_and_mismatched_items() {
 #[path = "codex_protocol/mcp.rs"]
 mod mcp;
 
+#[cfg(all(feature = "host-fixtures", debug_assertions))]
+#[path = "codex_protocol/existing.rs"]
+mod existing;
+
+#[cfg(not(all(feature = "host-fixtures", debug_assertions)))]
+#[test]
+fn synthetic_existing_profiles_are_not_an_enabled_connection_mode() {
+    let mut c = config();
+    c.probe = true;
+    c.existing_codex = Some("a".repeat(64));
+    assert!(matches!(codex::new(&c), Err(Error::Unsupported)));
+}
+
 #[test]
 fn requested_effort_cannot_be_dropped_or_changed_before_ready() {
     for effort in [Value::Null, json!("medium")] {
