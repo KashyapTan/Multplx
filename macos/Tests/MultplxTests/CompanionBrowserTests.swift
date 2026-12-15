@@ -106,7 +106,31 @@ struct CompanionBrowserTests {
         #expect(!preview.permits(URL(string: "http://[::1]:8124/path")))
     }
 
+    // An early clean exit in a GUI test can truncate the entire SwiftPM report.
+    // Keep WebKit in a fresh process per case. Require normal exit and a receipt
+    // emitted only after all checks and deferred window/listener cleanup return.
+    private enum Exercise: String, Codable { case mounted, previews, policy }
+
+    private static func checkInChild(_ exercise: Exercise) async throws {
+        let result = try await #require(processExitsWith: .success, observing: [\.standardOutputContent]) { [exercise] in
+            switch exercise {
+            case .mounted: try await CompanionBrowserTests.exerciseMountedBrowser()
+            case .previews: try await CompanionBrowserTests.exerciseIsolatedPreviews()
+            case .policy: try await CompanionBrowserTests.exerciseRequestPolicy()
+            }
+            print("Completed browser checks: \(exercise.rawValue)")
+        }
+        let receipt = "Completed browser checks: \(exercise.rawValue)"
+        let completed = String(decoding: result.standardOutputContent, as: UTF8.self)
+            .split(separator: "\n").contains(Substring(receipt))
+        #expect(completed, "Browser test exited before finishing its checks and teardown")
+    }
+
     @Test func companionBrowserRequiresExplicitNavigationAndReleasesHiddenContent() async throws {
+        try await Self.checkInChild(.mounted)
+    }
+
+    private static func exerciseMountedBrowser() async throws {
         let server = try BrowserFixture()
         defer { server.listener.cancel() }
         let address = try await server.origin() + "/one"
@@ -117,23 +141,27 @@ struct CompanionBrowserTests {
         host.window.makeFirstResponder(field)
         let editor = try #require(field.currentEditor() as? NSTextView)
         editor.insertText(address, replacementRange: NSRange(location: 0, length: 0))
-        #expect(server.requests.isEmpty)
+        try #require(server.requests.isEmpty)
         editor.insertNewline(nil)
         try await host.wait(for: "visible page") { host.views(WKWebView.self).first?.title == "First" }
         let web = try #require(host.views(WKWebView.self).first)
         host.window.makeFirstResponder(web)
         host.host.rootView = CompanionBrowserView().disabled(true)
         try await host.wait(for: "hidden page") { host.views(WKWebView.self).isEmpty }
-        #expect(host.window.firstResponder !== web)
+        try #require(host.window.firstResponder !== web)
         host.host.rootView = CompanionBrowserView().disabled(false)
         try await host.wait(for: "same page") { host.views(WKWebView.self).first === web }
-        #expect(server.requests.filter { $0 == "/one" }.count == 1)
+        try #require(server.requests.filter { $0 == "/one" }.count == 1)
     }
 
     @Test func companionBrowserRendersPreviewsAndIsolatesTabs() async throws {
+        try await Self.checkInChild(.previews)
+    }
+
+    private static func exerciseIsolatedPreviews() async throws {
         let host = HostedView(CompanionBrowserView(), width: 340, height: 310)
         defer { host.close() }
-        #expect(host.views(WKWebView.self).isEmpty)
+        try #require(host.views(WKWebView.self).isEmpty)
         let server = try BrowserFixture()
         let ipv6 = try BrowserFixture(ipv6: true)
         defer { server.listener.cancel(); ipv6.listener.cancel() }
@@ -150,17 +178,17 @@ struct CompanionBrowserTests {
         try await host.wait(for: "both preview titles") {
             !page.loading && !other.loading && page.view?.title == "First" && other.view?.title == "Second"
         }
-        #expect(page.error == nil)
-        #expect(other.error == nil)
+        try #require(page.error == nil)
+        try #require(other.error == nil)
         let view = try #require(page.view)
         let store = view.configuration.websiteDataStore
         let second = try #require(other.view)
-        #expect(!store.isPersistent)
-        #expect(store !== second.configuration.websiteDataStore)
-        #expect(view.title == "First")
-        #expect(second.title == "Second")
-        #expect(await store.httpCookieStore.allCookies().map(\.name) == ["fixture"])
-        #expect(await second.configuration.websiteDataStore.httpCookieStore.allCookies().isEmpty)
+        try #require(!store.isPersistent)
+        try #require(store !== second.configuration.websiteDataStore)
+        try #require(view.title == "First")
+        try #require(second.title == "Second")
+        try #require(await store.httpCookieStore.allCookies().map(\.name) == ["fixture"])
+        try #require(await second.configuration.websiteDataStore.httpCookieStore.allCookies().isEmpty)
         page.input = origin + "/two"
         page.visit()
         try await host.wait(for: "history") { page.back && view.title == "Second" }
@@ -169,21 +197,25 @@ struct CompanionBrowserTests {
         view.goForward()
         try await host.wait(for: "forward") { !page.forward && view.title == "Second" }
         page.discard()
-        #expect(page.view == nil)
-        #expect(page.input.isEmpty)
-        #expect(view.navigationDelegate == nil)
+        try #require(page.view == nil)
+        try #require(page.input.isEmpty)
+        try #require(view.navigationDelegate == nil)
         for address in [try await server.origin("localhost"), try await ipv6.origin("[::1]")] {
             page.input = address + "/two"
             page.visit()
             try await host.wait(for: address) { !page.loading && page.view?.title == "Second" }
-            #expect(page.error == nil)
-            #expect(page.view?.title == "Second")
+            try #require(page.error == nil)
+            try #require(page.view?.title == "Second")
         }
-        #expect(await store.httpCookieStore.allCookies().isEmpty)
-        #expect(other.view === second)
+        try #require(await store.httpCookieStore.allCookies().isEmpty)
+        try #require(other.view === second)
     }
 
     @Test func companionBrowserBlocksCrossOriginRequestsAndRecovers() async throws {
+        try await Self.checkInChild(.policy)
+    }
+
+    private static func exerciseRequestPolicy() async throws {
         let host = HostedView(CompanionBrowserView())
         defer { host.close() }
         let server = try BrowserFixture()
@@ -198,23 +230,23 @@ struct CompanionBrowserTests {
         try await host.wait(for: "same-origin reload handshake and page title") {
             server.requests.contains("/live") && !page.loading && page.view?.title == "Isolated"
         }
-        #expect(page.view?.title == "Isolated")
-        #expect(!server.requests.contains("/popup"))
+        try #require(page.view?.title == "Isolated")
+        try #require(!server.requests.contains("/popup"))
         for path in ["/redirect", "/download", "/auth"] {
             page.input = origin + path
             page.visit()
             try await host.wait(for: path) { server.requests.contains(path) && !page.loading }
-            #expect(page.error != nil, "Missing warning for \(path)")
+            try #require(page.error != nil, "Missing warning for \(path)")
         }
         page.input = origin + "/two"
         page.visit()
         try await host.wait(for: "recovered page") { page.view?.title == "Second" && !page.loading }
-        #expect(page.error == nil)
-        #expect(blocked.requests.isEmpty)
+        try #require(page.error == nil)
+        try #require(blocked.requests.isEmpty)
         page.input = server.blockedOrigin + "/cancelled"
         page.visit()
         page.stop()
-        #expect(!page.loading)
-        #expect(page.view == nil)
+        try #require(!page.loading)
+        try #require(page.view == nil)
     }
 }
