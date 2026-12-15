@@ -9,6 +9,7 @@ mod scope;
 pub use mcp::{Mcp, McpEvent, mcp_result};
 pub use schema::schemas;
 pub use scope::instructions;
+pub(crate) use scope::outcome_targets;
 
 use crate::protocol::{BatchItem, MAX_FRAME_BYTES, Question, Snapshot, Target};
 use scope::Scope;
@@ -16,6 +17,8 @@ use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+
+pub(crate) const MAX_INSPECT_BYTES: usize = 128 * 1024;
 
 #[derive(Debug, PartialEq)]
 pub struct Invocation {

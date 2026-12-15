@@ -553,7 +553,12 @@ impl Host {
             provider.account_display = None;
             provider.usage = None;
         }
-        let invocation = tools::dispatch(&snapshot, actor, call, name, args.clone())?;
+        let mut invocation = tools::dispatch(&snapshot, actor, call, name, args.clone())?;
+        if let Action::Inspect(view) = &mut invocation.action {
+            self.store
+                .state()
+                .add_recent_outcomes(actor, &snapshot, view)?;
+        }
         if matches!(
             &invocation.action,
             Action::Batch(_)

@@ -1,6 +1,7 @@
 //! The UI projects assignment facts, never per-hop wake receipts. Only an
 //! explicit marker command mutates user reading state. No provider effects.
 use super::*;
+mod outcomes;
 mod projection;
 use crate::coordinator::{Wake, key, same_assignment};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};

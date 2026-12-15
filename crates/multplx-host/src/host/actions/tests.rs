@@ -442,3 +442,67 @@ fn choices_survive_restart_and_route_one_custom_answer_to_the_asking_assignment(
     assert!(!host.store.state().tree.delivered(&responder).unwrap());
     assert!(host.runs.is_empty());
 }
+
+#[test]
+fn recent_outcomes_are_explicit_only_and_never_promote_unsettled_evidence() {
+    let (_tmp, mut host, main) = fixture();
+    let original = call(&mut host, &main, "empty", "mx_inspect", json!({}));
+    assert!(original.get("recent_outcomes").is_none());
+    call(
+        &mut host,
+        &main,
+        "child",
+        "mx_delegate",
+        json!({"items":[{"id":"read","name":"Research","role":"researcher","text":"Check a fixture"}]}),
+    );
+    let child = host.store.state().tree.children(&main).unwrap().remove(0);
+    let actor = start(&mut host, child);
+    let proof = call(
+        &mut host,
+        &actor,
+        "record",
+        "mx_record_evidence",
+        json!({"summary":"Private summary", "artifact":"Private report"}),
+    );
+    let state = host.store.state();
+    let boot =
+        tools::instructions(&host.snapshot(), &main, &state.tree.brief(&main).unwrap()).unwrap();
+    assert!(!boot.contains("recent_outcomes"));
+    let before = serde_json::to_vec(state).unwrap();
+    let view = replay(&mut host, &main, "read-outcomes", "mx_inspect", json!({}));
+    let extra = &view["recent_outcomes"];
+    assert!(!extra.to_string().contains("Private"));
+    let result = &extra["latest_evidence_newest_first"][0];
+    assert_eq!(result["evidence_id"], proof["evidence_id"]);
+    assert_eq!(result["status"], "recorded_without_confirmed_completion");
+    assert_eq!(
+        view["agents"][result["agent_index"].as_u64().unwrap() as usize]["task"],
+        "read"
+    );
+    assert_eq!(serde_json::to_vec(host.store.state()).unwrap(), before);
+    call(
+        &mut host,
+        &actor,
+        "proposal",
+        "mx_report_status",
+        json!({"status":"done","text":"Finished","evidence_id":proof["evidence_id"]}),
+    );
+    let pending = call(&mut host, &main, "saved", "mx_inspect", json!({}));
+    assert_eq!(extra, &pending["recent_outcomes"]);
+    let mut state = host.store.state().clone();
+    state
+        .route(
+            &actor,
+            queue::Message {
+                id: "queued".into(),
+                text: "Status?".into(),
+                attachments: vec![],
+            },
+        )
+        .unwrap();
+    host.store.commit(state).unwrap();
+    settle(&mut host, &actor);
+    let open = call(&mut host, &main, "still-open", "mx_inspect", json!({}));
+    assert_eq!(extra, &open["recent_outcomes"]);
+    assert!(host.store.state().chats[MAIN].queue.items().is_empty());
+}
