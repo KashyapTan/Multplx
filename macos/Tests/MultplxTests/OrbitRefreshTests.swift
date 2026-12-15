@@ -7,6 +7,9 @@ import Testing
 private actor RefreshPeer: NativeHostTransport {
     private var cursor: UInt64 = 1
     private var blocked = false
+    private var delayEvents = false
+    private(set) var readingEvents = false
+    func holdEvents(_ value: Bool) { delayEvents = value }
     private var callback: (@Sendable (NativeHostChange) -> Void)?
     private let target = NativeTarget(homeID: "home", ownerID: "owner", epoch: 1, conversationID: "main",
                                       taskID: "main", attemptID: "a", generation: 1, revision: 1,
@@ -44,6 +47,10 @@ private actor RefreshPeer: NativeHostTransport {
                                   status: "pending", text: "Which project?", actor: "agent", questionID: "question")
             let page = NativeEventPage(ownerID: "owner", homeID: "home", cursor: cursor, counts: counts,
                                        events: [row], nextBefore: "earlier")
+            readingEvents = true
+            defer { readingEvents = false }
+            let deadline = ContinuousClock.now + .seconds(3)
+            while delayEvents && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
             return try JSONEncoder().encode(Events(id: id, page: page))
         }
         guard ["hello", "snapshot"].contains(operation) else {
@@ -146,5 +153,40 @@ extension NativeSessionTests {
         await feed.refresh()
         #expect(feed.isCurrent && feed.detail == row)
         #expect(feed.question(for: row) == question)
+    }
+
+    @Test @MainActor func orbitRefreshSupersededPageDoesNotReportLostConnection() async throws {
+        let peer = RefreshPeer()
+        let host = NativeHostStore(home: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString),
+                                   transport: peer)
+        await host.refresh()
+        let feed = host.events
+        await peer.announce()
+        for _ in 0..<100 where host.isReady { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(!host.isReady)
+        let visible = Task { await feed.follow() }
+        defer { visible.cancel() }
+        for _ in 0..<100 where !feed.following { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(feed.following)
+        await feed.refresh()
+        #expect(!feed.isCurrent && feed.problem == nil)
+        await peer.holdEvents(true)
+        await peer.release()
+        for _ in 0..<100 where !(await peer.readingEvents) { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(await peer.readingEvents)
+        await peer.announce()
+        await peer.release()
+        for _ in 0..<100 where host.snapshot?.cursor != 3 { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(host.snapshot?.cursor == 3)
+        await peer.holdEvents(false)
+        for _ in 0..<100 where !feed.isCurrent {
+            #expect(feed.problem == nil)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(feed.isCurrent && feed.problem == nil)
+        #expect(feed.rows.first?.id == "event")
+        await peer.disconnect()
+        for _ in 0..<100 where feed.problem == nil { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(feed.problem == .disconnected && !feed.isCurrent)
     }
 }

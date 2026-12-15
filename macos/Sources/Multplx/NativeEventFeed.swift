@@ -181,6 +181,15 @@ private struct EventMark: Encodable, Sendable {
         await read(before: next)
     }
 
+    // A visible first page may have no head yet. Only defer to the buffered
+    // invalidation when the requested scope is still owned by this host.
+    private var awaitingProjection: Bool {
+        guard following, let host, host.hasLiveSnapshot else { return false }
+        if head != nil { return sameScope }
+        guard let target else { return true }
+        return host.snapshot?.agents.contains { $0.target == target } == true
+    }
+
     private func read(before: String?, retrySelection: Bool = true) async {
         let token = UUID()
         operation = token
@@ -188,7 +197,7 @@ private struct EventMark: Encodable, Sendable {
         defer { if operation == token { isLoading = false } }
         // A pending invalidation schedules another read through follow().
         // Do not replace a valid page with a stale-target error between reads.
-        if let host, following, before == nil, sameScope, host.hasLiveSnapshot, !host.isReady { return }
+        if let host, before == nil, !host.isReady, awaitingProjection { return }
         guard let host, host.isReady, let snapshot = host.snapshot, let subject = target ?? snapshot.main?.target else {
             problem = host?.problem ?? .stale
             return
@@ -213,7 +222,8 @@ private struct EventMark: Encodable, Sendable {
             // reaches Swift. Catch up once. Never mix pages from two cursors.
             if page.cursor > (host.snapshot?.cursor ?? 0) { await host.refresh() }
             guard operation == token else { return }
-            if following, before == nil, sameScope, host.hasLiveSnapshot, let current = host.snapshot,
+            if before == nil, awaitingProjection, let current = host.snapshot,
+               current.ownerID == page.ownerID, current.homeID == page.homeID,
                page.cursor >= snapshot.cursor, page.cursor <= current.cursor,
                current.cursor > page.cursor || !host.isReady { return }
             guard host.isReady, let current = host.snapshot, current.cursor == page.cursor,
