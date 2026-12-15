@@ -521,6 +521,15 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Require system lsof for writable worktree tests
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          if [[ ! -x /usr/bin/lsof ]]; then
+            sudo apt-get update
+            sudo apt-get install -y lsof
+          fi
+          test -x /usr/bin/lsof
       - name: Exercise the release host and pinned controlled child processes
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/host-e2e
