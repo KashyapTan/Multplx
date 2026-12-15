@@ -366,6 +366,26 @@ fn unrecognized_or_inconsistent_images_never_trigger_repair_or_init() {
     }
 }
 
+// Model a child inheriting the open file descriptions before exec, including
+// on the failure path where no completed Disk can be inspected.
+thread_local! {
+    static COPIES: std::cell::RefCell<Option<Vec<File>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn copy_lock(file: &File) {
+    COPIES.with_borrow_mut(|copies| {
+        if let Some(copies) = copies {
+            copies.push(file.try_clone().unwrap());
+        }
+    });
+}
+
+fn open_with_copies(path: &Path) -> (Result<Store<State>>, Vec<File>) {
+    COPIES.set(Some(Vec::new()));
+    let result = open(path);
+    (result, COPIES.take().unwrap())
+}
+
 #[test]
 fn interrupted_enrollment_never_unlinks_unrelated_files() {
     let (_dir, path) = fixture();
@@ -383,19 +403,22 @@ fn interrupted_enrollment_never_unlinks_unrelated_files() {
     drop(store);
     let unrelated = path.join(".writer-unrelated");
     fs::write(&unrelated, "retained").unwrap();
-    assert!(open(&path).is_err());
+    let (failed, copies) = open_with_copies(&path);
+    assert!(matches!(failed, Err(StoreError::Corrupt)));
+    assert_eq!(copies.len(), 2);
     assert_eq!(fs::read_to_string(&unrelated).unwrap(), "retained");
     assert!(path.join(".host.next").exists());
     fs::remove_file(unrelated).unwrap();
     assert_eq!(open(&path).unwrap().cursor(), 0);
+    drop(copies);
     assert_eq!(locks(&path).len(), 1);
 }
 
 #[test]
 fn pre_exec_descriptor_copies_cannot_extend_writer_lifetime() {
     let (_dir, path) = fixture();
-    let store = open(&path).unwrap();
-    let copies = store.disk.duplicate_descriptors();
+    let (store, copies) = open_with_copies(&path);
+    let store = store.unwrap();
     assert_eq!(copies.len(), 2);
     assert!(matches!(open(&path), Err(StoreError::Busy)));
     drop(store);
