@@ -416,17 +416,24 @@ fn steer_interrupts_exact_turn_and_edit_blocks_fifo_until_saved() {
     let queue = agent(&host.read("snapshot"), "main")["queue"].clone();
     host.main(json!({"op":"hold","item_id":queue[0]["id"]}));
     host.reject(json!({"op":"edit","target":original,"item_id":queue[0]["id"],"text":"stale"}));
-    host.main(json!({"op":"send","mode":"steer","text":"Stop and rename"}));
+    let steer = host.main(json!({"op":"send","mode":"steer","text":"Stop and rename"}));
     let editing = host.until(|s| {
-        lab.inputs().len() >= 2
+        // The peer records input before turn/started, when the turn ID is still null.
+        let main = agent(s, "main");
+        main["state"] == "idle"
             && main_target(s)["turn_id"].is_null()
-            && agent(s, "main")["queue"][0]["held"] == true
+            && main["queue"][0]["held"] == true
+            && main["messages"].as_array().unwrap().iter().any(|m| {
+                m["role"] == "user" && m["id"] == steer["id"] && m["status"] == "completed"
+            })
     });
     let held = &agent(&editing, "main")["queue"][0];
     assert_eq!(held["text"], "old");
     assert_eq!(lab.inputs(), ["wait", "Stop and rename"]);
     stale_actions(&mut host, original);
-    host.main(json!({"op":"edit","item_id":held["id"],"text":"revised"}));
+    host.accept(
+        json!({"op":"edit","target":main_target(&editing),"item_id":held["id"],"text":"revised"}),
+    );
     let completed = host.idle();
     assert!(
         agent(&completed, "main")["messages"]
