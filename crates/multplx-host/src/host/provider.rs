@@ -37,6 +37,7 @@ pub(super) struct Run {
     pub execution: Execution,
     pub probe: Option<setup::Probe>,
     pub seen_account: Option<String>,
+    pub cursor_profile: Option<crate::upgrade::CursorProfile>,
 }
 
 pub(super) enum Update {
@@ -291,6 +292,7 @@ impl Host {
         } else {
             None
         };
+        let cursor_profile = crate::upgrade::CursorProfile::capture(&config, worktree.as_ref());
         let execution = Execution::launch_as(
             config,
             target.clone(),
@@ -313,6 +315,7 @@ impl Host {
                 execution,
                 probe,
                 seen_account: None,
+                cursor_profile,
             },
         );
         Ok(())
@@ -561,6 +564,16 @@ impl Host {
                     self.runs.get_mut(id).unwrap().seen_account = Some(account);
                     return Ok(());
                 }
+                Event::Efforts { model, efforts } if run.provider == "cursor" => {
+                    if run
+                        .cursor_profile
+                        .as_ref()
+                        .is_some_and(|p| !p.accepts_launch(&model, &efforts))
+                    {
+                        self.runs.get_mut(id).unwrap().cursor_profile = None;
+                    }
+                    return Ok(());
+                }
                 Event::Ready { session, model } => {
                     let account = &state.providers[&run.provider];
                     let chat = &state.chats[cid];
@@ -614,6 +627,19 @@ impl Host {
                             .verify_dependencies(&state.tree, &state.projects, &target)?;
                         state.projects.checkout(&target)?;
                         let attachments = attachments?;
+                        if run.provider == "cursor" {
+                            state.upgrades.cursor_ready(
+                                run.cursor_profile.clone(),
+                                &target,
+                                &session,
+                                &model,
+                                account
+                                    .efforts
+                                    .get(&model)
+                                    .map(Vec::as_slice)
+                                    .unwrap_or_default(),
+                            );
+                        }
                         let chat = state.chat(&target)?;
                         chat.agent.target.session_id = Some(session);
                         chat.agent.actual_model = Some(model.clone());

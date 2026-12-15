@@ -305,3 +305,184 @@ fn saved_sessions_require_qualified_pairs_and_a_dedicated_no_turn_probe() {
         }
     }
 }
+
+fn native(id: &str) -> Installation {
+    let mut old = identity("native");
+    let (version, origin, protocol) = match id {
+        "claude" => ("2.1.332", "anthropic-native", "stream-json"),
+        "cursor" => (cursor::VERSION, "cursor-agent", "acp-v1"),
+        _ => unreachable!(),
+    };
+    old.version = version.into();
+    old.origin = origin.into();
+    old.protocol = protocol.into();
+    old
+}
+
+#[test]
+fn current_native_reimport_is_idempotent_but_does_not_authorize_replacement() {
+    for id in ["claude", "cursor"] {
+        let old = native(id);
+        let mut state = Upgrades::default();
+        observe(&mut state, id, Some(old.clone()), &[]);
+        let mut work = [agent(id)];
+        work[0].target.session_id = Some("saved".into());
+        let before = work.clone();
+        assert!(state.can_adopt(id, &work).is_ok());
+        assert!(!observe(&mut state, id, Some(old.clone()), &work));
+        assert!(state.blocked(id).is_none());
+        let mut moved = old.clone();
+        moved.resolved = "/private/new".into();
+        moved.path = moved.resolved.clone();
+        let mut next = moved.clone();
+        next.version.push_str("-next");
+        let mut foreign = moved.clone();
+        foreign.origin = "other".into();
+        let mut incompatible = moved.clone();
+        incompatible.protocol = "other".into();
+        let mut changed = moved.clone();
+        changed.sha256 = digest("new");
+        for candidate in [moved, next, foreign, incompatible, changed] {
+            // No previously verified profile (including old workspaces)
+            // means no auto-trust, even for the exact same release.
+            let mut pending = restart(&state);
+            observe(&mut pending, id, Some(candidate), &work);
+            assert_eq!(
+                pending.blocked(id).as_deref(),
+                Some(continuity::unsupported(id))
+            );
+            assert!(pending.components[id].can_rollback(id));
+            assert!(
+                pending
+                    .reserve(id, &pending.expected(id), &work, "check")
+                    .is_err()
+            );
+        }
+        assert_eq!(work, before);
+    }
+}
+
+#[test]
+fn cursor_private_checkpoint_binds_the_original_scope_and_effective_settings() {
+    use crate::providers::Config;
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().canonicalize().unwrap();
+    let cwd = home.join("work");
+    std::fs::create_dir(&cwd).unwrap();
+    let old = native("cursor");
+    let mut state = Upgrades::default();
+    observe(&mut state, "cursor", Some(old.clone()), &[]);
+    let mut work = [agent("cursor")];
+    let mut config = Config {
+        provider: "cursor".into(),
+        version: old.version.clone(),
+        sha256: old.sha256.clone(),
+        role: work[0].role.clone(),
+        account: Some(digest("private account")),
+        model: Some("observed".into()),
+        home: home.clone(),
+        cwd: cwd.clone(),
+        effort: Some("high".into()),
+        ..Config::default()
+    };
+    let profile = CursorProfile::capture(&config, None).unwrap();
+    assert!(!profile.accepts(&["low".into()]));
+    state.cursor_ready(
+        Some(profile),
+        &work[0].target,
+        "checkpoint",
+        "observed",
+        &["high".into()],
+    );
+    work[0].target.execution_id = "ended:x".into();
+    work[0].target.session_id = Some("checkpoint".into());
+    work[0].actual_model = Some("observed".into());
+    work[0].requested_model = Some("next".into());
+    let mut state = restart(&state);
+    let mut moved = old;
+    moved.resolved = "/private/moved/node".into();
+    moved.path = moved.resolved.clone();
+    let mut newer = moved.clone();
+    newer.version.push_str("-new");
+    let mut other_digest = moved.clone();
+    other_digest.sha256 = digest("different");
+    for other in [newer, other_digest] {
+        let mut unqualified = restart(&state);
+        observe(&mut unqualified, "cursor", Some(other), &work);
+        assert!(!unqualified.requires_resume("cursor"));
+        assert_eq!(unqualified.components["cursor"].phase, Phase::Blocked);
+    }
+    observe(&mut state, "cursor", Some(moved), &work);
+    assert!(state.requires_resume("cursor"));
+    let expected = state.expected("cursor");
+    assert!(
+        state
+            .apply(
+                &UpdateAction::Recover {
+                    component: "cursor".into(),
+                    expected: expected.clone()
+                },
+                &work
+            )
+            .is_err()
+    );
+    config.resume = work[0].target.session_id.clone();
+    config.effort = None;
+    let mut probe = config.clone();
+    state.verify_cursor(&work[0], &mut probe, None).unwrap();
+    assert_eq!(probe.effort.as_deref(), Some("high"));
+    assert!(!probe.apply_preferences && probe.tools.is_empty());
+    let missing = CursorProfile::capture(&config, None).unwrap();
+    assert!(!missing.accepts_launch("observed", &["high".into()]));
+    assert!(missing.accepts_launch("other", &["high".into()]));
+    assert!(missing.accepts(&[]));
+    for mut changed in [
+        Config {
+            writable: true,
+            ..config.clone()
+        },
+        Config {
+            apply_preferences: true,
+            ..config.clone()
+        },
+        Config {
+            account: Some("different".into()),
+            ..config.clone()
+        },
+        Config {
+            account: Some("cli:foreign".into()),
+            ..config.clone()
+        },
+        Config {
+            resume: Some("different".into()),
+            ..config.clone()
+        },
+        Config {
+            model: Some("next".into()),
+            ..config.clone()
+        },
+        Config {
+            tools: vec![json!({})],
+            ..config.clone()
+        },
+    ] {
+        assert!(state.verify_cursor(&work[0], &mut changed, None).is_err());
+    }
+    let mut stale = work.clone();
+    stale[0].target.revision += 1;
+    assert!(!state.cursor_proven(&stale));
+    state
+        .reserve("cursor", &expected, &work, "request")
+        .unwrap();
+    let mut interrupted = restart(&state);
+    interrupted.fail_recovery("Missing Ready".into());
+    assert!(interrupted.hold_required("cursor"));
+    assert!(
+        interrupted
+            .reserve("cursor", &expected, &work, "retry")
+            .is_err()
+    );
+    std::fs::rename(&cwd, home.join("prior")).unwrap();
+    std::fs::create_dir(&cwd).unwrap();
+    assert!(state.verify_cursor(&work[0], &mut config, None).is_err());
+}
