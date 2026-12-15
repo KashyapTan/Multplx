@@ -155,7 +155,7 @@ private struct TrackingText: NSViewRepresentable {
                     windowNumber: view.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
             }
             try view.window.sendClick(down: event(.leftMouseDown, delta), drag: nil, up: event(.leftMouseUp, 0),
-                                      dispatch: NSApplication.shared.sendEvent)
+                                      pointerOnly: true, dispatch: NSApplication.shared.sendEvent)
         }
         try click(0.75)
         try await settle(view)
@@ -422,6 +422,8 @@ private struct TrackingText: NSViewRepresentable {
         try view.click(CGPoint(x: 85, y: 46))
         try await view.wait(for: "command details") { editorY() > expanded + 20 }
         let detailed = editorY()
+        try #require(view.window.makeFirstResponder(draft))
+        #expect(view.window.firstResponder === draft)
         draft.insertText("Keep my edit", replacementRange: NSRange(location: 0, length: 0))
         try await view.wait(for: "draft entered") { draft.string == "Keep my edit" }
         await Task.yield()

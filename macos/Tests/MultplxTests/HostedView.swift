@@ -7,12 +7,36 @@ import Testing
 @MainActor
 final class HostedWindow: NSWindow {
     private var pending: [NSEvent] = []
+    private var pointerOnly = false
+    private(set) var lastMessageRoute = ""
 
-    func sendClick(down: NSEvent, drag: NSEvent?, up: NSEvent, dispatch: (NSEvent) -> Void) {
+    // On an inactive titled window, AppKit may use a first click for
+    // activation instead of offering it to the text's gesture recognizers.
+    // The invisible host must not take focus for a synthetic message click.
+    override var canBecomeKey: Bool { !pointerOnly && super.canBecomeKey }
+
+    func sendClick(down: NSEvent, drag: NSEvent?, up: NSEvent, pointerOnly: Bool = false,
+                   dispatch: (NSEvent) -> Void) {
+        self.pointerOnly = pointerOnly
+        defer { self.pointerOnly = false }
+        if pointerOnly { lastMessageRoute = " [active=\(NSApp.isActive) key=\(isKeyWindow)" }
         // Arm the entire gesture before AppKit enters synchronous mouse tracking.
         pending = [drag, up].compactMap { $0 }
         dispatch(down)
         while !pending.isEmpty { dispatch(pending.removeFirst()) }
+        if pointerOnly { lastMessageRoute += " keyAfter=\(isKeyWindow)]" }
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        if pointerOnly {
+            switch event.type {
+            case .leftMouseDown: lastMessageRoute += " down"
+            case .leftMouseDragged: lastMessageRoute += " drag"
+            case .leftMouseUp: lastMessageRoute += " up"
+            default: break
+            }
+        }
+        super.sendEvent(event)
     }
 
     override func nextEvent(matching mask: NSEvent.EventTypeMask, until expiration: Date?,
@@ -23,6 +47,7 @@ final class HostedWindow: NSWindow {
             let event = pending[index]
             // A control asking only for up must not receive a skipped drag afterward.
             if dequeue {
+                if pointerOnly { lastMessageRoute += event.type == .leftMouseUp ? " tracked-up" : " tracked-drag" }
                 pending.removeFirst(index + 1)
             }
             return event
@@ -95,10 +120,11 @@ final class HostedView<Content: View> {
 
     /// Message observers need AppKit's normal local-event path, including drag cancellation.
     func clickMessage(_ point: CGPoint, draggingTo destination: CGPoint? = nil) throws {
-        try click(point, draggingTo: destination, dispatch: NSApplication.shared.sendEvent)
+        try click(point, draggingTo: destination, pointerOnly: true, dispatch: NSApplication.shared.sendEvent)
     }
 
-    private func click(_ point: CGPoint, draggingTo destination: CGPoint?, dispatch: (NSEvent) -> Void) throws {
+    private func click(_ point: CGPoint, draggingTo destination: CGPoint?, pointerOnly: Bool = false,
+                       dispatch: (NSEvent) -> Void) throws {
         host.layoutSubtreeIfNeeded()
         func mouse(_ type: NSEvent.EventType, at location: CGPoint) throws -> NSEvent {
             try #require(host.bounds.contains(location))
@@ -112,14 +138,14 @@ final class HostedView<Content: View> {
         }
         try window.sendClick(down: mouse(.leftMouseDown, at: point),
                              drag: destination.map { try mouse(.leftMouseDragged, at: $0) },
-                             up: mouse(.leftMouseUp, at: destination ?? point), dispatch: dispatch)
+                             up: mouse(.leftMouseUp, at: destination ?? point), pointerOnly: pointerOnly, dispatch: dispatch)
     }
 
     /// SwiftUI can commit an event on the next run loop turn or after an animation.
     func wait(for description: String, until condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(3)
         while !condition() {
-            try #require(ContinuousClock.now < deadline, "Timed out waiting for \(description)")
+            try #require(ContinuousClock.now < deadline, "Timed out waiting for \(description)\(window.lastMessageRoute)")
             try await Task.sleep(for: .milliseconds(20))
         }
     }
@@ -131,6 +157,7 @@ final class HostedView<Content: View> {
     final class Probe: NSView {
         var track = true
         var trackDrag = false
+        var keyEligibleOnDown: Bool?
         enum Delivery { case trackedDrag, trackedUp, ordinaryDrag, ordinaryUp }
         var events: [Delivery] = []
         func takeEvents() -> [Delivery] {
@@ -140,6 +167,7 @@ final class HostedView<Content: View> {
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
         override func mouseDown(with event: NSEvent) {
+            keyEligibleOnDown = window?.canBecomeKey
             guard track, let window else { return }
             if trackDrag, let drag = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp],
                                                       until: .distantPast, inMode: .eventTracking, dequeue: true) {
@@ -171,6 +199,7 @@ final class HostedView<Content: View> {
     let point = CGPoint(x: 50, y: 50)
     try #require(view.host.hitTest(point) === control)
     try view.click(point)
+    #expect(control.keyEligibleOnDown == true)
     #expect(control.takeEvents() == [.trackedUp])
     control.track = false
     try view.click(point)
@@ -179,6 +208,8 @@ final class HostedView<Content: View> {
     // Local event monitors and synchronous tracking must coexist on the message path.
     control.track = true
     try view.clickMessage(point)
+    #expect(control.keyEligibleOnDown == false)
+    #expect(view.window.canBecomeKey)
     #expect(control.takeEvents() == [.trackedUp])
     control.track = false
     try view.clickMessage(point)
