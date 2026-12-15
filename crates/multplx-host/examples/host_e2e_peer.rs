@@ -239,7 +239,20 @@ impl Peer {
                 } else {
                     json!({"type":"readOnly","networkAccess":false})
                 };
-                json!({"thread":self.thread(),"model":"fixture","modelProvider":"openai",
+                let model = if self.controls.join("hold-ready").exists() {
+                    self.record("ready-held", Value::Null);
+                    let start = std::time::Instant::now();
+                    while !self.controls.join("release-ready").exists() {
+                        assert!(start.elapsed() < Duration::from_secs(12));
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    "fixture"
+                } else if self.controls.join("substitute-model").exists() {
+                    "unexpected-model"
+                } else {
+                    "fixture"
+                };
+                json!({"thread":self.thread(),"model":model,"modelProvider":"openai",
                     "cwd":self.cwd,"runtimeWorkspaceRoots":[self.cwd],"instructionSources":[],
                     "approvalPolicy":"on-request","approvalsReviewer":"user","activePermissionProfile":{"id":profile,"extends":null},"sandbox":sandbox})
             }
@@ -538,7 +551,12 @@ fn main() {
         match rx.recv_timeout(Duration::from_millis(10)) {
             Ok(request) => peer.handle(request),
             Err(mpsc::RecvTimeoutError::Timeout) => (),
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if peer.loaded && peer.controls.join("observe-shutdown").exists() {
+                    peer.record("stdin-closed", Value::Null);
+                }
+                break;
+            }
         }
         peer.progress();
     }

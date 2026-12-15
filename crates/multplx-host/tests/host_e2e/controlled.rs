@@ -181,6 +181,74 @@ fn explicit_login_cancel_and_retry_without_startup_message() {
 
 #[test]
 #[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn refused_handshakes_keep_the_original_input_without_binding_the_new_session() {
+    let lab = Lab::new();
+    let mut host = lab.connected();
+    let original = host.read("snapshot");
+    let target = main_target(&original);
+    assert!(target["session_id"].is_null());
+    let request = json!({"op":"send","id":"original","mode":"queue","target":target,"text":"keep this exact input"});
+    lab.mark("observe-shutdown");
+
+    // A substituted model is rejected by the adapter before it can emit Ready.
+    lab.mark("substitute-model");
+    let saved = host.accept(request.clone());
+    let rejected = host.until(|s| agent(s, "main")["state"] == "failed");
+    assert_eq!(
+        agent(&rejected, "main")["reason"],
+        "The requested model is unavailable"
+    );
+    lab.no_children();
+
+    // On explicit retry, withhold the valid thread response until the host
+    // has saved Stop. Ready now carries a new transport session; the host
+    // must shut down that pipe without binding it into the assignment.
+    fs::remove_file(lab.controls.join("substitute-model")).unwrap();
+    lab.mark("hold-ready");
+    host.main(json!({"op":"resume"}));
+    let pending = host.until(|_| lab.events().iter().any(|e| e["event"] == "ready-held"));
+    assert_eq!(agent(&pending, "main")["state"], "starting");
+    host.accept(json!({"op":"stop","target":main_target(&pending)}));
+    assert_eq!(agent(&host.read("snapshot"), "main")["state"], "stopping");
+    lab.mark("release-ready");
+    let stopped = host.until(|s| agent(s, "main")["state"] == "failed");
+    assert_eq!(
+        agent(&stopped, "main")["reason"],
+        "Provider continuity or admission changed before submission."
+    );
+    assert_eq!(main_target(&stopped), main_target(&pending));
+    for snapshot in [&rejected, &stopped] {
+        let main = agent(snapshot, "main");
+        let mut expected = target.clone();
+        expected["execution_id"] = main["target"]["execution_id"].clone();
+        assert_eq!(main["target"], expected);
+        assert_eq!(main["paused"], true);
+        assert_eq!(main["queue"].as_array().unwrap().len(), 1);
+        assert_eq!(main["queue"][0]["text"], request["text"]);
+        assert_eq!(main["messages"], agent(&original, "main")["messages"]);
+        assert!(main["actual_model"].is_null());
+    }
+    assert_eq!(host.accept(request), saved);
+    host.quit();
+    lab.no_children();
+    let events = lab.events();
+    let sessions = |name: &str| {
+        events
+            .iter()
+            .filter(|e| e["event"] == name)
+            .map(|e| e["session"].clone())
+            .collect::<Vec<_>>()
+    };
+    let opened = sessions("thread/start");
+    assert_eq!(opened.len(), 2);
+    assert_ne!(opened[0], opened[1]);
+    assert_eq!(sessions("stdin-closed"), opened);
+    assert!(sessions("turn/start").is_empty());
+    assert!(lab.inputs().is_empty());
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
 fn crash_after_input_before_ack_holds_pending_work_and_never_replays() {
     let lab = Lab::new();
     let mut host = lab.connected();
