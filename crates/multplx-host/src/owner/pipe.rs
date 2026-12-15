@@ -102,7 +102,7 @@ impl<F: AsFd> Lines<F> {
             if let Some(pos) = self.pending[scanned..].iter().position(|b| *b == b'\n') {
                 let end = scanned + pos;
                 if end - self.offset > self.limit {
-                    return Err(ErrorKind::InvalidData.into());
+                    return Err(ErrorKind::FileTooLarge.into());
                 }
                 let line = self.pending[self.offset..end].to_vec();
                 self.offset = end + 1;
@@ -114,7 +114,7 @@ impl<F: AsFd> Lines<F> {
             }
             scanned = self.pending.len();
             if scanned > self.limit {
-                return Err(ErrorKind::InvalidData.into());
+                return Err(ErrorKind::FileTooLarge.into());
             }
             match read(&self.fd, &mut buf) {
                 Ok(0) if scanned == 0 => return Err(ErrorKind::UnexpectedEof.into()),

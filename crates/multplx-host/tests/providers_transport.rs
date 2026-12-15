@@ -358,6 +358,9 @@ fn rejects_invalid_frames_auth_drift_and_unverified_executables() {
         let mut peer = f.launch(mode);
         let obs = peer.next();
         assert!(matches!(obs, Observation::Failure(_)));
+        if mode == "oversize" {
+            assert!(matches!(obs, Observation::Failure(Error::Oversize)));
+        }
         if mode == "account" {
             assert!(matches!(obs, Observation::Failure(Error::Auth)));
         }

@@ -68,3 +68,36 @@ fn large_saved_home_retains_the_thread_and_submits_the_followup_once() {
     h.quit();
     lab.no_children();
 }
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn oversized_saved_turn_is_identified_before_reopening_or_sending() {
+    let lab = Lab::new();
+    let mut h = lab.connected();
+    h.queue("first");
+    let s = h.idle();
+    let path = lab
+        .controls
+        .join(main_target(&s)["session_id"].as_str().unwrap());
+    let history = json!([{"id":"large","status":"completed","itemsView":"full","items":[
+        {"type":"agentMessage","id":"msg","text":"z".repeat(1024*1024)}
+    ]}]);
+    fs::write(path, serde_json::to_vec(&history).unwrap()).unwrap();
+    h.queue("kept");
+    let after =
+        h.until(|s| agent(s, "main")["paused"] == true || agent(s, "main")["state"] == "uncertain");
+    let main = agent(&after, "main");
+    assert!(main["reason"].as_str().unwrap().contains("size limit"));
+    if main["state"] != "uncertain" {
+        assert_eq!(main["state"], "failed");
+        assert_eq!(main["queue"][0]["text"], "kept");
+    }
+    assert!(
+        !lab.events()
+            .iter()
+            .any(|event| event["event"] == "thread/resume")
+    );
+    assert_eq!(lab.inputs(), ["first"]);
+    h.quit();
+    lab.no_children();
+}

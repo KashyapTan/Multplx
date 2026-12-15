@@ -549,7 +549,14 @@ impl Driver {
             self.state.observe(&event)?;
             return Ok(vec![event]);
         }
-        let Some(line) = self.guard.recv(timeout).map_err(|_| Error::Transport)? else {
+        let Some(line) = self.guard.recv(timeout).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::FileTooLarge {
+                Error::Oversize
+            } else {
+                Error::Transport
+            }
+        })?
+        else {
             return Ok(vec![]);
         };
         if line.len() > MAX_FRAME_BYTES {

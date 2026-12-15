@@ -184,7 +184,14 @@ impl State {
             || state.proof.as_ref() != exit.as_ref().map(|e| &e.process)
             || exit.as_ref().is_some_and(|e| !e.output_closed)
         {
-            chat.uncertain("Execution exit could not be verified.".into());
+            // An oversized response can also stall the output relay. Keep
+            // the custody failure and include only the known public reason.
+            let mut reason = "Execution exit could not be verified.".to_owned();
+            let size_error = crate::providers::Error::Oversize.to_string();
+            if state.failure.as_ref() == Some(&size_error) {
+                reason = format!("{size_error}. {reason}");
+            }
+            chat.uncertain(reason);
             return Ok(());
         }
         if let Some(exit) = exit {
