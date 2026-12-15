@@ -41,6 +41,11 @@ struct Peer {
 }
 
 impl Peer {
+    fn changed_account(&self) -> bool {
+        self.controls.join("preferences-account").exists()
+            || (self.loaded && self.controls.join("recheck-account").exists())
+    }
+
     fn record(&self, event: &str, data: Value) {
         let mut log = OpenOptions::new()
             .create(true)
@@ -193,7 +198,7 @@ impl Peer {
             "account/read" if self.controls.join("signed-out").exists() => {
                 json!({"account":null,"requiresOpenaiAuth":true})
             }
-            "account/read" if self.controls.join("preferences-account").exists() => {
+            "account/read" if self.changed_account() => {
                 json!({"account":{"type":"chatgpt","planType":"plus"},"userId":"changed-user","requiresOpenaiAuth":true,
                 "workspaceRouting":{"chatgptAccountId":"personal-1"}})
             }
@@ -202,7 +207,7 @@ impl Peer {
                  "workspaceRouting":{"chatgptAccountId":"personal-1"}}),
             "accountSession/list" => {
                 assert_eq!(p["refreshWorkspaceMetadata"], true);
-                let user = if self.controls.join("preferences-account").exists() {
+                let user = if self.changed_account() {
                     "changed-user"
                 } else {
                     "u1"

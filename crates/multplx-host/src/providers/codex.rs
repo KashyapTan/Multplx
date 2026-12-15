@@ -121,7 +121,6 @@ pub struct Adapter {
     turn: String,
     observed_start: Option<String>,
     accepted_start: Option<String>,
-    pending_submission: Option<Value>,
     end: Option<End>,
     requests: requests::Requests,
     tools: BTreeMap<String, String>,
@@ -146,7 +145,6 @@ pub fn new(config: &Config) -> Result<Adapter> {
         turn: String::new(),
         observed_start: None,
         accepted_start: None,
-        pending_submission: None,
         end: None,
         requests: Default::default(),
         tools: BTreeMap::new(),
@@ -242,6 +240,13 @@ impl Adapter {
                 return self.setup(rpc, &Value::Null);
             }
             return Err(match rpc {
+                // An unavailable identity check stops dispatch, but does not
+                // establish that the CLI account changed or signed out.
+                Rpc::Account | Rpc::Sessions
+                    if self.config.existing_codex.is_some() && frame["error"]["code"] != 401 =>
+                {
+                    Error::Transport
+                }
                 Rpc::Login | Rpc::Account | Rpc::Cancel | Rpc::Sessions => Error::Auth,
                 Rpc::Logout | Rpc::ConfirmLogout => Error::Uncertain,
                 Rpc::Models => Error::Model,

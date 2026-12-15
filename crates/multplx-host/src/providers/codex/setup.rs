@@ -265,6 +265,26 @@ pub(super) fn quota(v: &Value) -> Result<()> {
 }
 
 impl Adapter {
+    pub(super) fn prepare_submission(&mut self) -> Output {
+        // Ready allows the host to durably mark the queued input as sent.
+        // Recheck the CLI owner after opening or resuming the thread, before
+        // accepting any prompt or attachments from the host.
+        if self.config.existing_codex.is_some() {
+            self.phase = Phase::Confirming;
+            self.request(Rpc::Account, json!({"refreshToken":false}))
+        } else {
+            self.ready()
+        }
+    }
+
+    fn ready(&mut self) -> Output {
+        self.phase = Phase::Ready;
+        event(Event::Ready {
+            session: self.session.clone(),
+            model: self.model.clone(),
+        })
+    }
+
     fn authenticated(&mut self) -> Outputs {
         let binding = self.identity.binding()?;
         if self
@@ -276,9 +296,7 @@ impl Adapter {
             return Err(Error::Auth);
         }
         if self.phase == Phase::Confirming {
-            let p = self.pending_submission.take().ok_or(Error::Stale)?;
-            self.phase = Phase::Starting;
-            return Ok(vec![self.request(Rpc::Turn, p)]);
+            return Ok(vec![self.ready()]);
         }
         if self.config.logout {
             self.phase = Phase::LoggingOut;

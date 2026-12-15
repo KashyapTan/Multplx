@@ -286,6 +286,7 @@ fn message_waits_for_same_personal_owner_before_submission() {
         "signed-out",
         "api",
         "unavailable",
+        "session-unavailable",
         "billing",
     ] {
         let mut p = account(c.clone());
@@ -304,7 +305,8 @@ fn message_waits_for_same_personal_owner_before_submission() {
         p.result(defaults("account/rateLimits/read", false))
             .unwrap();
         p.result(defaults("thread/start", true)).unwrap();
-        p.apply(start()).unwrap();
+        assert!(!p.events.iter().any(|e| matches!(e, Event::Ready { .. })));
+        assert_eq!(p.apply(start()), Err(Error::Busy));
         assert_eq!(p.method(), "account/read");
         assert_eq!(p.current()["params"], json!({"refreshToken":false}));
         assert!(p.sent.iter().all(|v| !v.to_string().contains("hello")));
@@ -314,12 +316,18 @@ fn message_waits_for_same_personal_owner_before_submission() {
                 p.result(json!({"account":{"type":"apikey"}})),
                 Err(Error::Billing)
             ),
-            "unavailable" => assert_eq!(
-                p.apply(Input::Frame(
-                    json!({"id":p.current()["id"],"error":{"code":401}})
-                )),
-                Err(Error::Auth)
-            ),
+            "unavailable" | "session-unavailable" => {
+                if case == "session-unavailable" {
+                    p.result(auth()).unwrap();
+                    assert_eq!(p.method(), "accountSession/list");
+                }
+                assert_eq!(
+                    p.apply(Input::Frame(
+                        json!({"id":p.current()["id"],"error":{"code":-32603}})
+                    )),
+                    Err(Error::Transport)
+                );
+            }
             _ => {
                 let mut identity = auth();
                 let mut details = session();
@@ -337,13 +345,22 @@ fn message_waits_for_same_personal_owner_before_submission() {
                 );
                 if case == "same" {
                     p.result(details).unwrap();
+                    assert!(matches!(p.events.last(), Some(Event::Ready { .. })));
+                    p.apply(start()).unwrap();
                     assert_eq!(p.method(), "turn/start");
                     assert_eq!(p.current()["params"]["input"][0]["text"], "hello");
+                    assert_eq!(
+                        p.apply(Input::Frame(
+                            json!({"id":p.current()["id"],"error":{"code":-32603}})
+                        )),
+                        Err(Error::Uncertain)
+                    );
                     continue;
                 }
                 assert_eq!(p.result(details), Err(Error::Auth));
             }
         }
+        assert!(!p.events.iter().any(|e| matches!(e, Event::Ready { .. })));
         assert!(p.sent.iter().all(|v| !v.to_string().contains("hello")));
         assert!(p.apply(start()).is_err());
     }

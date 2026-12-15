@@ -46,15 +46,6 @@ impl Adapter {
                 "multplx": {"kind": "application", "value": self.config.instructions}
             });
         }
-        if self.config.existing_codex.is_some() {
-            // A CLI user can change login or workspace independently. Confirm
-            // the process's selected owner again before releasing user input.
-            self.phase = Phase::Confirming;
-            self.pending_submission = Some(p);
-            return Ok(vec![
-                self.request(Rpc::Account, json!({"refreshToken":false})),
-            ]);
-        }
         self.phase = Phase::Starting;
         Ok(vec![self.request(Rpc::Turn, p)])
     }

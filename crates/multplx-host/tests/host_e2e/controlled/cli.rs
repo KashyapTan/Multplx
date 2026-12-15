@@ -1,6 +1,9 @@
 //! All accounts and profile identities belong to a disposable controlled peer.
 use super::*;
 
+#[path = "cli/recheck.rs"]
+mod recheck;
+
 fn connect(host: &mut Host) {
     host.main(json!({"op":"connect","provider":"codex","auth_source":"cli"}));
 }
