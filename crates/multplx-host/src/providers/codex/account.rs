@@ -113,10 +113,18 @@ impl Identity {
             self.email = email(&session["email"])
         }
         let workspace = self.workspace.as_deref().ok_or(Error::Auth)?;
-        if let Some(meta) = session["workspaces"]
+        let mut matching = session["workspaces"]
             .as_array()
-            .and_then(|all| all.iter().find(|w| w["accountId"] == workspace))
+            .into_iter()
+            .flatten()
+            .filter(|w| w["accountId"] == workspace);
+        let meta = matching.next();
+        if self.existing.is_some()
+            && (meta.is_none_or(|m| m["kind"] != "personal") || matching.next().is_some())
         {
+            return Err(Error::Auth);
+        }
+        if let Some(meta) = meta {
             if meta["kind"] == "personal" {
                 self.label = Some("Personal".into());
             } else if self.label.is_none() {

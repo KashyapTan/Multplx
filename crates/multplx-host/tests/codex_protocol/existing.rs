@@ -1,27 +1,39 @@
-//! Synthetic wire-only prototype. No process, profile file or network access.
+//! Selected-profile protocol checks. No process, profile file or network access.
 use super::*;
 
 fn existing() -> Config {
     let mut c = config();
     c.existing_codex = Some("a".repeat(64));
+    c.codex_home = Some("/synthetic/cli".into());
     c.probe = true;
     c
 }
 
 fn session() -> Value {
     json!({"activeSessionId":"active","sessions":[{"sessionId":"active","isActive":true,
-        "userId":"user1","selectedWorkspaceAccountId":"personal-1"}]})
+        "userId":"user1","selectedWorkspaceAccountId":"personal-1","workspaces":[{"accountId":"personal-1","kind":"personal"}]}]})
 }
 
 fn policy() -> Value {
     let mut v = defaults("config/read", false);
     v["config"]["forced_login_method"] = Value::Null;
+    v["config"]["skills"] = json!({"include_instructions":false});
+    for key in [
+        "mcp_connection_sharing",
+        "remote_plugin",
+        "auth_elicitation",
+        "api_key_model_discovery",
+        "local_thread_store_compression",
+        "background_paginated_rollout_migration",
+    ] {
+        v["config"]["features"][key] = json!(false);
+    }
     v
 }
 
 fn init(c: Config) -> Peer {
     let mut p = Peer::new(c.clone());
-    p.result(json!({"userAgent":format!("multplx/{} (test)",c.version),"codexHome":c.home}))
+    p.result(json!({"userAgent":format!("multplx/{} (test)",c.version),"codexHome":c.codex_home}))
         .unwrap();
     assert_eq!(p.method(), "config/read");
     p
@@ -42,7 +54,7 @@ fn account(c: Config) -> Peer {
     assert_eq!(p.method(), "accountSession/list");
     assert_eq!(
         p.current()["params"],
-        json!({"refreshWorkspaceMetadata":false})
+        json!({"refreshWorkspaceMetadata":true})
     );
     p
 }
@@ -63,7 +75,7 @@ fn binding(c: Config) -> String {
     );
     assert!(
         p.events.iter().any(
-            |e| matches!(e,Event::AccountDisplay(label) if label=="pr…@ex… · Workspace · plus")
+            |e| matches!(e,Event::AccountDisplay(label) if label=="pr…@ex… · Personal · plus")
         )
     );
     assert!(matches!(p.events.last(), Some(Event::Probed)));

@@ -1,6 +1,19 @@
 //! No login side effects on Open. Codex owns credentials and OAuth callbacks.
 use super::*;
 
+const SHARED_DISABLED: &[&str] = &[
+    "mcp_connection_sharing",
+    "remote_plugin",
+    "auth_elicitation",
+    "api_key_model_discovery",
+    "local_thread_store_compression",
+    "background_paginated_rollout_migration",
+];
+
+pub(super) fn profile_home(c: &Config) -> &std::path::Path {
+    c.codex_home.as_deref().unwrap_or(&c.home)
+}
+
 pub(super) fn validate(c: &Config) -> Result<()> {
     if c.provider != "codex"
         || !matches!(c.version.as_str(), "0.174.0" | "0.177.4")
@@ -22,18 +35,24 @@ pub(super) fn validate(c: &Config) -> Result<()> {
         return Err(Error::InvalidConfig);
     }
     if let Some(profile) = c.existing_codex.as_deref() {
-        // Synthetic host-owned peers only. No CLI directory selection,
-        // credential access or login lifecycle belongs to this adapter.
+        // Only the registry selects a profile and pins its source. The
+        // provider owns its credential store, refresh and login lifecycle.
+        let home = c.codex_home.as_deref().ok_or(Error::InvalidConfig)?;
         let digest = |value: &str| {
             value.len() == 64
                 && value
                     .bytes()
                     .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         };
-        if !cfg!(all(feature = "host-fixtures", debug_assertions)) {
-            return Err(Error::Unsupported);
-        }
         if !digest(profile)
+            || !home.is_absolute()
+            || home.to_str().is_none_or(|p| p.contains(char::is_control))
+            || home
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+            || [&c.home, &c.cwd]
+                .iter()
+                .any(|p| p.starts_with(home) || home.starts_with(p))
             || c.logout
             || !c.mcp_servers.is_empty()
             || (!c.probe
@@ -46,10 +65,10 @@ pub(super) fn validate(c: &Config) -> Result<()> {
         {
             return Err(Error::InvalidConfig);
         }
-    } else if c
-        .account
-        .as_deref()
-        .is_some_and(|id| id.starts_with("cli:"))
+    } else if c.codex_home.is_some()
+        || c.account
+            .as_deref()
+            .is_some_and(|id| id.starts_with("cli:"))
     {
         return Err(Error::Auth);
     }
@@ -110,6 +129,11 @@ pub(super) fn args(c: &Config) -> Vec<String> {
     if c.existing_codex.is_none() {
         args.extend(["-c".into(), "forced_login_method=\"chatgpt\"".into()]);
         args.extend(["-c".into(), "cli_auth_credentials_store=\"file\"".into()]);
+    } else {
+        args.extend(["-c".into(), "skills.include_instructions=false".into()]);
+        for feature in SHARED_DISABLED {
+            args.extend(["-c".into(), format!("features.{feature}=false")]);
+        }
     }
     mcp::args(c, &mut args);
     // Model and effort are public choices. Never put instructions or
@@ -140,6 +164,19 @@ fn policy(c: &Config, v: &Value) -> Result<()> {
         if !v["forced_login_method"].is_null()
             || !v["forced_chatgpt_workspace_id"].is_null()
             || !v["profile"].is_null()
+            || v["skills"]["include_instructions"] != false
+            || SHARED_DISABLED.iter().any(|f| v["features"][f] != false)
+            || [
+                "instructions",
+                "model_instructions_file",
+                "developer_instructions",
+                "compact_prompt",
+                "shell",
+                "shell_environment_policy_override",
+                "model_catalog_json",
+            ]
+            .iter()
+            .any(|k| !v[k].is_null())
             || inherited
                 .iter()
                 .any(|k| !v[k].is_null() && !v[k].as_object().is_some_and(|t| t.is_empty()))
@@ -197,6 +234,11 @@ impl Adapter {
         {
             return Err(Error::Auth);
         }
+        if self.phase == Phase::Confirming {
+            let p = self.pending_submission.take().ok_or(Error::Stale)?;
+            self.phase = Phase::Starting;
+            return Ok(vec![self.request(Rpc::Turn, p)]);
+        }
         if self.config.logout {
             self.phase = Phase::LoggingOut;
             return Ok(vec![self.request(Rpc::Logout, json!({}))]);
@@ -212,7 +254,7 @@ impl Adapter {
     pub(super) fn setup(&mut self, rpc: Rpc, v: &Value) -> Outputs {
         let next = match rpc {
             Rpc::Init => {
-                if v["codexHome"] != json!(self.config.home)
+                if v["codexHome"] != json!(profile_home(&self.config))
                     || !text(&v["userAgent"])?
                         .starts_with(&format!("multplx/{} ", self.config.version))
                 {
@@ -264,7 +306,10 @@ impl Adapter {
                 if !self.identity.needs_session() {
                     return self.authenticated();
                 }
-                self.request(Rpc::Sessions, json!({"refreshWorkspaceMetadata":false}))
+                self.request(
+                    Rpc::Sessions,
+                    json!({"refreshWorkspaceMetadata":self.config.existing_codex.is_some()}),
+                )
             }
             Rpc::Sessions => {
                 self.identity.session(v)?;

@@ -46,6 +46,7 @@ enum Phase {
     Cancel,
     Resuming,
     Ready,
+    Confirming,
     Starting,
     Active,
     Stopping,
@@ -120,6 +121,7 @@ pub struct Adapter {
     turn: String,
     observed_start: Option<String>,
     accepted_start: Option<String>,
+    pending_submission: Option<Value>,
     end: Option<End>,
     requests: requests::Requests,
     tools: BTreeMap<String, String>,
@@ -144,6 +146,7 @@ pub fn new(config: &Config) -> Result<Adapter> {
         turn: String::new(),
         observed_start: None,
         accepted_start: None,
+        pending_submission: None,
         end: None,
         requests: Default::default(),
         tools: BTreeMap::new(),
@@ -156,7 +159,10 @@ impl AdapterProtocol for Adapter {
         setup::args(&self.config)
     }
     fn env(&self) -> Vec<(String, String)> {
-        vec![("CODEX_HOME".into(), self.config.home.display().to_string())]
+        vec![(
+            "CODEX_HOME".into(),
+            setup::profile_home(&self.config).display().to_string(),
+        )]
     }
     fn handle(&mut self, input: Input) -> Outputs {
         match input {
