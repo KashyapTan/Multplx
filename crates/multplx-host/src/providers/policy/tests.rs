@@ -26,6 +26,7 @@ fn sample(root: &Path) -> Config {
             common,
             admin,
             git,
+            python: apple_python(),
             branch: "multplx/task".into(),
         }),
         ..Default::default()
@@ -71,6 +72,40 @@ fn metadata_access_is_lease_specific_and_rejects_redirects() {
     assert_eq!(validate(&cfg), Err(Error::Policy));
     cfg.cwd = cfg.home.clone();
     assert_eq!(validate(&cfg), Err(Error::Policy));
+}
+
+#[test]
+fn interpreter_requires_the_selected_system_framework_and_a_scoped_checkout() {
+    let mut cfg = sample(Path::new("/test"));
+    let mut args = Vec::new();
+    super::args(&cfg, &mut args);
+    let grants = rules(&cfg);
+    let path = args
+        .iter()
+        .find(|flag| flag.starts_with("shell_environment_policy.set.PATH="));
+    if let Some(python) = apple_python() {
+        assert_eq!(grants[&python], "read");
+        assert!(!grants.contains_key(python.parent().unwrap()));
+        assert_eq!(
+            path.unwrap(),
+            &format!(
+                "shell_environment_policy.set.PATH=\"/test/Helpers:{}/bin:/usr/bin:/bin:/usr/sbin:/sbin\"",
+                python.display()
+            )
+        );
+    } else {
+        assert!(path.is_none());
+    }
+    cfg.git_scope.as_mut().unwrap().python = Some("/tmp/other-runtime".into());
+    assert_eq!(validate(&cfg), Err(Error::Policy));
+    cfg.git_scope = None;
+    args.clear();
+    super::args(&cfg, &mut args);
+    assert!(
+        !args
+            .iter()
+            .any(|arg| arg.contains("Python3.framework") || arg.contains("set.PATH"))
+    );
 }
 
 #[test]
@@ -238,6 +273,16 @@ fn run_local(writable: bool) {
         checks.push_str(&format!(
             "if touch '{}' 2>/dev/null; then exit 7; fi\n",
             path.display()
+        ));
+    }
+    if let Some(python) = &scope.python {
+        fs::write(
+            cfg.cwd.join("test_task_01.py"),
+            "import unittest\nclass Checks(unittest.TestCase):\n    def test_one(self): self.assertEqual(2 + 2, 4)\n    def test_two(self): self.assertTrue(True)\n",
+        ).unwrap();
+        checks.push_str(&format!(
+            "test \"$(command -v python3)\" = '{}/bin/python3'\npython3 -m unittest test_task_01\n",
+            python.display()
         ));
     }
     checks.push_str("test \"$(git config --get core.hooksPath)\" = /dev/null\n");

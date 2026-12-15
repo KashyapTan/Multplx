@@ -16,6 +16,7 @@ pub struct GitScope {
     admin: PathBuf,
     branch: String,
     git: PathBuf,
+    python: Option<PathBuf>,
 }
 
 impl GitScope {
@@ -31,12 +32,16 @@ impl GitScope {
             admin: checkout.git_dir.clone(),
             branch: checkout.branch.clone(),
             git,
+            python: apple_python(),
         };
         scope.validate()?;
         Ok(scope)
     }
 
     fn validate(&self) -> Result<(), Error> {
+        if self.python.is_some() && self.python != apple_python() {
+            return Err(Error::Policy);
+        }
         if self.admin.parent() != Some(self.common.join("worktrees").as_path())
             || !self.branch.strip_prefix("multplx/").is_some_and(|tail| {
                 !tail.is_empty()
@@ -66,6 +71,9 @@ impl GitScope {
         // index and logs. Do not grant a whole refs, hooks or worktrees tree.
         let access = if writable { "write" } else { "read" };
         files.insert(self.git.clone(), "read");
+        if let Some(python) = &self.python {
+            files.insert(python.clone(), "read");
+        }
         files.insert(self.admin.clone(), "read");
         for key in [
             "config",
@@ -103,6 +111,48 @@ impl GitScope {
             }
         }
     }
+}
+
+// /usr/bin/python3 is an xcrun shim. Restrict the worker to the active
+// Apple Command Line Tools interpreter and its versioned standard library.
+// No shell lookup, home directories, SDKs, or toolchain write grants.
+#[cfg(target_os = "macos")]
+fn apple_python() -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let clt = Path::new("/Library/Developer/CommandLineTools");
+    let selected = Path::new("/private/var/db/xcode_select_link");
+    if selected.canonicalize().ok()? != clt {
+        return None;
+    }
+    let versions = clt.join("Library/Frameworks/Python3.framework/Versions");
+    let root = versions.join("Current").canonicalize().ok()?;
+    let version = root.file_name()?.to_str()?.strip_prefix("3.")?;
+    if root.parent()? != versions
+        || version.is_empty()
+        || !version.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let bin = root.join("bin");
+    let executable = bin.join("python3").canonicalize().ok()?;
+    if executable != bin.join(format!("python3.{version}"))
+        || !executable.is_file()
+        || !root.join("lib").symlink_metadata().ok()?.is_dir()
+    {
+        return None;
+    }
+    for path in executable.ancestors() {
+        let meta = path.symlink_metadata().ok()?;
+        if meta.file_type().is_symlink() || meta.uid() != 0 || meta.mode() & 0o022 != 0 {
+            return None;
+        }
+    }
+    Some(root)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn apple_python() -> Option<PathBuf> {
+    None
 }
 
 type Rules = BTreeMap<PathBuf, &'static str>;
@@ -162,6 +212,20 @@ pub(super) fn validate(c: &Config) -> Result<(), Error> {
 
 pub(super) fn args(c: &Config, args: &mut Vec<String>) {
     let name = profile(c);
+    if let Some(scope) = &c.git_scope
+        && let Some(python) = &scope.python
+        && let Some(helpers) = scope.git.parent()
+    {
+        let path = format!(
+            "{}:{}/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+            helpers.display(),
+            python.display()
+        );
+        args.extend([
+            "-c".into(),
+            format!("shell_environment_policy.set.PATH={}", json!(path)),
+        ]);
+    }
     let files = rules(c)
         .iter()
         .map(|(p, v)| format!("{}={}", json!(p), json!(v)))
