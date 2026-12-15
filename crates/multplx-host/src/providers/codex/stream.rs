@@ -98,6 +98,20 @@ impl Adapter {
         if p.get("threadId").is_some() && p["threadId"] != self.session {
             return Err(Error::Stale);
         }
+        // Both pins can finish initial routing discovery after account/read
+        // or thread/start. This exact notification is for the same owner.
+        // It grants no authority and cannot replace our account checks.
+        if method == "account/updated"
+            && p["reason"] == "workspaceRoutingReady"
+            && p["authMode"] == "chatgpt"
+            && p.as_object().is_some_and(|fields| {
+                fields
+                    .keys()
+                    .all(|k| matches!(k.as_str(), "reason" | "authMode" | "planType"))
+            })
+        {
+            return Ok(vec![]);
+        }
         let running = matches!(self.phase, Phase::Active | Phase::Stopping);
         match method {
             "account/login/completed" => return self.login_completed(p),

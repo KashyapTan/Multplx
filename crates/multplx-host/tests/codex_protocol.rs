@@ -255,6 +255,34 @@ fn cancel_before_login_response_and_deny_stale_or_untrusted_url() {
 }
 
 #[test]
+fn routing_ready_after_login_is_same_owner_metadata_only() {
+    let ready = json!({"authMode":"chatgpt","planType":"plus","reason":"workspaceRoutingReady"});
+    let mut p = Peer::new(config());
+    p.until("model/list");
+    let events = p.events.clone();
+    p.notify("account/updated", ready.clone()).unwrap();
+    assert!(p.events == events);
+    assert_eq!(p.method(), "model/list");
+    p.until("thread/start");
+    p.result(defaults("thread/start", true)).unwrap();
+    p.notify("account/updated", ready.clone()).unwrap();
+    p.apply(start()).unwrap();
+    assert_eq!(p.method(), "turn/start");
+    for (key, value) in [
+        ("reason", json!("unknown")),
+        ("reason", Value::Null),
+        ("authMode", json!("apikey")),
+        ("authMode", Value::Null),
+        ("userId", json!("different")),
+    ] {
+        let mut p = Peer::active();
+        let mut changed = ready.clone();
+        changed[key] = value;
+        assert_eq!(p.notify("account/updated", changed), Err(Error::Auth));
+    }
+}
+
+#[test]
 fn fail_closed_on_policy_auth_model_and_binding_mismatch() {
     for (method, pointer, bad, expected) in [
         (
