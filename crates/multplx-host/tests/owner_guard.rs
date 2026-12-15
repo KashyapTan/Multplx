@@ -461,3 +461,120 @@ fn moved_binary_can_only_interrupt_and_confirm_the_same_thread() {
     assert_eq!(exit.process, initial);
     assert_eq!(exit.code, Some(0));
 }
+
+#[test]
+fn same_inode_retarget_of_multicall_alias_fences_input() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("provider");
+    let peer = env::current_exe().unwrap();
+    // Model two names for one installed multicall executable.
+    symlink(&peer, dir.path().join("cat")).unwrap();
+    symlink(&peer, dir.path().join("echo")).unwrap();
+    symlink("cat", &image).unwrap();
+    let mut guard = Guard::spawn_with(binary(), peer_at(&image, "echo", dir.path())).unwrap();
+    guard.ready().unwrap();
+    await_peer(&mut guard);
+    guard.send(b"previous").unwrap();
+    let original = image.canonicalize().unwrap();
+    fs::remove_file(&image).unwrap();
+    symlink("echo", &image).unwrap();
+    assert_eq!(image.canonicalize().unwrap(), original);
+    assert_eq!(
+        guard.send(b"after").unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    assert_eq!(guard.recv(TIMEOUT).unwrap().unwrap(), b"previous");
+    fs::remove_file(&image).unwrap();
+    symlink("cat", &image).unwrap();
+    assert_eq!(
+        guard.send(b"restored").unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    assert!(guard.recv(Duration::from_millis(20)).unwrap().is_none());
+    assert!(guard.try_exit().unwrap().is_none());
+    let exit = guard.stop().unwrap();
+    assert_eq!(exit.code, Some(0));
+    assert!(!exit.escalated);
+}
+
+#[test]
+fn same_inode_retarget_of_canonical_installation_fences_input() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let bin = root.join("bin");
+    let moved = root.join("old-bin");
+    fs::create_dir(&bin).unwrap();
+    let image = bin.join("provider");
+    fs::copy(env::current_exe().unwrap(), &image).unwrap();
+    assert_eq!(image.canonicalize().unwrap(), image);
+    let before = fs::metadata(&image).unwrap();
+    let digest = format!("{:x}", Sha256::digest(fs::read(&image).unwrap()));
+    let cmd = peer_at(&image, "echo", &root);
+    let mut guard = Guard::spawn_verified(binary(), cmd, &digest).unwrap();
+    guard.ready().unwrap();
+    await_peer(&mut guard);
+    guard.send(b"previous").unwrap();
+    // No change to the executable. Only its parent route is replaced.
+    fs::rename(&bin, &moved).unwrap();
+    symlink(&moved, &bin).unwrap();
+    let after = fs::metadata(&image).unwrap();
+    assert_eq!((before.dev(), before.ino()), (after.dev(), after.ino()));
+    assert_ne!(image.canonicalize().unwrap(), image);
+    assert_eq!(
+        guard.send(b"after").unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    assert_eq!(guard.recv(TIMEOUT).unwrap().unwrap(), b"previous");
+    fs::remove_file(&bin).unwrap();
+    fs::rename(&moved, &bin).unwrap();
+    assert_eq!(
+        guard.send(b"restored").unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    assert!(guard.recv(Duration::from_millis(20)).unwrap().is_none());
+    assert!(guard.try_exit().unwrap().is_none());
+    let exit = guard.stop().unwrap();
+    assert_eq!(exit.code, Some(0));
+    assert!(!exit.escalated);
+}
+
+#[test]
+fn missing_installation_requires_new_verified_launch_after_restoration() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("provider");
+    let moved = dir.path().join("previous");
+    fs::copy(env::current_exe().unwrap(), &image).unwrap();
+    let digest = format!("{:x}", Sha256::digest(fs::read(&image).unwrap()));
+    let start = || {
+        let cmd = peer_at(&image, "echo", dir.path());
+        let mut guard = Guard::spawn_verified(binary(), cmd, &digest).unwrap();
+        guard.ready().unwrap();
+        await_peer(&mut guard);
+        guard
+    };
+    let mut guard = start();
+    let first = guard.proof().clone();
+    guard.send(b"ordinary").unwrap();
+    assert_eq!(guard.recv(TIMEOUT).unwrap().unwrap(), b"ordinary");
+    fs::rename(&image, &moved).unwrap();
+    assert_eq!(
+        guard.send(b"missing").unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    fs::rename(&moved, &image).unwrap();
+    assert_eq!(
+        guard.send(b"restored").unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    assert!(guard.recv(Duration::from_millis(20)).unwrap().is_none());
+    let exit = guard.stop().unwrap();
+    assert_eq!(exit.process, first);
+    assert_eq!(exit.code, Some(0));
+    let mut next = start();
+    assert_ne!(next.proof().launch_id, first.launch_id);
+    next.send(b"new request").unwrap();
+    assert_eq!(next.recv(TIMEOUT).unwrap().unwrap(), b"new request");
+    assert_eq!(next.stop().unwrap().code, Some(0));
+}

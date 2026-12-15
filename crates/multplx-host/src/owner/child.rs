@@ -3,10 +3,12 @@
 //! reap children: a child exiting between try_wait and signal remains pinned
 //! as an unreaped child. Never signal a process group or reconstruct a PID.
 
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, atomic::AtomicBool, mpsc};
 use std::thread;
@@ -127,14 +129,49 @@ fn moved_image(expected: &str, current: &str, pinned: &fs::Metadata) -> bool {
             .is_ok_and(|image| image.dev() == pinned.dev() && image.ino() == pinned.ino())
 }
 
+// The image inode alone cannot distinguish two aliases of a multicall
+// executable. Conversely the final symlink alone cannot detect a package
+// directory replaced by an alias to the same binary.
+#[derive(Eq, PartialEq)]
+struct InstallationPath {
+    resolved: PathBuf,
+    link: Option<(u64, u64, OsString)>,
+}
+
+impl InstallationPath {
+    fn capture(path: &Path) -> io::Result<Self> {
+        let entry = fs::symlink_metadata(path)?;
+        let link = if entry.is_symlink() {
+            Some((
+                entry.dev(),
+                entry.ino(),
+                fs::read_link(path)?.into_os_string(),
+            ))
+        } else {
+            None
+        };
+        Ok(Self {
+            resolved: path.canonicalize()?,
+            link,
+        })
+    }
+
+    fn unchanged(&self, path: &Path, image: &fs::Metadata) -> bool {
+        Self::capture(path).is_ok_and(|now| now == *self)
+            && fs::metadata(path).is_ok_and(|now| same_file(image, &now))
+    }
+}
+
 struct Pinned {
     child: Child,
+    installation: InstallationPath,
     image: fs::Metadata,
     image_handle: File,
 }
 
 impl Pinned {
     fn spawn(launch: &Launch) -> io::Result<Self> {
+        let installation = InstallationPath::capture(&launch.executable)?;
         let before = fs::metadata(&launch.executable)?;
         if !before.is_file() {
             return Err(ErrorKind::InvalidInput.into());
@@ -148,7 +185,7 @@ impl Pinned {
             }
         }
         if !same_file(&before, &file.metadata()?)
-            || !same_file(&before, &fs::metadata(&launch.executable)?)
+            || !installation.unchanged(&launch.executable, &before)
         {
             return Err(ErrorKind::PermissionDenied.into());
         }
@@ -165,10 +202,14 @@ impl Pinned {
             .spawn()?;
         let result = Self {
             child,
+            installation,
             image: before,
             image_handle: file,
         };
-        if !same_file(&result.image, &fs::metadata(&launch.executable)?) {
+        if !result
+            .installation
+            .unchanged(&launch.executable, &result.image)
+        {
             return Err(ErrorKind::PermissionDenied.into());
         }
         nonblocking(result.child.stdin.as_ref().unwrap())?;
@@ -257,8 +298,9 @@ impl Pinned {
             // A moved or upgraded binary never inherits the prior route.
             // Keep observing the existing child, and allow explicit EOF stop,
             // but fence new submissions until the host reconciles the update.
-            changed |=
-                !fs::metadata(&proof.executable).is_ok_and(|now| same_file(&self.image, &now));
+            // Restoring the path cannot reauthorize this execution. Recovery
+            // needs a new, explicitly verified launch from the owner.
+            changed = changed || !self.installation.unchanged(&proof.executable, &self.image);
             let stop = request.starts_with(b"-");
             if (changed && !stop)
                 || self.verify(&proof.child_lifetime, changed && stop).is_err()
