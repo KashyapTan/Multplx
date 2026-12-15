@@ -389,6 +389,7 @@ impl Host {
             quitting: false,
         };
         host.recheck().map_err(|e| e.1)?;
+        host.refresh_plan().map_err(|e| e.1)?;
         let _ = host.store.state().attachments.collect(&host.home);
         Ok(host)
     }
@@ -475,6 +476,12 @@ impl Host {
                 | Command::Resume { .. }
         ) {
             self.recheck()?;
+        }
+        if matches!(
+            req.command,
+            Command::Send { .. } | Command::Resume { .. } | Command::Batch { .. }
+        ) {
+            self.refresh_plan()?;
         }
         let main = target.conversation_id == MAIN;
         let mut next = self.store.state().clone();

@@ -499,7 +499,10 @@ impl Host {
         }
         config.tools = tools::schemas(role);
         config.effort = effort;
-        config.apply_preferences = agent.preferences.is_some();
+        // Cursor may inherit a selector changed by a different session.
+        // Reapply this assignment's verified choices on intentional turns
+        // only. Continuity checks use a separate non-mutating config.
+        config.apply_preferences = agent.preferences.is_some() || config.provider == "cursor";
         self.launch(target.clone(), config, checkout, None)?;
         Ok(())
     }
@@ -545,6 +548,14 @@ impl Host {
         let mut control = None;
         let cid = &target.conversation_id;
         let mut remove = false;
+        if run.provider == "cursor"
+            && let Some(account) = state.providers.get_mut("cursor")
+            && account.invalidate_plan(&observation, run.seen_account.as_deref())?
+            && matches!(observation, Observation::Event(Event::Account(_)))
+        {
+            // The account branch below returns early. Persist this fence now.
+            self.store.commit(state.clone())?;
+        }
         match observation {
             Observation::LoginCancelled
             | Observation::Authenticating(_)

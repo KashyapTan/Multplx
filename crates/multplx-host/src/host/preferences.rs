@@ -79,6 +79,29 @@ const ROLES: [&str; 6] = [
     "implementer",
 ];
 
+impl Account {
+    pub(super) fn invalidate_plan(
+        &mut self,
+        observation: &crate::providers::Observation,
+        seen: Option<&str>,
+    ) -> Result<bool, Fault> {
+        use crate::providers::{Error, Event, Observation};
+        let drift = match observation {
+            Observation::Failure(Error::Auth | Error::Billing)
+            | Observation::Event(Event::Blocked(Error::Auth | Error::Billing) | Event::SignedOut) => {
+                true
+            }
+            Observation::Event(Event::Account(value)) => value != &self.identity,
+            Observation::Event(Event::Ready { .. }) => seen != Some(&self.identity),
+            _ => false,
+        };
+        if drift {
+            self.set_plan(false)?;
+        }
+        Ok(drift)
+    }
+}
+
 impl State {
     pub(super) fn require_plan(&self, provider: &str) -> Result<(), &'static str> {
         if provider == "cursor"
@@ -91,7 +114,7 @@ impl State {
         Ok(())
     }
 
-    fn role_support(&self, p: &ProviderInfo) -> bool {
+    fn verified_catalog(&self, p: &ProviderInfo) -> bool {
         // The package registry verifies the binary and profile. Only the
         // reviewed dispatch protocols can service a managed role's tools.
         let Some(account) = self.verified_account(&p.id) else {
@@ -102,7 +125,6 @@ impl State {
             && !p.models.is_empty()
             && p.models == account.models
             && p.efforts == account.efforts
-            && self.upgrades.blocked(&p.id).is_none()
             && account.check_usage().is_ok()
             && self.require_plan(&p.id).is_ok()
             && matches!(
@@ -113,10 +135,14 @@ impl State {
             )
     }
 
-    fn offers(&self, agent: &Agent, p: &ProviderInfo) -> bool {
+    fn role_support(&self, p: &ProviderInfo) -> bool {
+        self.verified_catalog(p) && self.upgrades.blocked(&p.id).is_none()
+    }
+
+    fn accepts_binding(&self, agent: &Agent, p: &ProviderInfo) -> bool {
         let t = &agent.target;
         let chat = &self.chats[&t.conversation_id];
-        if !self.role_support(p) || !ROLES.contains(&agent.role.as_str()) {
+        if !ROLES.contains(&agent.role.as_str()) {
             return false;
         }
         if agent.provider == p.id {
@@ -137,6 +163,22 @@ impl State {
 }
 
 impl Host {
+    // A removed or replaced private profile invalidates the local grant
+    // even if a cached login still names the same user and team.
+    pub(super) fn refresh_plan(&mut self) -> Result<(), Fault> {
+        if self.store.state().providers.get("cursor").is_some_and(|a| {
+            a.plan_allowed("cursor")
+                && self.registry.digest("cursor").ok().as_ref() != Some(&a.digest)
+        }) {
+            let mut state = self.store.state().clone();
+            if let Some(account) = state.providers.get_mut("cursor") {
+                account.set_plan(false)?;
+            }
+            self.store.commit(state)?;
+        }
+        Ok(())
+    }
+
     fn preference_access(
         &self,
         state: &State,
@@ -146,7 +188,7 @@ impl Host {
         self.lifecycle_ready(state, &agent.target)?;
         let allowed: Vec<_> = providers
             .iter()
-            .filter(|p| state.offers(agent, p))
+            .filter(|p| state.role_support(p) && state.accepts_binding(agent, p))
             .map(|p| p.id.clone())
             .collect();
         if allowed.is_empty() {
@@ -342,4 +384,111 @@ fn resolution_preserves_a_saved_choice_and_fences_capability_drift() {
         host.preference_access(host.store.state(), &agent, &[])
             .is_err()
     );
+}
+
+#[test]
+fn fresh_main_may_choose_a_verified_provider_but_bound_chats_do_not_move() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir.path().join("workspace")).unwrap();
+    let mut state = host.store.state().clone();
+    let mut p = host
+        .provider_info()
+        .into_iter()
+        .find(|p| p.id == "claude")
+        .unwrap();
+    p.state = "connected".into();
+    p.models = vec!["verified".into()];
+    p.account = Some("private-account".into());
+    p.version = Some("2.1.332".into());
+    state.providers.insert(
+        "claude".into(),
+        Account {
+            identity: "private-account".into(),
+            digest: "approved".into(),
+            models: p.models.clone(),
+            ..Default::default()
+        },
+    );
+    let agent = state.chats[MAIN].agent.clone();
+    assert!(state.verified_catalog(&p));
+    // Even a matching account is never offered on an unverified build.
+    assert!(!state.role_support(&p));
+    assert!(state.accepts_binding(&agent, &p));
+    let mut child = agent.clone();
+    child.role = "researcher".into();
+    assert!(!state.accepts_binding(&child, &p));
+    child.provider = "claude".into();
+    assert!(state.accepts_binding(&child, &p));
+    p.models.push("unverified".into());
+    assert!(!state.verified_catalog(&p));
+    p.models.pop();
+    p.account = Some("another".into());
+    assert!(!state.verified_catalog(&p));
+    p.account = Some("private-account".into());
+    state.chat(&agent.target).unwrap().account = Some("codex-pin".into());
+    assert!(!state.accepts_binding(&agent, &p));
+}
+
+#[test]
+fn unapproved_cursor_cannot_accept_a_batch_send_or_recovered_turn() {
+    use crate::providers::{Error, Observation};
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir.path().join("workspace")).unwrap();
+    let mut state = host.store.state().clone();
+    let target = state.chats[MAIN].agent.target.clone();
+    let id = format!("cursor-{}", "a".repeat(64));
+    state.providers.insert(
+        "cursor".into(),
+        Account {
+            identity: id.clone(),
+            digest: "package".into(),
+            models: vec!["model".into()],
+            ..Default::default()
+        },
+    );
+    let item = BatchItem {
+        id: "child".into(),
+        name: "Child".into(),
+        role: "researcher".into(),
+        provider: "cursor".into(),
+        model: "model".into(),
+        text: "Research".into(),
+        project_id: None,
+        hold_seconds: 0,
+    };
+    assert!(
+        state
+            .batch(&host.home, &target, "request", &[item])
+            .is_err()
+    );
+    assert_eq!(state.chats.len(), 1);
+    let chat = state.chat(&target).unwrap();
+    chat.agent.provider = "cursor".into();
+    chat.account = Some(id.clone());
+    let send = Command::Send {
+        target,
+        text: "prompt".into(),
+        mode: BusyMode::Queue,
+        attachments: vec![],
+    };
+    assert!(state.check_intake(MAIN, &send).is_err());
+    assert!(state.chats[MAIN].launch_account(&state).is_err());
+    assert!(
+        state
+            .providers
+            .get_mut("cursor")
+            .unwrap()
+            .set_plan(true)
+            .is_ok()
+    );
+    assert!(state.chats[MAIN].launch_account(&state).is_ok());
+    assert!(
+        state
+            .providers
+            .get_mut("cursor")
+            .unwrap()
+            .invalidate_plan(&Observation::Failure(Error::Auth), Some(&id))
+            .is_ok()
+    );
+    assert!(state.chats[MAIN].launch_account(&state).is_err());
 }

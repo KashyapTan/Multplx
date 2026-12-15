@@ -554,6 +554,15 @@ impl Host {
             provider.usage = None;
         }
         let invocation = tools::dispatch(&snapshot, actor, call, name, args.clone())?;
+        if matches!(
+            &invocation.action,
+            Action::Batch(_)
+                | Action::ScheduleBatch { .. }
+                | Action::Send { .. }
+                | Action::Revise { .. }
+        ) {
+            self.refresh_plan()?;
+        }
         let mut state = self.store.state().clone();
         let cancel = match &invocation.action {
             Action::Cancel { target } if target.turn_id.is_some() => Some(target.clone()),
