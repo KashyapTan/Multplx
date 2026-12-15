@@ -5,9 +5,11 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+import subprocess
 from unittest.mock import patch
 
 import swift_coverage as coverage
+import swift_test_monitor as monitor
 
 
 class CoverageTests(unittest.TestCase):
@@ -139,3 +141,41 @@ class CoverageTests(unittest.TestCase):
                 else:
                     with self.assertRaises(SystemExit):
                         coverage.check(root)
+
+
+class SwiftProgressTests(unittest.TestCase):
+    def test_combined_and_split_streams_only_report_source_names(self):
+        record = json.dumps({"kind": "event", "payload": {
+            "kind": "testStarted",
+            "testID": "MultplxTests.Scope/click(secret:)/Fixture.swift:1:2",
+            "messages": [{"text": "private fixture"}],
+        }})
+        for name in ["events.jsonl", "swiftpm-test-output-abc/event-stream-0-MultplxTests.jsonl"]:
+            with self.subTest(name=name), TemporaryDirectory() as tmp:
+                directory = Path(tmp)
+                stream = directory / name
+                stream.parent.mkdir(exist_ok=True)
+                offsets = {}
+                stream.write_text(record[:20])
+                self.assertEqual(list(monitor.updates(directory, offsets)), [])
+                with stream.open("a") as handle:
+                    handle.write(record[20:] + "\n")
+                self.assertEqual(list(monitor.updates(directory, offsets)), ["MultplxTests.Scope/click"])
+                self.assertEqual(list(monitor.updates(directory, offsets)), [])
+
+    def test_ignore_arguments_and_reject_untrusted_identifiers(self):
+        for kind, name, expected in [
+            ("testCaseStarted", "MultplxTests.click", None),
+            ("testStarted", "MultplxTests.bad\n::warning::", "Swift test"),
+            ("testStarted", "HostBridgeTests.reconnect()/Test.swift:2:4", "HostBridgeTests.reconnect"),
+        ]:
+            record = {"kind": "event", "payload": {"kind": kind, "testID": name}}
+            self.assertEqual(monitor.progress(json.dumps(record)), expected)
+
+    def test_only_direct_swiftpm_helpers_qualify_for_diagnostics(self):
+        responses = [b"1 2 3", "42 /tools/swiftpm-testing-helper", "42 /tools/swiftc",
+                     "77 /tools/swiftpm-testing-helper"]
+        with patch.object(monitor.subprocess, "run", side_effect=[
+            subprocess.CompletedProcess([], 0, stdout=response) for response in responses
+        ]):
+            self.assertEqual(list(monitor.helpers(42)), [1])

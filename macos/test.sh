@@ -18,4 +18,7 @@ if [[ -d "$frameworks/Testing.framework" ]]; then
   arguments+=(-Xswiftc -F -Xswiftc "$frameworks" -Xlinker -F -Xlinker "$frameworks" -Xlinker -rpath -Xlinker "$frameworks")
   arguments+=(-Xlinker -rpath -Xlinker "$frameworks/../usr/lib")
 fi
+if [[ ${GITHUB_ACTIONS:-} == true && -n ${MX_MAC_TEST_BUNDLE:-} ]]; then
+  exec python3 -B "$(dirname "$0")/swift_test_monitor.py" swift "${arguments[@]}" "$@"
+fi
 exec swift "${arguments[@]}" "$@"
