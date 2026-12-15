@@ -1,0 +1,324 @@
+//! Exercise the private provider entry point, including its durable receipts.
+//! Only the provider's start and verified turn end are synthetic.
+use super::*;
+use tempfile::TempDir;
+
+fn fixture() -> (TempDir, Host, Target) {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut host = Host::open(&tmp.path().join("workspace")).unwrap();
+    let mut state = host.store.state().clone();
+    state.providers.insert(
+        "codex".into(),
+        setup::Account {
+            identity: "fixture".into(),
+            digest: "build".into(),
+            models: vec!["test".into()],
+            ..Default::default()
+        },
+    );
+    let main = state.chats[MAIN].agent.target.clone();
+    host.store.commit(state).unwrap();
+    let send = Command::Send {
+        target: main.clone(),
+        text: "Delegate".into(),
+        attachments: vec![],
+        mode: BusyMode::Queue,
+    };
+    for (id, command) in [("hello", Command::Hello), ("request", send)] {
+        host.handle(&Request {
+            v: VERSION,
+            id: id.into(),
+            command,
+        })
+        .unwrap_or_else(|err| panic!("{}", err.1));
+    }
+    let actor = start(&mut host, main);
+    (tmp, host, actor)
+}
+
+fn start(host: &mut Host, mut target: Target) -> Target {
+    let mut state = host.store.state().clone();
+    assert!(state.tree.admit(&target, now()).unwrap());
+    let chat = state.chat(&target).unwrap();
+    let Some(QueueEffect::Start { turn_id, .. }) = chat.queue.release().unwrap() else {
+        panic!()
+    };
+    let provider_turn_id = format!("turn-{}", target.task_id);
+    chat.queue
+        .observe(
+            &turn_id,
+            TurnEvent::Started {
+                provider_turn_id: provider_turn_id.clone(),
+            },
+        )
+        .unwrap();
+    target.turn_id = Some(provider_turn_id);
+    target.session_id = Some(format!("session-{}", target.task_id));
+    target.execution_id = format!("execution-{}", target.task_id);
+    chat.agent.target = target.clone();
+    chat.execution = Some(provider::Dispatch {
+        submitted: true,
+        ..Default::default()
+    });
+    state.tree.update_target(&target).unwrap();
+    host.store.commit(state).unwrap();
+    target
+}
+
+fn settle(host: &mut Host, actor: &Target) -> Target {
+    let mut state = host.store.state().clone();
+    let chat = state.chat(actor).unwrap();
+    let turn = chat.queue.active().unwrap().turn_id.clone();
+    let outcome = Outcome::Completed;
+    chat.queue
+        .observe(&turn, TurnEvent::Terminal { outcome })
+        .unwrap();
+    chat.queue
+        .observe(
+            &turn,
+            TurnEvent::Verified {
+                provider_turn_id: actor.turn_id.clone().unwrap(),
+                outcome,
+            },
+        )
+        .unwrap();
+    if let Some(report) = chat.execution.take().unwrap().completion {
+        state.settle_completion(actor, report, true).unwrap();
+    }
+    let idle = Target {
+        turn_id: None,
+        ..actor.clone()
+    };
+    state.chat(actor).unwrap().agent.target = idle.clone();
+    state.tree.release(actor).unwrap();
+    state.tree.update_target(&idle).unwrap();
+    host.store.commit(state).unwrap();
+    idle
+}
+
+fn call(host: &mut Host, actor: &Target, id: &str, tool: &str, args: Value) -> Value {
+    host.call(actor, id, tool, args)
+        .unwrap_or_else(|e| panic!("{tool}: {}", e.1))
+}
+
+fn replay(host: &mut Host, actor: &Target, id: &str, tool: &str, args: Value) -> Value {
+    let saved = call(host, actor, id, tool, args.clone());
+    let cursor = host.store.cursor();
+    assert_eq!(call(host, actor, id, tool, args), saved);
+    assert_eq!(host.store.cursor(), cursor);
+    saved
+}
+
+fn binding(host: &mut Host, actor: &Target, id: &str, task: &str) -> Value {
+    let inspect = call(host, actor, id, "mx_inspect", json!({}));
+    inspect["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["task"] == task)
+        .unwrap()["binding"]
+        .clone()
+}
+
+#[test]
+fn schedule_is_atomic_and_waits_for_current_verified_completion() {
+    let (_tmp, mut host, main) = fixture();
+    // The second edge closes a cycle after staging all three assignments,
+    // their routed briefs and the first dependency.
+    let mut args = json!({"items":[
+        {"id":"review","name":"Review","role":"reviewer","text":"Review results","priority":32,"depends_on":["read"]},
+        {"id":"read","name":"Read","role":"researcher","text":"Read inputs","priority":8,"depends_on":["review"]},
+        {"id":"other","name":"Other","role":"researcher","text":"Separate work","priority":-4}
+    ]});
+    let cursor = host.store.cursor();
+    assert!(
+        matches!(host.call(&main, "batch", "mx_delegate", args.clone()),
+        Err(Fault(_, reason)) if reason.contains("cycle"))
+    );
+    assert_eq!(host.store.cursor(), cursor);
+    assert!(host.store.state().tree.children(&main).unwrap().is_empty());
+
+    args["items"][1]["depends_on"] = json!([]);
+    assert_eq!(
+        replay(&mut host, &main, "batch", "mx_delegate", args),
+        json!({"tasks":["review","read","other"]})
+    );
+    let state = host.store.state();
+    let children = state.tree.children(&main).unwrap();
+    assert_eq!(children.len(), 3);
+    for child in &children {
+        assert_eq!(state.chats[&child.conversation_id].queue.items().len(), 1);
+    }
+    let child = |task: &str| children.iter().find(|t| t.task_id == task).unwrap().clone();
+    let review = child("review");
+    let read = child("read");
+    assert_eq!(
+        state.tree.dependencies(&review).unwrap(),
+        std::slice::from_ref(&read)
+    );
+    assert_eq!(state.tree.next(&children, now()), Some(read.clone()));
+    assert!(!state.tree.clone().admit(&review, now()).unwrap());
+
+    let reader = start(&mut host, read);
+    let evidence = call(
+        &mut host,
+        &reader,
+        "evidence",
+        "mx_record_evidence",
+        json!({"summary":"Inputs checked","artifact":"Two sources agree."}),
+    );
+    let saved = call(
+        &mut host,
+        &reader,
+        "report",
+        "mx_report_status",
+        json!({"status":"done","text":"Ready","evidence_id":evidence["evidence_id"]}),
+    );
+    assert_eq!(saved["status"], "saved");
+    let state = host.store.state();
+    assert_eq!(state.tree.state(&review).unwrap(), "blocked");
+    assert!(
+        state
+            .ledger
+            .verify_dependencies(&state.tree, &state.projects, &review)
+            .is_err()
+    );
+
+    settle(&mut host, &reader);
+    let state = host.store.state();
+    state
+        .ledger
+        .verify_dependencies(&state.tree, &state.projects, &review)
+        .unwrap();
+    assert_eq!(
+        state.tree.next(&[child("other"), review.clone()], now()),
+        Some(review.clone())
+    );
+
+    // A revision must not silently redirect the edge to different work.
+    let read = binding(&mut host, &main, "inspect", "read");
+    call(
+        &mut host,
+        &main,
+        "revise",
+        "mx_revise",
+        json!({"binding":read,"text":"Check a third source"}),
+    );
+    let state = host.store.state();
+    assert_eq!(state.tree.state(&review).unwrap(), "blocked");
+    assert!(state.tree.dependencies(&review).is_err());
+    assert!(
+        state
+            .ledger
+            .verify_dependencies(&state.tree, &state.projects, &review)
+            .is_err()
+    );
+}
+
+#[test]
+fn revision_and_follow_up_require_the_current_direct_parent_and_are_saved_once() {
+    let (_tmp, mut host, main) = fixture();
+    call(
+        &mut host,
+        &main,
+        "delegate",
+        "mx_delegate",
+        json!({"items":[
+            {"id":"scope","name":"Scope","role":"coordinator","text":"Coordinate sources"}
+        ]}),
+    );
+    let scope = host.store.state().tree.children(&main).unwrap().remove(0);
+    let parent = start(&mut host, scope);
+    call(
+        &mut host,
+        &parent,
+        "delegate",
+        "mx_delegate",
+        json!({"items":[
+            {"id":"leaf","name":"Leaf","role":"researcher","text":"Check source"}
+        ]}),
+    );
+    let leaf = host.store.state().tree.children(&parent).unwrap().remove(0);
+    let worker = start(&mut host, leaf);
+    let original = settle(&mut host, &worker);
+    assert!(binding(&mut host, &main, "inspect", "leaf").is_null());
+    let old = binding(&mut host, &parent, "inspect", "leaf");
+    let revision = json!({"binding":old,"text":"Check both sources"});
+    let cursor = host.store.cursor();
+    for tool in ["mx_revise", "mx_send"] {
+        assert!(
+            host.call(&main, "wrong-parent", tool, revision.clone())
+                .is_err()
+        );
+    }
+    assert_eq!(host.store.cursor(), cursor);
+    assert_eq!(
+        replay(&mut host, &parent, "change", "mx_revise", revision.clone()),
+        json!({"status":"saved"})
+    );
+    let revised = Target {
+        revision: original.revision + 1,
+        ..original.clone()
+    };
+    let state = host.store.state();
+    assert_eq!(
+        state.tree.children(&parent).unwrap(),
+        std::slice::from_ref(&revised)
+    );
+    assert_eq!(
+        state.tree.item(&revised).unwrap().unwrap().text,
+        "Check both sources"
+    );
+    let cursor = host.store.cursor();
+    let old_draft = Request {
+        v: VERSION,
+        id: "old-draft".into(),
+        command: Command::Send {
+            target: original,
+            text: "From the old brief".into(),
+            attachments: vec![],
+            mode: BusyMode::Queue,
+        },
+    };
+    assert!(matches!(
+        host.handle(&old_draft),
+        Err(Fault("stale_target", _))
+    ));
+
+    let stale = Target {
+        owner_id: "previous-owner".into(),
+        ..parent.clone()
+    };
+    // Matching the old receipt key cannot bypass current ownership.
+    assert!(matches!(
+        host.call(&stale, "change", "mx_revise", revision.clone()),
+        Err(Fault("stale_target", _))
+    ));
+    assert!(host.call(&parent, "follow", "mx_send", revision).is_err());
+    assert_eq!(host.store.cursor(), cursor);
+    let current = binding(&mut host, &parent, "refresh", "leaf");
+    assert_ne!(old, current);
+    let follow = json!({"binding":current,"text":"Include dates"});
+    assert_eq!(
+        replay(&mut host, &parent, "follow", "mx_send", follow),
+        json!({"status":"saved"})
+    );
+    assert!(matches!(
+        host.call(
+            &parent,
+            "follow",
+            "mx_send",
+            json!({"binding":current,"text":"Other"})
+        ),
+        Err(Fault("conflict", _))
+    ));
+    let state = host.store.state();
+    let queue = state.chats[&revised.conversation_id].queue.items();
+    assert_eq!(
+        queue.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(),
+        ["Check both sources", "Include dates"]
+    );
+    for actor in [main, parent] {
+        assert!(state.chats[&actor.conversation_id].queue.items().is_empty());
+    }
+}

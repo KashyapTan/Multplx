@@ -764,3 +764,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "actions/tests.rs"]
+mod dispatch_tests;
