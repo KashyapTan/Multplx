@@ -1,0 +1,339 @@
+//! Synthetic Cursor Agent 2026.10.01. No provider, real profile or network.
+use multplx_host::providers::*;
+use serde_json::{Value, json};
+use std::fs;
+
+fn config() -> Config {
+    Config {
+        provider: "cursor".into(),
+        version: "2026.10.01-e373342".into(),
+        executable: "/isolated/bin/node".into(),
+        home: "/isolated/profile".into(),
+        cwd: "/isolated/project".into(),
+        model: Some("composer".into()),
+        role: "orchestrator".into(),
+        ..Default::default()
+    }
+}
+fn status() -> Value {
+    json!({"status":"authenticated","isAuthenticated":true,"hasAccessToken":true,
+    "hasRefreshToken":true,"userInfo":{"email":"alice@example.invalid","userId":127,"teamId":123}})
+}
+fn absent() -> Value {
+    json!({"status":"unauthenticated","isAuthenticated":false,
+    "hasAccessToken":false,"hasRefreshToken":false})
+}
+fn reply(id: impl Into<Value>, result: Value) -> Input {
+    Input::Frame(json!({"jsonrpc":"2.0","id":id.into(),"result":result}))
+}
+fn send(v: &[Output]) -> &Value {
+    v.iter()
+        .find_map(|o| {
+            if let Output::Send(r) = o {
+                Some(r)
+            } else {
+                None
+            }
+        })
+        .unwrap()
+}
+fn capabilities() -> Value {
+    json!({"protocolVersion":1,"authMethods":[{"id":"cursor_login"}],
+    "agentCapabilities":{"loadSession":true,"sessionCapabilities":{"list":{}}}})
+}
+fn init(c: &Config, s: Value) -> (cursor::Adapter, Vec<Output>) {
+    let mut a = cursor::new(c).unwrap();
+    a.status(0, s).unwrap();
+    let r = a.handle(Input::Open).unwrap();
+    assert_eq!(
+        send(&r)["params"]["clientCapabilities"]["_meta"]["parameterizedModelPicker"],
+        true
+    );
+    let r = a.handle(reply(1, capabilities())).unwrap();
+    (a, r)
+}
+fn options(mode: &str, model: &str, effort: &str) -> Value {
+    json!({"sessionId":"saved","configOptions":[
+        {"category":"mode","id":"mode","type":"select","currentValue":mode,"options":[{"value":"agent"},{"value":"ask"}]},
+        {"category":"model","id":"model","type":"select","currentValue":model,"options":[{"value":"composer"},{"value":"auto"}]},
+        {"category":"thought_level","id":"effort","type":"select","currentValue":effort,"options":[{"value":"low"},{"value":"high"}]}]})
+}
+fn catalog() -> Value {
+    json!({"models":[{"value":"auto","configOptions":[]},
+        {"value":"composer","configOptions":[options("ask","composer","low")["configOptions"][2]]}]})
+}
+fn account(events: &[Output]) -> String {
+    events
+        .iter()
+        .find_map(|o| {
+            if let Output::Event(Event::Account(s)) = o {
+                Some(s.clone())
+            } else {
+                None
+            }
+        })
+        .unwrap()
+}
+fn session(c: &Config) -> (cursor::Adapter, Vec<Output>) {
+    let (mut a, r) = init(c, status());
+    assert_eq!(send(&r)["method"], "cursor/list_available_models");
+    let r = a.handle(reply(2, catalog())).unwrap();
+    (a, r)
+}
+fn running(c: &Config) -> cursor::Adapter {
+    let (mut a, r) = session(c);
+    let session = send(&r);
+    assert_eq!(session["method"], "session/new");
+    assert_eq!(
+        session["params"]["mcpServers"].as_array().unwrap().len(),
+        usize::from(!c.tools.is_empty())
+    );
+    let mode = if c.writable { "agent" } else { "ask" };
+    let r = a
+        .handle(reply(3, options(mode, "composer", "low")))
+        .unwrap();
+    assert!(matches!(r.last(),Some(Output::Event(Event::Ready{session,..})) if session=="saved"));
+    let r = a
+        .handle(Input::Start {
+            id: "prompt".into(),
+            text: "work".into(),
+        })
+        .unwrap();
+    assert_eq!(send(&r)["method"], "session/prompt");
+    a
+}
+
+#[test]
+fn explicit_private_browser_rechecks_identity_then_reuses_without_login() {
+    let mut c = Config {
+        private_login: true,
+        probe: true,
+        ..config()
+    };
+    let (mut a, r) = init(&c, absent());
+    assert_eq!(r, vec![Output::Event(Event::SignedOut)]);
+    assert_eq!(
+        a.args(),
+        ["/isolated/bin/index.js", "--sandbox", "enabled", "acp"]
+    );
+    assert_eq!(
+        a.status_args().unwrap(),
+        ["/isolated/bin/index.js", "status", "--format", "json"]
+    );
+    assert_eq!(a.env().len(), 3);
+    assert!(
+        a.env()
+            .contains(&("AGENT_CLI_CREDENTIAL_STORE".into(), "file".into()))
+    );
+    let login = a.handle(Input::Login).unwrap();
+    assert_eq!(send(&login)["params"], json!({"methodId":"cursor_login"}));
+    assert_eq!(a.handle(Input::Login), Err(Error::Stale));
+    let next = a.handle(reply(2, json!({}))).unwrap();
+    assert!(a.recheck_status());
+    assert_eq!(send(&next)["method"], "cursor/list_available_models");
+    a.status(0, status()).unwrap();
+    assert!(!a.recheck_status());
+    let events = a.handle(reply(3, catalog())).unwrap();
+    assert!(events.contains(&Output::Event(Event::AccountDisplay("a…@e…".into()))));
+    assert!(events.contains(&Output::Event(Event::Efforts {
+        model: "composer".into(),
+        efforts: vec!["high".into(), "low".into()]
+    })));
+    assert_eq!(events.last(), Some(&Output::Event(Event::Probed)));
+    c.private_login = false;
+    c.account = Some(account(&events));
+    let (mut a, again) = session(&c);
+    assert_eq!(again, events);
+    assert_eq!(a.handle(Input::Login), Err(Error::Stale));
+    assert_eq!(
+        cursor::new(&c).unwrap().status(0, absent()),
+        Err(Error::Auth)
+    );
+    let mut changed = status();
+    changed["userInfo"]["teamId"] = json!(456);
+    assert_eq!(
+        cursor::new(&c).unwrap().status(0, changed),
+        Err(Error::Auth)
+    );
+}
+#[test]
+fn ambiguous_login_and_unverified_catalog_never_start() {
+    let c = Config {
+        private_login: true,
+        probe: true,
+        ..config()
+    };
+    let mut missing = status();
+    missing["userInfo"] = Value::Null;
+    for bad in [
+        missing,
+        json!({"status":"partially-authenticated"}),
+        json!({}),
+    ] {
+        assert_eq!(cursor::new(&c).unwrap().status(0, bad), Err(Error::Auth));
+    }
+    let mut a = cursor::new(&c).unwrap();
+    assert_eq!(a.handle(Input::Open), Err(Error::Auth));
+    a.status(0, status()).unwrap();
+    a.handle(Input::Open).unwrap();
+    let mut caps = capabilities();
+    caps["authMethods"] = json!([{"id":"cached_token"}]);
+    assert_eq!(a.handle(reply(1, caps)), Err(Error::Billing));
+    let (mut a, _) = init(&c, absent());
+    a.handle(Input::Login).unwrap();
+    assert_eq!(a.handle(Input::CancelLogin), Err(Error::Uncertain));
+    assert_eq!(a.handle(reply(2, json!({}))), Err(Error::Protocol));
+    let (mut a, _) = init(&c, absent());
+    a.handle(Input::Login).unwrap();
+    a.handle(reply(2, json!({}))).unwrap();
+    assert_eq!(a.handle(reply(3, catalog())), Err(Error::Auth));
+    for bad in [
+        json!({"models":[]}),
+        json!({"models":[{"value":"auto"}]}),
+        json!({"models":[{"value":"composer"},{"value":"composer"}]}),
+    ] {
+        let (mut a, _) = init(&config(), status());
+        assert_eq!(a.handle(reply(2, bad)), Err(Error::Model));
+    }
+}
+#[test]
+fn borrowed_or_ambient_profiles_never_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Config {
+        cwd: dir.path().to_owned(),
+        ..config()
+    };
+    for blocked in [
+        Config {
+            existing_native: Some("borrowed".into()),
+            ..c.clone()
+        },
+        Config {
+            cursor_home: Some(dir.path().join("external")),
+            ..c.clone()
+        },
+    ] {
+        assert_eq!(cursor::new(&blocked).err(), Some(Error::Unsupported));
+    }
+    fs::create_dir(c.cwd.join(".cursor")).unwrap();
+    fs::write(c.cwd.join(".cursor/hooks.json"), "{}").unwrap();
+    assert_eq!(cursor::new(&c).err(), Some(Error::Policy));
+    assert!(cursor::new(&Config { probe: true, ..c }).is_ok());
+}
+#[test]
+fn model_effort_and_mode_must_converge_before_ready() {
+    let c = Config {
+        effort: Some("high".into()),
+        ..config()
+    };
+    let (mut a, _) = session(&c);
+    for (seq, options, key, expected) in [
+        (3, options("agent", "auto", "low"), "mode", "ask"),
+        (4, options("ask", "auto", "low"), "model", "composer"),
+        (5, options("ask", "composer", "low"), "effort", "high"),
+    ] {
+        let r = a.handle(reply(seq, options)).unwrap();
+        assert_eq!(r.len(), 1);
+        assert_eq!(send(&r)["method"], "session/set_config_option");
+        assert_eq!(
+            send(&r)["params"],
+            json!({"sessionId":"saved","configId":key,"value":expected})
+        );
+    }
+    let ready = a
+        .handle(reply(6, options("ask", "composer", "high")))
+        .unwrap();
+    assert!(
+        matches!(ready.last(),Some(Output::Event(Event::Ready{model,..})) if model=="composer")
+    );
+    let (mut a, _) = session(&c);
+    a.handle(reply(3, options("ask", "auto", "low"))).unwrap();
+    assert_eq!(
+        a.handle(reply(4, options("ask", "auto", "low"))),
+        Err(Error::Model)
+    );
+}
+#[test]
+fn exact_resume_never_opens_a_new_session_or_replays_history() {
+    let c = config();
+    let (_, r) = session(&c);
+    let c = Config {
+        resume: Some("saved".into()),
+        account: Some(account(&r)),
+        ..c
+    };
+    for stale in [
+        json!([]),
+        json!([{"sessionId":"saved","cwd":"/elsewhere"}]),
+        json!([{"sessionId":"other","cwd":c.cwd}]),
+    ] {
+        let (mut a, r) = session(&c);
+        assert_eq!(send(&r)["method"], "session/list");
+        assert_eq!(
+            a.handle(reply(3, json!({"sessions":stale}))),
+            Err(Error::Resume)
+        );
+    }
+    let (mut a, _) = session(&c);
+    let load = a
+        .handle(reply(
+            3,
+            json!({"sessions":[{"sessionId":"saved","cwd":c.cwd}]}),
+        ))
+        .unwrap();
+    assert_eq!(send(&load)["method"], "session/load");
+    assert_eq!(send(&load)["params"]["sessionId"], "saved");
+    assert!(a.handle(Input::Frame(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"saved","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"history"}}}}))).unwrap().is_empty());
+    assert_eq!(
+        a.handle(reply(4, options("ask", "auto", "low"))),
+        Err(Error::Model)
+    );
+}
+#[test]
+fn worker_and_orchestrator_route_questions_without_synthesizing_an_answer() {
+    for role in ["orchestrator", "researcher", "implementer"] {
+        let c = Config {
+            role: role.into(),
+            tools: vec![json!({"name":"mx_ask"})],
+            cursor_mcp: Some(json!({"name":"multplx"})),
+            writable: role == "implementer",
+            ..config()
+        };
+        let mut a = running(&c);
+        let ask = Input::Frame(
+            json!({"jsonrpc":"2.0","id":"rq","method":"cursor/ask_question","params":{
+            "toolCallId":"ask-123","questions":[{"id":"one","prompt":"Choose a location","allowMultiple":false,
+                "options":[{"id":"east","label":"East"},{"id":"west","label":"West"}]}]}}),
+        );
+        let out = a.handle(ask).unwrap();
+        let [
+            Output::Event(Event::Started { .. }),
+            Output::Event(Event::Call { id, name, args }),
+        ] = out.as_slice()
+        else {
+            panic!()
+        };
+        assert_eq!(name, "mx_ask");
+        assert_eq!(args["choices"], json!(["East", "West"]));
+        let done = a
+            .handle(Input::ToolResult {
+                id: id.clone(),
+                result: json!({"answer":"East"}),
+                error: false,
+            })
+            .unwrap();
+        assert_eq!(send(&done)["id"], "rq");
+        assert_eq!(send(&done)["result"]["outcome"]["outcome"], "skipped");
+        assert!(send(&done)["result"]["outcome"]["answers"].is_null());
+        let end = a
+            .handle(reply("prompt", json!({"stopReason":"end_turn"})))
+            .unwrap();
+        assert!(matches!(
+            end.last(),
+            Some(Output::Event(Event::Ended {
+                status: End::Completed,
+                ..
+            }))
+        ));
+    }
+}

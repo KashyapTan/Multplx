@@ -106,7 +106,7 @@ fn stop(turn: &str) -> Input {
 #[test]
 fn versions_and_permissions_fail_closed() {
     for v in [
-        "2026.10.01-e373342",
+        "2026.10.01-e373343",
         "1.9.0",
         "2.x.y",
         "2.1",
