@@ -290,7 +290,12 @@ impl Execution {
             .spawn(move || {
                 let provider = config.provider.clone();
                 let probe = config.probe;
-                let mut driver = match Driver::launch(&local.guard, config, local.git_identity) {
+                let mut driver = match Driver::launch(
+                    &local.guard,
+                    config,
+                    local.git_identity,
+                    Some((&worker, &target)),
+                ) {
                     Ok(d) => d,
                     Err(e) => {
                         (worker.callback)(Observation::Failure(e));

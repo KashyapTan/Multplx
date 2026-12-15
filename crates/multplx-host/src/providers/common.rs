@@ -197,14 +197,14 @@ pub enum Error {
 
 pub trait AdapterProtocol: Send {
     fn args(&self) -> Vec<String>;
-    /// Optional local account identity check, owned by the same guarded
-    /// driver. No prompts, credentials or sign-in actions in this probe.
+    /// Only the vendor-owned browser command on explicit private sign-in.
     fn login_args(&self) -> Option<Vec<String>> {
         None
     }
     fn recheck_status(&self) -> bool {
         false
     }
+    /// Read account metadata from a promptless, guarded local status command.
     fn status_args(&self) -> Option<Vec<String>> {
         None
     }

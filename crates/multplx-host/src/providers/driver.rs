@@ -1,6 +1,7 @@
 //! Exactly one private pipe and one serialized sender per live execution.
 //! The adapter validates provider-specific wire evidence. This layer enforces
 //! the shared lifecycle before any send and before publishing an observation.
+mod auth;
 use super::{claude, codex, common::*, cursor, cursor_bridge::Bridge};
 use crate::owner::{ExitProof, Guard, ProcessProof};
 use crate::protocol::MAX_FRAME_BYTES;
@@ -24,6 +25,12 @@ fn adapter(config: &Config) -> Result<Box<dyn AdapterProtocol>, Error> {
 }
 
 pub(super) fn command(config: &Config, adapter: &dyn AdapterProtocol) -> Result<Command, Error> {
+    let mut cmd = command_base(config, adapter)?;
+    cmd.args(adapter.args());
+    Ok(cmd)
+}
+
+fn command_base(config: &Config, adapter: &dyn AdapterProtocol) -> Result<Command, Error> {
     for path in [&config.executable, &config.home, &config.cwd] {
         if !path.is_absolute() || path.canonicalize().as_ref().ok() != Some(path) {
             return Err(Error::InvalidConfig);
@@ -41,10 +48,28 @@ pub(super) fn command(config: &Config, adapter: &dyn AdapterProtocol) -> Result<
     if config.resume.is_some() && config.account.is_none() {
         return Err(Error::Resume);
     }
-    if config.existing_codex.is_some() || config.codex_home.is_some() {
-        if config.provider != "codex" || config.logout {
+    let codex = config.existing_codex.is_some()
+        || config.codex_home.is_some()
+        || config.codex_store.is_some();
+    let native = config.existing_native.is_some() || config.claude_home.is_some();
+    if config.cursor_home.is_some()
+        || (config.private_login && (!config.probe || config.logout || config.usage_only))
+    {
+        return Err(Error::Policy);
+    }
+    if codex || native {
+        if (codex && config.provider != "codex")
+            || (native
+                && (config.provider != "claude"
+                    || config.claude_home.is_none()
+                    || config.existing_native.is_none()))
+            || config.logout
+            || config.private_login
+        {
             return Err(Error::Policy);
         }
+    }
+    if codex || matches!(config.provider.as_str(), "claude" | "cursor") {
         super::Registry::check_cli_launch(config)?;
     }
     let mut cmd = Command::new(&config.executable);
@@ -55,20 +80,29 @@ pub(super) fn command(config: &Config, adapter: &dyn AdapterProtocol) -> Result<
     } else {
         &config.cwd
     };
-    cmd.current_dir(cwd)
-        .args(adapter.args())
-        .env_clear()
-        .env("HOME", &config.home);
+    cmd.current_dir(cwd).env_clear().env("HOME", &config.home);
+    if config.provider != "codex" {
+        cmd.env("PATH", "/usr/bin:/bin");
+    }
+    if config.provider == "claude" {
+        cmd.env("DISABLE_AUTOUPDATER", "1")
+            .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
+        if let Some(profile) = &config.claude_home {
+            cmd.env("HOME", profile.parent().ok_or(Error::Policy)?);
+        }
+    }
     for (key, value) in adapter.env() {
-        let (expected, dir) = match config.provider.as_str() {
-            "codex" => (
-                "CODEX_HOME",
-                config.codex_home.as_ref().unwrap_or(&config.home),
-            ),
-            "claude" => ("CLAUDE_CONFIG_DIR", &config.home),
-            _ => return Err(Error::Policy),
+        let allowed = match (config.provider.as_str(), key.as_str()) {
+            ("codex", "CODEX_HOME") => {
+                Path::new(&value) == config.codex_home.as_ref().unwrap_or(&config.home)
+            }
+            ("claude", "CLAUDE_CONFIG_DIR") => !native && Path::new(&value) == config.home,
+            ("cursor", "CURSOR_CONFIG_DIR") => Path::new(&value) == config.home,
+            ("cursor", "AGENT_CLI_CREDENTIAL_STORE") => value == "file",
+            ("cursor", "CURSOR_INVOKED_AS") => value == "cursor-agent",
+            _ => false,
         };
-        if key != expected || Path::new(&value) != dir {
+        if !allowed {
             return Err(Error::Policy);
         }
         cmd.env(key, value);
@@ -188,7 +222,14 @@ impl Session {
 
     fn request(&mut self, input: &Input) -> Result<(), Error> {
         match input {
-            Input::Login if self.config.probe && self.phase == Phase::SignedOut => {
+            Input::Login
+                if self.config.probe
+                    && self.phase == Phase::SignedOut
+                    && self.config.existing_codex.is_none()
+                    && self.config.existing_native.is_none()
+                    && (self.config.provider == "codex"
+                        || (self.config.provider == "cursor" && self.config.private_login)) =>
+            {
                 self.phase = Phase::Login
             }
             Input::CancelLogin if self.phase == Phase::Login => self.phase = Phase::Opening,
@@ -287,6 +328,9 @@ impl Session {
             Event::Account(account) => {
                 if !opening
                     || !id(account)
+                    || account.starts_with("cli:")
+                        != (self.config.existing_codex.is_some()
+                            || self.config.existing_native.is_some())
                     || self.config.account.as_ref().is_some_and(|a| a != account)
                     || self.account.as_ref().is_some_and(|a| a != account)
                 {
@@ -399,6 +443,7 @@ impl Session {
 
 pub struct Driver {
     guard: Guard,
+    guard_exe: std::path::PathBuf,
     bridge: Option<Bridge>,
     adapter: Box<dyn AdapterProtocol>,
     state: Session,
@@ -413,16 +458,18 @@ impl Driver {
     }
 
     pub fn spawn_with(guard_exe: &Path, config: Config) -> Result<Self, Error> {
-        Self::launch(guard_exe, config, None)
+        Self::launch(guard_exe, config, None, None)
     }
 
     pub(super) fn launch(
         guard_exe: &Path,
         mut config: Config,
         git_identity: Option<(String, String)>,
+        route: Option<(&super::Worker, &super::Target)>,
     ) -> Result<Self, Error> {
         let bridge = Bridge::bind(guard_exe, &mut config)?;
-        let adapter = adapter(&config)?;
+        let mut adapter = adapter(&config)?;
+        auth::prepare(guard_exe, &config, adapter.as_mut(), route)?;
         let mut command = command(&config, adapter.as_ref())?;
         if let Some(scope) = &config.git_scope {
             if git_identity.is_some() && !(config.writable && config.role == "implementer") {
@@ -447,6 +494,7 @@ impl Driver {
             .map_err(|_| Error::Transport)?;
         Ok(Self {
             guard,
+            guard_exe: guard_exe.to_owned(),
             bridge,
             adapter,
             state: Session::new(config),
@@ -532,6 +580,15 @@ impl Driver {
             return Ok(events);
         }
         let outputs = self.adapter.handle(input)?;
+        if self.adapter.recheck_status() {
+            if self.state.phase != Phase::Login
+                || self.state.config.provider != "cursor"
+                || !self.state.config.private_login
+            {
+                return Err(Error::Policy);
+            }
+            auth::status(&self.guard_exe, &self.state.config, self.adapter.as_mut())?;
+        }
         if outputs.len() > 128 {
             return Err(Error::Oversize);
         }
@@ -646,6 +703,7 @@ mod tests {
         assert_eq!(s.phase, Phase::Terminal);
 
         let mut probe = opening();
+        probe.config.provider = "codex".into();
         probe.config.probe = true;
         probe.observe(&Event::SignedOut).unwrap();
         probe.request(&Input::Login).unwrap();
