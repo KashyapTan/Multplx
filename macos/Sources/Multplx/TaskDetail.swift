@@ -10,17 +10,31 @@ struct TaskDetail: View {
     let showAgent: (String) -> Void
     let showTask: (String) -> Void
     @State private var recorded = false
+    @Environment(NativeHostStore.self) private var host: NativeHostStore?
+    @State private var reports: NativeEventFeed?
+
+    private var reportAgent: NativeAgent? {
+        guard let host, host.home.path == snapshot.home, let agent = task.nativeAgent,
+              !task.isHistory, agent.state == "idle" || agent.state == "blocked",
+              agent.target.ownerID == host.snapshot?.ownerID,
+              host.snapshot?.agents.contains(agent) == true else { return nil }
+        return agent
+    }
 
     var body: some View {
         let attention = snapshot.attention.filter { $0.taskKey == task.id }
+        let blocker = reportAgent.flatMap { agent in
+            reports.flatMap { TaskBlockerReport.current($0, for: agent) }
+        }
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 20) {
                 header
                 ForEach(attention) { notice($0) }
+                if let blocker { TaskBlockerReport(report: blocker) }
                 if let summary = task.summary, summary != task.title, summary != task.latestChange, !summary.isEmpty {
                     AgentDisclosure(text: summary, subject: "details")
                 }
-                if let change = task.latestChange, change != task.title, !change.isEmpty {
+                if let change = task.latestChange, change != blocker?.text, change != task.title, !change.isEmpty {
                     VStack(alignment: .leading, spacing: 11) {
                         sectionTitle("Latest update")
                         AgentDisclosure(text: change, subject: "update")
@@ -51,6 +65,15 @@ struct TaskDetail: View {
             .frame(maxWidth: 742, alignment: .leading)
             .padding(.horizontal, 34).padding(.top, 18).padding(.bottom, 34)
             .frame(maxWidth: .infinity)
+        }
+        .task(id: reportAgent?.target) {
+            reports = nil
+            guard let host, let agent = reportAgent else { return }
+            // Only the selected detail follows reports. Never change the
+            // subscription or filters of the agent modal or Inbox.
+            let feed = NativeEventFeed(host: host, target: agent.target)
+            reports = feed
+            await feed.follow()
         }
     }
 

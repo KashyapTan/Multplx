@@ -47,7 +47,10 @@ struct AgentWorkspaceTask: View {
                 }
             }
         }
-        if let progress, progress.text != agent.reason {
+        if scope.matches(workspace.host.snapshot),
+           let report = TaskBlockerReport.current(workspace.host.events(for: scope.target), for: agent) {
+            TaskBlockerReport(report: report)
+        } else if let progress, progress.text != agent.reason {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Latest reported progress").font(.headline)
                 if let date = progress.agentDate {
