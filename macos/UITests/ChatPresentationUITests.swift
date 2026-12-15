@@ -32,9 +32,10 @@ final class ChatUITests: WorkspaceUITestCase {
 
         let copy = window.buttons["chat-message-copy"]
         XCTAssertFalse(copy.exists)
-        response.click()
-        try requireSetup(copy.existsOrWait(timeout: 5), "Reply did not expose Copy")
-        try requireSetup(copy.isHittable, "Reply Copy is clipped")
+        try clickMessage(response, in: app, source: .reply) {
+            try requireSetup(copy.existsOrWait(timeout: 5), "Reply did not expose Copy")
+            try requireSetup(copy.isHittable, "Reply Copy is clipped")
+        }
         let model = element("chat-message-attribution", app)
         XCTAssertTrue(model.exists)
         XCTAssertEqual(model.value as? String ?? model.label, "fixture")
@@ -106,15 +107,17 @@ final class ChatUITests: WorkspaceUITestCase {
         XCTAssertTrue(element("chat-message-full", app).existsOrWait(timeout: 5))
         XCTAssertFalse(element("chat-message-tray", app).exists)
         expand.click()
-        request.click()
-        try requireSetup(element("chat-message-tray", app).existsOrWait(timeout: 5),
-                         "Compact prompt did not expose its actions")
-        XCTAssertEqual(expand.value as? String, "Collapsed")
-        try requireSetup(request.value as? String == "Expanded", "Compact actions are not attached to the selected prompt")
-        XCTAssertTrue(element("chat-message-timestamp", app).exists)
-        _ = try requireMessageAction("chat-message-copy", in: app)
-        _ = try requireMessageAction("chat-message-edit", in: app)
-        try requireMessageAction("chat-message-open", in: app).click()
+        let open = try clickMessage(request, in: app, source: .compact) {
+            try requireSetup(element("chat-message-tray", app).existsOrWait(timeout: 5),
+                             "Compact prompt did not expose its actions")
+            XCTAssertEqual(expand.value as? String, "Collapsed")
+            try requireSetup(request.value as? String == "Expanded", "Compact actions are not attached to the selected prompt")
+            XCTAssertTrue(element("chat-message-timestamp", app).exists)
+            _ = try requireMessageAction("chat-message-copy", in: app)
+            _ = try requireMessageAction("chat-message-edit", in: app)
+            return try requireMessageAction("chat-message-open", in: app)
+        }
+        open.click()
         transcript(app, recipient: "Orchestrator")
         XCTAssertTrue(response.exists)
         XCTAssertFalse(element("chat-message-tray", app).exists)
@@ -218,6 +221,64 @@ final class ChatUITests: WorkspaceUITestCase {
         XCTAssertEqual(element("chat-composer", app).value as? String, "Keep through full screen")
         try checkHeader("Full screen · after Tasks and Transcript")
         try await observed(["Previous request"])
+    }
+
+    enum MessageSource: String { case reply, edit, compact, history }
+
+    // Keep the real pointer gesture unchanged. Only read geometry and the
+    // isolated test app's counters after a disclosure assertion has failed.
+    @MainActor
+    func clickMessage<T>(_ target: XCUIElement, in app: XCUIApplication, source: MessageSource,
+                         check: () throws -> T) rethrows -> T {
+        let start = ProcessInfo.processInfo.systemUptime
+        target.click()
+        let end = ProcessInfo.processInfo.systemUptime
+        do {
+            return try check()
+        } catch {
+            let elapsed = ProcessInfo.processInfo.systemUptime - end
+            let timing = "clickMs=\(Int((end - start) * 1000)) checkMs=\(Int(elapsed * 1000))"
+            let controls = messageGeometry(target, in: app)
+            let data = try? Data(contentsOf: URL(filePath: settingsRoot() + "/.host-e2e/message-click.json"))
+            print("UI pointer=click source=\(source.rawValue) \(timing) \(controls) stages=[\(Self.messageCounts(data))]")
+            throw error
+        }
+    }
+
+    @MainActor
+    private func messageGeometry(_ target: XCUIElement, in app: XCUIApplication) -> String {
+        let window = app.windows["Multplx"]
+        guard app.state == .runningForeground else { return "workspace=inactive" }
+        guard window.exists else { return "workspace=missing" }
+        let origin = window.frame.origin
+        func box(_ element: XCUIElement) -> String {
+            guard element.exists else { return "absent" }
+            let frame = element.frame
+            return String(format: "%.1f,%.1f,%.1f,%.1f", frame.minX - origin.x, frame.minY - origin.y,
+                          frame.width, frame.height)
+        }
+        let viewport = window.scrollViews.containing(.button, identifier: "chat-message-details").firstMatch
+        let tray = window.groups["chat-message-tray"]
+        var state = "absent"
+        if target.exists {
+            switch target.value as? String {
+            case "Expanded": state = "expanded"
+            case "Collapsed": state = "collapsed"
+            default: state = "unknown"
+            }
+            state += " enabled=\(target.isEnabled) hittable=\(target.isHittable)"
+        }
+        return "workspace=foreground target=\(box(target)) viewport=\(box(viewport)) tray=\(box(tray)) state=\(state)"
+    }
+
+    static func messageCounts(_ data: Data?) -> String {
+        let keys = ["installed", "down", "outside", "armed", "drag", "up",
+                    "invalidated", "linked", "committed", "closed", "shown", "hidden"]
+        guard let data, data.count <= 1024,
+              let counts = try? JSONDecoder().decode([String: Int].self, from: data),
+              counts.keys.allSatisfy(keys.contains),
+              counts.values.allSatisfy({ (0...999_999).contains($0) }) else { return "unavailable" }
+        return keys.map { "\($0)=\(counts[$0] ?? 0)" }.joined(separator: " ")
     }
 
     @MainActor
@@ -395,10 +456,12 @@ extension ChatUITests {
         transcript.scroll(byDeltaX: 0, deltaY: 1600)
         let first = message("Read part 1", in: app)
         try requireSetup(first.isHittable, "First prompt is not hittable after scrolling")
-        first.click()
-        // Mouse-up can be delivered asynchronously by the native text selector.
-        let copy = try requireMessageAction("chat-message-copy", in: app)
-        try requireSetup(first.value as? String == "Expanded", "First prompt actions did not open")
+        let copy = try clickMessage(first, in: app, source: .history) {
+            // Mouse-up can be delivered asynchronously by the native text selector.
+            let action = try requireMessageAction("chat-message-copy", in: app)
+            try requireSetup(first.value as? String == "Expanded", "First prompt actions did not open")
+            return action
+        }
         prepareClipboard()
         copy.click()
         XCTAssertEqual(NSPasteboard.general.string(forType: .string), "Read part 1")

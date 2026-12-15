@@ -223,8 +223,10 @@ extension ChatUITests {
         let first = element("chat-message-user", app)
         let details = first.descendants(matching: .any)["chat-message-details"]
         XCTAssertFalse(app.buttons["chat-message-edit"].exists)
-        details.click()
-        try requireMessageAction("chat-message-edit", in: app).click()
+        let edit = try clickMessage(details, in: app, source: .edit) {
+            try requireMessageAction("chat-message-edit", in: app)
+        }
+        edit.click()
         let editor = element("chat-message-edit-draft", app)
         XCTAssertTrue(editor.waitForExistence(timeout: 5))
         XCTAssertFalse(button("chat-message-action-send", app).isEnabled)
