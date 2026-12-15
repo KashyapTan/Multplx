@@ -70,7 +70,7 @@ An unavailable attachment route is reported rather than replaced with another ma
 ## Configure models, usage, MCP and skills
 
 These commands manage CLI settings.
-The [Mac app](mac-app.md#workspace-settings) keeps separate provider profiles.
+The [Mac app](mac-app.md#packages-and-sign-in) has its own workspace and can use an eligible Codex or Claude CLI profile with your permission.
 Run them from any folder with the installed launcher.
 
 | Command | Purpose |

@@ -27,9 +27,9 @@ Only humans merge pull requests.
 
 ### Native Mac app
 
-Open Multplx in Finder, start in **Chat** and choose **Connect Codex** when you are ready.
+Open Multplx in Finder, choose a provider or **Set up later**, and explore the agent graph.
 The standalone Mac build includes a private host and works without public commands, terminal setup or Homebrew.
-The current Codex package targets Apple silicon.
+The supported Codex, Claude Code and Cursor Agent packages require Apple silicon.
 Account, model and service access are checked separately.
 See [Multplx for Mac](./docs/mac-app.md) for availability, first use, background work and recovery.
 A development build does not establish a signed public release.
@@ -39,7 +39,7 @@ A development build does not establish a signed public release.
 [Getting started](./docs/getting-started.md) covers the separate compatibility installation on macOS and Linux, prerequisites, first task and upgrades.
 Use [the user guide](./docs/user-guide.md) for day-to-day CLI work and [the command reference](./docs/commands.md) for exact examples.
 The CLI uses its own operational home, provider configuration and terminal backends.
-Its sessions and accounts stay separate from the Mac app.
+The Mac app can reuse an eligible Codex or Claude CLI profile with your permission.
 
 ## How work moves
 

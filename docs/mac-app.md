@@ -1,16 +1,17 @@
 # Multplx for Mac
 
-Use **Chat** for the main conversation, **Agents** to follow delegated work and **Tasks** to review questions and results.
+The home screen shows the orchestrator and its agents on a graph.
+Send a request from Home, open an agent to talk directly or check **Inbox** for decisions and results.
 The standalone app carries its own private Rust host, Git, instructions, skills and workflow templates.
 App workflows require no public command, terminal setup, global provider hooks, PATH changes or Homebrew.
-The [command-line workspace](getting-started.md#prerequisites) has separate installation, accounts and state.
+The [command-line workspace](getting-started.md#prerequisites) keeps its own tasks and sessions.
 
 ## Availability and installation
 
 This checkout contains a release candidate.
 A successful development build does not establish a public download, Apple notarization or approval to redistribute a provider.
 The deployment target is macOS 14 or later.
-The private Codex package currently targets Apple silicon.
+The supported provider packages require Apple silicon.
 A working provider also requires a supported build, account, model and service access.
 
 When a verified distribution build is available, copy **Multplx.app** to **Applications** and open it from Finder.
@@ -20,70 +21,124 @@ Contributors can follow the [local build and validation steps](../CONTRIBUTING.m
 
 ## First conversation
 
-1. Open **Chat** and draft a request.
-   Starting the app checks the workspace without sending a setup prompt or signing you in.
-2. Choose **Connect Codex** and review the consent dialog.
-   **Download and Connect** obtains the pinned Apple silicon package from OpenAI's GitHub release.
-   **Choose Existing…** lets you select a supported official archive or the executable inside its original package.
-   Multplx verifies the package before storing its private copy.
-   Cancel if you do not want the download or connection.
-3. Complete sign-in in your browser if prompted.
-   Use an eligible ChatGPT account and wait for the account check and available model list.
-   Provider usage limits and charges apply.
-   Do not paste credentials into Chat.
-4. For repository work, open **Workspace settings → Projects** and add the existing local checkout.
-   Use a repository with a committed starting revision.
+1. Open Multplx and choose a provider in the setup window.
+   Choose **Set up later** to explore the graph and return through **Workspace settings → Models & accounts**.
+2. Review the [package and sign-in options](#packages-and-sign-in).
+   Detection checks local package information without signing you in or sending a prompt.
+   Multplx verifies the selected package and keeps a private copy.
+3. Choose the profile you want to use and complete any browser sign-in.
+   Check the account, model list and any plan warning before continuing.
+   Keep credentials out of chat.
+4. If offered, select **Choose a model for this chat** and save your choice under **Current chat**.
+   Choose the orchestrator's provider before saving preferences or starting the first conversation.
+5. For repository work, open **Workspace settings → Projects** and add a local checkout with a committed revision.
    Project-free research needs no checkout.
-5. Send the request in Chat.
-   For example, ask “Investigate why the export test fails in Atlas and report the cause before making changes.”
-   The first actual turn receives its role, current assignment, outstanding decisions and recent results privately.
+6. Send a request from Home, such as “Investigate why the export test fails in Atlas and report the cause before making changes.”
 
-A listed provider or stored package alone does not establish a connection.
-The production registry at this revision keeps Claude unavailable pending verified sign-in and subscription support.
-Cursor remains unavailable pending account and billing verification.
-Pi belongs to the separate CLI.
-Controlled test peers establish protocol behavior only.
-A provider's own app, subscription or existing command-line login does not guarantee access through Multplx.
+## Packages and sign-in
+
+Use a private sign-in to keep the provider login and chat history in a profile for this workspace.
+To reuse an existing sign-in, explicitly choose an eligible Codex or Claude CLI profile instead.
+**The provider can refresh your CLI login and write new chats to its history.**
+Multplx shows only conversations from its own workspace.
+If a check fails, review the reason and choose how to reconnect.
+Multplx never switches profiles automatically.
+
+| Provider | Supported Mac package | Account requirements |
+| --- | --- | --- |
+| Codex | Official 0.174.0 or 0.177.4 archive or executable inside its package | Private ChatGPT sign-in or **Use Codex CLI profile** with a personal ChatGPT workspace |
+| Claude Code | Installed 2.1.332 executable | Personal Claude.ai Pro, Max or Ultra with a private sign-in or **Use Claude CLI profile** |
+| Cursor Agent | `cursor-agent` from 2026.10.01-e373342 | Private sign-in only, with separate approval for potential charges |
+
+Use the detected package or select a compatible local copy when prompted.
+For Codex, setup also offers a download of 0.177.4 from OpenAI.
+The CLI profile options require your own standard `~/.codex` or `~/.claude` directory with compatible settings and permissions.
+Codex supports `file`, `auto` and `keyring` credential storage when verification succeeds.
+Claude must confirm your account and organization, and local policy must allow the connection.
+Custom profile paths, external Cursor logins, API-key setup and Pi are unavailable in this app.
+If you stop setup, close any remaining browser sign-in window separately.
+
+### Costs and limits
+
+A connected account and a listed model do not guarantee included usage.
+Check the provider's billing settings before sending work.
+**Usage** shows the last available readings.
+Multplx cannot enforce a spending cap.
+
+- **Codex** follows your ChatGPT plan and usage limits.
+  Use **Verify** when available to refresh the account and usage.
+- **Claude Code** must report its rate limits and confirm that extra usage is off before each turn.
+  A check cannot prevent later account changes.
+- For **Cursor Agent**, Multplx cannot verify your tier or remaining included usage.
+  **Use my Cursor plan** is off by default.
+  Enabling it allows work that may incur charges on the verified account.
+  Approval applies only to that private profile, account, team if present and package.
+  Leave it off if you require a no-charge guarantee.
+  To withdraw permission, choose **Stop using my Cursor plan** under **Models & accounts**.
+
+### Disconnect or sign out
+
+Expand the provider in **Models & accounts** and check the displayed account and profile.
+**Disconnect…** removes the Multplx connection and leaves the CLI login or private Claude or Cursor profile signed in.
+**Sign Out…** signs out only the private Codex profile.
+Reconnect with the original profile, account and workspace to continue saved conversations.
+
+## Home and direct conversations
+
+The compact composer on Home always addresses the orchestrator.
+Select the orchestrator or press **⌘1** to open the full conversation.
+Select a worker on the graph to read its assignment and send a direct message.
+Use **Find Agent** (**⌘F**) to search by name, task or role, or **Recenter** to reset the view.
+Open **Navigate → Conversation history** to search saved chats without starting a turn.
+Choose **Open conversation** to return to a chat.
+To continue, the provider must recognize the saved session in its original workspace and account.
+Multplx also checks that the selected model and permissions still fit the assignment.
 
 ## Queue, Steer and Stop
 
-Check the conversation title and selected assignment before sending.
-Drafts, attachments and queued messages belong to their original recipient.
+Check the recipient and assignment before sending.
+Multplx saves drafts, attachments and queued messages locally for their original conversation.
+Switching agents or reopening the app preserves saved drafts.
+Open the conversation's settings and choose **Chat → When busy** to set how follow-ups work.
+The orchestrator and each worker have separate settings.
 
 | Action | Effect in the selected conversation |
 | --- | --- |
-| **Queue** | Saves the message for a later turn in the order it arrived. |
-| **Steer** | Immediately interrupts the whole turn and starts a replacement in the same conversation only after the host verifies the stop. |
-| **Stop** | Requests a stop without a replacement and pauses the queue until you resume it. |
+| **Queue** (default) | Saves the message for a later turn in arrival order. |
+| **Steer** | Requests an interruption of this recipient's active turn and starts a replacement only after the stop is confirmed. |
+| **Stop turn** | Requests a stop without a replacement and pauses this queue until you resume it. |
 
-Queue is the default.
-A message held for editing keeps its place and blocks later items from passing it.
-Steer preserves the earlier queue.
-It never inserts text into a running turn or interrupts another agent.
-Stopping a parent conversation leaves its workers separate.
-Use task cancellation only when you intend to cancel the selected assignment.
-If the app cannot verify a stop or submission, review the affected conversation before taking another action.
-A saved message can still be waiting for admission, provider access or a decision.
+Steer keeps the earlier queue intact.
+On Home, an empty composer shows a square **Stop turn** button when the orchestrator can be interrupted.
+While typing in the Home composer, press **Command-Period** to stop that turn without sending the draft.
+Open the full conversation to edit or delete queued messages and **Resume queue** when ready.
+A held edit keeps its place and blocks later messages.
+
+Stopping or steering a parent leaves its workers running.
+To stop several turns, choose **Stop Team…** and review the list before confirming.
+**Cancel assignment** applies to the selected task.
+A saved message can still be waiting for capacity, provider access or a decision.
 
 ### Simultaneous turns
 
 In **Workspace settings → Workspace → Advanced**, set **Simultaneous turns** from 1 to 20.
-The default is 8, with one slot reserved for main Chat and up to seven shared by workers and scoped coordinators.
-At any limit of 2 or more, one slot stays available for main Chat even when its queue is empty.
+The default is 8, with one slot reserved for the orchestrator and up to seven shared by workers and scoped coordinators.
+At any limit of 2 or more, one slot stays available for the orchestrator even when its queue is empty.
 At 2, a coordinator must finish its turn before a child can use the same background slot.
-At 1, Chat and background work take turns when both are ready.
+At 1, the orchestrator and background work take turns when both are ready.
 Lowering the limit lets existing turns finish.
 Unconfirmed stops still count, so a new turn may have to wait while the workspace returns to the new limit.
 Increasing the limit can increase usage, and provider limits still apply.
 
 ## Review work and decisions
 
-Use **Agents** to inspect ownership and message the intended worker.
-Use **Tasks** to check the current assignment, its revision, open questions and available evidence.
-Answer a question through its decision control.
-A chat reply does not grant a provider permission.
-After a revision, check that a decision still concerns the accepted work.
-A saved answer, submission to the provider and acknowledgement by the worker happen separately.
+Open **Tasks** from the graph to check an assignment, its revision and the available evidence.
+Drag the Tasks panel to move it or drag a corner to resize it.
+Use **Inbox** to review **Questions**, **Approvals**, **Updates** and **Results** together.
+Check the sender and current assignment before using **Answer**, **Allow** or **Decline**.
+A chat reply cannot approve a tool request.
+Saving an answer, sending it and receiving acknowledgement happen separately.
+If delivery is uncertain, choose **Check delivery** before responding again.
 
 Check reported commits, tests, limitations and source artifacts before accepting a result.
 Implementation, review, publication and merge are separate outcomes.
@@ -93,9 +148,19 @@ Its presence in the bundle does not start a workflow.
 
 ## Workspace settings
 
-- **Workspace** shows connection state, the busy-message default and available background controls.
-- **Models** lists provider status and model choices.
-  An unavailable choice needs a verified connection before it can be used.
+From Home, open **Workspace settings** for the orchestrator.
+Inside a conversation, use **Agent settings** and confirm the name at the top.
+
+- **Chat** controls the selected conversation's model, reasoning effort, permissions and busy behavior where available.
+  Wait for the current turn and queue to finish before changing the model.
+  Only an implementer with a verified project checkout can receive **Workspace edit** permission.
+- **Models & accounts** shows provider connections and **Current chat**.
+  Saving a choice links that chat to the selected account.
+  Existing sessions and workers keep their provider.
+  **Model defaults** for **Orchestrator**, **Workers** and **Researchers** apply to new sessions.
+  Multplx checks the package, account, model and plan consent for each role, including coordinators, sub-orchestrators, reviewers and implementers.
+  If a usage limit or unfinished upgrade blocks a provider, resolve it before assigning work.
+- **Workspace** shows connection state, background controls and advanced options.
 - **Projects** manages local checkouts.
   Changing the selected project leaves previous assignments bound to their original checkout.
 - **Skills** and **MCP** manage workspace settings.
@@ -133,6 +198,14 @@ A development signature, closing the window or a successful foreground test does
 
 ## Updates and recovery
 
+If a turn or stop is unconfirmed, open the affected conversation and choose **Check delivery** when offered.
+Review any changes already made.
+**Recover conversation… → Verify and recover** checks that the prior run ended before closing its session.
+Recovery leaves drafts saved and the queue paused without replaying requests.
+Review the account, model, permissions and queued work before resuming.
+
+### Before updating
+
 1. Review active attempts, held edits and outstanding decisions before an update.
    Preserve unpublished work and allow active operations to settle.
 2. Open **Workspace settings → Updates & recovery** and choose **Check again**.
@@ -142,7 +215,7 @@ A development signature, closing the window or a successful foreground test does
 3. If another installer changed the app, host or provider, reopen the workspace and review the connection, account, assignment and pending actions before resuming.
    A missing connection does not prove that a request failed.
    Keep uncertain messages and evidence in place without sending duplicates.
-4. If recovery remains unavailable, keep the original files and export diagnostics from **Workspace settings** for review.
+4. If recovery remains unavailable, keep the original files and export diagnostics from **Workspace settings → Workspace → Advanced** for review.
    Check the report before sharing it.
    Never delete workspace state or launch a second writer to clear a warning.
 
@@ -164,13 +237,17 @@ Homebrew and development builds do not use this distribution updater.
 
 ### Updating Codex
 
-For the pinned Codex upgrade from 0.174.0 to 0.177.4, choose **Update Codex…** in **Models** when available.
+For the pinned Codex upgrade from 0.174.0 to 0.177.4, choose **Update Codex…** in **Models & accounts** when available.
+Disconnect a shared Codex CLI profile first.
 Review the new version and confirm the private package replacement.
 Let affected conversations reach a verified idle state first.
 Reconnect and verify the same account, project and saved conversation before continuing.
 A failed check or lost reply can leave the old conversation blocked.
 Rollback requires a retained previous version and an unused candidate.
 It cannot undo provider requests or restore permission for a different account.
+
+Claude Code and Cursor Agent support reverification of the identical package only.
+No version upgrade is available for either provider.
 
 ### Earlier workspaces
 
@@ -182,4 +259,4 @@ Use **Check archive** to check the copy and **Undo archive…** only when offere
 An archive preserves historical records without reactivating prior sessions, decisions or queued messages.
 Register any current checkouts separately.
 
-See the [verification record](verification/runtime-backends.md#native-mac-app) for the tested boundaries.
+See the [Mac verification record](verification/runtime-backends.md#native-mac-app) and [Cursor Agent limitations](verification/cursor-agent-acp.md) for details.
