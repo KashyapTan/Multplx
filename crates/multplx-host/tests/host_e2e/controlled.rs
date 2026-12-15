@@ -539,6 +539,18 @@ fn failed_target_cannot_control_a_real_worker_reusing_its_short_name() {
 }
 
 fn project(lab: &Lab) -> PathBuf {
+    // Linux worktree admission looks up lsof by name. Expose only the real
+    // occupancy probe, never the runner's PATH or a simulated empty result.
+    #[cfg(target_os = "linux")]
+    if !lab.tool_dir().exists() {
+        let lsof = std::path::Path::new("/usr/bin/lsof");
+        assert!(lsof.is_file(), "project tests require /usr/bin/lsof");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(lab.tool_dir())
+            .unwrap();
+        std::os::unix::fs::symlink(lsof, lab.tool_dir().join("lsof")).unwrap();
+    }
     let path = lab.path.join("Sample");
     fs::create_dir(&path).unwrap();
     let git = |args: &[&str]| {
@@ -595,6 +607,11 @@ fn permissions_require_a_current_writable_target_and_a_scoped_decision() {
             "text":"permission","project_id":id,"provider":"codex","model":"fixture"}]}),
         );
         let waiting = host.until(|s| {
+            let writer = agent(s, &task);
+            assert_ne!(
+                writer["state"], "failed",
+                "writer failed before permission: {writer}"
+            );
             s["questions"]
                 .as_array()
                 .unwrap()

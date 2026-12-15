@@ -41,6 +41,10 @@ impl Lab {
         }
     }
 
+    fn tool_dir(&self) -> PathBuf {
+        self.path.join("no-global-tools")
+    }
+
     fn launch(&self) -> Host {
         let mut child = Command::new(env!("CARGO_BIN_EXE_multplx-host"))
             .env_clear()
@@ -48,7 +52,7 @@ impl Lab {
             // home is removed. Do not inherit provider or account settings.
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
             .env("HOME", self.path.join("home"))
-            .env("PATH", self.path.join("no-global-tools"))
+            .env("PATH", self.tool_dir())
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .current_dir(&self.path)
             .arg("--home")
