@@ -84,7 +84,12 @@ extension MultplxUITests {
         XCTAssertEqual(archive.value as? String, "Collapsed")
         archive.click()
         XCTAssertTrue(sheet.staticTexts["No tool names reported."].waitForExistence(timeout: 5))
-        XCTAssertTrue(sheet.staticTexts["Cursor"].exists)
+        XCTAssertTrue(sheet.staticTexts["Cursor · Configured"].exists)
+        for provider in ["Codex", "Claude"] {
+            let prefix = provider + " · "
+            let other = NSPredicate(format: "label BEGINSWITH %@ OR value BEGINSWITH %@", prefix, prefix)
+            XCTAssertFalse(sheet.staticTexts.matching(other).firstMatch.exists, provider)
+        }
         XCTAssertTrue(sheet.buttons["Remove archive"].exists)
         let search = sheet.textFields["mcp-search"]
         search.click()
@@ -165,7 +170,7 @@ extension MultplxUITests {
         XCTAssertEqual(servers.count, 1)
         servers.firstMatch.click()
         for provider in ["Codex", "Claude", "Cursor"] {
-            XCTAssertTrue(sheet.staticTexts[provider].waitForExistence(timeout: 5))
+            XCTAssertTrue(sheet.staticTexts[provider + " · Configured"].waitForExistence(timeout: 5), provider)
         }
     }
 }

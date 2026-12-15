@@ -65,16 +65,28 @@ extension MultplxUITests {
         filter("skills-availability", by: "Enabled")
         XCTAssertTrue(row.waitForExistence(timeout: 5))
 
-        let imported = row
+        let importedID = row.identifier
         app.buttons["skills-add"].click()
         try chooseSettingsItem("Conflict", in: root + "/imports", app: app)
         let error = sheet.descendants(matching: .any).matching(identifier: "skills-error").firstMatch
         XCTAssertTrue(error.waitForExistence(timeout: 8))
         XCTAssertFalse(error.label.isEmpty)
-        XCTAssertTrue(imported.exists)
+        // A failed write invalidates the catalog. Read back the saved copy before trusting it.
+        XCTAssertFalse(sheet.buttons["skills-add"].isEnabled)
+        sheet.buttons["skills-refresh"].click()
+        let imported = sheet.descendants(matching: .any).matching(identifier: importedID).firstMatch
+        XCTAssertTrue(imported.waitForExistence(timeout: 8))
+        XCTAssertFalse(error.exists)
         XCTAssertEqual(matching("skills-row-custom-aaa-invoice-").count, 1)
-        XCTAssertTrue(imported.label.contains("Record the invoice"))
-        XCTAssertFalse(imported.label.contains("Replace the invoice"))
+        XCTAssertTrue(imported.label.contains("Enabled."))
+        imported.click()
+        XCTAssertEqual(imported.value as? String, "Expanded")
+        func description(_ text: String) -> XCUIElement {
+            let match = NSPredicate(format: "label == %@ OR value == %@", text, text)
+            return sheet.descendants(matching: .any).matching(match).firstMatch
+        }
+        XCTAssertTrue(description("Record the invoice.").waitForExistence(timeout: 5))
+        XCTAssertFalse(description("Replace the invoice.").exists)
         sheet.buttons["Done"].click()
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
     }

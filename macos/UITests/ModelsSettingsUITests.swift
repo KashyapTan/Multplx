@@ -44,19 +44,30 @@ extension MultplxUITests {
     @MainActor @objc
     func testCancelledLoginDoesNotTurnIntoAnApprovalOnReconnect() async throws {
         let app = try await launch(profile: "signed-out")
+        let window = app.windows["Multplx"]
+        func notice(_ message: String) -> XCUIElement {
+            let match = NSPredicate(format: "label == %@ OR value == %@", message, message)
+            return window.descendants(matching: .any).matching(match).firstMatch
+        }
         try chooseExistingCodex(app)
         try await waitForEvent("account/login/start")
-        button("Cancel sign-in", app).click()
+        // Cancel is also shown during installation, before a provider login can be cancelled.
+        let prompt = notice("Complete sign-in in your browser.")
+        XCTAssertTrue(prompt.waitForExistence(timeout: 8))
+        window.buttons["Cancel sign-in"].click()
         try await waitForEvent("account/login/cancel")
+        XCTAssertTrue(notice("Connection cancelled.").waitForExistence(timeout: 8))
         draft("Not yet sent", in: app)
         XCTAssertFalse(button("chat-composer-send", app).isEnabled)
         button("chat-connect", app).click()
         try sheetButton("Connect", app).click()
         try await waitForEvent("account/login/start", count: 2)
+        XCTAssertTrue(prompt.waitForExistence(timeout: 8))
         try await peer("finish-login")
         try await chooseCurrentModel(app)
         XCTAssertEqual(element("chat-composer", app).value as? String, "Not yet sent")
         XCTAssertTrue(button("chat-composer-send", app).isEnabled)
+        try await observed([])
     }
 
     @MainActor @objc
