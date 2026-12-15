@@ -44,7 +44,11 @@ fn ready_gate_and_park() {
 }
 
 fn peer(role: &str, dir: &Path) -> Command {
-    let mut cmd = Command::new(env::current_exe().unwrap());
+    peer_at(&env::current_exe().unwrap(), role, dir)
+}
+
+fn peer_at(image: &Path, role: &str, dir: &Path) -> Command {
+    let mut cmd = Command::new(image);
     cmd.args(["--exact", "owner_loss", "--nocapture", "--quiet"])
         .env_clear()
         .env("MULTPLX_GUARD_TEST_ROLE", role)
@@ -55,10 +59,15 @@ fn peer(role: &str, dir: &Path) -> Command {
 fn opened(role: &str, dir: &Path) -> Guard {
     let mut guard = Guard::spawn_with(binary(), peer(role, dir)).unwrap();
     guard.ready().unwrap();
+    await_peer(&mut guard);
+    guard
+}
+
+fn await_peer(guard: &mut Guard) {
     // Discard only the Rust test harness prologue in this fixture.
     for _ in 0..6 {
         if guard.recv(TIMEOUT).unwrap().unwrap() == b"peer-ready" {
-            return guard;
+            return;
         }
     }
     panic!("test peer never acknowledged startup")
@@ -113,6 +122,9 @@ fn owner_loss() {
             fs::write("escaped-done", b"").unwrap();
         }
         Ok("echo") => {
+            // The host must not read the provider pipe until its ready gate
+            // opens. The pre-ready swap test observes this file instead.
+            fs::write("echo-ready", b"").unwrap();
             println!("peer-ready");
             io::copy(&mut io::stdin(), &mut io::stdout()).unwrap();
         }
@@ -324,19 +336,62 @@ fn verified_digest_lifetimes_and_full_duplex_frames() {
     assert!(guard.send(b"stale").is_err());
 }
 
+// Use the controlled Rust peer even when launched through an alias named
+// "provider". A multicall system utility can dispatch on argv[0], or share
+// an inode with the intended replacement.
+fn aliased_peer(dir: &Path) -> (Guard, std::path::PathBuf) {
+    let image = dir.join("provider");
+    std::os::unix::fs::symlink(env::current_exe().unwrap(), &image).unwrap();
+    let guard = Guard::spawn_with(binary(), peer_at(&image, "echo", dir)).unwrap();
+    assert_eq!(guard.proof().executable, image);
+    wait_file(&dir.join("echo-ready"));
+    (guard, image)
+}
+
+fn replace_link(image: &Path, target: &Path) {
+    use std::os::unix::fs::{MetadataExt, symlink};
+    let first = fs::metadata(image).unwrap();
+    let next = fs::metadata(target).unwrap();
+    assert_ne!((first.dev(), first.ino()), (next.dev(), next.ino()));
+    fs::remove_file(image).unwrap();
+    symlink(target, image).unwrap();
+}
+
+#[test]
+fn changing_the_installation_before_ready_fences_the_gate() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut guard, image) = aliased_peer(dir.path());
+    let initial = guard.proof().clone();
+    replace_link(&image, binary());
+    assert_eq!(
+        guard.ready().unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    replace_link(&image, &env::current_exe().unwrap());
+    assert_eq!(
+        guard.ready().unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        guard.send(b"never").unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    assert!(guard.try_exit().unwrap().is_none());
+    let exit = guard.stop().unwrap();
+    assert_eq!(exit.process, initial);
+    assert_eq!(exit.code, Some(0));
+    assert!(!exit.escalated);
+}
+
 #[test]
 fn changing_the_installation_fences_input_without_signalling_the_owned_peer() {
-    use std::os::unix::fs::symlink;
     let dir = tempfile::tempdir().unwrap();
-    let image = dir.path().join("provider");
-    symlink("/bin/cat", &image).unwrap();
-    let mut provider = Command::new(&image);
-    provider.current_dir(dir.path());
-    let mut guard = Guard::spawn_with(binary(), provider).unwrap();
+    let (mut guard, image) = aliased_peer(dir.path());
+    let initial = guard.proof().clone();
     guard.ready().unwrap();
+    await_peer(&mut guard);
     guard.send(b"previous").unwrap();
-    fs::remove_file(&image).unwrap();
-    symlink("/bin/echo", &image).unwrap();
+    replace_link(&image, binary());
     assert_eq!(
         guard.send(b"after").unwrap_err().kind(),
         ErrorKind::PermissionDenied
@@ -344,10 +399,14 @@ fn changing_the_installation_fences_input_without_signalling_the_owned_peer() {
     assert_eq!(guard.recv(TIMEOUT).unwrap().unwrap(), b"previous");
     assert!(guard.recv(Duration::from_millis(20)).unwrap().is_none());
     assert!(guard.try_exit().unwrap().is_none());
-    fs::remove_file(&image).unwrap();
-    symlink("/bin/cat", &image).unwrap();
-    assert!(guard.send(b"reverted").is_err());
+    replace_link(&image, &env::current_exe().unwrap());
+    assert_eq!(
+        guard.send(b"reverted").unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    assert!(guard.recv(Duration::from_millis(20)).unwrap().is_none());
     let exit = guard.stop().unwrap();
+    assert_eq!(exit.process, initial);
     assert_eq!(exit.code, Some(0));
     assert!(!exit.escalated);
 }
@@ -357,20 +416,17 @@ fn moved_binary_can_only_interrupt_and_confirm_the_same_thread() {
     let dir = tempfile::tempdir().unwrap();
     let image = dir.path().join("provider");
     fs::copy(env::current_exe().unwrap(), &image).unwrap();
-    let mut cmd = Command::new(&image);
-    cmd.current_dir(dir.path())
-        .env_clear()
-        .env("MULTPLX_GUARD_TEST_ROLE", "echo")
-        .args(["--exact", "owner_loss", "--nocapture", "--quiet"]);
+    let cmd = peer_at(&image, "echo", dir.path());
     let digest = format!("{:x}", Sha256::digest(fs::read(&image).unwrap()));
     let mut guard = Guard::spawn_verified(binary(), cmd, &digest).unwrap();
     guard.ready().unwrap();
-    assert!((0..6).any(|_| guard.recv(TIMEOUT).unwrap().unwrap() == b"peer-ready"));
+    await_peer(&mut guard);
     guard.send(b"before").unwrap();
     assert_eq!(guard.recv(TIMEOUT).unwrap().unwrap(), b"before");
     let initial = guard.proof().clone();
     fs::rename(&image, dir.path().join("moved")).unwrap();
-    fs::copy("/bin/echo", &image).unwrap();
+    // Equal contents at the old path still do not own the original pipe.
+    fs::copy(env::current_exe().unwrap(), &image).unwrap();
     let interrupt = br#"{"id":1,"method":"turn/interrupt","params":{"threadId":"s","turnId":"t"}}"#;
     let read = br#"{"id":2,"method":"thread/read","params":{"threadId":"s"}}"#;
     let queue = br#"{"id":3,"method":"thread/queue/list","params":{"threadId":"s"}}"#;
