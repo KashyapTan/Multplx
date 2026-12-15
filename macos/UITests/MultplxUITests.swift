@@ -524,12 +524,12 @@ class WorkspaceUITestCase: XCTestCase {
         let app = XCUIApplication(url: URL(fileURLWithPath: path, isDirectory: true))
         app.launchArguments = ["-ApplePersistenceIgnoreState", "YES", "-alertsEnabled", "NO"] + extraArguments
         if demo { app.launchArguments.append("--demo") }
-        if let dark { app.launchArguments += ["-AppleInterfaceStyle", dark ? "Dark" : "Light"] }
         app.launchEnvironment = [
             "HOME": root + "/user", "CFFIXED_USER_HOME": root + "/user", "TMPDIR": fixture,
             "PATH": root + "/poison", "MX_UI_TEST_HOME": root + "/Workspace",
             "LLVM_PROFILE_FILE": fixture + "/profiles/app-%p-%c.profraw"
         ]
+        if let dark { app.launchEnvironment["MX_UI_TEST_APPEARANCE"] = dark ? "dark" : "light" }
         addTeardownBlock { @MainActor in
             if app.state != .notRunning {
                 let window = app.windows["Multplx"]

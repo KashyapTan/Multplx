@@ -111,6 +111,15 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
             NSApp.terminate(nil)
             return
         }
+        #if MULTPLX_UI_TESTS
+        // Exercise both system appearances without writing a preference or
+        // changing the runner's desktop. AppKit can ignore -AppleInterfaceStyle.
+        switch ProcessInfo.processInfo.environment["MX_UI_TEST_APPEARANCE"] {
+        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+        case "light": NSApp.appearance = NSAppearance(named: .aqua)
+        default: break
+        }
+        #endif
         installStatusItem()
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(revalidateConnection),
                                                          name: NSWorkspace.didWakeNotification, object: nil)

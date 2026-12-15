@@ -12,20 +12,20 @@ final class ChatUITests: WorkspaceUITestCase {
         let composer = chatElement("chat-composer-container", in: window)
         let appearance = window.toolbars.buttons["workspace-setup"]
         let reset = app.buttons["chat-font-size"]
-        let fitWindow = chatAppearanceChoice("Fit Window", in: app)
+        let wide = chatAppearanceChoice("Wide", in: app)
         let compact = chatAppearanceChoice("Compact", in: app)
 
         clickToolbarButton(appearance)
         app.buttons["settings-messages-square"].click()
         XCTAssertTrue(reset.waitForExistence(timeout: 4))
-        XCTAssertTrue(fitWindow.exists)
-        fitWindow.click()
+        XCTAssertTrue(wide.waitForExistence(timeout: 4))
+        wide.click()
         reset.click()
         XCTAssertEqual(reset.value as? String, "16 points")
         dismissChatAppearance(in: app)
         let expanded = composer.frame
         let defaultTextHeight = response.frame.height
-        XCTAssertGreaterThan(expanded.width, window.frame.width - 315)
+        XCTAssertEqual(expanded.width, min(window.frame.width - 247 - 2 * 24, 880), accuracy: 2)
 
         let answer = chatElement("chat-message-assistant", in: window)
         let copy = answer.buttons["chat-message-copy"]
@@ -36,7 +36,7 @@ final class ChatUITests: WorkspaceUITestCase {
         prepareClipboard()
         copy.click()
         XCTAssertEqual(NSPasteboard.general.string(forType: .string), "Received: Previous request")
-        captureChat(window.screenshot(), name: "Chat · light · fit window · 16 pt")
+        captureChat(window.screenshot(), name: "Chat · light · wide · 16 pt")
 
         clickToolbarButton(appearance)
         app.buttons["settings-messages-square"].click()
@@ -60,7 +60,7 @@ final class ChatUITests: WorkspaceUITestCase {
         XCTAssertTrue(reset.waitForExistence(timeout: 4))
         XCTAssertEqual(reset.value as? String, "19 points")
         captureChat(app.screenshot(), name: "Chat appearance · persisted reading preferences")
-        fitWindow.click()
+        wide.click()
         reset.click()
     }
 
@@ -84,14 +84,18 @@ final class ChatUITests: WorkspaceUITestCase {
         captureChat(screenshot, name: "Chat · dark · aligned user and assistant messages")
         let bitmap = try XCTUnwrap(NSBitmapImageRep(data: screenshot.pngRepresentation))
         let scale = CGFloat(bitmap.pixelsWide) / window.frame.width
-        let emptySpaceX = Int((composer.frame.maxX - window.frame.minX - 24) * scale)
+        // Both rows have short fixture text. Sample the space just before
+        // the prompt's 28-point chevron, clear of the trailing details icon.
+        let emptySpaceX = Int((request.frame.maxX - window.frame.minX - 40) * scale)
         func brightness(x: Int, y: Int) throws -> CGFloat {
             let pixel = try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
             return (pixel.redComponent + pixel.greenComponent + pixel.blueComponent) / 3
         }
         let userY = Int((request.frame.midY - window.frame.minY) * scale)
         let assistantY = Int((response.frame.midY - window.frame.minY) * scale)
-        XCTAssertGreaterThan(try brightness(x: emptySpaceX, y: userY), try brightness(x: emptySpaceX, y: assistantY) + 0.025)
+        let background = try brightness(x: emptySpaceX, y: assistantY)
+        XCTAssertLessThan(background, 0.2, "Expected the dark conversation background")
+        XCTAssertGreaterThan(try brightness(x: emptySpaceX, y: userY), background + 0.025)
 
         // Sample the empty strip between the wordmark and the sidebar toggle,
         // crossing both edges of the brand row, including single-pixel rules.
@@ -285,6 +289,11 @@ final class ChatUITests: WorkspaceUITestCase {
         let radius = Int(30 * scale)
         let header = try sample(x, middle)
         let body = try sample(x, middle + radius)
+        if dark {
+            XCTAssertLessThan(body, 0.2, "Expected the dark conversation background")
+        } else {
+            XCTAssertGreaterThan(body, 0.9, "Expected the light conversation background")
+        }
         XCTAssertGreaterThan(abs(header - body), 0.008)
         let allowed = (min(header, body) - 0.006) ... (max(header, body) + 0.006)
         for y in middle - radius ... middle + radius {
@@ -299,7 +308,7 @@ final class ChatUITests: WorkspaceUITestCase {
 
     @MainActor
     private func chatAppearanceChoice(_ title: String, in app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", title)).firstMatch
+        chatElement("chat-reading-width", in: app.windows["Multplx"].sheets.firstMatch).buttons[title]
     }
 
     @MainActor
