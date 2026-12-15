@@ -29,6 +29,7 @@ private enum ComposerMetrics {
 
 struct ComposerStop {
     let target: NativeTarget
+    let enabled: Bool
     let perform: () -> Void
 }
 
@@ -116,7 +117,7 @@ struct MessageComposer: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier(editorID + "-container")
             .accessibilityActions {
-                if let stop, content.hasContent, isEnabled {
+                if let stop, stop.enabled, content.hasContent, isEnabled {
                     Button("Stop turn", action: stop.perform)
                 }
             }
@@ -192,8 +193,8 @@ struct MessageComposer: View {
         ComposerTextInput(text: Binding(get: { draft }, set: { draft = $0 }), focused: $focused,
                           placeholder: inputHint, identifier: editorID,
                           focusOnAppear: focusOnAppear, focusRequest: focusRequest, height: editorHeight, textSize: textSize,
-                          onSubmit: submit, onAttachments: importAttachments, onEscape: onEscape, onStop: stop?.perform,
-                          expands: expandsEditor)
+                          onSubmit: submit, onAttachments: importAttachments, onEscape: onEscape,
+                          onStop: stop?.enabled == true ? stop?.perform : nil, expands: expandsEditor)
             .overlay(alignment: .topLeading) {
                 if draft.isEmpty {
                     Text(inputHint)
@@ -231,13 +232,14 @@ struct MessageComposer: View {
                 .accessibilityLabel(content.sending ? "Sending" : "Adding attachments")
         } else if let stop, !content.hasContent {
             Button {
-                guard isEnabled, !content.hasContent, !busy else { return }
+                guard isEnabled, stop.enabled, !content.hasContent, !busy else { return }
                 if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
                 stop.perform()
             } label: {
                 RoundedRectangle(cornerRadius: 2).frame(width: 11, height: 11)
             }
             .buttonStyle(ComposerSendStyle())
+            .disabled(!stop.enabled)
             .keyboardShortcut(".", modifiers: .command)
             .help("Stop this turn and pause the orchestrator’s queue (⌘.). Other agents continue.")
             .accessibilityLabel("Stop turn")

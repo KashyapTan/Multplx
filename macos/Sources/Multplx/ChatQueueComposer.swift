@@ -29,8 +29,8 @@ struct ChatQueueComposer: View {
         guard compact, let target = stopTarget, target == agent?.target,
               target.taskID == "main", target.turnID?.isEmpty == false,
               let current = controller.main, current.target == target, current.canInterrupt,
-              !current.paused, controller.canManageQueue(target), stopping == nil else { return nil }
-        return ComposerStop(target: target) {
+              !current.paused, controller.canDisplayQueue(target), stopping == nil else { return nil }
+        return ComposerStop(target: target, enabled: controller.canManageQueue(target)) {
             guard stopping == nil, let main = controller.main, main.target == target,
                   main.canInterrupt, !main.paused, controller.canManageQueue(target) else { return }
             stopping = target

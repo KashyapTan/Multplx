@@ -375,7 +375,9 @@ struct ComposerQueueTests {
         let drafts = controller.drafts.drafts(for: agent.target)
         drafts.draft.text = "Preserve this"
         var pressDelete: (() -> Void)?
-        let button = HostedQueueButton { pressDelete = $0 }
+        let button = HostedQueueButton { destructive, _, press in
+            if destructive { pressDelete = press }
+        }
         let view = HostedView(ComposerTranscript(controller: controller).buttonStyle(button)
             .environment(host), width: 530, height: 310)
         defer { view.close() }
@@ -395,6 +397,77 @@ struct ComposerQueueTests {
         #expect(writes.map(\.target) == [agent.target, agent.target])
         #expect(controller.main?.queue.isEmpty == true)
         #expect(!drafts.expanded)
+    }
+
+    @Test func twoPendingRowsSurviveRefreshHoldAndKeyboardSaveAtNarrowWidth() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = NativeQueueItem(id: "first@1", text: "First queued message", held: false)
+        let second = NativeQueueItem(id: "second@1", text: "Second queued message", held: false)
+        let peer = ComposerPeer(target: target(), queue: [first, second])
+        let host = NativeHostStore(home: home, transport: peer)
+        let controller = ChatController()
+        controller.bind(host: host)
+        await host.refresh()
+        let drafts = controller.drafts.drafts(for: target())
+        drafts.draft.text = "Keep separately"
+        var edits: [CGRect] = []
+        var actions: [(rect: CGRect, press: () -> Void)] = []
+        let button = HostedQueueButton { destructive, rect, press in
+            if destructive { actions.append((rect, press)) } else { edits.append(rect) }
+        }
+        let view = HostedView(ComposerTranscript(controller: controller).buttonStyle(button)
+            .environment(host), width: 366, height: 290)
+        defer { view.close() }
+        try await view.wait(for: "ordinary draft") { editor(in: view)?.string == "Keep separately" }
+        #expect(edits.isEmpty && actions.isEmpty)
+        try view.click(CGPoint(x: 45, y: 15))
+        try await view.wait(for: "two edit and delete controls") {
+            edits.count == 2 && actions.count == 2
+        }
+        let frames = edits.sorted { $0.midY < $1.midY }
+        let deletes = actions.sorted { $0.rect.midY < $1.rect.midY }
+        for (edit, delete) in zip(frames, deletes) {
+            #expect(!edit.isEmpty && !delete.rect.isEmpty && edit.maxX <= delete.rect.minX)
+            #expect(view.host.bounds.contains(edit) && view.host.bounds.contains(delete.rect))
+        }
+        let click = CGPoint(x: frames[0].midX, y: frames[0].midY)
+        try view.click(click)
+        try await view.wait(for: "first item held and focused") {
+            guard let field = editor(in: view) else { return false }
+            return field.string == first.text && view.window.firstResponder === field
+        }
+        let field = try #require(editor(in: view))
+        field.setSelectedRange(NSRange(location: 0, length: 5))
+        for _ in 0..<4 {
+            await peer.announceRefresh()
+            try await view.wait(for: "new cursor") { !host.isReady }
+            #expect(controller.canDisplayQueue(target()))
+            #expect(!controller.canManageQueue(target()))
+            #expect(editor(in: view) === field)
+            #expect(field.selectedRange() == NSRange(location: 0, length: 5))
+            deletes[1].press()
+            await peer.resumeRefresh()
+            try await view.wait(for: "updated snapshot") { host.isReady }
+            #expect(await peer.writes.map(\.op) == ["hold"])
+            #expect(editor(in: view) === field && drafts.expanded)
+            #expect(field.selectedRange() == NSRange(location: 0, length: 5))
+        }
+        field.insertText("Revised", replacementRange: field.selectedRange())
+        deletes[1].press()
+        try await view.wait(for: "only the held item remains") {
+            controller.main?.queue.count == 1 && editor(in: view)?.string == "Revised queued message"
+        }
+        #expect(drafts.heldID == "held@3")
+        try #require(view.window.makeFirstResponder(field))
+        field.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await view.wait(for: "ordinary draft restored") { editor(in: view)?.string == "Keep separately" }
+        let expectedTarget = target()
+        let requests = await peer.writes
+        #expect(requests.map(\.op) == ["hold", "delete", "edit"])
+        #expect(requests.map(\.itemID) == [first.id, second.id, "held@3"])
+        #expect(requests.allSatisfy { $0.target == expectedTarget })
+        #expect(controller.main?.queue.first?.text == "Revised queued message")
+        #expect(drafts.heldID == nil)
     }
 
     @Test func replacedQueueItemLeavesUnsentEditRecoverableAndCannotBecomeANewSend() async throws {
@@ -588,13 +661,13 @@ struct ComposerQueueTests {
 // Capture the mounted destructive button's own action. The invisible
 // test window remains inactive, so macOS ignores a destructive first click.
 private struct HostedQueueButton: PrimitiveButtonStyle {
-    let capture: (@escaping () -> Void) -> Void
+    let capture: (Bool, CGRect, @escaping () -> Void) -> Void
 
     func makeBody(configuration: Configuration) -> some View {
         Button(configuration)
             .buttonStyle(.automatic)
-            .onAppear {
-                if configuration.role == .destructive { capture(configuration.trigger) }
+            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("queue")) }) { rect in
+                capture(configuration.role == .destructive, rect, configuration.trigger)
             }
     }
 }
@@ -609,6 +682,7 @@ private struct ComposerTranscript: View {
                 Spacer()
                 ChatQueueComposer(controller: controller, agent: agent, canSend: true, onDraftStateChanged: { _ in })
             }
+            .coordinateSpace(name: "queue")
         }
     }
 }
@@ -627,6 +701,10 @@ private actor ComposerPeer: NativeHostTransport {
     let target: NativeTarget
     private(set) var writes = [Request]()
     private var queue: [NativeQueueItem]
+    private var refreshes: UInt64 = 0
+    private var paused = false
+    private var onChange: (@Sendable (NativeHostChange) -> Void)?
+    private var cursor: UInt64 { UInt64(writes.count) + refreshes }
     private let main: NativeTarget?
     private let loseReply: Bool
     private let denySkill: Bool
@@ -640,15 +718,26 @@ private actor ComposerPeer: NativeHostTransport {
         self.denySkill = denySkill
     }
 
+    func announceRefresh() {
+        paused = true
+        refreshes += 1
+        onChange?(.changed(owner: target.ownerID, cursor: cursor))
+    }
+
+    func resumeRefresh() { paused = false }
+
     func replaceHeldItem() {
         queue = [NativeQueueItem(id: "later@5", text: "Original", held: true)]
     }
 
     func exchange(_ request: Data, id: String,
                   observe: @escaping @Sendable (NativeHostChange) -> Void) async throws -> Data {
+        onChange = observe
         let input = try JSONDecoder().decode(Request.self, from: request)
         var reply: [String: Any] = ["v": 1, "id": id]
         if ["hello", "snapshot"].contains(input.op) {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while paused && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
             let agent = NativeAgent(target: target, name: "Orchestrator", role: main == nil ? "orchestrator" : "worker",
                                     provider: "codex", state: "busy", queue: queue)
             var agents = [agent]
@@ -660,7 +749,7 @@ private actor ComposerPeer: NativeHostTransport {
             provider.account = "fixture"
             provider.version = "1"
             let snapshot = NativeHostSnapshot(ownerID: target.ownerID, homeID: main?.homeID ?? target.homeID,
-                                              cursor: UInt64(writes.count), service: "foreground", readOnly: false,
+                                              cursor: cursor, service: "foreground", readOnly: false,
                                               observedAtMs: 1, agents: agents, providers: [provider])
             reply["type"] = "snapshot"
             reply["snapshot"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot))
@@ -687,7 +776,7 @@ private actor ComposerPeer: NativeHostTransport {
             reply["type"] = "receipt"
             reply["status"] = "saved"
             reply["message"] = "Message saved."
-            reply["cursor"] = writes.count
+            reply["cursor"] = cursor
         }
         return try JSONSerialization.data(withJSONObject: reply)
     }
