@@ -347,7 +347,15 @@ struct ChatMessageRows<Actions: View>: View {
     }
 
     @ViewBuilder private func row(_ group: ChatMessageGroup) -> some View {
-        if group.first.role == .recovery {
+        if group.first.role == .recovery, group.first.status == "interrupted" {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                AstraIcon("circle-alert", size: 14).foregroundStyle(.orange).accessibilityHidden(true)
+                Text(verbatim: group.first.text).font(.callout).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("chat-command-denied")
+        } else if group.first.role == .recovery {
             VStack(alignment: .leading, spacing: 6) {
                 AstraLabel(group.first.status == "held" ? "Previous input held" : "Previous action unverified",
                            icon: "circle-alert").foregroundStyle(.orange)

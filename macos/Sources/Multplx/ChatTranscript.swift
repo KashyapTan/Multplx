@@ -15,6 +15,15 @@ struct ChatMessage: Identifiable, Equatable {
 }
 
 extension NativeMessage {
+    // A verified child command denial is recorded on its parent. Only the
+    // host marker qualifies. Ordinary interrupted tools remain in Activity.
+    fileprivate var isCommandDenial: Bool {
+        guard role == "system", status == "interrupted" else { return false }
+        let fields = id.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        return fields.count == 2 && fields[1] == "denied"
+            && !fields[0].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     // The current agent can have a different model from the one that wrote
     // the message. Historical rows without provenance stay unattributed.
     var recordedModel: String? {
@@ -65,7 +74,7 @@ enum ChatTranscript {
                                         timestamp: message.recordedDate, activity: work, turnID: group,
                                         status: message.status))
                 work = nil
-            case "system" where ["uncertain", "held"].contains(message.status):
+            case "system" where message.isCommandDenial || ["uncertain", "held"].contains(message.status):
                 // Keep recovery notices visible by default, separate from
                 // normal tool activity and never as a replayable user row.
                 if let work { rows.append(work.row) }

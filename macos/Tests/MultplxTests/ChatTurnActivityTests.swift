@@ -65,3 +65,45 @@ import Testing
     #expect(work.entries.allSatisfy { $0.detail == nil && !$0.title.contains("private") &&
         $0.output?.contains("private") == false && $0.output?.contains("Tool ended") == false })
 }
+
+@Test @MainActor func verifiedCommandDenialIsPassiveParentHistoryOnly() async throws {
+    var parent = ChatFixture.agent()
+    let text = "Command denied for Import. Codex ended the turn without running it. The queue is paused."
+    parent.messages = [
+        .init(id: "request", role: "user", text: "Review the import", status: "sent"),
+        .init(id: "run:tool:1", role: "system", text: "File read", status: "completed"),
+        .init(id: "run-child:denied", role: "system", text: text, status: "interrupted")
+    ]
+    let pending = ChatMessage(id: "next", role: .user, text: "Check the report", status: "sending")
+    let rows = ChatTranscript.rows(for: parent, pending: pending)
+    #expect(rows.map(\.id) == ["request", "activity:run:tool:1", "run-child:denied", "next"])
+    let activity = try #require(rows.first { $0.activity != nil }?.activity)
+    #expect(activity.entries.map(\.id) == ["run:tool:1"])
+    let notice = try #require(rows.first { $0.role == .recovery })
+    #expect(notice.status == "interrupted" && notice.text == text && notice.activity == nil)
+    #expect(ChatReplay.unavailableReason(for: notice) != nil)
+    #expect(ChatTranscript.recent(rows).map(\.id) == ["request", "next"])
+    let (controller, peer) = try await ChatFixture.open(ChatFixture.projection([parent]))
+    let drafts = controller.drafts.drafts(for: parent.target)
+    drafts.draft.text = "Unsent update"
+    #expect(controller.transcript(for: parent).last == notice)
+    #expect(controller.pendingPrompts.isEmpty && controller.questions(for: parent).isEmpty)
+    #expect(drafts.draft.text == "Unsent update")
+    #expect(await peer.writes.isEmpty)
+}
+
+@Test func interruptedActivityRequiresTheExactCommandDenialMarker() throws {
+    var parent = ChatFixture.agent()
+    let text = "Command denied for Import."
+    parent.messages = [
+        .init(id: "run:tool:denied", role: "system", text: text, status: "interrupted"),
+        .init(id: ":denied", role: "system", text: text, status: "interrupted"),
+        .init(id: "run:interrupted", role: "system", text: text, status: "interrupted"),
+        .init(id: "run:denied", role: "system", text: text, status: "failed"),
+        .init(id: "other:denied", role: "assistant", text: text, status: "interrupted")
+    ]
+    let rows = ChatTranscript.rows(for: parent)
+    let answer = try #require(rows.first)
+    #expect(rows.count == 1 && answer.role == .assistant)
+    #expect(answer.activity?.entries.map(\.status) == [.interrupted, .interrupted, .interrupted, .failed])
+}
