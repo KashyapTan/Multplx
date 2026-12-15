@@ -569,18 +569,30 @@ extension MultplxUITests {
         app.menuItems["Updates"].click()
         XCTAssertTrue(row.waitForNonExistence(timeout: 5))
         func update(_ text: String) -> XCUIElement {
-            app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
-                                             "orbit-inbox-row-update-", text)).firstMatch
+            app.buttons.matching(NSPredicate(
+                format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@ AND label CONTAINS %@",
+                "orbit-inbox-row-update-", "Researcher,", text)).element
         }
         let newer = update("Checked release calendar")
         let older = update("Checked dependencies")
-        XCTAssertTrue(newer.existsOrWait(timeout: 5))
+        try requireSetup(newer.existsOrWait(timeout: 5), "Missing latest Researcher update")
         XCTAssertFalse(older.exists)
-        let earlier = app.descendants(matching: .any).matching(
-            NSPredicate(format: "identifier BEGINSWITH %@", "orbit-inbox-earlier-")).firstMatch
-        XCTAssertTrue(earlier.existsOrWait(timeout: 5))
-        earlier.click()
-        XCTAssertTrue(older.existsOrWait(timeout: 5))
+        let eventID = String(newer.identifier.dropFirst("orbit-inbox-row-update-".count))
+        let sheet = app.windows["Multplx"].sheets.firstMatch
+        let earlier = sheet.groups.matching(
+            NSPredicate(format: "identifier == %@", "orbit-inbox-earlier-" + eventID)).element
+        let triangle = earlier.disclosureTriangles["1 earlier update"]
+        try requireSetup(triangle.existsOrWait(timeout: 5), "Missing disclosure for the latest update")
+        // SwiftUI includes the noninteractive label in the disclosure's AX
+        // frame. The chevron starts at the Inbox list's 36-point indent.
+        let list = sheet.scrollViews.containing(.disclosureTriangle, identifier: "1 earlier update").element
+        let chevron = CGPoint(x: list.frame.minX + 36 + 5, y: triangle.frame.midY)
+        try requireSetup(list.frame.contains(chevron) && triangle.frame.contains(chevron),
+                         "Earlier updates disclosure is clipped")
+        list.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+            dx: chevron.x - list.frame.minX, dy: chevron.y - list.frame.minY
+        )).click()
+        try requireSetup(older.existsOrWait(timeout: 5), "Earlier Researcher update did not expand")
         XCTAssertLessThan(newer.frame.midY, older.frame.midY)
         older.click()
         XCTAssertFalse(element("chat-answer-field", app).exists)
@@ -588,11 +600,13 @@ extension MultplxUITests {
         let acknowledge = button("orbit-inbox-acknowledge", app)
         expect(acknowledge, NSPredicate(format: "enabled == true"))
         acknowledge.click()
-        XCTAssertTrue(app.buttons["orbit-inbox-acknowledge"].waitForNonExistence(timeout: 8))
+        try requireSetup(acknowledge.waitForNonExistence(timeout: 8), "Acknowledgement did not persist")
+        try await observed(["progress-then-question"])
         button("orbit-inbox-back", app).click()
         category.click()
         app.menuItems["Questions"].click()
-        XCTAssertTrue(row.existsOrWait(timeout: 5))
+        try requireSetup(row.existsOrWait(timeout: 5), "Question disappeared after acknowledging progress")
+        XCTAssertTrue(row.label.contains("Choose the release date"))
         row.click()
         XCTAssertTrue(element("orbit-inbox-answer", app).existsOrWait(timeout: 8))
         XCTAssertFalse(element("orbit-inbox-permission", app).exists)
@@ -612,10 +626,13 @@ extension MultplxUITests {
         reply.typeText("Monday")
         expect(reply, NSPredicate(format: "value == %@", "Monday"))
         try await observed(["progress-then-question"])
-        button("chat-answer", app).click()
+        let answer = button("chat-answer", app)
+        try requireSetup(answer.isEnabled && answer.isHittable, "Researcher answer is unavailable")
+        answer.click()
         try await waitForEvent("terminal", count: 2)
         XCTAssertTrue(reply.waitForNonExistence(timeout: 8))
         let events = try await peer()
+        XCTAssertFalse(events.contains { $0.name == "permission" || $0.name == "turn/steer" })
         let inputs = events.filter { $0.name == "input" }
         XCTAssertEqual(inputs.count, 2)
         XCTAssertEqual(inputs.first?.text, "progress-then-question")
