@@ -48,13 +48,19 @@ else
       { print }
       /^test controlled::accounts::claude_private_login .* ok$/ { claude = 1 }
       /^test controlled::accounts::cursor_private_login .* ok$/ { cursor = 1 }
+      /^test controlled::accounts::(claude|cursor)_(scoped_decision|stop_resume_and_steer|nested_question_and_answer) .* ok$/ { sessions++ }
+      /^test controlled::accounts::recovery::(claude|cursor)_(crash_does_not_replay|changed_identity_cannot_receive_retained_work) .* ok$/ { recovery++ }
+      /^test controlled::accounts::recovery::cursor_(replaced_profile|requires_current_consent).* ok$/ { consent++ }
       /^test controlled::capacity::probe .* ok$/ { capacity = 1 }
       /^test controlled::failed_target_.* ok$/ { stale = 1 }
       /^test controlled::stopping_and_steering_.* ok$/ { nested = 1 }
       /^test controlled::crash_after_.* ok$/ { crash = 1 }
       /^test controlled::external_provider_loss_.* ok$/ { update = 1 }
       /^test controlled::continuity::.* ok$/ { continuity++ }
-      END { if (!(claude && cursor && capacity && stale && nested && crash && update && continuity >= 4)) exit 1 }
+      END {
+        if (!(claude && cursor && sessions == 6 && recovery == 4 && consent == 2)) exit 1
+        if (!(capacity && stale && nested && crash && update && continuity >= 4)) exit 1
+      }
     '
   echo "MX_HOST_E2E ok"
 fi

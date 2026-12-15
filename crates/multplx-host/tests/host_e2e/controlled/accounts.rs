@@ -1,6 +1,9 @@
 //! Real host and scoped provider processes, with only synthetic provider I/O.
 use super::*;
 
+#[path = "accounts/recovery.rs"]
+mod recovery;
+
 fn provider<'a>(snapshot: &'a Value, name: &str) -> &'a Value {
     snapshot["providers"]
         .as_array()
@@ -78,4 +81,356 @@ fn claude_private_login() {
 #[ignore = "run host_e2e.sh to pin the synthetic account peers"]
 fn cursor_private_login() {
     login("cursor");
+}
+
+fn batch_for(s: &Value, name: &str, text: &str) -> Value {
+    json!({"op":"batch","target":main_target(s),"items":[{
+        "id":"child","name":"Child","role":"researcher","provider":name,
+        "model":provider(s,name)["models"][0],"text":text}]})
+}
+
+fn decide(h: &mut Host, task: &str, expected: &str, allow: bool) {
+    let pending = h.until(|s| {
+        if let Some(a) = find(s, task) {
+            assert!(a["paused"] != true, "{a}");
+        }
+        s["questions"].as_array().unwrap().iter().any(|q| {
+            q["kind"] == "permission" && q["target"]["task_id"] == task && q["status"] == "pending"
+        })
+    });
+    let question = pending["questions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| {
+            q["kind"] == "permission" && q["target"]["task_id"] == task && q["status"] == "pending"
+        })
+        .unwrap();
+    assert!(
+        question["text"].as_str().unwrap().contains(expected),
+        "{question}"
+    );
+    let t = &question["target"];
+    assert_eq!(t, &agent(&pending, task)["target"]);
+    let mut wrong = t.clone();
+    wrong["turn_id"] = json!("wrong");
+    let decide = |target: &Value, allow: bool| json!({"op":"decide","target":target,"question_id":question["id"],"allow":allow});
+    h.reject(decide(&wrong, !allow));
+    if task != "main" {
+        h.reject(decide(main_target(&pending), !allow));
+    }
+    h.accept(decide(t, allow));
+    h.reject(decide(t, !allow));
+}
+
+fn scoped_permission(name: &str) {
+    let lab = Lab::new();
+    let mut h = adopt(&lab, name);
+    let s = verified(&mut h, &lab, name);
+    h.accept(batch_for(&s, name, "permission"));
+    decide(&mut h, "child", "Read", false);
+    let done = h.until(|s| agent(s, "child")["state"] == "idle");
+    let row = agent(&done, "child");
+    assert_eq!(row["actual_model"], provider(&s, name)["models"][0]);
+    assert_eq!(row["parent_id"], main_target(&s)["conversation_id"]);
+    h.accept(json!({"op":"send","mode":"queue","target":row["target"],"text":"permission"}));
+    decide(&mut h, "child", "Read", true);
+    h.until(|s| agent(s, "child")["state"] == "idle");
+    let records: Vec<_> = lab
+        .events()
+        .into_iter()
+        .filter(|e| e["event"] == "permission")
+        .collect();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0]["data"], "deny");
+    assert_eq!(records[1]["data"], "allow");
+    assert_ne!(records[0]["turn"], records[1]["turn"]);
+    assert_eq!(records[0]["session"], records[1]["session"]);
+    assert_eq!(lab.inputs(), ["permission", "permission"]);
+    h.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn claude_scoped_decision() {
+    scoped_permission("claude");
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn cursor_scoped_decision() {
+    scoped_permission("cursor");
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn borrowed_profiles_never_fall_back_to_private_login() {
+    for name in ["cursor", "claude"] {
+        let lab = Lab::new();
+        let mut h = adopt(&lab, name);
+        let snapshot = h.read("snapshot");
+        let request = json!({"op":"connect","target":main_target(&snapshot),"provider":name,"auth_source":"cli"});
+        if name == "cursor" || !cfg!(target_os = "macos") {
+            assert_ne!(provider(&snapshot, name)["supports_cli_login"], true);
+            assert_eq!(h.reject(request)["code"], "unsupported");
+            assert!(lab.events().is_empty());
+        } else {
+            assert_eq!(provider(&snapshot, name)["supports_cli_login"], true);
+            let dir = lab
+                .path
+                .join("Workspace/artifacts/providers/claude/cli-profile");
+            for path in [&dir, &dir.join(".claude")] {
+                fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+            }
+            lab.mark("signed-out");
+            h.accept(request);
+            h.until(|s| provider(s, name)["state"] == "failed");
+            fs::remove_file(lab.controls.join("signed-out")).unwrap();
+            let s = connect(&mut h, &lab, name, "cli");
+            let account = &provider(&s, name)["account"];
+            assert!(account.as_str().unwrap().starts_with("cli:"));
+            let before = lab.events();
+            assert!(!before.iter().any(|e| e["event"] == "login"));
+            assert_eq!(
+                before
+                    .iter()
+                    .filter(|e| e["event"] == "status" && e["data"]["borrowed"] == true)
+                    .count(),
+                2
+            );
+            h.reject(
+                json!({"op":"sign_out","target":main_target(&s),"provider":name,"account":account}),
+            );
+            h.main(json!({"op":"disconnect","provider":name,"account":account}));
+            assert_eq!(lab.events(), before);
+            assert!(dir.join(".claude").is_dir());
+        }
+        h.quit();
+        lab.no_children();
+    }
+}
+
+fn consent(s: &Value, approved: bool) -> Value {
+    let account = provider(s, "cursor");
+    json!({"op":"approve_plan","target":main_target(s),"provider":"cursor","account":account["account"],
+        "auth_source":"private","approved":approved})
+}
+
+fn select(s: &Value, name: &str) -> Value {
+    let account = provider(s, name);
+    json!({"op":"set_preferences","target":main_target(s),"provider":name,"account":account["account"],
+        "revision":agent(s,"main")["preferences"]["revision"],"permission":"read_only","model":account["models"][0]})
+}
+
+fn verified(h: &mut Host, lab: &Lab, name: &str) -> Value {
+    let mut s = connect(h, lab, name, "private");
+    if name == "cursor" {
+        assert_eq!(provider(&s, name)["requires_plan_consent"], true);
+        assert_ne!(provider(&s, name)["plan_approved"], true);
+        h.accept(consent(&s, true));
+        s = h.read("snapshot");
+        assert_eq!(provider(&s, name)["plan_approved"], true);
+    }
+    let roles = provider(&s, name)["roles"].as_array().unwrap();
+    for role in [
+        "orchestrator",
+        "coordinator",
+        "sub-orchestrator",
+        "researcher",
+        "reviewer",
+        "implementer",
+    ] {
+        assert!(roles.iter().any(|r| r == role), "{name} lacks {role}");
+    }
+    s
+}
+
+fn conversation(lab: &Lab, name: &str) -> Host {
+    let mut h = adopt(lab, name);
+    let s = verified(&mut h, lab, name);
+    let choice = select(&s, name);
+    let mut wrong = choice.clone();
+    wrong["account"] = json!("other");
+    h.reject(wrong);
+    h.accept(choice);
+    assert_eq!(agent(&h.read("snapshot"), "main")["provider"], name);
+    assert!(lab.inputs().is_empty());
+    h
+}
+
+fn paused_with_queue(h: &mut Host) -> Value {
+    h.main(json!({"op":"stop"}));
+    h.until(|s| {
+        let a = agent(s, "main");
+        a["paused"] == true && a["state"] != "stopping" && main_target(s)["turn_id"].is_null()
+    })
+}
+
+fn lifecycle(name: &str) {
+    let lab = Lab::new();
+    let mut h = conversation(&lab, name);
+    h.queue("wait");
+    let first = h.busy();
+    let active = main_target(&first);
+    h.queue("saved");
+    let stopped = paused_with_queue(&mut h);
+    let pending = &agent(&stopped, "main")["queue"][0];
+    assert_eq!(pending["text"], "saved");
+    assert_eq!(lab.inputs(), ["wait"]);
+    h.quit();
+    lab.no_children();
+    let mut h = lab.launch();
+    let hello = h.read("hello");
+    assert_eq!(&agent(&hello, "main")["queue"][0], pending);
+    assert_eq!(main_target(&hello)["session_id"], active["session_id"]);
+    stale_actions(&mut h, active);
+    h.main(json!({"op":"resume"}));
+    let done = h.idle();
+    assert!(
+        agent(&done, "main")["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["role"] == "assistant" && m["text"] == "Received: saved")
+    );
+    h.queue("wait");
+    let again = h.busy();
+    h.main(json!({"op":"send","mode":"steer","text":"new request"}));
+    let settled = h.idle();
+    assert_eq!(main_target(&settled)["session_id"], active["session_id"]);
+    assert_eq!(lab.inputs(), ["wait", "saved", "wait", "new request"]);
+    let events = lab.events();
+    let inputs: Vec<_> = events.iter().filter(|e| e["event"] == "input").collect();
+    assert!(inputs.iter().all(|e| e["session"] == active["session_id"]));
+    assert_eq!(inputs[2]["turn"], main_target(&again)["turn_id"]);
+    let turns: std::collections::BTreeSet<_> =
+        inputs.iter().map(|e| e["turn"].as_str().unwrap()).collect();
+    assert_eq!(turns.len(), 4);
+    let interrupted: Vec<_> = events
+        .iter()
+        .filter(|e| e["event"] == "interrupt")
+        .map(|e| &e["turn"])
+        .collect();
+    assert_eq!(interrupted, [&inputs[0]["turn"], &inputs[2]["turn"]]);
+    h.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn claude_stop_resume_and_steer() {
+    lifecycle("claude");
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn cursor_stop_resume_and_steer() {
+    lifecycle("cursor");
+}
+
+fn nested(name: &str) {
+    let lab = Lab::new();
+    let mut h = conversation(&lab, name);
+    h.queue("delegate");
+    if name == "claude" {
+        decide(&mut h, "main", "mx_delegate", true);
+        decide(&mut h, "scope", "mx_delegate", true);
+        decide(&mut h, "leaf", "mx_ask", true);
+    }
+    let pending = h.until(|s| {
+        for id in ["main", "scope", "leaf"] {
+            if let Some(agent) = find(s, id) {
+                assert_ne!(agent["paused"], true, "{agent}");
+            }
+        }
+        s["questions"][0]["status"] == "pending"
+            && s["questions"][0]["kind"] == "question"
+            && ["main", "scope", "leaf"]
+                .iter()
+                .all(|id| find(s, id).is_some_and(|a| a["target"]["turn_id"].is_null()))
+    });
+    let q = &pending["questions"][0];
+    assert_eq!(q["target"]["task_id"], "leaf");
+    assert_eq!(
+        agent(&pending, "scope")["parent_id"],
+        main_target(&pending)["conversation_id"]
+    );
+    assert_eq!(
+        agent(&pending, "leaf")["parent_id"],
+        agent(&pending, "scope")["target"]["conversation_id"]
+    );
+    for (task, role) in [
+        ("main", "orchestrator"),
+        ("scope", "coordinator"),
+        ("leaf", "researcher"),
+    ] {
+        assert_eq!(agent(&pending, task)["role"], role);
+        assert_eq!(agent(&pending, task)["provider"], name);
+        assert_eq!(
+            agent(&pending, task)["actual_model"],
+            provider(&pending, name)["models"][0]
+        );
+    }
+    assert_eq!(lab.inputs(), ["delegate", "coordinate", "question"]);
+    h.queue("parent check");
+    let parent = h.idle();
+    assert_eq!(parent["questions"][0]["id"], q["id"]);
+    assert_eq!(lab.inputs().len(), 4);
+    h.quit();
+    lab.no_children();
+    let mut h = lab.launch();
+    let hello = h.read("hello");
+    let latest = &hello["questions"][0];
+    assert_eq!(latest["id"], q["id"]);
+    assert_eq!(latest["status"], "pending");
+    for target in [
+        &q["target"],
+        main_target(&hello),
+        &agent(&hello, "scope")["target"],
+    ] {
+        h.reject(json!({"op":"answer","target":target,"question_id":q["id"],"text":"Tuesday"}));
+    }
+    let answer = json!({"op":"answer","id":"once","target":latest["target"],"question_id":q["id"],"text":"Monday"});
+    let accepted = h.accept(answer.clone());
+    if name == "claude" {
+        decide(&mut h, "leaf", "mx_reply", true);
+    }
+    let answered = h.until(|s| {
+        s["questions"][0]["status"] == "answered" && agent(s, "leaf")["target"]["turn_id"].is_null()
+    });
+    assert_eq!(h.accept(answer), accepted);
+    assert_eq!(
+        agent(&answered, "leaf")["target"]["session_id"],
+        agent(&pending, "leaf")["target"]["session_id"]
+    );
+    let events = lab.events();
+    let calls: Vec<_> = events
+        .iter()
+        .filter(|e| e["event"] == "call")
+        .map(|e| e["data"].as_str().unwrap())
+        .collect();
+    // The child can start before the parent logs the tool receipt.
+    let mut calls = calls;
+    calls.sort_unstable();
+    assert_eq!(calls, ["mx_ask", "mx_delegate", "mx_delegate", "mx_reply"]);
+    let input: Vec<_> = events.iter().filter(|e| e["event"] == "input").collect();
+    assert_eq!(input.len(), 5);
+    assert_eq!(input[2]["session"], input[4]["session"]);
+    assert_ne!(input[2]["turn"], input[4]["turn"]);
+    assert!(input[4]["data"].as_str().unwrap().ends_with("Monday"));
+    h.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn claude_nested_question_and_answer() {
+    nested("claude");
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn cursor_nested_question_and_answer() {
+    nested("cursor");
 }
