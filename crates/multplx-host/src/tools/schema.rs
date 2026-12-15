@@ -1,6 +1,7 @@
 //! The same closed schemas are advertised to adapters and checked on receipt.
 //! The accepted shape is deliberately small: objects, strings, arrays and integers.
 
+use crate::protocol::Question;
 use serde_json::{Value, json};
 
 const CHILD_ROLES: &[&str] = &[
@@ -100,8 +101,14 @@ pub fn schemas(role: &str) -> Vec<Value> {
         ),
         tool(
             "mx_ask",
-            "Save an unresolved human question on this assignment.",
-            object(json!({"text":text(2048)}), &["text"]),
+            "Save an unresolved human question on this assignment. Optionally suggest 2–6 distinct single-line answers, each at most 128 UTF-8 bytes. Custom text is always allowed. Answers never grant permissions.",
+            object(
+                json!({
+                    "text":text(2048),
+                    "choices":{"type":"array","minItems":2,"maxItems":Question::MAX_CHOICES,"items":text(Question::MAX_LABEL_BYTES)}
+                }),
+                &["text"],
+            ),
         ),
         tool(
             "mx_reply",

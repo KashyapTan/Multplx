@@ -3,12 +3,94 @@
 use super::*;
 use setup::Account;
 
+pub(super) const VERIFY: &str = "Verify the original account and profile before continuing, or disconnect it from this workspace.";
 const CONNECT: &str = "Connect a verified provider before resuming saved work.";
 const REVIEW: &str = "Review the connected account before resuming saved work.";
 const ORIGINAL: &str = "Reconnect the original provider account to resume saved work.";
 const DENIED: &str = "This account has no available usage. Check usage before continuing.";
 
 impl Account {
+    // The Cursor adapter's account digest already covers the private
+    // profile, user and team. Also bind the exact verified package.
+    fn cursor_plan(&self) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        let id = self.identity.strip_prefix("cursor-")?;
+        if self.source() != AuthSource::Private
+            || self.digest.is_empty()
+            || id.len() != 64
+            || !id.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return None;
+        }
+        let mut h = Sha256::new();
+        h.update(b"cursor-private-plan-v1\0");
+        h.update(id.as_bytes());
+        h.update(self.digest.as_bytes());
+        Some(format!("{:x}", h.finalize()))
+    }
+
+    pub(super) fn set_plan(&mut self, approved: bool) -> Result<(), Fault> {
+        self.plan_approval = if approved {
+            Some(self.cursor_plan().ok_or_else(|| {
+                Fault(
+                    "stale_target",
+                    "Verify your Cursor sign-in before enabling this plan.".into(),
+                )
+            })?)
+        } else {
+            None
+        };
+        Ok(())
+    }
+
+    pub(super) fn plan_allowed(&self, provider: &str) -> bool {
+        provider != "cursor"
+            || self.plan_approval.is_some() && self.plan_approval == self.cursor_plan()
+    }
+
+    pub(super) fn source(&self) -> AuthSource {
+        if self.cli_profile.is_some() || self.identity.starts_with("cli:") {
+            AuthSource::Cli
+        } else {
+            AuthSource::Private
+        }
+    }
+
+    pub(super) fn matches_source(&self, provider: &str) -> bool {
+        match self.source() {
+            AuthSource::Private => !self.identity.is_empty(),
+            AuthSource::Cli => {
+                Registry::supports_cli_login(provider)
+                    && self.cli_profile.is_some()
+                    && self.identity.starts_with("cli:")
+            }
+        }
+    }
+
+    pub(super) fn fence_identity(
+        &mut self,
+        provider: &str,
+        event: &crate::providers::Observation,
+    ) -> bool {
+        use crate::providers::{Error, Event, Observation};
+        if !(provider == "claude" || provider == "codex" && self.source() == AuthSource::Cli) {
+            return false;
+        }
+        let invalid = match event {
+            // A turn blocked for unknown allowance (including an unavailable
+            // quota RPC) is not evidence that the account changed.
+            Observation::Failure(Error::Auth | Error::Billing)
+            | Observation::Event(Event::Blocked(Error::Auth) | Event::SignedOut) => true,
+            Observation::Event(Event::Account(id)) => id != &self.identity,
+            _ => false,
+        };
+        if invalid {
+            self.verification_required = true;
+            self.usage = None;
+        }
+        invalid
+    }
+
     pub(super) fn check_usage(&self) -> Result<(), &'static str> {
         if usage::current(self.usage.as_ref()).and_then(|u| u.allowed) == Some(false) {
             return Err(DENIED);
@@ -19,9 +101,9 @@ impl Account {
 
 impl State {
     pub(super) fn verified_account(&self, provider: &str) -> Option<&Account> {
-        self.providers
-            .get(provider)
-            .filter(|a| !a.identity.is_empty() && !a.digest.is_empty())
+        self.providers.get(provider).filter(|a| {
+            !a.verification_required && a.matches_source(provider) && !a.digest.is_empty()
+        })
     }
 
     /// No permission to run follows from a local edit. In particular, editing
@@ -29,6 +111,10 @@ impl State {
     pub(super) fn check_intake(&mut self, cid: &str, command: &Command) -> Result<(), Fault> {
         let chat = &self.chats[cid];
         let current = self.verified_account(&chat.agent.provider);
+        if matches!(command, Command::Send { .. } | Command::Resume { .. }) {
+            self.require_plan(&chat.agent.provider)
+                .map_err(|reason| Fault("blocked", reason.into()))?;
+        }
         match command {
             Command::Edit { .. } if chat.queue.paused() || chat.account.is_none() => return Ok(()),
             Command::Resume { account, .. } => {
@@ -90,6 +176,7 @@ impl Chat {
             Some(id) if id != &current.identity => return Err(ORIGINAL),
             _ => {}
         }
+        state.require_plan(&self.agent.provider)?;
         current.check_usage()?;
         Ok(current)
     }

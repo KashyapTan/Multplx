@@ -69,6 +69,8 @@ impl State {
                 Some(&report.evidence),
             )?
         } else {
+            self.history
+                .issue(actor, &report.id, events::Reporter::Host);
             self.tree.report(
                 actor,
                 &report.id,
@@ -136,6 +138,7 @@ impl State {
             .get(&parent.conversation_id)
             .filter(|c| c.agent.target == *parent)
             .ok_or("Parent assignment changed.")?;
+        self.require_plan(&source.agent.provider)?;
         let parent_account = self.verified_account(&source.agent.provider);
         if source.account.is_some()
             && source.account.as_ref() != parent_account.map(|a| &a.identity)
@@ -163,6 +166,7 @@ impl State {
             }
             // Bind independently of how the model was selected, including
             // explicit choices and saved role preferences.
+            self.require_plan(&item.provider)?;
             let account = self.verified_account(&item.provider);
             if let Some(account) = account {
                 account.check_usage()?;
@@ -204,6 +208,7 @@ impl State {
                 project_id: item.project_id,
                 requested_model: Some(item.model),
                 actual_model: None,
+                preferences: None,
                 usage: None,
                 paused: false,
                 archived: false,
@@ -323,6 +328,16 @@ impl State {
         {
             return Err("Completion is already saved. End this turn.".into());
         }
+        // An agent cannot opt a human into a billed plan through another
+        // recipient. Existing reports still route durably during disconnect,
+        // with launch_account fencing dispatch until explicitly reauthorized.
+        if let Action::Send { target, .. } | Action::Revise { target, .. } = &action {
+            let chat = self
+                .chats
+                .get(&target.conversation_id)
+                .ok_or("Assignment changed")?;
+            self.require_plan(&chat.agent.provider)?;
+        }
         match action {
             Action::Cancel { target } => {
                 self.cancel(&target, id)?;
@@ -375,8 +390,8 @@ impl State {
                     .verify_completion(&self.tree, &self.projects, &target)?;
                 self.tree.deliver(actor, &target, id, &text)?;
             }
-            Action::Ask { text } => {
-                let q = self.tree.ask(actor, id, &text)?;
+            Action::Ask { text, choices } => {
+                let q = self.tree.ask_with_choices(actor, id, &text, choices)?;
                 return Ok(json!({"question_id":q.id,"status":q.status}));
             }
             Action::Reply {
@@ -420,6 +435,9 @@ impl State {
                 let message =
                     self.tree
                         .report(actor, id, &status, &text, evidence_id.as_deref())?;
+                if matches!(status.as_str(), "blocked" | "failed") {
+                    self.history.issue(actor, id, events::Reporter::Agent);
+                }
                 self.relay(actor, message)?;
             }
             Action::Wait {
@@ -474,6 +492,7 @@ impl State {
             .clone();
         let done = self.timing.complete(&actor)?;
         let message = if done.interrupted {
+            self.history.issue(&actor, &done.id, events::Reporter::Host);
             self.tree
                 .report(&actor, &done.id, "failed", &done.summary, None)?
         } else {
@@ -535,6 +554,15 @@ impl Host {
             provider.usage = None;
         }
         let invocation = tools::dispatch(&snapshot, actor, call, name, args.clone())?;
+        if matches!(
+            &invocation.action,
+            Action::Batch(_)
+                | Action::ScheduleBatch { .. }
+                | Action::Send { .. }
+                | Action::Revise { .. }
+        ) {
+            self.refresh_plan()?;
+        }
         let mut state = self.store.state().clone();
         let cancel = match &invocation.action {
             Action::Cancel { target } if target.turn_id.is_some() => Some(target.clone()),
@@ -708,7 +736,8 @@ mod tests {
                     &child,
                     "again",
                     Action::Ask {
-                        text: "Another?".into()
+                        text: "Another?".into(),
+                        choices: vec![]
                     }
                 )
                 .is_err()

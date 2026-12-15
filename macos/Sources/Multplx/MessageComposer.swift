@@ -2,19 +2,9 @@ import AppKit
 import SwiftUI
 
 private enum ComposerMetrics {
-    static let controlSize: CGFloat = 34
+    static let controlSize: CGFloat = 28
     static let controlSpacing: CGFloat = 6
-    static let verticalTextInset: CGFloat = 8
-}
-
-enum MessageComposerLayout {
-    case inline
-    case primary
-
-    var isPrimary: Bool {
-        if case .primary = self { return true }
-        return false
-    }
+    static let verticalTextInset: CGFloat = 6
 }
 
 /// State follows the original recipient when switching chats during an operation.
@@ -37,6 +27,12 @@ enum MessageComposerLayout {
     }
 }
 
+struct ComposerStop {
+    let target: NativeTarget
+    let enabled: Bool
+    let perform: () -> Void
+}
+
 struct MessageComposer: View {
     @Environment(\.isEnabled) private var isEnabled
     static let draftChangeMessage = "Send or clear your draft, including attachments, before changing conversations."
@@ -49,7 +45,7 @@ struct MessageComposer: View {
     var expandsEditor = false
     var focusOnAppear = false
     var onEscape: (() -> Void)? = nil
-    var layout: MessageComposerLayout = .inline
+    var stop: ComposerStop? = nil
     var canSend: (String, [ChatAttachment]) -> Bool = { _, _ in true }
     var retainedDraft: MessageDraft? = nil
     var onBusyChanged: (Bool) -> Void = { _ in }
@@ -59,7 +55,8 @@ struct MessageComposer: View {
     let onSend: (String, [ChatAttachment]) async throws -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.chatTextSize) private var textSize
+    @Environment(\.chatTextSize) private var chatTextSize
+    private var textSize: CGFloat { max(12, chatTextSize - 3) }
     @State private var localDraft = MessageDraft()
     private var content: MessageDraft { retainedDraft ?? localDraft }
     private var draft: String {
@@ -84,33 +81,46 @@ struct MessageComposer: View {
         !busy && !content.unconfirmed && (!trimmedText.isEmpty || (!attachments.isEmpty && !containsSkill))
             && canSend(trimmedText, attachments)
     }
-    private var cornerRadius: CGFloat { layout.isPrimary ? 20 : 13 }
+    @State private var focused = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 6) {
-                if !attachments.isEmpty {
-                    AttachmentRow(attachments: attachments, onRemove: remove)
-                        .disabled(busy || content.unconfirmed)
-                        .padding(.leading, layout.isPrimary ? 6 : ComposerMetrics.controlSize + ComposerMetrics.controlSpacing)
-                        .transition(.opacity.combined(with: .offset(y: 3)))
-                }
-                inputArea
+            if !attachments.isEmpty {
+                AttachmentRow(attachments: attachments, onRemove: remove)
+                    .disabled(busy || content.unconfirmed)
+                    .padding(.horizontal, 6)
+                    .transition(.opacity)
             }
-            .padding(layout.isPrimary ? 13 : 8)
+
+            HStack(alignment: .bottom, spacing: ComposerMetrics.controlSpacing) {
+                attachButton
+                editor
+                if onCancel == nil {
+                    sendButton
+                } else if busy {
+                    ProgressView().controlSize(.small)
+                        .accessibilityLabel(content.sending ? "Sending" : "Adding attachments")
+                }
+            }
+            .padding(8)
             .background {
-                RoundedRectangle(cornerRadius: cornerRadius)
-                    .fill(AstraStyle.card)
-                    .shadow(color: .black.opacity(layout.isPrimary ? 0.12 : 0), radius: 5, y: 3)
+                RoundedRectangle(cornerRadius: 20)
+                    .fill(LinearGradient(colors: [AstraStyle.card, AstraStyle.base],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
             }
             .overlay {
-                RoundedRectangle(cornerRadius: cornerRadius)
-                    .strokeBorder(.primary.opacity(0.12))
+                RoundedRectangle(cornerRadius: 20)
+                    .strokeBorder(.primary.opacity(focused ? 0.36 : 0.14))
                     .allowsHitTesting(false)
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier(editorID + "-container")
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: attachments.map(\.id))
+            .accessibilityActions {
+                if let stop, stop.enabled, content.hasContent, isEnabled {
+                    Button("Stop turn", action: stop.perform)
+                }
+            }
 
             if let error = content.error {
                 HStack(spacing: 7) {
@@ -163,6 +173,7 @@ struct MessageComposer: View {
                 }
             }
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: attachments.map(\.id))
         .onChange(of: busy) { _, value in onBusyChanged(value) }
         .onChange(of: busy || !draft.isEmpty || !attachments.isEmpty, initial: true) { _, hasDraft in
             onDraftStateChanged(hasDraft)
@@ -178,45 +189,18 @@ struct MessageComposer: View {
         }
     }
 
-    @ViewBuilder private var inputArea: some View {
-        switch layout {
-        case .inline:
-            HStack(alignment: .top, spacing: ComposerMetrics.controlSpacing) {
-                attachButton
-                editor
-                if onCancel == nil {
-                    sendButton
-                } else if busy {
-                    ProgressView().controlSize(.small)
-                        .accessibilityLabel(content.sending ? "Sending" : "Adding attachments")
-                }
-            }
-        case .primary:
-            VStack(alignment: .leading, spacing: 13) {
-                editor.padding(.horizontal, 6)
-                HStack(spacing: ComposerMetrics.controlSpacing) {
-                    attachButton
-                    Spacer(minLength: 8)
-                    Text(sendLabel)
-                        .font(.callout.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                    sendButton
-                }
-            }
-        }
-    }
-
     private var editor: some View {
-        ComposerTextInput(text: Binding(get: { draft }, set: { draft = $0 }), placeholder: inputHint, identifier: editorID,
+        ComposerTextInput(text: Binding(get: { draft }, set: { draft = $0 }), focused: $focused,
+                          placeholder: inputHint, identifier: editorID,
                           focusOnAppear: focusOnAppear, focusRequest: focusRequest, height: editorHeight, textSize: textSize,
                           onSubmit: submit, onAttachments: importAttachments, onEscape: onEscape,
-                          expands: expandsEditor)
+                          onStop: stop?.enabled == true ? stop?.perform : nil, expands: expandsEditor)
             .overlay(alignment: .topLeading) {
                 if draft.isEmpty {
                     Text(inputHint)
                         .font(.system(size: textSize))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(AstraStyle.muted)
+                        .lineLimit(1)
                         .padding(.top, ComposerMetrics.verticalTextInset)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
@@ -228,7 +212,8 @@ struct MessageComposer: View {
 
     private var attachButton: some View {
         Button(action: pickFiles) {
-            AstraIcon("plus", size: 19)
+            AstraIcon("plus", size: 16)
+                .foregroundStyle(AstraStyle.muted)
                 .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
                 .contentShape(Rectangle())
         }
@@ -245,14 +230,29 @@ struct MessageComposer: View {
                 .controlSize(.small)
                 .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
                 .accessibilityLabel(content.sending ? "Sending" : "Adding attachments")
+        } else if let stop, !content.hasContent {
+            Button {
+                guard isEnabled, stop.enabled, !content.hasContent, !busy else { return }
+                if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
+                stop.perform()
+            } label: {
+                RoundedRectangle(cornerRadius: 2).frame(width: 11, height: 11)
+            }
+            .buttonStyle(ComposerSendStyle())
+            .disabled(!stop.enabled)
+            .keyboardShortcut(".", modifiers: .command)
+            .help("Stop this turn and pause the orchestrator’s queue (⌘.). Other agents continue.")
+            .accessibilityLabel("Stop turn")
+            .accessibilityIdentifier("chat-stop")
+            .id(stop.target)
         } else {
             Button(action: submit) {
-                AstraIcon("arrow-up", size: layout.isPrimary ? 21 : 17)
+                AstraIcon("arrow-up", size: 16)
             }
-            .buttonStyle(ComposerSendStyle(circular: layout.isPrimary))
+            .buttonStyle(ComposerSendStyle())
             .keyboardShortcut(.return, modifiers: .command)
             .disabled(!ready)
-            .help(sendLabel)
+            .help(stop == nil ? sendLabel : "\(sendLabel) · Stop turn with ⌘.")
             .accessibilityLabel(sendLabel)
             .accessibilityIdentifier(editorID + "-send")
         }
@@ -353,11 +353,10 @@ struct MessageComposer: View {
 }
 
 private struct ComposerSendStyle: ButtonStyle {
-    let circular: Bool
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: circular ? ComposerMetrics.controlSize / 2 : 8)
+        let shape = Circle()
         let fill = isEnabled ? AstraStyle.text : AstraStyle.text.opacity(0.53)
         let ink = AstraStyle.base
         return configuration.label
@@ -537,6 +536,7 @@ private struct AttachmentPreview: View {
 
 private struct ComposerTextInput: NSViewRepresentable {
     @Binding var text: String
+    @Binding var focused: Bool
     let placeholder: String
     let identifier: String
     let focusOnAppear: Bool
@@ -546,6 +546,7 @@ private struct ComposerTextInput: NSViewRepresentable {
     let onSubmit: () -> Void
     let onAttachments: ([ChatAttachmentSource]) -> Void
     let onEscape: (() -> Void)?
+    let onStop: (() -> Void)?
     let expands: Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -590,6 +591,7 @@ private struct ComposerTextInput: NSViewRepresentable {
         guard let editor = scroll.documentView as? Editor else { return }
         context.coordinator.parent = self
         editor.onAttachments = onAttachments
+        editor.onStop = onStop
         editor.setAccessibilityLabel(placeholder)
         editor.isEditable = context.environment.isEnabled
         if !editor.isEditable, let window = editor.window, window.firstResponder === editor {
@@ -625,7 +627,7 @@ private struct ComposerTextInput: NSViewRepresentable {
             options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attributes
         ).height
         let fullHeight = ceil(measured) + ComposerMetrics.verticalTextInset * 2
-        return CGSize(width: width, height: min(146, max(ComposerMetrics.controlSize, fullHeight)))
+        return CGSize(width: width, height: min(108, max(ComposerMetrics.controlSize, fullHeight)))
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
@@ -634,6 +636,14 @@ private struct ComposerTextInput: NSViewRepresentable {
         init(parent: ComposerTextInput) {
             self.parent = parent
             focusRequest = parent.focusRequest
+        }
+
+        func textDidBeginEditing(_ notification: Notification) {
+            parent.focused = true
+        }
+
+        func textDidEndEditing(_ notification: Notification) {
+            parent.focused = false
         }
 
         func textDidChange(_ notification: Notification) {
@@ -661,6 +671,19 @@ private struct ComposerTextInput: NSViewRepresentable {
     private final class Editor: NSTextView {
         var focusOnAppear = false
         var onAttachments: (([ChatAttachmentSource]) -> Void)?
+        var onStop: (() -> Void)?
+
+        // The send arrow stays available with a draft. Command-period still
+        // stops only the active Home turn without invoking submit or Escape.
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            guard let onStop, isEditable, let window, window.firstResponder === self, window.attachedSheet == nil,
+                  event.type == .keyDown, event.charactersIgnoringModifiers == ".",
+                  event.modifierFlags.intersection([.command, .option, .shift, .control]) == .command else {
+                return super.performKeyEquivalent(with: event)
+            }
+            if !event.isARepeat { onStop() }
+            return true
+        }
 
         // Keep the actual document (and hence wrapping and accessibility)
         // within the viewport, including when a vertical scrollbar appears.
@@ -674,8 +697,8 @@ private struct ComposerTextInput: NSViewRepresentable {
             guard focusOnAppear, window != nil else { return }
             focusOnAppear = false
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.isEditable else { return }
-                window?.makeFirstResponder(self)
+                guard let self, isEditable, let window, window.attachedSheet == nil else { return }
+                window.makeFirstResponder(self)
             }
         }
 

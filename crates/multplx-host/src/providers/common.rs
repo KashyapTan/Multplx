@@ -1,4 +1,6 @@
 //! Wire-independent adapter contract. Credentials remain inside vendor tools.
+mod activity;
+pub use activity::ToolActivity;
 use serde_json::Value;
 use std::path::PathBuf;
 /// Issued only by the host for a reviewed, enabled Codex session.
@@ -25,11 +27,28 @@ pub struct Config {
     pub cwd: PathBuf,
     pub git_scope: Option<super::policy::GitScope>,
     pub home: PathBuf, // dedicated isolated provider home
+    /// The source profile digest, never a credential or account locator.
+    pub existing_codex: Option<String>,
+    /// Only CODEX_HOME may use the selected CLI profile. HOME and startup
+    /// cwd remain private to this workspace.
+    pub codex_home: Option<PathBuf>,
+    pub codex_store: Option<String>,
+    /// Registry-verified existing native profile. The hash binds the
+    /// selection, not the user's login or permission to start a turn.
+    pub existing_native: Option<String>,
+    /// Explicit request to sign in with an app-owned profile.
+    pub private_login: bool,
+    pub claude_home: Option<PathBuf>,
+    pub cursor_home: Option<PathBuf>,
+    /// Driver-issued MCP launch configuration, never accepted from callers.
+    pub cursor_mcp: Option<Value>,
     pub role: String,
     pub instructions: String,
     pub account: Option<String>, // expected opaque binding (provider/account hash)
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// A reviewed per-conversation choice for an intentional turn.
+    pub apply_preferences: bool,
     pub resume: Option<String>, // verified session ID or None
     pub probe: bool,
     pub usage_only: bool,  // read the pinned account without sign-in or a turn
@@ -133,6 +152,7 @@ pub enum Event {
         id: String,
         name: String,
         active: bool,
+        activity: ToolActivity,
     }, // false settles
     Ended {
         turn: String,
@@ -143,6 +163,8 @@ pub enum Event {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
     Completed,
+    /// Turn interrupted after an acknowledged human denial of this command.
+    PermissionDenied,
     Interrupted,
     Failed,
 }
@@ -180,9 +202,23 @@ pub enum Error {
 
 pub trait AdapterProtocol: Send {
     fn args(&self) -> Vec<String>;
+    /// Only the vendor-owned browser command on explicit private sign-in.
+    fn login_args(&self) -> Option<Vec<String>> {
+        None
+    }
+    fn recheck_status(&self) -> bool {
+        false
+    }
+    /// Read account metadata from a promptless, guarded local status command.
+    fn status_args(&self) -> Option<Vec<String>> {
+        None
+    }
+    fn status(&mut self, _code: i32, _value: Value) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
     fn env(&self) -> Vec<(String, String)> {
         vec![]
-    } // provider home ONLY, driver clears inherited env and sets HOME to Config.home
+    } // Only allowlisted provider-specific settings. Never inherit the caller environment.
     fn handle(&mut self, input: Input) -> Result<Vec<Output>, Error>;
 }
 

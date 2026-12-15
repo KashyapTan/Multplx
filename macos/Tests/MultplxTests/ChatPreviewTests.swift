@@ -6,6 +6,10 @@ import Testing
 @MainActor @Suite(.serialized) struct ChatPreviewTests {
     @Test(arguments: [false, true])
     func transcriptFitsWideAndNarrowReaders(narrow: Bool) async throws {
+        try await PromptTrackingLoop().run { try await checkTranscript(narrow: narrow) }
+    }
+
+    private func checkTranscript(narrow: Bool) async throws {
         let dark = narrow
         let width: CGFloat = narrow ? 470 : 1_240
         let height: CGFloat = narrow ? 1_005 : 830
@@ -51,10 +55,25 @@ import Testing
         try await capture(view, file: name + "-collapsed.png")
         #expect(abs(view.host.frame.width - width) < 2)
         if ProcessInfo.processInfo.environment["MX_CHAT_PREVIEW_DIR"] != nil {
-            // Open trays from the bottom up so content above each click stays in place.
-            try view.click(narrow ? CGPoint(x: 423, y: 484) : CGPoint(x: 1091, y: 413))
-            try view.click(narrow ? CGPoint(x: 38, y: 423) : CGPoint(x: 388, y: 352))
-            try view.click(narrow ? CGPoint(x: 391, y: 101) : CGPoint(x: 1059, y: 101))
+            let areas = view.views(ChatMessageHitArea.Area.self).filter { $0.action != nil }
+            let prompt = try #require(areas.min {
+                $0.convert($0.bounds, to: view.host).minY < $1.convert($1.bounds, to: view.host).minY
+            })
+            let firstPrompt = prompt.convert(prompt.bounds, to: view.host)
+            let promptID = try #require(prompt.messageID)
+            try view.click(CGPoint(x: firstPrompt.maxX + 17, y: firstPrompt.minY + 13))
+            try await view.wait(for: "expanded first prompt") {
+                // Expansion can replace the compact text's NSView.
+                view.views(ChatMessageHitArea.Area.self).contains {
+                    $0.messageID == promptID && $0.bounds.height > firstPrompt.height + 10
+                }
+            }
+            let current = view.views(ChatMessageHitArea.Area.self).filter { $0.action != nil }
+            let answer = try #require(current.map { $0.convert($0.bounds, to: view.host) }.max { $0.maxY < $1.maxY })
+            try view.clickMessage(CGPoint(x: answer.minX + 12, y: answer.minY + 8))
+            try await view.wait(for: "answer metadata") {
+                view.views(ChatMessageHitArea.Area.self).contains { $0.action == nil }
+            }
             try await capture(view, file: name + "-expanded.png")
         }
         #expect(await peer.writes.isEmpty)

@@ -179,16 +179,16 @@ func workspaceZoomFitsTheVisibleDisplayWithoutHidingSettingsOrTheComposer() {
 }
 
 extension NativeSessionTests {
-    @Test @MainActor
-    func settingsShowsMenuBarFailureAndActivityFallbackWithoutChangingTheSystemMenu() async throws {
+    @Test(arguments: [CGSize(width: 1174, height: 827), CGSize(width: 2560, height: 1440)]) @MainActor
+    func settingsShowsMenuBarFailureAndActivityFallbackWithoutChangingTheSystemMenu(display: CGSize) async throws {
         let workspace = Workspace(demo: true)
         let warning = "The item is hidden. Open Workspace Activity instead."
         var requests = 0
-        let size = RuntimeSetup.size(on: NSScreen.main?.visibleFrame.size, scale: workspace.zoom.scale)
+        let size = RuntimeSetup.size(on: display, scale: workspace.zoom.scale)
         let view = HostedView(RuntimeSetup(workspace: workspace, restoreStatusItem: {
             requests += 1
             return warning
-        }, section: .menuBar), width: size.width, height: size.height)
+        }, section: .menuBar, displayLimit: display), width: size.width, height: size.height)
         defer { view.close() }
         // The navigation rail and the selected pane scroll independently.
         func content() -> NSScrollView? {
@@ -199,7 +199,9 @@ extension NativeSessionTests {
         await Task.yield()
         let scroll = try #require(content())
         let area = scroll.convert(scroll.bounds, to: view.host)
-        try view.click(CGPoint(x: area.maxX - 84, y: area.minY + 72))
+        // Rows are centered inside the scroll viewport on wide displays.
+        let trailing = area.midX + min(area.width, RuntimeSetup.optionsWidth) / 2
+        try view.click(CGPoint(x: trailing - 84, y: area.minY + 72))
         try await view.wait(for: "Restore button in pane \(area)") { requests == 1 }
         func result() -> NSView? { view.displayedText(warning) }
         try await view.wait(for: "item visibility diagnostic") { result() != nil }

@@ -142,6 +142,19 @@ pub(super) fn cancel(target: &Target, id: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn write_proxy(path: &Path, script: &str) {
+        // Only cp opens the executable for writing. A concurrent fork from the
+        // test process could otherwise inherit that descriptor and cause ETXTBSY
+        // on Linux, even after fs::write returns.
+        let source = path.with_extension("source");
+        fs::write(&source, script).unwrap();
+        let copy = Command::new("cp").arg(source).arg(path).output().unwrap();
+        assert!(copy.status.success(), "copy proxy fixture: {copy:?}");
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
     #[test]
     fn queue_response_binds_submission_to_exact_thread() {
         let thread = "123e4567-e89b-12d3-a456-426614174000";
@@ -164,7 +177,6 @@ mod tests {
 
     #[test]
     fn proxy_failure_and_deadline_return_without_touching_other_processes() {
-        use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
         let mut target = super::super::tests::target(temp.path());
         target.executable = temp.path().join("missing-codex");
@@ -176,8 +188,7 @@ mod tests {
         target.socket = Some(temp.path().join("native.sock"));
         assert!(cancel(&target, "123e4567-e89b-12d3-a456-426614174001").is_err());
         let proxy = temp.path().join("proxy");
-        fs::write(&proxy, "#!/bin/sh\nexec sleep 60\n").unwrap();
-        fs::set_permissions(&proxy, fs::Permissions::from_mode(0o755)).unwrap();
+        write_proxy(&proxy, "#!/bin/sh\nexec sleep 60\n");
         target.executable = proxy;
         let before = std::time::Instant::now();
         assert!(
@@ -191,14 +202,14 @@ mod tests {
 
     #[test]
     fn executable_proxy_roundtrip_preserves_native_home_and_exact_item() {
-        use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+        use std::os::unix::net::UnixListener;
         let temp = tempfile::tempdir().unwrap();
         let mut target = super::super::tests::target(temp.path());
         let path = temp.path().join("native.sock");
         let listener = UnixListener::bind(&path).unwrap();
         target.socket = Some(path);
         let executable = temp.path().join("codex");
-        fs::write(
+        write_proxy(
             &executable,
             r#"#!/usr/bin/env python3
 import os,select,socket,sys
@@ -217,9 +228,7 @@ while True:
    if not data:sys.exit(0)
    os.write(1,data)
 "#,
-        )
-        .unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         target.executable = executable;
         let home = target.codex_home.clone();
         let server = std::thread::spawn(move || {

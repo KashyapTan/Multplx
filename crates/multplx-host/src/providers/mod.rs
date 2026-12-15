@@ -5,6 +5,7 @@ pub mod claude;
 pub mod codex;
 pub mod common;
 pub mod cursor;
+pub mod cursor_bridge;
 mod driver;
 pub mod policy;
 pub mod registry;
@@ -39,6 +40,9 @@ const INTERRUPT: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone)]
 pub enum Observation {
     Launched(ProcessProof),
+    /// Vendor-owned browser login before the regular account probe.
+    Authenticating(ProcessProof),
+    AuthExited(ExitProof),
     /// The adapter acknowledged this execution's pending login cancellation.
     LoginCancelled,
     Event(Event),
@@ -286,7 +290,12 @@ impl Execution {
             .spawn(move || {
                 let provider = config.provider.clone();
                 let probe = config.probe;
-                let mut driver = match Driver::launch(&local.guard, config, local.git_identity) {
+                let mut driver = match Driver::launch(
+                    &local.guard,
+                    config,
+                    local.git_identity,
+                    Some((&worker, &target)),
+                ) {
                     Ok(d) => d,
                     Err(e) => {
                         (worker.callback)(Observation::Failure(e));

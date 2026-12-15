@@ -1,0 +1,159 @@
+import SwiftUI
+import Testing
+@testable import Multplx
+
+@MainActor @Suite(.serialized)
+struct OrbitTaskTileTests {
+    private let size = CGSize(width: 1440, height: 780)
+
+    @Test func anchorsBottomLeftAndKeepsComposerClearAcrossWindowSizes() throws {
+        let initial = TaskTilePlacement()
+        let area = try #require(TaskTileArea(size))
+        let frame = area.frame(area.fitted(initial))
+        #expect(frame.minX == 32)
+        #expect(frame.maxY == size.height - 24)
+        #expect(initial.visibleRows == 4)
+        #expect(initial.description.contains("Left"))
+        #expect(TaskTileArea(CGSize(width: 650, height: 780)) == nil)
+        #expect(TaskTileArea(CGSize(width: 1440, height: 95)) == nil)
+        for size in [CGSize(width: 656, height: 96), CGSize(width: 750, height: 120), size,
+                     CGSize(width: 3000, height: 1800)] {
+            let area = try #require(TaskTileArea(size))
+            for right in [true, false] {
+                let fitted = area.fitted(TaskTilePlacement(right: right, inset: 999, bottom: -50,
+                                                          width: .greatestFiniteMagnitude, height: 9000))
+                let rect = area.frame(fitted)
+                #expect(right ? rect.minX >= size.width / 2 + 220 : rect.maxX <= size.width / 2 - 220)
+                #expect(CGRect(origin: .zero, size: size).insetBy(dx: 12, dy: 12).contains(rect))
+                #expect(rect.width >= 96 && rect.height >= 72)
+            }
+        }
+    }
+
+    @Test func invisibleCornersHoldOppositeAnchorEvenAtLimits() throws {
+        let area = try #require(TaskTileArea(size))
+        for right in [true, false] {
+            let start = TaskTilePlacement(right: right, inset: 92, bottom: 100)
+            let before = area.frame(start)
+            for corner in TaskTileCorner.allCases {
+                _ = corner.cursor
+                for amount in [-2000.0, -16, 16, 2000] {
+                    let delta = CGSize(width: corner.left ? -amount : amount, height: corner.top ? -amount : amount)
+                    let result = area.edit(start, by: delta, corner: corner)
+                    let frame = area.frame(result)
+                    #expect(corner.left ? before.maxX == frame.maxX : before.minX == frame.minX)
+                    #expect(corner.top ? before.maxY == frame.maxY : before.minY == frame.minY)
+                    #expect(result == area.fitted(result))
+                    if amount == 16 {
+                        #expect(result.width == start.width + 16)
+                        #expect(result.height == start.height + 16)
+                    }
+                    if amount == -2000 {
+                        #expect(result.width == 96 && result.height == 72)
+                        #expect(result.visibleRows == 0)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test func movingMirrorsToOtherSideAndRestoresOnlyGeometry() throws {
+        let area = try #require(TaskTileArea(size))
+        let start = TaskTilePlacement()
+        let moved = area.edit(start, by: CGSize(width: 1161, height: -19), corner: nil)
+        #expect(moved.right && moved.inset == start.inset && moved.bottom == 44)
+        #expect(moved.description.contains("Right"))
+        let data = try JSONEncoder().encode(moved)
+        #expect(TaskTilePlacement.restore(data) == moved)
+        #expect(TaskTilePlacement.restore(Data("broken".utf8)) == start)
+        let small = try #require(TaskTileArea(CGSize(width: 710, height: 100)))
+        #expect(small.fitted(moved) != moved)
+        #expect(area.fitted(TaskTilePlacement.restore(data)) == moved)
+        #expect(area.edit(moved, by: CGSize(width: -1160, height: 20), corner: nil) == start)
+    }
+
+    @Test func hostedTileOpensExactTaskAndLeavesGraphClickable() async throws {
+        let suite = "orbit-test-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let workspace = Workspace(demo: true)
+        let snapshot = try #require(workspace.store.snapshot)
+        let task = try #require(snapshot.active.first)
+        var taps = 0
+        let view = HostedView(ZStack {
+            Button { taps += 1 } label: { Color.gray }.buttonStyle(.plain)
+            OrbitTaskTile(workspace: workspace, snapshot: snapshot)
+        }.defaultAppStorage(defaults), width: size.width, height: size.height)
+        defer { view.close() }
+        let area = try #require(TaskTileArea(size))
+        let frame = area.frame(TaskTilePlacement())
+        try view.click(CGPoint(x: size.width / 2, y: size.height / 2))
+        try await view.wait(for: "graph hit testing") { taps == 1 }
+        try view.click(CGPoint(x: frame.midX, y: frame.minY + 51))
+        try await view.wait(for: "selected task") { workspace.selected == task.key }
+        #expect(taps == 1)
+    }
+
+    @Test func compactSummaryStillOpensTasks() async throws {
+        let suite = "orbit-test-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let workspace = Workspace(demo: true)
+        let snapshot = try #require(workspace.store.snapshot)
+        let view = HostedView(OrbitTaskTile(workspace: workspace, snapshot: snapshot)
+            .defaultAppStorage(defaults), width: 656, height: 96)
+        defer { view.close() }
+        try view.click(CGPoint(x: 60, y: 64))
+        try await view.wait(for: "compact task browser") { workspace.tab == .tasks }
+    }
+
+    @Test func hostedTitleMoveAndCornerDragsKeepTaskClosed() async throws {
+        let suite = "orbit-test-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let workspace = Workspace(demo: true)
+        let snapshot = try #require(workspace.store.snapshot)
+        let area = try #require(TaskTileArea(size))
+        let view = HostedView(OrbitTaskTile(workspace: workspace, snapshot: snapshot)
+            .defaultAppStorage(defaults), width: size.width, height: size.height)
+        defer { view.close() }
+        view.host.layoutSubtreeIfNeeded()
+        var current = TaskTilePlacement()
+        for corner in TaskTileCorner.allCases.map(Optional.some) + [nil] {
+            let rect = area.frame(current)
+            let start = corner.map {
+                CGPoint(x: $0.left ? rect.minX + 7 : rect.maxX - 7, y: $0.top ? rect.minY + 7 : rect.maxY - 7)
+            } ?? CGPoint(x: rect.minX + 42, y: rect.minY + 24)
+            let change = corner.map {
+                CGSize(width: $0.left ? 20 : -20, height: $0.top ? 16 : -16)
+            } ?? CGSize(width: 1080, height: -32)
+            let end = CGPoint(x: start.x + change.width, y: start.y + change.height)
+            let expected = area.edit(current, by: change, corner: corner)
+            // The synthetic window never takes key status. Use its actual
+            // hit-tested surface for the whole drag, as AppKit does on capture.
+            let hit = try #require(view.host.hitTest(view.host.convert(start, to: view.host.superview)))
+            try #require(hit !== view.host && hit.acceptsFirstMouse(for: nil))
+            for (type, point) in [(NSEvent.EventType.leftMouseDown, start), (.leftMouseDragged, end),
+                                  (.leftMouseUp, end)] {
+                let event = try #require(NSEvent.mouseEvent(
+                    with: type, location: view.host.convert(point, to: nil), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                ))
+                switch type {
+                case .leftMouseDown: hit.mouseDown(with: event)
+                case .leftMouseDragged: hit.mouseDragged(with: event)
+                default: hit.mouseUp(with: event)
+                }
+            }
+            try await view.wait(for: "tile move or resize") {
+                TaskTilePlacement.restore(defaults.data(forKey: "orbit.tasks.layout.preview") ?? Data()) == expected
+            }
+            current = expected
+            view.host.layoutSubtreeIfNeeded()
+        }
+        #expect(current.right)
+        #expect(workspace.selected == nil)
+        #expect(workspace.sheet == nil)
+    }
+}

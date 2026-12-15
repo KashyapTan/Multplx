@@ -4,11 +4,13 @@ extension ProviderStatus {
     var label: String {
         switch self {
         case .checking: "Checking…"
-        case .missing: "Not installed"
+        case .missing: "No workspace copy"
         case .installed: "Installed"
         case .signedOut: "Signed out"
         case .connecting: "Connecting…"
         case .connected: "Connected"
+        case .verificationRequired: "Verification required"
+        case .planReview: "Signed in"
         case .unavailable: "Unavailable"
         case .unknown: "Unverified"
         }
@@ -17,9 +19,9 @@ extension ProviderStatus {
     var icon: String {
         switch self {
         case .checking, .connecting, .missing: "circle-dashed"
-        case .signedOut, .installed: "circle"
+        case .signedOut, .installed, .planReview: "circle"
         case .connected: "circle-check"
-        case .unknown, .unavailable: "circle-help"
+        case .unknown, .verificationRequired, .unavailable: "circle-help"
         }
     }
 }
@@ -32,7 +34,7 @@ struct ModelsSettings: View {
             Text("Open a workspace to connect providers and edit model defaults.")
                 .foregroundStyle(AstraStyle.muted)
         } else {
-            ModelsPane(host: workspace.host, connections: workspace.providerConnections)
+            ModelsPane(host: workspace.host, connections: workspace.providerConnections, selected: workspace.settingsTarget)
         }
     }
 }
@@ -40,6 +42,7 @@ struct ModelsSettings: View {
 struct ModelsPane: View {
     let host: NativeHostStore
     @ObservedObject var connections: ProviderConnections
+    var selected: NativeTarget? = nil
     @State private var defaults: ModelDefaults?
     @State private var error: String?
     @State private var refreshing = false
@@ -50,6 +53,7 @@ struct ModelsPane: View {
     private struct Edit: Identifiable {
         let role: ModelRole
         let target: NativeTarget
+        var review: AgentSettings?
         var id: ModelRole { role }
     }
 
@@ -74,20 +78,16 @@ struct ModelsPane: View {
                             connection(provider)
                         }
                     }.astraCard()
-                    if let main = host.snapshot?.main {
-                        heading("Chat").padding(.top, 4)
-                        let current = ChatHarness(rawValue: main.provider).flatMap { harness in
-                            main.requestedModel.map { ModelChoice(harness: harness, model: $0) }
+                    if let snapshot = host.snapshot, let agent = snapshot.settingsAgent(selected) {
+                        let review = AgentSettings(agent: agent, snapshot: snapshot)
+                        heading(review.name).padding(.top, 4)
+                        roleButton(.current, choice: review.choice, review: review).astraCard()
+                            .disabled(!host.hasLiveSnapshot || review.restriction != nil)
+                        if let actual = agent.actualModel, actual != review.choice?.model {
+                            Text("Last used · \(actual)").font(.system(size: 13)).foregroundStyle(AstraStyle.muted)
                         }
-                        roleButton(.current, choice: current).astraCard()
-                            .disabled(!host.isReady || main.target.turnID != nil || !main.queue.isEmpty)
-                        if let actual = main.actualModel, actual != main.requestedModel {
-                            Text("Running model · \(actual)").font(.system(size: 13)).foregroundStyle(AstraStyle.muted)
-                        }
-                        if main.target.turnID != nil || !main.queue.isEmpty {
-                            Text("Wait for the turn and its queue to finish before changing the model.")
-                        }
-                    }
+                        if let restriction = review.restriction ?? review.catalogWarning { Text(verbatim: restriction) }
+                    } else if selected != nil { Text(NativeHostError.stale.message).textSelection(.enabled) }
                     heading("Model defaults").padding(.top, 4)
                     if let defaults {
                         VStack(spacing: 0) {
@@ -95,7 +95,7 @@ struct ModelsPane: View {
                                 if role != .primary { Divider().padding(.leading, 48) }
                                 roleButton(role, choice: defaults[role])
                             }
-                        }.astraCard().disabled(!host.isReady)
+                        }.astraCard().disabled(!host.hasLiveSnapshot)
                         Text("Applies to new sessions only.")
                             .font(.system(size: 13)).foregroundStyle(AstraStyle.muted)
                             .fixedSize(horizontal: false, vertical: true)
@@ -110,13 +110,19 @@ struct ModelsPane: View {
         }
         .task { await refresh() }
         .alert(item: $signOut) { review in
-            Alert(title: Text("Sign out of Codex?"),
-                  message: Text(verbatim: review.display + "\n\nOnly Multplx signs out. Saved chats still require this account and workspace. Choose Connect to sign in again."),
-                  primaryButton: .destructive(Text("Sign Out")) { Task { await connections.signOut(review) } },
-                  secondaryButton: .cancel())
+            let disconnect = review.disconnect
+            let identity = review.source == .cli ? review.provider.displayName + " CLI" : "private profile"
+            let impact = disconnect
+                ? "Your \(identity) stays signed in. Saved chats still require the same profile, account and workspace."
+                : "Only Multplx signs out. Saved chats still require this account and workspace. Choose Connect to sign in again."
+            return Alert(title: Text(disconnect ? "Disconnect \(review.provider.displayName) from Multplx?" : "Sign out of Codex?"),
+                         message: Text(verbatim: review.display + "\n\n" + impact),
+                         primaryButton: .destructive(Text(disconnect ? "Disconnect" : "Sign Out")) {
+                             Task { await connections.signOut(review) }
+                         }, secondaryButton: .cancel())
         }
         .sheet(item: $editing) { edit in
-            ModelEditor(role: edit.role, host: host, target: edit.target, defaults: defaults ?? ModelDefaults()) { confirmed in
+            ModelEditor(role: edit.role, host: host, target: edit.target, defaults: defaults ?? ModelDefaults(), review: edit.review) { confirmed in
                 if edit.role != .current { defaults = confirmed }
             }
         }
@@ -126,13 +132,16 @@ struct ModelsPane: View {
         Text(title).font(.system(size: 16, weight: .semibold)).accessibilityAddTraits(.isHeader)
     }
 
-    private func roleButton(_ role: ModelRole, choice: ModelChoice?) -> some View {
+    private func roleButton(_ role: ModelRole, choice: ModelChoice?, review: AgentSettings? = nil) -> some View {
         let summary = choice?.description ?? role.automatic
         return Button {
-            if let target = host.snapshot?.main?.target { editing = Edit(role: role, target: target) }
+            if let target = review?.id ?? host.snapshot?.main?.target {
+                editing = Edit(role: role, target: target, review: review)
+            }
         } label: {
             HStack(spacing: 12) {
-                AstraAvatar(role: role.title, id: role == .primary ? GraphModel.rootID : role.rawValue, size: 26)
+                Image(systemName: role == .researcher ? "magnifyingglass" : role == .worker ? "person.2" : "bubble.left")
+                    .frame(width: 22).accessibilityHidden(true)
                 Text(role.title).font(.system(size: 14, weight: .medium)).fixedSize()
                 Spacer(minLength: 0)
                 Text(verbatim: summary).lineLimit(2).truncationMode(.middle).multilineTextAlignment(.trailing)
@@ -153,10 +162,20 @@ struct ModelsPane: View {
         let info = host.snapshot?.providers.first { $0.id == provider.rawValue }
         let account = ProviderAccount(info)
         let details = expanded.contains(provider)
-        let identified = info?.state == "connected" && host.isReady && info?.account?.isEmpty == false
-        let pending = connections.active == provider || (provider == .codex && connections.pendingSignOut != nil)
+        let identified = (info?.state == "connected" || status == .verificationRequired) &&
+            host.hasLiveSnapshot && info?.account?.isEmpty == false
+        let source: String? = if identified, let method = info?.accountSource {
+            method == .cli ? provider.displayName + " CLI profile" : method.label
+        } else { nil }
+        let statusParts: [String?] = [status.label, source, identified ? account.display : nil,
+                                      details ? "Expanded" : "Collapsed"]
+        let spokenStatus = statusParts.compactMap { $0 }.joined(separator: " · ")
+        let pending = connections.active == provider || connections.pendingSignOut?.provider == provider
+        let showSetup = provider == .codex || (info?.supportsSetup == true && (details || pending || connections.notice(provider) != nil))
+        let guided = !connections.signingOut && connections.pendingSignOut == nil &&
+            ((!identified && showSetup) || status == .planReview)
         let reason = connections.message(provider) ?? account.detail
-        let important = pending || connections.notice(provider) != nil || status == .unknown || info?.state == "changed"
+        let important = pending || connections.notice(provider) != nil || status == .unknown || status == .verificationRequired || info?.state == "changed"
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Button {
@@ -170,6 +189,7 @@ struct ModelsPane: View {
                                 AstraLabel(status.label, icon: status.icon).foregroundStyle(AstraStyle.muted)
                             }
                             if identified {
+                                if let source { Text(verbatim: source).foregroundStyle(AstraStyle.muted) }
                                 Text(verbatim: account.display).foregroundStyle(AstraStyle.muted)
                                     .fixedSize(horizontal: false, vertical: true)
                                     .accessibilityIdentifier("models-account-\(provider.rawValue)")
@@ -179,12 +199,21 @@ struct ModelsPane: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(provider.displayName + " account details")
-                .accessibilityValue(status.label + (identified ? " · " + account.display : "") +
-                                    (details ? " · Expanded" : " · Collapsed"))
+                .accessibilityValue(spokenStatus)
                 .accessibilityIdentifier("models-details-\(provider.rawValue)")
-                providerAction(provider, info: info, status: status)
+                if guided {
+                    ProviderSetupPrimary(connections: connections, setup: connections.setup(for: provider), settings: true)
+                } else if info?.supportsSetup == true, !identified, !pending, status != .unavailable {
+                    Button("Set up…") { expanded.insert(provider) }
+                        .disabled(!canConnect)
+                        .accessibilityIdentifier("models-setup-" + provider.rawValue)
+                } else {
+                    providerAction(provider, status: status)
+                }
             }
-            if let reason, details || important {
+            if guided {
+                ProviderSetupControls(connections: connections, context: .settings, provider: provider).padding(.leading, 22)
+            } else if let reason, details || important {
                 Text(verbatim: reason).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     .foregroundStyle(AstraStyle.muted).padding(.leading, 22)
             }
@@ -195,31 +224,39 @@ struct ModelsPane: View {
                     Text(verbatim: info?.usage?.allowance ?? "Included usage unverified")
                         .foregroundStyle(AstraStyle.muted).padding(.leading, 22)
                 }
-            } else if provider == .codex && (status == .missing || status == .installed || status == .signedOut) {
-                Text("Requires ChatGPT. Plan limits and charges apply.").foregroundStyle(AstraStyle.muted).padding(.leading, 22)
             }
             if details {
                 VStack(alignment: .leading, spacing: 8) {
                     if let version = account.version { Text("Version \(version)") }
                     if status == .connected {
                         Text("\(account.models.count) models available")
-                        if let usage = info?.usage, usage.allowed == true, connections.usageMessage(provider) == nil {
+                        if provider == .cursor {
+                            Text(ProviderAccount.cursorTerms)
+                            if let review = connections.displayedAccount(.cursor) {
+                                Button("Stop using my Cursor plan") { Task { await connections.changePlan(review, approved: false) } }
+                                    .accessibilityIdentifier("models-cursor-plan-off")
+                            }
+                        } else if provider == .claude {
+                            Text(ProviderAccount.claudeTerms)
+                        } else if let usage = info?.usage, usage.allowed == true, connections.usageMessage(provider) == nil {
                             Text(verbatim: usage.allowance)
                         }
                     } else if info == nil || (status == .unavailable && reason == nil) {
                         Text("This build can’t verify this provider.")
-                    } else if status == .missing && provider == .codex {
-                        Text("Connect to select or download a verified copy.")
                     }
-                    if provider == .codex, let review = connections.reviewSignOut() {
-                        Button("Sign Out…") { signOut = review }
-                            .accessibilityLabel("Sign Out of Codex")
-                            .accessibilityIdentifier("models-sign-out-codex")
+                    if let review = connections.displayedAccount(provider) {
+                        Button(review.disconnect ? "Disconnect…" : "Sign Out…") { signOut = review }
+                            .accessibilityLabel(review.disconnect ? "Disconnect \(provider.displayName) from Multplx" : "Sign Out of Codex")
+                            .accessibilityIdentifier(review.disconnect ? "models-disconnect-" + provider.rawValue : "models-sign-out-codex")
                     }
                     if provider == .codex, account.version == "0.174.0", [.installed, .signedOut, .connected].contains(status) {
-                        Button("Update Codex…") { connections.updateCodex() }
-                            .disabled(!canConnect)
-                            .accessibilityIdentifier("models-update-codex")
+                        if status == .connected && info?.accountSource == .cli {
+                            Text("Disconnect from Multplx before updating Codex.")
+                        } else {
+                            Button("Update Codex…") { connections.updateCodex() }
+                                .disabled(!canConnect)
+                                .accessibilityIdentifier("models-update-codex")
+                        }
                     }
                 }
                 .padding(.leading, 22).padding(.top, 4)
@@ -230,34 +267,24 @@ struct ModelsPane: View {
     }
 
     private var canConnect: Bool {
-        host.isReady && connections.active == nil && !connections.signingOut &&
+        host.isReady && !connections.changingPlan && connections.active == nil && !connections.signingOut &&
             connections.pendingSignOut == nil && connections.refreshingUsage == nil
     }
 
-    @ViewBuilder private func providerAction(_ provider: ChatHarness, info: NativeProviderInfo?, status: ProviderStatus) -> some View {
-        if provider == .codex && connections.signingOut {
-            ProgressView().controlSize(.small).accessibilityLabel("Signing out")
-        } else if provider == .codex, let pending = connections.pendingSignOut {
-            Button("Check sign-out") { Task { await connections.signOut(pending) } }
+    @ViewBuilder private func providerAction(_ provider: ChatHarness, status: ProviderStatus) -> some View {
+        if connections.signingOut && connections.notice(provider) != nil {
+            ProgressView().controlSize(.small).accessibilityLabel("Updating connection")
+        } else if let pending = connections.pendingSignOut, pending.provider == provider {
+            Button(pending.disconnect ? "Check disconnect" : "Check sign-out") { Task { await connections.signOut(pending) } }
                 .disabled(!host.isReady)
                 .accessibilityIdentifier("models-check-sign-out")
         } else if connections.active == provider {
             Button("Cancel") { connections.cancel() }
                 .accessibilityLabel("Cancel " + provider.displayName)
+        } else if status == .verificationRequired {
+            ProviderSetupPrimary(connections: connections, setup: connections.setup(for: provider), settings: true)
         } else if provider == .codex && status == .connected {
-            Button(connections.refreshingUsage == provider ? "Checking…" : "Verify") {
-                Task { await connections.refreshUsage(provider) }
-            }
-            .help("Verify the connected account and refresh usage")
-            .accessibilityLabel("Verify Codex")
-            .accessibilityIdentifier("models-provider-codex")
-            .disabled(!connections.canRefreshUsage(provider))
-        } else if status == .installed || status == .signedOut || (status == .missing && provider == .codex)
-                    || info?.state == "failed" {
-            Button("Connect") { connections.connect(provider) }
-                .disabled(!canConnect)
-                .accessibilityLabel("Connect " + provider.displayName)
-                .accessibilityIdentifier("models-provider-\(provider.rawValue)")
+            VerifyCodexButton(host: host, connections: connections)
         }
     }
 
@@ -273,6 +300,45 @@ struct ModelsPane: View {
         } catch {
             defaults = nil
             self.error = host.problem?.message ?? "Couldn’t load model defaults. Check again to retry."
+        }
+    }
+}
+
+/// Only the tint can linger across a short cursor gap. Native action and
+/// accessibility availability always use the current authorization.
+private struct VerifyCodexButton: View {
+    let host: NativeHostStore
+    @ObservedObject var connections: ProviderConnections
+    @Environment(\.isEnabled) private var enabled
+    @State private var wasAvailable = false
+
+    private enum Phase { case available, catchingUp, unavailable }
+
+    private var phase: Phase {
+        guard enabled else { return .unavailable }
+        if connections.canRefreshUsage(.codex) { return .available }
+        guard host.hasLiveSnapshot, !host.isReady, connections.status(.codex) == .connected,
+              connections.displayedAccount(.codex) != nil else { return .unavailable }
+        return .catchingUp
+    }
+
+    var body: some View {
+        let state = phase
+        Button(connections.refreshingUsage == .codex ? "Checking…" : "Verify") {
+            guard connections.canRefreshUsage(.codex) else { return }
+            Task { await connections.refreshUsage(.codex) }
+        }
+        .buttonStyle(AstraButtonStyle(deferDimming: state == .catchingUp && wasAvailable))
+        .help(state == .catchingUp ? "Waiting for the latest workspace status" : "Verify the connected account and refresh usage")
+        .accessibilityLabel("Verify Codex")
+        .accessibilityIdentifier("models-provider-codex")
+        .disabled(state != .available)
+        .task(id: state) {
+            if state == .catchingUp {
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            wasAvailable = state == .available
         }
     }
 }

@@ -8,12 +8,30 @@ use crate::{
 pub(super) fn unsupported(provider: &str) -> &'static str {
     match provider {
         "claude" => {
-            "Claude cannot verify this saved session UUID, background work and effective permissions across versions. Keep the original installation."
+            "Claude cannot verify the saved session without starting a turn. Restore the original installation. Messages remain paused."
         }
         "cursor" => {
-            "Cursor cannot verify this saved ACP session and checkpoint across versions. Keep the original installation."
+            "Cursor needs the same verified release and saved checkpoint settings. Restore the original installation. Messages remain paused."
         }
         _ => CONTINUITY,
+    }
+}
+
+// The package registry separately stages, revalidates and rejects a different
+// native package before publication. A no-op import never opens a session.
+pub(super) fn can_reimport(id: &str, old: &Installation) -> bool {
+    match (
+        id,
+        old.version.as_str(),
+        old.origin.as_str(),
+        old.protocol.as_str(),
+    ) {
+        ("claude", "2.1.332", "anthropic-native" | "controlled-peer", "stream-json")
+        | ("cursor", cursor::VERSION, "cursor-agent" | "controlled-peer", "acp-v1") => {
+            old.sha256.len() == 64 && old.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        }
+        ("codex", ..) => supported(id, Some(old), Some(old)),
+        _ => false,
     }
 }
 
@@ -21,6 +39,13 @@ pub(super) fn supported(id: &str, old: Option<&Installation>, new: Option<&Insta
     let Some((a, b)) = old.zip(new) else {
         return false;
     };
+    if id == "cursor" {
+        return can_reimport(id, a)
+            && a.origin == b.origin
+            && a.protocol == b.protocol
+            && a.version == b.version
+            && a.sha256 == b.sha256;
+    }
     id == "codex"
         && a.origin == b.origin
         && matches!(a.origin.as_str(), "openai-github" | "controlled-peer")
@@ -78,6 +103,7 @@ impl Upgrades {
         let c = &self.components[id];
         if self.recovery.is_some()
             || !c.resume
+            || (id == "cursor" && !self.cursor_proven(agents))
             || !matches!(c.phase, Phase::Changed | Phase::Deferred)
             || !supported(id, c.active.as_ref(), c.observed.as_ref())
         {

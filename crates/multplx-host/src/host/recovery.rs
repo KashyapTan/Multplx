@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 pub(super) struct Orphan {
     dispatch: provider::Dispatch,
     active: queue::ActiveTurn,
-    permissions: Vec<Question>,
+    pub(super) permissions: Vec<Question>,
     routed: Vec<queue::Message>,
     uncertain_message_ids: BTreeSet<String>,
     pub(super) interrupted_quits: BTreeSet<String>,

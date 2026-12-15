@@ -23,8 +23,10 @@ use std::{
 
 mod accounts;
 mod actions;
+mod events;
 mod inspection;
 mod lifecycle;
+mod preferences;
 mod provider;
 mod recovery;
 mod servers;
@@ -47,6 +49,8 @@ fn now() -> u64 {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct State {
+    #[serde(default, skip_serializing_if = "events::History::is_empty")]
+    history: events::History,
     chats: BTreeMap<String, Chat>,
     #[serde(default)]
     upgrades: crate::upgrade::Upgrades,
@@ -123,6 +127,7 @@ impl State {
             project_id: None,
             requested_model: None,
             actual_model: None,
+            preferences: None,
             usage: None,
             paused: false,
             archived: false,
@@ -130,6 +135,7 @@ impl State {
             has_pending_effects: None,
         };
         Self {
+            history: Default::default(),
             upgrades: crate::upgrade::Upgrades::default(),
             tree: Tree::new(&agent.target, usize::from(DEFAULT_ACTIVE_TURNS), 1),
             timing: Timing::default(),
@@ -358,6 +364,7 @@ impl Host {
                 for question in &mut chat.permissions {
                     question.status = "uncertain".into();
                 }
+                state.history.restore(chat);
             }
             store.commit(state).map_err(|e| e.to_string())?;
         }
@@ -382,6 +389,7 @@ impl Host {
             quitting: false,
         };
         host.recheck().map_err(|e| e.1)?;
+        host.refresh_plan().map_err(|e| e.1)?;
         let _ = host.store.state().attachments.collect(&host.home);
         Ok(host)
     }
@@ -400,6 +408,7 @@ impl Host {
             questions.extend(chat.permissions.iter().cloned());
         }
         let mut snapshot = Snapshot {
+            inbox_counts: Some(state.counts(None, &questions)),
             owner_id: lease.owner_id.clone(),
             home_id: lease.root_id.clone(),
             cursor: self.store.cursor(),
@@ -413,6 +422,7 @@ impl Host {
             projects: state.projects.list(),
             groups: state.projects.groups(),
         };
+        self.project_preferences(&mut snapshot);
         // Keep full transcripts on disk. Clip only older conversation history
         // from a large projection so a verbose peer cannot hide controls.
         while serde_json::to_vec(&snapshot).is_ok_and(|b| b.len() > MAX_FRAME_BYTES - 4096) {
@@ -450,16 +460,29 @@ impl Host {
             return self.recover_receipt(req, prior);
         }
         self.store.state().check(target)?;
+        if let Some(reply) = self.event_command(req, target, &key)? {
+            return Ok(reply);
+        }
         if matches!(
             &req.command,
             Command::Connect { .. }
+                | Command::ApprovePlan { approved: true, .. }
                 | Command::SignOut { .. }
+                | Command::VerifyAccount { .. }
                 | Command::RefreshUsage { .. }
                 | Command::AdoptProvider { .. }
                 | Command::Update { .. }
+                | Command::SetPreferences { .. }
+                | Command::SetModel { .. }
                 | Command::Resume { .. }
         ) {
             self.recheck()?;
+        }
+        if matches!(
+            req.command,
+            Command::Send { .. } | Command::Resume { .. } | Command::Batch { .. }
+        ) {
+            self.refresh_plan()?;
         }
         let main = target.conversation_id == MAIN;
         let mut next = self.store.state().clone();
@@ -605,6 +628,7 @@ impl Host {
                     .find(|q| q.id == *question_id && q.target == *target && q.status == "pending")
                     .ok_or("Permission is no longer pending".to_owned())?;
                 q.status = "saved".into();
+                next.history.decision(target, question_id, *allow)?;
                 control = Some(Control::Decide {
                     id: question_id.clone(),
                     allow: *allow,
@@ -644,27 +668,9 @@ impl Host {
                 next.pending_quits.insert(id.clone());
                 next.fence()?;
             }
-            Command::SetModel {
-                provider, model, ..
-            } => {
-                next.idle(target)?;
-                let account = next
-                    .providers
-                    .get(provider)
-                    .ok_or("Connect this provider first".to_owned())?;
-                if !account.models.contains(model) {
-                    return Err("Model not verified".to_owned().into());
-                }
-                let agent = &mut next.chat(target)?.agent;
-                if agent.provider != *provider && target.session_id.is_some() {
-                    return Err(
-                        "Switching this bound session requires explicit replacement."
-                            .to_owned()
-                            .into(),
-                    );
-                }
-                agent.provider = provider.clone();
-                agent.requested_model = Some(model.clone());
+            Command::SetModel { .. } | Command::SetPreferences { .. } => {
+                self.save_preferences(&mut next, target, &req.command)?;
+                next.check_space()?;
             }
             Command::Reconcile { .. } => {
                 message = self.reconcile(&mut next, req)?;
@@ -701,9 +707,24 @@ impl Host {
             Command::Settings { action, .. } if main && action.is_read() => {
                 return self.inspect(req, target);
             }
+            Command::ApprovePlan {
+                provider,
+                account,
+                auth_source,
+                approved,
+                ..
+            } if main => {
+                self.set_plan_approval(&mut next, provider, account, *auth_source, *approved)?;
+            }
+            Command::Disconnect {
+                provider, account, ..
+            } if main => {
+                self.disconnect(&mut next, provider, account)?;
+            }
             Command::AdoptProvider { .. }
             | Command::Connect { .. }
             | Command::SignOut { .. }
+            | Command::VerifyAccount { .. }
             | Command::RefreshUsage { .. }
             | Command::CancelLogin { .. }
             | Command::Settings { .. }
@@ -762,6 +783,9 @@ impl Host {
             next.check_space()?;
         }
         let receipt = self.store.accept(&key, req, next, "saved", &message)?;
+        if let Command::Disconnect { provider, .. } = &req.command {
+            self.diagnostics.remove(provider);
+        }
         if matches!(req.command, Command::RemoveAttachment { .. }) {
             let _ = self.store.state().attachments.collect(&self.home);
         }
@@ -777,13 +801,22 @@ impl Host {
                 Command::AdoptProvider { .. }
                     | Command::CancelLogin { .. }
                     | Command::SignOut { .. }
+                    | Command::VerifyAccount { .. }
                     | Command::RefreshUsage { .. }
                     | Command::Settings {
                         action: SettingsAction::ImportLegacy { .. }
                             | SettingsAction::RollbackLegacy { .. },
                         ..
                     }
-            ) {
+            ) && self
+                .store
+                .state()
+                .operations
+                .get(&id)
+                .is_some_and(|op| !op.completed)
+            {
+                // A rejected launch can finish synchronously. Defer only
+                // pending operations so the client gets exactly one reply.
                 self.deferred.insert(id.clone(), req.clone());
             }
         }

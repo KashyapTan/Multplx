@@ -41,6 +41,11 @@ struct Peer {
 }
 
 impl Peer {
+    fn changed_account(&self) -> bool {
+        self.controls.join("preferences-account").exists()
+            || (self.loaded && self.controls.join("recheck-account").exists())
+    }
+
     fn record(&self, event: &str, data: Value) {
         let mut log = OpenOptions::new()
             .create(true)
@@ -114,6 +119,32 @@ impl Peer {
                     "cli_auth_credentials_store":"file","approval_policy":"on-request",
                     "approvals_reviewer":"user","sandbox_mode":null,"default_permissions":profile,"permissions":{
                         (profile):{"network":{"enabled":false},"filesystem":files}},"mcp_servers":{}}});
+                if PathBuf::from(env::var("CODEX_HOME").unwrap()).ends_with("cli-profile") {
+                    assert!(!env::args().any(|a| a.starts_with("forced_")
+                        || a.starts_with("cli_auth_credentials_store=")
+                        || a.starts_with("mcp_servers=")));
+                    let home = PathBuf::from(env::var("HOME").unwrap());
+                    assert!(home.ends_with("cli-process"));
+                    assert_eq!(env::current_dir().unwrap(), home);
+                    response["config"]["forced_login_method"] = Value::Null;
+                    response["config"]["skills"] = json!({"include_instructions":false});
+                    for key in [
+                        "mcp_connection_sharing",
+                        "remote_plugin",
+                        "auth_elicitation",
+                        "api_key_model_discovery",
+                        "local_thread_store_compression",
+                        "background_paginated_rollout_migration",
+                    ] {
+                        response["config"]["features"][key] = json!(false);
+                    }
+                    if self.controls.join("reported-keyring").exists() {
+                        response["config"]["cli_auth_credentials_store"] = json!("keyring");
+                    }
+                    if self.controls.join("ambiguous-auth-store").exists() {
+                        response["config"]["cli_auth_credentials_store"] = json!("auto");
+                    }
+                }
                 if let Some(arg) = env::args().find(|arg| arg.starts_with("mcp_servers=")) {
                     assert_eq!(
                         arg,
@@ -167,9 +198,24 @@ impl Peer {
             "account/read" if self.controls.join("signed-out").exists() => {
                 json!({"account":null,"requiresOpenaiAuth":true})
             }
+            "account/read" if self.changed_account() => {
+                json!({"account":{"type":"chatgpt","planType":"plus"},"userId":"changed-user","requiresOpenaiAuth":true,
+                "workspaceRouting":{"chatgptAccountId":"personal-1"}})
+            }
             "account/read" => json!({"account":{"type":"chatgpt","email":"user@example.invalid",
                 "planType":"plus","workspaceName":"Personal"},"userId":"u1","requiresOpenaiAuth":true,
                  "workspaceRouting":{"chatgptAccountId":"personal-1"}}),
+            "accountSession/list" => {
+                assert_eq!(p["refreshWorkspaceMetadata"], true);
+                let user = if self.changed_account() {
+                    "changed-user"
+                } else {
+                    "u1"
+                };
+                json!({"activeSessionId":"active","sessions":[{"sessionId":"active","isActive":true,
+                    "userId":user,"selectedWorkspaceAccountId":"personal-1",
+                    "workspaces":[{"accountId":"personal-1","kind":"personal"}]}]})
+            }
             "account/logout" => {
                 File::create(self.controls.join("signed-out")).unwrap();
                 json!({})
@@ -197,9 +243,19 @@ impl Peer {
                 );
                 json!({"status":"canceled"})
             }
-            "model/list" => json!({"data":[{"model":"fixture","hidden":false,"isDefault":true,
-                "inputModalities":["text","image"],
-                "supportedReasoningEfforts":[{"reasoningEffort":"medium"}]}],"nextCursor":null}),
+            "model/list" if self.controls.join("preferences").exists() => json!({"data":[
+                {"model":"fixture","hidden":false,"isDefault":true,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"medium"}]},
+                {"model":"compact","hidden":false,"isDefault":false,"supportedReasoningEfforts":[{"reasoningEffort":"low"}]}
+                ],"nextCursor":null}),
+            "model/list" => {
+                let mut model = json!({"model":"fixture","hidden":false,"isDefault":true,
+                    "inputModalities":["text","image"],
+                    "supportedReasoningEfforts":[{"reasoningEffort":"medium"}]});
+                if !self.controls.join("missing-model-default").exists() {
+                    model["defaultReasoningEffort"] = json!("medium");
+                }
+                json!({"data":[model],"nextCursor":null})
+            }
             "account/rateLimits/read" => {
                 json!({"ordinaryUsageAllowed":true,"accountId":"personal-1","rateLimits":{"primary":{"usedPercent":10}}})
             }
@@ -226,7 +282,23 @@ impl Peer {
             }
             "thread/start" | "thread/resume" => {
                 if method == "thread/resume" {
-                    assert_eq!(p, &json!({"threadId":self.session}));
+                    // Saving the current model in the app also sends reviewed
+                    // overrides when the ordinary single-model peer resumes.
+                    if self.controls.join("preferences").exists() || p.get("model").is_some() {
+                        let profile = self.profile().0;
+                        let (model, effort) = if env::args().any(|arg| arg == r#"model="compact""#)
+                        {
+                            ("compact", "low")
+                        } else {
+                            ("fixture", "medium")
+                        };
+                        assert_eq!(
+                            p,
+                            &json!({"threadId":self.session,"model":model,"permissions":profile,"config":{"model_reasoning_effort":effort}})
+                        );
+                    } else {
+                        assert_eq!(p, &json!({"threadId":self.session}));
+                    }
                     assert!(!self.controls.join("foreign-queue").exists());
                     if self.controls.join("lose-upgrade-reply").exists() {
                         process::exit(1);
@@ -264,14 +336,28 @@ impl Peer {
                     "fixture"
                 } else if self.controls.join("substitute-model").exists() {
                     "unexpected-model"
+                } else if env::args().any(|a| a == r#"model="compact""#) {
+                    "compact"
                 } else {
                     "fixture"
                 };
-                json!({"thread":self.thread(),"model":model,"modelProvider":"openai",
+                let effort = env::args().find_map(|arg| {
+                    serde_json::from_str::<String>(arg.strip_prefix("model_reasoning_effort=")?)
+                        .ok()
+                });
+                let effort = p["config"]["model_reasoning_effort"]
+                    .as_str()
+                    .or(effort.as_deref());
+                json!({"thread":self.thread(),"model":model,"reasoningEffort":effort,"modelProvider":"openai",
                     "cwd":self.cwd,"runtimeWorkspaceRoots":[self.cwd],"instructionSources":[],
                     "approvalPolicy":"on-request","approvalsReviewer":"user","activePermissionProfile":{"id":profile,"extends":null},"sandbox":sandbox})
             }
-            "turn/start" => return self.start(id, p),
+            "turn/start" => {
+                if self.controls.join("preferences").exists() || p["effort"].is_string() {
+                    self.record("selection", json!([p["model"], p["effort"], self.writable]));
+                }
+                return self.start(id, p);
+            }
             "turn/interrupt" => {
                 assert_eq!(p["threadId"], self.session);
                 assert_eq!(p["turnId"], self.turn);
@@ -353,15 +439,21 @@ impl Peer {
             "delegate" => self.delegate("scope", "coordinator", "coordinate"),
             "coordinate" => self.delegate("leaf", "researcher", "investigate"),
             "investigate" => self.waiting = Some("finish-leaf"),
-            "question" => self.tool("mx_ask", json!({"text":"Choose the release name"})),
-            "permission" => {
+            "question" => self.ask_date(),
+            "progress-then-question" => self.update("first", "Checked dependencies"),
+            "permission" | "cancel-permission" => {
+                let negative = if self.text == "cancel-permission" {
+                    "cancel"
+                } else {
+                    "decline"
+                };
                 self.command("item/started", "inProgress");
                 println!(
                     "{}",
                     json!({"id":"approval","method":"item/commandExecution/requestApproval",
                     "params":{"threadId":self.session,"turnId":self.turn,"itemId":"cmd1",
                     "command":"echo fixture","kind":"command","cwd":self.cwd,
-                    "availableDecisions":["accept","decline"]}})
+                    "availableDecisions":["accept",negative]}})
                 );
             }
             _ => self.finish("completed"),
@@ -386,8 +478,26 @@ impl Peer {
         self.tool("mx_delegate", json!({"items":[item]}));
     }
 
+    fn ask_date(&mut self) {
+        self.tool(
+            "mx_ask",
+            json!({"text":"Choose the release date","choices":["Monday","Tuesday"]}),
+        );
+    }
+
+    fn update(&mut self, stage: &str, text: &str) {
+        self.call_tool(
+            format!("{}-progress-{stage}", self.turn),
+            "mx_report_status",
+            json!({"status":"progress","text":text}),
+        );
+    }
+
     fn tool(&mut self, name: &str, arguments: Value) {
-        let id = format!("{}-{name}", self.turn);
+        self.call_tool(format!("{}-{name}", self.turn), name, arguments);
+    }
+
+    fn call_tool(&mut self, id: String, name: &str, arguments: Value) {
         self.call = Some(id.clone());
         println!(
             "{}",
@@ -413,7 +523,11 @@ impl Peer {
                     "declined"
                 },
             );
-            self.finish("completed");
+            self.finish(if decision == "cancel" {
+                "interrupted"
+            } else {
+                "completed"
+            });
             return;
         }
         let call = self.call.take().unwrap();
@@ -426,7 +540,11 @@ impl Peer {
             return;
         }
         assert_eq!(result["success"], true);
-        if call.ends_with("mx_inspect") {
+        if call.ends_with("-progress-first") {
+            self.update("second", "Checked release calendar");
+        } else if call.ends_with("-progress-second") {
+            self.ask_date();
+        } else if call.ends_with("mx_inspect") {
             let payload: Value =
                 serde_json::from_str(result["contentItems"][0]["text"].as_str().unwrap()).unwrap();
             let leaf = payload["agents"]

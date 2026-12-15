@@ -1,8 +1,7 @@
 import Combine
 import SwiftUI
 
-/// Session state is memory-only. Creating the panel or selecting Terminal
-/// never launches anything, including after window restoration.
+/// Session state is memory-only. Constructing or restoring a view is inert.
 @MainActor @Observable
 public final class PersonalShellTabs {
     private(set) var sessions: [ShellTab] = []
@@ -11,13 +10,31 @@ public final class PersonalShellTabs {
     private var termination: AnyCancellable?
     var current: ShellTab? { sessions.first { $0.id == selected } }
 
-    public init() {
+    public let homeDirectory: URL
+    var launchFailed = false
+
+    public init(homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser) {
+        self.homeDirectory = homeDirectory
         termination = NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
             .sink { [weak self] _ in self?.shutdown() }
     }
 
+    public func openIfEmpty() {
+        if sessions.isEmpty { open(in: homeDirectory) }
+    }
+
+    func open(in directory: URL) {
+        do {
+            try open(ShellLaunch(directory: directory, home: homeDirectory))
+        } catch {
+            launchFailed = true
+        }
+    }
+
     func open(_ launch: ShellLaunch) throws {
+        launchFailed = false
         let tab = try ShellTab(number: nextNumber, launch: launch)
+        tab.terminal.isSelected = { [weak self, id = tab.id] in self?.selected == id }
         nextNumber += 1
         sessions.append(tab)
         selected = tab.id
@@ -63,61 +80,49 @@ public final class PersonalShellTabs {
 public struct PersonalShellView: View {
     private let directory: URL
     @State private var tabs: PersonalShellTabs
-    @State private var failed = false
+    private let onLastClose: () -> Void
 
-    public init(directory: URL, tabs: PersonalShellTabs? = nil) {
+    public init(directory: URL, tabs: PersonalShellTabs? = nil, onLastClose: @escaping () -> Void = {}) {
         self.directory = directory
+        self.onLastClose = onLastClose
         _tabs = State(initialValue: tabs ?? PersonalShellTabs())
     }
 
     public var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Label("This Mac", systemImage: "desktopcomputer").font(.headline)
-                Spacer()
-                Button("Open in Folder…", systemImage: "folder.badge.plus", action: chooseFolder)
-                    .labelStyle(.iconOnly)
-                    .help("New terminal in a folder…")
-                    .accessibilityIdentifier("terminal-folder")
-                Button("New Terminal", systemImage: "plus") { open(directory) }
-                    .help("Start a clean zsh session in your home folder.")
-                    .accessibilityIdentifier("terminal-new")
-            }
-            .padding(12)
-            Divider()
+            tabStrip
             if let current = tabs.current {
-                tabStrip
-                Divider()
                 TerminalSurface(tab: current)
                     .id(current.id)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(6)
-                    .background(Color(nsColor: .textBackgroundColor))
-                Divider()
-                HStack {
+                    .padding(.horizontal, 22).padding(.vertical, 18)
+                    .background(Color(white: 0.045))
+                HStack(spacing: 16) {
                     if let message = current.exitMessage {
                         Text(message)
+                        Spacer()
+                        Button("New Terminal") { tabs.open(in: directory) }
                     } else {
+                        Label("zsh", systemImage: "terminal")
                         Text("Started in \(current.directory.path)")
                             .truncationMode(.middle).lineLimit(1)
                             .help(current.directory.path)
+                        Spacer()
+                        Text("⌃Z  Suspend").help("Suspend the foreground job. Type jobs to list jobs or fg to resume.")
+                        Text("⌃C  Interrupt").help("Interrupt the foreground job.")
                     }
-                    Spacer()
-                    Button("Close \(current.title)") {
-                        tabs.close(current, confirm: PersonalShellTabs.confirmClose)
-                    }
-                    .accessibilityIdentifier("terminal-close")
                 }
-                .font(.caption).foregroundStyle(.secondary).padding(10)
+                .font(.callout).foregroundStyle(.secondary)
+                .padding(.horizontal, 20).frame(minHeight: 42)
             } else {
                 ContentUnavailableView {
                     Label("Personal terminal", systemImage: "terminal")
                 } description: {
-                    Text("Open a clean zsh session in your home folder or choose a folder. Commands run with your Mac account’s file access. Your terminal stays separate from chat.")
+                    Text("Choose a folder or start in your home folder. Commands run with your Mac account’s file access.")
                 }
             }
         }
-        .alert("Couldn’t open the terminal", isPresented: $failed) {
+        .alert("Couldn’t open the terminal", isPresented: $tabs.launchFailed) {
             Button("OK", role: .cancel) {}
         } message: {
             Text("Check that the folder is available and you have permission to open it.")
@@ -125,29 +130,49 @@ public struct PersonalShellView: View {
     }
 
     private var tabStrip: some View {
-        ScrollViewReader { scroll in
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(tabs.sessions) { tab in
-                        let selected = tab.id == tabs.selected
-                        Button { tabs.select(tab.id) } label: {
-                            Text(tab.exitMessage == nil ? tab.title : "\(tab.title) · Ended")
-                                .padding(.horizontal, 10).padding(.vertical, 5)
-                                .background(.primary.opacity(selected ? 0.1 : 0), in: Capsule())
-                                .contentShape(Rectangle())
+        HStack(spacing: 12) {
+            ScrollViewReader { scroll in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        ForEach(tabs.sessions) { tab in
+                            let selected = tab.id == tabs.selected
+                            Button { tabs.select(tab.id) } label: {
+                                Text(tab.exitMessage == nil ? tab.title : "\(tab.title) · Exited")
+                                    .padding(.horizontal, 10).padding(.vertical, 7)
+                                    .background(.primary.opacity(selected ? 0.07 : 0),
+                                                in: RoundedRectangle(cornerRadius: 7))
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help(tab.directory.path)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                            .id(tab.id)
                         }
-                        .buttonStyle(.plain)
-                        .help(tab.directory.path)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                        .id(tab.id)
                     }
                 }
-                .padding(6)
+                .onChange(of: tabs.selected, initial: true) { _, id in
+                    if let id { scroll.scrollTo(id) }
+                }
             }
-            .onChange(of: tabs.selected, initial: true) { _, id in
-                if let id { scroll.scrollTo(id) }
+            Button("New Terminal", systemImage: "plus") { tabs.open(in: directory) }
+                .help("New personal shell in your home folder")
+                .accessibilityIdentifier("terminal-new")
+            Button("Open in Folder…", systemImage: "folder.badge.plus", action: chooseFolder)
+                .help("New terminal in a folder…")
+                .accessibilityIdentifier("terminal-folder")
+            if let current = tabs.current {
+                Button("Close \(current.title)", systemImage: "xmark") {
+                    tabs.close(current, confirm: PersonalShellTabs.confirmClose)
+                    if tabs.sessions.isEmpty { onLastClose() }
+                }
+                .help("Close this terminal tab")
+                .accessibilityIdentifier("terminal-close")
             }
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 5)
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
     }
 
     private func chooseFolder() {
@@ -158,14 +183,6 @@ public struct PersonalShellView: View {
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.directoryURL = directory
-        if panel.runModal() == .OK, let chosen = panel.url { open(chosen) }
-    }
-
-    private func open(_ url: URL) {
-        do {
-            try tabs.open(ShellLaunch(directory: url, home: FileManager.default.homeDirectoryForCurrentUser))
-        } catch {
-            failed = true
-        }
+        if panel.runModal() == .OK, let chosen = panel.url { tabs.open(in: chosen) }
     }
 }

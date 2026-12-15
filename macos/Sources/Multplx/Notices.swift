@@ -8,19 +8,31 @@ struct WorkspaceNotice: Equatable {
     let body: String
     let task: String?
 
+    var inboxRoute: String?
+
     static func prompt(_ prompt: NativeQuestion, home: URL?) -> Self {
         let target = prompt.target
-        let identity = [home?.path ?? "", target.homeID, target.conversationID, target.attemptID,
-                        String(target.generation), String(target.revision), target.executionID,
-                        target.turnID ?? "", prompt.id, prompt.kind, prompt.text]
-        let key = SHA256.hash(data: Data(identity.joined(separator: "\u{0}").utf8))
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = (try? encoder.encode(prompt)) ?? Data()
+        let key = SHA256.hash(data: Data((home?.path ?? "").utf8) + data)
             .map { String(format: "%02x", $0) }.joined()
         let main = target.taskID == "main"
-        return Self(key: key, title: main ? "Orchestrator needs you" : "Agent needs permission",
-                    body: "Review the permission request in Chat.", task: main ? nil : PortfolioTask.key(for: target))
+        let approval = prompt.kind == "permission"
+        let title = approval ? (main ? "Orchestrator needs you" : "Agent needs permission") : "Answer requested"
+        return Self(key: key, title: title,
+                    body: approval ? "Review the permission request in Inbox." : "Review the question in Inbox.",
+                    task: main ? nil : PortfolioTask.key(for: target), inboxRoute: "inbox-\(prompt.kind):" + key)
+    }
+
+    static func results(home: String) -> Self {
+        let digest = SHA256.hash(data: Data(home.utf8)).map { String(format: "%02x", $0) }.joined()
+        return Self(key: "results-" + digest, title: "Results ready to review",
+                    body: "Open Inbox to review the evidence.", task: nil, inboxRoute: "inbox-result:" + digest)
     }
 
     static func attention(_ item: PortfolioAttention) -> Self {
+        if let question = item.nativeQuestion { return prompt(question, home: nil) }
         let identity = [item.taskKey, item.id, item.decision?.id ?? "", item.text,
                         String(item.decision?.briefRevision ?? 0), item.decision?.workflowRevision ?? ""]
         let key = SHA256.hash(data: Data(identity.joined(separator: "\u{0}").utf8))
@@ -59,6 +71,7 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, ObservableObjec
         }
     }
     private var workspace: [WorkspaceNotice] = []
+    private var results: WorkspaceNotice?
     private var github: [WorkspaceNotice] = []
     private var pending: [WorkspaceNotice] = []
     private var inFlight = Set<String>()
@@ -100,13 +113,28 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, ObservableObjec
         reconcile()
     }
 
+    /// One quiet notification for an unread batch. Paging, restarts and
+    /// unrelated cursor changes do not announce the same results again.
+    func updateResults(home: String, unread: Int) {
+        let notice = WorkspaceNotice.results(home: home)
+        if unread == 0, delivered.contains(notice.key) {
+            delivered.removeAll { $0 == notice.key }
+            defaults.set(delivered, forKey: "deliveredNotices")
+            if delivery.available, results == nil { delivery.remove([notice.key]) }
+        }
+        let next = unread > 0 ? notice : nil
+        guard next != results else { return }
+        results = next
+        reconcile()
+    }
+
     func updateGitHub(_ items: [WorkspaceNotice]) {
         github = items
         reconcile()
     }
 
     private func reconcile() {
-        let items = workspace + github
+        let items = workspace + github + [results].compactMap { $0 }
         if delivery.available {
             let removed = Set(pending.map(\.key)).subtracting(items.map(\.key))
             if !removed.isEmpty {
@@ -121,8 +149,8 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, ObservableObjec
                 let content = UNMutableNotificationContent()
                 content.title = item.title
                 content.body = String(item.body.prefix(160))
-                content.sound = .default
-                if let task = item.task { content.userInfo = ["task": task] }
+                if item != results { content.sound = .default }
+                if let task = item.inboxRoute ?? item.task { content.userInfo = ["task": task] }
                 do {
                     try await delivery.add(.init(identifier: item.key, content: content, trigger: nil))
                     guard enabled, pending.contains(item) else {

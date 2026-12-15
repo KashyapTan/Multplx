@@ -46,6 +46,7 @@ enum Phase {
     Cancel,
     Resuming,
     Ready,
+    Confirming,
     Starting,
     Active,
     Stopping,
@@ -156,7 +157,10 @@ impl AdapterProtocol for Adapter {
         setup::args(&self.config)
     }
     fn env(&self) -> Vec<(String, String)> {
-        vec![("CODEX_HOME".into(), self.config.home.display().to_string())]
+        vec![(
+            "CODEX_HOME".into(),
+            setup::profile_home(&self.config).display().to_string(),
+        )]
     }
     fn handle(&mut self, input: Input) -> Outputs {
         match input {
@@ -167,7 +171,9 @@ impl AdapterProtocol for Adapter {
                     "capabilities":{"experimentalApi":true,"requiredHumanApproval":true}
                 }))])
             }
-            Input::Login if self.phase == Phase::SignedOut => {
+            Input::Login
+                if self.phase == Phase::SignedOut && self.config.existing_codex.is_none() =>
+            {
                 self.phase = Phase::Login;
                 Ok(vec![self.request(Rpc::Login, json!({"type":"chatgpt"}))])
             }
@@ -234,6 +240,13 @@ impl Adapter {
                 return self.setup(rpc, &Value::Null);
             }
             return Err(match rpc {
+                // An unavailable identity check stops dispatch, but does not
+                // establish that the CLI account changed or signed out.
+                Rpc::Account | Rpc::Sessions
+                    if self.config.existing_codex.is_some() && frame["error"]["code"] != 401 =>
+                {
+                    Error::Transport
+                }
                 Rpc::Login | Rpc::Account | Rpc::Cancel | Rpc::Sessions => Error::Auth,
                 Rpc::Logout | Rpc::ConfirmLogout => Error::Uncertain,
                 Rpc::Models => Error::Model,

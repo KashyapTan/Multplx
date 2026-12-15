@@ -10,7 +10,7 @@ pub use mcp::{Mcp, McpEvent, mcp_result};
 pub use schema::schemas;
 pub use scope::instructions;
 
-use crate::protocol::{BatchItem, MAX_FRAME_BYTES, Snapshot, Target};
+use crate::protocol::{BatchItem, MAX_FRAME_BYTES, Question, Snapshot, Target};
 use scope::Scope;
 use serde::Serialize;
 use serde_json::Value;
@@ -66,6 +66,7 @@ pub enum Action {
     },
     Ask {
         text: String,
+        choices: Vec<String>,
     },
     Reply {
         answer_message_id: String,
@@ -280,9 +281,20 @@ pub fn dispatch(
                 _ => return Err("child is ineligible for this operation".into()),
             }
         }
-        "mx_ask" => Action::Ask {
-            text: required("text")?,
-        },
+        "mx_ask" => {
+            let choices: Vec<String> = args
+                .get("choices")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|_| "invalid answer choices")?
+                .unwrap_or_default();
+            Question::validate_choices(&choices)?;
+            Action::Ask {
+                text: required("text")?,
+                choices,
+            }
+        }
         "mx_reply" => Action::Reply {
             answer_message_id: required("answer_message_id")?,
             text: required("text")?,

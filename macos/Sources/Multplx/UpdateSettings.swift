@@ -76,7 +76,8 @@ struct UpdateSettings: View {
                             HStack {
                                 Text(item.title)
                                 Spacer()
-                                Text(verbatim: item.version ?? "Not installed").foregroundStyle(AstraStyle.muted)
+                                let fallback = item.state == "missing" ? "No workspace copy" : "Unavailable"
+                                Text(verbatim: item.version ?? fallback).foregroundStyle(AstraStyle.muted)
                             }
                         }
                     }.padding(.top, 10)

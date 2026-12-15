@@ -5,6 +5,7 @@ use super::{Error, LIMIT, Release, Staged, private_directory};
 use rustix::fs::{Mode, OFlags, open};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
@@ -68,24 +69,19 @@ fn stamp(meta: &Metadata) -> [u64; 7] {
     ]
 }
 
-fn verify_layout(root: &Path, dir: &Path, release: Release) -> Result<(), Error> {
+fn verify_layout(root: &Path, dir: &Path, allowed: &HashSet<&Path>) -> Result<(), Error> {
     for entry in fs::read_dir(dir).map_err(io_error)? {
         let entry = entry.map_err(io_error)?;
         let path = entry.path();
         let relative = path.strip_prefix(root).map_err(io_error)?;
         let ty = entry.file_type().map_err(io_error)?;
+        ensure(allowed.contains(relative))?;
         if ty.is_dir() {
-            ensure(
-                release
-                    .files()
-                    .lines()
-                    .any(|s| Path::new(s).starts_with(relative) && Path::new(s) != relative),
-            )?;
             let meta = path.symlink_metadata().map_err(io_error)?;
             ensure(meta.mode() & 0o7022 == 0 && meta.uid() == rustix::process::geteuid().as_raw())?;
-            verify_layout(root, &path, release)?;
+            verify_layout(root, &path, allowed)?;
         } else {
-            ensure(ty.is_file() && release.files().lines().any(|s| Path::new(s) == relative))?;
+            ensure(ty.is_file())?;
         }
     }
     Ok(())
@@ -94,11 +90,18 @@ fn verify_layout(root: &Path, dir: &Path, release: Release) -> Result<(), Error>
 pub(super) fn scan(dir: &Path, release: Release, hash: bool) -> Result<[u8; 32], Error> {
     let mut snapshot = Sha256::new();
     let mut tree = Sha256::new();
-    let mut left = LIMIT;
+    let mut left = release.package_limit();
     for component in inode(&private(dir)?) {
         snapshot.update(component.to_le_bytes());
     }
-    verify_layout(dir, dir, release)?;
+    // Hundreds of files in Cursor. Index the exact allowed files and
+    // their parent directories once instead of a linear scan per entry.
+    let allowed = release
+        .files()
+        .lines()
+        .flat_map(|name| Path::new(name).ancestors())
+        .collect();
+    verify_layout(dir, dir, &allowed)?;
     for name in release.files().lines() {
         let path = dir.join(name);
         let meta = path.symlink_metadata().map_err(io_error)?;
@@ -109,7 +112,11 @@ pub(super) fn scan(dir: &Path, release: Release, hash: bool) -> Result<[u8; 32],
                 && meta.mode() & 0o7277 == 0
                 && meta.len() <= left,
         )?;
-        if name.starts_with("bin/") || name == "codex-path/rg" {
+        #[cfg(all(feature = "host-fixtures", debug_assertions))]
+        if release.layout == super::Layout::CursorPeer && name == "index.js" {
+            ensure(meta.len() == 0)?;
+        }
+        if release.executable(name) {
             ensure(meta.mode() & 0o100 != 0)?;
         }
         left -= meta.len();
@@ -118,7 +125,7 @@ pub(super) fn scan(dir: &Path, release: Release, hash: bool) -> Result<[u8; 32],
             let mut file = checked_file(&path)?;
             let sha = digest(&mut file)?;
             ensure(stamp(&file.metadata().map_err(io_error)?) == before)?;
-            if name == "bin/codex" {
+            if name == release.entry() {
                 ensure(sha == release.sha256)?;
             }
             tree.update(format!("{name} {sha}\n"));
@@ -190,7 +197,7 @@ impl Installed {
         self.base.join(&self.pointer.current.directory)
     }
     pub fn executable(&self) -> PathBuf {
-        self.dir().join("bin/codex")
+        self.dir().join(self.release.entry())
     }
 
     fn validate(&self) -> Result<(), Error> {

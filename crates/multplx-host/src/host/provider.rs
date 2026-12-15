@@ -37,6 +37,7 @@ pub(super) struct Run {
     pub execution: Execution,
     pub probe: Option<setup::Probe>,
     pub seen_account: Option<String>,
+    pub cursor_profile: Option<crate::upgrade::CursorProfile>,
 }
 
 pub(super) enum Update {
@@ -47,6 +48,33 @@ pub(super) enum Update {
 }
 
 impl Chat {
+    fn record_tool(&mut self, item: String, active: bool, text: String, status: &'static str) {
+        // ACP may publish several in-progress updates. Keep one
+        // matching row and its original timestamp until settlement.
+        if let Some(row) = self
+            .agent
+            .messages
+            .iter_mut()
+            .rev()
+            .find(|m| m.id == item && m.role == "system" && m.status == "sent")
+        {
+            if !active {
+                row.text = text;
+                row.status = status.into();
+            }
+        } else {
+            self.agent.messages.push(Message {
+                timestamp_ms: Some(now()),
+                actual_model: None,
+                id: item,
+                role: "system".into(),
+                status: if active { "sent" } else { status }.into(),
+                text,
+                attachments: vec![],
+            });
+        }
+    }
+
     fn observe(&mut self, event: TurnEvent) -> Result<Option<QueueEffect>, String> {
         let id = self
             .queue
@@ -98,7 +126,11 @@ impl State {
     pub(super) fn fence(&mut self) -> Result<(), String> {
         for chat in self.chats.values_mut() {
             let t = &chat.agent.target;
-            if chat.queue.active().is_some() || !chat.queue.items().is_empty() {
+            // A settled, paused queue is already fenced. A synthetic Stop on
+            // quit would replace its saved reason, including a verified denial.
+            if chat.queue.active().is_some()
+                || (!chat.queue.paused() && !chat.queue.items().is_empty())
+            {
                 chat.queue.apply(
                     &format!("quit:{}", t.owner_id),
                     QueueCommand::Stop {
@@ -108,6 +140,41 @@ impl State {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn request_permission(&mut self, prompt: Question) -> Result<bool, String> {
+        let t = &prompt.target;
+        let parent = self.chat(t)?.agent.parent_id.clone();
+        if !self
+            .history
+            .permission(t, &prompt.id, &prompt.text, parent.as_deref())?
+        {
+            return Ok(false);
+        }
+        let chat = self.chat(t)?;
+        chat.permissions.push(prompt);
+        chat.observe(TurnEvent::Blocked {
+            reason: "Permission needed".into(),
+        })?;
+        Ok(true)
+    }
+
+    pub(super) fn resolve_permission(&mut self, t: &Target, id: &str) -> Result<bool, String> {
+        if !self
+            .chat(t)?
+            .permissions
+            .iter()
+            .any(|q| q.id == id && q.target == *t)
+        {
+            return Ok(false);
+        }
+        self.history.resolved(t, id);
+        let chat = self.chat(t)?;
+        chat.permissions.retain(|q| q.id != id || q.target != *t);
+        if chat.permissions.is_empty() {
+            chat.observe(TurnEvent::Unblocked)?;
+        }
+        Ok(true)
     }
 
     fn finish(&mut self, target: &Target, exit: Option<ExitProof>) -> Result<(), String> {
@@ -124,6 +191,7 @@ impl State {
             chat.exits.insert(target.execution_id.clone(), exit);
         }
         let failed = state.failure.unwrap_or_default();
+        let mut denied = false;
         if !state.submitted {
             chat.observe(TurnEvent::NotSubmitted {
                 reason: if failed.is_empty() {
@@ -139,7 +207,9 @@ impl State {
         {
             // Completed tool rows may sit between a submitted message and
             // its final text. The reservation, not row status, bounds the turn.
-            let message_id = &chat.queue.active().ok_or("No reservation")?.message.id;
+            let active = chat.queue.active().ok_or("No reservation")?;
+            denied = active.denied();
+            let message_id = &active.message.id;
             let first = chat
                 .agent
                 .messages
@@ -174,7 +244,25 @@ impl State {
         }
         // Publish the parent's continuation in the same commit as releasing
         // this reservation. No active child may wake an idle parent early.
-        if let Some(report) = state.completion {
+        if denied {
+            // Record the denial on the exact parent's transcript, without
+            // enqueuing a wake, retry, or successful report for the worker.
+            if let Some(parent) = self.tree.parent(target)?.cloned() {
+                let name = &self.chats[&target.conversation_id].agent.name;
+                let text = format!(
+                    "Command denied for {name}. Codex ended the turn without running it. The queue is paused."
+                );
+                self.chat(&parent)?.agent.messages.push(Message {
+                    timestamp_ms: Some(now()),
+                    actual_model: None,
+                    id: format!("{}:denied", target.execution_id),
+                    role: "system".into(),
+                    status: "interrupted".into(),
+                    text,
+                    attachments: vec![],
+                });
+            }
+        } else if let Some(report) = state.completion {
             self.settle_completion(target, report, state.terminal == Some(Outcome::Completed))?;
         }
         let chat = self.chat(target)?;
@@ -188,6 +276,21 @@ impl State {
         }
         self.tree.release(target)?;
         self.tree.update_target(&idle)?;
+        // This runs only after verified settlement. A terminal signal alone
+        // does not prove tool or process completion.
+        self.history.turn(
+            target,
+            self.chats[&target.conversation_id]
+                .agent
+                .parent_id
+                .as_deref(),
+            events::Stage::Settled(if state.submitted {
+                state.terminal
+            } else {
+                None
+            }),
+            denied,
+        );
         Ok(())
     }
 }
@@ -242,6 +345,7 @@ impl Host {
         } else {
             None
         };
+        let cursor_profile = crate::upgrade::CursorProfile::capture(&config, worktree.as_ref());
         let execution = Execution::launch_as(
             config,
             target.clone(),
@@ -264,6 +368,7 @@ impl Host {
                 execution,
                 probe,
                 seen_account: None,
+                cursor_profile,
             },
         );
         Ok(())
@@ -384,15 +489,7 @@ impl Host {
         let project = checkout.as_ref().map(|c| c.path.as_path());
         instructions.push_str(&settings::skill_guidance(&self.home, role, project)?);
         let defaults = settings::selection(&self.home, role, &agent.provider)?;
-        let model = agent
-            .requested_model
-            .as_ref()
-            .or(defaults.model.as_ref())
-            .or_else(|| account.models.first())
-            .ok_or("No verified model".to_owned())?;
-        if !account.models.contains(model) {
-            return Err("Model not verified by this provider".to_owned().into());
-        }
+        let (model, effort) = agent.launch_preferences(account, &defaults)?;
         let cwd = match project {
             Some(path) => path.to_owned(),
             None => self.scratch(target)?,
@@ -406,7 +503,7 @@ impl Host {
                 &instructions,
                 &cwd,
                 Some(model),
-                role == "implementer" && project.is_some(),
+                agent.workspace_edit() && project.is_some(),
             )
             .map_err(|e| e.to_string())?;
         if config.sha256 != account.digest {
@@ -415,6 +512,7 @@ impl Host {
                 .into());
         }
         config.account = Some(account.identity.clone());
+        let profile = account.cli_profile.clone();
         if config.provider == "codex"
             && let Some(checkout) = &checkout
         {
@@ -422,13 +520,13 @@ impl Host {
                 Some(crate::providers::policy::GitScope::new(checkout).map_err(|e| e.to_string())?);
         }
         config.tools = tools::schemas(role);
-        if let Some(effort) = defaults.effort
-            && account
-                .efforts
-                .get(model)
-                .is_some_and(|list| list.contains(&effort))
-        {
-            config.effort = Some(effort);
+        config.effort = effort;
+        // Cursor may inherit a selector changed by a different session.
+        // Reapply this assignment's verified choices on intentional turns
+        // only. Continuity checks use a separate non-mutating config.
+        config.apply_preferences = agent.preferences.is_some() || config.provider == "cursor";
+        if let Some(profile) = profile {
+            self.bind_cli(&mut config, &profile)?;
         }
         self.launch(target.clone(), config, checkout, None)?;
         Ok(())
@@ -475,9 +573,20 @@ impl Host {
         let mut control = None;
         let cid = &target.conversation_id;
         let mut remove = false;
+        let fenced = if let Some(account) = state.providers.get_mut(&run.provider) {
+            if run.provider == "cursor" {
+                account.invalidate_plan(&observation, run.seen_account.as_deref())?
+            } else {
+                account.fence_identity(&run.provider, &observation)
+            }
+        } else {
+            false
+        };
         match observation {
-            Observation::LoginCancelled => {
-                return Err("Unexpected login cancellation.".to_owned().into());
+            Observation::LoginCancelled
+            | Observation::Authenticating(_)
+            | Observation::AuthExited(_) => {
+                return Err("Unexpected sign-in event.".to_owned().into());
             }
             Observation::Launched(proof) => {
                 state.chat(&target)?.record()?.proof = Some(proof);
@@ -516,7 +625,20 @@ impl Host {
                 }
                 event @ Event::AccountUsage { .. } => state.record_usage(&run.provider, &event)?,
                 Event::Account(account) => {
+                    if fenced {
+                        self.store.commit(state)?;
+                    }
                     self.runs.get_mut(id).unwrap().seen_account = Some(account);
+                    return Ok(());
+                }
+                Event::Efforts { model, efforts } if run.provider == "cursor" => {
+                    if run
+                        .cursor_profile
+                        .as_ref()
+                        .is_some_and(|p| !p.accepts_launch(&model, &efforts))
+                    {
+                        self.runs.get_mut(id).unwrap().cursor_profile = None;
+                    }
                     return Ok(());
                 }
                 Event::Ready { session, model } => {
@@ -572,6 +694,19 @@ impl Host {
                             .verify_dependencies(&state.tree, &state.projects, &target)?;
                         state.projects.checkout(&target)?;
                         let attachments = attachments?;
+                        if run.provider == "cursor" {
+                            state.upgrades.cursor_ready(
+                                run.cursor_profile.clone(),
+                                &target,
+                                &session,
+                                &model,
+                                account
+                                    .efforts
+                                    .get(&model)
+                                    .map(Vec::as_slice)
+                                    .unwrap_or_default(),
+                            );
+                        }
                         let chat = state.chat(&target)?;
                         chat.agent.target.session_id = Some(session);
                         chat.agent.actual_model = Some(model.clone());
@@ -616,7 +751,14 @@ impl Host {
                         .map(|_| Control::Interrupt);
                     chat.agent.target.turn_id = Some(turn);
                     state.tree.submitted(&target, &message)?;
-                    if target.conversation_id != MAIN {
+                    if target.conversation_id == MAIN {
+                        state.history.turn(
+                            &state.chats[MAIN].agent.target,
+                            None,
+                            events::Stage::Started,
+                            false,
+                        );
+                    } else {
                         state.tree.startup(
                             &target,
                             &format!("started-{}", target.execution_id),
@@ -634,23 +776,21 @@ impl Host {
                     })
                 }
                 Event::Permission { id, summary } => {
-                    let chat = state.chat(&target)?;
-                    chat.permissions.push(Question {
+                    let prompt = Question {
                         id,
                         target: target.clone(),
                         kind: "permission".into(),
+                        choices: vec![],
                         text: summary,
                         status: "pending".into(),
-                    });
-                    chat.observe(TurnEvent::Blocked {
-                        reason: "Permission needed".into(),
-                    })?;
+                    };
+                    if !state.request_permission(prompt)? {
+                        return Ok(());
+                    }
                 }
                 Event::Resolved(qid) => {
-                    let chat = state.chat(&target)?;
-                    chat.permissions.retain(|q| q.id != qid);
-                    if chat.permissions.is_empty() {
-                        chat.observe(TurnEvent::Unblocked)?;
+                    if !state.resolve_permission(&target, &qid)? {
+                        return Ok(());
                     }
                 }
                 Event::Progress(note)
@@ -672,25 +812,15 @@ impl Host {
                         attachments: vec![],
                     });
                 }
-                Event::Tool { id, active, .. } => {
+                Event::Tool {
+                    id,
+                    active,
+                    activity,
+                    ..
+                } => {
                     let chat = state.chat(&target)?;
                     let item = format!("{}:tool:{}", target.execution_id, id);
-                    if active {
-                        chat.agent.messages.push(Message {
-                            timestamp_ms: Some(now()),
-                            actual_model: None,
-                            id: item,
-                            role: "system".into(),
-                            status: "sent".into(),
-                            text: "Tool started".into(),
-                            attachments: vec![],
-                        });
-                    } else if let Some(row) =
-                        chat.agent.messages.iter_mut().rev().find(|m| m.id == item)
-                    {
-                        row.text = "Tool ended".into();
-                        row.status = "completed".into();
-                    }
+                    chat.record_tool(item, active, activity.text(), activity.status);
                     let tools = &mut chat.record()?.tools;
                     if active {
                         tools.insert(id);
@@ -704,10 +834,13 @@ impl Host {
                     }
                     let outcome = match status {
                         End::Completed => Outcome::Completed,
-                        End::Interrupted => Outcome::Interrupted,
+                        End::Interrupted | End::PermissionDenied => Outcome::Interrupted,
                         End::Failed => Outcome::Failed,
                     };
                     let chat = state.chat(&target)?;
+                    if status == End::PermissionDenied {
+                        chat.observe(TurnEvent::PermissionDenied)?;
+                    }
                     chat.observe(TurnEvent::Terminal { outcome })?;
                     chat.record()?.terminal = Some(outcome);
                 }
@@ -938,6 +1071,7 @@ fn a_settled_tool_does_not_hide_the_rest_of_its_turn() {
     unverifiable.chat(&target).unwrap().record().unwrap().proof = None;
     unverifiable.finish(&target, None).unwrap();
     assert_eq!(unverifiable.chats[MAIN].queue.state(), "uncertain");
+    assert!(unverifiable.history.is_empty());
     state
         .finish(
             &target,
@@ -950,6 +1084,7 @@ fn a_settled_tool_does_not_hide_the_rest_of_its_turn() {
             }),
         )
         .unwrap();
+    assert!(!state.history.is_empty());
     assert_eq!(
         state.chats[MAIN]
             .agent
@@ -1008,4 +1143,25 @@ fn message_details_survive_streaming_switches_and_legacy_history() {
         [None, Some("first"), Some("second"), None]
     );
     assert!(rows[1..].iter().all(|m| m.text == "final"));
+}
+
+#[cfg(test)]
+#[test]
+fn tool_activity_updates_the_original_step_only() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let host = Host::open(&tmp.path().join("Workspace")).unwrap();
+    let mut chat = host.store.state().chats[MAIN].clone();
+    let id = "exec:tool:one";
+    chat.record_tool(id.into(), true, "Command".into(), "ended");
+    let started = chat.agent.messages[0].timestamp_ms;
+    chat.record_tool(id.into(), true, "Command".into(), "ended");
+    chat.record_tool("other:tool:one".into(), true, "Search".into(), "ended");
+    chat.record_tool(id.into(), false, "Command · exit 42".into(), "failed");
+    let rows = &chat.agent.messages;
+    assert_eq!(rows.len(), 2);
+    assert!(started.is_some());
+    assert_eq!(rows[0].timestamp_ms, started);
+    assert_eq!(rows[0].text, "Command · exit 42");
+    assert_eq!(rows[0].status, "failed");
+    assert_eq!(rows[1].status, "sent");
 }

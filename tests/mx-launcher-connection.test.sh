@@ -27,11 +27,21 @@ git -C "$RUNTIME" -c user.name=Fixture -c user.email=fixture@example.test commit
 cat >"$FAKE" <<'SH'
 #!/usr/bin/env bash
 set -eu
-printf '%s\n' "$$" >"$MX_FAKE_RECORD.pid"
 printf 'start\n' >>"$MX_FAKE_RECORD.count"
-sleep "${MX_FAKE_LOCK_DELAY:-0}"
+if [ "${MX_FAKE_RESERVATION:-}" = 1 ]; then
+  # Simulate a child still starting until the test has exercised its reservation.
+  printf '%s\n' "$$" >"$MX_FAKE_RECORD.crash-pid"
+  while [ ! -e "$MX_FAKE_RECORD.publish" ]; do
+    [ -d "$MX_HOME" ] || exit 1
+    sleep .02
+  done
+  stop=$MX_FAKE_RECORD.crash-stop
+else
+  stop=$MX_FAKE_RECORD.stop
+  printf '%s\n' "$$" >"$MX_FAKE_RECORD.pid"
+fi
 printf '%s\n' "$$" >"$MX_HOME/state/.lock"
-while [ ! -e "$MX_FAKE_RECORD.stop" ]; do sleep .05; done
+while [ -d "$MX_HOME" ] && [ ! -e "$stop" ]; do sleep .05; done
 SH
 chmod +x "$FAKE"
 
@@ -40,18 +50,40 @@ run_env=(env MX_ROOT_OVERRIDE="$RUNTIME" MX_HOME="$HOME_DIR" MX_RUST_BIN="$BINAR
 socket=mx-connection-$$
 cleanup() {
   tmux -L "$socket" kill-server 2>/dev/null || true
-  if [ -s "$TMP_ROOT/harness.pid" ]; then kill "$(cat "$TMP_ROOT/harness.pid")" 2>/dev/null || true; fi
-  [ -z "${launcher:-}" ] || kill "$launcher" 2>/dev/null || true
+  mx_test_cleanup
 }
-trap cleanup EXIT HUP INT TERM
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 printf -v launch_command '%q ' "${run_env[@]}" "$BINARY" launch-harness codex
 printf -v launch_stderr '%q' "$TMP_ROOT/tmux-launch.stderr"
-launch_command+=" 2>$launch_stderr"
+printf -v launch_status '%q' "$TMP_ROOT/tmux-launch.status"
+launch_command+=" 2>$launch_stderr; echo \$? >$launch_status"
+# Both cold starts fingerprint the real CLI before reserving the child. A
+# stripped 63 MB debug build took 2 s locally and 11.5 s under CPU contention.
+# Use the PTY startup ceiling only until the real child is ready.
+startup_seconds=15
 tmux -L "$socket" new-session -d -s primary "$launch_command"
-for _ in $(seq 1 100); do [ -s "$HOME_DIR/state/.lock" ] && break; sleep .05; done
-if [ ! -s "$HOME_DIR/state/.lock" ]; then
-  # Keep the bounded lock assertion, but retain the launcher's actual diagnostic.
-  # Otherwise an exited preflight and a live slow startup look identical in CI.
+if ! "$PYTHON" - "$TMP_ROOT" "$startup_seconds" <<'PY'
+import sys, time
+from pathlib import Path
+
+root = Path(sys.argv[1])
+state = root / "home/state"
+status = root / "tmux-launch.status"
+deadline = time.monotonic() + int(sys.argv[2])
+while time.monotonic() < deadline:
+    if status.exists() and (code := status.read_text().strip()):
+        raise SystemExit(f"tmux launcher exited before child readiness: {code}")
+    if (state / ".lock").exists() and (state / ".lock").stat().st_size:
+        sys.exit(0)
+    time.sleep(.05)
+raise SystemExit("tmux launcher did not publish its lock before the startup deadline")
+PY
+then
+  for marker in home/state/.workspace-launch.lock home/state/workspace-launch.json harness.pid; do
+    if [ -e "$TMP_ROOT/$marker" ]; then present=yes; else present=no; fi
+    printf 'startup marker %s present: %s\n' "$marker" "$present" >&2
+  done
   cat "$TMP_ROOT/tmux-launch.stderr" >&2 2>/dev/null || true
   tmux -L "$socket" capture-pane -p -t primary >&2 2>/dev/null || true
   fail 'synthetic tmux harness did not publish its lock'
@@ -449,18 +481,80 @@ PY
 [ "$(wc -l <"$TMP_ROOT/harness.count" | tr -d ' ')" = 1 ] || fail 'attach launched a second harness'
 touch "$TMP_ROOT/harness.stop"
 tmux -L "$socket" kill-server 2>/dev/null || true
-rm -f "$HOME_DIR/state/.lock" "$HOME_DIR/state/workspace-launch.json" "$TMP_ROOT/harness.stop"
-rm -f "$TMP_ROOT/harness.pid"
+rm -f "$HOME_DIR/state/.lock" "$HOME_DIR/state/workspace-launch.json"
+pass 'both tmux attachment paths preserved one synthetic harness'
 
-MX_FAKE_LOCK_DELAY=2 "${run_env[@]}" "$BINARY" launch-harness codex & launcher=$!
-for _ in $(seq 1 100); do [ -s "$HOME_DIR/state/workspace-launch.json" ] && [ -s "$TMP_ROOT/harness.pid" ] && break; sleep .02; done
-kill -9 "$launcher" 2>/dev/null || true
-wait "$launcher" 2>/dev/null || true
-if "${run_env[@]}" "$BINARY" launch-harness codex >/dev/null 2>&1; then
-  fail 'second launch succeeded while crash-surviving child held reservation'
-fi
+# Keep the original stop marker in place. The crash probe uses fresh PID and
+# lock-publication markers, and the same launch count across both phases.
+"${run_env[@]}" MX_FAKE_RESERVATION=1 "$PYTHON" - "$BINARY" "$startup_seconds" <<'PY'
+import json, os, signal, subprocess, sys, time
+from pathlib import Path
+
+state = Path(os.environ["MX_HOME"]) / "state"
+record = Path(os.environ["MX_FAKE_RECORD"])
+command = [sys.argv[1], "launch-harness", "codex"]
+
+def launch(log):
+    # A surviving child must never own a pipe awaited by the test driver.
+    return subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log,
+                            stderr=subprocess.STDOUT, start_new_session=True)
+
+def wait_pid(path, process):
+    # Publishing .lock after the crash performs no further hook hashing.
+    seconds = int(sys.argv[2]) if process is not None else 5
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if process is not None and process.poll() is not None:
+            raise SystemExit(f"launcher exited before child readiness: {process.returncode}")
+        if path.exists() and (pid := path.read_text().strip()):
+            return int(pid)
+        time.sleep(.02)
+    raise SystemExit(f"timed out waiting {seconds}s for synthetic child to publish {path.name}")
+
+def stop_group(launcher):
+    try:
+        os.killpg(launcher.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    launcher.wait(timeout=2)
+
+with record.with_suffix(".launch-log").open("w+") as log:
+    launcher = launch(log)
+    try:
+        child = wait_pid(record.with_suffix(".crash-pid"), launcher)
+        reservation = json.loads((state / "workspace-launch.json").read_text())
+        if reservation["owner"]["pid"] != child or os.getpgid(child) != launcher.pid:
+            raise SystemExit("launcher did not reserve its own synthetic child")
+        launcher.kill()
+        if launcher.wait(timeout=2) != -signal.SIGKILL:
+            raise SystemExit("launcher exited before the simulated crash")
+        os.kill(child, 0)
+        with record.with_suffix(".retry-log").open("w+") as retry_log:
+            retry = launch(retry_log)
+            try:
+                status = retry.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                stop_group(retry)
+                raise SystemExit("second launcher blocked instead of rejecting the reservation")
+            retry_log.seek(0)
+            diagnostic = retry_log.read()
+            if status != 3 or "still starting in another terminal" not in diagnostic:
+                raise SystemExit(f"expected a live reservation refusal, got {status}: {diagnostic}")
+        record.with_suffix(".publish").touch()
+        if wait_pid(state / ".lock", None) != child:
+            raise SystemExit("the crash-surviving child did not acquire its lock")
+        os.kill(child, 0)
+    except BaseException:
+        status = launcher.poll()
+        print(f"crash launcher status: {'running' if status is None else status}; "
+              f"launch lock: {(state / '.workspace-launch.lock').exists()}; "
+              f"reservation: {(state / 'workspace-launch.json').exists()}; "
+              f"child PID published: {record.with_suffix('.crash-pid').exists()}", file=sys.stderr)
+        log.seek(0)
+        sys.stderr.write(log.read())
+        raise
+    finally:
+        stop_group(launcher)
+PY
 [ "$(wc -l <"$TMP_ROOT/harness.count" | tr -d ' ')" = 2 ] || fail 'crash reservation allowed a second child'
-kill "$(cat "$TMP_ROOT/harness.pid")" 2>/dev/null || true
-trap - EXIT HUP INT TERM
-cleanup
 pass 'custom-socket tmux attach and crash-safe launch reservation keep one synthetic harness'

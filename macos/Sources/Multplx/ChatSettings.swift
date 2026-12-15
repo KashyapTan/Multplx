@@ -1,0 +1,143 @@
+import SwiftUI
+
+struct FollowUpSetting: View {
+    @AppStorage private var mode: String
+
+    init(target: NativeTarget) {
+        _mode = AppStorage(wrappedValue: "queue", BusyFollowUp.preferenceKey(for: target))
+    }
+
+    var body: some View {
+        HStack {
+            Text("When busy").fontWeight(.medium)
+            Spacer()
+            HStack(spacing: 1) {
+                ForEach(["queue", "steer"], id: \.self) { value in
+                    AstraSegment(title: value.capitalized, selected: value == (mode == "steer" ? "steer" : "queue")) {
+                        mode = value
+                    }
+                    .help(value == "steer" ? "Interrupt this chat’s turn before sending." : "Wait for this chat’s turn to finish.")
+                    .accessibilityIdentifier("settings-busy-\(value)")
+                }
+            }
+            .padding(3).astraCard(radius: 11)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Queue or Steer")
+        }.padding(.horizontal, 14).frame(minHeight: 52)
+    }
+}
+
+struct ChatSettings: View {
+    let host: NativeHostStore
+    let target: NativeTarget?
+    var gitHubConnected = false
+    let navigate: (SetupSection) -> Void
+    @State private var editor: AgentSettings?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let snapshot = host.snapshot, let agent = snapshot.settingsAgent(target) {
+                let review = AgentSettings(agent: agent, snapshot: snapshot)
+                let account = ProviderAccount(review.provider)
+                HStack {
+                    Text(verbatim: review.name).font(.headline).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    if account.status == .connected, host.hasLiveSnapshot {
+                        Text(verbatim: account.display).font(.callout).foregroundStyle(AstraStyle.muted)
+                            .multilineTextAlignment(.trailing)
+                    }
+                }
+                if !host.hasLiveSnapshot {
+                    Text(host.problem?.message ?? "Read-only · last known state").textSelection(.enabled)
+                }
+                VStack(spacing: 0) {
+                    setting("Model", value: review.choice?.model ?? "Choose model", id: "model", review: review)
+                    Divider().padding(.leading, 14)
+                    let effort = review.choice?.effort ?? "default"
+                    let levels = review.provider.flatMap { review.choice?.efforts(in: $0) } ?? []
+                    let supported = !levels.isEmpty && review.preferences != nil
+                    setting("Reasoning effort",
+                            value: supported || effort != "default" ? ModelChoice.effortName(effort) : "Unavailable",
+                            id: "effort", review: review, available: supported)
+                    Divider().padding(.leading, 14)
+                    setting("Permissions", value: review.permission?.title ?? "Unavailable",
+                            id: "permissions", review: review, available: review.availablePermissions.count > 1)
+                    Divider().padding(.leading, 14)
+                    FollowUpSetting(target: review.id).id(review.id).disabled(!host.isReady || agent.archived)
+                }.astraCard()
+                if let reason = review.restriction ?? review.catalogWarning {
+                    Text(verbatim: reason).textSelection(.enabled).foregroundStyle(AstraStyle.muted)
+                }
+                if let actual = agent.actualModel, actual != review.choice?.model {
+                    Text("Last model used · \(actual)").foregroundStyle(AstraStyle.muted)
+                }
+                if account.status != .connected && host.hasLiveSnapshot {
+                    Button("Connect a provider…") { navigate(.models) }.buttonStyle(AstraButtonStyle(primary: true))
+                }
+                Text("Queue waits for the next turn. Steer stops this chat’s current turn before sending. Other agents keep running.")
+                    .font(.callout).foregroundStyle(AstraStyle.muted).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(target == nil ? host.problem?.message ?? "Workspace offline" : NativeHostError.stale.message)
+                    .textSelection(.enabled)
+                if target == nil { Button("Check again") { Task { await host.refresh() } } }
+            }
+            Text("Workspace").font(.headline).padding(.top, 10)
+            VStack(spacing: 0) {
+                ForEach([SetupSection.models, .skills, .mcp, .github, .usage]) { section in
+                    if section != .models { Divider().padding(.leading, 14) }
+                    Button { navigate(section) } label: {
+                        HStack(spacing: 12) {
+                            section.artwork.frame(width: 18).accessibilityHidden(true)
+                            Text(section.label).fontWeight(.medium)
+                            Spacer()
+                            if let detail = summary(section) {
+                                Text(verbatim: detail).font(.callout).foregroundStyle(AstraStyle.muted)
+                                    .multilineTextAlignment(.trailing).lineLimit(2)
+                            }
+                            Image(systemName: section.isLink ? "arrow.up.right" : "chevron.right").foregroundStyle(AstraStyle.muted)
+                        }
+                        .padding(.horizontal, 14).frame(minHeight: 46).contentShape(Rectangle())
+                    }.buttonStyle(.plain).astraSelection(false)
+                    .accessibilityIdentifier("chat-open-" + section.identifier)
+                }
+            }.astraCard()
+        }
+        .sheet(item: $editor) { review in
+            ModelEditor(role: .current, host: host, target: review.id, defaults: ModelDefaults(), review: review) { _ in }
+        }
+    }
+
+    private func summary(_ section: SetupSection) -> String? {
+        switch section {
+        case .github: return gitHubConnected ? "Connected" : "Not connected"
+        case .models:
+            guard let snapshot = host.snapshot, host.hasLiveSnapshot, let agent = snapshot.settingsAgent(target),
+                  let provider = snapshot.providers.first(where: { $0.id == agent.provider }),
+                  let harness = ChatHarness(rawValue: provider.id) else { return nil }
+            return harness.displayName + " · " + ProviderAccount(provider).status.label
+        case .usage: return "Limits and activity"
+        case .skills: return "Installed skills"
+        case .mcp: return "Server access"
+        default: return nil
+        }
+    }
+
+    @ViewBuilder private func setting(_ title: String, value: String, id: String, review: AgentSettings,
+                         available: Bool = true) -> some View {
+        let enabled = available && review.restriction == nil && host.hasLiveSnapshot
+        let row = HStack(spacing: 10) {
+            Text(title).fontWeight(.medium)
+            Spacer(minLength: 0)
+            Text(verbatim: value).foregroundStyle(AstraStyle.muted).lineLimit(2).multilineTextAlignment(.trailing)
+            if enabled { Image(systemName: "chevron.right").foregroundStyle(AstraStyle.muted) }
+        }
+        .padding(.horizontal, 14).frame(minHeight: 50).contentShape(Rectangle())
+        if enabled {
+            Button { editor = review } label: { row }
+                .buttonStyle(.plain).astraSelection(false)
+                .accessibilityIdentifier("chat-setting-" + id).accessibilityLabel(title).accessibilityValue(value)
+        } else {
+            row.accessibilityElement(children: .combine).accessibilityIdentifier("chat-setting-" + id)
+        }
+    }
+}

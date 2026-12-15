@@ -7,7 +7,7 @@
 //! carries only provider output. Neither descriptor is passed to the provider.
 
 mod child;
-mod pipe;
+pub(crate) mod pipe;
 
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -99,6 +99,8 @@ struct Launch {
     args: Vec<String>,
     env: Vec<(String, String)>,
     digest: Option<String>,
+    #[serde(default)]
+    eof_on_bound: bool,
     launch_id: String,
 }
 
@@ -127,6 +129,7 @@ impl Launch {
                 .map(|(k, v)| Ok((string(k)?, string(v)?)))
                 .collect::<io::Result<_>>()?,
             digest,
+            eof_on_bound: false,
             launch_id: child::nonce()?,
         };
         launch.validate()?;
@@ -134,7 +137,8 @@ impl Launch {
     }
 
     fn validate(&self) -> io::Result<()> {
-        if !self.executable.is_absolute()
+        if (self.eof_on_bound && self.digest.is_none())
+            || !self.executable.is_absolute()
             || !self.cwd.is_absolute()
             || self
                 .env
@@ -243,6 +247,7 @@ impl Drop for Connection {
 pub struct Guard {
     connection: Connection,
     proof: ProcessProof,
+    probe_only: bool,
     ready: bool,
     input_closed: bool,
     exit: Option<ExitProof>,
@@ -266,6 +271,19 @@ impl Guard {
             guard_exe,
             Launch::from_command(&command, Some(sha256.to_owned()))?,
         )
+    }
+
+    /// An input-free command can wait for EOF before reporting its result.
+    /// No interactive command is permitted on this execution. Only the
+    /// matching exit receipt and drained output can complete the probe.
+    pub fn spawn_verified_probe(
+        guard_exe: &Path,
+        command: Command,
+        sha256: &str,
+    ) -> io::Result<Self> {
+        let mut launch = Launch::from_command(&command, Some(sha256.to_owned()))?;
+        launch.eof_on_bound = true;
+        Self::launch(guard_exe, launch)
     }
 
     fn launch(executable: &Path, launch: Launch) -> io::Result<Self> {
@@ -295,6 +313,7 @@ impl Guard {
         Ok(Self {
             connection,
             proof,
+            probe_only: launch.eof_on_bound,
             ready: false,
             input_closed: false,
             exit: None,
@@ -341,7 +360,10 @@ impl Guard {
 
     /// Called only after the binding was durably recorded and revalidated.
     pub fn ready(&mut self) -> io::Result<()> {
-        if self.ready {
+        if self.probe_only {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        if self.ready || self.input_closed {
             return Err(ErrorKind::AlreadyExists.into());
         }
         self.command(b"!")?;
@@ -400,6 +422,51 @@ impl Guard {
             }
             _ => result,
         }
+    }
+
+    /// Consume an unopened, input-free local CLI probe. Never exchange
+    /// protocol frames with this child. Short commands can exit before an
+    /// interactive handshake, and their final JSON line may omit the LF.
+    pub fn finish_probe(
+        &mut self,
+        timeout: Duration,
+        mut cancel: impl FnMut() -> bool,
+    ) -> io::Result<(ExitProof, Vec<u8>)> {
+        if self.ready
+            || self.input_closed
+            || self.exit.is_some()
+            || timeout > Duration::from_secs(600)
+        {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        self.input_closed = true;
+        let deadline = Instant::now() + timeout;
+        let mut output = Vec::new();
+        let result = (|| {
+            while Instant::now() < deadline {
+                if cancel() {
+                    return Err(ErrorKind::Interrupted.into());
+                }
+                if self.connection.output.report(
+                    &mut output,
+                    deadline.min(Instant::now() + Duration::from_millis(25)),
+                )? {
+                    let Receipt::Exited(exit) = self.connection.receipt(deadline)? else {
+                        return Err(ErrorKind::InvalidData.into());
+                    };
+                    let proof = self.record(exit)?;
+                    if proof.escalated || !proof.output_closed || proof.code.is_none() {
+                        return Err(ErrorKind::InvalidData.into());
+                    }
+                    return Ok((proof, output));
+                }
+            }
+            Err(ErrorKind::TimedOut.into())
+        })();
+        if result.is_err() && self.exit.is_none() {
+            self.stop()?;
+        }
+        result
     }
 
     pub fn try_exit(&mut self) -> io::Result<Option<ExitProof>> {

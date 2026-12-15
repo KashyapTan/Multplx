@@ -5,6 +5,14 @@ enum ModelRole: String, CaseIterable, Identifiable {
 
     var id: Self { self }
 
+    var assignmentRole: String {
+        switch self {
+        case .current, .primary: "orchestrator"
+        case .worker: "implementer"
+        case .researcher: "researcher"
+        }
+    }
+
     var title: String {
         switch self {
         case .current: "Current chat"
@@ -54,7 +62,7 @@ struct ModelChoice: Codable, Equatable, Sendable {
     }
 
     func allowed(in provider: NativeProviderInfo, role: ModelRole) -> Bool {
-        provider.id == harness.rawValue && ProviderAccount(provider).models.contains(model)
+        provider.id == harness.rawValue && provider.models(for: role.assignmentRole).contains(model)
             && (effort == "default" || (role != .current && efforts(in: provider).contains(effort)))
     }
 }

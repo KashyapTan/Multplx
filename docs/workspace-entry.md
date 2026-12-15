@@ -15,7 +15,7 @@ The exact command grammar is available through `multplx --help`, `multplx projec
 Run `multplx usage` or `mx usage --days 90 --json` for daily tokens, observed tool calls and dollar values.
 The default is 30 UTC days including today, with a range of 1 to 365.
 The command reads local files without starting a provider, reading credentials or sending requests.
-The [Mac app](mac-app.md#workspace-settings) has a separate private workspace and provider profiles.
+If you [share a Codex or Claude CLI profile with the Mac app](mac-app.md#packages-and-sign-in), its saved chats can contribute to those totals.
 Only aggregate data is returned.
 It covers retained activity across projects and potentially multiple accounts on this machine.
 A day with no records is omitted.

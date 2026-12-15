@@ -9,6 +9,12 @@ use std::thread;
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub(super) struct Account {
     pub identity: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub verification_required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_approval: Option<String>,
     #[serde(default)]
     pub display: Option<String>,
     #[serde(default)]
@@ -21,6 +27,10 @@ pub(super) struct Account {
 pub(super) struct Operation {
     provider: String,
     proof: Option<ProcessProof>,
+    // Only a successful byte-identical native re-verification can restore
+    // the prior binding. An interrupted import requires a fresh connection.
+    #[serde(skip)]
+    previous: Option<Box<(Account, crate::upgrade::Installation)>>,
     pub(super) completed: bool,
     pub(super) failed: Option<String>,
 }
@@ -32,9 +42,11 @@ pub(super) struct Probe {
     completed: bool,
     cancel_id: Option<String>,
     cancel_confirmed: bool,
+    login_allowed: bool,
     login_requested: bool,
     logout: bool,
     usage_only: bool,
+    verify: bool,
 }
 
 impl Run {
@@ -69,14 +81,34 @@ impl Host {
                 }
                 .into();
                 p.connect_id = (!probe.logout).then(|| probe.id.clone());
-                p.login_url = probe.login_url.clone();
+                p.auth_source = Some(probe.account.source());
+                if probe.account.source() == AuthSource::Private {
+                    p.login_url = probe.login_url.clone();
+                }
                 p.reason = None;
+            } else if let Some(account) = self
+                .store
+                .state()
+                .providers
+                .get(&p.id)
+                .filter(|a| a.verification_required)
+            {
+                // Retain only the information needed to review the binding
+                // and disconnect it locally. Never project stale capabilities.
+                p.state = "verification_required".into();
+                p.auth_source = Some(account.source());
+                p.account = Some(account.identity.clone());
+                p.account_display = account.display.clone();
+                p.reason = Some(accounts::VERIFY.into());
             } else if let Some(error) = self.diagnostics.get(&p.id) {
                 p.state = "failed".into();
                 p.reason = Some(error.clone());
-            } else if let Some(account) = self.store.state().providers.get(&p.id)
+            } else if let Some(account) = self.store.state().verified_account(&p.id)
                 && self.registry.digest(&p.id).ok().as_ref() == Some(&account.digest)
             {
+                p.auth_source = Some(account.source());
+                p.requires_plan_consent = p.id == "cursor";
+                p.plan_approved = p.requires_plan_consent && account.plan_allowed(&p.id);
                 p.state = "connected".into();
                 p.models = account.models.clone();
                 p.efforts = account.efforts.clone();
@@ -130,34 +162,153 @@ impl Host {
         Ok(reply)
     }
 
+    fn require_idle(&self, state: &State, provider: &str, refresh: bool) -> Result<(), Fault> {
+        if state
+            .operations
+            .values()
+            .any(|op| op.provider == provider && !op.completed)
+            || !refresh
+                && (self.runs.values().any(|r| r.provider == provider)
+                    || state
+                        .chats
+                        .values()
+                        .any(|c| c.agent.provider == provider && c.execution.is_some()))
+        {
+            return Err("Stop or reconcile this provider before changing setup."
+                .to_owned()
+                .into());
+        }
+        Ok(())
+    }
+
+    fn hold_queues(state: &mut State, provider: &str) {
+        for chat in state
+            .chats
+            .values_mut()
+            .filter(|c| c.agent.provider == provider && !c.queue.items().is_empty())
+        {
+            chat.queue.recover();
+        }
+    }
+
+    // This mutation is available only on the app pipe for the current
+    // main owner. Provider tools cannot approve plan usage or replay work.
+    pub(super) fn set_plan_approval(
+        &self,
+        state: &mut State,
+        provider: &str,
+        identity: &str,
+        source: AuthSource,
+        approved: bool,
+    ) -> Result<(), Fault> {
+        self.require_idle(state, provider, false)?;
+        let Some(account) = state.providers.get_mut(provider) else {
+            return Err(Fault(
+                "stale_target",
+                "Review the connected Cursor account.".into(),
+            ));
+        };
+        if provider != "cursor"
+            || source != AuthSource::Private
+            || account.source() != source
+            || account.identity != identity
+            || approved
+                && (self.registry.digest(provider).ok().as_ref() != Some(&account.digest)
+                    || state.upgrades.blocked(provider).is_some()
+                    || account.models.is_empty())
+        {
+            return Err(Fault(
+                "stale_target",
+                "Review the connected Cursor account.".into(),
+            ));
+        }
+        account.set_plan(approved)?;
+        // Approval grants future use, never submission of a saved draft.
+        Self::hold_queues(state, provider);
+        Ok(())
+    }
+
+    // A borrowed account has no app-owned logout lifecycle. No launch,
+    // authentication request, profile changes or thread reassignments.
+    pub(super) fn disconnect(
+        &self,
+        state: &mut State,
+        provider: &str,
+        account: &str,
+    ) -> Result<(), Fault> {
+        self.require_idle(state, provider, false)?;
+        if !state.providers.get(provider).is_some_and(|a| {
+            (a.source() == AuthSource::Cli || matches!(provider, "claude" | "cursor"))
+                && a.identity == account
+        }) {
+            return Err(Fault(
+                "stale_target",
+                "Review the account before disconnecting.".into(),
+            ));
+        }
+        Self::hold_queues(state, provider);
+        state.providers.remove(provider);
+        Ok(())
+    }
+
     pub(super) fn stage_setup(&self, state: &mut State, req: &Request) -> Result<(), Fault> {
         let mut operation = Operation::default();
         match &req.command {
+            Command::VerifyAccount {
+                provider, account, ..
+            } => {
+                self.require_idle(state, provider, false)?;
+                if !state.providers.get(provider).is_some_and(|a| {
+                    a.verification_required
+                        && a.identity == *account
+                        && a.matches_source(provider)
+                        && self.registry.digest(provider).ok().as_ref() == Some(&a.digest)
+                }) || state.upgrades.blocked(provider).is_some()
+                {
+                    return Err(Fault("stale_target", accounts::VERIFY.into()));
+                }
+                Self::hold_queues(state, provider);
+                operation.provider = provider.clone();
+            }
             Command::AdoptProvider { provider, .. }
             | Command::Connect { provider, .. }
             | Command::SignOut { provider, .. }
             | Command::RefreshUsage { provider, .. } => {
                 let refresh = matches!(req.command, Command::RefreshUsage { .. });
+                self.require_idle(state, provider, refresh)?;
                 if state
-                    .operations
-                    .values()
-                    .any(|op| op.provider == *provider && !op.completed)
-                    || !refresh
-                        && (self.runs.values().any(|r| r.provider == *provider)
-                            || state
-                                .chats
-                                .values()
-                                .any(|c| c.agent.provider == *provider && c.execution.is_some()))
+                    .providers
+                    .get(provider)
+                    .is_some_and(|a| a.verification_required)
                 {
-                    return Err("Stop or reconcile this provider before changing setup."
+                    return Err(Fault("blocked", accounts::VERIFY.into()));
+                }
+                let current = state.providers.get(provider).map(Account::source);
+                if !refresh && current == Some(AuthSource::Cli) {
+                    return Err("Disconnect the CLI account in this workspace first."
                         .to_owned()
                         .into());
+                }
+                if let Command::Connect {
+                    auth_source: Some(AuthSource::Cli),
+                    ..
+                } = &req.command
+                {
+                    if !Registry::supports_cli_login(provider) {
+                        return Err(Fault(
+                            "unsupported",
+                            "Using a CLI login is unavailable for this provider.".into(),
+                        ));
+                    }
+                    if current.is_some() {
+                        return Err("A private sign-in is already connected.".to_owned().into());
+                    }
                 }
                 if let Command::SignOut { account, .. } | Command::RefreshUsage { account, .. } =
                     &req.command
                 {
                     if provider != "codex"
-                        || !state.providers.get(provider).is_some_and(|a| {
+                        || !state.verified_account(provider).is_some_and(|a| {
                             a.identity == *account
                                 && self.registry.digest(provider).ok().as_ref() == Some(&a.digest)
                         })
@@ -168,11 +319,7 @@ impl Host {
                         ));
                     }
                     if !refresh {
-                        for chat in state.chats.values_mut().filter(|c| {
-                            c.agent.provider == *provider && !c.queue.items().is_empty()
-                        }) {
-                            chat.queue.recover();
-                        }
+                        Self::hold_queues(state, provider);
                     }
                 }
                 if matches!(
@@ -189,6 +336,13 @@ impl Host {
                 if matches!(req.command, Command::AdoptProvider { .. }) {
                     state.upgrades.can_adopt(provider, &state.inventory())?;
                     self.can_upgrade(state, provider)?;
+                    if matches!(provider.as_str(), "claude" | "cursor")
+                        && let Some(account) = state.verified_account(provider)
+                        && let Some(installation) = self.registry.installation(provider)
+                        && account.digest == installation.sha256
+                    {
+                        operation.previous = Some(Box::new((account.clone(), installation)));
+                    }
                 }
                 operation.provider = provider.clone();
                 if refresh {
@@ -245,19 +399,37 @@ impl Host {
         self.store.verify()?;
         let id = req.id.clone();
         let result = match &req.command {
-            Command::AdoptProvider { provider, path, .. } => {
+            Command::AdoptProvider {
+                provider,
+                path,
+                expected_version,
+                ..
+            } => {
+                let expected = expected_version.clone();
                 let provider = provider.clone();
                 let path = PathBuf::from(path);
                 let registry = self.registry.clone();
                 let tx = self.updates.clone();
                 thread::spawn(move || {
-                    let result = registry.adopt(&provider, &path).map_err(|e| e.to_string());
+                    let result = registry.adopt_expected(&provider, &path, expected.as_deref())
+                        .map_err(|e| match (expected.is_some(), e) {
+                            (true, crate::providers::Error::InvalidConfig
+                                | crate::providers::Error::Unsupported
+                                | crate::providers::Error::Stale) =>
+                                format!("The detected {} installation changed or failed verification. Select it again.",match provider.as_str(){"codex"=>"Codex","claude"=>"Claude","cursor"=>"Cursor",_=>"provider"}),
+                            _ => e.to_string(),
+                        });
                     let _ = tx.send(Update::Setup(Finished { id, result }));
                 });
                 return Ok(());
             }
-            Command::Connect { target, provider }
+            Command::Connect {
+                target, provider, ..
+            }
             | Command::SignOut {
+                target, provider, ..
+            }
+            | Command::VerifyAccount {
                 target, provider, ..
             }
             | Command::RefreshUsage {
@@ -323,12 +495,38 @@ impl Host {
         if result.is_ok()
             && matches!(
                 req.command,
-                Command::Connect { .. } | Command::SignOut { .. } | Command::RefreshUsage { .. }
+                Command::Connect { .. }
+                    | Command::SignOut { .. }
+                    | Command::VerifyAccount { .. }
+                    | Command::RefreshUsage { .. }
             )
         {
             return Ok(());
         }
         self.setup_done(Finished { id, result })
+    }
+
+    pub(super) fn bind_cli(
+        &mut self,
+        config: &mut crate::providers::Config,
+        profile: &str,
+    ) -> Result<(), String> {
+        use crate::providers::Error;
+        if let Err(error) = self.registry.use_cli_profile(config, Some(profile)) {
+            if matches!(error, Error::Auth | Error::Policy | Error::Stale) {
+                let mut next = self.store.state().clone();
+                if let Some(account) = next.providers.get_mut(&config.provider)
+                    && account.cli_profile.as_deref() == Some(profile)
+                    && Some(&account.identity) == config.account.as_ref()
+                {
+                    account.verification_required = true;
+                    account.usage = None;
+                    self.store.commit(next).map_err(|e| e.to_string())?;
+                }
+            }
+            return Err(error.to_string());
+        }
+        Ok(())
     }
 
     fn start_probe(&mut self, target: Target, provider: &str, req: &Request) -> Result<(), String> {
@@ -340,18 +538,82 @@ impl Host {
         config.probe = true;
         config.logout = matches!(req.command, Command::SignOut { .. });
         config.usage_only = matches!(req.command, Command::RefreshUsage { .. });
+        let verify = matches!(req.command, Command::VerifyAccount { .. });
         config.account = match &req.command {
+            Command::VerifyAccount { account, .. } => Some(account.clone()),
             Command::SignOut { account, .. } | Command::RefreshUsage { account, .. } => {
                 Some(account.clone())
             }
             _ => None,
         };
+        if matches!(
+            req.command,
+            Command::Connect {
+                auth_source: Some(AuthSource::Cli),
+                ..
+            }
+        ) {
+            self.registry
+                .use_cli_profile(&mut config, None)
+                .map_err(|e| match e {
+                    crate::providers::Error::Auth => "No compatible CLI profile was found. Check your CLI sign-in or choose a separate sign-in.".to_owned(),
+                    crate::providers::Error::Policy => "This CLI profile has incompatible settings or permissions. Choose a separate sign-in.".to_owned(),
+                    _ => e.to_string(),
+                })?;
+            // A reconnect may verify the original account. It must never
+            // transfer existing sessions to a new user or workspace.
+            for chat in self
+                .store
+                .state()
+                .chats
+                .values()
+                .filter(|c| c.agent.provider == provider)
+            {
+                if let Some(id) = chat.account.as_ref().filter(|a| a.starts_with("cli:"))
+                    && config
+                        .account
+                        .replace(id.clone())
+                        .is_some_and(|old| old != *id)
+                {
+                    return Err("Saved CLI sessions belong to different accounts.".into());
+                }
+            }
+        } else if (config.usage_only || verify)
+            && let Some(profile) = self.store.state().providers[provider].cli_profile.clone()
+        {
+            self.bind_cli(&mut config, &profile)?;
+        }
+        // A native vendor's own browser may open only for an explicit
+        // private sign-in. Legacy Codex requests retain their old behavior.
+        config.private_login = matches!(provider, "claude" | "cursor")
+            && Registry::supports_private_login(provider)
+            && matches!(
+                req.command,
+                Command::Connect {
+                    auth_source: Some(AuthSource::Private),
+                    ..
+                }
+            );
         let probe = Probe {
+            login_allowed: config.private_login
+                || provider == "codex"
+                    && matches!(
+                        req.command,
+                        Command::Connect {
+                            auth_source: None | Some(AuthSource::Private),
+                            ..
+                        }
+                    ),
             logout: config.logout,
             usage_only: config.usage_only,
+            verify,
             id: req.id.clone(),
             account: Account {
                 digest: config.sha256.clone(),
+                cli_profile: config
+                    .existing_codex
+                    .clone()
+                    .or(config.existing_native.clone()),
                 ..Default::default()
             },
             ..Default::default()
@@ -367,6 +629,12 @@ impl Host {
             .ok_or("Unknown setup request".to_owned())?;
         op.failed = done.result.err();
         op.completed = true;
+        if let Some(previous) = op.previous.take()
+            && op.failed.is_none()
+            && self.registry.installation(&op.provider).as_ref() == Some(&previous.1)
+        {
+            next.providers.insert(op.provider.clone(), previous.0);
+        }
         if !op.provider.is_empty() && !next.providers.contains_key(&op.provider) {
             self.diagnostics.remove(&op.provider);
             if let Some(message) = op.failed.clone() {
@@ -384,6 +652,11 @@ impl Host {
         let run = self.runs.get_mut(key).unwrap();
         let probe = run.probe.as_mut().unwrap();
         let provider = run.provider.clone();
+        if probe.usage_only
+            && let Some(account) = next.providers.get_mut(&provider)
+        {
+            account.fence_identity(&provider, &event);
+        }
         let op = next
             .operations
             .get_mut(&probe.id)
@@ -393,6 +666,32 @@ impl Host {
         let mut cancel_verified = false;
         let mut uncertain = false;
         match event {
+            // The vendor may use a short-lived process to open its browser
+            // before launching the account probe. Never let a replacement
+            // process overwrite evidence for an unverified child.
+            Observation::Authenticating(_) | Observation::Launched(_) if op.proof.is_some() => {
+                op.failed = Some("The previous provider process could not be verified.".into());
+                uncertain = true;
+                control = Some(Control::Shutdown);
+            }
+            Observation::Authenticating(proof) => {
+                op.proof = Some(proof);
+                if !probe.login_allowed
+                    || !probe.login_requested
+                    || probe.account.source() != AuthSource::Private
+                {
+                    op.failed = Some("Unexpected provider sign-in.".into());
+                    control = Some(Control::Shutdown);
+                }
+            }
+            Observation::AuthExited(exit) => {
+                if op.proof.as_ref() == Some(&exit.process) && exit.output_closed {
+                    op.proof = None;
+                } else {
+                    op.failed = Some("The sign-in process exit could not be verified.".into());
+                    uncertain = true;
+                }
+            }
             Observation::Launched(proof) => {
                 op.proof = Some(proof);
                 // During drain the host already sent Shutdown to this execution.
@@ -419,6 +718,18 @@ impl Host {
             Observation::Event(Event::Models(models)) => probe.account.models = models,
             Observation::Event(Event::Efforts { model, efforts }) => {
                 probe.account.efforts.insert(model, efforts);
+            }
+            Observation::Event(Event::SignedOut) if probe.cancel_id.is_some() || self.quitting => {
+                control = Some(Control::Shutdown);
+            }
+            Observation::Event(Event::SignedOut | Event::LoginUrl(_))
+                if !probe.login_allowed
+                    || (provider != "codex"
+                        && matches!(event, Observation::Event(Event::LoginUrl(_)))) =>
+            {
+                op.failed =
+                    Some("Sign-in could not be verified. Review this provider in Settings.".into());
+                control = Some(Control::Shutdown);
             }
             Observation::Event(Event::SignedOut)
                 if !self.quitting
@@ -454,12 +765,14 @@ impl Host {
                     && probe.cancel_id.is_none()
                     && (probe.logout
                         || probe.usage_only
-                        || (!probe.account.identity.is_empty() && !probe.account.models.is_empty()))
+                        || (probe.account.matches_source(&provider)
+                            && !probe.account.models.is_empty()))
                 {
                     if probe.usage_only {
                         if let Some(account) = next.providers.get_mut(&provider)
                             && account.identity == probe.account.identity
                             && account.digest == probe.account.digest
+                            && account.cli_profile == probe.account.cli_profile
                             && let Some(sample) = usage::current(probe.account.usage.as_ref())
                             && account
                                 .usage
@@ -473,6 +786,15 @@ impl Host {
                                     .into(),
                             );
                         }
+                    } else if probe.verify
+                        && !next.providers.get(&provider).is_some_and(|a| {
+                            a.verification_required
+                                && a.identity == probe.account.identity
+                                && a.digest == probe.account.digest
+                                && a.cli_profile == probe.account.cli_profile
+                        })
+                    {
+                        op.failed = Some(accounts::VERIFY.into());
                     } else if !probe.logout {
                         next.providers
                             .insert(provider.clone(), probe.account.clone());

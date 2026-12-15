@@ -292,3 +292,106 @@ fn fresh_usage_denial_rejects_work_before_steer_can_interrupt() {
     assert_eq!(state.chats[MAIN].queue.state(), "busy");
     assert!(state.chats[MAIN].queue.items().is_empty());
 }
+
+#[test]
+fn cursor_plan_requires_private_verified_identity_and_explicit_approval() {
+    let mut selected = account(&format!("cursor-{}", "a".repeat(64)));
+    assert!(!selected.plan_allowed("cursor"));
+    assert!(selected.plan_allowed("codex"));
+    assert!(selected.plan_allowed("claude"));
+    assert!(account("unknown").set_plan(true).is_err());
+    assert!(selected.set_plan(true).is_ok());
+    let encoded = serde_json::to_vec(&selected).unwrap();
+    let mut restored: Account = serde_json::from_slice(&encoded).unwrap();
+    assert!(restored.plan_allowed("cursor"));
+    restored.identity = format!("cursor-{}", "b".repeat(64));
+    assert!(!restored.plan_allowed("cursor"));
+    restored = selected.clone();
+    restored.digest.push('b');
+    assert!(!restored.plan_allowed("cursor"));
+    restored = selected.clone();
+    restored.cli_profile = Some("a".repeat(64));
+    assert!(!restored.plan_allowed("cursor"));
+    assert!(restored.set_plan(true).is_err());
+    assert!(selected.set_plan(false).is_ok());
+    assert!(!selected.plan_allowed("cursor"));
+    assert!(
+        serde_json::to_value(&selected)
+            .unwrap()
+            .get("plan_approval")
+            .is_none()
+    );
+}
+
+#[test]
+fn cursor_plan_requires_the_current_owner_and_account_and_disconnect_clears_it() {
+    let (_tmp, mut host, target) = setup();
+    let mut selected = account(&format!("cursor-{}", "a".repeat(64)));
+    let id = selected.identity.clone();
+    assert!(selected.set_plan(true).is_ok());
+    let mut state = host.store.state().clone();
+    state.providers.insert("cursor".into(), selected);
+    host.store.commit(state).unwrap();
+    let change = |request_id: &str, source, identity: &str, approved| {
+        request(
+            request_id,
+            Command::ApprovePlan {
+                target: target.clone(),
+                provider: "cursor".into(),
+                auth_source: source,
+                account: identity.into(),
+                approved,
+            },
+        )
+    };
+    for invalid in [
+        change("stale", AuthSource::Private, "other", false),
+        change("cli", AuthSource::Cli, &id, false),
+        change("unverified-install", AuthSource::Private, &id, true),
+    ] {
+        assert!(matches!(
+            host.handle(&invalid),
+            Err(Fault("stale_target", _))
+        ));
+    }
+    assert!(host.store.state().providers["cursor"].plan_allowed("cursor"));
+    let revoke = change("revoke", AuthSource::Private, &id, false);
+    assert_eq!(serde_json::to_value(&revoke).unwrap()["op"], "approve_plan");
+    assert!(host.handle(&revoke).is_ok());
+    assert!(!host.store.state().providers["cursor"].plan_allowed("cursor"));
+    assert!(
+        host.handle(&request(
+            "disconnect",
+            Command::Disconnect {
+                target,
+                provider: "cursor".into(),
+                account: id
+            }
+        ))
+        .is_ok()
+    );
+    assert!(!host.store.state().providers.contains_key("cursor"));
+    assert!(host.runs.is_empty());
+}
+
+#[test]
+fn confirmed_identity_failure_holds_the_binding_but_transport_failure_does_not() {
+    use crate::providers::{Error, Event, Observation};
+    let mut bound = account("cli:original");
+    bound.cli_profile = Some("profile".into());
+    assert!(!bound.fence_identity("codex", &Observation::Failure(Error::Transport)));
+    assert!(!bound.fence_identity("codex", &Observation::Event(Event::Blocked(Error::Billing))));
+    assert!(!bound.verification_required);
+    assert!(bound.fence_identity("codex", &Observation::Event(Event::SignedOut)));
+    assert!(bound.verification_required);
+    assert_eq!(bound.cli_profile.as_deref(), Some("profile"));
+    assert_eq!(bound.identity, "cli:original");
+    assert!(!bound.fence_identity(
+        "codex",
+        &Observation::Event(Event::Account("cli:original".into()))
+    ));
+    assert!(
+        bound.verification_required,
+        "a late event cannot lift the hold"
+    );
+}

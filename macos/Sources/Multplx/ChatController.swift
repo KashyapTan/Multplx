@@ -55,13 +55,14 @@ extension NativeAgent {
         replies[key] = text.isEmpty ? nil : text
     }
     let drafts = ChatDraftShelf()
+    let inboxDecisions = InboxDecisionState()
 
     var main: NativeAgent? { snapshot?.main }
     var suggestedHarness: ChatHarness? { primaryProvider ?? .codex }
     var messages: [ChatMessage] { main.map(transcript) ?? [] }
     var isReady: Bool { host?.isReady == true }
+    var hasLiveSnapshot: Bool { host?.hasLiveSnapshot == true }
     var problem: String? { host?.problem?.localizedDescription }
-    var busyMode: String { UserDefaults.standard.string(forKey: "busyFollowUp") == "steer" ? "steer" : "queue" }
 
     func bind(host: NativeHostStore) {
         guard self.host == nil else { return }
@@ -127,7 +128,7 @@ extension NativeAgent {
     }
 
     func providerReady(_ agent: NativeAgent) -> Bool {
-        ProviderAccount(provider(agent)).status == .connected
+        provider(agent)?.models(for: agent.role).isEmpty == false
     }
 
     func usageDeniedUntil(_ agent: NativeAgent) -> Date? {
@@ -138,25 +139,31 @@ extension NativeAgent {
         guard let agent = agent(for: target), agent.target == target else { throw NativeHostError.stale }
         // An already paused queue cannot dispatch the edit. Keep it editable offline from the provider.
         if editing && agent.paused { return nil }
-        guard let info = provider(agent), ProviderAccount(info).status == .connected else { throw NativeHostError.stale }
+        guard let info = provider(agent), !info.models(for: agent.role).isEmpty else { throw NativeHostError.stale }
         if info.denialExpiry() != nil { throw ChatFailure.unavailable(UsageDenialNotice.message) }
         return info
     }
 
-    private func writableAgent(_ target: NativeTarget) -> NativeAgent? {
-        guard let host, host.isReady, target.ownerID == snapshot?.ownerID,
+    private func queueAgent(_ target: NativeTarget) -> NativeAgent? {
+        guard target.ownerID == snapshot?.ownerID,
               let agent = agent(for: target), agent.target == target, !agent.archived,
               !writing.contains(agent.id) else { return nil }
         return agent
     }
 
-    func canManageQueue(_ target: NativeTarget) -> Bool {
-        guard let agent = writableAgent(target) else { return false }
+    // Keep the same editor and queue on screen through ordinary cursor
+    // refreshes. All writes still require a current snapshot.
+    func canDisplayQueue(_ target: NativeTarget) -> Bool {
+        guard hasLiveSnapshot, let agent = queueAgent(target) else { return false }
         return agent.allowsConversation || agent.state == "stopping"
     }
 
+    func canManageQueue(_ target: NativeTarget) -> Bool {
+        isReady && canDisplayQueue(target)
+    }
+
     func canReconcile(_ target: NativeTarget) -> Bool {
-        writableAgent(target)?.state == "uncertain"
+        isReady && queueAgent(target)?.state == "uncertain"
     }
 
     /// The host alone verifies that the previous execution is gone. This
@@ -182,18 +189,44 @@ extension NativeAgent {
     }
 
     func canSend(_ agent: NativeAgent) -> Bool {
-        canManageQueue(agent.target) && !agent.paused && providerReady(agent) && usageDeniedUntil(agent) == nil
+        isReady && canDisplaySend(agent)
+    }
+
+    func canDisplaySend(_ agent: NativeAgent) -> Bool {
+        canDisplayQueue(agent.target) && !agent.paused && providerReady(agent) && usageDeniedUntil(agent) == nil
             && ["idle", "starting", "busy", "blocked", "completed", "queued", "waiting"].contains(agent.state)
+    }
+
+    /// Explicit browser handoff only. Preserve the body literally, without
+    /// transferring page content or writing to a held or uncertain message.
+    func appendLink(_ url: URL, to target: NativeTarget) throws {
+        guard main?.target == target, target.taskID == "main", canManageQueue(target) else {
+            throw NativeHostError.stale
+        }
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              ["https", "http"].contains(parts.scheme?.lowercased() ?? ""),
+              parts.host?.isEmpty == false, parts.user == nil, parts.password == nil,
+              parts.query == nil, parts.fragment == nil else {
+            throw ChatFailure.unavailable("Choose an HTTP or HTTPS link without credentials, a query or a fragment.")
+        }
+        let saved = drafts.drafts(for: target)
+        let draft = saved.draft
+        guard saved.edit == nil, !saved.managing, !draft.busy, !draft.unconfirmed else {
+            throw ChatFailure.unavailable("Finish editing or check delivery in the orchestrator conversation first.")
+        }
+        if let issue = saved.storageProblem { throw ChatFailure.unavailable(issue) }
+        let separator = draft.text.isEmpty || draft.text.hasSuffix("\n") ? "" : "\n"
+        draft.text += separator + url.absoluteString
     }
 
     func send(_ text: String, attachments: [ChatAttachment]) async throws {
         guard let main else { throw NativeHostError.stale }
-        try await send(text, attachments: attachments, target: main.target, mode: busyMode)
+        try await send(text, attachments: attachments, target: main.target, mode: BusyFollowUp.mode(for: main.target))
     }
 
     func send(_ text: String, attachments: [ChatAttachment], to task: PortfolioTask) async throws {
         guard let target = task.nativeTarget, target.taskID != "main" else { throw NativeHostError.stale }
-        try await send(text, attachments: attachments, target: target, mode: busyMode)
+        try await send(text, attachments: attachments, target: target, mode: BusyFollowUp.mode(for: target))
     }
 
     func send(_ text: String, attachments: [ChatAttachment], target: NativeTarget, mode: String,
@@ -214,7 +247,7 @@ extension NativeAgent {
         guard let agent = agent(for: target), agent.target == target,
               agent.messages.contains(where: { $0.id == replay.original.id }),
               transcript(for: agent).contains(where: replay.matches) else { throw NativeHostError.stale }
-        try await send(replay.validatedContent(), attachments: replay.original.attachments, target: target, mode: busyMode)
+        try await send(replay.validatedContent(), attachments: replay.original.attachments, target: target, mode: BusyFollowUp.mode(for: target))
     }
 
     func hold(_ item: NativeQueueItem, target: NativeTarget) async throws -> NativeQueueItem {

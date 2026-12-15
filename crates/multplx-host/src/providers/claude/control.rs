@@ -43,6 +43,8 @@ impl Adapter {
         match id {
             "init" if self.phase == Phase::Initializing => self.initialized(r),
             "settings" if self.phase == Phase::Checking => self.settings(r),
+            "hooks" if self.phase == Phase::Hooks => self.hooks(r),
+            "usage" if self.phase == Phase::Usage => self.usage(r),
             _ if self.interrupt.as_deref() == Some(id) && !self.interrupt_confirmed => {
                 if r["still_queued"] != json!([]) {
                     return Err(Error::Uncertain);
@@ -65,7 +67,7 @@ impl Adapter {
             }
             return Ok(vec![]);
         }
-        if matches!(id, "init" | "settings")
+        if matches!(id, "init" | "settings" | "hooks" | "usage")
             || id.starts_with("stop-")
             || !self.seen.insert(format!("rpc:{id}"))
         {
@@ -186,6 +188,7 @@ impl Adapter {
             id: id.into(),
             name: name.into(),
             active: true,
+            activity: ToolActivity::claude(name, None),
         }))
     }
 
@@ -215,6 +218,7 @@ impl Adapter {
             let tool = self.tools.remove(id).ok_or(Error::Stale)?;
             out.push(event(Event::Tool {
                 id: id.into(),
+                activity: ToolActivity::claude(&tool.name, block["is_error"].as_bool()),
                 name: tool.name,
                 active: false,
             }));

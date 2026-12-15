@@ -180,13 +180,17 @@ struct NativeChatConversation: View {
     var body: some View {
         VStack(spacing: 0) {
             if let agent {
+                if writable {
+                    ChatPendingMessages(controller: controller, agent: agent).chatConversationColumn()
+                }
                 transcript(agent)
-                if agent.target.taskID == "main", let connections, !controller.providerReady(agent) {
+                if agent.target.taskID == "main", let connections = connections ?? workspace?.providerConnections,
+                   !controller.providerReady(agent) {
                     ChatConnection(connections: connections, provider: controller.suggestedHarness ?? .codex)
                         .disabled(!controller.isReady || !writable)
                         .chatConversationColumn().padding(.vertical, 10)
                 }
-                if writable, controller.isReady, let expiry = controller.usageDeniedUntil(agent) {
+                if writable, controller.hasLiveSnapshot, let expiry = controller.usageDeniedUntil(agent) {
                     UsageDenialNotice(expiry: expiry, connections: connections ?? workspace?.providerConnections,
                                       refresh: controller.refresh)
                         .chatConversationColumn().padding(.bottom, 8)
@@ -216,7 +220,7 @@ struct NativeChatConversation: View {
         let questions = controller.questions(for: agent)
         return GeometryReader { geometry in
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 20) {
                     if agent.historyTruncated { EarlierMessagesNotice() }
                     if messages.isEmpty && questions.isEmpty && !agent.historyTruncated {
                         VStack(spacing: 10) {
@@ -231,17 +235,17 @@ struct NativeChatConversation: View {
                         }
                         .frame(maxWidth: .infinity)
                     }
-                    ChatMessageRows(messages: messages, assistant: agent.name, lazyHistorySpacing: 24) { message in
-                        if writable && controller.canSend(agent) {
+                    ChatMessageRows(messages: messages, assistant: agent.name, lazyHistorySpacing: 20) { message in
+                        if writable && controller.canDisplaySend(agent) {
                             ChatMessageActions(message: message, unavailable: ChatReplay.unavailableReason(for: message)) {
                                 try await controller.replay($0, to: agent.target)
-                            }
+                            }.disabled(!controller.isReady)
                         }
                     }
                     if let workspace { CompanionGitHubCards(workspace: workspace, agent: agent) }
                     ForEach(questions, id: \.chatIdentity) { question in
                         ChatPromptView(question: question, agent: agent, controller: controller)
-                            .disabled(!writable && question.status != "uncertain")
+                            .disabled((!writable || !controller.isReady) && question.status != "uncertain")
                     }
                 }
                 .chatConversationColumn()
@@ -249,34 +253,21 @@ struct NativeChatConversation: View {
                 .frame(minHeight: geometry.size.height, alignment: messages.isEmpty ? .center : .top)
             }
             .defaultScrollAnchor(.bottom)
+            .chatMessageSurface()
         }
     }
 }
 
-private struct ChatConnection: View {
+struct ChatConnection: View {
     @ObservedObject var connections: ProviderConnections
     let provider: ChatHarness
 
     var body: some View {
-        VStack(spacing: 8) {
-            if let detail = connections.message(provider) {
-                Text(verbatim: detail).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
-            }
-            if connections.active == provider {
-                HStack {
-                    ProgressView().controlSize(.small)
-                    Button("Cancel sign-in") { connections.cancel() }
-                }
-            } else if connections.status(provider) == .unavailable {
-                Text("\(provider.displayName) is unavailable. Review the provider in Settings.")
-                    .font(.callout).foregroundStyle(.secondary)
-            } else {
-                Button("Connect \(provider.displayName)") { connections.connect(provider) }
-                    .buttonStyle(AstraButtonStyle(primary: true))
-                    .disabled(connections.active != nil)
-                    .accessibilityIdentifier("chat-connect")
-            }
+        if provider == .codex || connections.availableProviders.contains(provider) {
+            ProviderSetupControls(connections: connections, context: .chat, provider: provider)
+        } else {
+            Text("\(provider.displayName) is unavailable. Review the provider in Settings.")
+                .font(.callout).foregroundStyle(.secondary)
         }
-        .frame(maxWidth: .infinity)
     }
 }

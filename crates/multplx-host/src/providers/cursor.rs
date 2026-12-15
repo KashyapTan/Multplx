@@ -1,12 +1,15 @@
-//! Unified Grok Build 2.x ACP over private pipes. The installed legacy Cursor
-//! CLI has a different authentication and launch contract, even with ACP v1.
+//! Cursor Agent and unified Grok Build have distinct ACP 1 contracts. Never
+//! negotiate between them on an authentication failure.
 //! https://docs.grok.com/build/cli/headless-scripting
 //! https://agentclientprotocol.com/protocol/v1/authentication
 use super::common::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::Component;
+mod agent;
+mod questions;
 mod session;
+pub(crate) use agent::{check_cli_launch, supports_cli_login, use_cli_profile};
 mod tools;
 use tools::Activity;
 
@@ -16,7 +19,9 @@ enum Phase {
     Initialize,
     Status,
     SignedOut,
-    Login,
+    Catalog,
+    Listing,
+    Configuring,
     Authenticate,
     Opening,
     Ready,
@@ -29,10 +34,10 @@ enum Phase {
 /// The next execution resumes the exact session after the host verifies exit.
 pub struct Adapter {
     config: Config,
+    agent: Option<agent::Agent>,
     phase: Phase,
     sequence: u64,
     capabilities: Value,
-    oauth: Option<String>,
     binding: String,
     session: Option<String>,
     turn: Option<String>,
@@ -67,12 +72,14 @@ fn explicit_model(model: &str) -> bool {
 
 pub fn new(config: &Config) -> Result<Adapter, Error> {
     let parts: Vec<_> = config.version.split('.').collect();
+    let legacy = config.version == agent::RELEASE;
     if config.provider != "cursor"
-        || parts.len() != 3
-        || parts[0] != "2"
-        || parts
-            .iter()
-            .any(|p| p.parse::<u32>().is_err() || !p.bytes().all(|b| b.is_ascii_digit()))
+        || !legacy
+            && (parts.len() != 3
+                || parts[0] != "2"
+                || parts
+                    .iter()
+                    .any(|p| p.parse::<u32>().is_err() || !p.bytes().all(|b| b.is_ascii_digit())))
     {
         return Err(Error::Unsupported);
     }
@@ -84,16 +91,20 @@ pub fn new(config: &Config) -> Result<Adapter, Error> {
             return Err(Error::InvalidConfig);
         }
     }
+    check_cli_launch(config)?;
     if config.probe && config.resume.is_some() {
         return Err(Error::InvalidConfig);
     }
     if !config.probe {
         // ACP has no direct call channel for Multplx actions. Never silently
         // omit a required action set or downgrade a writable assignment.
-        if config.writable || !config.tools.is_empty() || config.bridge.is_some() {
+        if !legacy && (config.writable || !config.tools.is_empty()) || config.bridge.is_some() {
             return Err(Error::Policy);
         }
-        if !config.model.as_deref().is_some_and(explicit_model)
+        if !config
+            .model
+            .as_deref()
+            .is_some_and(|m| explicit_model(m) || legacy && m == "auto")
             || config
                 .effort
                 .as_deref()
@@ -117,26 +128,70 @@ pub fn new(config: &Config) -> Result<Adapter, Error> {
     digest.update(b"cursor\0cached_token\0");
     digest.update(config.home.as_os_str().as_encoded_bytes());
     let binding = format!("cursor-profile-{:x}", digest.finalize());
-    if config.account.as_ref().is_some_and(|a| *a != binding) {
+    if !legacy && config.account.as_ref().is_some_and(|a| *a != binding) {
         return Err(Error::Auth);
     }
+    let mut activity = Activity::default();
+    activity.cursor = legacy;
+    activity.writable = legacy && config.writable;
     Ok(Adapter {
         config: config.clone(),
+        agent: legacy.then(agent::Agent::default),
         phase: Phase::New,
         sequence: 0,
         capabilities: Value::Null,
-        oauth: None,
         binding,
         session: None,
         turn: None,
         started: false,
         cancelling: false,
-        activity: Activity::default(),
+        activity,
     })
 }
 
 impl AdapterProtocol for Adapter {
+    fn env(&self) -> Vec<(String, String)> {
+        if self.agent.is_some() {
+            return vec![
+                (
+                    "CURSOR_CONFIG_DIR".into(),
+                    self.config.home.display().to_string(),
+                ),
+                ("AGENT_CLI_CREDENTIAL_STORE".into(), "file".into()),
+                ("CURSOR_INVOKED_AS".into(), "cursor-agent".into()),
+            ];
+        }
+        vec![]
+    }
+    fn recheck_status(&self) -> bool {
+        self.phase == Phase::Catalog
+            && self
+                .agent
+                .as_ref()
+                .is_some_and(|agent| !agent.authenticated)
+    }
+    fn status_args(&self) -> Option<Vec<String>> {
+        self.agent.as_ref().map(|_| {
+            vec![
+                self.entrypoint(),
+                "status".into(),
+                "--format".into(),
+                "json".into(),
+            ]
+        })
+    }
+    fn status(&mut self, code: i32, value: Value) -> Result<(), Error> {
+        self.read_status(code, value)
+    }
     fn args(&self) -> Vec<String> {
+        if self.agent.is_some() {
+            let mut args = vec![self.entrypoint(), "--sandbox".into(), "enabled".into()];
+            if !self.config.probe && !self.config.writable {
+                args.extend(["--mode".into(), "ask".into()]);
+            }
+            args.push("acp".into());
+            return args;
+        }
         let mut args = vec![
             "--no-auto-update",
             "--no-subagents",
@@ -161,25 +216,27 @@ impl AdapterProtocol for Adapter {
 
     fn handle(&mut self, input: Input) -> Outputs {
         match input {
-            Input::Open if self.phase == Phase::New => Ok(vec![self.request(
-                Phase::Initialize,
-                "initialize",
-                json!({
-                    "protocolVersion":1,"clientCapabilities":{},
-                    "clientInfo":{"name":"multplx","version":env!("CARGO_PKG_VERSION")}
-                }),
-            )]),
-            Input::Login if self.phase == Phase::SignedOut && self.config.probe => {
-                let method = self.oauth.as_ref().ok_or(Error::Unsupported)?;
-                Ok(vec![self.request(
-                    Phase::Login,
-                    "authenticate",
-                    json!({"methodId":method}),
-                )])
-            }
-            Input::CancelLogin if self.phase == Phase::Login => {
+            Input::Login if self.phase == Phase::SignedOut => Ok(vec![self.authenticate()]),
+            // No ACP v1 cancel-auth acknowledgement. The owner stops this
+            // child and must report the browser result as unconfirmed.
+            Input::CancelLogin if self.phase == Phase::Authenticate && self.agent.is_some() => {
                 self.phase = Phase::Done;
-                Ok(vec![Output::CloseStdin, Output::Event(Event::SignedOut)])
+                Err(Error::Uncertain)
+            }
+            Input::Open if self.phase == Phase::New => {
+                let capabilities = if let Some(agent) = &self.agent {
+                    agent.capabilities()?
+                } else {
+                    json!({})
+                };
+                Ok(vec![self.request(
+                    Phase::Initialize,
+                    "initialize",
+                    json!({
+                        "protocolVersion":1,"clientCapabilities":capabilities,
+                        "clientInfo":{"name":"multplx","version":env!("CARGO_PKG_VERSION")}
+                    }),
+                )])
             }
             Input::Start { id, text } => self.prompt(id, text, &[]),
             Input::StartAttached {
@@ -191,7 +248,7 @@ impl AdapterProtocol for Adapter {
             Input::Decide { id, allow } if self.phase == Phase::Prompt && !self.cancelling => {
                 self.activity.decide(&id, allow)
             }
-            Input::ToolResult { .. } => Err(Error::Unsupported),
+            Input::ToolResult { id, error, .. } => self.answered(&id, error),
             Input::Frame(frame) => {
                 let result = self.frame(frame);
                 if result.is_err() {
@@ -227,6 +284,9 @@ impl Adapter {
                 if method == "session/request_permission" {
                     return self.permission(id, &frame["params"]);
                 }
+                if self.agent.is_some() && method.starts_with("cursor/") {
+                    return self.extension(id, method, &frame["params"]);
+                }
                 return Ok(vec![Output::Send(json!({"jsonrpc":"2.0","id":id,
                     "error":{"code":-32601,"message":"Unsupported method"}}))]);
             }
@@ -239,8 +299,7 @@ impl Adapter {
             let matches = if self.phase == Phase::Prompt {
                 frame["id"].as_str() == self.turn.as_deref()
             } else {
-                !matches!(self.phase, Phase::SignedOut | Phase::Ready)
-                    && frame["id"].as_u64() == Some(self.sequence)
+                self.phase != Phase::Ready && frame["id"].as_u64() == Some(self.sequence)
             };
             if !matches || frame.get("result").is_some() == frame.get("error").is_some() {
                 return Err(Error::Stale);
@@ -254,13 +313,15 @@ impl Adapter {
             }
             match self.phase {
                 Phase::Initialize => self.initialized(result),
+                Phase::Catalog => self.catalog(result),
+                Phase::Listing => self.listed(result),
+                Phase::Configuring => self.configured(result),
                 Phase::Status => match result["state"].as_str() {
                     Some("authenticated") => Ok(vec![self.authenticate()]),
                     Some("unauthenticated") => self.signed_out(),
                     _ => Err(Error::Auth),
                 },
-                Phase::Login => Ok(vec![self.authenticate()]),
-                Phase::Authenticate => self.authenticated(),
+                Phase::Authenticate => self.authenticated(result),
                 Phase::Opening => self.opened(result),
                 Phase::Prompt => self.finished(result),
                 Phase::Closing(status) => self.ended(status),
@@ -289,26 +350,37 @@ impl Adapter {
             if m.get("type").is_some_and(|t| t != "agent") {
                 continue;
             }
-            match id {
-                "cached_token" => cached = true,
-                // Only a provider-advertised protocol OAuth method may open
-                // a browser on explicit Connect. Never run terminal auth.
-                "oauth" | "xai.oauth" => self.oauth = Some(id.to_string()),
-                _ => {}
+            cached |= id == "cached_token";
+        }
+        if self.agent.is_some() {
+            if methods.len() != 1
+                || methods[0]["id"] != "cursor_login"
+                || methods[0].get("type").is_some_and(|kind| kind != "agent")
+            {
+                return Err(Error::Billing);
             }
+            self.capabilities = response["agentCapabilities"].clone();
+            return self.after_initialize();
         }
         if !cached {
             return Err(Error::Billing);
         }
         self.capabilities = response["agentCapabilities"].clone();
-        if self.capabilities["auth"]["status"].is_object() {
-            Ok(vec![self.request(Phase::Status, "auth/status", json!({}))])
-        } else {
-            Ok(vec![self.authenticate()])
+        match &self.capabilities["auth"]["status"] {
+            Value::Object(_) => Ok(vec![self.request(Phase::Status, "auth/status", json!({}))]),
+            Value::Null => Ok(vec![self.authenticate()]),
+            _ => Err(Error::Protocol),
         }
     }
 
     fn authenticate(&mut self) -> Output {
+        if self.agent.is_some() {
+            return self.request(
+                Phase::Authenticate,
+                "authenticate",
+                json!({"methodId":"cursor_login"}),
+            );
+        }
         self.request(
             Phase::Authenticate,
             "authenticate",
@@ -318,19 +390,39 @@ impl Adapter {
         )
     }
 
-    fn authenticated(&mut self) -> Outputs {
-        let mut out = vec![Output::Event(Event::Account(self.binding.clone()))];
-        if self.config.probe {
-            self.phase = Phase::Done;
-            out.push(Output::Event(Event::Probed));
-        } else {
-            out.push(self.open_session()?);
+    fn authenticated(&mut self, result: &Value) -> Outputs {
+        // ACP authenticate succeeds with an empty result. A challenge or
+        // alternate credential response cannot authorize a session.
+        if !result.as_object().is_some_and(|fields| {
+            fields
+                .iter()
+                .all(|(key, value)| key == "_meta" && value.is_object())
+        }) {
+            return Err(Error::Auth);
         }
-        Ok(out)
+        if self.agent.is_some() {
+            return self.after_login();
+        }
+        if self.config.probe {
+            // cached_token is local to the pinned private profile. ACP does
+            // not establish a billing source, stable identity, or model list.
+            // Keep this separate from a qualified Account / Probed receipt.
+            self.phase = Phase::Done;
+            return Ok(vec![Output::Event(Event::Blocked(Error::Billing))]);
+        }
+        Ok(vec![
+            Output::Event(Event::Account(self.binding.clone())),
+            self.open_session()?,
+        ])
     }
 
     fn signed_out(&mut self) -> Outputs {
-        self.phase = Phase::SignedOut;
+        self.phase = Phase::Done;
+        if self.config.probe {
+            // SignedOut makes the shared setup handler request Login. The
+            // Cursor connection is cache-only and must stop here instead.
+            return Err(Error::Auth);
+        }
         Ok(vec![Output::Event(Event::SignedOut)])
     }
 
@@ -341,7 +433,6 @@ impl Adapter {
         // The notification is a hint. Never advance on it, even if it says
         // authenticated. A change after binding needs a fresh verification.
         match self.phase {
-            Phase::Login | Phase::SignedOut => Ok(vec![]),
             Phase::Status | Phase::Authenticate if status["state"] == "authenticated" => Ok(vec![]),
             Phase::Prompt | Phase::Closing(_) => Err(Error::Uncertain),
             _ => Err(Error::Auth),
@@ -350,8 +441,13 @@ impl Adapter {
 
     fn rpc_error(&mut self, error: &Value) -> Outputs {
         let code = error["code"].as_i64().ok_or(Error::Protocol)?;
+        if self.agent.is_some() && self.phase == Phase::Authenticate {
+            return Err(Error::Auth);
+        }
         match (self.phase, code) {
-            (Phase::Authenticate | Phase::Login, -32000) => self.signed_out(),
+            (Phase::Configuring, _) => Err(Error::Model),
+            (Phase::Listing, -32602) => Err(Error::Resume),
+            (Phase::Authenticate, -32000) => self.signed_out(),
             (Phase::Closing(_), _) => Err(Error::Uncertain),
             (Phase::Prompt, _) if self.started => Err(Error::Uncertain),
             (_, -32000) => Err(Error::Auth),

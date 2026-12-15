@@ -39,7 +39,7 @@ impl Adapter {
             "threadId": self.session, "clientUserMessageId": id, "input": input,
             "model": self.model, "effort": self.config.effort
         });
-        // Resume stays ID-only. The next intentional turn carries the
+        // After a verified resume, the next intentional turn carries the
         // current assignment even if its accepted brief changed on disk.
         if self.config.resume.is_some() && !self.config.instructions.is_empty() {
             p["additionalContext"] = json!({
@@ -84,6 +84,13 @@ impl Adapter {
         }
         self.end = Some(match text(&t["status"])? {
             "completed" => End::Completed,
+            "interrupted"
+                if self.phase == Phase::Active
+                    && t["error"].is_null()
+                    && self.denial_confirmed() =>
+            {
+                End::PermissionDenied
+            }
             "interrupted" => End::Interrupted,
             "failed" => End::Failed,
             _ => return Err(Error::Uncertain),
@@ -98,18 +105,42 @@ impl Adapter {
         if p.get("threadId").is_some() && p["threadId"] != self.session {
             return Err(Error::Stale);
         }
+        // Both pins can finish initial routing discovery after account/read
+        // or thread/start. This exact notification is for the same owner.
+        // It grants no authority and cannot replace our account checks.
+        if method == "account/updated"
+            && p["reason"] == "workspaceRoutingReady"
+            && p["authMode"] == "chatgpt"
+            && p.as_object().is_some_and(|fields| {
+                fields
+                    .keys()
+                    .all(|k| matches!(k.as_str(), "reason" | "authMode" | "planType"))
+            })
+        {
+            return Ok(vec![]);
+        }
         let running = matches!(self.phase, Phase::Active | Phase::Stopping);
         match method {
+            "hook/started" | "hook/completed" if self.config.existing_codex.is_some() => {
+                return Err(Error::Policy);
+            }
+            "remoteControl/status/changed"
+                if self.config.existing_codex.is_some() && p["status"] != "disabled" =>
+            {
+                return Err(Error::Policy);
+            }
             "account/login/completed" => return self.login_completed(p),
             "account/updated" if self.phase == Phase::LoggingOut => {}
             "account/updated" => {
-                if !matches!(
-                    self.phase,
-                    Phase::Login | Phase::Cancel | Phase::Opening | Phase::SignedOut
-                ) || self
-                    .waiting
-                    .values()
-                    .any(|r| matches!(r, Rpc::Models | Rpc::Sessions))
+                if self.config.existing_codex.is_some()
+                    || !matches!(
+                        self.phase,
+                        Phase::Login | Phase::Cancel | Phase::Opening | Phase::SignedOut
+                    )
+                    || self
+                        .waiting
+                        .values()
+                        .any(|r| matches!(r, Rpc::Models | Rpc::Sessions))
                     || !self.models.is_empty()
                 {
                     return Err(Error::Auth);
@@ -245,12 +276,26 @@ impl Adapter {
                 {
                     return Err(Error::Uncertain);
                 }
-                if kind == "fileChange" {
-                    let mut out = self.file_change(&id, active.then_some(&v["changes"]));
-                    out.push(event(Event::Tool { id, name, active }));
-                    return Ok(out);
+                if !active
+                    && kind == "commandExecution"
+                    && v["status"] == "declined"
+                    && v["processId"].is_null()
+                    && v["exitCode"].is_null()
+                {
+                    self.command_declined(&id);
                 }
-                Event::Tool { id, name, active }
+                let mut out = if kind == "fileChange" {
+                    self.file_change(&id, active.then_some(&v["changes"]))
+                } else {
+                    Vec::new()
+                };
+                out.push(event(Event::Tool {
+                    id,
+                    name,
+                    active,
+                    activity: ToolActivity::codex(kind, v),
+                }));
+                return Ok(out);
             }
             _ => return Ok(vec![]),
         };

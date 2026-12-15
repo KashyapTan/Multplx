@@ -16,6 +16,15 @@ struct AgentTeamStop: Identifiable {
     let members: [Member]
 
     init?(root: NativeTarget, in snapshot: NativeHostSnapshot) {
+        guard let members = Self.activeTurns(root: root, in: snapshot),
+              members.contains(where: { $0.target != root }) else { return nil }
+        self.root = root
+        self.members = members
+    }
+
+    // After a child stops, the remaining coordinator may be the only
+    // active member. Revalidate it even when a new review is unavailable.
+    private static func activeTurns(root: NativeTarget, in snapshot: NativeHostSnapshot) -> [Member]? {
         guard !snapshot.readOnly, snapshot.ownerID == root.ownerID,
               let first = snapshot.agents.first(where: { $0.target == root }),
               !first.archived, first.allowsConversation,
@@ -33,9 +42,7 @@ struct AgentTeamStop: Identifiable {
             }
             pending.append(contentsOf: (children[agent.id] ?? []).reversed())
         }
-        guard members.contains(where: { $0.target != root }) else { return nil }
-        self.root = root
-        self.members = members
+        return members
     }
 
     /// Check the selected branch again before each operation. Request the
@@ -44,8 +51,11 @@ struct AgentTeamStop: Identifiable {
         var outcomes: [String] = []
         for member in members.reversed() {
             let label = "\(member.name) · \(member.id)"
+            // A terminal notification can overtake the preceding receipt.
+            // Join that read only. Never retry a stop or expand the review.
+            if !host.isReady && host.hasLiveSnapshot { await host.refresh() }
             guard host.isReady, let current = host.snapshot,
-                  member.target == root || Self(root: root, in: current)?.members.contains(where: {
+                  Self.activeTurns(root: root, in: current)?.contains(where: {
                       $0.target == member.target && $0.parentID == member.parentID
                   }) == true else {
                 outcomes.append("\(label) · Skipped. The turn, owner or team changed.")
@@ -64,15 +74,17 @@ struct AgentTeamStop: Identifiable {
 
 struct AgentTeamStopButton: View {
     let root: NativeTarget
+    var readOnly = false
     @Environment(NativeHostStore.self) private var host
     @State private var review: AgentTeamStop?
     @State private var outcomes = [String]()
     @State private var sending = false
 
     var body: some View {
-        let team = host.snapshot.flatMap { AgentTeamStop(root: root, in: $0) }
-        Group {
-            if let team {
+        // Keep the presentation and its results mounted when the trigger
+        // disappears during a refresh or after the last descendant stops.
+        VStack(alignment: .leading, spacing: 10) {
+            if !readOnly, let snapshot = host.snapshot, let team = AgentTeamStop(root: root, in: snapshot) {
                 Button("Stop Team…") { outcomes = []; review = team }
                     .buttonStyle(AstraButtonStyle())
                     .disabled(!host.isReady || sending)
@@ -103,14 +115,16 @@ struct AgentTeamStopButton: View {
                     Spacer()
                     Button("Cancel") { review = nil }.keyboardShortcut(.cancelAction)
                     Button("Stop Team", role: .destructive) {
-                        guard !sending else { return }
+                        guard !sending, !readOnly, host.isReady, team.root == root else { return }
                         sending = true
                         Task {
                             outcomes = await team.submit(host: host)
                             sending = false
                             review = nil
                         }
-                    }.accessibilityIdentifier("agent-confirm-team-stop")
+                    }
+                    .disabled(readOnly || !host.isReady || team.root != root)
+                    .accessibilityIdentifier("agent-confirm-team-stop")
                 }.disabled(sending)
             }
             .padding(24).frame(width: 460, height: 400).astraPanel()

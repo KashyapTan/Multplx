@@ -17,12 +17,14 @@ pub struct Installation {
 }
 
 mod continuity;
+mod cursor;
 mod runtime;
 use crate::{
     protocol::{Agent, UpdateAction},
     providers::Registry,
 };
 use continuity::Recovery;
+pub(crate) use cursor::CursorProfile;
 pub use runtime::Runtime;
 use rustix::process::{Pid, test_kill_process};
 use serde_json::{Value, json};
@@ -49,6 +51,8 @@ pub struct Upgrades {
     pub(crate) recovery: Option<Recovery>,
     #[serde(default)]
     last_recovery: Option<Recovery>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    cursor_profiles: BTreeMap<String, CursorProfile>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -210,8 +214,12 @@ impl Component {
             self.reason = Some(reason.into());
         } else if changed || self.phase != Phase::Deferred {
             self.phase = Phase::Changed;
-            self.reason = Some(if self.resume {
+            self.reason = Some(if self.resume && id == "cursor" {
+                "Recover verifies each saved Cursor checkpoint without sending a prompt. Messages stay paused."
+            } else if self.resume {
                 "Recover checks the exact saved Codex threads without sending a prompt. Roll back before recovery if you want to keep the previous version."
+            } else if BUNDLE.contains(&id) {
+                "Review the app in Updates & recovery and choose Recover to confirm this installation. Messages stay paused."
             } else {
                 "Review the verified installation before reconnecting. Saved messages stay paused."
             }.into());
@@ -304,10 +312,16 @@ impl Upgrades {
             self.owner_pid = Some(std::process::id());
         }
         for id in PROVIDERS {
-            self.components
-                .entry(id.into())
-                .or_default()
-                .observe(id, get(id), agents, None, false);
+            let c = self.components.entry(id.into()).or_default();
+            c.observe(id, get(id), agents, None, false);
+            if id == "cursor" && c.resume && !self.cursor_proven(agents) {
+                let c = self.components.get_mut(id).expect("observed component");
+                c.resume = false;
+                if c.phase != Phase::Blocked {
+                    c.phase = Phase::Blocked;
+                    c.reason = Some(continuity::unsupported(id).into());
+                }
+            }
         }
         self.fence_recovery();
         *self != before
@@ -357,7 +371,7 @@ impl Upgrades {
         if affected(provider, agents).any(|a| a.target.session_id.is_some())
             && self
                 .prior_installation(provider)
-                .is_none_or(|old| !continuity::supported(provider, Some(old), Some(old)))
+                .is_none_or(|old| !continuity::can_reimport(provider, old))
         {
             return Err(continuity::unsupported(provider).into());
         }

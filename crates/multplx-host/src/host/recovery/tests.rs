@@ -156,6 +156,7 @@ fn seed_with_cancellation(
             id: "permission".into(),
             target: t.clone(),
             kind: "permission".into(),
+            choices: vec![],
             text: "Edit notes?".into(),
             status: "pending".into(),
         });

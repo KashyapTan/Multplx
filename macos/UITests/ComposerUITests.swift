@@ -12,17 +12,20 @@ extension ChatUITests {
     }
 
     @MainActor
-    private func waiting(_ app: XCUIApplication, prompt: String = "wait") {
+    private func waiting(_ app: XCUIApplication, prompt: String = "wait") throws {
         mode("queue", in: app)
         send(prompt, in: app)
-        XCTAssertTrue(button("chat-stop", app).isEnabled)
-        XCTAssertTrue(element("composer-mode", app).waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["queue-toggle"].exists)
+        XCTAssertFalse(element("composer-mode", app).exists)
+        primary(app)
+        try requireSetup(button("chat-stop", app).isEnabled, "Missing active turn")
+        XCTAssertEqual(button("chat-composer-send", app).label, "Queue")
     }
 
     @MainActor @objc
     func testFoldedQueueCancelDeleteAndEditHoldAcrossCompletion() async throws {
         let app = try await launch(connectedChat: true)
-        waiting(app)
+        try waiting(app)
         for text in ["first", "last", "discard"] {
             send(text, in: app, as: "Queue")
         }
@@ -46,14 +49,14 @@ extension ChatUITests {
         expect(editor, NSPredicate(format: "value == %@", "first"))
         draft("revised", in: app)
         try await peer("finish-wait")
-        received("wait", in: app)
+        try received("wait", in: app)
         XCTAssertTrue(app.buttons["chat-stop"].waitForNonExistence(timeout: 8))
         try await observed(["wait"])
         XCTAssertEqual(editor.value as? String, "revised")
         XCTAssertTrue(toggle.label.contains("held"))
         editor.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
-        received("last", in: app)
-        XCTAssertTrue(app.staticTexts["Received: revised"].exists)
+        try received("last", in: app)
+        XCTAssertTrue(message("Received: revised", in: app).exists)
         XCTAssertTrue(toggle.waitForNonExistence(timeout: 8))
         let events = try await observed(["wait", "revised", "last"])
         XCTAssertEqual(events.filter { ["input", "terminal"].contains($0.name) }.map(\.name),
@@ -63,17 +66,19 @@ extension ChatUITests {
     @MainActor @objc
     func testSteerInterruptsMainOnlyAndPreservesItsExistingQueue() async throws {
         let app = try await launch(connectedChat: true)
-        waiting(app, prompt: "delegate")
+        try waiting(app, prompt: "delegate")
         selectWorker("leaf", in: app)
-        XCTAssertTrue(button("chat-stop", app).isEnabled)
+        try requireSetup(button("chat-stop", app).isEnabled, "Missing active turn")
         draft("keep leaf draft", in: app, worker: true)
-        button("chat-orchestrator", app).click()
+        closeSheet(app)
         send("later", in: app, as: "Queue")
+        XCTAssertFalse(app.buttons["queue-toggle"].exists)
+        primary(app)
         _ = queue(1, in: app, folded: true)
-        mode("steer", in: app)
+        mode("steer", in: app, recipient: "Orchestrator")
         _ = queue(1, in: app, folded: true)
         send("Stop and rename", in: app, as: "Steer", enter: true)
-        received("later", in: app)
+        try received("later", in: app)
         let events = try await observed(["delegate", "coordinate", "investigate", "Stop and rename", "later"])
         let starts = events.filter { $0.name == "input" }
         let main = try XCTUnwrap(starts.first)
@@ -91,21 +96,21 @@ extension ChatUITests {
         for name in ["scope", "leaf"] {
             selectWorker(name, in: app)
             noAgentTerminal(app)
-            XCTAssertTrue(button("chat-stop", app).isEnabled)
-            XCTAssertEqual(button("worker-composer-send", app).label, "Steer")
+            try requireSetup(button("chat-stop", app).isEnabled, "Missing active turn")
+            XCTAssertEqual(button("worker-composer-send", app).label, "Queue")
             XCTAssertEqual(element("worker-composer", app).value as? String, name == "leaf" ? "keep leaf draft" : "")
         }
         try await peer("finish-leaf")
-        received("investigate", in: app)
+        try received("investigate", in: app)
         try await peer("finish-scope")
         selectWorker("scope", in: app)
-        received("coordinate", in: app)
+        try received("coordinate", in: app)
     }
 
     @MainActor @objc
     func testStopPausesWithoutSendingAndResumeReleasesOnlyTheSelectedQueue() async throws {
         let app = try await launch(connectedChat: true)
-        waiting(app)
+        try waiting(app)
         send("stop and start later", in: app, as: "Queue")
         _ = queue(1, in: app)
         button("chat-stop", app).click()
@@ -115,7 +120,7 @@ extension ChatUITests {
         XCTAssertTrue(resume.isEnabled)
         _ = queue(1, in: app)
         resume.click()
-        received("stop and start later", in: app)
+        try received("stop and start later", in: app)
         let events = try await observed(["wait", "stop and start later"])
         XCTAssertEqual(Set(events.filter { $0.name == "input" }.map(\.session)).count, 1)
     }
@@ -123,12 +128,11 @@ extension ChatUITests {
     @MainActor @objc
     func testUnconfirmedStopRetainsReplacementAndFencesRecovery() async throws {
         let app = try await launch(connectedChat: true)
-        waiting(app, prompt: "ignore-stop")
+        try waiting(app, prompt: "ignore-stop")
         send("existing", in: app, as: "Queue")
-        mode("steer", in: app)
+        mode("steer", in: app, recipient: "Orchestrator")
         send("replacement", in: app, as: "Steer")
-        let paused = app.staticTexts["Sending paused · Draft retained"]
-        XCTAssertTrue(paused.waitForExistence(timeout: 10))
+        try requireUnconfirmedTurn(in: app)
         XCTAssertTrue(app.buttons["chat-stop"].waitForNonExistence(timeout: 10))
         queue(2, in: app).click()
         XCTAssertTrue(app.staticTexts["replacement"].waitForExistence(timeout: 5))
@@ -136,11 +140,18 @@ extension ChatUITests {
         draft("keep locally", in: app)
         XCTAssertFalse(button("chat-composer-send", app).isEnabled)
         button("chat-check-delivery", app).click()
+        closeSheet(app)
         app.typeKey(",", modifierFlags: .command)
-        button("settings-rotate-cw", app).click()
-        button("Check again", app).click()
-        app.windows["Multplx"].sheets.firstMatch.buttons["Done"].click()
-        XCTAssertTrue(paused.waitForExistence(timeout: 5))
+        let settings = app.windows["Multplx"].sheets.firstMatch
+        let workspace = settings.buttons["settings-panels-top-left"]
+        try requireSetup(workspace.existsOrWait(timeout: 8) && workspace.isHittable, "Missing Workspace settings")
+        workspace.click()
+        let refresh = settings.buttons["Check again"]
+        try requireSetup(refresh.existsOrWait(timeout: 8) && refresh.isHittable, "Missing workspace refresh")
+        refresh.click()
+        closeSheet(app, "Done")
+        primary(app)
+        try requireUnconfirmedTurn(in: app, timeout: 5)
         let events = try await observed(["ignore-stop"])
         XCTAssertEqual(events.filter { $0.name == "turn/interrupt" }.count, 1)
         XCTAssertFalse(events.contains { $0.name == "terminal" })
@@ -151,19 +162,19 @@ extension ChatUITests {
     func testWorkerQueueSteerAndIndependentMainDraft() async throws {
         let app = try await launch(connectedChat: true)
         mode("queue", in: app)
-        createTask("wait", name: "Writer", in: app)
+        try createTask("wait", name: "Writer", in: app)
         draft("Private draft", in: app)
         selectWorker("Writer", in: app)
-        XCTAssertTrue(button("chat-stop", app).isEnabled)
+        try requireSetup(button("chat-stop", app).isEnabled, "Missing active turn")
         send("worker after", in: app, worker: true, as: "Queue")
         _ = queue(1, in: app, folded: true)
-        mode("steer", in: app)
+        mode("steer", in: app, recipient: "Writer")
         send("new direction", in: app, worker: true, as: "Steer")
-        received("worker after", in: app)
-        button("chat-orchestrator", app).click()
+        try received("worker after", in: app)
+        closeSheet(app)
         expect(element("chat-composer", app), NSPredicate(format: "value == %@", "Private draft"))
         send("main only", in: app, enter: true)
-        received("main only", in: app)
+        try received("main only", in: app)
         let events = try await observed(["wait", "new direction", "worker after", "main only"])
         let starts = events.filter { $0.name == "input" }
         let worker = try XCTUnwrap(starts.first)
@@ -191,7 +202,7 @@ extension ChatUITests {
         XCTAssertTrue(element("draft-attachments", app).waitForExistence(timeout: 5))
         button("chat-composer-send", app).click()
         XCTAssertTrue(element("draft-attachments", app).waitForNonExistence(timeout: 8))
-        received("Review invoice", in: app)
+        try received("Review invoice", in: app)
         let events = try await peer()
         let attachments = events.filter { $0.name == "attachment" }
         XCTAssertEqual(attachments.map(\.text), ["Attachment \"note.txt\"\nFixture invoice notes.\n"])
@@ -205,14 +216,17 @@ extension ChatUITests {
     @MainActor @objc
     func testChatEditsAndRetriesSelectedMessageWithoutReplacingDraft() async throws {
         let app = try await launch(connectedChat: true)
+        primary(app)
         send("Before", in: app)
-        received("Before", in: app)
+        try received("Before", in: app)
         draft("Continue working here", in: app)
         let first = element("chat-message-user", app)
-        let details = first.buttons["chat-message-details"]
-        XCTAssertFalse(first.buttons["chat-message-edit"].exists)
-        details.click()
-        button("chat-message-edit", app).click()
+        let details = first.descendants(matching: .any)["chat-message-details"]
+        XCTAssertFalse(app.buttons["chat-message-edit"].exists)
+        let edit = try clickMessage(details, in: app, source: .edit) {
+            try requireMessageAction("chat-message-edit", in: app)
+        }
+        edit.click()
         let editor = element("chat-message-edit-draft", app)
         XCTAssertTrue(editor.waitForExistence(timeout: 5))
         XCTAssertFalse(button("chat-message-action-send", app).isEnabled)
@@ -220,11 +234,12 @@ extension ChatUITests {
         editor.typeKey("a", modifierFlags: .command)
         editor.typeText("After")
         button("chat-message-action-send", app).click()
-        received("After", in: app)
+        try received("After", in: app)
         if details.value as? String == "Collapsed" { details.click() }
-        first.buttons["chat-message-retry"].click()
+        try requireMessageAction("chat-message-retry", in: app).click()
         button("chat-message-action-send", app).click()
-        expect(app.staticTexts.matching(identifier: "Received: Before").element(boundBy: 1),
+        expect(app.descendants(matching: .any).matching(identifier: "chat-message-details")
+            .matching(NSPredicate(format: "label == %@", "Received: Before")).element(boundBy: 1),
                NSPredicate(format: "exists == true"))
         try await observed(["Before", "After", "Before"])
         XCTAssertEqual(element("chat-composer", app).value as? String, "Continue working here")
@@ -232,10 +247,23 @@ extension ChatUITests {
 }
 
 extension WorkspaceUITestCase {
+    // An unverified submission must offer recovery, never ordinary resume.
+    // A verified, paused queue exposes the opposite action.
+    @MainActor
+    func requireUnconfirmedTurn(in app: XCUIApplication, timeout: TimeInterval = 10) throws {
+        let recover = app.buttons["chat-recover"]
+        try requireSetup(recover.existsOrWait(timeout: timeout), "Missing conversation recovery")
+        expect(recover, NSPredicate(format: "enabled == true AND label == %@", "Recover conversation…"))
+        XCTAssertTrue(button("chat-check-delivery", app).isEnabled)
+        XCTAssertFalse(app.buttons["chat-resume"].exists)
+        XCTAssertFalse(button("chat-composer-send", app).isEnabled)
+    }
+
     @MainActor
     func createTask(_ text: String, name: String, in app: XCUIApplication,
-                    project: String? = nil, role: String? = nil) {
-        button("chat-new-task", app).click()
+                    project: String? = nil, role: String? = nil) throws {
+        tasks(app)
+        button("taskCreation.open", app).click()
         let field = element("taskCreation.name", app)
         XCTAssertTrue(field.waitForExistence(timeout: 8))
         field.click()
@@ -254,10 +282,13 @@ extension WorkspaceUITestCase {
         let submit = button("taskCreation.submit", app)
         expect(submit, NSPredicate(format: "enabled == true"))
         submit.click()
-        XCTAssertTrue(element("taskCreation.receipt", app).waitForExistence(timeout: 10))
-        expect(element("taskCreation.receipt", app), NSPredicate(format: "value == %@ OR label == %@", "Saved", "Saved"))
+        let receipt = element("taskCreation.receipt", app)
+        try requireSetup(receipt.existsOrWait(timeout: 10), "Missing task receipt")
+        expect(receipt, NSPredicate(format: "value == %@ OR label == %@", "Saved", "Saved"))
+        try requireSetup(receipt.exists, "Task receipt disappeared before dismissal")
         button("taskCreation.done", app).click()
-        XCTAssertTrue(app.windows["Multplx"].sheets.firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["taskCreation.done"].waitForNonExistence(timeout: 5))
+        closeSheet(app, "Close tasks")
     }
 }
 
@@ -305,17 +336,20 @@ extension ChatUITests {
     func testChatPastesImageFileAndTextAndSendsOnReturn() async throws {
         let fixture = URL(fileURLWithPath: try settingsRoot())
         let app = try await launch(connectedChat: true)
+        primary(app)
         send("Previous request", in: app)
-        XCTAssertTrue(app.staticTexts["Received: Previous request"].waitForExistence(timeout: 20))
+        try received("Previous request", in: app, timeout: 20)
         prepareClipboard()
 
         let clipboardFile = fixture.appendingPathComponent("note.txt")
         let editor = element("chat-composer", app)
         let singleLine = editor.frame
         let composerBounds = element("chat-composer-container", app).frame
-        XCTAssertEqual(composerBounds.minX, app.staticTexts["Received: Previous request"].frame.minX, accuracy: 2)
-        let inset = min(100, max(0, composerBounds.width - 220) * 0.18)
-        XCTAssertEqual(composerBounds.minX + inset + 16, button("chat-message-expand", app).frame.minX, accuracy: 2)
+        XCTAssertEqual(composerBounds.minX, message("Received: Previous request", in: app).frame.minX, accuracy: 2)
+        let prompt = message("Previous request", in: app)
+        let expand = button("chat-message-expand", app)
+        XCTAssertGreaterThan(expand.frame.midX, prompt.frame.maxX)
+        XCTAssertEqual(expand.frame.maxX + 6, composerBounds.maxX, accuracy: 2)
         editor.click()
         paste(fileItem(clipboardFile), in: app)
         XCTAssertTrue(app.buttons["Remove note.txt"].waitForExistence(timeout: 8))
@@ -369,14 +403,19 @@ extension ChatUITests {
     @MainActor @objc
     func testUnreadProviderQueueBlocksResumeWithoutLosingTheMessage() async throws {
         let app = try await launch(connectedChat: true)
+        primary(app)
         send("first", in: app)
-        received("first", in: app)
+        try received("first", in: app)
         XCTAssertTrue(app.buttons["chat-stop"].waitForNonExistence(timeout: 5))
         let before = try await peer().filter { $0.name == "thread/queue/list" }.count
         try await peer("foreign-queue")
         send("do not replay", in: app)
         try await waitForEvent("thread/queue/list", count: before + 1)
-        XCTAssertTrue(app.staticTexts["Sending paused · Draft retained"].waitForExistence(timeout: 10))
+        let resume = app.buttons["chat-resume"]
+        try requireSetup(resume.existsOrWait(timeout: 10), "Provider queue did not pause")
+        XCTAssertEqual(resume.label, "Resume queue")
+        XCTAssertFalse(app.buttons["chat-recover"].exists)
+        XCTAssertFalse(button("chat-composer-send", app).isEnabled)
         queue(1, in: app).click()
         XCTAssertTrue(app.staticTexts["do not replay"].waitForExistence(timeout: 5))
         button("chat-check-delivery", app).click()
@@ -387,10 +426,12 @@ extension ChatUITests {
     @MainActor @objc
     func testTaskSidebarAndGraphPreserveTheSelectedRecipientAcrossTwoTurns() async throws {
         let app = try await launch(connectedChat: true)
-        createTask("fixture project", name: "Writer", in: app)
+        let url = "http://127.0.0.1:" + (try fixtureValue("FixturePort")) + "/"
+        let brief = "fixture project " + url
+        try createTask(brief, name: "Writer", in: app)
         selectWorker("Writer", in: app)
-        received("fixture project", in: app)
-        button("Open task details", app).click()
+        try received(brief, in: app)
+        inspectTask(app)
         let search = app.textFields["task-search"]
         XCTAssertTrue(search.waitForExistence(timeout: 5))
         search.click()
@@ -405,18 +446,28 @@ extension ChatUITests {
         let recipient = element("graph-message-recipient", app)
         expect(recipient, NSPredicate(format: "value == %@", "To Writer"))
         send("via task", in: app, worker: true, enter: true)
-        received("via task", in: app)
+        try received("via task", in: app)
         button("Close", app).click()
         button("task-view-agent", app).click()
         button("agent-tab-chat", app).click()
         expect(recipient, NSPredicate(format: "value == %@", "To Writer"))
         send("via graph", in: app, worker: true)
-        received("via graph", in: app)
+        try received("via graph", in: app)
         noAgentTerminal(app)
         button("agent-tab-tasks", app).click()
         button("Open task details", app).click()
         XCTAssertTrue(search.waitForExistence(timeout: 5))
-        let events = try await observed(["fixture project", "via task", "via graph"])
+        button("task-view-agent", app).click()
+        transcript(app, recipient: "Writer")
+        button("agent-tab-browser", app).click()
+        XCTAssertTrue(app.staticTexts[url].existsOrWait(timeout: 5))
+        XCTAssertFalse(element("companion.browser.address", app).exists)
+        let open = button("Open in Browser", app)
+        expect(open, NSPredicate(format: "enabled == true"))
+        open.click()
+        _ = try browserLink("Next page", in: app, timeout: 10)
+        XCTAssertEqual(element("companion.browser.address", app).value as? String, url)
+        let events = try await observed([brief, "via task", "via graph"])
         XCTAssertEqual(Set(events.filter { $0.name == "input" }.map(\.session)).count, 1)
     }
 
@@ -425,12 +476,16 @@ extension ChatUITests {
         let app = try await launch(connectedChat: true)
         send("permission", in: app)
         try await waitForEvent("permission")
-        received("permission", in: app)
+        try received("permission", in: app)
         XCTAssertFalse(app.buttons["chat-allow"].exists)
-        button("workspace-activity", app).click()
-        XCTAssertTrue(app.sheets.firstMatch.waitForExistence(timeout: 5))
+        primary(app)
         XCTAssertFalse(app.buttons["chat-allow"].exists)
-        app.sheets.firstMatch.buttons["Done"].click()
+        XCTAssertFalse(app.buttons["chat-decline"].exists)
+        closeSheet(app)
+        openInbox(app, summary: "0 approvals")
+        XCTAssertFalse(app.buttons["chat-allow"].exists)
+        XCTAssertFalse(element("orbit-inbox-permission", app).exists)
+        closeSheet(app, "orbit-inbox-close")
         let events = try await observed(["permission"])
         XCTAssertEqual(events.filter { $0.name == "permission" }.map(\.text), ["decline"])
     }
@@ -450,13 +505,28 @@ extension ChatUITests {
         app.sheets.firstMatch.buttons["Done"].click()
         draft("private main draft", in: app)
         for (name, choice) in [("First", "chat-decline"), ("Second", "chat-allow")] {
-            createTask("permission", name: name, in: app, project: "store-web")
+            try createTask("permission", name: name, in: app, project: "store-web")
             selectWorker(name, in: app)
             XCTAssertTrue(element("chat-prompt", app).waitForExistence(timeout: 12))
             XCTAssertFalse(element("chat-answer-field", app).exists)
+            XCTAssertFalse(app.buttons["chat-choice-0"].exists)
+            closeSheet(app)
+            openInbox(app, summary: "0 open questions, 1 approvals")
+            let decision = inboxRow("permission", from: name, in: app)
+            decision.click()
+            XCTAssertTrue(element("orbit-inbox-permission", app).existsOrWait(timeout: 8))
+            XCTAssertFalse(element("chat-answer-field", app).exists)
+            XCTAssertFalse(app.buttons["chat-choice-0"].exists)
+            expect(button("chat-allow", app), NSPredicate(format: "enabled == true"))
+            expect(button("chat-decline", app), NSPredicate(format: "enabled == true"))
+            let prior = try await peer()
+            XCTAssertEqual(prior.filter { $0.name == "permission" }.count, name == "First" ? 0 : 1)
             button(choice, app).click()
-            received("permission", in: app)
-            button("chat-orchestrator", app).click()
+            try await waitForEvent("permission", count: name == "First" ? 1 : 2)
+            closeSheet(app, "orbit-inbox-close")
+            selectWorker(name, in: app)
+            try received("permission", in: app)
+            closeSheet(app)
             expect(element("chat-composer", app), NSPredicate(format: "value == %@", "private main draft"))
         }
         let events = try await observed(["permission", "permission"])

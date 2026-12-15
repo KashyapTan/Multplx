@@ -244,6 +244,22 @@ fn regular_host_does_not_adopt_a_controlled_peer() {
     let lab = Lab::new();
     let mut host = lab.launch();
     let snapshot = host.read("hello");
+    for provider in snapshot["providers"].as_array().unwrap() {
+        let eligible = provider["supports_cli_login"] == true;
+        if provider["id"] == "cursor" {
+            assert!(!eligible);
+        }
+        if provider["id"] == "codex" {
+            assert_eq!(
+                eligible,
+                cfg!(all(target_os = "macos", target_arch = "aarch64"))
+            );
+        }
+        let error=host.reject(json!({"op":"connect","provider":provider["id"],"auth_source":"cli","target":main_target(&snapshot)}));
+        if !eligible {
+            assert_eq!(error["code"], "unsupported");
+        }
+    }
     // The standalone test target can also run without building the peer.
     let candidate = std::env::var("MULTPLX_TEST_CODEX_PEER")
         .unwrap_or_else(|_| env!("CARGO_BIN_EXE_multplx-host").to_owned());

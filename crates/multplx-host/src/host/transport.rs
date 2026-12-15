@@ -194,6 +194,7 @@ fn send(out: &SyncSender<Vec<u8>>, reply: Reply) -> bool {
         Err(message) => {
             let id = match frame.body {
                 Reply::Settings { id, .. }
+                | Reply::Events { id, .. }
                 | Reply::Snapshot { id, .. }
                 | Reply::Artifact { id, .. }
                 | Reply::Receipt { id, .. }

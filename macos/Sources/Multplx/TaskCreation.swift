@@ -18,12 +18,13 @@ struct TaskCreationItem: Identifiable, Codable, Equatable {
 
     static func suggested(_ snapshot: NativeHostSnapshot) -> Self {
         let main = snapshot.main
-        let ready = snapshot.providers.filter { $0.state == "connected" && !$0.models.isEmpty }
         var item = Self(projectID: main?.projectID)
-        if let choice = ready.first(where: { $0.id == main?.provider }) ?? ready.first {
+        if let choice = snapshot.providers.first(where: { $0.id == main?.provider }) {
+            let models = choice.models(for: item.role.rawValue)
+            guard !models.isEmpty else { return item }
             item.provider = choice.id
-            item.model = main?.provider == choice.id && choice.models.contains(main?.requestedModel ?? "")
-                ? main?.requestedModel ?? "" : choice.models.first ?? ""
+            item.model = models.contains(main?.requestedModel ?? "")
+                ? main?.requestedModel ?? "" : models.first ?? ""
         }
         return item
     }
@@ -39,7 +40,7 @@ struct TaskCreationItem: Identifiable, Codable, Equatable {
         // The host resolves role defaults. Never infer another provider's
         // allowance when a choice is still ambiguous.
         let matches = snapshot.providers.filter {
-            provider.isEmpty ? ($0.state == "connected" && !$0.models.isEmpty) : $0.id == provider
+            (provider.isEmpty || $0.id == provider) && !$0.models(for: role.rawValue).isEmpty
         }
         return matches.count == 1 ? matches[0].denialExpiry() : nil
     }
@@ -56,14 +57,14 @@ struct TaskCreationItem: Identifiable, Codable, Equatable {
         if holdSeconds > 86_400 || (holdSeconds > 0 && role != .researcher) {
             return "Only researchers can wait, for up to 24 hours."
         }
-        let ready = snapshot.providers.filter { $0.state == "connected" && !$0.models.isEmpty }
+        let ready = snapshot.providers.filter { !$0.models(for: role.rawValue).isEmpty }
         if ready.isEmpty { return "Connect a provider with an available model in Chat." }
         if denialExpiry(in: snapshot) != nil { return UsageDenialNotice.message }
         if provider.isEmpty && model.isEmpty { return nil } // Resolve the role's defaults in the host.
         guard let match = ready.first(where: { $0.id == provider }) else {
             return "Choose a connected provider."
         }
-        if !model.isEmpty && !match.models.contains(model) { return "Choose an available model." }
+        if !model.isEmpty && !match.models(for: role.rawValue).contains(model) { return "Choose an available model." }
         return nil
     }
 }

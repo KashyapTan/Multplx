@@ -24,7 +24,10 @@ private actor IntakeFixture: NativeHostTransport {
             let main = NativeAgent(target: target, name: "Orchestrator", role: "orchestrator", provider: "codex",
                                    state: "idle", requestedModel: "model-2")
             let providers = ["codex", "claude", "cursor"].map {
-                NativeProviderInfo(id: $0, state: "connected", models: ["model-1", "model-2"])
+                NativeProviderInfo(id: $0, state: "connected", models: ["model-1", "model-2"],
+                                   account: "fixture", version: "1", authSource: "private", supportsPrivateLogin: true,
+                                   requiresPlanConsent: $0 == "cursor", planApproved: $0 == "cursor",
+                                   roles: TaskCreationRole.allCases.map(\.rawValue))
             }
             let snapshot = NativeHostSnapshot(ownerID: owner, homeID: "root", cursor: 4, service: "foreground",
                                               readOnly: false, observedAtMs: 1, agents: [main], providers: providers,

@@ -87,6 +87,12 @@ final class CompanionBrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate, 
         return url
     }
 
+    var shareableURL: URL? {
+        guard !loading, error == nil, let url = externalURL,
+              url.absoluteString == input, CompanionBrowserLink.canShare(url) else { return nil }
+        return url
+    }
+
     func visit() {
         guard let address = CompanionBrowserAddress(input) else {
             error = "Enter an HTTPS address or a loopback address with a port."

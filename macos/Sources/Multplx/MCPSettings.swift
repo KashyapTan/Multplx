@@ -48,6 +48,8 @@ struct MCPSettingsPane: View {
             }
         }
         .task(id: host.snapshot?.main?.target) {
+            if host.hasLiveSnapshot && !host.isReady { await host.refresh() }
+            guard !Task.isCancelled else { return }
             if case .list = model.screen {
                 await model.refresh(host: host)
             } else if model.target != ExtensionSettings.current(host) {

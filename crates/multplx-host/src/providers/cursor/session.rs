@@ -3,7 +3,7 @@ use super::*;
 use crate::attachments::{Attachment, base64};
 use crate::protocol::MAX_ARTIFACT_BYTES;
 
-fn selector<'a>(
+pub(super) fn selector<'a>(
     source: &'a Value,
     category: &str,
 ) -> Result<Option<(&'a str, Vec<String>)>, Error> {
@@ -45,7 +45,12 @@ impl Adapter {
     }
 
     pub(super) fn open_session(&mut self) -> Result<Output, Error> {
-        let mut params = json!({"cwd":self.config.cwd,"mcpServers":[]});
+        let servers = if self.agent.is_some() && !self.config.tools.is_empty() {
+            crate::providers::cursor_bridge::mcp_servers(&self.config)?
+        } else {
+            vec![]
+        };
+        let mut params = json!({"cwd":self.config.cwd,"mcpServers":servers});
         if self.system_append() && !self.config.instructions.is_empty() {
             params["systemPrompt"] = json!({"mode":"append","content":[{"type":"text","text":self.config.instructions}]});
         }
@@ -89,7 +94,7 @@ impl Adapter {
         if self.config.model.as_deref() != Some(current) {
             return Err(Error::Model);
         }
-        available.retain(|m| explicit_model(m));
+        available.retain(|m| explicit_model(m) || self.agent.is_some() && m == "auto");
         let mut events = vec![Output::Event(Event::Models(available))];
         match selector(source, "thought_level")? {
             Some((effort, efforts))
@@ -124,9 +129,82 @@ impl Adapter {
         {
             return Err(Error::Resume);
         }
+        self.session = Some(session);
+        if self.agent.is_some() {
+            return self.configured(source);
+        }
+        self.ready(source)
+    }
+    fn mode(&self) -> &'static str {
+        if self.config.writable { "agent" } else { "ask" }
+    }
+    pub(super) fn configured(&mut self, source: &Value) -> Outputs {
+        let current_mode = selector(source, "mode")?.ok_or(Error::Policy)?.0;
+        let current_model = selector(source, "model")?.ok_or(Error::Model)?.0;
+        if source
+            .pointer("/modes/currentModeId")
+            .is_some_and(|id| id != current_mode)
+            || source
+                .pointer("/models/currentModelId")
+                .is_some_and(|id| id != current_model)
+        {
+            return Err(Error::Protocol);
+        }
+        let model = self.config.model.clone().ok_or(Error::Model)?;
+        let effort = self.config.effort.clone();
+        for (category, expected) in [
+            ("mode", Some(self.mode())),
+            ("model", Some(model.as_str())),
+            ("thought_level", effort.as_deref()),
+        ] {
+            let Some(expected) = expected else {
+                continue;
+            };
+            let (current, available) = selector(source, category)?.ok_or(Error::Model)?;
+            if current == expected {
+                continue;
+            }
+            // A deliberate turn may select an advertised mode/model. Never
+            // mutate preferences for a no-turn recovery verification.
+            let error = if category == "mode" {
+                Error::Policy
+            } else {
+                Error::Model
+            };
+            if (self.config.resume.is_some() && !self.config.apply_preferences)
+                || !available.iter().any(|v| v == expected)
+                || !self
+                    .agent
+                    .as_mut()
+                    .ok_or(Error::Protocol)?
+                    .changes
+                    .insert(category.to_owned())
+            {
+                return Err(error);
+            }
+            let selected = source["configOptions"]
+                .as_array()
+                .ok_or(error)?
+                .iter()
+                .find(|o| {
+                    o["category"] == category || o["category"].is_null() && o["id"] == category
+                })
+                .ok_or(error)?;
+            let id = field(selected, "id")?;
+            let params = json!({"sessionId":self.session,"configId":id,"value":expected});
+            return Ok(vec![self.request(
+                Phase::Configuring,
+                "session/set_config_option",
+                params,
+            )]);
+        }
+        self.ready(source)
+    }
+
+    fn ready(&mut self, source: &Value) -> Outputs {
+        let session = self.session.clone().ok_or(Error::Stale)?;
         let mut out = self.verify_model(source)?;
         self.phase = Phase::Ready;
-        self.session = Some(session.clone());
         out.push(Output::Event(Event::Ready {
             session,
             model: self.config.model.clone().ok_or(Error::Model)?,
@@ -220,7 +298,17 @@ impl Adapter {
         let update = &params["update"];
         let kind = field(update, "sessionUpdate")?;
         match kind {
+            "current_mode_update"
+                if self.agent.is_some() && update["currentModeId"] == self.mode() =>
+            {
+                return Ok(vec![]);
+            }
             "config_option_update" => {
+                if self.agent.is_some()
+                    && selector(update, "mode")?.is_none_or(|(m, _)| m != self.mode())
+                {
+                    return Err(Error::Policy);
+                }
                 self.verify_model(update)?;
                 return Ok(vec![]);
             }
@@ -264,7 +352,7 @@ impl Adapter {
     }
 
     pub(super) fn finished(&mut self, reply: &Value) -> Outputs {
-        if !self.activity.settled() {
+        if !self.activity.settled() || self.agent.as_ref().is_some_and(|a| !a.questions.settled()) {
             return Err(Error::Uncertain);
         }
         let status = match reply["stopReason"].as_str() {

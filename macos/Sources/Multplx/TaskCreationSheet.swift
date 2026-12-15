@@ -1,11 +1,13 @@
 import SwiftUI
 
 struct TaskCreationButton: View {
+    var disabled = false
     @Environment(NativeHostStore.self) private var host
     @State private var presenting = false
 
     var body: some View {
         Button("New Task", systemImage: "plus") { presenting = true }
+            .disabled(disabled || !host.isReady)
             .accessibilityIdentifier("taskCreation.open")
             .sheet(isPresented: $presenting) { TaskCreationSheet().environment(host) }
     }
@@ -20,6 +22,7 @@ struct TaskCreationSheet: View {
     @State private var selectedID: String?
     @State private var confirmDiscard = false
     @State private var confirmClose = false
+    @State private var wasReady = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
@@ -108,14 +111,14 @@ struct TaskCreationSheet: View {
                     model.edit(current)
                 }), snapshot: snapshot).id(item.id)
             }.scrollBounceBehavior(.basedOnSize)
-            if host.isReady, batch.target == snapshot.main?.target,
+            if host.hasLiveSnapshot, batch.target == snapshot.main?.target,
                let expiry = batch.items.compactMap({ $0.denialExpiry(in: snapshot) }).min() {
                 UsageDenialNotice(expiry: expiry, connections: workspace?.providerConnections, refresh: host.refresh)
-            } else if let issue = model.issue(host) {
+            } else if let issue = host.hasLiveSnapshot ? batch.issue(in: snapshot) : model.issue(host) {
                 HStack {
                     Text(issue).lineLimit(2).help(issue).foregroundStyle(AstraStyle.muted)
-                    if let main = snapshot.main, batch.target != main.target, host.isReady {
-                        Button("Use Current Main Chat") { model.review(main.target) }
+                    if let main = snapshot.main, batch.target != main.target, host.hasLiveSnapshot {
+                        Button("Use Current Main Chat") { model.review(main.target) }.disabled(!host.isReady)
                     }
                 }
             }
@@ -148,7 +151,7 @@ struct TaskCreationSheet: View {
             ScrollView {
                 VStack(spacing: 9) {
                     ForEach(batch.items) { item in
-                        let agent = model.receipt != nil && host.isReady ? batch.observation(for: item, in: snapshot) : nil
+                        let agent = model.receipt != nil && host.hasLiveSnapshot ? batch.observation(for: item, in: snapshot) : nil
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
                                 Text(item.title).font(.headline).lineLimit(2)
@@ -168,9 +171,21 @@ struct TaskCreationSheet: View {
         }
     }
 
+    private enum Submission { case ready, refreshing, unavailable }
+
+    private var submission: Submission {
+        guard !model.sending, model.storageProblem == nil, host.hasLiveSnapshot,
+              let snapshot = host.snapshot, let draft = model.draft, draft.issue(in: snapshot) == nil
+        else { return .unavailable }
+        if let workspace, workspace.demo || workspace.host !== host || !workspace.store.hasLiveProjection {
+            return .unavailable
+        }
+        return host.isReady ? .ready : .refreshing
+    }
+
     private var footer: some View {
         HStack {
-            if !host.isReady || model.displayed == nil {
+            if !host.hasLiveSnapshot || model.displayed == nil {
                 Button("Reconnect") { Task { await host.refresh(); model.open(host) } }
             } else if model.selectedRequest == nil {
                 Button("Discard Draft", role: .destructive) { confirmDiscard = true }
@@ -182,12 +197,24 @@ struct TaskCreationSheet: View {
                 if model.finish() { dismiss() } else { confirmClose = true }
             }.keyboardShortcut(.cancelAction).accessibilityIdentifier("taskCreation.done")
             if model.selectedRequest == nil, let draft = model.draft {
+                let state = submission
                 Button(draft.items.count == 1 ? "Create Task" : "Create \(draft.items.count) Tasks") {
-                    Task { await model.submit(host) }
+                    Task {
+                        guard submission == .ready else { return }
+                        await model.submit(host)
+                    }
                 }.keyboardShortcut(.return, modifiers: .command)
-                    .disabled(model.issue(host) != nil || model.storageProblem != nil)
+                    .disabled(state != .ready)
                     .accessibilityIdentifier("taskCreation.submit")
-                    .buttonStyle(AstraButtonStyle(primary: true))
+                    .buttonStyle(AstraButtonStyle(primary: true, deferDimming: state == .refreshing && wasReady))
+                    .task(id: state) {
+                        // Disable immediately, but avoid flashing the tint for a quick refresh.
+                        if state == .refreshing {
+                            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                        }
+                        guard !Task.isCancelled else { return }
+                        wasReady = state == .ready
+                    }
             } else if model.selectedRequest != nil, model.receipt == nil {
                 Button("Check Receipt") { Task { await model.inspect(host) } }
                     .accessibilityIdentifier("taskCreation.inspect")
@@ -237,19 +264,25 @@ private struct TaskCreationEditor: View {
                 Picker("Provider", selection: $item.provider) {
                     Text("Role default").tag("")
                     ForEach(snapshot.providers) { provider in
-                        Text(provider.id.capitalized).tag(provider.id)
-                            .disabled(provider.state != "connected" || provider.models.isEmpty)
+                        let unavailable = provider.models(for: item.role.rawValue).isEmpty
+                        let reason = ProviderAccount(provider).status == .connected ? "Role unavailable" : "Not connected"
+                        Text(provider.id.capitalized + (unavailable ? " · " + reason : "")).tag(provider.id)
+                            .disabled(unavailable)
                     }
                 }.accessibilityIdentifier("taskCreation.provider")
                     .onChange(of: item.provider) {
-                        item.model = snapshot.providers.first { $0.id == item.provider }?.models.first ?? ""
+                        item.model = snapshot.providers.first { $0.id == item.provider }?.models(for: item.role.rawValue).first ?? ""
                     }
                 Picker("Model", selection: $item.model) {
                     Text("Default").tag("")
-                    ForEach(snapshot.providers.first { $0.id == item.provider }?.models ?? [], id: \.self) {
+                    ForEach(snapshot.providers.first { $0.id == item.provider }?.models(for: item.role.rawValue) ?? [], id: \.self) {
                         Text($0).tag($0)
                     }
                 }.disabled(item.provider.isEmpty).accessibilityIdentifier("taskCreation.model")
+            }
+            if item.provider == "cursor" || item.provider == "claude" {
+                Text(item.provider == "cursor" ? ProviderAccount.cursorTerms : ProviderAccount.claudeTerms)
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
             }
             if item.role == .researcher {
                 HStack {

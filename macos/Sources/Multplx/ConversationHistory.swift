@@ -62,6 +62,7 @@ struct ConversationHistory: View {
                             .padding(.vertical)
                             if current.messages.isEmpty && !current.historyTruncated { Text("No messages available").foregroundStyle(.secondary) }
                         }
+                        .chatMessageSurface()
                         .id(current.id)
                         if let error { Text(error).foregroundStyle(.orange) }
                         HStack {
@@ -100,7 +101,6 @@ struct ConversationHistory: View {
             error = "Check the latest assignment and make sure the previous draft is saved."
             return
         }
-        dismiss()
     }
 }
 

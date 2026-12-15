@@ -52,6 +52,9 @@ impl Host {
                 || t.epoch != lease.epoch
                 || t.generation != lease.home.generation
                 || account.is_empty()
+                // Continuity opens the private profile. Never route a CLI
+                // thread through it, including after local disconnect.
+                || account.starts_with("cli:")
                 || identity
                     .replace(account)
                     .is_some_and(|prev| prev != account)
@@ -72,7 +75,36 @@ impl Host {
             {
                 return Err(UNSAFE.to_owned().into());
             }
-            self.saved_workspace(state, t)?;
+            let (cwd, checkout) = self.saved_workspace(state, t)?;
+            // Before journaling a recovery, prove every checkpoint can use
+            // its original private scope. A failed preflight leaves rollback
+            // available. Recheck again at launch and before each exit commit.
+            if provider == "cursor" && state.upgrades.requires_resume(provider) {
+                let active = state.verified_account(provider).ok_or(UNSAFE.to_owned())?;
+                if active.identity != *account
+                    || active.cli_profile.is_some()
+                    || active.digest != prior.sha256
+                {
+                    return Err(UNSAFE.to_owned().into());
+                }
+                let agent = &chat.agent;
+                let mut config = self
+                    .registry
+                    .prepare(
+                        t,
+                        provider,
+                        &agent.role,
+                        "",
+                        &cwd,
+                        agent.actual_model.as_deref(),
+                        agent.workspace_edit() && checkout.is_some(),
+                    )
+                    .map_err(|e| e.to_string())?;
+                config.account = chat.account.clone();
+                state
+                    .upgrades
+                    .verify_cursor(agent, &mut config, checkout.as_ref())?;
+            }
         }
         Ok(())
     }
@@ -123,7 +155,11 @@ impl Host {
             req,
             state,
             "saved",
-            "Saved conversations verified. Reconnect before resuming paused messages.",
+            if provider == "cursor" {
+                "Cursor checkpoints verified. Saved messages stay paused."
+            } else {
+                "Saved conversations verified. Reconnect before resuming paused messages."
+            },
         )?;
         if let Err(error) = self.launch_upgrade() {
             self.fail_upgrade(error.1)?;
@@ -167,7 +203,7 @@ impl Host {
             .home_lease(&target.home_id)
             .ok_or(UNSAFE.to_owned())?;
         let (cwd, checkout) = self.saved_workspace(state, original)?;
-        let writable = agent.role == "implementer" && checkout.is_some();
+        let writable = agent.workspace_edit() && checkout.is_some();
         let mut config = self
             .registry
             .prepare(
@@ -196,6 +232,15 @@ impl Host {
                 Some(crate::providers::policy::GitScope::new(checkout).map_err(|e| e.to_string())?);
         }
         servers::prepare(&self.home, &mut config, servers::Purpose::Verification)?;
+        let cursor_profile = if r.provider == "cursor" {
+            Some(
+                state
+                    .upgrades
+                    .verify_cursor(agent, &mut config, checkout.as_ref())?,
+            )
+        } else {
+            None
+        };
         let id = target.execution_id.clone();
         if self.runs.contains_key(&id) {
             return Err(UNSAFE.to_owned().into());
@@ -225,6 +270,7 @@ impl Host {
                 execution,
                 probe: None,
                 seen_account: None,
+                cursor_profile,
             },
         );
         Ok(())
@@ -279,6 +325,15 @@ impl Host {
                     allowed: Some(true),
                     ..
                 }) if chat.account.as_ref() == Some(&account) => return Ok(()),
+                Observation::Event(Event::Efforts { model, efforts })
+                    if chat.agent.actual_model.as_ref() == Some(&model)
+                        && run
+                            .cursor_profile
+                            .as_ref()
+                            .is_some_and(|p| !p.accepts(&efforts)) =>
+                {
+                    fault = Some(DISCONNECTED.to_owned());
+                }
                 Observation::Event(
                     Event::Models(_)
                     | Event::Efforts { .. }
@@ -307,7 +362,11 @@ impl Host {
                         Err(error) => return self.fail_upgrade(error),
                     };
                     if done {
-                        next.providers.remove(&provider);
+                        // Only a byte-identical Cursor package with a live,
+                        // reverified account can retain its existing login.
+                        if provider != "cursor" {
+                            next.providers.remove(&provider);
+                        }
                         next.operations
                             .get_mut(&request)
                             .ok_or(UNSAFE.to_owned())?

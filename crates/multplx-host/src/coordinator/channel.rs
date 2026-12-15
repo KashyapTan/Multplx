@@ -42,6 +42,8 @@ pub(super) struct Inbox {
 struct Decision {
     original: Target,
     question: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    choices: Vec<String>,
     answer: Option<Answer>,
 }
 
@@ -269,7 +271,28 @@ impl Tree {
     }
 
     pub fn ask(&mut self, actor: &Target, id: &str, text: &str) -> Result<Question> {
+        self.ask_with_choices(actor, id, text, vec![])
+    }
+
+    pub(crate) fn ask_with_choices(
+        &mut self,
+        actor: &Target,
+        id: &str,
+        text: &str,
+        choices: Vec<String>,
+    ) -> Result<Question> {
         let node = self.open(actor)?;
+        Question::validate_choices(&choices)?;
+        // The relay checks source and text. Choices are also part of this
+        // immutable question even when the rest of the request is identical.
+        if node
+            .inbox
+            .questions
+            .get(id)
+            .is_some_and(|q| q.choices != choices)
+        {
+            return Err("conflicting question choices".into());
+        }
         if node.inbox.questions.len() >= MAX_OPEN && !node.inbox.questions.contains_key(id) {
             return Err("decision backlog full".into());
         }
@@ -298,6 +321,7 @@ impl Tree {
                 Decision {
                     original: actor.clone(),
                     question: text.into(),
+                    choices,
                     answer: None,
                 },
             );
@@ -323,6 +347,7 @@ impl Tree {
                 q.original.clone()
             },
             text: q.question.clone(),
+            choices: q.choices.clone(),
             kind: "question".into(),
             status: status.into(),
         }

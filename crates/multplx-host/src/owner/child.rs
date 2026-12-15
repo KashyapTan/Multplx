@@ -216,6 +216,12 @@ impl Pinned {
         Ok(result)
     }
 
+    fn bind_lifetime(&mut self) -> io::Result<String> {
+        let marker = lifetime(self.child.id())?;
+        self.verify(&marker, false)?;
+        Ok(marker)
+    }
+
     fn verify(&mut self, expected: &str, stopping_moved: bool) -> io::Result<()> {
         let pid = Pid::from_child(&self.child);
         if self.child.try_wait()?.is_some()
@@ -310,7 +316,7 @@ impl Pinned {
                 continue;
             }
             match request.as_slice() {
-                b"!" if !ready => ready = true,
+                b"!" if !ready && self.child.stdin.is_some() => ready = true,
                 b"." if ready && self.child.stdin.is_some() => drop(self.child.stdin.take()),
                 [b'+' | b'-', line @ ..] if ready && line.len() <= MAX => {
                     let stdin = self.child.stdin.as_ref().ok_or(ErrorKind::BrokenPipe)?;
@@ -361,8 +367,7 @@ pub(super) fn serve() -> io::Result<()> {
     let launch: Launch = serde_json::from_slice(&config)?;
     launch.validate()?;
     let mut pinned = Pinned::spawn(&launch)?;
-    let child_lifetime = lifetime(pinned.child.id())?;
-    pinned.verify(&child_lifetime, false)?;
+    let child_lifetime = pinned.bind_lifetime()?;
     let proof = ProcessProof {
         guard_pid: process::id(),
         guard_lifetime,
@@ -385,6 +390,11 @@ pub(super) fn serve() -> io::Result<()> {
         let _ = done.send(closed);
     })?;
     receipt(Receipt::Bound(proof.clone()))?;
+    if launch.eof_on_bound {
+        // Close only the provider's input. The guard's lifetime pipe stays
+        // open for owner loss and cancellation while stdout drains.
+        drop(pinned.child.stdin.take());
+    }
     let (status, escalated) = pinned.run(&mut input, &proof).or_else(|_| pinned.stop())?;
     let output_closed = drain.recv_timeout(GRACE).unwrap_or(false);
     receipt(Receipt::Exited(ExitProof {
@@ -429,4 +439,40 @@ fn moved_image_requires_original_kernel_birth_and_pinned_inode() {
         &marker("1.000001", &moved),
         &metadata
     ));
+}
+
+#[cfg(test)]
+#[test]
+fn completed_probe_cannot_acquire_a_live_binding_from_its_report() {
+    use rustix::process::{WaitId, WaitIdOptions, waitid};
+
+    let mut command = Command::new("/bin/sh");
+    command
+        .current_dir("/")
+        .env_clear()
+        .args(["-c", "printf '{}'"]);
+    let digest = format!("{:x}", Sha256::digest(fs::read("/bin/sh").unwrap()));
+    let mut launch = Launch::from_command(&command, Some(digest)).unwrap();
+    launch.eof_on_bound = true;
+    let mut pinned = Pinned::spawn(&launch).unwrap();
+    // Observe the exact child without reaping it. Even its successful exit
+    // and a complete JSON report cannot replace live identity verification.
+    let exited = waitid(
+        WaitId::Pid(Pid::from_child(&pinned.child)),
+        WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(exited.exit_status(), Some(0));
+    let mut report = String::new();
+    pinned
+        .child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut report)
+        .unwrap();
+    assert_eq!(report, "{}");
+    assert!(pinned.bind_lifetime().is_err());
+    assert!(pinned.child.wait().unwrap().success());
 }

@@ -73,11 +73,41 @@ pub(super) fn directory(path: &Path, create: bool) -> Result<File> {
     Ok(dir)
 }
 
-fn lock(file: &File) -> Result<()> {
+// Guard each acquisition immediately. Recovery can fail before Disk exists.
+// Closing alone leaves a forked child's copy locked until exec.
+struct HeldLock {
+    file: File,
+    pid: u32,
+}
+
+impl std::ops::Deref for HeldLock {
+    type Target = File;
+
+    fn deref(&self) -> &File {
+        &self.file
+    }
+}
+
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        if self.pid == std::process::id() {
+            let _ = self.file.unlock();
+        }
+    }
+}
+
+fn lock(file: File) -> Result<HeldLock> {
     file.try_lock().map_err(|error| match error {
         TryLockError::WouldBlock => StoreError::Busy,
         TryLockError::Error(error) => error.into(),
-    })
+    })?;
+    let held = HeldLock {
+        file,
+        pid: std::process::id(),
+    };
+    #[cfg(test)]
+    super::tests::copy_lock(&held.file);
+    Ok(held)
 }
 
 fn regular(dir: &File, name: &str, create: bool) -> Result<File> {
@@ -95,13 +125,12 @@ fn regular(dir: &File, name: &str, create: bool) -> Result<File> {
     Ok(file)
 }
 
-fn writer(dir: &File, name: &str, create: bool) -> Result<File> {
+fn writer(dir: &File, name: &str, create: bool) -> Result<HeldLock> {
     let file = regular(dir, name, create)?;
     if file.metadata()?.len() != 0 {
         return Err(StoreError::Corrupt);
     }
-    lock(&file)?;
-    Ok(file)
+    lock(file)
 }
 
 fn writer_names<S>(image: &Image<S>) -> BTreeSet<String> {
@@ -162,41 +191,18 @@ fn read_image<S: Domain>(dir: &File, name: &str, root: &Root) -> Result<(Metadat
 
 pub(super) struct Disk {
     pub(super) root: Root,
-    dir: File,
-    writers: BTreeMap<String, File>,
+    // Fields drop in declaration order. Release home writers before the root.
+    writers: BTreeMap<String, HeldLock>,
+    dir: HeldLock,
     current: Option<Metadata>,
-    pid: u32,
     fenced: bool,
     #[cfg(test)]
     pub(super) boundary: fn(&str) -> Result<()>,
 }
 
-impl Drop for Disk {
-    fn drop(&mut self) {
-        if self.pid == std::process::id() {
-            // CLOEXEC takes effect at exec, not at fork. A concurrently
-            // spawning child may still hold duplicate open descriptions
-            // after our close. Explicitly unlock, releasing the root last.
-            for writer in self.writers.values() {
-                let _ = writer.unlock();
-            }
-            let _ = self.dir.unlock();
-        }
-    }
-}
-
 impl Disk {
-    #[cfg(test)]
-    pub(super) fn duplicate_descriptors(&self) -> Vec<File> {
-        std::iter::once(&self.dir)
-            .chain(self.writers.values())
-            .map(|file| file.try_clone().unwrap())
-            .collect()
-    }
-
     pub(super) fn open<S: Domain>(path: &Path) -> Result<(Self, Option<Image<S>>)> {
-        let dir = directory(path, true)?;
-        lock(&dir)?;
+        let dir = lock(directory(path, true)?)?;
         let root = Root {
             path: path.canonicalize()?,
             inode: dir.metadata()?.ino(),
@@ -235,7 +241,7 @@ impl Disk {
                 }
                 for name in &files {
                     let _held = writer(&dir, name, false)?;
-                    unlinkat(&dir, name.as_str(), AtFlags::empty())?;
+                    unlinkat(&dir.file, name.as_str(), AtFlags::empty())?;
                 }
                 files.clear();
                 dir.sync_all()?;
@@ -246,7 +252,7 @@ impl Disk {
             ) {
                 return Err(StoreError::Fenced);
             }
-            unlinkat(&dir, STAGE, AtFlags::empty())?;
+            unlinkat(&dir.file, STAGE, AtFlags::empty())?;
             dir.sync_all()?;
         }
         if !files.is_empty() {
@@ -258,7 +264,6 @@ impl Disk {
             writers,
             current,
             fenced: false,
-            pid: std::process::id(),
             #[cfg(test)]
             boundary: |_| Ok(()),
         };
@@ -343,7 +348,7 @@ impl Disk {
         self.check(Some(&stage))?;
         #[cfg(test)]
         (self.boundary)("locks")?;
-        renameat(&self.dir, STAGE, &self.dir, CURRENT)?;
+        renameat(&self.dir.file, STAGE, &self.dir.file, CURRENT)?;
         #[cfg(test)]
         (self.boundary)("rename")?;
         self.dir.sync_all()?;

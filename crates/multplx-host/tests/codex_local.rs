@@ -15,7 +15,7 @@ use std::{
     time::Duration,
 };
 
-fn responses(listener: TcpListener) {
+fn responses(listener: TcpListener, changed: bool) {
     for (i, exchange) in listener.incoming().take(3).enumerate() {
         let mut conn = BufReader::new(exchange.unwrap());
         conn.get_ref()
@@ -37,6 +37,13 @@ fn responses(listener: TcpListener) {
         conn.read_exact(&mut body).unwrap();
         let wire = String::from_utf8(body).unwrap();
         assert!(wire.contains("mx_inspect"));
+        if changed {
+            let request: Value = serde_json::from_str(&wire).unwrap();
+            assert_eq!(
+                request["reasoning"]["effort"],
+                if i == 2 { "high" } else { "medium" }
+            );
+        }
         if i == 2 {
             assert!(wire.contains("Revised assignment"));
         }
@@ -100,6 +107,7 @@ impl Drop for Server {
 fn exercise(cfg: &mut Config, port: u16) {
     let mut adapter = codex::new(cfg).unwrap();
     let mock = port != 0;
+    let shared = cfg.existing_codex.is_some();
     let resume = cfg.resume.is_some();
     let mut cmd = Command::new(&cfg.executable);
     cmd.args(adapter.args())
@@ -163,6 +171,13 @@ fn exercise(cfg: &mut Config, port: u16) {
                 if v["result"]["config"].is_object() {
                     assert_eq!(v["result"]["config"]["model_provider"], "fixture");
                     v["result"]["config"]["model_provider"] = json!("openai");
+                    if shared {
+                        let providers = v["result"]["config"]["model_providers"]
+                            .as_object_mut()
+                            .unwrap();
+                        assert_eq!(providers.len(), 1);
+                        assert!(providers.remove("fixture").is_some());
+                    }
                 }
                 if v["result"].get("account").is_some() {
                     assert!(v["result"]["account"].is_null());
@@ -193,6 +208,14 @@ fn exercise(cfg: &mut Config, port: u16) {
                         previous = method.into()
                     }
                     match v["method"].as_str() {
+                        Some("accountSession/list") if mock && shared => {
+                            assert_eq!(v["params"]["refreshWorkspaceMetadata"], true);
+                            queue.push_back(Input::Frame(json!({"id":v["id"],"result":{"activeSessionId":"one","sessions":[{
+                                "sessionId":"one","isActive":true,"userId":"test","selectedWorkspaceAccountId":"fixture",
+                                "workspaces":[{"accountId":"fixture","kind":"personal"}]
+                            }]}})));
+                            continue;
+                        }
                         Some("account/rateLimits/read") if mock => {
                             queue.push_back(Input::Frame(json!({"id":v["id"],"result":{"ordinaryUsageAllowed":true,"accountId":"fixture","rateLimits":{"primary":{"usedPercent":10}}}})));
                             continue;
@@ -203,7 +226,14 @@ fn exercise(cfg: &mut Config, port: u16) {
                         }
                         Some("thread/resume") => {
                             assert!(mock && resume);
-                            assert_eq!(v["params"], json!({"threadId":cfg.resume}));
+                            if cfg.apply_preferences {
+                                assert_eq!(
+                                    v["params"],
+                                    json!({"threadId":cfg.resume,"permissions":"multplx-read-only","model":cfg.model,"config":{"model_reasoning_effort":cfg.effort}})
+                                );
+                            } else {
+                                assert_eq!(v["params"], json!({"threadId":cfg.resume}));
+                            }
                             resumes += 1;
                         }
                         Some("turn/start") => {
@@ -211,7 +241,14 @@ fn exercise(cfg: &mut Config, port: u16) {
                             submissions += 1;
                             assert_eq!(submissions, 1);
                         }
-                        Some("turn/steer" | "account/login/start") => panic!("unexpected request"),
+                        Some(
+                            "turn/steer"
+                            | "account/login/start"
+                            | "account/logout"
+                            | "accountSession/switch"
+                            | "thread/list"
+                            | "thread/search",
+                        ) => panic!("unexpected request"),
                         _ => {}
                     }
                     writeln!(stdin, "{v}").unwrap();
@@ -229,7 +266,7 @@ fn exercise(cfg: &mut Config, port: u16) {
                     }
                     Event::Blocked(e) => panic!("Blocked by {e}"),
                     Event::Ready { session, .. } => {
-                        assert!(saw_server);
+                        assert_eq!(saw_server, !shared);
                         if resume {
                             assert_eq!(Some(&session), cfg.resume.as_ref())
                         }
@@ -289,6 +326,17 @@ fn exercise(cfg: &mut Config, port: u16) {
 #[test]
 #[ignore = "requires explicit MX_TEST_CODEX absolute executable, local synthetic inference only"]
 fn local_codex_approval_stop_and_same_thread_resume() {
+    run_case(false, false);
+    run_case(true, false);
+}
+
+#[test]
+#[ignore = "requires explicit MX_TEST_CODEX and only a temporary synthetic CLI profile"]
+fn local_codex_profile_preserves_prior_settings_and_resumes_own_thread() {
+    run_case(true, true);
+}
+
+fn run_case(changed: bool, shared: bool) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let home = root.join("provider");
@@ -312,21 +360,56 @@ fn local_codex_approval_stop_and_same_thread_resume() {
         ],
         ..Config::default()
     };
-    let approved = fixture(&root);
-    cfg.probe = true;
-    exercise(&mut cfg, 0);
-    cfg.probe = false;
-    assert!(!root.join("mcp.events").exists());
-    cfg.account = Some(format!(
-        "{:x}",
-        Sha256::digest(json!(["codex", "openai", "chatgpt", "test", "fixture"]).to_string())
-    ));
-    cfg.mcp_servers = vec![approved];
+    const PRIOR: &str = "model_reasoning_effort=\"medium\"\n[projects.\"/synthetic/unrelated\"]\ntrust_level=\"trusted\"\n";
+    let cli = root.join("existing");
+    if shared {
+        std::fs::create_dir(&cli).unwrap();
+        std::fs::write(cli.join("config.toml"), PRIOR).unwrap();
+        std::fs::create_dir(cli.join("sessions")).unwrap();
+        std::fs::write(cli.join("sessions/fixture"), "unrelated synthetic session").unwrap();
+        cfg.codex_home = Some(cli.clone());
+        cfg.codex_store = Some("file".into());
+        cfg.existing_codex = Some("a".repeat(64));
+        cfg.account = Some(format!(
+            "cli:{:x}",
+            Sha256::digest(
+                json!([
+                    "codex",
+                    "openai",
+                    "chatgpt",
+                    "cli",
+                    cfg.existing_codex,
+                    "test",
+                    "fixture"
+                ])
+                .to_string()
+            )
+        ));
+    } else {
+        let approved = fixture(&root);
+        cfg.probe = true;
+        exercise(&mut cfg, 0);
+        cfg.probe = false;
+        assert!(!root.join("mcp.events").exists());
+        cfg.account = Some(format!(
+            "{:x}",
+            Sha256::digest(json!(["codex", "openai", "chatgpt", "test", "fixture"]).to_string())
+        ));
+        cfg.mcp_servers = vec![approved];
+    }
+    if changed {
+        cfg.effort = Some("medium".into());
+    }
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let server = thread::spawn(move || responses(listener));
+    let server = thread::spawn(move || responses(listener, changed));
     exercise(&mut cfg, port);
     cfg.instructions = "Revised assignment".into();
+    if changed {
+        cfg.effort = Some("high".into());
+        cfg.apply_preferences = true;
+        cfg.writable = false;
+    }
     if let Some(path) = std::env::var_os("MX_TEST_CODEX_NEXT") {
         cfg.executable = PathBuf::from(path);
         assert!(cfg.executable.is_absolute());
@@ -337,6 +420,18 @@ fn local_codex_approval_stop_and_same_thread_resume() {
     let config = std::fs::read_to_string(cfg.home.join("config.toml")).unwrap_or_default();
     assert!(!config.contains("trust_level"));
     assert!(!config.contains("mcp_servers"));
+    if shared {
+        assert_eq!(
+            std::fs::read_to_string(cli.join("config.toml")).unwrap(),
+            PRIOR
+        );
+        assert_eq!(
+            std::fs::read_to_string(cli.join("sessions/fixture")).unwrap(),
+            "unrelated synthetic session"
+        );
+        assert!(!root.join("mcp.events").exists());
+        return;
+    }
     let log = std::fs::read_to_string(root.join("mcp.events")).unwrap();
     assert_eq!(log.lines().filter(|&line| line == "launched").count(), 2);
     assert_eq!(log.lines().filter(|&line| line == "tools/list").count(), 2);

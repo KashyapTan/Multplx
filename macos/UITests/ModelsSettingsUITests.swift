@@ -5,7 +5,7 @@ extension MultplxUITests {
     func testConnectProvidersAndSaveIndependentModelDefaults() async throws {
         let app = try await launch(connectedChat: true)
         let sheet = app.windows["Multplx"].sheets.firstMatch
-        button("chat-model-settings", app).click()
+        models(app)
         let selections = ["primary", "worker", "researcher"]
         for role in selections {
             let row = button("models-edit-" + role, app)
@@ -32,52 +32,115 @@ extension MultplxUITests {
         button("models-cancel", app).click()
         sheet.buttons["Done"].click()
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
-        button("chat-model-settings", app).click()
+        models(app)
         for role in selections {
             XCTAssertEqual(button("models-edit-" + role, app).value as? String,
                            "Codex · fixture" + (role == "researcher" ? " · Medium" : ""))
         }
         XCTAssertFalse(app.buttons["models-provider-pi"].exists)
+        button("settings-chat", app).click()
+        XCTAssertEqual(button("chat-setting-model", app).value as? String, "fixture")
+        XCTAssertTrue(element("chat-setting-permissions", app).exists)
+        XCTAssertFalse(app.buttons["chat-setting-permissions"].exists)
+        button("chat-setting-effort", app).click()
+        XCTAssertFalse(element("models-permissions", app).exists)
+        XCTAssertTrue(app.staticTexts["Read only"].existsOrWait(timeout: 5))
+        element("models-effort", app).click()
+        app.menuItems["Medium"].click()
+        button("models-save", app).click()
+        XCTAssertTrue(app.buttons["models-save"].waitForNonExistence(timeout: 8))
+        closeSheet(app, "Done")
+        button("workspace-setup", app).click()
+        XCTAssertEqual(button("chat-setting-effort", app).value as? String, "Medium")
+        XCTAssertEqual(button("chat-setting-model", app).value as? String, "fixture")
         try await observed([])
     }
 
     @MainActor @objc
     func testCancelledLoginDoesNotTurnIntoAnApprovalOnReconnect() async throws {
-        let app = try await launch(profile: "signed-out")
+        let app = try await launch(profile: "signed-out", reviewFirstSetup: true)
         let window = app.windows["Multplx"]
-        func notice(_ message: String) -> XCUIElement {
-            let match = NSPredicate(format: "label == %@ OR value == %@", message, message)
-            return window.descendants(matching: .any).matching(match).firstMatch
+        let welcome = element("workspace-first-setup", app)
+        let setup = element("provider-setup", app)
+        let browser = window.buttons["provider-open-login"]
+        let cancel = window.buttons["provider-cancel"]
+        // The primary identifier is also used by the download action.
+        // Bind the click to the exact reviewed sign-in action.
+        let retry = window.buttons.matching(identifier: "chat-connect")
+            .matching(NSPredicate(format: "label == %@ OR title == %@", "Start again", "Start again")).element
+        let editor = element("chat-composer", app)
+        func checkBrowserStep() throws {
+            // Cancel also exists while the copy is being verified. Wait for
+            // the actual sign-in handoff and check that it has not auto-opened.
+            try requireSetup(browser.existsOrWait(timeout: 8), "Missing sign-in handoff")
+            XCTAssertEqual(browser.label.isEmpty ? browser.title : browser.label, "Open auth.openai.com")
+            XCTAssertTrue(browser.isEnabled)
+            XCTAssertTrue(cancel.isEnabled)
+            XCTAssertEqual(cancel.label.isEmpty ? cancel.title : cancel.label, "Cancel sign-in")
+            XCTAssertFalse(window.buttons["provider-setup-later"].exists)
+            XCTAssertFalse(window.sheets.firstMatch.exists)
+            // Inspect the complete window locally. A remote CONTAINS predicate
+            // on mixed AX value types can stall the entire automation session.
+            func exposesSignInState(_ node: any XCUIElementSnapshot) -> Bool {
+                let fields = [node.label, node.title, node.value as? String]
+                return fields.contains { $0?.contains("fixture-only") == true }
+                    || node.children.contains(where: exposesSignInState)
+            }
+            let snapshot = try window.snapshot()
+            try requireSetup(!exposesSignInState(snapshot), "Sign-in state exposed in the workspace")
         }
         try chooseExistingCodex(app)
         try await waitForEvent("account/login/start")
-        // Cancel is also shown during installation, before a provider login can be cancelled.
-        let prompt = notice("Complete sign-in in your browser.")
-        XCTAssertTrue(prompt.waitForExistence(timeout: 8))
-        window.buttons["Cancel sign-in"].click()
+        try checkBrowserStep()
+        XCTAssertTrue(welcome.exists)
+        XCTAssertTrue(setup.exists)
+        cancel.click()
         try await waitForEvent("account/login/cancel")
-        XCTAssertTrue(notice("Connection cancelled.").waitForExistence(timeout: 8))
+        let cancelled = window.staticTexts.matching(identifier: "provider-setup-status")
+            .matching(NSPredicate(format: "label == %@ OR value == %@",
+                                  "Connection cancelled.", "Connection cancelled.")).firstMatch
+        try requireSetup(cancelled.existsOrWait(timeout: 8), "Cancellation was not confirmed")
+        XCTAssertTrue(welcome.exists)
+        XCTAssertFalse(browser.exists)
+        XCTAssertFalse(cancel.exists)
+        XCTAssertTrue(retry.existsOrWait(timeout: 5))
+        let first = try await observed([])
+        let firstLogin = try XCTUnwrap(first.first { $0.name == "account/login/start" })
+        XCTAssertEqual(first.filter { $0.name == "cancel-matched" }.map(\.session), [firstLogin.session])
+        try setUpLater(app)
         draft("Not yet sent", in: app)
         XCTAssertFalse(button("chat-composer-send", app).isEnabled)
-        button("chat-connect", app).click()
-        try sheetButton("Connect", app).click()
+        let startAgain = try XCTUnwrap(retry.existsOrWait(timeout: 5) && retry.isEnabled ? retry : nil)
+        startAgain.click()
         try await waitForEvent("account/login/start", count: 2)
-        XCTAssertTrue(prompt.waitForExistence(timeout: 8))
+        try checkBrowserStep()
+        XCTAssertFalse(welcome.exists)
+        XCTAssertEqual(editor.value as? String, "Not yet sent")
+        XCTAssertFalse(button("chat-composer-send", app).isEnabled)
+        // Only the signed UI target injects the isolated browser opener.
+        browser.click()
+        expect(browser, NSPredicate(format: "label == %@ OR title == %@", "Open again", "Open again"))
+        XCTAssertTrue(cancel.isEnabled)
         try await peer("finish-login")
         try await chooseCurrentModel(app)
-        XCTAssertEqual(element("chat-composer", app).value as? String, "Not yet sent")
+        XCTAssertEqual(editor.value as? String, "Not yet sent")
         XCTAssertTrue(button("chat-composer-send", app).isEnabled)
-        try await observed([])
+        XCTAssertFalse(browser.exists)
+        XCTAssertFalse(cancel.exists)
+        let events = try await observed([])
+        XCTAssertEqual(events.filter { $0.name.hasPrefix("account/login/") }.map(\.name),
+                       ["account/login/start", "account/login/cancel", "account/login/start"])
     }
 
     @MainActor @objc
     func testCurrentModelCannotChangeDuringABusyTurn() async throws {
         let app = try await launch(connectedChat: true)
         send("wait", in: app)
-        XCTAssertTrue(button("chat-stop", app).isEnabled)
-        button("chat-model-settings", app).click()
+        primary(app)
+        try requireSetup(button("chat-stop", app).isEnabled, "Missing active turn")
+        button("Agent settings", app).click()
         XCTAssertFalse(button("models-edit-current", app).isEnabled)
-        XCTAssertTrue(app.staticTexts["Wait for the turn and its queue to finish before changing the model."].exists)
+        XCTAssertTrue(app.staticTexts["Wait for this turn and its queue to finish before changing the model."].exists)
         try await peer("finish-wait")
         expect(button("models-edit-current", app), NSPredicate(format: "enabled == true"))
         try await observed(["wait"])
@@ -89,7 +152,7 @@ extension MultplxUITests {
     func testAccountSignOutRequiresConfirmationAndPreservesThePrivateDraft() async throws {
         let app = try await launch(connectedChat: true)
         draft("Keep after sign-out", in: app)
-        button("chat-model-settings", app).click()
+        models(app)
         let account = button("models-details-codex", app)
         XCTAssertFalse(app.buttons["models-sign-out-codex"].exists)
         account.click()
@@ -105,9 +168,13 @@ extension MultplxUITests {
         confirm.click()
         try await waitForEvent("account/logout")
         let connect = button("models-provider-codex", app)
-        expect(connect, NSPredicate(format: "label == %@", "Connect Codex"))
+        expect(connect, NSPredicate(format: "label == %@ OR title == %@", "Connect Codex", "Connect Codex"))
         app.windows["Multplx"].sheets.firstMatch.buttons["Done"].click()
-        XCTAssertTrue(button("chat-connect", app).isEnabled)
+        XCTAssertFalse(element("workspace-first-setup", app).exists)
+        let reconnect = button("chat-connect", app)
+        XCTAssertEqual(reconnect.label.isEmpty ? reconnect.title : reconnect.label, "Connect Codex")
+        XCTAssertTrue(reconnect.isEnabled)
+        XCTAssertFalse(app.buttons["provider-open-login"].exists)
         XCTAssertFalse(button("chat-composer-send", app).isEnabled)
         XCTAssertEqual(element("chat-composer", app).value as? String, "Keep after sign-out")
         let events = try await observed([])

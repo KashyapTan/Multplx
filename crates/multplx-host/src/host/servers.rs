@@ -11,7 +11,7 @@ pub(super) enum Purpose {
 /// during an ID-only upgrade check which does not set the account probe flag.
 pub(super) fn prepare(home: &Path, config: &mut Config, purpose: Purpose) -> Result<(), String> {
     config.mcp_servers.clear();
-    if config.provider == "codex" {
+    if config.provider == "codex" && config.existing_codex.is_none() {
         settings::prepare_codex_profile(home)?;
         if matches!(purpose, Purpose::Turn)
             && !config.probe

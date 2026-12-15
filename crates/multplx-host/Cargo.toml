@@ -20,9 +20,10 @@ signal-hook.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 time.workspace = true
+toml_edit.workspace = true
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
-nix = { version = "0.32.0", features = ["time"] }
+nix = { version = "0.32.0", features = ["socket", "time", "user"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 sysctl = "0.7.1"

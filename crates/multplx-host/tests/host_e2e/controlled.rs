@@ -1,6 +1,12 @@
 use super::*;
 use std::fs::File;
 
+#[path = "controlled/accounts.rs"]
+mod accounts;
+
+#[path = "controlled/cli.rs"]
+mod cli;
+
 #[path = "controlled/continuity.rs"]
 mod continuity;
 
@@ -30,6 +36,9 @@ fn codex(snapshot: &Value) -> &Value {
 
 #[path = "controlled/extensions.rs"]
 mod extensions;
+
+#[path = "controlled/preferences.rs"]
+mod preferences;
 
 #[path = "controlled/usage.rs"]
 mod usage;
@@ -410,17 +419,24 @@ fn steer_interrupts_exact_turn_and_edit_blocks_fifo_until_saved() {
     let queue = agent(&host.read("snapshot"), "main")["queue"].clone();
     host.main(json!({"op":"hold","item_id":queue[0]["id"]}));
     host.reject(json!({"op":"edit","target":original,"item_id":queue[0]["id"],"text":"stale"}));
-    host.main(json!({"op":"send","mode":"steer","text":"Stop and rename"}));
+    let steer = host.main(json!({"op":"send","mode":"steer","text":"Stop and rename"}));
     let editing = host.until(|s| {
-        lab.inputs().len() >= 2
+        // The peer records input before turn/started, when the turn ID is still null.
+        let main = agent(s, "main");
+        main["state"] == "idle"
             && main_target(s)["turn_id"].is_null()
-            && agent(s, "main")["queue"][0]["held"] == true
+            && main["queue"][0]["held"] == true
+            && main["messages"].as_array().unwrap().iter().any(|m| {
+                m["role"] == "user" && m["id"] == steer["id"] && m["status"] == "completed"
+            })
     });
     let held = &agent(&editing, "main")["queue"][0];
     assert_eq!(held["text"], "old");
     assert_eq!(lab.inputs(), ["wait", "Stop and rename"]);
     stale_actions(&mut host, original);
-    host.main(json!({"op":"edit","item_id":held["id"],"text":"revised"}));
+    host.accept(
+        json!({"op":"edit","target":main_target(&editing),"item_id":held["id"],"text":"revised"}),
+    );
     let completed = host.idle();
     assert!(
         agent(&completed, "main")["messages"]
@@ -860,12 +876,14 @@ fn restart_keeps_a_question_and_routes_one_correlated_answer() {
     });
     let question = &pending["questions"][0];
     assert_eq!(question["kind"], "question");
+    assert_eq!(question["choices"], json!(["Monday", "Tuesday"]));
     host.quit();
     lab.no_children();
     let mut next = lab.launch();
     let hello = next.read("hello");
     let latest = &hello["questions"][0];
     assert_eq!(latest["id"], question["id"]);
+    assert_eq!(latest["choices"], question["choices"]);
     assert_eq!(latest["status"], "pending");
     assert_ne!(latest["target"]["owner_id"], question["target"]["owner_id"]);
     for wrong in [&question["target"], main_target(&hello)] {
@@ -891,6 +909,39 @@ fn restart_keeps_a_question_and_routes_one_correlated_answer() {
     assert_eq!(sent[0]["session"], sent[1]["session"]);
     assert_ne!(sent[0]["turn"], sent[1]["turn"]);
     next.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn inbox_updates_stay_with_the_same_decision_source_without_extra_turns() {
+    let lab = Lab::new();
+    let mut host = lab.connected();
+    host.main(batch("progress-then-question"));
+    let pending = host.until(|s| {
+        s["questions"][0]["status"] == "pending" && agent(s, "leaf")["target"]["turn_id"].is_null()
+    });
+    let question = &pending["questions"][0];
+    assert_eq!(question["choices"], json!(["Monday", "Tuesday"]));
+    let reply = host.ask(json!({"op":"read_events","target":main_target(&pending),"scoped":false}));
+    assert_eq!(reply["type"], "events", "{reply}");
+    let page = &reply["page"];
+    assert_eq!(page["counts"]["questions"], 1);
+    assert_eq!(page["counts"]["approvals"], 0);
+    let rows: Vec<_> = page["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == "progress")
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert_ne!(rows[0]["id"], rows[1]["id"]);
+    assert_eq!(rows[0]["origin"], rows[1]["origin"]);
+    assert_eq!(rows[0]["target"], question["target"]);
+    assert_eq!(rows[0]["text"], "Checked release calendar");
+    assert_eq!(rows[1]["text"], "Checked dependencies");
+    assert_eq!(lab.inputs(), ["progress-then-question"]);
+    host.quit();
     lab.no_children();
 }
 
@@ -944,4 +995,77 @@ fn fresh_nested_defaults_and_a_single_wake_after_verification() {
     assert_eq!(deliveries, [json!(true)]);
     host.quit();
     lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn verified_command_denial_pauses_worker_and_informs_parent_without_a_turn() {
+    let lab = Lab::new();
+    let path = project(&lab);
+    let mut host = lab.connected();
+    host.main(json!({"op":"add_project","path":path}));
+    let id = host.read("snapshot")["projects"][0]["id"].clone();
+    host.main(
+        json!({"op":"batch","items":[{"id":"writer","name":"Writer","role":"implementer",
+        "text":"cancel-permission","project_id":id,"provider":"codex","model":"fixture"}]}),
+    );
+    let waiting = host.until(|s| s["questions"][0]["kind"] == "permission");
+    let q = &waiting["questions"][0];
+    let target = &q["target"];
+    assert_eq!(target, &agent(&waiting, "writer")["target"]);
+    host.accept(json!({"op":"send","mode":"queue","target":target,"text":"queued draft"}));
+    let decision = json!({"op":"decide","question_id":q["id"],"target":target,"allow":false});
+    host.accept(decision.clone());
+    let stopped = host.until(|s| agent(s, "writer")["state"] == "interrupted");
+    host.reject(decision);
+    lab.no_children();
+    host.quit();
+    let mut next = lab.launch();
+    let recovered = next.read("hello");
+    for snapshot in [&stopped, &recovered] {
+        let worker = agent(snapshot, "writer");
+        assert_eq!(worker["state"], "interrupted");
+        assert_eq!(
+            worker["reason"],
+            "Command denied. Codex ended the turn without running it."
+        );
+        assert_eq!(worker["paused"], true);
+        assert_eq!(worker["queue"].as_array().unwrap().len(), 1);
+        assert_eq!(worker["queue"][0]["text"], "queued draft");
+        assert_eq!(worker["target"]["session_id"], target["session_id"]);
+        assert!(worker["target"]["turn_id"].is_null());
+        assert_eq!(snapshot["questions"], json!([]));
+        let parent = agent(snapshot, "main");
+        assert_eq!(parent["state"], "idle");
+        assert_eq!(parent["queue"], json!([]));
+        assert_eq!(parent["messages"].as_array().unwrap().iter().filter(|m|
+            m["role"] == "system" && m["status"] == "interrupted" &&
+            m["text"] == "Command denied for Writer. Codex ended the turn without running it. The queue is paused."
+        ).count(), 1);
+    }
+    let slots = next.ask(json!({"op":"settings","target":main_target(&recovered),
+        "action":{"kind":"concurrency"}}));
+    assert_eq!(slots["value"]["active"], 0);
+    let page =
+        next.ask(json!({"op":"read_events","target":main_target(&recovered),"scoped":false}));
+    assert!(
+        page["page"]["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["status"] == "interrupted"
+                && e["origin"] == *target
+                && e["text"] == agent(&recovered, "writer")["reason"])
+    );
+    next.quit();
+    lab.no_children();
+    assert_eq!(lab.inputs(), ["cancel-permission"]);
+    assert_eq!(
+        lab.events()
+            .iter()
+            .filter(|e| e["event"] == "permission")
+            .map(|e| e["data"].clone())
+            .collect::<Vec<_>>(),
+        [json!("cancel")]
+    );
 }

@@ -1,6 +1,19 @@
 //! No login side effects on Open. Codex owns credentials and OAuth callbacks.
 use super::*;
 
+const SHARED_DISABLED: &[&str] = &[
+    "mcp_connection_sharing",
+    "remote_plugin",
+    "auth_elicitation",
+    "api_key_model_discovery",
+    "local_thread_store_compression",
+    "background_paginated_rollout_migration",
+];
+
+pub(super) fn profile_home(c: &Config) -> &std::path::Path {
+    c.codex_home.as_deref().unwrap_or(&c.home)
+}
+
 pub(super) fn validate(c: &Config) -> Result<()> {
     if c.provider != "codex"
         || !matches!(c.version.as_str(), "0.174.0" | "0.177.4")
@@ -20,6 +33,46 @@ pub(super) fn validate(c: &Config) -> Result<()> {
         && (!c.probe || c.account.is_none() || c.resume.is_some() || (c.logout && c.usage_only))
     {
         return Err(Error::InvalidConfig);
+    }
+    if let Some(profile) = c.existing_codex.as_deref() {
+        // Only the registry selects a profile and pins its source. The
+        // provider owns its credential store, refresh and login lifecycle.
+        let home = c.codex_home.as_deref().ok_or(Error::InvalidConfig)?;
+        let digest = |value: &str| {
+            value.len() == 64
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        };
+        if !digest(profile)
+            || !matches!(c.codex_store.as_deref(), Some("file" | "auto" | "keyring"))
+            || !home.is_absolute()
+            || home.to_str().is_none_or(|p| p.contains(char::is_control))
+            || home
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+            || [&c.home, &c.cwd]
+                .iter()
+                .any(|p| p.starts_with(home) || home.starts_with(p))
+            || c.logout
+            || !c.mcp_servers.is_empty()
+            || (!c.probe
+                && (c.account.is_none()
+                    || c.cwd.starts_with(&c.home)
+                    || c.home.starts_with(&c.cwd)))
+            || c.account
+                .as_deref()
+                .is_some_and(|id| !id.strip_prefix("cli:").is_some_and(digest))
+        {
+            return Err(Error::InvalidConfig);
+        }
+    } else if c.codex_home.is_some()
+        || c.codex_store.is_some()
+        || c.account
+            .as_deref()
+            .is_some_and(|id| id.starts_with("cli:"))
+    {
+        return Err(Error::Auth);
     }
     if c.effort.as_deref() == Some("ultra") {
         return Err(Error::Model);
@@ -68,16 +121,25 @@ pub(super) fn args(c: &Config) -> Vec<String> {
         "features.memories=false",
         "allow_login_shell=false",
         "model_provider=\"openai\"",
-        "forced_login_method=\"chatgpt\"",
-        "cli_auth_credentials_store=\"file\"",
         "approval_policy=\"on-request\"",
         "approvals_reviewer=\"user\"",
     ] {
         args.extend(["-c".into(), flag.into()]);
     }
+    // Forced login constraints may cause Codex to invalidate a mismatched
+    // login. Only use such constraints for an app-owned private login.
+    if c.existing_codex.is_none() {
+        args.extend(["-c".into(), "forced_login_method=\"chatgpt\"".into()]);
+        args.extend(["-c".into(), "cli_auth_credentials_store=\"file\"".into()]);
+    } else {
+        args.extend(["-c".into(), "skills.include_instructions=false".into()]);
+        for feature in SHARED_DISABLED {
+            args.extend(["-c".into(), format!("features.{feature}=false")]);
+        }
+    }
     mcp::args(c, &mut args);
-    // ID-only thread/resume inherits the launch profile. Model and effort
-    // are public choices, never put instructions or credentials on argv.
+    // Model and effort are public choices. Never put instructions or
+    // credentials on argv. Saved threads can also require explicit overrides.
     if let Some(model) = &c.model {
         args.extend(["-c".into(), format!("model={}", json!(model))]);
     }
@@ -90,6 +152,42 @@ pub(super) fn args(c: &Config) -> Vec<String> {
     args
 }
 
+// Both reviewed releases retain plugin selection and hook trust records in
+// config/read even when feature execution is disabled. Accept only the
+// inert records the registry admitted. Never inherit handlers or tool policy.
+fn records(value: &Value, allowed: impl Fn(&str, &Value) -> bool) -> bool {
+    value.is_null()
+        || value.as_object().is_some_and(|entries| {
+            entries.values().all(|row| {
+                row.as_object()
+                    .is_some_and(|fields| fields.iter().all(|(key, value)| allowed(key, value)))
+            })
+        })
+}
+
+fn inactive_extensions(v: &Value) -> bool {
+    let plugins = records(&v["plugins"], |key, value| match key {
+        "enabled" | "auto_provision" => value.is_boolean(),
+        "remote_plugin_id" | "release_id" => value.is_string(),
+        _ => false,
+    });
+    let hooks = v["hooks"].is_null()
+        || v["hooks"].as_object().is_some_and(|events| {
+            events.iter().all(|(event, handlers)| {
+                if event == "state" {
+                    records(handlers, |key, value| match key {
+                        "enabled" => value.is_boolean(),
+                        "trusted_hash" | "trusted_content_hash" => value.is_string(),
+                        _ => false,
+                    })
+                } else {
+                    handlers.as_array().is_some_and(Vec::is_empty)
+                }
+            })
+        });
+    plugins && hooks
+}
+
 fn policy(c: &Config, v: &Value) -> Result<()> {
     let blocked = [
         "hooks",
@@ -99,11 +197,40 @@ fn policy(c: &Config, v: &Value) -> Result<()> {
         "multi_agent",
         "multi_agent_v2",
     ];
+    if c.existing_codex.is_some() {
+        let inherited = ["profiles", "model_providers", "apps"];
+        if !v["forced_login_method"].is_null()
+            || !v["forced_chatgpt_workspace_id"].is_null()
+            || !v["profile"].is_null()
+            || !inactive_extensions(v)
+            || v["skills"]["include_instructions"] != false
+            || SHARED_DISABLED.iter().any(|f| v["features"][f] != false)
+            || [
+                "instructions",
+                "model_instructions_file",
+                "developer_instructions",
+                "compact_prompt",
+                "shell",
+                "shell_environment_policy_override",
+                "model_catalog_json",
+            ]
+            .iter()
+            .any(|k| !v[k].is_null())
+            || inherited
+                .iter()
+                .any(|k| !v[k].is_null() && !v[k].as_object().is_some_and(|t| t.is_empty()))
+        {
+            return Err(Error::Policy);
+        }
+    } else if v["forced_login_method"] != "chatgpt" {
+        return Err(Error::Policy);
+    }
     if v["agents"]["enabled"] != false
         || blocked.iter().any(|f| v["features"][f] != false)
         || v["model_provider"] != "openai"
-        || v["forced_login_method"] != "chatgpt"
-        || v["cli_auth_credentials_store"] != "file"
+        // Compare the configured storage policy. In Auto the provider owns
+        // the secure-store choice and fallback. We never resolve it ourselves.
+        || v["cli_auth_credentials_store"] != c.codex_store.as_deref().unwrap_or("file")
         || v["approval_policy"] != "on-request"
         || v["approvals_reviewer"] != "user"
         || !crate::providers::policy::effective(c, v)
@@ -138,6 +265,26 @@ pub(super) fn quota(v: &Value) -> Result<()> {
 }
 
 impl Adapter {
+    pub(super) fn prepare_submission(&mut self) -> Output {
+        // Ready allows the host to durably mark the queued input as sent.
+        // Recheck the CLI owner after opening or resuming the thread, before
+        // accepting any prompt or attachments from the host.
+        if self.config.existing_codex.is_some() {
+            self.phase = Phase::Confirming;
+            self.request(Rpc::Account, json!({"refreshToken":false}))
+        } else {
+            self.ready()
+        }
+    }
+
+    fn ready(&mut self) -> Output {
+        self.phase = Phase::Ready;
+        event(Event::Ready {
+            session: self.session.clone(),
+            model: self.model.clone(),
+        })
+    }
+
     fn authenticated(&mut self) -> Outputs {
         let binding = self.identity.binding()?;
         if self
@@ -147,6 +294,9 @@ impl Adapter {
             .is_some_and(|old| old != &binding)
         {
             return Err(Error::Auth);
+        }
+        if self.phase == Phase::Confirming {
+            return Ok(vec![self.ready()]);
         }
         if self.config.logout {
             self.phase = Phase::LoggingOut;
@@ -163,7 +313,7 @@ impl Adapter {
     pub(super) fn setup(&mut self, rpc: Rpc, v: &Value) -> Outputs {
         let next = match rpc {
             Rpc::Init => {
-                if v["codexHome"] != json!(self.config.home)
+                if v["codexHome"] != json!(profile_home(&self.config))
                     || !text(&v["userAgent"])?
                         .starts_with(&format!("multplx/{} ", self.config.version))
                 {
@@ -186,7 +336,10 @@ impl Adapter {
             }
             Rpc::Requirements => {
                 let r = v.get("requirements").ok_or(Error::Policy)?;
-                if (!r.is_null() && !r.is_object())
+                if (self.config.existing_codex.is_some()
+                    && r.as_object()
+                        .is_some_and(|m| m.values().any(|v| !v.is_null())))
+                    || (!r.is_null() && !r.is_object())
                     || !r["hooks"].is_null()
                     || r["allowedLoginMethods"]
                         .as_array()
@@ -197,7 +350,7 @@ impl Adapter {
                 self.request(Rpc::Account, json!({"refreshToken":false}))
             }
             Rpc::Account if v.get("account") == Some(&Value::Null) && !self.config.logout => {
-                if self.config.usage_only {
+                if self.config.usage_only || self.config.existing_codex.is_some() {
                     return Err(Error::Auth);
                 }
                 self.phase = Phase::SignedOut;
@@ -208,11 +361,14 @@ impl Adapter {
                 return Ok(vec![event(Event::LoggedOut)]);
             }
             Rpc::Account => {
-                self.identity = account::Identity::read(v)?;
+                self.identity = account::Identity::read(v, self.config.existing_codex.clone())?;
                 if !self.identity.needs_session() {
                     return self.authenticated();
                 }
-                self.request(Rpc::Sessions, json!({"refreshWorkspaceMetadata":false}))
+                self.request(
+                    Rpc::Sessions,
+                    json!({"refreshWorkspaceMetadata":self.config.existing_codex.is_some()}),
+                )
             }
             Rpc::Sessions => {
                 self.identity.session(v)?;
@@ -326,6 +482,15 @@ impl Adapter {
                 .map(|e| key(&e["reasoningEffort"]))
                 .filter(|e| !matches!(e,Ok(s) if s=="ultra"))
                 .collect::<Result<Vec<_>>>()?;
+            // Clearing an explicit effort must restore the verified model
+            // default, even when a saved thread remembers an older choice.
+            if self.config.apply_preferences
+                && name == self.model
+                && self.config.effort.is_none()
+                && !efforts.is_empty()
+            {
+                self.config.effort = Some(key(&m["defaultReasoningEffort"])?);
+            }
             if self.models.insert(name, efforts).is_some() {
                 return Err(Error::Model);
             }

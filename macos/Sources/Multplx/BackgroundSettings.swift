@@ -11,7 +11,7 @@ struct BackgroundSettings: View {
 
     var body: some View {
         let status = permission ?? host.background.status
-        let connected = status.allowsConnection && host.isReady && host.snapshot?.service == "background"
+        let connected = status.allowsConnection && host.hasLiveSnapshot && host.snapshot?.service == "background"
         VStack(alignment: .leading, spacing: 0) {
             AstraSettingRow(title: "Keep active work running after Quit",
                             detail: explanation(status, connected: connected)) {
@@ -45,7 +45,7 @@ struct BackgroundSettings: View {
             Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }
         }
         if status.canDisable { Button("Turn off") { change(.disable) } }
-        if !host.isReady && status.allowsConnection {
+        if !host.hasLiveSnapshot && status.allowsConnection {
             Button("Retry Connection") { change(.reconnect) }
         }
         if changing { ProgressView().controlSize(.small) }

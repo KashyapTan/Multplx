@@ -1,12 +1,17 @@
 //! One guarded Claude Code process per turn. Only the host may queue work.
 //! The registry gates real deployments separately from protocol qualification.
+//! The vendor CLI owns sign-in, history and refresh. A shared profile always
+//! requires explicit selection and can never initiate a login or logout.
 use super::common::*;
 use crate::tools::Mcp;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
+mod account;
 mod control;
+mod profile;
+pub(crate) use profile::{check_cli_launch, supports_cli_login, use_cli_profile};
 mod stream;
 
 type Reply = Result<Vec<Output>, Error>;
@@ -15,8 +20,11 @@ type Reply = Result<Vec<Output>, Error>;
 enum Phase {
     #[default]
     New,
+    SigningIn,
     Initializing,
     Checking,
+    Hooks,
+    Usage,
     Ready,
     Sent,
     Running,
@@ -29,6 +37,8 @@ pub struct Adapter {
     phase: Phase,
     session: String,
     model: String,
+    identity: Option<account::Identity>,
+    discovery: Vec<Output>,
     turn: String,
     seen: HashSet<String>,
     interrupt: Option<String>,
@@ -103,9 +113,21 @@ fn event(e: Event) -> Output {
 
 pub fn new(config: &Config) -> Result<Adapter, Error> {
     // Changes to the binary require requalification of the lifecycle wire contract.
-    if config.provider != "claude" || config.version != "2.1.332" || config.bridge.is_some() {
+    if config.provider != "claude"
+        || config.version != "2.1.332"
+        || config.bridge.is_some()
+        || config.logout
+        || !config.mcp_servers.is_empty()
+        || config.codex_home.is_some()
+        || config.existing_codex.is_some()
+        || config.cursor_home.is_some()
+        || config.usage_only && (!config.probe || config.account.is_none())
+        || config.private_login
+            && (!config.probe || config.claude_home.is_some() || config.usage_only)
+    {
         return Err(Error::Unsupported);
     }
+    check_cli_launch(config)?;
     if config.probe && config.resume.is_some() {
         return Err(Error::Resume);
     }
@@ -139,13 +161,9 @@ pub fn new(config: &Config) -> Result<Adapter, Error> {
 impl AdapterProtocol for Adapter {
     fn args(&self) -> Vec<String> {
         let file_tools = self.file_tools().join(",");
-        let settings = json!({"permissions":{
-            "ask": self.required_asks(),
-            "blockReadsOutsideWorkingDirectories":true,
-            "blockWritesOutsideWorkingDirectories":true
-        }})
-        .to_string();
+        let settings = self.launch_settings().to_string();
         let mut args = vec![
+            "--safe-mode",
             "-p",
             "--input-format",
             "stream-json",
@@ -189,7 +207,59 @@ impl AdapterProtocol for Adapter {
         args.into_iter().map(str::to_owned).collect()
     }
 
+    fn status_args(&self) -> Option<Vec<String>> {
+        Some(
+            [
+                "--safe-mode",
+                "--setting-sources",
+                "",
+                "auth",
+                "status",
+                "--json",
+            ]
+            .map(String::from)
+            .into(),
+        )
+    }
+
+    fn status(&mut self, code: i32, v: Value) -> Result<(), Error> {
+        if !matches!(self.phase, Phase::New | Phase::SigningIn) || self.identity.is_some() {
+            return Err(Error::Stale);
+        }
+        let allow_login = self.phase == Phase::New;
+        self.phase = Phase::Finished;
+        match account::Identity::read(&self.config, code, &v)? {
+            None if allow_login => self.phase = Phase::SigningIn,
+            None => return Err(Error::Auth),
+            Some(identity) => {
+                self.identity = Some(identity);
+                self.phase = Phase::New;
+            }
+        }
+        Ok(())
+    }
+
+    fn login_args(&self) -> Option<Vec<String>> {
+        // Use the native browser flow. The host never collects a URL or code.
+        (self.phase == Phase::SigningIn).then(|| {
+            [
+                "--safe-mode",
+                "--setting-sources",
+                "",
+                "auth",
+                "login",
+                "--claudeai",
+            ]
+            .map(String::from)
+            .into()
+        })
+    }
+
     fn env(&self) -> Vec<(String, String)> {
+        if self.config.claude_home.is_some() {
+            // Setting CLAUDE_CONFIG_DIR even to ~/.claude selects another macOS login.
+            return vec![];
+        }
         vec![(
             "CLAUDE_CONFIG_DIR".into(),
             self.config.home.to_string_lossy().into_owned(),
@@ -199,17 +269,19 @@ impl AdapterProtocol for Adapter {
     fn handle(&mut self, input: Input) -> Reply {
         match input {
             Input::Open if self.phase == Phase::New => {
+                if self.identity.is_none() {
+                    return Err(Error::Auth);
+                }
                 self.phase = Phase::Initializing;
-                let servers: Vec<&str> = if !self.config.probe && !self.config.tools.is_empty() {
-                    vec!["multplx"]
-                } else {
-                    vec![]
-                };
-                Ok(vec![rpc(
-                    "init",
-                    json!({"subtype":"initialize","sdkMcpServers":servers,
-                    "appendSystemPrompt":self.config.instructions}),
-                )])
+                // A probe carries no project prompt, tool definitions or session to resume.
+                let mut init = json!({"subtype":"initialize","sdkMcpServers":[]});
+                if !self.config.probe {
+                    if !self.config.tools.is_empty() {
+                        init["sdkMcpServers"] = json!(["multplx"]);
+                    }
+                    init["appendSystemPrompt"] = json!(self.config.instructions);
+                }
+                Ok(vec![rpc("init", init)])
             }
             Input::Login | Input::CancelLogin => {
                 Ok(vec![event(Event::Blocked(Error::Unsupported))])
@@ -259,8 +331,20 @@ impl AdapterProtocol for Adapter {
             }
             Input::Decide { id, allow } => self.decision(id, allow),
             Input::ToolResult { id, result, error } => self.tool_result(id, result, error),
-            Input::Frame(frame) if !matches!(self.phase, Phase::New | Phase::Finished) => {
-                self.frame(frame)
+            Input::Frame(frame)
+                if !matches!(self.phase, Phase::New | Phase::SigningIn | Phase::Finished) =>
+            {
+                let result = self.frame(frame);
+                if result.is_err()
+                    && matches!(
+                        self.phase,
+                        Phase::Initializing | Phase::Checking | Phase::Hooks | Phase::Usage
+                    )
+                {
+                    self.discovery.clear();
+                    self.phase = Phase::Finished;
+                }
+                result
             }
             _ => Err(Error::Stale),
         }
@@ -268,6 +352,19 @@ impl AdapterProtocol for Adapter {
 }
 
 impl Adapter {
+    fn launch_settings(&self) -> Value {
+        json!({
+            "autoMemoryEnabled":false,
+            "disableAllHooks":true,
+            "disableClaudeAiConnectors":true,
+            "permissions":{
+                "ask": self.required_asks(),
+                "blockReadsOutsideWorkingDirectories":true,
+                "blockWritesOutsideWorkingDirectories":true
+            }
+        })
+    }
+
     fn file_tools(&self) -> &'static [&'static str] {
         if self.config.probe {
             &[]
@@ -311,38 +408,9 @@ impl Adapter {
         if r["current_permission_mode"] != "default" {
             return Err(Error::Policy);
         }
-        let account = &r["account"];
-        if account["apiProvider"] != "firstParty"
-            || (!account["apiKeySource"].is_null() && account["apiKeySource"] != "none")
-        {
-            return Err(Error::Billing);
-        }
-        if account["tokenSource"] == "none" {
-            return Ok(vec![event(Event::SignedOut)]);
-        }
-        // The CLI owns sign-in. Never infer the account from a directory, token or model list.
-        if account["tokenSource"] != "claude.ai" {
-            return Err(Error::Auth);
-        }
-        let mut h = Sha256::new();
-        h.update(b"claude\0firstParty\0claude.ai");
-        for key in ["email", "organization", "subscriptionType"] {
-            let v = account[key]
-                .as_str()
-                .filter(|v| !v.trim().is_empty() && !v.chars().any(char::is_control))
-                .ok_or(Error::Auth)?;
-            h.update([0]);
-            h.update(v.as_bytes());
-        }
-        let binding = format!("{:x}", h.finalize());
-        if self
-            .config
-            .account
-            .as_ref()
-            .is_some_and(|expected| *expected != binding)
-        {
-            return Err(Error::Auth);
-        }
+        let identity = self.identity.as_ref().ok_or(Error::Auth)?;
+        identity.confirm(&r["account"])?;
+        let binding = identity.binding.clone();
         let mut models = Vec::new();
         let mut levels = Vec::new();
         for m in r["models"].as_array().ok_or(Error::Model)? {
@@ -380,47 +448,93 @@ impl Adapter {
         if models.is_empty() || (!self.config.probe && !models.contains(&self.model)) {
             return Err(Error::Model);
         }
-        let mut out = vec![event(Event::Account(binding)), event(Event::Models(models))];
-        out.extend(levels);
-        if self.config.probe {
-            self.phase = Phase::Finished;
-            out.push(event(Event::Probed));
-        } else {
-            self.phase = Phase::Checking;
-            out.push(rpc("settings", json!({"subtype":"get_settings"})));
+        if !r["capabilities"]
+            .as_array()
+            .is_some_and(|values| values.iter().any(|v| v == "get_usage_detached_v1"))
+        {
+            return Err(Error::Unsupported);
         }
-        Ok(out)
+        // Defer all account and model publication until the same process has
+        // proved the effective policy and subscription state.
+        self.discovery = vec![event(Event::Account(binding)), event(Event::Models(models))];
+        self.discovery.extend(levels);
+        self.phase = Phase::Checking;
+        Ok(vec![rpc("settings", json!({"subtype":"get_settings"}))])
     }
 
     fn settings(&mut self, r: &Value) -> Reply {
         let applied = &r["applied"];
-        if applied["model"] != self.model
-            || self
-                .config
-                .effort
-                .as_ref()
-                .is_some_and(|e| applied["effort"] != *e)
+        if !self.config.probe
+            && (applied["model"] != self.model
+                || self
+                    .config
+                    .effort
+                    .as_ref()
+                    .is_some_and(|e| applied["effort"] != *e))
         {
             return Err(Error::Model);
         }
-        let permissions = &r["effective"]["permissions"];
-        let ask = permissions["ask"].as_array().ok_or(Error::Policy)?;
+        let expected = self.launch_settings();
         if applied["outsideFileToolReadsBlocked"] != true
             || applied["outsideFileToolWritesBlocked"] != true
-            || !self
-                .required_asks()
-                .iter()
-                .all(|key| ask.iter().any(|v| v == key))
-            || permissions["additionalDirectories"]
-                .as_array()
-                .is_some_and(|dirs| !dirs.is_empty())
+            || r["effective"] != expected
+            || r["sources"] != json!([{"source":"flagSettings","settings":expected}])
         {
             return Err(Error::Policy);
         }
-        self.phase = Phase::Ready;
-        Ok(vec![event(Event::Ready {
-            session: self.session.clone(),
-            model: self.model.clone(),
-        })])
+        self.phase = Phase::Hooks;
+        Ok(vec![rpc("hooks", json!({"subtype":"get_hooks_listing"}))])
+    }
+
+    fn hooks(&mut self, r: &Value) -> Reply {
+        // Safe mode alone does not rule out managed hooks or forced plugins.
+        if r["safeMode"]["managedHooksStillApply"] != false
+            || r["policy"]["allDisabled"] != true
+            || r["policy"]["policyHookCount"] != 0
+            || r["hooks"] != json!([])
+            || r["events"] != json!([])
+        {
+            return Err(Error::Policy);
+        }
+        self.phase = Phase::Usage;
+        // Without skip_behaviors, the CLI scans other recent transcripts.
+        Ok(vec![rpc(
+            "usage",
+            json!({"subtype":"get_usage","skip_behaviors":true}),
+        )])
+    }
+
+    fn usage(&mut self, r: &Value) -> Reply {
+        // This is a current observation, not a spending limit. Recheck on
+        // every process before any turn can be submitted.
+        let identity = self.identity.as_ref().ok_or(Error::Auth)?;
+        if r["subscription_type"] != identity.plan
+            || r["rate_limits_available"] != true
+            || r["rate_limits"]["extra_usage"]["is_enabled"] != false
+            || r.get("behaviors") != Some(&Value::Null)
+        {
+            return Err(Error::Billing);
+        }
+        let mut out = std::mem::take(&mut self.discovery);
+        if self.config.probe {
+            if !self.config.usage_only {
+                out.push(event(Event::AccountDisplay(identity.display())));
+            }
+            if let Some(sample) = identity.usage(&r["rate_limits"]) {
+                out.push(event(sample));
+            } else if self.config.usage_only {
+                // No window sample does not mean the user reached a limit.
+                return Err(Error::Protocol);
+            }
+            self.phase = Phase::Finished;
+            out.push(event(Event::Probed));
+        } else {
+            self.phase = Phase::Ready;
+            out.push(event(Event::Ready {
+                session: self.session.clone(),
+                model: self.model.clone(),
+            }));
+        }
+        Ok(out)
     }
 }

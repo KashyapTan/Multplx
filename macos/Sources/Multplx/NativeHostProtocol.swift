@@ -59,11 +59,13 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
     @NativeList var providers: [NativeProviderInfo] = []
     @NativeList var projects: [NativeProject] = []
     @NativeList var groups: [NativeProjectGroup] = []
+    var inboxCounts: NativeEventCounts?
 
     enum CodingKeys: String, CodingKey {
         case ownerID = "owner_id", homeID = "home_id", cursor, service
         case readOnly = "read_only", observedAtMs = "observed_at_ms"
         case agents, questions, evidence, providers, projects, groups
+        case inboxCounts = "inbox_counts"
     }
 
     var main: NativeAgent? { agents.first { $0.target.taskID == "main" } }
@@ -71,6 +73,7 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
     func validate() throws {
         guard !ownerID.isEmpty, !homeID.isEmpty,
               Set(agents.map(\.target.conversationID)).count == agents.count,
+              Set(providers.map(\.id)).count == providers.count,
               agents.filter({ $0.target.taskID == "main" }).count <= 1,
               agents.allSatisfy({ !$0.target.ownerID.isEmpty && !$0.target.homeID.isEmpty
                 && ($0.target.taskID != "main" || ($0.target.homeID == homeID && $0.target.ownerID == ownerID))
@@ -92,13 +95,24 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
     @NativeFlag var archived: Bool = false
     @NativeFlag var historyTruncated: Bool = false
     var hasPendingEffects: Bool?
+    var preferences: NativePreferences?
 
     enum CodingKeys: String, CodingKey {
-        case target, name, role, provider, state, queue, messages, reason, usage, paused, archived
+        case target, name, role, provider, state, queue, messages, reason, usage, paused, archived, preferences
         case historyTruncated = "history_truncated", hasPendingEffects = "has_pending_effects"
         case parentID = "parent_id", projectID = "project_id"
         case requestedModel = "requested_model", actualModel = "actual_model"
     }
+}
+
+struct NativePreferences: Codable, Equatable, Sendable {
+    var model, effort: String?
+    let permission: String
+    let permissions: [String]
+    let editable: Bool
+    let revision: UInt64
+    var reason: String?
+    var providers: [String]?
 }
 
 struct NativeQueueItem: Codable, Equatable, Sendable, Identifiable {
@@ -130,6 +144,7 @@ struct NativeQuestion: Codable, Equatable, Sendable, Identifiable {
     let id: String
     let target: NativeTarget
     let kind, text, status: String
+    @NativeList var choices: [String] = []
 }
 
 struct NativeEvidence: Codable, Equatable, Sendable, Identifiable {
@@ -163,11 +178,20 @@ struct NativeProviderInfo: Codable, Equatable, Sendable, Identifiable {
     let id, state: String
     @NativeList var models: [String] = []
     var reason, loginURL, account, version, connectID, accountDisplay: String?
+    var authSource: String?
+    var supportsCLILogin = false
+    var supportsPrivateLogin = false
+    var requiresPlanConsent = false
+    var planApproved = false
+    var roles: [String]?
     var usage: NativeAccountUsage?
     var efforts: [String: [String]] = [:]
     enum CodingKeys: String, CodingKey {
         case id, state, models, reason, account, version, efforts, usage
         case loginURL = "login_url", connectID = "connect_id", accountDisplay = "account_display"
+        case authSource = "auth_source", supportsCLILogin = "supports_cli_login"
+        case requiresPlanConsent = "requires_plan_consent", planApproved = "plan_approved"
+        case supportsPrivateLogin = "supports_private_login", roles
     }
 }
 
@@ -179,6 +203,12 @@ extension NativeProviderInfo {
         reason = try fields.decodeIfPresent(String.self, forKey: .reason)
         account = try fields.decodeIfPresent(String.self, forKey: .account)
         accountDisplay = try fields.decodeIfPresent(String.self, forKey: .accountDisplay)
+        authSource = try fields.decodeIfPresent(String.self, forKey: .authSource)
+        supportsCLILogin = try fields.decodeIfPresent(Bool.self, forKey: .supportsCLILogin) ?? false
+        supportsPrivateLogin = try fields.decodeIfPresent(Bool.self, forKey: .supportsPrivateLogin) ?? false
+        requiresPlanConsent = try fields.decodeIfPresent(Bool.self, forKey: .requiresPlanConsent) ?? false
+        planApproved = try fields.decodeIfPresent(Bool.self, forKey: .planApproved) ?? false
+        roles = try fields.decodeIfPresent([String].self, forKey: .roles)
         usage = try fields.decodeIfPresent(NativeAccountUsage.self, forKey: .usage)
         version = try fields.decodeIfPresent(String.self, forKey: .version)
         connectID = try fields.decodeIfPresent(String.self, forKey: .connectID)
@@ -194,6 +224,12 @@ extension NativeProviderInfo {
         try fields.encode(state, forKey: .state)
         try fields.encodeIfPresent(reason, forKey: .reason)
         try fields.encodeIfPresent(account, forKey: .account)
+        try fields.encodeIfPresent(authSource, forKey: .authSource)
+        if supportsCLILogin { try fields.encode(true, forKey: .supportsCLILogin) }
+        if supportsPrivateLogin { try fields.encode(true, forKey: .supportsPrivateLogin) }
+        if requiresPlanConsent { try fields.encode(true, forKey: .requiresPlanConsent) }
+        if planApproved { try fields.encode(true, forKey: .planApproved) }
+        try fields.encodeIfPresent(roles, forKey: .roles)
         try fields.encodeIfPresent(version, forKey: .version)
         try fields.encode(models, forKey: .models)
         try fields.encode(efforts, forKey: .efforts)

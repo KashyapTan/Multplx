@@ -255,6 +255,34 @@ fn cancel_before_login_response_and_deny_stale_or_untrusted_url() {
 }
 
 #[test]
+fn routing_ready_after_login_is_same_owner_metadata_only() {
+    let ready = json!({"authMode":"chatgpt","planType":"plus","reason":"workspaceRoutingReady"});
+    let mut p = Peer::new(config());
+    p.until("model/list");
+    let events = p.events.clone();
+    p.notify("account/updated", ready.clone()).unwrap();
+    assert!(p.events == events);
+    assert_eq!(p.method(), "model/list");
+    p.until("thread/start");
+    p.result(defaults("thread/start", true)).unwrap();
+    p.notify("account/updated", ready.clone()).unwrap();
+    p.apply(start()).unwrap();
+    assert_eq!(p.method(), "turn/start");
+    for (key, value) in [
+        ("reason", json!("unknown")),
+        ("reason", Value::Null),
+        ("authMode", json!("apikey")),
+        ("authMode", Value::Null),
+        ("userId", json!("different")),
+    ] {
+        let mut p = Peer::active();
+        let mut changed = ready.clone();
+        changed[key] = value;
+        assert_eq!(p.notify("account/updated", changed), Err(Error::Auth));
+    }
+}
+
+#[test]
 fn fail_closed_on_policy_auth_model_and_binding_mismatch() {
     for (method, pointer, bad, expected) in [
         (
@@ -802,6 +830,7 @@ fn readonly_policy_preserves_account_default_and_does_not_expand_access() {
     ])));
     p.until("thread/start");
     let mut opened = defaults("thread/start", true);
+    opened["reasoningEffort"] = json!("high");
     opened["sandbox"] = json!({"type":"readOnly","networkAccess":false});
     opened["activePermissionProfile"]["id"] = json!("multplx-read-only");
     p.result(opened).unwrap();
@@ -1218,3 +1247,155 @@ fn file_approval_rejects_missing_malformed_external_and_mismatched_items() {
 
 #[path = "codex_protocol/mcp.rs"]
 mod mcp;
+
+#[path = "codex_protocol/existing.rs"]
+mod existing;
+
+#[test]
+fn requested_effort_cannot_be_dropped_or_changed_before_ready() {
+    for effort in [Value::Null, json!("medium")] {
+        let mut c = config();
+        c.effort = Some("high".into());
+        let mut p = Peer::new(c);
+        p.until("thread/start");
+        assert_eq!(
+            p.current()["params"]["config"]["model_reasoning_effort"],
+            "high"
+        );
+        let mut opened = defaults("thread/start", true);
+        opened["reasoningEffort"] = effort;
+        assert_eq!(p.result(opened), Err(Error::Model));
+        assert!(!p.events.iter().any(|e| matches!(e, Event::Ready { .. })));
+    }
+}
+
+#[test]
+fn reviewed_resume_requires_the_original_account_and_an_advertised_default() {
+    let mut first = Peer::new(config());
+    first.until("thread/start");
+    let Event::Account(bound) = &first.events[0] else {
+        panic!()
+    };
+    let mut c = config();
+    c.account = Some(bound.clone());
+    c.resume = Some("thread".into());
+    c.model = Some("fixture".into());
+    c.apply_preferences = true;
+    let mut wrong = Peer::new(c.clone());
+    wrong.until("account/read");
+    let mut identity = auth();
+    identity["workspaceRouting"]["chatgptAccountId"] = json!("other");
+    assert_eq!(wrong.result(identity), Err(Error::Auth));
+    assert!(wrong.sent.iter().all(|m| m["method"] != "thread/resume"));
+    for choice in [Value::Null, json!("ultra"), json!("absent")] {
+        let mut p = Peer::new(c.clone());
+        p.until("model/list");
+        let mut catalog = defaults("model/list", false);
+        catalog["data"][0]["defaultReasoningEffort"] = choice;
+        assert!(p.result(catalog).is_err());
+        assert!(p.sent.iter().all(|m| m["method"] != "thread/resume"));
+    }
+}
+
+#[test]
+fn cancellation_requires_matching_acknowledgement_decline_and_interruption() {
+    for case in [
+        "confirmed",
+        "other-request",
+        "missing-ack",
+        "other-item",
+        "ran",
+        "stop",
+        "allow",
+        "failed",
+        "completed",
+        "unsettled",
+    ] {
+        let mut p = Peer::active();
+        let mut command = json!({"threadId":"thread","turnId":"t","item":{"id":"cmd",
+            "type":"commandExecution","status":"inProgress"}});
+        if case == "confirmed" {
+            // An earlier one-time approval must have no bearing on the
+            // independently scoped denial or the final interruption.
+            let mut prior = command.clone();
+            prior["item"]["id"] = json!("first");
+            p.notify("item/started", prior.clone()).unwrap();
+            p.apply(request(json!(5), "item/commandExecution/requestApproval",
+                json!({"command":"echo first","itemId":"first","cwd":"/checkout","availableDecisions":["accept","cancel"]}))).unwrap();
+            p.apply(Input::Decide {
+                id: "n5".into(),
+                allow: true,
+            })
+            .unwrap();
+            assert_eq!(p.current()["result"]["decision"], "accept");
+            p.notify(
+                "serverRequest/resolved",
+                json!({"threadId":"thread","requestId":5}),
+            )
+            .unwrap();
+            prior["item"]["status"] = json!("completed");
+            prior["item"]["exitCode"] = json!(0);
+            p.notify("item/completed", prior).unwrap();
+        }
+        if case == "other-item" {
+            command["item"]["id"] = json!("another");
+        }
+        p.notify("item/started", command.clone()).unwrap();
+        p.apply(approval()).unwrap();
+        p.apply(Input::Decide {
+            id: "n0".into(),
+            allow: case == "allow",
+        })
+        .unwrap();
+        assert_eq!(
+            p.current()["result"]["decision"],
+            if case == "allow" { "accept" } else { "cancel" }
+        );
+        if case != "missing-ack" {
+            p.notify(
+                "serverRequest/resolved",
+                json!({"threadId":"thread","requestId":if case == "other-request" {1} else {0}}),
+            )
+            .unwrap();
+        }
+        if case == "stop" {
+            p.apply(stop()).unwrap();
+            p.result(json!({})).unwrap();
+        }
+        command["item"]["status"] = json!("declined");
+        if case == "ran" {
+            command["item"]["exitCode"] = json!(0);
+        }
+        p.notify("item/completed", command).unwrap();
+        let status = match case {
+            "completed" | "failed" => case,
+            _ => "interrupted",
+        };
+        p.notify(
+            "turn/completed",
+            json!({"threadId":"thread","turn":{"id":"t","status":status}}),
+        )
+        .unwrap();
+        p.until("thread/backgroundTerminals/list");
+        assert!(!p.events.iter().any(|e| matches!(e, Event::Ended { .. })));
+        if case == "unsettled" {
+            assert!(p.result(json!({"data":[{"id":"unknown"}]})).is_err());
+            continue;
+        }
+        p.result(empty()).unwrap();
+        let expected = match case {
+            "confirmed" => End::PermissionDenied,
+            "completed" => End::Completed,
+            "failed" => End::Failed,
+            _ => End::Interrupted,
+        };
+        assert_eq!(
+            p.events.last(),
+            Some(&Event::Ended {
+                turn: "t".into(),
+                status: expected
+            }),
+            "{case}"
+        );
+    }
+}

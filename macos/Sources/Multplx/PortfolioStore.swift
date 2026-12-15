@@ -12,7 +12,8 @@ import Observation
 
     var error: String? { projectionError ?? host?.problem?.message }
     var isStale: Bool { projectionError != nil || host?.isReady == false }
-    var showsStaleWarning: Bool { isStale && snapshot != nil }
+    var hasLiveProjection: Bool { projectionError == nil && host?.hasLiveSnapshot != false }
+    var showsStaleWarning: Bool { !hasLiveProjection && snapshot != nil }
     var observationAge: TimeInterval? { snapshot?.generatedAt.map { max(0, -$0.timeIntervalSinceNow) } }
 
     init(preview: Bool = false, host: NativeHostStore? = nil) {
@@ -24,7 +25,9 @@ import Observation
     private func apply(_ current: NativeHostSnapshot) {
         guard let host else { return }
         do {
-            let updated = try PortfolioSnapshot(native: current, home: host.home)
+            var updated = try PortfolioSnapshot(native: current, home: host.home)
+            let ids = updated.tasks.map(\.id) + updated.nativeChildren.map(\.id)
+            updated.orbitIndices = OrbitDeck.assign(ids, home: updated.home, defaults: .standard)
             projectionError = nil
             snapshot = updated
             onSnapshot?(updated)

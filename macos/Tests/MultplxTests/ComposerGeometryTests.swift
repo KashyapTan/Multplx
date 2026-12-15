@@ -15,7 +15,7 @@ struct ComposerGeometryTests {
 
         let host = NSHostingView(rootView: MessageComposer(
             placeholder: "Message the orchestrator", editorID: "chat-composer", focusOnAppear: true,
-            layout: .primary, retainedDraft: draft
+            retainedDraft: draft
         ) { _, _ in Issue.record("Unexpected submission") }.chatConversationColumn())
         window.contentView = host
         host.frame = bounds
@@ -46,7 +46,11 @@ struct ComposerGeometryTests {
             #expect(abs(container.containerSize.width - clip.bounds.width) < 1)
         }
         try await check("open")
-        #expect(abs(scroll.frame.width - 702) < 1)
+        // Both controls align with the field within one 44-point row.
+        let column = ChatReadingWidth.comfortable.maximum
+        #expect(abs(scroll.frame.width - (column - 2 * (8 + 28 + 6))) < 1)
+        #expect(abs(scroll.frame.height - 28) < 1)
+        #expect(editor.font?.pointSize == 13)
         // Recreate the stale document width reported by XCTest on first launch.
         editor.setFrameSize(NSSize(width: scroll.contentView.bounds.width + 180, height: editor.frame.height))
         try await check("oversized document proposal")

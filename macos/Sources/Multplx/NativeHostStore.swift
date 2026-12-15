@@ -15,9 +15,38 @@ import HostBridge
     private var revalidating = false
     private let cache: NativeHostCache?
     @ObservationIgnored private var generation = UUID()
+    @ObservationIgnored private var pendingConnection: ConnectionCheck?
     @ObservationIgnored private var refreshing: Task<Void, Never>?
     @ObservationIgnored private var observers: [(NativeHostSnapshot) -> Void] = []
     @ObservationIgnored private let transport: any NativeHostTransport
+    @ObservationIgnored private var eventListeners: [UUID: AsyncStream<Void>.Continuation] = [:]
+    @ObservationIgnored private var scopedEvents: [NativeTarget: NativeEventFeed] = [:]
+    @ObservationIgnored private(set) lazy var events = NativeEventFeed(host: self)
+
+    func events(for target: NativeTarget) -> NativeEventFeed {
+        if let feed = scopedEvents[target] { return feed }
+        // The modal owns the lifetime of its subscription. Do not accumulate
+        // entire conversations when opening many agents in sequence.
+        scopedEvents = scopedEvents.filter { $0.value.following }
+        let feed = NativeEventFeed(host: self, target: target)
+        scopedEvents[target] = feed
+        return feed
+    }
+
+    func eventChanges(_ token: UUID) -> AsyncStream<Void> {
+        let (changes, listener) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        eventListeners[token] = listener
+        listener.yield(())
+        return changes
+    }
+
+    func stopEventChanges(_ token: UUID) {
+        eventListeners.removeValue(forKey: token)?.finish()
+    }
+
+    private func signalEventFeeds() {
+        for listener in eventListeners.values { listener.yield(()) }
+    }
 
     #if canImport(HostBridge)
     let background: BackgroundHost
@@ -120,10 +149,17 @@ import HostBridge
     }
     #endif
 
-    var isReady: Bool {
+    /// The last accepted projection remains displayable while a newer cursor
+    /// is in flight. This is a presentation hint only, never permission to act.
+    var hasLiveSnapshot: Bool {
         guard let snapshot, connected, !draining, !revalidating, problem == nil,
-              snapshot.cursor >= expectedCursor, !snapshot.readOnly, snapshot.main != nil else { return false }
+              !snapshot.readOnly, snapshot.main != nil else { return false }
         return snapshot.service == "foreground" || snapshot.service == "background"
+    }
+
+    var isReady: Bool {
+        guard hasLiveSnapshot, let snapshot else { return false }
+        return snapshot.cursor >= expectedCursor
     }
 
     func addObserver(_ observer: @escaping (NativeHostSnapshot) -> Void) {
@@ -176,12 +212,66 @@ import HostBridge
                 throw NativeHostError.stale
             }
         }
+        try validateConnection(current)
+        let changed = !connected || revalidating || snapshot?.ownerID != current.ownerID
+            || snapshot?.cursor != current.cursor
         self.snapshot = current
         revalidating = false
         problem = nil
         connected = true
         for observer in observers { observer(current) }
+        if changed { signalEventFeeds() }
         if let cache { Task { await cache.save(current) } }
+    }
+
+    private struct ConnectionCheck {
+        let id, provider, homeID: String
+        let source: ProviderSignIn
+        let account: String?
+        let explicitSource: Bool
+    }
+
+    /// A connect receipt only starts a probe. Hold its reviewed source and
+    /// prior account until a terminal snapshot, including across pipe resets.
+    func connect(_ provider: NativeProviderInfo, target: NativeTarget, source: ProviderSignIn,
+                 priorAccount: String?, id: String) async throws -> NativeReceipt {
+        struct Payload: Encodable, Sendable {
+            let target: NativeTarget
+            let provider: String
+            let authSource: String?
+        }
+        guard isReady, snapshot?.main?.target == target,
+              snapshot?.providers.first(where: { $0.id == provider.id }) == provider,
+              pendingConnection == nil, provider.allows(source) else { throw NativeHostError.stale }
+        pendingConnection = ConnectionCheck(id: id, provider: provider.id, homeID: target.homeID, source: source,
+                                            account: priorAccount, explicitSource: provider.explicitSource)
+        let payload = Payload(target: target, provider: provider.id, authSource: provider.explicitSource ? source.rawValue : nil)
+        do {
+            let receipt: NativeReceipt = try await request("connect", payload, id: id)
+            if let problem { throw problem }
+            return receipt
+        } catch {
+            if isReady && pendingConnection?.id == id { pendingConnection = nil }
+            throw error
+        }
+    }
+
+    private func validateConnection(_ current: NativeHostSnapshot) throws {
+        guard let check = pendingConnection, check.homeID == current.homeID,
+              let value = current.providers.first(where: { $0.id == check.provider }) else { return }
+        switch value.state {
+        case "connected":
+            guard value.accountSource == check.source,
+                  !check.explicitSource || value.authSource != nil,
+                  value.allows(check.source),
+                  check.account == nil || check.account == value.account else {
+                throw NativeHostError(code: "account_changed",
+                                      message: "The account or sign-in method changed. Check the workspace before continuing.")
+            }
+            pendingConnection = nil
+        case "signed_out", "failed", "installed": pendingConnection = nil
+        default: break
+        }
     }
 
     func request<Payload: Encodable & Sendable, Reply: Decodable & Sendable>(
@@ -189,7 +279,8 @@ import HostBridge
     ) async throws -> Reply {
         try Task.checkCancellation()
         let data = try NativeRequest(id: id, operation: operation, payload: payload).bytes()
-        let reading = operation == "read_evidence" || operation == "read_work"
+        let eventRead = operation == "read_events"
+        let reading = eventRead || operation == "read_evidence" || operation == "read_work"
         guard let current = snapshot, isReady || (reading && connected && problem == nil),
               let target = try? JSONDecoder().decode(NativeTargetPayload.self, from: data).target,
               target.ownerID == current.ownerID,
@@ -207,11 +298,14 @@ import HostBridge
         }
         let frame: NativeFrame
         let response: Data
+        let session = generation
         do {
             (frame, response) = try await exchange(data, id: id)
         } catch {
+            guard generation == session else { throw NativeHostError.disconnected }
             if shutdown { draining = false }
-            invalidate(error)
+            // A dismissed read may be cancelled before it reaches the pipe.
+            if !(reading && error is CancellationError) { invalidate(error) }
             throw error
         }
         if frame.type == "error", let code = frame.code, let message = frame.message {
@@ -220,7 +314,8 @@ import HostBridge
             throw NativeHostError(code: code, message: message, retryable: frame.retryable ?? false)
         }
         let settingsRead = ["settings", "update"].contains(operation) && frame.type == "settings"
-        guard settingsRead || frame.type == (reading ? "artifact" : "receipt"),
+        let expectedType = eventRead ? "events" : (reading ? "artifact" : "receipt")
+        guard settingsRead || frame.type == expectedType,
               frame.type != "receipt" || frame.cursor != nil,
               let value = try? JSONDecoder().decode(Reply.self, from: response) else {
             if shutdown { draining = false }
@@ -267,5 +362,6 @@ import HostBridge
         connected = false
         expectedCursor = 0
         problem = error as? NativeHostError ?? .disconnected
+        signalEventFeeds()
     }
 }

@@ -6,7 +6,6 @@ extension Workspace {
     func useSkillInChat(name: String, invocation: String, expected: NativeTarget) throws {
         try chat.prepareSkill(name: name, invocation: invocation, expected: expected)
         showPrimaryChat()
-        sheet = nil
     }
 }
 

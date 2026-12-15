@@ -75,10 +75,14 @@ struct CompanionShellTests {
         #expect(two.terminal.accessibilityLabel() == "Shell 2")
         #expect(one.terminal.accessibilityValue() == nil)
         #expect(!one.terminal.acceptsInput)
+        #expect(!one.terminal.isSelected())
+        #expect(two.terminal.isSelected())
         #expect(one.clipboardRead(source: one.terminal) == nil)
         tabs.select(one.id)
         tabs.select(UUID())
         #expect(tabs.current === one)
+        #expect(one.terminal.isSelected())
+        #expect(!two.terminal.isSelected())
         tabs.close(one) { _ in false }
         #expect(tabs.sessions.count == 2)
         #expect(!one.process.closed)
@@ -247,5 +251,102 @@ private final class ShellEvent {
         var iterator = stream.stream.makeAsyncIterator()
         let signaled = await iterator.next() != nil
         try #require(signaled, "Timed out waiting for \(name)")
+    }
+}
+
+/// Pretend this test-only window has keyboard focus. Never order it on screen
+/// or post events to the shared application or another program.
+@MainActor private final class OffscreenTerminalWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
+}
+
+extension CompanionShellTests {
+    @Test func terminalShortcutRetainsFocusBoundaryAndForegroundJob() async throws {
+        _ = NSApplication.shared
+        let home = try folder()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let tools = CompanionToolsState(homeDirectory: home)
+        defer { tools.shells.shutdown() }
+        tools.open(.browser)
+        tools.open(.github)
+        #expect(tools.shells.current == nil)
+        tools.open(.terminal)
+        let tab = try #require(tools.shells.current)
+        let window = OffscreenTerminalWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 400),
+                                             styleMask: [.borderless], backing: .buffered, defer: true)
+        defer { window.contentView = nil }
+        func focus() throws {
+            window.contentView = tab.terminal
+            try #require(window.makeFirstResponder(tab.terminal))
+            try #require(!window.isVisible)
+            try #require(tab.terminal.acceptsInput)
+        }
+        func control(_ letter: String) throws {
+            let event = try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: .control, timestamp: 0,
+                windowNumber: 0, context: nil, characters: letter == "z" ? "\u{1a}" : "\u{03}",
+                charactersIgnoringModifiers: letter, isARepeat: false, keyCode: letter == "z" ? 6 : 8
+            ))
+            tab.terminal.keyDown(with: event)
+        }
+        var text = ""
+        let output = tab.process.output
+        let ended = tab.process.ended
+        let finished = ShellEvent("Shell exited")
+        tab.process.ended = { status in ended?(status); finished.fulfill() }
+        func observe(_ marker: String) -> ShellEvent {
+            let event = ShellEvent(marker)
+            text = ""
+            tab.process.output = { bytes in
+                output?(bytes)
+                text += String(decoding: bytes, as: UTF8.self)
+                if text.contains(marker) { event.fulfill() }
+            }
+            return event
+        }
+
+        try focus()
+        let started = observe("-\(tab.process.pid)")
+        tab.terminal.send(txt: "PS1=\"prompt-$$>\"; /bin/zsh -dfc 'print busy-$$-$PPID; exec /bin/sleep 15'\r")
+        try await started.wait()
+        let match = try #require(text.range(of: #"busy-[0-9]+-"#, options: .regularExpression))
+        let job = try #require(Int32(text[match].dropFirst(5).dropLast()))
+        try #require(getsid(job) == tab.process.pid)
+
+        tools.visible = false
+        TerminalSurface.dismantleNSView(tab.terminal, coordinator: ())
+        window.contentView = nil
+        #expect(!tab.terminal.acceptsInput)
+        try control("c")
+        await Task.yield()
+        tools.open(.terminal)
+        try #require(tools.shells.current === tab)
+        #expect(tools.shells.sessions.count == 1)
+        try focus()
+        let suspended = observe("prompt-\(tab.process.pid)>")
+        try control("z")
+        try await suspended.wait()
+        try #require(text.contains("suspended"))
+        let warning = observe("suspended jobs")
+        tab.terminal.send(txt: "exit\r")
+        try await warning.wait()
+        #expect(!tab.process.closed)
+        let listed = observe("suspended")
+        tab.terminal.send(txt: "jobs -l\r")
+        try await listed.wait()
+        #expect(text.contains("\(job)"))
+        let resumed = observe("continued")
+        tab.terminal.send(txt: "fg\r")
+        try await resumed.wait()
+        let interrupted = observe("prompt-\(tab.process.pid)>")
+        try control("c")
+        try await interrupted.wait()
+        #expect(getsid(job) != tab.process.pid)
+        tab.terminal.send(txt: "exit 0\r")
+        try await finished.wait()
+        #expect(tab.exitMessage == "Shell exited with status 0.")
+        #expect(tools.shells.current === tab)
+        tools.shells.close(tab) { _ in Issue.record("An ended tab does not need confirmation"); return false }
+        #expect(tools.shells.sessions.isEmpty)
     }
 }

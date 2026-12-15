@@ -79,6 +79,8 @@ struct SkillsSettingsPane: View {
             }
         }
         .task(id: host.snapshot?.main?.target) {
+            if host.hasLiveSnapshot && !host.isReady { await host.refresh() }
+            guard !Task.isCancelled else { return }
             dismissPicker()
             await model.refresh(host: host)
         }

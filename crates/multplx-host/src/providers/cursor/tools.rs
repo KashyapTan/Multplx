@@ -1,4 +1,4 @@
-//! Only read and search tools are enabled. Approval grants belong to a single
+//! Approval grants belong to a single
 //! reverse RPC on a single active session. They never create stored policy.
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,6 +8,7 @@ struct Tool {
     kind: String,
     locations: Vec<String>,
     active: bool,
+    announced: bool,
 }
 struct Pending {
     rpc: Value,
@@ -17,6 +18,8 @@ struct Pending {
 }
 #[derive(Default)]
 pub(super) struct Activity {
+    pub(super) cursor: bool,
+    pub(super) writable: bool,
     tools: BTreeMap<String, Tool>,
     permissions: BTreeMap<String, Pending>,
     seen: BTreeSet<String>,
@@ -31,7 +34,14 @@ fn label(value: &Value) -> Result<&str, Error> {
 
 impl Activity {
     pub(super) fn settled(&self) -> bool {
-        self.permissions.is_empty() && self.tools.values().all(|t| !t.active)
+        // Cursor also asks standalone decisions without announcing a tool.
+        // The decision reply settles these. Announced tools still need
+        // their own terminal update, including after interrupt.
+        self.permissions.is_empty()
+            && self
+                .tools
+                .values()
+                .all(|t| !t.active || self.cursor && !t.announced)
     }
 
     fn record(&mut self, call: &Value, initial: bool) -> Result<&mut Tool, Error> {
@@ -44,13 +54,18 @@ impl Activity {
             kind: String::new(),
             locations: vec![],
             active: true,
+            announced: false,
         });
-        if !tool.active || (initial && !tool.title.is_empty()) {
+        if !tool.active || (initial && tool.announced) {
             return Err(Error::Stale);
         }
+        tool.announced |= initial;
         if let Some(kind) = call.get("kind").filter(|v| !v.is_null()) {
             let name = label(kind)?;
-            if !matches!(name, "read" | "search") || !tool.kind.is_empty() && name != tool.kind {
+            let allowed = matches!(name, "read" | "search")
+                || self.cursor && matches!(name, "other" | "think")
+                || self.writable && matches!(name, "edit" | "move" | "delete" | "execute");
+            if !allowed || !tool.kind.is_empty() && name != tool.kind {
                 return Err(Error::Policy);
             }
             tool.kind = name.to_owned();
@@ -91,6 +106,7 @@ impl Activity {
             id: id.into(),
             name: tool.title.clone(),
             active: tool.active,
+            activity: ToolActivity::cursor(&tool.kind, update["status"].as_str()),
         })
     }
 
@@ -128,7 +144,22 @@ impl Activity {
         }
         let (yes, grant) = allow.ok_or(Error::Policy)?;
         let (no, deny) = reject.ok_or(Error::Policy)?;
-        let paths = tool.locations.join("\n");
+        let mut paths = tool.locations.join("\n");
+        if let Some(content) = call.get("content").filter(|v| !v.is_null()) {
+            for part in content.as_array().ok_or(Error::Protocol)? {
+                if part["type"] != "content" || part["content"]["type"] != "text" {
+                    return Err(Error::Policy);
+                }
+                let text = part["content"]["text"].as_str().ok_or(Error::Protocol)?;
+                if text.chars().any(|c| c.is_control() && c != '\n')
+                    || paths.len() + text.len() > 3600
+                {
+                    return Err(Error::Oversize);
+                }
+                paths.push('\n');
+                paths.push_str(text);
+            }
+        }
         let summary = format!(
             "{} ({})\n{}\nAllow → {}\nDeny → {}",
             tool.title, tool.kind, paths, grant, deny

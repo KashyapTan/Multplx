@@ -219,11 +219,7 @@ impl Adapter {
                 return Ok(out);
             }
         }
-        self.phase = Phase::Ready;
-        out.push(event(Event::Ready {
-            session: self.session.clone(),
-            model: self.model.clone(),
-        }));
+        out.push(self.prepare_submission());
         Ok(out)
     }
 
