@@ -151,15 +151,27 @@ struct AgentControlTests {
         try view.click(Tab.activity.point)
         let preview = try #require(AgentDisclosure.preview(report))
         try await view.wait(for: "collapsed activity") { view.displayedText(preview) != nil }
+        let activity = try #require(view.displayedText(preview)?.enclosingScrollView)
+        // Chat stays mounted behind Activity with another copy of the report.
+        // This fixture's only Activity action is the report disclosure.
+        func shows(_ text: String) -> Bool { view.displayedText(text, in: activity) != nil }
+        #expect(!shows(report))
         func toggle() throws {
-            let button = try #require(view.views(NSButton.self).first { $0.isEnabled && !$0.isHiddenOrHasHiddenAncestor })
+            let controls = view.views(NSButton.self).filter {
+                $0.enclosingScrollView === activity && $0.isEnabled && !$0.isHiddenOrHasHiddenAncestor
+            }
+            try #require(controls.count == 1)
+            let button = controls[0]
             let rect = button.convert(button.bounds, to: view.host)
-            try view.click(CGPoint(x: rect.midX, y: rect.midY))
+            let point = CGPoint(x: rect.midX, y: rect.midY)
+            let hit = try #require(view.host.hitTest(view.host.convert(point, to: view.host.superview)))
+            try #require(hit.isDescendant(of: button))
+            try view.click(point)
         }
         try toggle()
-        try await view.wait(for: "full activity") { view.displayedText(report) != nil && view.displayedText(preview) == nil }
+        try await view.wait(for: "full activity") { shows(report) && !shows(preview) }
         try toggle()
-        try await view.wait(for: "collapsed again") { view.displayedText(preview) != nil }
+        try await view.wait(for: "collapsed again") { shows(preview) && !shows(report) }
         #expect(fixture.host.snapshot?.agents[2].reason == report)
     }
 

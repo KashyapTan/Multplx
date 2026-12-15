@@ -37,11 +37,11 @@ final class HostedView<Content: View> {
 
     /// Selectable SwiftUI text may be drawn in a view with an accessibility
     /// value instead of an NSTextField. Inspect only this synthetic window.
-    func displayedText(_ text: String) -> NSView? {
-        displayedText { $0 == text }
+    func displayedText(_ text: String, in root: NSView? = nil) -> NSView? {
+        displayedText(in: root) { $0 == text }
     }
 
-    func displayedText(matching matches: (String) -> Bool) -> NSView? {
+    func displayedText(in root: NSView? = nil, matching matches: (String) -> Bool) -> NSView? {
         func find(_ view: NSView) -> NSView? {
             guard !view.isHidden else { return nil }
             if let field = view as? NSTextField {
@@ -54,7 +54,8 @@ final class HostedView<Content: View> {
             return nil
         }
         host.layoutSubtreeIfNeeded()
-        return find(host)
+        if let root, !root.isDescendant(of: host) || root.isHiddenOrHasHiddenAncestor { return nil }
+        return find(root ?? host)
     }
 
     /// Send events to this host alone, in the SwiftUI view's coordinates.
