@@ -35,7 +35,8 @@ The package identity matters because newer CLIs may use the same names.
   It receives no inherited API keys or auth tokens.
   Cursor writes its own credential files.
   A display label derives from a masked email only.
-- [Grok Build's stdio ACP](https://docs.grok.com/build/cli/headless-scripting) and the [SDK login](https://docs.grok.com/build/agents-window/sdk/typescript) have separate authentication contracts.
+- Discovery checks the pinned `cursor-agent` installation and ignores the generic `agent` alias.
+  The alternative SDK uses a different authentication contract, so its login cannot establish the required Cursor identity.
   A unified 2.x cached-token probe cannot qualify a Cursor account.
   The adapter never switches to SDK billing, API keys or cloud execution on failure.
 
