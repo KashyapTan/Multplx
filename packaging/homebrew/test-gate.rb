@@ -68,9 +68,14 @@ abort "Missing Swift coverage gate" unless jobs["swift-coverage"]["needs"] == "m
   jobs["swift-coverage"].fetch("steps").any? { |step|
     !step["if"] && step["shell"] == "bash" && step["run"].to_s.start_with?("python3 macos/swift_coverage.py check ")
   }
+host_harness = "crates/multplx-host/tests/host_e2e.sh"
+host_script = File.read(host_harness).gsub(/\\\n\s*/, "")
 abort "Missing Rust coverage gate" unless jobs["rust-coverage"].fetch("steps").any? { |step|
   !step["if"] && step["id"] == "coverage" && step["run"].to_s.include?("cargo llvm-cov --locked --workspace --all-targets") &&
-    step["run"].include?("--features host-fixtures --test host_e2e -- --include-ignored") &&
+    step["run"].include?("set -euo pipefail") && step["run"].include?("bash #{host_harness} --coverage | tee") &&
+    step["run"].include?("grep -Fx 'MX_HOST_E2E coverage ok'") &&
+    host_script.include?("runner=(cargo llvm-cov --locked --no-report)") &&
+    host_script.include?('"${runner[@]}" -p multplx-host --features host-fixtures --test host_e2e -- --include-ignored --test-threads=1') &&
     step["run"].strip.end_with?("--fail-under-lines 93")
 }
 abort "Missing UI result check" unless native.fetch("steps").any? { |step|
