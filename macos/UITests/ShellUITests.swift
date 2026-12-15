@@ -507,20 +507,38 @@ extension MultplxUITests {
     @MainActor @objc
     func testBrowserBlocksControlLinksAndGitHubStartsDisconnected() async throws {
         let app = try await launch()
+        let window = app.windows["Multplx"]
+        // macOS WebKit can expose an anchor's name on the text inside the link.
+        // Require a real link in both cases, including after Back.
+        func link(_ name: String, timeout: TimeInterval = 5) throws -> XCUIElement {
+            let text = NSPredicate(format: "identifier == %@ OR label == %@ OR title == %@ OR value == %@",
+                                   name, name, name, name)
+            let named = window.links.matching(text).firstMatch
+            let containing = window.links.containing(text).firstMatch
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                named.exists || containing.exists
+            }, object: nil)
+            let found = XCTWaiter.wait(for: [ready], timeout: timeout) == .completed
+            let link = named.exists ? named : containing
+            return try XCTUnwrap(found ? link : nil, "Missing browser link \(name)")
+        }
         button("tools-button", app).click()
         let address = element("companion.browser.address", app)
         XCTAssertTrue(address.waitForExistence(timeout: 5))
         address.click()
-        address.typeText("http://127.0.0.1:" + (try fixtureValue("FixturePort")) + "/")
+        let origin = "http://127.0.0.1:" + (try fixtureValue("FixturePort"))
+        address.typeText(origin + "/")
         address.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
-        XCTAssertTrue(app.links["Next page"].waitForExistence(timeout: 10))
-        app.links["Next page"].click()
-        XCTAssertTrue(app.links["Blocked link"].waitForExistence(timeout: 5))
-        app.links["Blocked link"].click()
+        try link("Next page", timeout: 10).click()
+        let blocked = try link("Blocked link")
+        expect(address, NSPredicate(format: "value == %@", origin + "/two"), timeout: 5)
+        blocked.click()
         XCTAssertTrue(element("companion.browser.error", app).waitForExistence(timeout: 5))
-        XCTAssertTrue(app.links["Blocked link"].exists)
+        XCTAssertTrue(blocked.exists)
+        XCTAssertEqual(address.value as? String, origin + "/two")
         button("companion.browser.back", app).click()
-        XCTAssertTrue(app.links["Next page"].waitForExistence(timeout: 5))
+        _ = try link("Next page")
+        expect(address, NSPredicate(format: "value == %@", origin + "/"), timeout: 5)
         element("companion-tabs", app).radioButtons["GitHub"].click()
         XCTAssertFalse(button("github-sign-in", app).isEnabled)
         XCTAssertTrue(element("github-client-id", app).exists)
@@ -535,13 +553,20 @@ extension MultplxUITests {
         XCTAssertTrue(button("chat-stop", app).isEnabled)
         draft("keep agent draft", in: app)
         noAgentTerminal(app)
+        let window = app.windows["Multplx"]
+        let initialWidth = window.frame.width
         button("tools-button", app).click()
         element("companion-tabs", app).radioButtons["Terminal"].click()
         XCTAssertFalse(element("terminal-view", app).exists)
-        button("terminal-new", app).click()
+        let create = button("terminal-new", app)
+        expect(create, NSPredicate(format: "hittable == true"), timeout: 5)
+        XCTAssertEqual(window.frame.width, initialWidth, accuracy: 1)
+        XCTAssertTrue(window.frame.contains(create.frame))
+        guard create.isHittable else { return XCTFail("New Terminal outside the workspace") }
+        create.click()
         let terminal = element("terminal-view", app)
-        XCTAssertTrue(terminal.waitForExistence(timeout: 5))
-        XCTAssertEqual(terminal.label, "Shell 1")
+        guard terminal.waitForExistence(timeout: 5) else { return XCTFail("Missing personal terminal") }
+        guard terminal.label == "Shell 1", terminal.isHittable else { return XCTFail("Shell 1 is not interactive") }
         terminal.click()
         terminal.typeText("exit")
         terminal.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])

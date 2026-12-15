@@ -9,6 +9,7 @@ final class CompanionToolsState {
         case github = "GitHub"
     }
 
+    static let idealWidth: CGFloat = 480
     var visible = false
     var selection = Tool.browser
     let shells = PersonalShellTabs()
@@ -40,15 +41,25 @@ struct CompanionTools: View {
 
 extension View {
     @MainActor
-    func companionPanel(workspace: Workspace) -> some View {
+    func companionPanel(workspace: Workspace, minimum: CGSize, compact: Bool) -> some View {
         @Bindable var tools = workspace.companionTools
-        return inspector(isPresented: $tools.visible) {
-            if tools.visible {
-                CompanionInspector(workspace: workspace, tools: tools)
-                    .id(workspace.home)
-                    .inspectorColumnWidth(min: 340, ideal: 480, max: 960)
+        // The window minimum includes both panes. Reserving it for the workspace alone
+        // makes AppKit grow the window beyond compact displays when Tools opens.
+        let inspectorMinimum: CGFloat = 340
+        // Match TaskBrowser's minimum detail width when the sidebar is collapsed.
+        let compactDetail = min(390 * workspace.zoom.scale, max(0, minimum.width - inspectorMinimum))
+        let detail = compact ? compactDetail : minimum.width
+        let available = compact ? minimum.width - detail : CompanionToolsState.idealWidth
+        let ideal = max(inspectorMinimum, min(CompanionToolsState.idealWidth, available))
+        return frame(minWidth: detail, maxWidth: .infinity)
+            .inspector(isPresented: $tools.visible) {
+                if tools.visible {
+                    CompanionInspector(workspace: workspace, tools: tools)
+                        .id(workspace.home)
+                        .inspectorColumnWidth(min: inspectorMinimum, ideal: ideal, max: 960)
+                }
             }
-        }
+            .frame(minWidth: minimum.width, minHeight: minimum.height)
     }
 }
 

@@ -238,7 +238,24 @@ private struct WorkspaceView: View {
     private var showsChat: Bool { workspace.tab == .chat && !workspace.demo && workspace.home != nil }
 
     private var showsTasks: Bool { workspace.tab == .tasks && workspace.store.snapshot != nil }
-    private var sidebarBinding: Binding<Bool> { showsTasks ? $taskSidebarVisible : $sidebarVisible }
+    private var compactDetail: Bool {
+        let minimum = workspace.zoom.minimumContentSize(in: availableContent)
+        return (settingsViewport?.width ?? minimum.width) < minimum.width + CompanionToolsState.idealWidth
+    }
+
+    private var sidebarBinding: Binding<Bool> { sidebar(showsTasks ? $taskSidebarVisible : $sidebarVisible) }
+
+    // On compact windows, temporarily trade the sidebar for Tools. Asking for
+    // the sidebar back hides Tools without stopping a personal shell.
+    private func sidebar(_ preference: Binding<Bool>) -> Binding<Bool> {
+        guard workspace.companionTools.visible && compactDetail else { return preference }
+        return Binding(get: { false }, set: { show in
+            if show {
+                preference.wrappedValue = true
+                workspace.companionTools.visible = false
+            }
+        })
+    }
 
     var body: some View {
         let minimum = workspace.zoom.minimumContentSize(in: availableContent)
@@ -259,7 +276,7 @@ private struct WorkspaceView: View {
                 if !workspace.demo && workspace.home != nil {
                     let snapshot = workspace.store.snapshot
                     ChatView(controller: workspace.chat,
-                             snapshot: snapshot, sidebarVisible: $sidebarVisible, project: $workspace.filter.project,
+                             snapshot: snapshot, sidebarVisible: sidebar($sidebarVisible), project: $workspace.filter.project,
                              showAgents: { focusedAgent = $0; workspace.tab = .agents },
                              refresh: { await workspace.store.refresh() },
                              onWorker: workspace.showTask, onHistory: workspace.resumeConversation,
@@ -288,7 +305,7 @@ private struct WorkspaceView: View {
                         .visibleTab(workspace.tab == .agents)
                     TaskBrowser(snapshot: snapshot, store: workspace.store, readOnly: workspace.demo, selected: $workspace.selected,
                                 filter: $workspace.filter, history: $workspace.history,
-                                sidebarVisible: $taskSidebarVisible, extendsTitlebar: extendsTitlebar,
+                                sidebarVisible: sidebar($taskSidebarVisible), extendsTitlebar: extendsTitlebar,
                                 answer: workspace.answer, send: workspace.send,
                                 showAgent: { focusedAgent = $0; workspace.tab = .agents },
                                 showTask: workspace.showTask)
@@ -309,11 +326,10 @@ private struct WorkspaceView: View {
             }.animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: workspace.tab)
         }
         .workspaceScale(workspace.zoom.scale)
-        .frame(minWidth: minimum.width, minHeight: minimum.height)
+        .companionPanel(workspace: workspace, minimum: minimum, compact: compactDetail)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
             if size.width > 0, size.height > 0 { settingsViewport = size }
         }
-        .companionPanel(workspace: workspace)
         .environmentObject(workspace.chat)
         .environment(workspace.store)
         .tint(.primary)
