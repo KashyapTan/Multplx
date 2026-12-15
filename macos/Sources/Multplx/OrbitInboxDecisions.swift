@@ -1,5 +1,18 @@
 import SwiftUI
 
+/// Only Inbox decisions have a pinned event. A Chat reply uses the exact
+/// prompt from the current conversation without depending on the Inbox page.
+@MainActor struct InboxReview {
+    let selection: InboxSelection
+    let feed: NativeEventFeed
+
+    func accepts(_ question: NativeQuestion) -> Bool {
+        guard selection.question == question, let row = selection.current(in: feed),
+              row.target == selection.event.target else { return false }
+        return feed.question(for: row) == question
+    }
+}
+
 /// A delivery check belongs to the exact question across Chat, Inbox and
 /// agent sheets. Closing one surface must not expose a second send button.
 @MainActor @Observable final class InboxDecisionState {
@@ -19,12 +32,16 @@ import SwiftUI
     func phase(_ question: NativeQuestion) -> Phase? { phases[question.chatIdentity] }
 
     func canRespond(_ question: NativeQuestion, via controller: ChatController) -> Bool {
+        controller.canManageQueue(question.target) && canDisplayResponse(question, via: controller)
+    }
+
+    func canDisplayResponse(_ question: NativeQuestion, via controller: ChatController) -> Bool {
         switch phase(question) {
         case .sending, .check: return false
         case .failed, nil: break
         }
         guard question.status == "pending", !question.id.isEmpty,
-              controller.canManageQueue(question.target),
+              controller.canDisplayQueue(question.target),
               controller.snapshot?.questions.filter({
                   $0.id == question.id && $0.target == question.target
               }) == [question] else { return false }
@@ -35,8 +52,23 @@ import SwiftUI
         }
     }
 
-    func submit(_ intent: Intent, for question: NativeQuestion, via controller: ChatController) async {
-        guard canRespond(question, via: controller) else { return }
+    func respond(_ intent: Intent, for question: NativeQuestion, via controller: ChatController, review: InboxReview?) {
+        // Never defer a click made on an unvalidated page for a later cursor.
+        guard validate(question, via: controller, review: review) else { return }
+        Task { await submit(intent, for: question, via: controller, review: review) }
+    }
+
+    private func validate(_ question: NativeQuestion, via controller: ChatController, review: InboxReview?) -> Bool {
+        if canRespond(question, via: controller), review?.accepts(question) != false { return true }
+        if canDisplayResponse(question, via: controller) {
+            phases[question.chatIdentity] = .failed("Activity is updating. Check the request and try again.")
+        }
+        return false
+    }
+
+    func submit(_ intent: Intent, for question: NativeQuestion, via controller: ChatController,
+                review: InboxReview? = nil) async {
+        guard validate(question, via: controller, review: review) else { return }
         let key = question.chatIdentity
         do {
             switch (intent, question.kind) {
@@ -87,6 +119,7 @@ private struct InboxResponseStatus: View {
 struct OrbitInboxPermission: View {
     let question: NativeQuestion
     @ObservedObject var controller: ChatController
+    var review: InboxReview?
 
     var body: some View {
         if question.kind == "permission" {
@@ -97,7 +130,7 @@ struct OrbitInboxPermission: View {
                     Button("Allow") { respond(true) }.accessibilityIdentifier("chat-allow")
                 }
                 .buttonStyle(AstraButtonStyle())
-                .disabled(!controller.inboxDecisions.canRespond(question, via: controller))
+                .disabled(!controller.inboxDecisions.canDisplayResponse(question, via: controller))
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("orbit-inbox-permission")
@@ -105,13 +138,14 @@ struct OrbitInboxPermission: View {
     }
 
     private func respond(_ allow: Bool) {
-        Task { await controller.inboxDecisions.submit(.permission(allow), for: question, via: controller) }
+        controller.inboxDecisions.respond(.permission(allow), for: question, via: controller, review: review)
     }
 }
 
 struct OrbitInboxReply: View {
     let question: NativeQuestion
     @ObservedObject var controller: ChatController
+    var review: InboxReview?
     @State private var draft = ""
 
     var body: some View {
@@ -138,15 +172,15 @@ struct OrbitInboxReply: View {
                             .lineLimit(1...6).textFieldStyle(.roundedBorder)
                             .accessibilityIdentifier("chat-answer-field")
                         Button("Answer") {
-                            let answer = draft
-                            Task { await controller.inboxDecisions.submit(.answer(answer), for: question, via: controller) }
+                            controller.inboxDecisions.respond(.answer(draft), for: question,
+                                                             via: controller, review: review)
                         }
                         .buttonStyle(AstraButtonStyle(primary: true))
                         .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .accessibilityIdentifier("chat-answer")
                     }
                 }
-                .disabled(!controller.inboxDecisions.canRespond(question, via: controller))
+                .disabled(!controller.inboxDecisions.canDisplayResponse(question, via: controller))
             }
             .onChange(of: question.chatIdentity, initial: true) { _, _ in draft = controller.replyDraft(for: question) }
             .accessibilityElement(children: .contain)

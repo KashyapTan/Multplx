@@ -154,6 +154,11 @@ struct InboxSelection {
     let event: NativeEvent
     let question: NativeQuestion?
 
+    @MainActor func displayed(in feed: NativeEventFeed) -> NativeEvent? {
+        guard let row = feed.displayedDetail, matches(row) else { return nil }
+        return row
+    }
+
     @MainActor func current(in feed: NativeEventFeed) -> NativeEvent? {
         // Only the feed can validate that the same owner still holds this
         // selection, including when the event also appears in the new head.

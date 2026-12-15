@@ -6,7 +6,7 @@ struct OrbitInboxButton: View {
 
     var body: some View {
         let counts = workspace.host.events.counts
-        let summary = workspace.host.isReady
+        let summary = workspace.host.hasLiveSnapshot
             ? "\(counts.questions) open questions, \(counts.approvals) approvals, \(counts.results) unread results"
             : "Reconnect to check activity"
         Button {
@@ -67,7 +67,7 @@ struct OrbitInbox: View {
                 }
                 Text("Inbox").font(.system(size: 18, weight: .semibold))
                 Spacer()
-                if feed.isLoading { ProgressView().controlSize(.small) }
+                if feed.isLoading && !feed.hasPage { ProgressView().controlSize(.small) }
                 Button { dismiss() } label: {
                     Image(systemName: "xmark").frame(width: 32, height: 32)
                         .background(AstraStyle.hover, in: Circle())
@@ -79,7 +79,7 @@ struct OrbitInbox: View {
             Divider()
             GeometryReader { proxy in
                 VStack(alignment: .leading, spacing: 12) {
-                    if let problem = feed.problem ?? workspace.host.problem {
+                    if let problem = workspace.host.problem ?? feed.problem {
                         HStack {
                             Text(verbatim: problem.message).foregroundStyle(.secondary).textSelection(.enabled)
                             Button("Retry") {
@@ -89,7 +89,7 @@ struct OrbitInbox: View {
                                 }
                             }
                         }
-                    } else if !feed.isCurrent {
+                    } else if !feed.hasPage || !workspace.host.hasLiveSnapshot {
                         Text(feed.isLoading ? "Checking activity…" : "Waiting for the workspace…")
                             .foregroundStyle(.secondary)
                     }
@@ -132,11 +132,11 @@ struct OrbitInbox: View {
         let groups = category.groups(in: feed.rows, snapshot: workspace.host.snapshot)
         let indices = workspace.store.snapshot.map { GraphModel($0).orbitIndices } ?? [:]
         HStack {
-            if workspace.inbox.routeKey != nil && feed.isCurrent {
-                Text(feed.hasMore ? "Load earlier requests to find this notice." : "This request has changed or closed.")
+            if workspace.inbox.routeKey != nil && feed.hasPage {
+                Text(feed.hasEarlierPage ? "Load earlier requests to find this notice." : "This request has changed or closed.")
                     .foregroundStyle(.secondary)
             }
-            if category == .all && feed.hasMore {
+            if category == .all && feed.hasEarlierPage {
                 let earlier = InboxCategory.earlier(in: feed.rows, counts: feed.counts)
                 if !earlier.isEmpty {
                     Menu("Earlier items") {
@@ -156,8 +156,8 @@ struct OrbitInbox: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if groups.isEmpty && feed.isCurrent && !feed.isLoading {
-                        Text(feed.hasMore ? "No inbox items on this page."
+                    if groups.isEmpty && feed.hasPage {
+                        Text(feed.hasEarlierPage ? "No inbox items on this page."
                              : category == .all ? "No activity yet." : "No \(category.title.lowercased()) yet.")
                             .foregroundStyle(.secondary).padding(.vertical, 24)
                             .accessibilityIdentifier("orbit-inbox-empty")
@@ -179,11 +179,15 @@ struct OrbitInbox: View {
                             }
                         }
                     }
-                    if feed.hasMore {
-                        Button("Load earlier activity") { Task { await feed.loadMore() } }
-                            .buttonStyle(AstraButtonStyle()).disabled(feed.isLoading)
-                            .accessibilityIdentifier("orbit-inbox-more")
-                            .frame(maxWidth: .infinity).padding(.vertical, 20)
+                    if feed.hasEarlierPage {
+                        Button("Load earlier activity") {
+                            guard feed.hasMore else { return }
+                            Task { await feed.loadMore() }
+                        }
+                        .buttonStyle(AstraButtonStyle())
+                        .disabled(!workspace.host.hasLiveSnapshot || feed.problem != nil)
+                        .accessibilityIdentifier("orbit-inbox-more")
+                        .frame(maxWidth: .infinity).padding(.vertical, 20)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -211,10 +215,11 @@ struct OrbitInbox: View {
 
     private func row(_ event: NativeEvent, compact: Bool, indices: [String: Int]) -> some View {
         let key = event.origin.taskID == "main" ? GraphModel.rootID : PortfolioTask.key(for: event.origin)
+        let available = workspace.host.hasLiveSnapshot && feed.problem == nil
         return InboxRow(event: event, source: event.source(in: workspace.host.snapshot)?.name ?? event.origin.taskID,
                         index: indices[key], compact: compact,
-                        actionable: feed.question(for: event) != nil,
-                        mayMark: feed.isCurrent && !marking.contains(event.id),
+                        actionable: available && feed.displayedQuestion(for: event) != nil,
+                        mayMark: available && !marking.contains(event.id),
                         open: { open(event) }, acknowledge: { mark(event, true) })
             .id(event.id)
     }
@@ -237,11 +242,15 @@ struct OrbitInbox: View {
         // A read receipt advances the cursor. Bind the original fact before
         // that write so the next page can revalidate it at any list depth.
         feed.pin(event)
-        selection = InboxSelection(event: event, question: feed.question(for: event))
+        selection = InboxSelection(event: event, question: feed.displayedQuestion(for: event))
         if event.category == "result" && !event.read && feed.isCurrent { mark(event, false) }
     }
 
     private func mark(_ event: NativeEvent, _ acknowledge: Bool) {
+        guard feed.isCurrent, selection.map({ $0.current(in: feed) == event }) ?? feed.rows.contains(event) else {
+            issue = "Activity is updating. Check this item and try again."
+            return
+        }
         guard marking.insert(event.id).inserted else { return }
         issue = nil
         Task {

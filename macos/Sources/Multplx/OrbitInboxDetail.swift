@@ -12,9 +12,10 @@ struct OrbitInboxDetail: View {
     private var feed: NativeEventFeed { workspace.host.events }
 
     var body: some View {
-        let current = selection.current(in: feed)
-        let event = current ?? selection.event
-        let available = current != nil && event.target == selection.event.target
+        let displayed = selection.displayed(in: feed)
+        let event = displayed ?? selection.event
+        let available = displayed != nil && event.target == selection.event.target
+            && workspace.host.hasLiveSnapshot && feed.problem == nil
         let source = event.source(in: workspace.host.snapshot)
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
@@ -34,17 +35,25 @@ struct OrbitInboxDetail: View {
                 }
                 Text(verbatim: "\(event.origin.taskID) · Brief \(event.origin.revision) · \(event.author(in: workspace.host.snapshot))")
                     .foregroundStyle(.secondary).textSelection(.enabled)
-                if current == nil && !feed.isLoading {
+                if displayed == nil && feed.hasPage {
                     Text("Showing a saved copy. Return to Inbox to check the latest activity.")
                         .foregroundStyle(.secondary)
                 }
                 if event.category == "result" {
                     OrbitInboxResult(event: event, snapshot: workspace.host.snapshot)
                     if let file = event.artifact(in: workspace.store.snapshot) {
-                        Button("Open evidence") { artifact = file }
-                            .buttonStyle(AstraButtonStyle())
-                            .disabled(!available || workspace.store.isStale)
-                            .accessibilityIdentifier("orbit-inbox-artifact")
+                        Button("Open evidence") {
+                            guard selection.current(in: feed) == event, !workspace.store.isStale,
+                                  event.artifact(in: workspace.store.snapshot) == file else {
+                                navigationError = true
+                                return
+                            }
+                            navigationError = false
+                            artifact = file
+                        }
+                        .buttonStyle(AstraButtonStyle())
+                        .disabled(!available || workspace.store.isStale)
+                        .accessibilityIdentifier("orbit-inbox-artifact")
                     }
                 } else {
                     Text(verbatim: selection.question?.text ?? event.text)
@@ -62,12 +71,12 @@ struct OrbitInboxDetail: View {
                 Divider()
                 if let target = event.target, target == selection.event.target, target == source?.target {
                     Button("Open conversation") {
-                        navigationError = !workspace.showAgent(target)
+                        navigationError = selection.current(in: feed) != event || !workspace.showAgent(target)
                     }
                     .buttonStyle(AstraButtonStyle()).disabled(!available)
                     .accessibilityIdentifier("orbit-inbox-open-agent")
                 }
-                if navigationError { Text("This conversation has changed. Reopen Inbox.").foregroundStyle(.secondary) }
+                if navigationError { Text("Activity has changed. Check this item and try again.").foregroundStyle(.secondary) }
             }
             .padding(.horizontal, 8).padding(.vertical, 14)
             .frame(maxWidth: 790, alignment: .leading).frame(maxWidth: .infinity)
@@ -77,17 +86,20 @@ struct OrbitInboxDetail: View {
 
     @ViewBuilder private func decision(_ event: NativeEvent, available: Bool) -> some View {
         if let question = selection.question, event.status == "pending", event.target == selection.event.target {
-            // Keep the field mounted across unrelated live cursor changes.
-            // Only the newly validated page can enable the effect again.
-            let canRespond = available && feed.question(for: event) == question
+            // Keep the editor mounted during a refresh. Sending still requires
+            // a current pin and the exact live prompt at the time of the action.
+            let review = InboxReview(selection: selection, feed: feed)
+            let canRespond = available && feed.displayedQuestion(for: event) == question
             if question.kind == "permission" {
                 Text(verbatim: "Request \(question.id) · Execution \(question.target.executionID)")
                     .font(.callout).textSelection(.enabled)
-                OrbitInboxPermission(question: question, controller: workspace.chat).disabled(!canRespond)
+                OrbitInboxPermission(question: question, controller: workspace.chat, review: review)
+                    .disabled(!canRespond)
             } else {
                 Text(verbatim: "Answer \(event.source(in: workspace.host.snapshot)?.name ?? event.origin.taskID) directly")
                     .foregroundStyle(.secondary)
-                OrbitInboxReply(question: question, controller: workspace.chat).disabled(!canRespond)
+                OrbitInboxReply(question: question, controller: workspace.chat, review: review)
+                    .disabled(!canRespond)
             }
             if available && !canRespond {
                 Text("This request changed. Reopen it before responding.").foregroundStyle(.secondary)

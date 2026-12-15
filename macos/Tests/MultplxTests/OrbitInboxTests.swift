@@ -60,6 +60,18 @@ private actor InboxPeer: NativeHostTransport {
     var writes: [Call] { calls.filter { !["hello", "snapshot", "read_events"].contains($0.op) } }
     var fail: Bool
     let more: Bool
+    private var disconnected = false
+    private var holdRead = false
+    private var held: CheckedContinuation<Void, Never>?
+
+    func disconnect() { disconnected = true }
+    func holdNextPage() { holdRead = true }
+
+    func resumePage() {
+        holdRead = false
+        held?.resume()
+        held = nil
+    }
 
     init(rows: [NativeEvent] = [question, permission, update, result], fail: Bool = false, more: Bool = true) {
         var state = AgentFixture.snapshot()
@@ -88,6 +100,7 @@ private actor InboxPeer: NativeHostTransport {
 
     func exchange(_ request: Data, id: String, observe: @escaping @Sendable (NativeHostChange) -> Void) async throws -> Data {
         let call = try JSONDecoder().decode(Call.self, from: request)
+        guard !disconnected else { throw NativeHostError.disconnected }
         calls.append(call)
         let encoder = JSONEncoder()
         switch call.op {
@@ -107,6 +120,7 @@ private actor InboxPeer: NativeHostTransport {
                                        nextBefore: end < rows.count ? String(end) : nil, selected: selected)
             return try encoder.encode(Frame(id: id, type: "events", page: page))
         case "read_events":
+            if holdRead { await withCheckedContinuation { held = $0 } }
             let page = NativeEventPage(ownerID: snapshot.ownerID, homeID: snapshot.homeID,
                 cursor: snapshot.cursor, counts: snapshot.inboxCounts ?? .init(),
                 events: call.before == nil ? rows.filter { call.category == nil || $0.category == call.category } : [Self.history],
@@ -316,6 +330,105 @@ struct OrbitInboxTests {
             detail.close()
             feed.pin(nil)
         }
+        #expect(await peer.writes.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func benignRefreshKeepsInboxGeometryAndDraft(openQuestion: Bool) async throws {
+        let peer = Peer()
+        let workspace = try await workspace(peer)
+        let feed = workspace.host.events
+        let draft = "Keep the draft"
+        if openQuestion {
+            workspace.chat.saveReplyDraft(draft, for: Peer.ask)
+            let prompt = WorkspaceNotice.prompt(Peer.ask, home: nil)
+            try #require(workspace.inbox.route(prompt.inboxRoute, in: workspace))
+        }
+        let view = HostedView(OrbitInbox(workspace: workspace), width: 768, height: 620)
+        defer {
+            view.close()
+            Task { await peer.resumePage() }
+        }
+        func scroll() -> NSScrollView? {
+            view.views(NSScrollView.self).first { $0.bounds.width > 500 }
+        }
+        func editor() -> NSView? {
+            if let field = view.views(NSTextField.self).first(where: { $0.isEditable && $0.stringValue == draft }) {
+                return field
+            }
+            return view.views(NSTextView.self).first { $0.isEditable && $0.string == draft }
+        }
+        try await view.wait(for: "loaded Inbox") {
+            feed.isCurrent && scroll() != nil && (!openQuestion || (feed.detail == Peer.question && editor() != nil))
+        }
+        let original = try #require(scroll())
+        let frame = view.host.convert(original.bounds, from: original)
+        let field = editor()
+        await peer.holdNextPage()
+        await peer.advance()
+        await workspace.host.refresh()
+        try await view.wait(for: "holding the newer Inbox page") { feed.isLoading }
+        #expect(!feed.isCurrent)
+        #expect(feed.question(for: Peer.question) == nil)
+        #expect(feed.question(for: Peer.permission) == nil)
+        func checkLayout() throws {
+            let visible = try #require(scroll())
+            #expect(view.host.convert(visible.bounds, from: visible) == frame)
+            if openQuestion {
+                #expect(editor() === field)
+                #expect(workspace.chat.replyDraft(for: Peer.ask) == draft)
+            }
+        }
+        try checkLayout()
+        await peer.resumePage()
+        try await view.wait(for: "same Inbox at the new cursor") { feed.isCurrent }
+        try checkLayout()
+        #expect(!openQuestion || feed.detail == Peer.question)
+        #expect(await peer.writes.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func displayedReviewCannotSendOnAnOldCursor(permission: Bool) async throws {
+        let peer = Peer()
+        let workspace = try await workspace(peer)
+        let chat = workspace.chat
+        let state = chat.inboxDecisions
+        let feed = workspace.host.events
+        let (row, prompt) = permission ? (Peer.permission, Peer.permit) : (Peer.question, Peer.ask)
+        let intent: InboxDecisionState.Intent = permission ? .permission(true) : .answer("Print")
+        await feed.refresh()
+        feed.pin(row)
+        let review = InboxReview(selection: InboxSelection(event: row, question: prompt), feed: feed)
+        try #require(review.accepts(prompt))
+        await peer.advance()
+        await workspace.host.refresh()
+        #expect(feed.displayedDetail == row)
+        #expect(feed.displayedQuestion(for: row) == prompt)
+        #expect(state.canDisplayResponse(prompt, via: chat))
+        #expect(!review.accepts(prompt))
+        state.respond(intent, for: prompt, via: chat, review: review)
+        guard case .failed = state.phase(prompt) else { Issue.record("Deferred stale decision"); return }
+        await feed.refresh()
+        #expect(review.accepts(prompt))
+        feed.pin(nil)
+        await state.submit(intent, for: prompt, via: chat, review: review)
+        #expect(await peer.writes.isEmpty)
+    }
+
+    @Test func disconnectedInboxShowsTheHostErrorAndStopsResponses() async throws {
+        let peer = Peer()
+        let workspace = try await workspace(peer)
+        let view = HostedView(OrbitInbox(workspace: workspace), width: 768, height: 620)
+        defer { view.close() }
+        try await view.wait(for: "loaded Inbox") { workspace.host.events.isCurrent }
+        await peer.disconnect()
+        await workspace.host.refresh()
+        try await view.wait(for: "host disconnect message") {
+            view.displayedText(NativeHostError.disconnected.message) != nil
+        }
+        let chat = workspace.chat
+        #expect(!chat.inboxDecisions.canDisplayResponse(Peer.permit, via: chat))
+        #expect(!chat.inboxDecisions.canRespond(Peer.ask, via: chat))
         #expect(await peer.writes.isEmpty)
     }
 
