@@ -65,8 +65,8 @@ struct AgentInspection: View {
             AgentLifecycle(agent: agent, readOnly: readOnly)
             if !readOnly {
                 AgentTransferButton(agent: agent)
-                AgentTeamStopButton(root: target)
             }
+            AgentTeamStopButton(root: target, readOnly: readOnly)
         }
         .font(.system(size: 13))
     }
