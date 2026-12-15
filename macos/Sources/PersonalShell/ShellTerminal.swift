@@ -60,6 +60,10 @@ final class ShellTab: Identifiable, TerminalViewDelegate {
         process = try ShellProcess(launch: launch, columns: dimensions.cols, rows: dimensions.rows)
         terminal.linkReporting = .none
         terminal.terminalDelegate = self
+        // SwiftTerm draws the Mac terminal itself. Expose its keyboard target
+        // to assistive technology without putting PTY output in AXValue.
+        terminal.setAccessibilityElement(true)
+        terminal.setAccessibilityRole(.textArea)
         terminal.setAccessibilityIdentifier("terminal-view")
         terminal.setAccessibilityLabel(title)
         process.output = { [weak terminal] bytes in terminal?.feed(byteArray: bytes) }
