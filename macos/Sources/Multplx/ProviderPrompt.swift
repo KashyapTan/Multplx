@@ -70,6 +70,7 @@ struct ProviderPrompt {
             #endif
         }
         if update { text += "Replacing this copy may require session recovery.\n\n" }
+        if provider == .codex { text += ProviderSetup.privateGuidance + "\n\n" }
         return text + "Multplx checks your private account and models. You can open browser sign-in if needed. Plan limits and charges apply."
     }
 

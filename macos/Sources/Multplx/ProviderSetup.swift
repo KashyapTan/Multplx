@@ -35,8 +35,13 @@ struct ProviderSetup: Equatable {
         primary?.action == action || cancel?.action == action || alternatives.contains { $0.action == action }
     }
 
-    private static let terms = "Use your ChatGPT account. Plan limits and charges apply."
-    private static let cliTerms = "A personal ChatGPT workspace is required for the CLI profile. Codex can refresh your sign-in and save new chats in Codex history. Multplx shows only its own chats. Plan limits and charges apply."
+    static let privateGuidance = "Private sign-in uses this app’s current and future AGENTS.md preferences for the orchestrator and workers across projects."
+    private static let terms = "Use your ChatGPT account. Plan limits and charges apply. " + privateGuidance
+    private static let cliTerms = """
+    Using your CLI profile lets the orchestrator and workers across projects follow your current and future Codex AGENTS.md. Private sign-in uses a separate app-only file. Edit it in Settings → User Preferences.
+
+    Requires a personal ChatGPT workspace. Codex can refresh your sign-in and save new chats in Codex history. Multplx shows only its own chats. Plan limits and charges apply.
+    """
     private static let installation = "Multplx verifies Codex and keeps a private copy for this workspace."
     private static let download = "Codex \(ProviderDownload.version) from OpenAI on GitHub (171 MB)."
 

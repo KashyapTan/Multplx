@@ -14,6 +14,7 @@ enum SetupSection: String, CaseIterable, Identifiable {
     case mcp = "MCP"
     case skills = "Skills"
     case tools = "Updates & recovery"
+    case preferences = "User Preferences"
     case appearance = "Chat appearance"
     case notifications = "Notifications"
     case menuBar = "Menu bar"
@@ -37,6 +38,7 @@ enum SetupSection: String, CaseIterable, Identifiable {
         case .mcp: "powerplug"
         case .skills: "shippingbox"
         case .tools: "arrow.triangle.2.circlepath"
+        case .preferences: "person.crop.circle"
         case .appearance: "textformat"
         case .notifications: "bell"
         case .menuBar: "menubar.rectangle"
@@ -45,11 +47,12 @@ enum SetupSection: String, CaseIterable, Identifiable {
 
     static var navigation: [Self] {
         [.chat, .workspace, .graph, .tasks, .projects, .github, .browser, .terminal,
-         .models, .skills, .mcp, .usage, .appearance, .notifications, .menuBar, .tools]
+         .models, .skills, .mcp, .usage, .preferences, .appearance, .notifications, .menuBar, .tools]
     }
     var identifier: String {
         switch self {
         case .models, .usage, .mcp, .skills, .chat, .graph, .github, .tasks, .browser: "settings-" + rawValue.lowercased()
+        case .preferences: "settings-user-preferences"
         case .terminal: "settings-terminal"
         default: "settings-" + icon
         }
@@ -78,6 +81,7 @@ enum SetupSection: String, CaseIterable, Identifiable {
         case .mcp: "network"
         case .skills: "file-code"
         case .tools: "rotate-cw"
+        case .preferences: "user"
         case .appearance: "messages-square"
         case .notifications: "bell"
         case .menuBar: "panel-top"
@@ -91,6 +95,7 @@ struct RuntimeSetup: View {
     @Environment(\.dismiss) private var dismiss
     @State private var section: SetupSection
     @State private var projects: ProjectSettingsModel
+    @State private var instructions: PersonalInstructions
     let displayLimit: CGSize?
     @State private var displaySize: CGSize?
     @FocusState private var focusedSection: SetupSection?
@@ -104,6 +109,7 @@ struct RuntimeSetup: View {
         self.restoreStatusItem = restoreStatusItem
         self.displayLimit = displayLimit
         _section = State(initialValue: MacAppUpdateLaunch.reviewAfterLaunch && [.chat, .workspace].contains(section) ? .tools : section)
+        _instructions = State(initialValue: PersonalInstructions(host: workspace.host, demo: workspace.demo))
         _projects = State(initialValue: projects ?? ProjectSettingsModel(environment: workspace.settingsEnvironment))
     }
 
@@ -133,6 +139,7 @@ struct RuntimeSetup: View {
                         .contentShape(Circle())
                 }
                 .keyboardShortcut(.cancelAction).buttonStyle(.plain)
+                .disabled(instructions.locked)
                 .accessibilityLabel("Done").help("Close settings (Esc)")
             }
             .buttonStyle(AstraButtonStyle())
@@ -140,7 +147,7 @@ struct RuntimeSetup: View {
             .frame(height: compact ? 50 : 60)
             Divider()
             HStack(alignment: .top, spacing: 0) {
-                navigation(compact: compact)
+                navigation(compact: compact).disabled(instructions.locked)
                 Divider()
                 page
                     .id(section)
@@ -154,6 +161,7 @@ struct RuntimeSetup: View {
         .workspaceScale(workspace.zoom.scale)
         .background(SettingsDisplayReader { displaySize = $0 }.allowsHitTesting(false))
         .astraPanel()
+        .interactiveDismissDisabled(instructions.locked)
         .environment(workspace.host)
     }
 
@@ -183,6 +191,8 @@ struct RuntimeSetup: View {
                 UpdateSettings(host: workspace.host)
                 LegacySettings(host: workspace.host)
             }
+        case .preferences:
+            UserPreferencesSettings(model: instructions) { select(.models) }
         case .appearance: options { ChatAppearanceSettings() }
         case .notifications:
             options {
@@ -213,6 +223,7 @@ struct RuntimeSetup: View {
     }
 
     private func select(_ item: SetupSection) {
+        guard !instructions.locked else { return }
         switch item {
         case .github: workspace.showTool(.github)
         case .browser: workspace.showTool(.browser)
@@ -227,7 +238,7 @@ struct RuntimeSetup: View {
             ScrollView {
                 VStack(spacing: 2) {
                     ForEach(Array(SetupSection.navigation.enumerated()), id: \.element) { index, item in
-                        if item == .tasks || item == .models || item == .appearance {
+                        if item == .tasks || item == .models || item == .preferences {
                             Divider().padding(.vertical, compact ? 4 : 10).padding(.horizontal, 8)
                         }
                         navigationItem(item, index: index, compact: compact)

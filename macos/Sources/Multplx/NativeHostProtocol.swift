@@ -181,6 +181,7 @@ struct NativeProviderInfo: Codable, Equatable, Sendable, Identifiable {
     var authSource: String?
     var supportsCLILogin = false
     var supportsPrivateLogin = false
+    var personalInstructionsApproved = false
     var requiresPlanConsent = false
     var planApproved = false
     var roles: [String]?
@@ -191,6 +192,7 @@ struct NativeProviderInfo: Codable, Equatable, Sendable, Identifiable {
         case loginURL = "login_url", connectID = "connect_id", accountDisplay = "account_display"
         case authSource = "auth_source", supportsCLILogin = "supports_cli_login"
         case requiresPlanConsent = "requires_plan_consent", planApproved = "plan_approved"
+        case personalInstructionsApproved = "personal_instructions_approved"
         case supportsPrivateLogin = "supports_private_login", roles
     }
 }
@@ -206,6 +208,7 @@ extension NativeProviderInfo {
         authSource = try fields.decodeIfPresent(String.self, forKey: .authSource)
         supportsCLILogin = try fields.decodeIfPresent(Bool.self, forKey: .supportsCLILogin) ?? false
         supportsPrivateLogin = try fields.decodeIfPresent(Bool.self, forKey: .supportsPrivateLogin) ?? false
+        personalInstructionsApproved = try fields.decodeIfPresent(Bool.self, forKey: .personalInstructionsApproved) ?? false
         requiresPlanConsent = try fields.decodeIfPresent(Bool.self, forKey: .requiresPlanConsent) ?? false
         planApproved = try fields.decodeIfPresent(Bool.self, forKey: .planApproved) ?? false
         roles = try fields.decodeIfPresent([String].self, forKey: .roles)

@@ -49,6 +49,8 @@ struct ProviderCLITests {
         #expect(setup.primary?.action == .useCLI(.detected))
         #expect(setup.offers(.use(.detected)))
         #expect(setup.detail.contains("CLI profile") && setup.detail.contains("refresh"))
+        #expect(setup.detail.contains("AGENTS.md") && setup.detail.contains("workers across projects"))
+        #expect(setup.detail.contains("app-only") && setup.detail.contains("User Preferences"))
         #expect(setup.detail.contains("Codex history") && setup.detail.contains("only its own chats"))
         #expect(setup.detail.contains("private copy") && setup.detail.contains("charges apply"))
         #expect(await peer.changes.isEmpty)
