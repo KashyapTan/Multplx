@@ -66,8 +66,12 @@ impl Bridge {
         }))
     }
 
+    // Cursor Agent awaits MCP connect when opening the ACP session. It can
+    // defer tools/list until the first prompt. An initialization response
+    // must have reached the private channel before Ready, and discovery
+    // must finish before any invocation can leave that channel.
     pub(super) fn ready(&self) -> bool {
-        self.discovered
+        self.mcp != Mcp::New
     }
 
     pub(super) fn observe(&mut self, frame: &Value) -> Result<(), Error> {
@@ -101,7 +105,7 @@ impl Bridge {
                 self.discovered |= listing;
             }
             McpEvent::Call { id, name, args } => {
-                if !self.ready() || !(active || submitted) {
+                if !self.discovered || !(active || submitted) {
                     return Err(Error::Stale);
                 }
                 self.calls.receive(id, name, args, line.len())?;

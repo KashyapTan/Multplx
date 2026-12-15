@@ -142,7 +142,7 @@ fn reused_ids_in_parallel_sessions_and_on_resume_never_cross_routes() {
 }
 
 #[test]
-fn missing_discovery_wrong_token_or_pre_prompt_action_fail_closed() {
+fn missing_connection_wrong_token_or_pre_prompt_action_fail_closed() {
     for (case, error) in [
         ("missing", Error::Policy),
         ("bad-token", Error::Transport),
@@ -167,22 +167,24 @@ fn missing_discovery_wrong_token_or_pre_prompt_action_fail_closed() {
 }
 
 #[test]
-fn mismatched_session_update_cannot_authorize_a_waiting_mcp_call() {
-    let (_tmp, config) = fixture("wrong-session");
-    let mut d = start(config);
-    assert!(matches!(
-        next(&mut d).unwrap().as_slice(),
-        [Event::Account(_)]
-    ));
-    assert!(matches!(
-        next(&mut d).unwrap().last(),
-        Some(Event::Ready { .. })
-    ));
-    d.input(Input::Start {
-        id: "turn".into(),
-        text: "work".into(),
-    })
-    .unwrap();
-    assert_eq!(next(&mut d), Err(Error::Stale));
-    d.stop().unwrap();
+fn unadvertised_tools_and_wrong_session_updates_cannot_authorize_a_call() {
+    for case in ["wrong-session", "undiscovered"] {
+        let (_tmp, config) = fixture(case);
+        let mut d = start(config);
+        assert!(matches!(
+            next(&mut d).unwrap().as_slice(),
+            [Event::Account(_)]
+        ));
+        assert!(matches!(
+            next(&mut d).unwrap().last(),
+            Some(Event::Ready { .. })
+        ));
+        d.input(Input::Start {
+            id: "turn".into(),
+            text: "work".into(),
+        })
+        .unwrap();
+        assert_eq!(next(&mut d), Err(Error::Stale));
+        d.stop().unwrap();
+    }
 }

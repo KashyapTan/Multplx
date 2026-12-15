@@ -92,7 +92,19 @@ if case == 'bad-token':
     assert not sys.stdin.read()
     sys.exit(0)
 assert mcp('initialize', dict(protocolVersion="2025-11-25"), 0)['result']['capabilities']['tools']
+# Cursor connects at session creation and can fetch the tools lazily.
+deferred = case == "second"
 mcp('notifications/initialized', {})
+if deferred:
+    send(id=request["id"], result=ready)
+    turn = expect("session/prompt")
+if case == "undiscovered":
+    send(id=request["id"], result=ready)
+    turn = expect("session/prompt")
+    helper.stdin.write(rpc(method="tools/call", params=dict(name="mx_inspect", arguments={}), id=3))
+    helper.stdin.flush()
+    assert not sys.stdin.read()
+    sys.exit(0)
 listed = mcp('tools/list', {}, 1)['result']['tools']
 assert {'mx_ask','mx_delegate','mx_report_status'} <= {tool['name'] for tool in listed}
 assert "error" in mcp("tools/call", dict(name="unknown", arguments={}), 2)
@@ -102,8 +114,9 @@ if case == 'early':
     helper.stdin.flush()
     assert not sys.stdin.read()
     sys.exit(0)
-send(id=request["id"], result=ready)
-turn = expect("session/prompt")
+if not deferred:
+    send(id=request["id"], result=ready)
+    turn = expect("session/prompt")
 assert turn["params"]["sessionId"] == "saved"
 
 
