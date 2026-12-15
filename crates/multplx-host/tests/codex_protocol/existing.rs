@@ -250,3 +250,139 @@ fn cannot_inherit_a_different_backend_policy_or_external_tool() {
     });
     assert!(matches!(codex::new(&c), Err(Error::InvalidConfig)));
 }
+
+#[test]
+fn personal_membership_must_be_fresh_and_unambiguous() {
+    for workspaces in [
+        Value::Null,
+        json!([]),
+        json!([{"accountId":"personal-1"}]),
+        json!([{"accountId":"another","kind":"personal"}]),
+        json!([{"accountId":"personal-1","kind":"workspace"},{"accountId":"another","kind":"personal"}]),
+        json!([{"accountId":"personal-1","kind":"personal"},{"accountId":"personal-1","kind":"workspace"}]),
+    ] {
+        let mut p = account(existing());
+        let mut details = session();
+        details["sessions"][0]["workspaces"] = workspaces;
+        assert_eq!(p.result(details), Err(Error::Auth));
+        assert_eq!(p.method(), "accountSession/list");
+        assert!(p.events.is_empty());
+    }
+}
+
+#[test]
+fn message_waits_for_same_personal_owner_before_submission() {
+    let mut c = existing();
+    c.account = Some(binding(c.clone()));
+    c.probe = false;
+    for case in [
+        "same",
+        "changed",
+        "organization",
+        "signed-out",
+        "api",
+        "unavailable",
+        "billing",
+    ] {
+        let mut p = account(c.clone());
+        p.result(session()).unwrap();
+        p.until("account/rateLimits/read");
+        if case == "billing" {
+            p.result(json!({"rateLimits":{},"ordinaryUsageAllowed":null}))
+                .unwrap();
+            assert!(matches!(
+                p.events.last(),
+                Some(Event::Blocked(Error::Billing))
+            ));
+            assert!(p.apply(start()).is_err());
+            continue;
+        }
+        p.result(defaults("account/rateLimits/read", false))
+            .unwrap();
+        p.result(defaults("thread/start", true)).unwrap();
+        p.apply(start()).unwrap();
+        assert_eq!(p.method(), "account/read");
+        assert_eq!(p.current()["params"], json!({"refreshToken":false}));
+        assert!(p.sent.iter().all(|v| !v.to_string().contains("hello")));
+        match case {
+            "signed-out" => assert_eq!(p.result(json!({"account":null})), Err(Error::Auth)),
+            "api" => assert_eq!(
+                p.result(json!({"account":{"type":"apikey"}})),
+                Err(Error::Billing)
+            ),
+            "unavailable" => assert_eq!(
+                p.apply(Input::Frame(
+                    json!({"id":p.current()["id"],"error":{"code":401}})
+                )),
+                Err(Error::Auth)
+            ),
+            _ => {
+                let mut identity = auth();
+                let mut details = session();
+                if case == "changed" {
+                    identity["userId"] = json!("other");
+                    details["sessions"][0]["userId"] = json!("other");
+                } else if case == "organization" {
+                    details["sessions"][0]["workspaces"][0]["kind"] = json!("workspace");
+                }
+                p.result(identity).unwrap();
+                assert_eq!(p.method(), "accountSession/list");
+                assert_eq!(
+                    p.current()["params"],
+                    json!({"refreshWorkspaceMetadata":true})
+                );
+                if case == "same" {
+                    p.result(details).unwrap();
+                    assert_eq!(p.method(), "turn/start");
+                    assert_eq!(p.current()["params"]["input"][0]["text"], "hello");
+                    continue;
+                }
+                assert_eq!(p.result(details), Err(Error::Auth));
+            }
+        }
+        assert!(p.sent.iter().all(|v| !v.to_string().contains("hello")));
+        assert!(p.apply(start()).is_err());
+    }
+}
+
+#[test]
+fn home_and_effective_controls_must_survive_initialization() {
+    let c = existing();
+    assert_eq!(
+        codex::new(&c).unwrap().env(),
+        [("CODEX_HOME".to_owned(), "/synthetic/cli".to_owned())]
+    );
+    let mut p = Peer::new(c.clone());
+    assert_eq!(
+        p.result(defaults("initialize", false)),
+        Err(Error::Unsupported)
+    );
+    for home in [
+        None,
+        Some("relative"),
+        Some("/checkout"),
+        Some("/provider/child"),
+        Some("/synthetic/../other"),
+    ] {
+        let mut bad = c.clone();
+        bad.codex_home = home.map(Into::into);
+        assert!(matches!(codex::new(&bad), Err(Error::InvalidConfig)));
+    }
+    for key in [
+        "/features/mcp_connection_sharing",
+        "/features/remote_plugin",
+        "/features/auth_elicitation",
+        "/skills/include_instructions",
+        "/developer_instructions",
+        "/model_instructions_file",
+    ] {
+        let mut p = init(c.clone());
+        let mut v = policy();
+        if let Some((parent, field)) = key.trim_start_matches('/').split_once('/') {
+            v["config"][parent][field] = json!(true);
+        } else {
+            v["config"][key.trim_start_matches('/')] = json!("override");
+        }
+        assert_eq!(p.result(v), Err(Error::Policy));
+    }
+}
