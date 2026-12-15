@@ -23,6 +23,10 @@ pub(super) struct Account {
 pub(super) struct Operation {
     provider: String,
     proof: Option<ProcessProof>,
+    // Only a successful byte-identical native re-verification can restore
+    // the prior binding. An interrupted import requires a fresh connection.
+    #[serde(skip)]
+    previous: Option<Box<(Account, crate::upgrade::Installation)>>,
     pub(super) completed: bool,
     pub(super) failed: Option<String>,
 }
@@ -175,14 +179,13 @@ impl Host {
         account: &str,
     ) -> Result<(), Fault> {
         self.require_idle(state, provider, false)?;
-        if !state
-            .providers
-            .get(provider)
-            .is_some_and(|a| a.source() == AuthSource::Cli && a.identity == account)
-        {
+        if !state.providers.get(provider).is_some_and(|a| {
+            (a.source() == AuthSource::Cli || matches!(provider, "claude" | "cursor"))
+                && a.identity == account
+        }) {
             return Err(Fault(
                 "stale_target",
-                "Review the CLI account before disconnecting.".into(),
+                "Review the account before disconnecting.".into(),
             ));
         }
         Self::hold_queues(state, provider);
@@ -252,6 +255,13 @@ impl Host {
                 if matches!(req.command, Command::AdoptProvider { .. }) {
                     state.upgrades.can_adopt(provider, &state.inventory())?;
                     self.can_upgrade(state, provider)?;
+                    if matches!(provider.as_str(), "claude" | "cursor")
+                        && let Some(account) = state.verified_account(provider)
+                        && let Some(installation) = self.registry.installation(provider)
+                        && account.digest == installation.sha256
+                    {
+                        operation.previous = Some(Box::new((account.clone(), installation)));
+                    }
                 }
                 operation.provider = provider.clone();
                 if refresh {
@@ -465,21 +475,36 @@ impl Host {
                 .use_cli_profile(&mut config, Some(profile))
                 .map_err(|e| e.to_string())?;
         }
+        // A native vendor's own browser may open only for an explicit
+        // private sign-in. Legacy Codex requests retain their old behavior.
+        config.private_login = matches!(provider, "claude" | "cursor")
+            && Registry::supports_private_login(provider)
+            && matches!(
+                req.command,
+                Command::Connect {
+                    auth_source: Some(AuthSource::Private),
+                    ..
+                }
+            );
         let probe = Probe {
-            login_allowed: provider == "codex"
-                && matches!(
-                    req.command,
-                    Command::Connect {
-                        auth_source: None | Some(AuthSource::Private),
-                        ..
-                    }
-                ),
+            login_allowed: config.private_login
+                || provider == "codex"
+                    && matches!(
+                        req.command,
+                        Command::Connect {
+                            auth_source: None | Some(AuthSource::Private),
+                            ..
+                        }
+                    ),
             logout: config.logout,
             usage_only: config.usage_only,
             id: req.id.clone(),
             account: Account {
                 digest: config.sha256.clone(),
-                cli_profile: config.existing_codex.clone(),
+                cli_profile: config
+                    .existing_codex
+                    .clone()
+                    .or(config.existing_native.clone()),
                 ..Default::default()
             },
             ..Default::default()
@@ -495,6 +520,12 @@ impl Host {
             .ok_or("Unknown setup request".to_owned())?;
         op.failed = done.result.err();
         op.completed = true;
+        if let Some(previous) = op.previous.take()
+            && op.failed.is_none()
+            && self.registry.installation(&op.provider).as_ref() == Some(&previous.1)
+        {
+            next.providers.insert(op.provider.clone(), previous.0);
+        }
         if !op.provider.is_empty() && !next.providers.contains_key(&op.provider) {
             self.diagnostics.remove(&op.provider);
             if let Some(message) = op.failed.clone() {
@@ -548,9 +579,16 @@ impl Host {
             Observation::Event(Event::Efforts { model, efforts }) => {
                 probe.account.efforts.insert(model, efforts);
             }
-            Observation::Event(Event::SignedOut | Event::LoginUrl(_)) if !probe.login_allowed => {
+            Observation::Event(Event::SignedOut) if probe.cancel_id.is_some() || self.quitting => {
+                control = Some(Control::Shutdown);
+            }
+            Observation::Event(Event::SignedOut | Event::LoginUrl(_))
+                if !probe.login_allowed
+                    || (provider != "codex"
+                        && matches!(event, Observation::Event(Event::LoginUrl(_)))) =>
+            {
                 op.failed =
-                    Some("No verified CLI login. Choose a separate sign-in to continue.".into());
+                    Some("Sign-in could not be verified. Review this provider in Settings.".into());
                 control = Some(Control::Shutdown);
             }
             Observation::Event(Event::SignedOut)

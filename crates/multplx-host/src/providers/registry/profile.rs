@@ -68,6 +68,7 @@ fn binding(config: &Config, profile: &Path) -> Result<(String, String), Error> {
 impl Registry {
     pub(crate) fn supports_private_login(provider: &str) -> bool {
         provider == "codex"
+            || matches!(provider, "claude" | "cursor") && super::Release::available(provider)
     }
 
     pub(crate) fn supports_cli_login(provider: &str) -> bool {
