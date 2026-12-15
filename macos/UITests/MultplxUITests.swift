@@ -345,6 +345,15 @@ final class MultplxUITests: WorkspaceUITestCase {
     }
 }
 
+// Shared launch and composer checks often find the control on the first
+// snapshot. XCTest's waitForExistence otherwise waits before its first probe.
+private extension XCUIElement {
+    @MainActor
+    func existsOrWait(timeout: TimeInterval) -> Bool {
+        exists || waitForExistence(timeout: timeout)
+    }
+}
+
 class WorkspaceUITestCase: XCTestCase {
     @MainActor
     func prepareClipboard() {
@@ -392,7 +401,7 @@ class WorkspaceUITestCase: XCTestCase {
     @MainActor
     func revealSettingsControl(_ button: XCUIElement, in sheet: XCUIElement, paneAnchor: String,
                                file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertTrue(button.waitForExistence(timeout: 5), file: file, line: line)
+        XCTAssertTrue(button.existsOrWait(timeout: 5), file: file, line: line)
         // A clipped button under a fixed header can still report isHittable.
         // Never click it through a different control in that header.
         let pane = sheet.scrollViews.containing(.button, identifier: paneAnchor).firstMatch
@@ -407,7 +416,7 @@ class WorkspaceUITestCase: XCTestCase {
     @MainActor
     func chooseSettingsItem(_ name: String, in directory: String, app: XCUIApplication) {
         let open = app.buttons.matching(identifier: "OKButton").firstMatch
-        XCTAssertTrue(open.waitForExistence(timeout: 8))
+        XCTAssertTrue(open.existsOrWait(timeout: 8))
         // As in the composer picker, make the target row visible even in column view.
         let options = app.descendants(matching: .any).matching(identifier: "View Options").firstMatch
         if options.exists, options.label.localizedCaseInsensitiveContains("column") {
@@ -415,7 +424,7 @@ class WorkspaceUITestCase: XCTestCase {
             let list = options.descendants(matching: .menuItem).matching(
                 NSPredicate(format: "identifier == %@ OR title == %@", "cmdViewAsList:", "List")
             ).firstMatch
-            XCTAssertTrue(list.waitForExistence(timeout: 5))
+            XCTAssertTrue(list.existsOrWait(timeout: 5))
             list.click()
         }
         app.typeKey("g", modifierFlags: [.command, .shift])
@@ -424,7 +433,7 @@ class WorkspaceUITestCase: XCTestCase {
         let file = app.descendants(matching: .any).matching(
             NSPredicate(format: "label == %@ OR value == %@", name, name)
         ).firstMatch
-        XCTAssertTrue(file.waitForExistence(timeout: 8))
+        XCTAssertTrue(file.existsOrWait(timeout: 8))
         file.click()
         open.click()
         XCTAssertTrue(open.waitForNonExistence(timeout: 8))
@@ -512,7 +521,7 @@ class WorkspaceUITestCase: XCTestCase {
             }
         }
         app.launch()
-        XCTAssertTrue(app.windows["Multplx"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.windows["Multplx"].existsOrWait(timeout: 10))
         if connectedChat { try await connect(app) }
         return app
     }
@@ -531,7 +540,7 @@ class WorkspaceUITestCase: XCTestCase {
     func button(_ id: String, _ app: XCUIApplication,
                 file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
         let element = app.buttons[id]
-        XCTAssertTrue(element.waitForExistence(timeout: id == "chat-connect" ? 18 : 8), id, file: file, line: line)
+        XCTAssertTrue(element.existsOrWait(timeout: id == "chat-connect" ? 18 : 8), id, file: file, line: line)
         return element
     }
 
@@ -564,18 +573,18 @@ class WorkspaceUITestCase: XCTestCase {
         button("chat-model-settings", app).click()
         let verified = app.buttons.matching(identifier: "models-provider-codex")
             .matching(NSPredicate(format: "label == %@", "Verify Codex")).firstMatch
-        XCTAssertTrue(verified.waitForExistence(timeout: 12))
+        XCTAssertTrue(verified.existsOrWait(timeout: 12))
         button("models-edit-current", app).click()
         let menu = element("models-provider", app)
-        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        XCTAssertTrue(menu.existsOrWait(timeout: 5))
         menu.click()
-        XCTAssertTrue(app.menuItems["Codex"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.menuItems["Codex"].existsOrWait(timeout: 5))
         XCTAssertTrue(app.menuItems["Codex"].isEnabled)
         XCTAssertFalse(app.menuItems["Claude"].isEnabled)
         XCTAssertFalse(app.menuItems["Cursor"].isEnabled)
         app.menuItems["Codex"].click()
         let model = element("models-model", app)
-        XCTAssertTrue(model.waitForExistence(timeout: 5))
+        XCTAssertTrue(model.existsOrWait(timeout: 5))
         model.click()
         app.menuItems["fixture"].click()
         button("models-save", app).click()
@@ -601,7 +610,7 @@ class WorkspaceUITestCase: XCTestCase {
     @MainActor
     func draft(_ text: String, in app: XCUIApplication, worker: Bool = false) {
         let editor = element(worker ? "worker-composer" : "chat-composer", app)
-        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        XCTAssertTrue(editor.existsOrWait(timeout: 8))
         XCTAssertTrue(ownsForeground(app), "The test app lost foreground access before editing")
         editor.click()
         XCTAssertTrue(ownsForeground(app), "The test app lost foreground access before typing")
@@ -624,7 +633,7 @@ class WorkspaceUITestCase: XCTestCase {
 
     @MainActor
     func received(_ text: String, in app: XCUIApplication) {
-        XCTAssertTrue(app.staticTexts["Received: " + text].waitForExistence(timeout: 12), text)
+        XCTAssertTrue(app.staticTexts["Received: " + text].existsOrWait(timeout: 12), text)
     }
 
     @MainActor
@@ -632,9 +641,9 @@ class WorkspaceUITestCase: XCTestCase {
         let row = app.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "worker-chat-", name
         )).firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 12), name)
+        XCTAssertTrue(row.existsOrWait(timeout: 12), name)
         row.click()
-        XCTAssertTrue(element("worker-composer", app).waitForExistence(timeout: 5))
+        XCTAssertTrue(element("worker-composer", app).existsOrWait(timeout: 5))
     }
 
     @MainActor
