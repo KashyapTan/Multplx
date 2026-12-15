@@ -247,9 +247,15 @@ impl Peer {
                 {"model":"fixture","hidden":false,"isDefault":true,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"medium"}]},
                 {"model":"compact","hidden":false,"isDefault":false,"supportedReasoningEfforts":[{"reasoningEffort":"low"}]}
                 ],"nextCursor":null}),
-            "model/list" => json!({"data":[{"model":"fixture","hidden":false,"isDefault":true,
-                "inputModalities":["text","image"],
-                "supportedReasoningEfforts":[{"reasoningEffort":"medium"}]}],"nextCursor":null}),
+            "model/list" => {
+                let mut model = json!({"model":"fixture","hidden":false,"isDefault":true,
+                    "inputModalities":["text","image"],
+                    "supportedReasoningEfforts":[{"reasoningEffort":"medium"}]});
+                if !self.controls.join("missing-model-default").exists() {
+                    model["defaultReasoningEffort"] = json!("medium");
+                }
+                json!({"data":[model],"nextCursor":null})
+            }
             "account/rateLimits/read" => {
                 json!({"ordinaryUsageAllowed":true,"accountId":"personal-1","rateLimits":{"primary":{"usedPercent":10}}})
             }
@@ -276,7 +282,9 @@ impl Peer {
             }
             "thread/start" | "thread/resume" => {
                 if method == "thread/resume" {
-                    if self.controls.join("preferences").exists() {
+                    // Saving the current model in the app also sends reviewed
+                    // overrides when the ordinary single-model peer resumes.
+                    if self.controls.join("preferences").exists() || p.get("model").is_some() {
                         let profile = self.profile().0;
                         let (model, effort) = if env::args().any(|arg| arg == r#"model="compact""#)
                         {
@@ -345,7 +353,7 @@ impl Peer {
                     "approvalPolicy":"on-request","approvalsReviewer":"user","activePermissionProfile":{"id":profile,"extends":null},"sandbox":sandbox})
             }
             "turn/start" => {
-                if self.controls.join("preferences").exists() {
+                if self.controls.join("preferences").exists() || p["effort"].is_string() {
                     self.record("selection", json!([p["model"], p["effort"], self.writable]));
                 }
                 return self.start(id, p);

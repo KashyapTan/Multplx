@@ -141,3 +141,51 @@ fn scoped_downgrade_never_answers_an_approval_or_edits_the_parent() {
     h.quit();
     lab.no_children();
 }
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn saving_the_only_model_uses_its_verified_default_on_start_and_resume() {
+    // Same single-model catalog and explicit preference save as the UI fixture.
+    let lab = Lab::new();
+    let mut h = lab.adopt();
+    h.main(json!({"op":"connect","provider":"codex","auth_source":"private"}));
+    let s = h.until(|s| codex(s)["state"] == "connected");
+    assert_eq!(codex(&s)["models"], json!(["fixture"]));
+    let mut save = choice(&s, "main");
+    save["model"] = json!("fixture");
+    save.as_object_mut().unwrap().remove("effort");
+    h.accept(save);
+    h.queue("first");
+    let first = h.idle();
+    h.queue("second");
+    let second = h.idle();
+    assert!(main_target(&first)["session_id"].is_string());
+    assert_eq!(
+        main_target(&first)["session_id"],
+        main_target(&second)["session_id"]
+    );
+    assert_eq!(
+        selections(&lab),
+        [
+            json!(["fixture", "medium", false]),
+            json!(["fixture", "medium", false])
+        ]
+    );
+    lab.mark("missing-model-default");
+    h.queue("retain");
+    let failed = h.until(|s| agent(s, "main")["state"] == "failed");
+    assert_eq!(agent(&failed, "main")["paused"], true);
+    assert_eq!(agent(&failed, "main")["queue"][0]["text"], "retain");
+    assert_eq!(lab.inputs(), ["first", "second"]);
+    let trace = lab.events();
+    assert_eq!(
+        trace
+            .iter()
+            .filter(|e| e["event"] == "thread/resume")
+            .count(),
+        1
+    );
+    assert_eq!(trace.last().unwrap()["event"], "model/list");
+    h.quit();
+    lab.no_children();
+}
