@@ -8,7 +8,7 @@ import SwiftUI
 
     func accepts(_ question: NativeQuestion) -> Bool {
         guard selection.question == question, let row = selection.current(in: feed),
-              row.target == selection.event.target else { return false }
+              row.target == selection.event.target, feed.matchesPinnedRecipient(row) else { return false }
         return feed.question(for: row) == question
     }
 }
@@ -150,6 +150,11 @@ struct OrbitInboxReply: View {
 
     var body: some View {
         if question.kind == "question" {
+            // Keep the draft editable while the feed catches up. A transient
+            // cursor change must never enqueue a deferred Answer action.
+            let checking = review.map { !$0.feed.isCurrent } ?? false
+            let ready = controller.inboxDecisions.canRespond(question, via: controller)
+                && review?.accepts(question) != false
             VStack(alignment: .leading, spacing: 10) {
                 InboxResponseStatus(question: question, controller: controller)
                 VStack(alignment: .leading, spacing: 8) {
@@ -171,12 +176,12 @@ struct OrbitInboxReply: View {
                                   text: Binding(get: { draft }, set: { setDraft($0) }), axis: .vertical)
                             .lineLimit(1...6).textFieldStyle(.roundedBorder)
                             .accessibilityIdentifier("chat-answer-field")
-                        Button("Answer") {
+                        Button(checking ? "Checking…" : "Answer") {
                             controller.inboxDecisions.respond(.answer(draft), for: question,
                                                              via: controller, review: review)
                         }
                         .buttonStyle(AstraButtonStyle(primary: true))
-                        .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(!ready || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .accessibilityIdentifier("chat-answer")
                     }
                 }

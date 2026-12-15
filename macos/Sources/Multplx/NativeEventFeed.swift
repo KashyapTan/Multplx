@@ -49,6 +49,27 @@ private struct EventMark: Encodable, Sendable {
     private struct Selection {
         let key: EventKey
         let owner, home, category: String
+        let recipient: Recipient?
+    }
+
+    // Pin the provider binding with the question, ignoring unrelated usage
+    // updates. The binding stays in memory and is never a display label.
+    private struct Recipient: Equatable {
+        let target: NativeTarget
+        let provider: String
+        let account, source, version, state: String?
+
+        init?(_ row: NativeEvent, snapshot: NativeHostSnapshot?) {
+            guard let target = row.target, let snapshot,
+                  let agent = snapshot.agents.first(where: { $0.target == target }) else { return nil }
+            let info = snapshot.providers.first { $0.id == agent.provider }
+            self.target = target
+            provider = agent.provider
+            account = info?.account
+            source = info?.authSource
+            version = info?.version
+            state = info?.state
+        }
     }
     private var selection: Selection?
     private var category: String?
@@ -71,7 +92,13 @@ private struct EventMark: Encodable, Sendable {
             return
         }
         selection = Selection(key: EventKey(id: row.id, origin: row.origin),
-                              owner: head.ownerID, home: head.homeID, category: row.category)
+                              owner: head.ownerID, home: head.homeID, category: row.category,
+                              recipient: Recipient(row, snapshot: host?.snapshot))
+    }
+
+    func matchesPinnedRecipient(_ row: NativeEvent) -> Bool {
+        guard let selection, selection.key.matches(row), let recipient = selection.recipient else { return false }
+        return recipient == Recipient(row, snapshot: host?.snapshot)
     }
 
     var detail: NativeEvent? { isCurrent ? displayedDetail : nil }
