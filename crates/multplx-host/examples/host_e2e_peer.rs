@@ -348,11 +348,39 @@ impl Peer {
                 let effort = p["config"]["model_reasoning_effort"]
                     .as_str()
                     .or(effort.as_deref());
+                let path = PathBuf::from(env::var("CODEX_HOME").unwrap()).join("AGENTS.md");
+                let mut sources = Vec::new();
+                if self.controls.join("require-personal-source").exists() {
+                    assert!(path.is_file());
+                }
+                if path.is_file() {
+                    if method == "thread/start" {
+                        let rules = p["developerInstructions"].as_str().unwrap();
+                        assert!(rules.contains("Follow this contract first."));
+                        assert!(!rules.contains("PERSONAL-FIXTURE"));
+                        assert!(
+                            p["dynamicTools"]
+                                .as_array()
+                                .is_some_and(|tools| !tools.is_empty())
+                        );
+                    }
+                    if !fs::read_to_string(&path).unwrap().trim().is_empty() {
+                        sources.push(path.clone());
+                    }
+                }
+                if self.controls.join("foreign-guidance").exists() {
+                    sources.push(path.with_file_name("AGENTS.override.md"));
+                }
                 json!({"thread":self.thread(),"model":model,"reasoningEffort":effort,"modelProvider":"openai",
-                    "cwd":self.cwd,"runtimeWorkspaceRoots":[self.cwd],"instructionSources":[],
+                    "cwd":self.cwd,"runtimeWorkspaceRoots":[self.cwd],"instructionSources":sources,
                     "approvalPolicy":"on-request","approvalsReviewer":"user","activePermissionProfile":{"id":profile,"extends":null},"sandbox":sandbox})
             }
             "turn/start" => {
+                if self.controls.join("assert-guidance-resume").exists() {
+                    let current = p["additionalContext"]["multplx"]["value"].as_str().unwrap();
+                    assert!(current.contains("Follow this contract first."));
+                    assert!(!current.contains("PERSONAL-FIXTURE"));
+                }
                 if self.controls.join("preferences").exists() || p["effort"].is_string() {
                     self.record("selection", json!([p["model"], p["effort"], self.writable]));
                 }

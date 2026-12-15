@@ -150,8 +150,9 @@ impl Adapter {
         }
         for source in v["instructionSources"].as_array().ok_or(Error::Policy)? {
             let p = Path::new(text(source)?);
-            if !p.starts_with(&self.config.cwd)
-                || p.components().any(|c| c == std::path::Component::ParentDir)
+            if p.components().any(|c| c == std::path::Component::ParentDir)
+                || (!p.starts_with(&self.config.cwd)
+                    && !crate::providers::personal::reported(&self.config, p))
             {
                 return Err(Error::Policy);
             }

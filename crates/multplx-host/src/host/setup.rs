@@ -9,6 +9,10 @@ use std::thread;
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub(super) struct Account {
     pub identity: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub personal_instructions_approved: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub verification_required: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -107,6 +111,8 @@ impl Host {
                 && self.registry.digest(&p.id).ok().as_ref() == Some(&account.digest)
             {
                 p.auth_source = Some(account.source());
+                p.personal_instructions_approved =
+                    p.id == "codex" && account.personal_instructions_approved;
                 p.requires_plan_consent = p.id == "cursor";
                 p.plan_approved = p.requires_plan_consent && account.plan_allowed(&p.id);
                 p.state = "connected".into();
@@ -162,7 +168,12 @@ impl Host {
         Ok(reply)
     }
 
-    fn require_idle(&self, state: &State, provider: &str, refresh: bool) -> Result<(), Fault> {
+    pub(super) fn require_idle(
+        &self,
+        state: &State,
+        provider: &str,
+        refresh: bool,
+    ) -> Result<(), Fault> {
         if state
             .operations
             .values()
@@ -351,6 +362,16 @@ impl Host {
                         account.usage = None;
                     }
                 } else {
+                    if provider == "codex" {
+                        state.guidance_upgrade = state
+                            .verified_account(provider)
+                            .filter(|a| {
+                                matches!(req.command, Command::AdoptProvider { .. })
+                                    && a.cli_profile.is_none()
+                                    && a.personal_instructions_approved
+                            })
+                            .map(|a| (a.identity.clone(), a.digest.clone()));
+                    }
                     state.providers.remove(provider);
                 }
             }
@@ -539,6 +560,19 @@ impl Host {
         config.logout = matches!(req.command, Command::SignOut { .. });
         config.usage_only = matches!(req.command, Command::RefreshUsage { .. });
         let verify = matches!(req.command, Command::VerifyAccount { .. });
+        config.personal_instructions_approved = provider == "codex"
+            && match &req.command {
+                Command::Connect {
+                    inherit_personal_instructions,
+                    ..
+                } => *inherit_personal_instructions,
+                _ => self
+                    .store
+                    .state()
+                    .providers
+                    .get(provider)
+                    .is_some_and(|a| a.personal_instructions_approved),
+            };
         config.account = match &req.command {
             Command::VerifyAccount { account, .. } => Some(account.clone()),
             Command::SignOut { account, .. } | Command::RefreshUsage { account, .. } => {
@@ -609,6 +643,18 @@ impl Host {
             verify,
             id: req.id.clone(),
             account: Account {
+                connection_id: if provider == "codex"
+                    && matches!(req.command, Command::Connect { .. })
+                {
+                    Some(req.id.clone())
+                } else {
+                    self.store
+                        .state()
+                        .providers
+                        .get(provider)
+                        .and_then(|a| a.connection_id.clone())
+                },
+                personal_instructions_approved: config.personal_instructions_approved,
                 digest: config.sha256.clone(),
                 cli_profile: config
                     .existing_codex

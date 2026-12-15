@@ -14,7 +14,15 @@ fn status(host: &mut Host) -> Value {
 }
 
 fn prepare(lab: &Lab) -> (Host, Value, Value) {
-    let mut host = lab.connected();
+    let mut host = if lab.controls.join("require-personal-source").exists() {
+        let mut h = lab.adopt();
+        h.main(json!({"op":"connect","provider":"codex","auth_source":"private","inherit_personal_instructions":true}));
+        h.select_model();
+        fs::write(personal::path(lab, "private"), "PERSONAL-FIXTURE").unwrap();
+        h
+    } else {
+        lab.connected()
+    };
     host.queue("wait");
     host.busy();
     host.queue("hold for editing");
@@ -59,6 +67,7 @@ fn preserved(lab: &Lab, host: &mut Host, before: &Value) {
 #[ignore = "requires both build-time pins from host_e2e.sh"]
 fn verify_saved_session_without_a_model_turn() {
     let lab = Lab::new();
+    lab.mark("require-personal-source");
     let (mut host, before, request) = prepare(&lab);
     host.accept(request.clone());
     host.accept(request);
@@ -66,7 +75,7 @@ fn verify_saved_session_without_a_model_turn() {
     assert_eq!(entry["state"], "current", "{entry}");
     assert_eq!(entry["version"], "0.177.4");
     preserved(&lab, &mut host, &before);
-    host.main(json!({"op":"connect","provider":"codex"}));
+    host.main(json!({"op":"connect","provider":"codex","auth_source":"private","inherit_personal_instructions":true}));
     host.until(|s| codex(s)["state"] == "connected");
     let item = &agent(&before, "main")["queue"][0]["id"];
     host.main(json!({"op":"edit","item_id":item,"text":"explicit continuation"}));

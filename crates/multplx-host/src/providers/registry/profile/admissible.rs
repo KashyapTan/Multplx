@@ -30,7 +30,12 @@ fn absent(file: &File, name: &str) -> bool {
     )
 }
 
-pub(super) fn profile(path: &Path, cwd: &Path, home: &Path) -> Result<(Metadata, String), Error> {
+pub(super) fn profile(
+    path: &Path,
+    cwd: &Path,
+    home: &Path,
+    approved: bool,
+) -> Result<(Metadata, String), Error> {
     if !path.is_absolute() || path.canonicalize().as_deref().ok() != Some(path) {
         return Err(Error::Auth);
     }
@@ -48,13 +53,8 @@ pub(super) fn profile(path: &Path, cwd: &Path, home: &Path) -> Result<(Metadata,
     {
         return Err(Error::Policy);
     }
-    for name in [
-        "AGENTS.md",
-        "AGENTS.override.md",
-        "hooks",
-        "managed_config.toml",
-        "requirements.toml",
-    ] {
+    crate::providers::personal::check(&dir, approved)?;
+    for name in ["hooks", "managed_config.toml", "requirements.toml"] {
         if !absent(&dir, name) {
             return Err(Error::Policy);
         }
@@ -342,7 +342,7 @@ hide_full_access_warning=true
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let dir = root.join("profile");
-        let check = || profile(&dir, &root.join("work"), &root.join("home"));
+        let check = || profile(&dir, &root.join("work"), &root.join("home"), false);
         assert!(check().is_err());
         fs::create_dir(&dir).unwrap();
         assert!(check().is_ok());

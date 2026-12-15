@@ -29,6 +29,7 @@ pub struct Config {
     pub home: PathBuf, // dedicated isolated provider home
     /// The source profile digest, never a credential or account locator.
     pub existing_codex: Option<String>,
+    pub personal_instructions_approved: bool,
     /// Only CODEX_HOME may use the selected CLI profile. HOME and startup
     /// cwd remain private to this workspace.
     pub codex_home: Option<PathBuf>,

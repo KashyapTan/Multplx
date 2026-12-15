@@ -64,7 +64,12 @@ fn binding(config: &Config, profile: &Path) -> Result<(String, String), Error> {
             return Err(Error::Policy);
         }
     }
-    let (meta, store) = admissible::profile(profile, &config.cwd, &config.home)?;
+    let (meta, store) = admissible::profile(
+        profile,
+        &config.cwd,
+        &config.home,
+        config.personal_instructions_approved,
+    )?;
     let mut digest = Sha256::new();
     digest.update(profile.as_os_str().as_encoded_bytes());
     digest.update(meta.dev().to_le_bytes());

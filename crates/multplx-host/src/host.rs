@@ -26,6 +26,7 @@ mod actions;
 mod events;
 mod inspection;
 mod lifecycle;
+mod personal;
 mod preferences;
 mod provider;
 mod recovery;
@@ -60,6 +61,10 @@ struct State {
     projects: Projects,
     attachments: Attachments,
     providers: BTreeMap<String, setup::Account>,
+    // A pending private Codex adoption drops its login, but may verify
+    // original checkpoints with the same personal instructions consent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    guidance_upgrade: Option<(String, String)>,
     operations: BTreeMap<String, setup::Operation>,
     #[serde(default)]
     pending_quits: std::collections::BTreeSet<String>,
@@ -143,6 +148,7 @@ impl State {
             projects: Projects::default(),
             attachments: Attachments::default(),
             providers: BTreeMap::new(),
+            guidance_upgrade: None,
             operations: BTreeMap::new(),
             pending_quits: Default::default(),
             chats: BTreeMap::from([(
@@ -679,6 +685,24 @@ impl Host {
                 control = self.lifecycle(&mut next, req)?;
             }
             Command::Settings {
+                action: SettingsAction::PersonalInstructions { auth_source },
+                ..
+            } if main => {
+                return self.personal_read(target, *auth_source, id);
+            }
+            Command::Settings {
+                action:
+                    SettingsAction::SavePersonalInstructions {
+                        auth_source,
+                        expected,
+                        text,
+                    },
+                ..
+            } if main => {
+                self.personal_save(&mut next, target, *auth_source, expected, &text.0)?;
+                message = "Personal instructions saved.".into();
+            }
+            Command::Settings {
                 action: SettingsAction::Concurrency,
                 ..
             } if main => {
@@ -782,7 +806,11 @@ impl Host {
         ) {
             next.check_space()?;
         }
-        let receipt = self.store.accept(&key, req, next, "saved", &message)?;
+        let receipt = self.store.accept(&key, req, next, "saved", &message).map_err(|e| {
+            if matches!(req.command, Command::Settings { action: SettingsAction::SavePersonalInstructions { .. }, .. }) {
+                Fault("unconfirmed", "The file may have changed. Reload before editing and check the account connection.".into())
+            } else { e.into() }
+        })?;
         if let Command::Disconnect { provider, .. } = &req.command {
             self.diagnostics.remove(provider);
         }

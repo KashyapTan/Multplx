@@ -7,6 +7,9 @@ mod accounts;
 #[path = "controlled/cli.rs"]
 mod cli;
 
+#[path = "controlled/personal.rs"]
+mod personal;
+
 #[path = "controlled/continuity.rs"]
 mod continuity;
 
