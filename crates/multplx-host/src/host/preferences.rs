@@ -68,39 +68,97 @@ fn verify_choice(account: &Account, model: &String, effort: Option<&String>) -> 
     Ok(())
 }
 
+const PLAN: &str =
+    "Review and approve this Cursor account’s plan before assigning work. Charges may apply.";
+const ROLES: [&str; 6] = [
+    "orchestrator",
+    "coordinator",
+    "sub-orchestrator",
+    "researcher",
+    "reviewer",
+    "implementer",
+];
+
+impl State {
+    pub(super) fn require_plan(&self, provider: &str) -> Result<(), &'static str> {
+        if provider == "cursor"
+            && !self
+                .verified_account(provider)
+                .is_some_and(|a| a.plan_allowed(provider))
+        {
+            return Err(PLAN);
+        }
+        Ok(())
+    }
+
+    fn role_support(&self, p: &ProviderInfo) -> bool {
+        // The package registry verifies the binary and profile. Only the
+        // reviewed dispatch protocols can service a managed role's tools.
+        let Some(account) = self.verified_account(&p.id) else {
+            return false;
+        };
+        p.state == "connected"
+            && p.account.as_ref() == Some(&account.identity)
+            && !p.models.is_empty()
+            && p.models == account.models
+            && p.efforts == account.efforts
+            && self.upgrades.blocked(&p.id).is_none()
+            && account.check_usage().is_ok()
+            && self.require_plan(&p.id).is_ok()
+            && matches!(
+                (p.id.as_str(), p.version.as_deref()),
+                ("codex", Some("0.174.0" | "0.177.4"))
+                    | ("claude", Some("2.1.332"))
+                    | ("cursor", Some("2026.10.01-e373342"))
+            )
+    }
+
+    fn offers(&self, agent: &Agent, p: &ProviderInfo) -> bool {
+        let t = &agent.target;
+        let chat = &self.chats[&t.conversation_id];
+        if !self.role_support(p) || !ROLES.contains(&agent.role.as_str()) {
+            return false;
+        }
+        if agent.provider == p.id {
+            return chat
+                .account
+                .as_ref()
+                .is_none_or(|pin| p.account.as_ref() == Some(pin));
+        }
+        t.conversation_id == MAIN
+            && t.task_id == MAIN
+            && agent.role == "orchestrator"
+            && t.session_id.is_none()
+            && chat.account.is_none()
+            && agent.preferences.is_none()
+            && agent.messages.is_empty()
+            && self.tree.quiescent(t).is_ok()
+    }
+}
+
 impl Host {
     fn preference_access(
         &self,
         state: &State,
         agent: &Agent,
         providers: &[ProviderInfo],
-    ) -> Result<(), Fault> {
-        let t = &agent.target;
-        if agent.provider != "codex" {
-            return Err(Fault(
-                "blocked",
-                "This provider does not support conversation preferences.".into(),
-            ));
+    ) -> Result<Vec<String>, Fault> {
+        self.lifecycle_ready(state, &agent.target)?;
+        let allowed: Vec<_> = providers
+            .iter()
+            .filter(|p| state.offers(agent, p))
+            .map(|p| p.id.clone())
+            .collect();
+        if allowed.is_empty() {
+            if let Some(reason) = state.upgrades.blocked(&agent.provider) {
+                return Err(Fault("blocked", reason));
+            }
+            state
+                .require_plan(&agent.provider)
+                .map_err(|reason| Fault("blocked", reason.into()))?;
+            return Err(Fault("blocked", CONNECT.into()));
         }
-        self.lifecycle_ready(state, t)?;
-        if let Some(reason) = state.upgrades.blocked(&agent.provider) {
-            return Err(Fault("blocked", reason));
-        }
-        let account = state
-            .verified_account(&agent.provider)
-            .ok_or_else(|| Fault("blocked", CONNECT.into()))?;
-        if !providers.iter().any(|p| {
-            p.id == agent.provider
-                && p.state == "connected"
-                && p.account.as_ref() == Some(&account.identity)
-        }) || state.chats[&t.conversation_id]
-            .account
-            .as_ref()
-            .is_some_and(|pin| pin != &account.identity)
-        {
-            return Err(Fault("stale_target", CONNECT.into()));
-        }
-        Ok(())
+        Ok(allowed)
     }
 
     pub(super) fn project_preferences(&self, snapshot: &mut Snapshot) {
@@ -108,6 +166,11 @@ impl Host {
         // One read for the whole projection. No Git, provider or setup
         // operations on read. A save and a launch both recheck the lease.
         let defaults = settings::defaults(&self.home);
+        for p in &mut snapshot.providers {
+            if state.role_support(p) {
+                p.roles = ROLES.map(String::from).into();
+            }
+        }
         for agent in &mut snapshot.agents {
             let selection = defaults
                 .as_ref()
@@ -115,20 +178,21 @@ impl Host {
                 .unwrap_or_default();
             let account = state.verified_account(&agent.provider);
             let (model, effort) = agent.next_choice(account, &selection);
-            let reason = self
-                .preference_access(state, agent, &snapshot.providers)
+            let access = self.preference_access(state, agent, &snapshot.providers);
+            let providers = access.as_ref().cloned().unwrap_or_default();
+            let reason = access
                 .err()
                 .map(|f| f.1)
                 .or_else(|| defaults.as_ref().err().cloned());
             let mut permissions = vec![ReadOnly];
-            if agent.provider == "codex"
-                && agent.role == "implementer"
+            if agent.role == "implementer"
                 && agent.project_id.is_some()
                 && state.projects.retained(&agent.target)
             {
                 permissions.push(WorkspaceEdit);
             }
             agent.preferences = Some(Preferences {
+                providers,
                 model: model.cloned(),
                 effort,
                 permission: if agent.workspace_edit() {
@@ -151,8 +215,19 @@ impl Host {
         command: &Command,
     ) -> Result<(), Fault> {
         let agent = &state.chats[&target.conversation_id].agent;
-        self.preference_access(state, agent, &self.provider_info())?;
-        let account = &state.providers[&agent.provider];
+        let allowed = self.preference_access(state, agent, &self.provider_info())?;
+        let provider = match command {
+            Command::SetModel { provider, .. } | Command::SetPreferences { provider, .. } => {
+                provider
+            }
+            _ => unreachable!(),
+        };
+        if !allowed.contains(provider) {
+            return Err(Fault("stale_target", STALE.into()));
+        }
+        let account = state
+            .verified_account(provider)
+            .ok_or_else(|| Fault("stale_target", CONNECT.into()))?;
         match command {
             // Compatibility for old clients. Never clear or override an
             // account-bound explicit choice through the old unversioned op.
@@ -174,8 +249,7 @@ impl Host {
                 revision,
                 ..
             } => {
-                if provider != &agent.provider
-                    || expected != &account.identity
+                if expected != &account.identity
                     || *revision != agent.preferences.as_ref().map_or(0, |p| p.revision)
                 {
                     return Err(Fault("stale_target", STALE.into()));
@@ -197,6 +271,7 @@ impl Host {
                 let revision = revision.checked_add(1).ok_or(STALE.to_owned())?;
                 let chat = state.chat(target)?;
                 chat.account.get_or_insert_with(|| expected.clone());
+                chat.agent.provider = provider.clone();
                 chat.agent.requested_model = Some(model.clone());
                 // Availability is computed on each projection, never persisted
                 // as authority to perform a future write.
@@ -206,6 +281,7 @@ impl Host {
                     permission: permission.clone(),
                     revision,
                     editable: false,
+                    providers: vec![],
                     permissions: vec![],
                     reason: None,
                 });
@@ -248,6 +324,7 @@ fn resolution_preserves_a_saved_choice_and_fences_capability_drift() {
         model: agent.requested_model.clone(),
         effort: None,
         permission: ReadOnly,
+        providers: vec![],
         permissions: vec![],
         editable: false,
         revision: 1,

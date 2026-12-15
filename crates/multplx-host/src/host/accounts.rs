@@ -86,6 +86,10 @@ impl State {
     pub(super) fn check_intake(&mut self, cid: &str, command: &Command) -> Result<(), Fault> {
         let chat = &self.chats[cid];
         let current = self.verified_account(&chat.agent.provider);
+        if matches!(command, Command::Send { .. } | Command::Resume { .. }) {
+            self.require_plan(&chat.agent.provider)
+                .map_err(|reason| Fault("blocked", reason.into()))?;
+        }
         match command {
             Command::Edit { .. } if chat.queue.paused() || chat.account.is_none() => return Ok(()),
             Command::Resume { account, .. } => {
@@ -147,6 +151,7 @@ impl Chat {
             Some(id) if id != &current.identity => return Err(ORIGINAL),
             _ => {}
         }
+        state.require_plan(&self.agent.provider)?;
         current.check_usage()?;
         Ok(current)
     }

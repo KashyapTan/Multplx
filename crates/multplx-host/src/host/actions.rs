@@ -138,6 +138,7 @@ impl State {
             .get(&parent.conversation_id)
             .filter(|c| c.agent.target == *parent)
             .ok_or("Parent assignment changed.")?;
+        self.require_plan(&source.agent.provider)?;
         let parent_account = self.verified_account(&source.agent.provider);
         if source.account.is_some()
             && source.account.as_ref() != parent_account.map(|a| &a.identity)
@@ -165,6 +166,7 @@ impl State {
             }
             // Bind independently of how the model was selected, including
             // explicit choices and saved role preferences.
+            self.require_plan(&item.provider)?;
             let account = self.verified_account(&item.provider);
             if let Some(account) = account {
                 account.check_usage()?;
@@ -325,6 +327,16 @@ impl State {
             .is_some_and(|run| run.completion.is_some())
         {
             return Err("Completion is already saved. End this turn.".into());
+        }
+        // An agent cannot opt a human into a billed plan through another
+        // recipient. Existing reports still route durably during disconnect,
+        // with launch_account fencing dispatch until explicitly reauthorized.
+        if let Action::Send { target, .. } | Action::Revise { target, .. } = &action {
+            let chat = self
+                .chats
+                .get(&target.conversation_id)
+                .ok_or("Assignment changed")?;
+            self.require_plan(&chat.agent.provider)?;
         }
         match action {
             Action::Cancel { target } => {

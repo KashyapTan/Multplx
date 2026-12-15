@@ -570,6 +570,10 @@ pub enum FileAccess {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Preferences {
+    /// Selection is scoped to the current identity and execution. Saving
+    /// these preferences rechecks policy, even if this projection is stale.
+    #[serde(default)]
+    pub providers: Vec<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub permission: FileAccess,
