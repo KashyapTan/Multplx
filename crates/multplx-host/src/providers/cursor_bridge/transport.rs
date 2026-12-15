@@ -44,13 +44,29 @@ fn peer(_: &UnixStream) -> io::Result<u32> {
     Err(ErrorKind::Unsupported.into())
 }
 
+// Compare kernel launch images, never a command line or process title.
+// The private MCP executable must be the same image as the guard even if
+// a different vendor descendant receives a copy of the launch token.
+fn image(marker: &str) -> Option<&str> {
+    let marker = marker.strip_prefix("launch-executable-v1=")?;
+    let marker = marker
+        .strip_prefix("macos:")
+        .or_else(|| marker.strip_prefix("linux:"))?;
+    marker.split_once(':').map(|(_, executable)| executable)
+}
+
 fn authorized(socket: &UnixStream, proof: &ProcessProof) -> io::Result<bool> {
     let pid = peer(socket)?;
     let process = Pid::from_raw(pid as i32).ok_or(ErrorKind::PermissionDenied)?;
+    let probe = SystemProcessProbe::default();
+    let guard_image = image(&proof.guard_lifetime).ok_or(ErrorKind::PermissionDenied)?;
     Ok(pid != proof.child_pid
         && getpgid(Some(process))?.as_raw_pid() as u32 == proof.group
         && getsid(Some(process))?.as_raw_pid() as u32 == proof.session
-        && SystemProcessProbe::default()
+        && probe
+            .launch_identity(pid)
+            .is_ok_and(|id| image(&id.marker) == Some(guard_image))
+        && probe
             .launch_identity(proof.child_pid)
             .is_ok_and(|id| id.marker == proof.child_lifetime))
 }

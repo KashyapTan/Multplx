@@ -105,18 +105,22 @@ fn rpc_order_is_independent_of_active_acp_call_ids() {
         .receive(json!(2), "mx_ask".into(), ask.clone(), 50)
         .unwrap();
     calls
-        .receive(json!("2"), "mx_report".into(), report.clone(), 50)
+        .receive(json!("2"), "mx_report_status".into(), report.clone(), 50)
         .unwrap();
     assert_eq!(calls.next(true), Ok(None));
     calls
-        .observe(&frame("report", "mx_report", json!(report.to_string())))
+        .observe(&frame(
+            "report",
+            "mx_report_status",
+            json!(report.to_string()),
+        ))
         .unwrap();
     assert_eq!(calls.next(false), Ok(None));
     assert_eq!(
         calls.next(true),
         Ok(Some(Event::Call {
             id: "mcp.report".into(),
-            name: "mx_report".into(),
+            name: "mx_report_status".into(),
             args: report
         }))
     );
@@ -154,6 +158,10 @@ fn stale_ambiguous_changed_and_oversized_intents_never_dispatch() {
         calls.receive(json!(2), "mx_ask".into(), args.clone(), MAX_FRAME_BYTES),
         Err(Error::Oversize)
     );
+    let mut reverse_rpc = request.clone();
+    reverse_rpc["id"] = json!(1);
+    calls.observe(&reverse_rpc).unwrap();
+    assert_eq!(calls.next(true), Ok(None));
     let mut wrong = request.clone();
     wrong["params"]["update"]["rawInput"]["providerIdentifier"] = json!("other");
     calls.observe(&wrong).unwrap();
@@ -161,7 +169,7 @@ fn stale_ambiguous_changed_and_oversized_intents_never_dispatch() {
         .observe(&frame("wrong", "mx_ask", json!({"text":"b"})))
         .unwrap();
     calls
-        .observe(&frame("different", "mx_report", args.clone()))
+        .observe(&frame("different", "mx_report_status", args.clone()))
         .unwrap();
     assert_eq!(calls.next(true), Ok(None));
     calls.observe(&request).unwrap();

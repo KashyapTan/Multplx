@@ -37,7 +37,8 @@ fn intent(name: &str, mut args: Value) -> Result<[u8; 32], Error> {
 impl Calls {
     pub(super) fn observe(&mut self, frame: &Value) -> Result<(), Error> {
         let update = &frame["params"]["update"];
-        if frame["method"] != "session/update"
+        if frame.get("id").is_some()
+            || frame["method"] != "session/update"
             || !matches!(
                 update["sessionUpdate"].as_str(),
                 Some("tool_call" | "tool_call_update")
@@ -67,6 +68,11 @@ impl Calls {
             } else {
                 Ok(())
             };
+        }
+        if (update["sessionUpdate"] == "tool_call" || !update["kind"].is_null())
+            && update["kind"] != "other"
+        {
+            return Err(Error::Policy);
         }
         let name = raw["toolName"].as_str().ok_or(Error::Protocol)?;
         let args = match &raw["args"] {
