@@ -163,6 +163,7 @@ impl Peer {
                     "secondary":{"usedPercent":23,"windowDurationMins":7200,"resetsAt":now+7200}}})
             }
             "configRequirements/read" => json!({"requirements":null}),
+            "account/read" if self.controls.join("hold-account-read").exists() => return,
             "account/read" if self.controls.join("signed-out").exists() => {
                 json!({"account":null,"requiresOpenaiAuth":true})
             }
@@ -173,13 +174,27 @@ impl Peer {
                 File::create(self.controls.join("signed-out")).unwrap();
                 json!({})
             }
+            "account/login/start" if self.controls.join("hold-login-id").exists() => return,
             "account/login/start" => {
                 self.login = true;
-                json!({"type":"chatgpt","loginId":"login1",
+                json!({"type":"chatgpt","loginId":format!("login-{}",process::id()),
                     "authUrl":"https://auth.openai.com/oauth/authorize?state=fixture-only"})
             }
             "account/login/cancel" => {
+                assert!(self.login);
+                assert_eq!(p, &json!({"loginId":format!("login-{}",process::id())}));
+                self.record("cancel-matched", Value::Null);
                 self.login = false;
+                if self.controls.join("hold-cancel-ack").exists() {
+                    return;
+                }
+                if self.controls.join("cancel-not-found").exists() {
+                    return reply(id, json!({"status":"notFound"}));
+                }
+                notify(
+                    "account/login/completed",
+                    json!({"loginId":p["loginId"],"success":self.controls.join("race-cancel").exists()}),
+                );
                 json!({"status":"canceled"})
             }
             "model/list" => json!({"data":[{"model":"fixture","hidden":false,"isDefault":true,
@@ -454,7 +469,7 @@ impl Peer {
             fs::remove_file(self.controls.join("signed-out")).unwrap();
             notify(
                 "account/login/completed",
-                json!({"loginId":"login1","success":true}),
+                json!({"loginId":format!("login-{}",process::id()),"success":true}),
             );
         }
         if let Some(marker) = self.waiting

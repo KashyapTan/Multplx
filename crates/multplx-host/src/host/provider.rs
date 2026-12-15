@@ -476,6 +476,9 @@ impl Host {
         let cid = &target.conversation_id;
         let mut remove = false;
         match observation {
+            Observation::LoginCancelled => {
+                return Err("Unexpected login cancellation.".to_owned().into());
+            }
             Observation::Launched(proof) => {
                 state.chat(&target)?.record()?.proof = Some(proof);
                 control = Some(if self.quitting {

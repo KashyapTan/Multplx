@@ -30,10 +30,21 @@ pub(super) struct Probe {
     login_url: Option<String>,
     account: Account,
     completed: bool,
-    cancelled: bool,
+    cancel_id: Option<String>,
+    cancel_confirmed: bool,
     login_requested: bool,
     logout: bool,
     usage_only: bool,
+}
+
+impl Run {
+    fn pending_connect(&self, provider: &str, id: &str) -> bool {
+        self.provider == provider
+            && self
+                .probe
+                .as_ref()
+                .is_some_and(|p| !p.logout && !p.usage_only && p.id == id && p.cancel_id.is_none())
+    }
 }
 
 pub(super) struct Finished {
@@ -194,17 +205,20 @@ impl Host {
                 connect_id,
                 ..
             } => {
-                if !self.runs.values().any(|r| {
-                    r.provider == *provider
-                        && r.probe
-                            .as_ref()
-                            .is_some_and(|p| !p.logout && !p.usage_only && p.id == *connect_id)
-                }) {
+                if !self
+                    .runs
+                    .values()
+                    .any(|r| r.pending_connect(provider, connect_id))
+                    || state
+                        .operations
+                        .get(connect_id)
+                        .is_none_or(|op| op.completed || op.failed.is_some())
+                {
                     return Err("This sign-in request is no longer active."
                         .to_owned()
                         .into());
                 }
-                return Ok(());
+                operation.provider = provider.clone();
             }
             Command::Settings {
                 action:
@@ -263,13 +277,27 @@ impl Host {
                 connect_id,
                 ..
             } => {
-                if let Some(run) = self.runs.values_mut().find(|r| {
-                    r.provider == *provider
-                        && r.probe
-                            .as_ref()
-                            .is_some_and(|p| !p.logout && !p.usage_only && p.id == *connect_id)
-                }) {
-                    run.probe.as_mut().unwrap().cancelled = true;
+                // The same serialized handler validated this exact probe before
+                // committing the cancellation. Never retarget a replacement.
+                let run = self
+                    .runs
+                    .values_mut()
+                    .find(|r| r.pending_connect(provider, connect_id))
+                    .ok_or("The sign-in request has ended.".to_owned())?;
+                let probe = run.probe.as_mut().unwrap();
+                probe.cancel_id = Some(id);
+                probe.login_url = None;
+                if probe.login_requested
+                    && run
+                        .execution
+                        .send(&run.target, Control::CancelLogin)
+                        .is_ok()
+                {
+                    return Ok(());
+                }
+                // Before login, or if completion raced the cancel control, close
+                // the local probe. A pending launch is stopped on Launched.
+                if self.store.state().operations[connect_id].proof.is_some() {
                     let _ = run.execution.send(&run.target, Control::Shutdown);
                 }
                 return Ok(());
@@ -362,14 +390,19 @@ impl Host {
             .ok_or("Missing setup receipt".to_owned())?;
         let mut remove = false;
         let mut control = None;
+        let mut cancel_verified = false;
+        let mut uncertain = false;
         match event {
             Observation::Launched(proof) => {
                 op.proof = Some(proof);
-                control = Some(if self.quitting || probe.cancelled {
-                    Control::Shutdown
-                } else {
-                    Control::Open
-                });
+                // During drain the host already sent Shutdown to this execution.
+                if !self.quitting {
+                    control = Some(if probe.cancel_id.is_some() {
+                        Control::Shutdown
+                    } else {
+                        Control::Open
+                    });
+                }
             }
             Observation::Event(Event::Account(identity)) => probe.account.identity = identity,
             Observation::Event(sample @ Event::AccountUsage { .. }) if !probe.logout => {
@@ -388,30 +421,37 @@ impl Host {
                 probe.account.efforts.insert(model, efforts);
             }
             Observation::Event(Event::SignedOut)
-                if !probe.logout
+                if !self.quitting
+                    && !probe.logout
                     && !probe.usage_only
                     && !probe.login_requested
-                    && !probe.cancelled =>
+                    && probe.cancel_id.is_none() =>
             {
                 probe.login_requested = true;
                 control = Some(Control::Login);
             }
+            Observation::LoginCancelled if probe.cancel_id.is_some() => {
+                probe.cancel_confirmed = true;
+            }
             Observation::Event(Event::LoginUrl(url)) => {
-                if !probe.cancelled {
+                if probe.cancel_id.is_none() {
                     probe.login_url = Some(url);
                 }
             }
             Observation::Event(Event::Probed) if !probe.logout => probe.completed = true,
             Observation::Event(Event::Blocked(e)) | Observation::Failure(e) => {
+                uncertain = e == crate::providers::Error::Uncertain;
                 op.failed = Some(e.to_string());
                 remove = op.proof.is_none();
             }
             Observation::Exited(exit) => {
-                if probe.completed
-                    && !probe.cancelled
-                    && op.failed.is_none()
+                let verified = op.failed.is_none()
                     && op.proof.as_ref() == Some(&exit.process)
-                    && exit.output_closed
+                    && exit.output_closed;
+                cancel_verified = verified && (!probe.login_requested || probe.cancel_confirmed);
+                if verified
+                    && probe.completed
+                    && probe.cancel_id.is_none()
                     && (probe.logout
                         || probe.usage_only
                         || (!probe.account.identity.is_empty() && !probe.account.models.is_empty()))
@@ -450,8 +490,26 @@ impl Host {
             op.completed = true;
             if let Some(error) = &op.failed
                 && !probe.usage_only
+                && probe.cancel_id.is_none()
             {
-                self.diagnostics.insert(provider, error.clone());
+                self.diagnostics.insert(provider.clone(), error.clone());
+            }
+        }
+        if let Some(id) = &probe.cancel_id
+            && (remove || uncertain)
+        {
+            // A failed guard stop has no following Exited observation. Report
+            // uncertainty while the original operation retains its ownership.
+            let cancel = next
+                .operations
+                .get_mut(id)
+                .ok_or("Missing cancellation receipt".to_owned())?;
+            cancel.completed = true;
+            if !cancel_verified {
+                let message =
+                    "Sign-in cancellation could not be verified. Check the account again.";
+                self.diagnostics.insert(provider, message.to_owned());
+                cancel.failed = Some(message.to_owned());
             }
         }
         self.store.commit(next)?;

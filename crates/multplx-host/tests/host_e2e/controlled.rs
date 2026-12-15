@@ -161,13 +161,39 @@ fn explicit_login_cancel_and_retry_without_startup_message() {
     let prompt = host.until(|s| codex(s)["login_url"].is_string());
     assert_eq!(codex(&prompt)["connect_id"], "first");
     host.reject(json!({"op":"cancel_login","target":main_target(&prompt),"provider":"codex","connect_id":"stale"}));
-    host.main(json!({"op":"cancel_login","provider":"codex","connect_id":"first"}));
+    host.reject(json!({"op":"cancel_login","target":main_target(&prompt),"provider":"cursor","connect_id":"first"}));
+    assert_eq!(
+        codex(&host.read("snapshot"))["login_url"],
+        codex(&prompt)["login_url"]
+    );
+    let cancel = json!({"op":"cancel_login","id":"cancel","target":main_target(&prompt),"provider":"codex","connect_id":"first"});
+    let reply = host.accept(cancel.clone());
+    assert_eq!(reply["status"], "saved");
     host.until(|s| codex(s)["login_url"].is_null() && codex(s)["connect_id"].is_null());
+    let events = lab.events();
+    let first = events
+        .iter()
+        .find(|e| e["event"] == "account/login/start")
+        .unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|e| e["event"] == "cancel-matched" && e["pid"] == first["pid"])
+    );
     host.main(json!({"op":"connect","provider":"codex","id":"second"}));
     host.until(|s| codex(s)["login_url"].is_string() && codex(s)["connect_id"] == "second");
+    assert_eq!(host.accept(cancel), reply);
+    host.reject(json!({"op":"cancel_login","target":main_target(&prompt),"provider":"codex","connect_id":"first"}));
     lab.mark("finish-login");
     host.select_model();
     assert!(lab.inputs().is_empty());
+    assert_eq!(
+        lab.events()
+            .iter()
+            .filter(|e| e["event"] == "account/login/cancel")
+            .count(),
+        1
+    );
     assert_eq!(
         lab.events()
             .iter()
@@ -175,6 +201,78 @@ fn explicit_login_cancel_and_retry_without_startup_message() {
             .count(),
         2
     );
+    host.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn explicit_login_cancel_before_auth_does_not_start_or_cancel_a_provider_login() {
+    let lab = Lab::new();
+    lab.mark("signed-out");
+    lab.mark("hold-account-read");
+    let mut host = lab.adopt();
+    host.main(json!({"op":"connect","provider":"codex","id":"early"}));
+    host.until(|_| lab.events().iter().any(|e| e["event"] == "account/read"));
+    let saved = host.main(json!({"op":"cancel_login","provider":"codex","connect_id":"early"}));
+    assert_eq!(saved["status"], "saved");
+    assert!(codex(&host.read("snapshot"))["connect_id"].is_null());
+    host.quit();
+    lab.no_children();
+    assert!(
+        !lab.events()
+            .iter()
+            .any(|e| e["event"] == "account/login/start" || e["event"] == "account/login/cancel")
+    );
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn explicit_login_cancellation_requires_ack_and_never_adopts_a_racing_login() {
+    let lab = Lab::new();
+    lab.mark("signed-out");
+    let mut host = lab.adopt();
+    for marker in [
+        "hold-login-id",
+        "hold-cancel-ack",
+        "cancel-not-found",
+        "race-cancel",
+    ] {
+        lab.mark(marker);
+        host.main(json!({"op":"connect","provider":"codex","id":marker}));
+        let current = if marker == "hold-login-id" {
+            host.until(|_| {
+                lab.events()
+                    .iter()
+                    .any(|e| e["event"] == "account/login/start")
+            })
+        } else {
+            host.until(|s| codex(s)["login_url"].is_string())
+        };
+        let cancel = json!({"op":"cancel_login","id":format!("stop-{marker}"),"target":main_target(&current),"provider":"codex","connect_id":marker});
+        let failure = host.reject(cancel.clone());
+        assert_eq!(failure["code"], "invalid_state", "{marker}: {failure}");
+        assert_eq!(host.reject(cancel), failure);
+        let snapshot = host.read("snapshot");
+        assert_eq!(codex(&snapshot)["state"], "failed");
+        for field in ["connect_id", "login_url", "account"] {
+            assert!(codex(&snapshot)[field].is_null(), "{marker} {field}");
+        }
+        lab.no_children();
+        fs::remove_file(lab.controls.join(marker)).unwrap();
+    }
+    assert_eq!(
+        lab.events()
+            .iter()
+            .filter(|e| e["event"] == "cancel-matched")
+            .count(),
+        3
+    );
+    host.main(json!({"op":"connect","provider":"codex","id":"retry"}));
+    host.until(|s| codex(s)["login_url"].is_string());
+    lab.mark("finish-login");
+    host.select_model();
+    assert!(lab.inputs().is_empty());
     host.quit();
     lab.no_children();
 }

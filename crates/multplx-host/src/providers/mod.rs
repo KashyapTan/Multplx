@@ -33,11 +33,14 @@ use std::{
 const READ_SLICE: Duration = Duration::from_millis(15);
 const HANDSHAKE: Duration = Duration::from_secs(90);
 const LOGIN: Duration = Duration::from_secs(600);
+const CANCEL_LOGIN: Duration = Duration::from_secs(2);
 const INTERRUPT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
 pub enum Observation {
     Launched(ProcessProof),
+    /// The adapter acknowledged this execution's pending login cancellation.
+    LoginCancelled,
     Event(Event),
     Failure(Error),
     Exited(ExitProof),
@@ -407,7 +410,8 @@ impl Worker {
                     route.permits.remove(&Permit::Decide(id.clone()));
                     None
                 }
-                Observation::Event(
+                Observation::LoginCancelled
+                | Observation::Event(
                     Event::Probed | Event::LoggedOut | Event::Ended { .. } | Event::Blocked(_),
                 ) => {
                     route.permits.clear();
@@ -474,10 +478,19 @@ impl Worker {
             _ => return Err(Error::Stale),
         }
         let mut events = driver.open()?;
+        let mut cancelling = false;
         let mut until = Instant::now() + HANDSHAKE;
         loop {
             let mut ready = false;
             for event in events {
+                if cancelling && event == Event::SignedOut {
+                    // Only Codex correlates this with a cancellation RPC.
+                    // Closing an auth pipe alone cannot confirm a remote stop.
+                    if binding.provider != "codex" {
+                        return Err(Error::Unsupported);
+                    }
+                    return self.publish(Observation::LoginCancelled);
+                }
                 let done = matches!(event, Event::Blocked(_) | Event::Probed | Event::LoggedOut)
                     || (!probe && event == Event::SignedOut);
                 match &event {
@@ -503,7 +516,13 @@ impl Worker {
             }
             events = match self.receive(&binding.target)? {
                 Some(Control::Login) => driver.input(Input::Login)?,
-                Some(Control::CancelLogin) => driver.input(Input::CancelLogin)?,
+                Some(Control::CancelLogin) => {
+                    // A delayed login/start response may still supply the ID.
+                    // Bound both that wait and the subsequent cancellation RPC.
+                    cancelling = true;
+                    until = Instant::now() + CANCEL_LOGIN;
+                    driver.input(Input::CancelLogin)?
+                }
                 Some(Control::Shutdown) => return Ok(()),
                 Some(_) => return Err(Error::Stale),
                 None => driver.poll(READ_SLICE)?,

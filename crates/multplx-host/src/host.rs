@@ -775,6 +775,7 @@ impl Host {
             if matches!(
                 req.command,
                 Command::AdoptProvider { .. }
+                    | Command::CancelLogin { .. }
                     | Command::SignOut { .. }
                     | Command::RefreshUsage { .. }
                     | Command::Settings {

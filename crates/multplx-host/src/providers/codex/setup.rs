@@ -287,6 +287,11 @@ impl Adapter {
             return Err(Error::Stale);
         }
         if self.phase == Phase::Cancel {
+            // A failed login notification can accompany cancellation. A
+            // successful one contradicts cancellation, even if the RPC wins.
+            if p["success"] != false {
+                return Err(Error::Auth);
+            }
             return Ok(vec![]);
         }
         if self.phase != Phase::Login || p["success"] != true {
