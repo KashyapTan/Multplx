@@ -98,7 +98,7 @@ struct OrbitInbox: View {
                     }
                     if let selection {
                         OrbitInboxDetail(workspace: workspace, selection: selection,
-                                         busy: marking.contains(selection.event.id), mark: mark)
+                                         busy: marking.contains(selection.event.id), mark: { mark($0, $1) })
                             .id(selection.event)
                     } else {
                         list(compact: proxy.size.width < 620)
@@ -243,18 +243,22 @@ struct OrbitInbox: View {
         // that write so the next page can revalidate it at any list depth.
         feed.pin(event)
         selection = InboxSelection(event: event, question: feed.displayedQuestion(for: event))
-        if event.category == "result" && !event.read && feed.isCurrent { mark(event, false) }
+        if event.category == "result" && !event.read { mark(event, false, automatic: true) }
     }
 
-    private func mark(_ event: NativeEvent, _ acknowledge: Bool) {
+    private func mark(_ event: NativeEvent, _ acknowledge: Bool, automatic: Bool = false) {
         guard feed.isCurrent, selection.map({ $0.current(in: feed) == event }) ?? feed.rows.contains(event) else {
-            issue = "Activity is updating. Check this item and try again."
+            if !automatic { issue = "Activity is updating. Check this item and try again." }
             return
         }
         guard marking.insert(event.id).inserted else { return }
         issue = nil
         Task {
             defer { marking.remove(event.id) }
+            // A cursor change can preempt an automatic read before dispatch.
+            // Leave Mark read available. Do not queue a retry or report a
+            // delivery failure for a receipt we never sent.
+            if automatic, selection?.current(in: feed) != event { return }
             do {
                 if acknowledge { try await feed.acknowledge(event) }
                 else { try await feed.markRead(event) }

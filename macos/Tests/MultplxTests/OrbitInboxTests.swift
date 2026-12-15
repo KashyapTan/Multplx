@@ -64,6 +64,11 @@ private actor InboxPeer: NativeHostTransport {
     private var holdRead = false
     private var held: CheckedContinuation<Void, Never>?
 
+    func withdrawResult() {
+        rows.removeAll { $0.id == Self.result.id }
+        advance()
+    }
+
     func disconnect() { disconnected = true }
     func holdNextPage() { holdRead = true }
 
@@ -430,6 +435,52 @@ struct OrbitInboxTests {
         #expect(!chat.inboxDecisions.canDisplayResponse(Peer.permit, via: chat))
         #expect(!chat.inboxDecisions.canRespond(Peer.ask, via: chat))
         #expect(await peer.writes.isEmpty)
+    }
+
+    @Test func resultReceiptSurvivesAdjacentActivityUntilTheResultDisappears() async throws {
+        let peer = Peer()
+        let workspace = try await workspace(peer)
+        let feed = workspace.host.events
+        await feed.refresh()
+        feed.pin(Peer.result)
+        let selection = InboxSelection(event: Peer.result, question: nil)
+        let detail = HostedView(OrbitInboxDetail(workspace: workspace, selection: selection,
+                                                  busy: false, mark: { _, _ in Issue.record("Unexpected mark") }))
+        defer {
+            detail.close()
+            Task { await peer.resumePage() }
+        }
+        try await feed.markRead(Peer.result)
+        let read = try #require(selection.current(in: feed))
+        try #require(read.read && !read.acknowledged)
+        try await detail.wait(for: "read result") { detail.displayedText(read.text) != nil }
+        await peer.advance()
+        await workspace.host.refresh()
+        // Before the page read starts, and also while it is in flight, show
+        // the latest confirmed receipt rather than the original unread pin.
+        #expect(selection.displayed(in: feed) == read)
+        #expect(selection.current(in: feed) == nil)
+        await peer.holdNextPage()
+        let refresh = Task { await feed.refresh() }
+        try await detail.wait(for: "holding the next page") { feed.isLoading }
+        #expect(selection.displayed(in: feed) == read)
+        #expect(selection.current(in: feed) == nil)
+        await #expect(throws: NativeHostError.stale) { try await feed.acknowledge(read) }
+        await peer.resumePage()
+        await refresh.value
+        #expect(selection.current(in: feed) == read)
+        #expect(feed.problem == nil)
+        #expect(read.artifact(in: workspace.store.snapshot) != nil)
+        try await feed.acknowledge(read)
+        #expect(selection.current(in: feed)?.acknowledged == true)
+        await peer.withdrawResult()
+        await workspace.host.refresh()
+        await feed.refresh()
+        #expect(feed.isCurrent)
+        #expect(selection.displayed(in: feed) == nil)
+        #expect(selection.current(in: feed) == nil)
+        await #expect(throws: NativeHostError.stale) { try await feed.acknowledge(read) }
+        #expect(await peer.writes.map(\.marker) == ["read", "acknowledged"])
     }
 
     @Test func clickingAResultOnlyRecordsReadAndUpdatesTheBadge() async throws {
