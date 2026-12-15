@@ -23,6 +23,7 @@ let package = Package(
             // Check app code in the existing test build, independently of dependency warnings.
             .unsafeFlags(["-strict-concurrency=complete", "-warnings-as-errors"], .when(configuration: .debug))
         ]),
-        .testTarget(name: "MultplxTests", dependencies: ["Multplx", "PersonalShell", "HostBridge"])
+        .target(name: "TestRunLoop", path: "Tests/TestRunLoop", publicHeadersPath: "."),
+        .testTarget(name: "MultplxTests", dependencies: ["Multplx", "PersonalShell", "HostBridge", "TestRunLoop"])
     ]
 )

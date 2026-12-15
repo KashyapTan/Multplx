@@ -11,7 +11,7 @@ import time
 import xml.etree.ElementTree as ET
 
 
-def progress(line):
+def event(line):
     try:
         record = json.loads(line)
     except (ValueError, UnicodeError):
@@ -19,7 +19,12 @@ def progress(line):
     if not isinstance(record, dict) or record.get("kind") != "event":
         return None
     payload = record.get("payload")
-    if not isinstance(payload, dict):
+    return payload if isinstance(payload, dict) else None
+
+
+def progress(line):
+    payload = event(line)
+    if payload is None:
         return None
     if payload.get("kind") == "runStarted":
         return "Swift Testing started"
@@ -79,20 +84,61 @@ def diagnose(parent, directory):
             sample.unlink()
 
 
-def result_status(command, status, current):
-    # A GUI fixture can end the helper with status 0 before Swift Testing
-    # flushes xUnit. Attribute that failure here, before an export is tried.
-    # The coverage step still checks the exact discovered inventory.
-    if status or "--xunit-output" not in command:
-        return status
-    path = command[command.index("--xunit-output") + 1]
+def failure_summary(directory, status, report, cases):
+    # Re-read the final stream on failure only. Never include event text,
+    # paths, test identifiers, error messages or any caller-supplied labels.
+    counts = dict(runStarted=0, runEnded=0, testStarted=0, testEnded=0, issueRecorded=0)
+    merged = directory / "events.jsonl"
+    streams = [merged] if merged.is_file() else directory.glob("swiftpm-test-output-*/event-stream-*.jsonl")
+    for path in streams:
+        try:
+            with path.open("rb") as stream:
+                for line in stream:
+                    kind = (event(line) or {}).get("kind")
+                    if isinstance(kind, str) and kind in counts:
+                        counts[kind] += 1
+        except OSError:
+            continue  # SwiftPM can remove per-target streams as it exits.
+    fields = " ".join(f"{key}={value}" for key, value in counts.items())
+    print(f"::error::SwiftPM status={status} xunit={report} cases={cases} {fields}", flush=True)
+
+
+def xunit_status(path):
     try:
-        if ET.parse(path).find(".//testcase") is not None:
-            return 0
-    except (OSError, ET.ParseError):
-        pass
-    print(f"::error::SwiftPM exited without complete xUnit output. Last test event was {current}.", flush=True)
-    return 1
+        root = ET.parse(path)
+    except OSError:
+        return "unavailable", 0
+    except (ET.ParseError, ValueError, LookupError):
+        return "malformed", 0
+    cases = root.findall(".//testcase")
+    if not cases or any(not case.get("name") or not case.get("classname") for case in cases):
+        return "incomplete", len(cases)
+    if any(root.find(f".//{tag}") is not None for tag in ("failure", "error", "skipped")):
+        return "failed", len(cases)
+    return "reported", len(cases)
+
+
+def result_status(command, status, current, directory):
+    # A GUI fixture can end the helper with status 0 before Swift Testing
+    # flushes xUnit. The coverage step checks the exact discovered inventory.
+    if "--xunit-output" not in command:
+        return status
+    report, cases = xunit_status(command[command.index("--xunit-output") + 1])
+    if status or report != "reported":
+        failure_summary(directory, status, report, cases)
+        if not status:
+            print(f"SwiftPM exited without complete passing xUnit output. Last test event was {current}.", flush=True)
+        return status or 1
+    return 0
+
+
+def test_environment(command, directory):
+    env = dict(os.environ, TMPDIR=str(directory) + "/")
+    env.pop("MULTPLX_SWIFTPM_TEST_LOOP", None)
+    required = {"--xunit-output", "--disable-xctest", "--enable-swift-testing"}
+    if required.issubset(command) and "list" not in command and "--list-tests" not in command:
+        env["MULTPLX_SWIFTPM_TEST_LOOP"] = "1"
+    return env
 
 
 def run(command, stall=120):
@@ -104,7 +150,7 @@ def run(command, stall=120):
         deadline = None
         probe_at = time.monotonic()
         process = subprocess.Popen([*command, "--event-stream-output-path", events],
-                                   env=dict(os.environ, TMPDIR=str(directory) + "/"))
+                                   env=test_environment(command, directory))
         try:
             while True:
                 for name in updates(directory, offsets):
@@ -112,7 +158,7 @@ def run(command, stall=120):
                     deadline = time.monotonic() + stall
                     print("SwiftPM:", name, flush=True)
                 if process.poll() is not None:
-                    return result_status(command, process.returncode, current)
+                    return result_status(command, process.returncode, current, directory)
                 if deadline is None and time.monotonic() >= probe_at:
                     # Allow the normal job budget for compilation. Also
                     # catch a helper blocked before emitting its first event.
@@ -120,7 +166,8 @@ def run(command, stall=120):
                     if next(helpers(process.pid), None):
                         deadline = time.monotonic() + stall
                 if deadline is not None and time.monotonic() >= deadline:
-                    print(f"::error::SwiftPM stalled during {current}", flush=True)
+                    failure_summary(directory, "stalled", "pending", 0)
+                    print(f"SwiftPM stalled during {current}", flush=True)
                     try:
                         diagnose(process.pid, directory)
                     except (OSError, subprocess.TimeoutExpired):

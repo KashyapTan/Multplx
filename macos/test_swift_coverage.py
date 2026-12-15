@@ -177,15 +177,43 @@ class SwiftProgressTests(unittest.TestCase):
             path = Path(tmp) / "results.xml"
             command = ["swift", "test", "--xunit-output", str(path)]
             name = "MultplxTests.Scope/navigation"
-            self.assertEqual(monitor.result_status(command, 7, name), 7)
-            self.assertEqual(monitor.result_status(command, 0, name), 1)
-            for broken in ("<testsuites>\n", "<testsuites/>"):
+            self.assertEqual(monitor.result_status(command, 7, name, Path(tmp)), 7)
+            self.assertEqual(monitor.result_status(command, 0, name, Path(tmp)), 1)
+            for broken in ("<testsuites>\n", "<testsuites/>", "<testsuite><testcase/></testsuite>"):
                 path.write_text(broken)
-                self.assertEqual(monitor.result_status(command, 0, name), 1)
+                self.assertEqual(monitor.result_status(command, 0, name, Path(tmp)), 1)
             self.assertIn(f"Last test event was {name}", output.getvalue())
             self.assertNotIn(str(path), output.getvalue())
-            path.write_text("<testsuites><testsuite><testcase/></testsuite></testsuites>")
-            self.assertEqual(monitor.result_status(command, 0, name), 0)
+            for problem in ("failure", "error", "skipped", None):
+                issue = f"<{problem}/>" if problem else ""
+                path.write_text(f'<testsuite><testcase classname="A" name="b">{issue}</testcase></testsuite>')
+                self.assertEqual(monitor.result_status(command, 0, name, Path(tmp)), int(bool(problem)))
+
+    def test_monitor_enables_loop_only_for_bounded_unit_run(self):
+        command = ["swift", "test", "--disable-xctest", "--enable-swift-testing"]
+        key = "MULTPLX_SWIFTPM_TEST_LOOP"
+        with patch.dict(monitor.os.environ, {key: "1"}):
+            self.assertNotIn(key, monitor.test_environment(command + ["list"], Path("/tmp")))
+            for option in ("list", "--list-tests"):
+                listing = command + ["--xunit-output", "x", option]
+                self.assertNotIn(key, monitor.test_environment(listing, Path("/tmp")))
+            self.assertNotIn(key, monitor.test_environment(["swift", "test", "--xunit-output", "x"], Path("/tmp")))
+            self.assertEqual(monitor.test_environment(command + ["--xunit-output", "x"], Path("/tmp"))[key], "1")
+
+    def test_failure_annotation_counts_only_fixed_events_and_validated_status(self):
+        for filename in ("events.jsonl", "swiftpm-test-output-a/event-stream-x.jsonl"):
+            with self.subTest(filename=filename), TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as output:
+                directory = Path(tmp)
+                stream = directory / filename
+                stream.parent.mkdir(exist_ok=True)
+                stream.write_text("".join(json.dumps({"kind": "event", "payload": {
+                    "kind": kind, "testID": "private name", "message": "::warning::private"
+                }}) + "\n" for kind in ("runStarted", "testStarted", "issueRecorded", "::error::private", [])) + "{")
+                path = directory / "private.xml"
+                path.write_text("<testsuites>private")
+                self.assertEqual(monitor.result_status(["--xunit-output", str(path)], 8, "private", directory), 8)
+                self.assertEqual(output.getvalue(), "::error::SwiftPM status=8 xunit=malformed cases=0 "
+                                 "runStarted=1 runEnded=0 testStarted=1 testEnded=0 issueRecorded=1\n")
 
     def test_only_direct_swiftpm_helpers_qualify_for_diagnostics(self):
         responses = [b"1 2 3", "42 /tools/swiftpm-testing-helper", "42 /tools/swiftc",
