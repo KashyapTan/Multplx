@@ -552,6 +552,32 @@ impl Host {
         let mut cancel_verified = false;
         let mut uncertain = false;
         match event {
+            // The vendor may use a short-lived process to open its browser
+            // before launching the account probe. Never let a replacement
+            // process overwrite evidence for an unverified child.
+            Observation::Authenticating(_) | Observation::Launched(_) if op.proof.is_some() => {
+                op.failed = Some("The previous provider process could not be verified.".into());
+                uncertain = true;
+                control = Some(Control::Shutdown);
+            }
+            Observation::Authenticating(proof) => {
+                op.proof = Some(proof);
+                if !probe.login_allowed
+                    || !probe.login_requested
+                    || probe.account.source() != AuthSource::Private
+                {
+                    op.failed = Some("Unexpected provider sign-in.".into());
+                    control = Some(Control::Shutdown);
+                }
+            }
+            Observation::AuthExited(exit) => {
+                if op.proof.as_ref() == Some(&exit.process) && exit.output_closed {
+                    op.proof = None;
+                } else {
+                    op.failed = Some("The sign-in process exit could not be verified.".into());
+                    uncertain = true;
+                }
+            }
             Observation::Launched(proof) => {
                 op.proof = Some(proof);
                 // During drain the host already sent Shutdown to this execution.
