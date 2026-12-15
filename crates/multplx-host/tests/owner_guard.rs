@@ -300,7 +300,7 @@ fn slow_split_and_oversized_reports_are_bounded() {
     let mut huge = opened("huge", dir.path());
     assert_eq!(
         huge.recv(TIMEOUT).unwrap_err().kind(),
-        ErrorKind::InvalidData
+        ErrorKind::FileTooLarge
     );
     assert!(huge.send(b"bad").is_err());
     huge.stop().unwrap();
