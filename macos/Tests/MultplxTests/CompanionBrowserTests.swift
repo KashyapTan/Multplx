@@ -112,7 +112,7 @@ struct CompanionBrowserTests {
     private enum Exercise: String, Codable { case mounted, previews, policy }
 
     private static func checkInChild(_ exercise: Exercise) async throws {
-        let result = try await #require(processExitsWith: .success, observing: [\.standardOutputContent]) { [exercise] in
+        let result = try await #require(processExitsWith: .success, observing: [\.standardOutputContent]) { [exercise = exercise as Exercise] in
             switch exercise {
             case .mounted: try await CompanionBrowserTests.exerciseMountedBrowser()
             case .previews: try await CompanionBrowserTests.exerciseIsolatedPreviews()
