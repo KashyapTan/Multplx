@@ -236,9 +236,13 @@ extension MultplxUITests {
             checkSheet(app)
             closeSheet(app, dismiss)
         }
-        element("workspace-agent-menu", app).click()
-        app.menuItems["Conversation history"].click()
-        XCTAssertTrue(sheet.textFields["Search conversations"].existsOrWait(timeout: 5))
+        // Navigate also contains a Conversation history command.
+        let agents = window.menuButtons["workspace-agent-menu"]
+        agents.click()
+        let history = agents.menuItems["workspace-history"]
+        try requireSetup(history.exists && history.title == "Conversation history", "Missing header history command")
+        history.click()
+        try requireSetup(sheet.textFields["Search conversations"].existsOrWait(timeout: 5), "Missing history search")
         closeSheet(app, "Done")
         assertWorkspaceActions(in: app)
         capture(window.screenshot(), named: "Orbit · narrow header after dismissing sheets")
@@ -792,13 +796,22 @@ extension MultplxUITests {
         XCTAssertTrue(app.staticTexts["No acceptance recorded"].exists)
         XCTAssertTrue(app.staticTexts["Verified"].firstMatch.exists)
         inspectTask(app)
-        let artifact = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "task-artifact-")).firstMatch
-        XCTAssertTrue(artifact.waitForExistence(timeout: 8))
+        let tasks = app.windows["Multplx"].sheets.firstMatch
+        let detail = tasks.scrollViews.containing(.button, identifier: "task-view-agent").element
+        try requireSetup(detail.staticTexts["leaf"].existsOrWait(timeout: 5), "Missing leaf task details")
+        // TaskDetail lazily mounts Artifacts below the lifecycle controls.
+        // Scroll the selected worker's pane, leaving the task list untouched.
+        detail.scroll(byDeltaX: 0, deltaY: -detail.frame.height)
+        let artifact = tasks.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "task-artifact-")).element
+        try requireSetup(artifact.waitForExistence(timeout: 8) && artifact.isHittable, "Missing leaf artifact")
         artifact.click()
-        let report = app.staticTexts.matching(NSPredicate(format: "value CONTAINS %@", "Verified leaf report")).firstMatch
-        XCTAssertTrue(report.waitForExistence(timeout: 8))
-        app.sheets.firstMatch.buttons["Done"].click()
-        XCTAssertTrue(report.waitForNonExistence(timeout: 5))
+        let reader = tasks.sheets.containing(.button, identifier: "Close preview").element
+        let report = NSPredicate(format: "value CONTAINS %@", "Verified leaf report")
+        try requireSetup(reader.staticTexts.matching(report).firstMatch.waitForExistence(timeout: 8),
+                         "Missing verified leaf report in preview")
+        reader.buttons["Done"].click()
+        try requireSetup(reader.waitForNonExistence(timeout: 5), "Leaf preview remained open")
+        XCTAssertTrue(app.staticTexts.matching(report).firstMatch.waitForNonExistence(timeout: 5))
         closeSheet(app, "Close tasks")
         openInbox(app, summary: "1 unread results")
         inboxRow("result", from: "leaf", in: app).click()
@@ -814,7 +827,9 @@ extension MultplxUITests {
         expect(button("orbit-inbox-button", app), NSPredicate(format: "value CONTAINS %@", "0 unread results"))
         selectWorker("scope", in: app)
         button("queue-toggle", app).click()
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(
+        // Verify the parent's queued message separately from the transcript.
+        let queue = app.scrollViews.containing(.button, identifier: "queue-delete-1").element
+        XCTAssertTrue(queue.staticTexts.matching(NSPredicate(
             format: "value CONTAINS %@", "Research complete"
         )).firstMatch.waitForExistence(timeout: 5))
         try await observed(["delegate", "coordinate", "investigate"])
