@@ -30,6 +30,7 @@ pub struct Config {
     /// Only CODEX_HOME may use the selected CLI profile. HOME and startup
     /// cwd remain private to this workspace.
     pub codex_home: Option<PathBuf>,
+    pub codex_store: Option<String>,
     /// Registry-verified existing native profile. The hash binds the
     /// selection, not the user's login or permission to start a turn.
     pub existing_native: Option<String>,
