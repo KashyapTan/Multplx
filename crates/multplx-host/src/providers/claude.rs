@@ -1,14 +1,17 @@
 //! One guarded Claude Code process per turn. Only the host may queue work.
 //! The registry gates real deployments separately from protocol qualification.
-//! Only a provider-owned sign-in in the designated private profile is eligible.
-//! Even a no-prompt CLI can write profile files. Never point this at an external home.
+//! The vendor CLI owns sign-in, history and refresh. A shared profile always
+//! requires explicit selection and can never initiate a login or logout.
 use super::common::*;
 use crate::tools::Mcp;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
+mod account;
 mod control;
+mod profile;
+pub(crate) use profile::{check_cli_launch, supports_cli_login, use_cli_profile};
 mod stream;
 
 type Reply = Result<Vec<Output>, Error>;
@@ -17,6 +20,7 @@ type Reply = Result<Vec<Output>, Error>;
 enum Phase {
     #[default]
     New,
+    SigningIn,
     Initializing,
     Checking,
     Hooks,
@@ -33,7 +37,7 @@ pub struct Adapter {
     phase: Phase,
     session: String,
     model: String,
-    subscription: String,
+    identity: Option<account::Identity>,
     discovery: Vec<Output>,
     turn: String,
     seen: HashSet<String>,
@@ -113,10 +117,17 @@ pub fn new(config: &Config) -> Result<Adapter, Error> {
         || config.version != "2.1.332"
         || config.bridge.is_some()
         || config.logout
-        || config.usage_only
+        || !config.mcp_servers.is_empty()
+        || config.codex_home.is_some()
+        || config.existing_codex.is_some()
+        || config.cursor_home.is_some()
+        || config.usage_only && (!config.probe || config.account.is_none())
+        || config.private_login
+            && (!config.probe || config.claude_home.is_some() || config.usage_only)
     {
         return Err(Error::Unsupported);
     }
+    check_cli_launch(config)?;
     if config.probe && config.resume.is_some() {
         return Err(Error::Resume);
     }
@@ -196,7 +207,59 @@ impl AdapterProtocol for Adapter {
         args.into_iter().map(str::to_owned).collect()
     }
 
+    fn status_args(&self) -> Option<Vec<String>> {
+        Some(
+            [
+                "--safe-mode",
+                "--setting-sources",
+                "",
+                "auth",
+                "status",
+                "--json",
+            ]
+            .map(String::from)
+            .into(),
+        )
+    }
+
+    fn status(&mut self, code: i32, v: Value) -> Result<(), Error> {
+        if !matches!(self.phase, Phase::New | Phase::SigningIn) || self.identity.is_some() {
+            return Err(Error::Stale);
+        }
+        let allow_login = self.phase == Phase::New;
+        self.phase = Phase::Finished;
+        match account::Identity::read(&self.config, code, &v)? {
+            None if allow_login => self.phase = Phase::SigningIn,
+            None => return Err(Error::Auth),
+            Some(identity) => {
+                self.identity = Some(identity);
+                self.phase = Phase::New;
+            }
+        }
+        Ok(())
+    }
+
+    fn login_args(&self) -> Option<Vec<String>> {
+        // Use the native browser flow. The host never collects a URL or code.
+        (self.phase == Phase::SigningIn).then(|| {
+            [
+                "--safe-mode",
+                "--setting-sources",
+                "",
+                "auth",
+                "login",
+                "--claudeai",
+            ]
+            .map(String::from)
+            .into()
+        })
+    }
+
     fn env(&self) -> Vec<(String, String)> {
+        if self.config.claude_home.is_some() {
+            // Setting CLAUDE_CONFIG_DIR even to ~/.claude selects another macOS login.
+            return vec![];
+        }
         vec![(
             "CLAUDE_CONFIG_DIR".into(),
             self.config.home.to_string_lossy().into_owned(),
@@ -206,6 +269,9 @@ impl AdapterProtocol for Adapter {
     fn handle(&mut self, input: Input) -> Reply {
         match input {
             Input::Open if self.phase == Phase::New => {
+                if self.identity.is_none() {
+                    return Err(Error::Auth);
+                }
                 self.phase = Phase::Initializing;
                 // A probe carries no project prompt, tool definitions or session to resume.
                 let mut init = json!({"subtype":"initialize","sdkMcpServers":[]});
@@ -265,7 +331,9 @@ impl AdapterProtocol for Adapter {
             }
             Input::Decide { id, allow } => self.decision(id, allow),
             Input::ToolResult { id, result, error } => self.tool_result(id, result, error),
-            Input::Frame(frame) if !matches!(self.phase, Phase::New | Phase::Finished) => {
+            Input::Frame(frame)
+                if !matches!(self.phase, Phase::New | Phase::SigningIn | Phase::Finished) =>
+            {
                 let result = self.frame(frame);
                 if result.is_err()
                     && matches!(
@@ -340,46 +408,9 @@ impl Adapter {
         if r["current_permission_mode"] != "default" {
             return Err(Error::Policy);
         }
-        let account = &r["account"];
-        if account["apiProvider"] != "firstParty"
-            || (!account["apiKeySource"].is_null() && account["apiKeySource"] != "none")
-        {
-            return Err(Error::Billing);
-        }
-        // The CLI owns sign-in. Never infer the account from a directory, token or model list.
-        if account["tokenSource"] != "claude.ai" {
-            return Err(Error::Auth);
-        }
-        // SignedOut would ask the host to begin a login. This adapter never
-        // starts login, logout or a fallback authentication flow.
-        self.subscription = token(&account["subscriptionType"])
-            .map_err(|_| Error::Auth)?
-            .to_owned();
-        if !matches!(
-            self.subscription.as_str(),
-            "pro" | "max" | "team" | "enterprise" | "ultra"
-        ) {
-            return Err(Error::Billing);
-        }
-        let mut h = Sha256::new();
-        h.update(b"claude\0firstParty\0claude.ai");
-        for key in ["email", "organization", "subscriptionType"] {
-            let v = account[key]
-                .as_str()
-                .filter(|v| !v.trim().is_empty() && !v.chars().any(char::is_control))
-                .ok_or(Error::Auth)?;
-            h.update([0]);
-            h.update(v.as_bytes());
-        }
-        let binding = format!("{:x}", h.finalize());
-        if self
-            .config
-            .account
-            .as_ref()
-            .is_some_and(|expected| *expected != binding)
-        {
-            return Err(Error::Auth);
-        }
+        let identity = self.identity.as_ref().ok_or(Error::Auth)?;
+        identity.confirm(&r["account"])?;
+        let binding = identity.binding.clone();
         let mut models = Vec::new();
         let mut levels = Vec::new();
         for m in r["models"].as_array().ok_or(Error::Model)? {
@@ -474,9 +505,10 @@ impl Adapter {
     }
 
     fn usage(&mut self, r: &Value) -> Reply {
-        // This observation cannot enforce a spending limit. The release gate
-        // remains closed until Anthropic qualifies the actual account route.
-        if r["subscription_type"] != self.subscription
+        // This is a current observation, not a spending limit. Recheck on
+        // every process before any turn can be submitted.
+        let identity = self.identity.as_ref().ok_or(Error::Auth)?;
+        if r["subscription_type"] != identity.plan
             || r["rate_limits_available"] != true
             || r["rate_limits"]["extra_usage"]["is_enabled"] != false
             || r.get("behaviors") != Some(&Value::Null)
@@ -485,6 +517,14 @@ impl Adapter {
         }
         let mut out = std::mem::take(&mut self.discovery);
         if self.config.probe {
+            if !self.config.usage_only {
+                out.push(event(Event::AccountDisplay(identity.display())));
+            }
+            if let Some(sample) = identity.usage(&r["rate_limits"]) {
+                out.push(event(sample));
+            } else if self.config.usage_only {
+                return Err(Error::Quota);
+            }
             self.phase = Phase::Finished;
             out.push(event(Event::Probed));
         } else {
