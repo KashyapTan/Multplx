@@ -33,8 +33,8 @@ final class ChatUITests: WorkspaceUITestCase {
         let copy = window.buttons["chat-message-copy"]
         XCTAssertFalse(copy.exists)
         response.click()
-        XCTAssertTrue(copy.waitForExistence(timeout: 5))
-        XCTAssertTrue(copy.isHittable)
+        try requireSetup(copy.existsOrWait(timeout: 5), "Reply did not expose Copy")
+        try requireSetup(copy.isHittable, "Reply Copy is clipped")
         let model = element("chat-message-attribution", app)
         XCTAssertTrue(model.exists)
         XCTAssertEqual(model.value as? String ?? model.label, "fixture")
@@ -107,7 +107,8 @@ final class ChatUITests: WorkspaceUITestCase {
         XCTAssertFalse(element("chat-message-tray", app).exists)
         expand.click()
         request.click()
-        XCTAssertTrue(element("chat-message-tray", app).existsOrWait(timeout: 5))
+        try requireSetup(element("chat-message-tray", app).existsOrWait(timeout: 5),
+                         "Compact prompt did not expose its actions")
         XCTAssertEqual(expand.value as? String, "Collapsed")
         XCTAssertTrue(element("chat-message-timestamp", app).exists)
         XCTAssertTrue(button("chat-message-copy", app).isHittable)
@@ -138,19 +139,20 @@ final class ChatUITests: WorkspaceUITestCase {
         try requireSetup(response.existsOrWait(timeout: 20), "Missing controlled reply")
         let windowedSize = window.frame.size
         let appearance = dark ? "dark system" : "light system"
-        let title = window.staticTexts["Multplx"].firstMatch
+        let titles = window.staticTexts.matching(identifier: "Multplx")
+        let title = titles.firstMatch
         let agents = element("workspace-agent-menu", app)
         let finder = window.buttons["workspace-find-agent"]
         let browser = window.buttons["workspace-browser"]
         let settings = window.buttons["workspace-setup"]
         let inbox = window.buttons["orbit-inbox-button"]
         func checkHeader(_ state: String) throws {
-            XCTAssertTrue(response.existsOrWait(timeout: 6))
+            try requireSetup(response.existsOrWait(timeout: 6), "Missing Home reply during " + state)
             assertCenteredNavigation(in: app)
             assertWorkspaceActions(in: app)
             XCTAssertEqual(window.title, "Multplx")
-            XCTAssertTrue(agents.exists)
-            XCTAssertTrue(title.exists)
+            try requireSetup(agents.exists && title.exists, "Missing Home header during " + state)
+            XCTAssertNotEqual(title.identifier, "task-brand-title")
             XCTAssertEqual(title.value as? String ?? title.label, "Multplx")
             XCTAssertLessThan(title.frame.maxX, agents.frame.minX)
             XCTAssertLessThan(agents.frame.maxX, finder.frame.minX)
@@ -187,7 +189,7 @@ final class ChatUITests: WorkspaceUITestCase {
         checkSheet(app)
         XCTAssertFalse(agents.exists)
         app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
-        XCTAssertTrue(window.sheets.firstMatch.waitForNonExistence(timeout: 5))
+        try requireSetup(window.sheets.firstMatch.waitForNonExistence(timeout: 5), "Escape left the transcript open")
         let view = app.menuBars.menuBarItems["View"]
         view.click()
         let enterFullScreen = view.menuItems["Enter Full Screen"]
@@ -200,16 +202,29 @@ final class ChatUITests: WorkspaceUITestCase {
         try checkHeader("Full screen")
         tasks(app)
         checkSheet(app)
-        XCTAssertFalse(title.exists)
-        XCTAssertFalse(agents.exists)
+        // The Tasks sidebar has its own Multplx title. There must be
+        // exactly one title while the Home header is covered.
+        let taskTitle = window.sheets.firstMatch.staticTexts["task-brand-title"]
+        try requireSetup(taskTitle.exists && titles.count == 1 && title.identifier == taskTitle.identifier,
+                         "Expected only the Tasks sidebar title")
+        try requireSetup(!agents.exists, "Home agent menu remained accessible behind Tasks")
         closeSheet(app, "Close tasks")
+        try requireSetup(!window.sheets.firstMatch.exists, "Tasks remained open")
         primary(app)
-        XCTAssertTrue(response.existsOrWait(timeout: 5))
+        try requireSetup(response.existsOrWait(timeout: 5), "Missing reply after reopening transcript")
         app.typeKey("2", modifierFlags: .command)
-        XCTAssertTrue(window.sheets.firstMatch.waitForNonExistence(timeout: 5))
+        try requireSetup(window.sheets.firstMatch.waitForNonExistence(timeout: 5), "Graph shortcut left transcript open")
         XCTAssertEqual(element("chat-composer", app).value as? String, "Keep through full screen")
         try checkHeader("Full screen · after Tasks and Transcript")
         try await observed(["Previous request"])
+    }
+
+    @MainActor
+    func requireMessageAction(_ id: String, in app: XCUIApplication) throws -> XCUIElement {
+        let action = app.buttons[id]
+        try requireSetup(action.existsOrWait(timeout: 8), "Missing message action " + id)
+        try requireSetup(action.isEnabled && action.isHittable, "Unavailable message action " + id)
+        return action
     }
 
     @MainActor
@@ -381,7 +396,7 @@ extension ChatUITests {
         XCTAssertTrue(first.isHittable)
         first.click()
         prepareClipboard()
-        button("chat-message-copy", app).click()
+        try requireMessageAction("chat-message-copy", in: app).click()
         XCTAssertEqual(NSPasteboard.general.string(forType: .string), "Read part 1")
         let events = try await observed(messages)
         XCTAssertEqual(Set(events.filter { $0.name == "input" }.map(\.session)).count, 1)

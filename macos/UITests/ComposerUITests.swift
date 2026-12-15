@@ -142,9 +142,14 @@ extension ChatUITests {
         button("chat-check-delivery", app).click()
         closeSheet(app)
         app.typeKey(",", modifierFlags: .command)
-        button("settings-panels-top-left", app).click()
-        button("Check again", app).click()
-        app.windows["Multplx"].sheets.firstMatch.buttons["Done"].click()
+        let settings = app.windows["Multplx"].sheets.firstMatch
+        let workspace = settings.buttons["settings-panels-top-left"]
+        try requireSetup(workspace.existsOrWait(timeout: 8) && workspace.isHittable, "Missing Workspace settings")
+        workspace.click()
+        let refresh = settings.buttons["Check again"]
+        try requireSetup(refresh.existsOrWait(timeout: 8) && refresh.isHittable, "Missing workspace refresh")
+        refresh.click()
+        closeSheet(app, "Done")
         primary(app)
         try requireUnconfirmedTurn(in: app, timeout: 5)
         let events = try await observed(["ignore-stop"])
@@ -219,7 +224,7 @@ extension ChatUITests {
         let details = first.descendants(matching: .any)["chat-message-details"]
         XCTAssertFalse(app.buttons["chat-message-edit"].exists)
         details.click()
-        button("chat-message-edit", app).click()
+        try requireMessageAction("chat-message-edit", in: app).click()
         let editor = element("chat-message-edit-draft", app)
         XCTAssertTrue(editor.waitForExistence(timeout: 5))
         XCTAssertFalse(button("chat-message-action-send", app).isEnabled)
@@ -229,7 +234,7 @@ extension ChatUITests {
         button("chat-message-action-send", app).click()
         try received("After", in: app)
         if details.value as? String == "Collapsed" { details.click() }
-        button("chat-message-retry", app).click()
+        try requireMessageAction("chat-message-retry", in: app).click()
         button("chat-message-action-send", app).click()
         expect(app.descendants(matching: .any).matching(identifier: "chat-message-details")
             .matching(NSPredicate(format: "label == %@", "Received: Before")).element(boundBy: 1),
