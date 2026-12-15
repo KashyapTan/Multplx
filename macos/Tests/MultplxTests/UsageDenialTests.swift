@@ -24,8 +24,10 @@ private actor AllowancePeer: NativeHostTransport {
             let usage: [String: Any] = ["observed_at_ms": UInt64(Date.now.timeIntervalSince1970 * 1_000), "allowed": allowed]
             let codex: [String: Any] = ["id": "codex", "state": "connected", "models": ["base"], "version": "1",
                                          "account": account, "account_display": "ChatGPT · Personal · plus", "usage": usage]
-            let otherInfo: [String: Any] = ["id": "claude", "state": "connected", "models": ["other"], "version": "1",
-                                             "account": "other"]
+            let otherInfo: [String: Any] = [
+                "id": "claude", "state": "connected", "models": ["other"], "version": "2.1.332",
+                "account": "other", "auth_source": "cli", "supports_cli_login": true, "roles": ["researcher"]
+            ]
             snapshot["providers"] = [codex, otherInfo]
             return try JSONSerialization.data(withJSONObject: ["v": 1, "id": id, "type": "snapshot", "snapshot": snapshot])
         }
@@ -98,7 +100,10 @@ private actor AllowancePeer: NativeHostTransport {
         #expect(TaskCreationItem(text: "other", provider: "claude", model: "other").issue(in: snapshot) == nil)
         #expect(await peer.writes.isEmpty)
         let other = try #require(snapshot.agents.last)
+        #expect(other.provider == "claude" && chat.canSend(other))
+        #expect(TaskCreationItem(text: "review", role: .reviewer, provider: "claude", model: "other").issue(in: snapshot) != nil)
         try await chat.send("other", attachments: [], target: other.target, mode: "queue")
+        #expect(!chat.canSend(agent))
         let connections = ProviderConnections()
         connections.bind(host: host)
         await connections.refreshUsage(.codex)
