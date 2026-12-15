@@ -167,7 +167,9 @@ impl AdapterProtocol for Adapter {
                     "capabilities":{"experimentalApi":true,"requiredHumanApproval":true}
                 }))])
             }
-            Input::Login if self.phase == Phase::SignedOut => {
+            Input::Login
+                if self.phase == Phase::SignedOut && self.config.existing_codex.is_none() =>
+            {
                 self.phase = Phase::Login;
                 Ok(vec![self.request(Rpc::Login, json!({"type":"chatgpt"}))])
             }

@@ -4,6 +4,7 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct Identity {
+    existing: Option<String>,
     user: Option<String>,
     workspace: Option<String>,
     email: Option<String>,
@@ -43,7 +44,7 @@ fn email(value: &Value) -> Option<String> {
 }
 
 impl Identity {
-    pub(super) fn read(v: &Value) -> Result<Self> {
+    pub(super) fn read(v: &Value, existing: Option<String>) -> Result<Self> {
         let account = &v["account"];
         if account["type"] != "chatgpt" || v["requiresOpenaiAuth"] != true {
             return Err(Error::Billing);
@@ -80,6 +81,7 @@ impl Identity {
             .unwrap_or("unknown")
             .to_owned();
         Ok(Self {
+            existing,
             user: id(&v["userId"])?,
             workspace: id(&v["workspaceRouting"]["chatgptAccountId"])?,
             email: email(&account["email"]),
@@ -89,7 +91,7 @@ impl Identity {
     }
 
     pub(super) fn needs_session(&self) -> bool {
-        self.user.is_none() || self.workspace.is_none()
+        self.existing.is_some() || self.user.is_none() || self.workspace.is_none()
     }
 
     pub(super) fn session(&mut self, v: &Value) -> Result<()> {
@@ -98,6 +100,11 @@ impl Identity {
         let mut selected = sessions.iter().filter(|s| s["isActive"] == true);
         let session = selected.next().ok_or(Error::Auth)?;
         if selected.next().is_some() || session["sessionId"] != active {
+            return Err(Error::Auth);
+        }
+        if self.existing.is_some()
+            && (session["userId"].is_null() || session["selectedWorkspaceAccountId"].is_null())
+        {
             return Err(Error::Auth);
         }
         correlate(&mut self.user, &session["userId"])?;
@@ -122,6 +129,15 @@ impl Identity {
     pub(super) fn binding(&self) -> Result<String> {
         let user = self.user.as_deref().ok_or(Error::Auth)?;
         let workspace = self.workspace.as_deref().ok_or(Error::Auth)?;
+        if let Some(profile) = &self.existing {
+            let digest = Sha256::digest(
+                json!([
+                    "codex", "openai", "chatgpt", "cli", profile, user, workspace
+                ])
+                .to_string(),
+            );
+            return Ok(format!("cli:{digest:x}"));
+        }
         let digest =
             Sha256::digest(json!(["codex", "openai", "chatgpt", user, workspace]).to_string());
         Ok(format!("{digest:x}"))

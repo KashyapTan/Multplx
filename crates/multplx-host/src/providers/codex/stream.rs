@@ -103,13 +103,15 @@ impl Adapter {
             "account/login/completed" => return self.login_completed(p),
             "account/updated" if self.phase == Phase::LoggingOut => {}
             "account/updated" => {
-                if !matches!(
-                    self.phase,
-                    Phase::Login | Phase::Cancel | Phase::Opening | Phase::SignedOut
-                ) || self
-                    .waiting
-                    .values()
-                    .any(|r| matches!(r, Rpc::Models | Rpc::Sessions))
+                if self.config.existing_codex.is_some()
+                    || !matches!(
+                        self.phase,
+                        Phase::Login | Phase::Cancel | Phase::Opening | Phase::SignedOut
+                    )
+                    || self
+                        .waiting
+                        .values()
+                        .any(|r| matches!(r, Rpc::Models | Rpc::Sessions))
                     || !self.models.is_empty()
                 {
                     return Err(Error::Auth);

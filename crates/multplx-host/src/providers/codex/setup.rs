@@ -21,6 +21,38 @@ pub(super) fn validate(c: &Config) -> Result<()> {
     {
         return Err(Error::InvalidConfig);
     }
+    if let Some(profile) = c.existing_codex.as_deref() {
+        // Synthetic host-owned peers only. No CLI directory selection,
+        // credential access or login lifecycle belongs to this adapter.
+        let digest = |value: &str| {
+            value.len() == 64
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        };
+        if !cfg!(all(feature = "host-fixtures", debug_assertions)) {
+            return Err(Error::Unsupported);
+        }
+        if !digest(profile)
+            || c.logout
+            || !c.mcp_servers.is_empty()
+            || (!c.probe
+                && (c.account.is_none()
+                    || c.cwd.starts_with(&c.home)
+                    || c.home.starts_with(&c.cwd)))
+            || c.account
+                .as_deref()
+                .is_some_and(|id| !id.strip_prefix("cli:").is_some_and(digest))
+        {
+            return Err(Error::InvalidConfig);
+        }
+    } else if c
+        .account
+        .as_deref()
+        .is_some_and(|id| id.starts_with("cli:"))
+    {
+        return Err(Error::Auth);
+    }
     if c.effort.as_deref() == Some("ultra") {
         return Err(Error::Model);
     }
@@ -68,12 +100,16 @@ pub(super) fn args(c: &Config) -> Vec<String> {
         "features.memories=false",
         "allow_login_shell=false",
         "model_provider=\"openai\"",
-        "forced_login_method=\"chatgpt\"",
-        "cli_auth_credentials_store=\"file\"",
         "approval_policy=\"on-request\"",
         "approvals_reviewer=\"user\"",
     ] {
         args.extend(["-c".into(), flag.into()]);
+    }
+    // Forced login constraints may cause Codex to invalidate a mismatched
+    // login. Only use such constraints for an app-owned private login.
+    if c.existing_codex.is_none() {
+        args.extend(["-c".into(), "forced_login_method=\"chatgpt\"".into()]);
+        args.extend(["-c".into(), "cli_auth_credentials_store=\"file\"".into()]);
     }
     mcp::args(c, &mut args);
     // Model and effort are public choices. Never put instructions or
@@ -99,10 +135,23 @@ fn policy(c: &Config, v: &Value) -> Result<()> {
         "multi_agent",
         "multi_agent_v2",
     ];
+    if c.existing_codex.is_some() {
+        let inherited = ["profiles", "model_providers", "plugins", "apps", "hooks"];
+        if !v["forced_login_method"].is_null()
+            || !v["forced_chatgpt_workspace_id"].is_null()
+            || !v["profile"].is_null()
+            || inherited
+                .iter()
+                .any(|k| !v[k].is_null() && !v[k].as_object().is_some_and(|t| t.is_empty()))
+        {
+            return Err(Error::Policy);
+        }
+    } else if v["forced_login_method"] != "chatgpt" {
+        return Err(Error::Policy);
+    }
     if v["agents"]["enabled"] != false
         || blocked.iter().any(|f| v["features"][f] != false)
         || v["model_provider"] != "openai"
-        || v["forced_login_method"] != "chatgpt"
         || v["cli_auth_credentials_store"] != "file"
         || v["approval_policy"] != "on-request"
         || v["approvals_reviewer"] != "user"
@@ -186,7 +235,10 @@ impl Adapter {
             }
             Rpc::Requirements => {
                 let r = v.get("requirements").ok_or(Error::Policy)?;
-                if (!r.is_null() && !r.is_object())
+                if (self.config.existing_codex.is_some()
+                    && r.as_object()
+                        .is_some_and(|m| m.values().any(|v| !v.is_null())))
+                    || (!r.is_null() && !r.is_object())
                     || !r["hooks"].is_null()
                     || r["allowedLoginMethods"]
                         .as_array()
@@ -197,7 +249,7 @@ impl Adapter {
                 self.request(Rpc::Account, json!({"refreshToken":false}))
             }
             Rpc::Account if v.get("account") == Some(&Value::Null) && !self.config.logout => {
-                if self.config.usage_only {
+                if self.config.usage_only || self.config.existing_codex.is_some() {
                     return Err(Error::Auth);
                 }
                 self.phase = Phase::SignedOut;
@@ -208,7 +260,7 @@ impl Adapter {
                 return Ok(vec![event(Event::LoggedOut)]);
             }
             Rpc::Account => {
-                self.identity = account::Identity::read(v)?;
+                self.identity = account::Identity::read(v, self.config.existing_codex.clone())?;
                 if !self.identity.needs_session() {
                     return self.authenticated();
                 }
