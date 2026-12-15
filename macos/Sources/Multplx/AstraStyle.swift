@@ -88,6 +88,7 @@ struct AstraAvatar: View {
 
 struct AstraButtonStyle: ButtonStyle {
     var primary = false
+    var deferDimming = false
     @Environment(\.isEnabled) private var enabled
 
     func makeBody(configuration: Configuration) -> some View {
@@ -98,7 +99,7 @@ struct AstraButtonStyle: ButtonStyle {
             .frame(minHeight: 32)
             .background(primary ? AstraStyle.text : AstraStyle.hover, in: RoundedRectangle(cornerRadius: 9))
             .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(AstraStyle.line))
-            .opacity(enabled ? (configuration.isPressed ? 0.7 : 1) : 0.45)
+            .opacity(enabled ? (configuration.isPressed ? 0.7 : 1) : (deferDimming ? 1 : 0.45))
             .contentShape(Rectangle())
     }
 }

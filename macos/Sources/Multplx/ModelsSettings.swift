@@ -284,13 +284,7 @@ struct ModelsPane: View {
         } else if status == .verificationRequired {
             ProviderSetupPrimary(connections: connections, setup: connections.setup(for: provider), settings: true)
         } else if provider == .codex && status == .connected {
-            Button(connections.refreshingUsage == provider ? "Checking…" : "Verify") {
-                Task { await connections.refreshUsage(provider) }
-            }
-            .help("Verify the connected account and refresh usage")
-            .accessibilityLabel("Verify Codex")
-            .accessibilityIdentifier("models-provider-codex")
-            .disabled(!connections.canRefreshUsage(provider))
+            VerifyCodexButton(host: host, connections: connections)
         }
     }
 
@@ -306,6 +300,45 @@ struct ModelsPane: View {
         } catch {
             defaults = nil
             self.error = host.problem?.message ?? "Couldn’t load model defaults. Check again to retry."
+        }
+    }
+}
+
+/// Only the tint can linger across a short cursor gap. Native action and
+/// accessibility availability always use the current authorization.
+private struct VerifyCodexButton: View {
+    let host: NativeHostStore
+    @ObservedObject var connections: ProviderConnections
+    @Environment(\.isEnabled) private var enabled
+    @State private var wasAvailable = false
+
+    private enum Phase { case available, catchingUp, unavailable }
+
+    private var phase: Phase {
+        guard enabled else { return .unavailable }
+        if connections.canRefreshUsage(.codex) { return .available }
+        guard host.hasLiveSnapshot, !host.isReady, connections.status(.codex) == .connected,
+              connections.displayedAccount(.codex) != nil else { return .unavailable }
+        return .catchingUp
+    }
+
+    var body: some View {
+        let state = phase
+        Button(connections.refreshingUsage == .codex ? "Checking…" : "Verify") {
+            guard connections.canRefreshUsage(.codex) else { return }
+            Task { await connections.refreshUsage(.codex) }
+        }
+        .buttonStyle(AstraButtonStyle(deferDimming: state == .catchingUp && wasAvailable))
+        .help(state == .catchingUp ? "Waiting for the latest workspace status" : "Verify the connected account and refresh usage")
+        .accessibilityLabel("Verify Codex")
+        .accessibilityIdentifier("models-provider-codex")
+        .disabled(state != .available)
+        .task(id: state) {
+            if state == .catchingUp {
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            wasAvailable = state == .available
         }
     }
 }
