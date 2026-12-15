@@ -51,12 +51,22 @@ pub(super) fn profile(path: &Path, cwd: &Path, home: &Path) -> Result<(Metadata,
     for name in [
         "AGENTS.md",
         "AGENTS.override.md",
-        "hooks.json",
         "hooks",
         "managed_config.toml",
         "requirements.toml",
     ] {
         if !absent(&dir, name) {
+            return Err(Error::Policy);
+        }
+    }
+    // Both pinned releases ignore the user hook file when hooks and
+    // plugins are disabled. Permit its presence, never read its contents.
+    if !absent(&dir, "hooks.json") {
+        let hooks = File::from(
+            openat(&dir, "hooks.json", FLAGS, Mode::empty()).map_err(|_| Error::Policy)?,
+        );
+        let info = hooks.metadata().map_err(|_| Error::Policy)?;
+        if !info.is_file() || !owned(&info) || info.nlink() != 1 {
             return Err(Error::Policy);
         }
     }
@@ -86,6 +96,51 @@ fn simple(value: &Item) -> bool {
             && s.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
     })
+}
+
+fn records(value: &Item, accept: impl Fn(&str, &Item) -> bool) -> bool {
+    value.as_table_like().is_some_and(|t| {
+        t.iter().all(|(_, row)| {
+            row.as_table_like()
+                .is_some_and(|fields| fields.iter().all(|(key, item)| accept(key, item)))
+        })
+    })
+}
+
+// Disabled by explicit adapter arguments and verified again in config/read.
+// Only allow selection metadata. No inline handlers or execution settings.
+fn marketplace(value: &Item) -> bool {
+    let Some(t) = value.as_table_like() else {
+        return false;
+    };
+    let Some(source) = t.get("source").and_then(Item::as_str) else {
+        return false;
+    };
+    let reviewed = match t.get("source_type").and_then(Item::as_str) {
+        Some("local") => Path::new(source).is_absolute() && !source.contains(char::is_control),
+        Some("git") => source
+            .strip_prefix("https://github.com/")
+            .is_some_and(|repo| {
+                repo.split('/').count() == 2
+                    && repo.split('/').all(|name| {
+                        !matches!(name, "" | "." | "..")
+                            && name
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                    })
+            }),
+        _ => false,
+    };
+    reviewed
+        && t.iter().all(|(key, item)| match key {
+            "source" | "source_type" => true,
+            "auto_update" => item.is_bool(),
+            "last_updated" | "last_revision" | "ref" => item.is_str(),
+            "sparse_paths" => item
+                .as_array()
+                .is_some_and(|a| a.iter().all(|i| i.is_str())),
+            _ => false,
+        })
 }
 
 fn allowed(text: &str, cwd: &Path, home: &Path) -> Option<String> {
@@ -158,9 +213,30 @@ fn allowed(text: &str, cwd: &Path, home: &Path) -> Option<String> {
                                 .is_some_and(|m| m.iter().all(|(_, v)| simple(v))))
                 })
             }),
-            "features" => value
+            "features" => value.as_table_like().is_some_and(|t| {
+                t.iter().all(|(name, v)| {
+                    v.as_bool() == Some(false)
+                        || (v.is_bool() && matches!(name, "hooks" | "plugins" | "apps"))
+                })
+            }),
+            "plugins" => records(value, |key, item| match key {
+                "enabled" | "auto_provision" => item.is_bool(),
+                "remote_plugin_id" | "release_id" => item.is_str(),
+                _ => false,
+            }),
+            "hooks" => value.as_table_like().is_some_and(|t| {
+                t.iter().all(|(event, rows)| {
+                    event == "state"
+                        && records(rows, |key, item| match key {
+                            "enabled" => item.is_bool(),
+                            "trusted_hash" | "trusted_content_hash" => item.is_str(),
+                            _ => false,
+                        })
+                })
+            }),
+            "marketplaces" => value
                 .as_table_like()
-                .is_some_and(|t| t.iter().all(|(_, v)| v.as_bool() == Some(false))),
+                .is_some_and(|t| t.iter().all(|(_, row)| marketplace(row))),
             _ => false,
         })
         .then(|| {
@@ -200,7 +276,21 @@ tui.notifications=false
 history.persistence="save-all"
 cli_auth_credentials_store="file"
 [features]
-plugins=false
+plugins=true
+apps=true
+hooks=true
+[plugins."test@synthetic"]
+enabled=true
+[hooks.state.synthetic]
+enabled=true
+trusted_hash="synthetic"
+[marketplaces.local-sample]
+source_type="local"
+source="/synthetic-only/no-marketplace"
+[marketplaces.sample]
+source_type="git"
+source="https://github.com/synthetic-only/no-marketplace"
+auto_update=true
 [projects."/elsewhere"]
 trust_level="trusted"
 [projects."/sandbox/work"]
@@ -232,7 +322,10 @@ hide_full_access_warning=true
             "forced_chatgpt_workspace_id='other'",
             "chatgpt_base_url='https://example.invalid'",
             "profile='custom'",
-            "features.hooks=true",
+            "features.remote_control=true",
+            "hooks.command='other'",
+            "plugins.test.command='other'",
+            "marketplaces.test={source_type='git',source='https://user@github.com/owner/repo'}",
             "mcp_servers.docs.command='other'",
             "notify=['other']",
             "developer_instructions='other'",
@@ -267,7 +360,14 @@ hide_full_access_warning=true
         fs::hard_link(&external, &config).unwrap();
         assert!(check().is_err());
         fs::remove_file(&config).unwrap();
-        for name in ["hooks.json", "AGENTS.md", "AGENTS.override.md"] {
+        let hooks = dir.join("hooks.json");
+        fs::write(&hooks, "{}").unwrap();
+        assert!(check().is_ok());
+        fs::remove_file(&hooks).unwrap();
+        symlink(&external, &hooks).unwrap();
+        assert!(check().is_err());
+        fs::remove_file(&hooks).unwrap();
+        for name in ["AGENTS.md", "AGENTS.override.md"] {
             fs::write(dir.join(name), "").unwrap();
             assert!(check().is_err());
             fs::remove_file(dir.join(name)).unwrap();
