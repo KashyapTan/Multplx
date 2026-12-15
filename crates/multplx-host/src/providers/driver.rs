@@ -57,17 +57,16 @@ fn command_base(config: &Config, adapter: &dyn AdapterProtocol) -> Result<Comman
     {
         return Err(Error::Policy);
     }
-    if codex || native {
-        if (codex && config.provider != "codex")
+    if (codex || native)
+        && ((codex && config.provider != "codex")
             || (native
                 && (config.provider != "claude"
                     || config.claude_home.is_none()
                     || config.existing_native.is_none()))
             || config.logout
-            || config.private_login
-        {
-            return Err(Error::Policy);
-        }
+            || config.private_login)
+    {
+        return Err(Error::Policy);
     }
     if codex || matches!(config.provider.as_str(), "claude" | "cursor") {
         super::Registry::check_cli_launch(config)?;
@@ -536,6 +535,7 @@ impl Driver {
 
     fn read_frame(&mut self, timeout: Duration) -> Result<Vec<Event>, Error> {
         if let Some(bridge) = &mut self.bridge
+            && self.state.permissions.is_empty()
             && let Some(event) = bridge.poll(
                 self.state.phase == Phase::Active,
                 self.guard.proof(),

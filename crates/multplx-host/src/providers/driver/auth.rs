@@ -75,7 +75,16 @@ pub(super) fn prepare(
     adapter: &mut dyn AdapterProtocol,
     route: Option<(&Worker, &Target)>,
 ) -> Result<(), Error> {
-    if c.provider == "codex" {
+    // Generic ACP 2.x negotiated its cached identity in-band. It has no
+    // native status command and cannot launch with role tools or write access.
+    if c.provider == "codex"
+        || (c.provider == "cursor"
+            && c.version.starts_with("2.")
+            && c.tools.is_empty()
+            && !c.writable
+            && !c.private_login
+            && adapter.status_args().is_none())
+    {
         return Ok(());
     }
     status(guard, c, adapter)?;
