@@ -715,7 +715,7 @@ struct OrbitSheet: View {
             }.padding(.horizontal, 16).frame(height: 48)
             Divider()
             TaskBrowser(snapshot: snapshot, store: workspace.store,
-                        readOnly: workspace.demo || workspace.store.isStale,
+                        readOnly: workspace.demo,
                         selected: $workspace.selected, filter: $workspace.filter, history: $workspace.history,
                         sidebarVisible: $taskSidebarVisible, extendsTitlebar: false,
                         answer: workspace.answer, send: workspace.send,

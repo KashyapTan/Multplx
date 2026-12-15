@@ -7,14 +7,29 @@ private actor IntakeSurfacePeer: NativeHostTransport {
     var requests: [Data] = []
     var cursor: UInt64 = 4
     let loseReceipt: Bool
+    private var notify: (@Sendable (NativeHostChange) -> Void)?
+    private var held = false
+
+    func holdRefresh(announce: Bool) {
+        held = true
+        if announce {
+            cursor += 1
+            notify?(.changed(owner: "owner", cursor: cursor))
+        }
+    }
+
+    func resumeRefresh() { held = false }
 
     init(loseReceipt: Bool) { self.loseReceipt = loseReceipt }
     func advance() { turn = "next-turn" }
 
     func exchange(_ request: Data, id: String, observe: @escaping @Sendable (NativeHostChange) -> Void) async throws -> Data {
+        notify = observe
         let fields = try #require(try JSONSerialization.jsonObject(with: request) as? [String: Any])
         switch fields["op"] as? String {
         case "hello", "snapshot":
+            let deadline = ContinuousClock.now + .seconds(4)
+            while held && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
             let target = NativeTarget(homeID: "root", ownerID: "owner", epoch: 1, conversationID: "main", taskID: "main",
                                       attemptID: "attempt", generation: 1, revision: 1, executionID: "exec",
                                       sessionID: "session", turnID: turn)
@@ -38,8 +53,8 @@ private actor IntakeSurfacePeer: NativeHostTransport {
             requests.append(request)
         default: throw NativeHostError.invalidFrame
         }
-        cursor = 5
-        return Data(#"{"v":1,"id":"\#(id)","type":"receipt","cursor":5,"status":"saved","message":"Saved"}"#.utf8)
+        cursor += 1
+        return Data(#"{"v":1,"id":"\#(id)","type":"receipt","cursor":\#(cursor),"status":"saved","message":"Saved"}"#.utf8)
     }
 }
 
@@ -293,5 +308,77 @@ struct TaskCreationSurfaceTests {
         #expect(inspection["op"] as? String == "inspect_batch")
         #expect(inspection["request_id"] as? String == pending.id)
         #expect(inspection["items"] as? NSArray == original["items"] as? NSArray)
+    }
+}
+
+extension NativeSessionTests {
+    @Test @MainActor func taskCreationStaysPresentedAcrossCursorGaps() async throws {
+        let fixture = try await IntakeSheetFixture()
+        defer { fixture.remove() }
+        try fixture.seed(TaskCreationItem(text: "Keep this task"))
+        let workspace = Workspace(demo: false, host: fixture.host)
+        workspace.showTasks()
+        let sheet = OrbitSheet(workspace: workspace, viewport: CGSize(width: 1200, height: 800),
+                               hasDraft: false, restoreStatusItem: { "" })
+            .environment(workspace).environment(workspace.host).environment(workspace.store)
+            .environmentObject(workspace.chat)
+        let view = HostedView(sheet, width: 1104, height: 736)
+        defer { view.close() }
+        view.window.setFrameOrigin(NSPoint(x: -12_000, y: -12_000))
+        try await view.wait(for: "task sidebar") { !view.views(NSScrollView.self).isEmpty }
+        // Click New Task only in this offscreen Tasks sheet.
+        try view.click(CGPoint(x: 271, y: 77))
+        try await view.wait(for: "task creation") { view.window.attachedSheet != nil }
+        let intake = try #require(view.window.attachedSheet)
+        intake.ignoresMouseEvents = true
+        intake.alphaValue = 0
+        func editor(_ root: NSView?) -> NSTextView? {
+            guard let root else { return nil }
+            if let text = root as? NSTextView, text.isEditable, !text.isFieldEditor { return text }
+            return root.subviews.lazy.compactMap { editor($0) }.first
+        }
+        try await view.wait(for: "brief") { editor(intake.contentView)?.string == "Keep this task" }
+        let original = try #require(editor(intake.contentView))
+        func shortcut(done: Bool = false) throws {
+            let input = done ? "\u{1b}" : "\r"
+            let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: done ? [] : .command,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: intake.windowNumber, context: nil,
+                characters: input, charactersIgnoringModifiers: input, isARepeat: false, keyCode: done ? 53 : 36))
+            _ = intake.performKeyEquivalent(with: key)
+        }
+
+        await fixture.peer.holdRefresh(announce: true)
+        try await view.wait(for: "draft refresh") { !fixture.host.isReady }
+        view.window.displayIfNeeded()
+        try shortcut()
+        #expect(await fixture.peer.requests.isEmpty)
+        #expect(view.window.attachedSheet === intake)
+        #expect(editor(intake.contentView) === original)
+        await fixture.peer.resumeRefresh()
+        try await view.wait(for: "draft refresh complete") { fixture.host.isReady }
+        try #require(view.window.attachedSheet === intake)
+        try #require(editor(intake.contentView) === original)
+        await fixture.peer.holdRefresh(announce: false)
+        try shortcut()
+        try await view.wait(for: "accepted batch awaiting snapshot") { !fixture.host.isReady }
+        try shortcut()
+        #expect(view.window.attachedSheet === intake)
+        await fixture.peer.resumeRefresh()
+        try await view.wait(for: "saved receipt") { fixture.host.isReady && editor(intake.contentView) == nil }
+        let saved = try #require(fixture.saved().pending.first)
+        #expect(saved.items.first?.text == "Keep this task")
+        await fixture.peer.holdRefresh(announce: true)
+        try await view.wait(for: "post-receipt refresh") { !fixture.host.isReady }
+        view.window.displayIfNeeded()
+        try #require(view.window.attachedSheet === intake)
+        try shortcut()
+        await fixture.peer.resumeRefresh()
+        try await view.wait(for: "receipt still presented") { fixture.host.isReady && view.window.attachedSheet === intake }
+        // Only Done on a confirmed receipt removes this pending request.
+        // Closing a draft or an unconfirmed submission would leave it intact.
+        try shortcut(done: true)
+        try await view.wait(for: "receipt dismissed") { view.window.attachedSheet == nil }
+        #expect(fixture.saved().pending.isEmpty)
+        #expect(await fixture.peer.requests.count == 1)
     }
 }

@@ -81,6 +81,9 @@ struct TaskBrowser: View {
     let snapshot: PortfolioSnapshot
     let store: PortfolioStore
     let readOnly: Bool
+    // The New Task button owns its sheet. Keep it mounted while a receipt
+    // advances the cursor, but gate every action on the current projection.
+    private var actionsDisabled: Bool { readOnly || store.isStale }
     @Binding var selected: String?
     @Binding var filter: TaskFilter
     @Binding var history: Bool
@@ -128,7 +131,7 @@ struct TaskBrowser: View {
                 if loading {
                     WorkspaceLoading(history ? "Loading completed tasks…" : "Loading tasks…")
                 } else if let task = current {
-                    TaskDetail(task: task, snapshot: snapshot, readOnly: readOnly,
+                    TaskDetail(task: task, snapshot: snapshot, readOnly: actionsDisabled,
                                reply: { replying = $0 }, open: { artifact = $0 },
                                message: { composing = $0 }, showAgent: showAgent, showTask: showTask)
                         .id(task.id)
@@ -175,7 +178,7 @@ struct TaskBrowser: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 SidebarHeading(scope: "task", visible: $sidebarVisible)
-                if !readOnly { TaskCreationButton().padding(.trailing, 12) }
+                if !readOnly { TaskCreationButton(disabled: actionsDisabled).padding(.trailing, 12) }
             }.frame(height: 56)
                 .padding(.bottom, 1 / displayScale)
             VStack(alignment: .leading, spacing: 8) {
@@ -190,7 +193,7 @@ struct TaskBrowser: View {
                 .astraSelection(false)
                 .accessibilityIdentifier("task-project-picker")
                 .popover(isPresented: $picking) {
-                    ProjectChooser(projects: snapshot.projects, selection: $filter.project, readOnly: readOnly) {
+                    ProjectChooser(projects: snapshot.projects, selection: $filter.project, readOnly: actionsDisabled) {
                         await store.refresh()
                     }
                 }
