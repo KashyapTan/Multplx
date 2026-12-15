@@ -158,16 +158,23 @@ final class MultplxUITests: WorkspaceUITestCase {
         )).firstMatch
         XCTAssertTrue(contents.waitForExistence(timeout: 5))
         let workspace = app.windows["Multplx"]
-        let reader = workspace.sheets.containing(.button, identifier: "View source").firstMatch
-        XCTAssertTrue((0.70...0.90).contains(reader.frame.width / workspace.frame.width))
-        XCTAssertTrue((0.70...0.90).contains(reader.frame.height / workspace.frame.height))
+        // The parent Tasks sheet also contains the preview's controls. Scope
+        // to its nested reader and keep the query valid in both viewing modes.
+        let tasks = workspace.sheets.firstMatch
+        let reader = tasks.sheets.containing(.button, identifier: "Close preview").element
+        try requireSetup(reader.existsOrWait(timeout: 5), "Missing artifact preview")
         let previewSize = reader.frame.size
-        app.buttons["View source"].click()
+        let bounds = workspace.frame.size
+        XCTAssertTrue((0.70...0.90).contains(previewSize.width / bounds.width))
+        XCTAssertTrue((0.70...0.90).contains(previewSize.height / bounds.height))
+        reader.buttons["View source"].click()
         let raw = app.staticTexts.matching(NSPredicate(format: "value CONTAINS %@", "# Checkout task")).firstMatch
         XCTAssertTrue(raw.waitForExistence(timeout: 4))
         XCTAssertEqual(reader.frame.size, previewSize)
         XCTAssertTrue(reader.buttons["Done"].isHittable)
-        app.buttons["Done"].click()
+        reader.buttons["Done"].click()
+        try requireSetup(reader.waitForNonExistence(timeout: 5), "Preview remained open")
+        XCTAssertTrue(tasks.exists)
         XCTAssertFalse(contents.exists)
 
         app.buttons["task-project-picker"].click()
@@ -405,7 +412,7 @@ final class MultplxUITests: WorkspaceUITestCase {
         send.click()
 
         let reply = message("Received: " + request, in: app)
-        XCTAssertTrue(reply.waitForExistence(timeout: 10))
+        try requireSetup(reply.waitForExistence(timeout: 10), "Missing streamed reply")
         let expand = button("chat-message-expand", app)
         XCTAssertEqual(expand.value as? String, "Collapsed")
         XCTAssertEqual(expand.label, "Expand prompt")
@@ -606,8 +613,8 @@ class WorkspaceUITestCase: XCTestCase {
     // Async XCTest can keep running after a failed click even when
     // continueAfterFailure is false. Never type or confirm in the wrong panel.
     @MainActor
-    private func requireSetup(_ predicate: @autoclosure () -> Bool, _ description: String,
-                              file: StaticString = #filePath, line: UInt = #line) throws {
+    func requireSetup(_ predicate: @autoclosure () -> Bool, _ description: String,
+                      file: StaticString = #filePath, line: UInt = #line) throws {
         guard (testRun?.failureCount ?? 0) == 0 else { throw SetupFailure.unmetPrerequisite }
         guard predicate() else {
             XCTFail(description, file: file, line: line)
@@ -738,7 +745,10 @@ class WorkspaceUITestCase: XCTestCase {
                         screenshot.lifetime = .keepAlways
                         self.add(screenshot)
                     }
-                    let hierarchy = XCTAttachment(string: app.debugDescription)
+                    let snapshot = app.debugDescription
+                    let events = try? await self.peer()
+                    print(Self.failureSummary(snapshot, events: events?.map(\.name)))
+                    let hierarchy = XCTAttachment(string: snapshot)
                     hierarchy.name = "Multplx accessibility hierarchy at failure"
                     hierarchy.lifetime = .keepAlways
                     self.add(hierarchy)
@@ -758,6 +768,22 @@ class WorkspaceUITestCase: XCTestCase {
             }
         }
         return app
+    }
+
+    // CI can terminate an unfinished result bundle. Keep a compact trace
+    // in the job log without printing any value supplied by the app or peer.
+    static func failureSummary(_ snapshot: String, events: [String]?) -> String {
+        let controls = ["provider-setup", "provider-open-login", "chat-review-session",
+                        "chat-check-delivery", "chat-resume", "chat-stop", "chat-prompt",
+                        "taskCreation.open", "taskCreation.submit", "taskCreation.receipt"]
+        let visible = controls.filter { snapshot.contains("identifier: '\($0)'") }
+        let allowed = ["initialize", "config/read", "account/read", "model/list", "thread/start",
+                       "thread/resume", "turn/start", "input", "permission", "tool-result",
+                       "turn/interrupt", "terminal"]
+        let counts = events.map { names in
+            allowed.map { key in "\(key)=\(names.count { $0 == key })" }.joined(separator: " ")
+        }
+        return "UI failure controls=[\(visible.joined(separator: ","))] peer=[\(counts ?? "unavailable")]"
     }
 
     @MainActor
@@ -923,8 +949,10 @@ class WorkspaceUITestCase: XCTestCase {
     }
 
     @MainActor
-    func received(_ text: String, in app: XCUIApplication) {
-        XCTAssertTrue(message("Received: " + text, in: app).existsOrWait(timeout: 12), text)
+    func received(_ text: String, in app: XCUIApplication, timeout: TimeInterval = 12,
+                  file: StaticString = #filePath, line: UInt = #line) throws {
+        try requireSetup(message("Received: " + text, in: app).existsOrWait(timeout: timeout),
+                         "Missing controlled reply", file: file, line: line)
     }
 
     @MainActor

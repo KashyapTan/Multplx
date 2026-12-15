@@ -131,7 +131,7 @@ extension MultplxUITests {
         let app = try await launch(connectedChat: true)
         send("wait", in: app)
         primary(app)
-        XCTAssertTrue(button("chat-stop", app).isEnabled)
+        try requireSetup(button("chat-stop", app).isEnabled, "Missing active turn")
         button("Agent settings", app).click()
         XCTAssertFalse(button("models-edit-current", app).isEnabled)
         XCTAssertTrue(app.staticTexts["Wait for this turn and its queue to finish before changing the model."].exists)

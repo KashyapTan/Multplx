@@ -225,7 +225,7 @@ extension MultplxUITests {
         let app = try await launch(demo: false, connectedChat: true)
         send("Previous request", in: app)
         let window = app.windows["Multplx"]
-        XCTAssertTrue(message("Received: Previous request", in: app).waitForExistence(timeout: 20))
+        try received("Previous request", in: app, timeout: 20)
         resizeWorkspace(window: window, toWidth: 860)
         assertCenteredNavigation(in: app)
         assertWorkspaceActions(in: app)
@@ -264,7 +264,7 @@ extension MultplxUITests {
                              extraArguments: ["-AppleActionOnDoubleClick", "Maximize"])
         send("Previous request", in: app)
         let window = app.windows["Multplx"]
-        XCTAssertTrue(message("Received: Previous request", in: app).waitForExistence(timeout: 20))
+        try received("Previous request", in: app, timeout: 20)
         resizeWorkspace(window: window, toWidth: 860)
         let original = window.frame
         func doubleClickBlankArea() {
@@ -292,7 +292,7 @@ extension MultplxUITests {
         let window = app.windows["Multplx"]
         send("Previous request", in: app)
         let response = message("Received: Previous request", in: app)
-        XCTAssertTrue(response.waitForExistence(timeout: 20))
+        try requireSetup(response.existsOrWait(timeout: 20), "Missing controlled reply")
         let composer = window.textViews["chat-composer"]
         let toggle = window.buttons["workspace-find-agent"]
         let originalHeight = response.frame.height
@@ -458,7 +458,7 @@ extension MultplxUITests {
         let app = try await launch(connectedChat: true)
         send("wait", in: app)
         primary(app)
-        XCTAssertTrue(button("chat-stop", app).isEnabled)
+        try requireSetup(button("chat-stop", app).isEnabled, "Missing active turn")
         closeSheet(app)
         let workspace = app.windows["Multplx"]
         app.typeKey("w", modifierFlags: .command)
@@ -469,7 +469,7 @@ extension MultplxUITests {
         XCTAssertTrue(item.waitForExistence(timeout: 5))
         item.click()
         button("Open workspace", app).click()
-        received("wait", in: app)
+        try received("wait", in: app)
         XCTAssertEqual(app.windows.matching(identifier: "Multplx").count, 1)
         let events = try await observed(["wait"])
         XCTAssertEqual(events.filter { $0.name == "terminal" }.map(\.text), ["completed"])
@@ -482,7 +482,7 @@ extension MultplxUITests {
         mode("queue", in: app)
         send("wait", in: app)
         primary(app)
-        XCTAssertTrue(button("chat-stop", app).isEnabled)
+        try requireSetup(button("chat-stop", app).isEnabled, "Missing active turn")
         send("later", in: app, as: "Queue")
         closeSheet(app)
         app.typeKey("q", modifierFlags: .command)
@@ -490,7 +490,7 @@ extension MultplxUITests {
         cancel.click()
         XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
         primary(app)
-        XCTAssertTrue(button("chat-stop", app).isEnabled)
+        try requireSetup(button("chat-stop", app).isEnabled, "Missing active turn")
         let live = try await observed(["wait"])
         XCTAssertFalse(live.contains { $0.name == "turn/interrupt" })
         closeSheet(app)
@@ -510,9 +510,9 @@ extension MultplxUITests {
     @MainActor @objc
     func testStaleStopConfirmationDoesNotFollowTheNextTurn() async throws {
         let app = try await launch(connectedChat: true)
-        createTask("wait", name: "Writer", in: app)
+        try createTask("wait", name: "Writer", in: app)
         selectWorker("Writer", in: app)
-        XCTAssertTrue(button("chat-stop", app).isEnabled)
+        try requireSetup(button("chat-stop", app).isEnabled, "Missing active turn")
         send("ignore-stop", in: app, worker: true, as: "Queue")
         inspectTask(app)
         button("task-view-agent", app).click()
@@ -537,7 +537,7 @@ extension MultplxUITests {
     @MainActor @objc
     func testQuestionSurvivesRelaunchAndAnswerTargetsOnlyOriginalConversation() async throws {
         let app = try await launch(connectedChat: true)
-        createTask("progress-then-question", name: "Researcher", in: app)
+        try createTask("progress-then-question", name: "Researcher", in: app)
         selectWorker("Researcher", in: app)
         XCTAssertTrue(element("chat-prompt", app).existsOrWait(timeout: 10))
         XCTAssertTrue(app.staticTexts["Choose the release date"].exists)
@@ -660,7 +660,7 @@ extension MultplxUITests {
         let app = try await launch(connectedChat: true)
         send("wait", in: app)
         primary(app)
-        XCTAssertTrue(button("chat-stop", app).isEnabled)
+        try requireSetup(button("chat-stop", app).isEnabled, "Missing active turn")
         draft("keep agent draft", in: app)
         noAgentTerminal(app)
         closeSheet(app)
@@ -701,9 +701,9 @@ extension MultplxUITests {
         XCTAssertTrue(app.windows["Multplx"].sheets.firstMatch.waitForNonExistence(timeout: 5))
         XCTAssertEqual(element("chat-composer", app).value as? String, "keep agent draft")
         primary(app)
-        XCTAssertTrue(button("chat-stop", app).isEnabled)
+        try requireSetup(button("chat-stop", app).isEnabled, "Missing active turn")
         try await peer("finish-wait")
-        received("wait", in: app)
+        try received("wait", in: app)
         try await observed(["wait"])
     }
 }
@@ -715,7 +715,7 @@ extension MultplxUITests {
         mode("queue", in: app)
         send("wait", in: app)
         primary(app)
-        XCTAssertTrue(button("chat-stop", app).isEnabled)
+        try requireSetup(button("chat-stop", app).isEnabled, "Missing active turn")
         send("original", in: app, as: "Queue")
         draft("underlying draft", in: app)
         button("queue-toggle", app).click()
@@ -723,7 +723,7 @@ extension MultplxUITests {
         XCTAssertTrue(button("queue-cancel", app).isEnabled)
         draft("not committed", in: app)
         try await peer("finish-wait")
-        received("wait", in: app)
+        try received("wait", in: app)
         XCTAssertTrue(app.buttons["chat-stop"].waitForNonExistence(timeout: 8))
         app.terminate()
         app.launch()
@@ -745,9 +745,9 @@ extension MultplxUITests {
         send("delegate", in: app)
         try await waitForEvent("input", count: 3)
         selectWorker("leaf", in: app)
-        XCTAssertTrue(button("chat-stop", app).isEnabled)
+        try requireSetup(button("chat-stop", app).isEnabled, "Missing active turn")
         try await peer("finish-leaf")
-        received("investigate", in: app)
+        try received("investigate", in: app)
         XCTAssertFalse(app.buttons["agent-tab-browser"].exists)
         for (id, label) in [("timeline", "Timeline"), ("activity", "Activity"),
                             ("files", "Files and evidence"), ("results", "Results")] {
@@ -797,7 +797,7 @@ extension MultplxUITests {
         try await waitForEvent("input", count: 3)
         selectWorker("leaf", in: app)
         try await peer("finish-leaf")
-        received("investigate", in: app)
+        try received("investigate", in: app)
         inspectTask(app)
         button("task-view-agent", app).click()
         button("agent-tab-details", app).click()
@@ -883,9 +883,9 @@ extension MultplxUITests {
         XCTAssertTrue(confirm.waitForNonExistence(timeout: 8))
         button("Close details", app).click()
         primary(app)
-        XCTAssertTrue(button("chat-stop", app).isEnabled)
+        try requireSetup(button("chat-stop", app).isEnabled, "Missing active turn")
         try await peer("finish-main")
-        received("delegate", in: app)
+        try received("delegate", in: app)
     }
 }
 
@@ -893,11 +893,11 @@ extension MultplxUITests {
     @MainActor @objc
     func testTransferRequiresResolvedDraftAndInvalidatesAnOlderAgentSheet() async throws {
         let app = try await launch(connectedChat: true)
-        createTask("coordinate a review", name: "Lead", in: app, role: "Coordinator")
+        try createTask("coordinate a review", name: "Lead", in: app, role: "Coordinator")
         try await waitForEvent("terminal")
-        createTask("review the document", name: "Writer", in: app)
+        try createTask("review the document", name: "Writer", in: app)
         selectWorker("Writer", in: app)
-        received("review the document", in: app)
+        try received("review the document", in: app)
         draft("for the original attempt", in: app, worker: true)
         inspectTask(app)
         button("task-view-agent", app).click()
@@ -937,9 +937,9 @@ extension MultplxUITests {
         try await observed(["coordinate a review", "review the document"])
         button("Close details", app).click()
         selectWorker("Writer", in: app)
-        received("review the document", in: app)
+        try received("review the document", in: app)
         send("continue under Lead", in: app, worker: true)
-        received("continue under Lead", in: app)
+        try received("continue under Lead", in: app)
         let events = try await observed(["coordinate a review", "review the document", "continue under Lead"])
         XCTAssertEqual(Set(events.filter { $0.name == "input" }.map(\.session)).count, 3)
     }
@@ -947,9 +947,9 @@ extension MultplxUITests {
     @MainActor @objc
     func testEndSessionRequiresExplicitResumeBeforeAnotherWorkerMessage() async throws {
         let app = try await launch(connectedChat: true)
-        createTask("original", name: "Writer", in: app)
+        try createTask("original", name: "Writer", in: app)
         selectWorker("Writer", in: app)
-        received("original", in: app)
+        try received("original", in: app)
         inspectTask(app)
         button("task-view-agent", app).click()
         button("agent-tab-details", app).click()
@@ -967,7 +967,7 @@ extension MultplxUITests {
         expect(send, NSPredicate(format: "enabled == true"))
         try await observed(["original"])
         send.click()
-        received("next instruction", in: app)
+        try received("next instruction", in: app)
         let events = try await observed(["original", "next instruction"])
         XCTAssertEqual(Set(events.filter { $0.name == "input" }.map(\.session)).count, 1)
         XCTAssertEqual(events.filter { $0.name == "thread/resume" }.count, 1)

@@ -7,7 +7,7 @@ final class ChatUITests: WorkspaceUITestCase {
         let app = try await launch(connectedChat: true, dark: false)
         send("Previous request", in: app)
         let response = message("Received: Previous request", in: app)
-        XCTAssertTrue(response.waitForExistence(timeout: 20))
+        try requireSetup(response.existsOrWait(timeout: 20), "Missing controlled reply")
         let window = app.windows["Multplx"]
         let composer = chatElement("chat-composer-container", in: window)
         let appearance = window.buttons["workspace-setup"]
@@ -59,7 +59,7 @@ final class ChatUITests: WorkspaceUITestCase {
 
         app.terminate()
         app.launch()
-        XCTAssertTrue(response.waitForExistence(timeout: 20))
+        try requireSetup(response.existsOrWait(timeout: 20), "Missing controlled reply")
         primary(app)
         XCTAssertEqual(composer.frame.width, min(sheet.frame.width - 48, 600), accuracy: 2)
         XCTAssertGreaterThan(response.frame.height, defaultTextHeight)
@@ -79,7 +79,7 @@ final class ChatUITests: WorkspaceUITestCase {
         send("Previous request", in: app)
         let window = app.windows["Multplx"]
         let response = message("Received: Previous request", in: app)
-        XCTAssertTrue(response.existsOrWait(timeout: 20))
+        try requireSetup(response.existsOrWait(timeout: 20), "Missing controlled reply")
         XCTAssertTrue(window.buttons["workspace-setup"].isHittable)
         let request = message("Previous request", in: app)
         let expand = button("chat-message-expand", app)
@@ -135,7 +135,7 @@ final class ChatUITests: WorkspaceUITestCase {
         send("Previous request", in: app)
         let window = app.windows["Multplx"]
         let response = message("Received: Previous request", in: app)
-        XCTAssertTrue(response.existsOrWait(timeout: 20))
+        try requireSetup(response.existsOrWait(timeout: 20), "Missing controlled reply")
         let windowedSize = window.frame.size
         let appearance = dark ? "dark system" : "light system"
         let title = window.staticTexts["Multplx"].firstMatch
@@ -246,7 +246,7 @@ extension ChatUITests {
         XCTAssertFalse(activity.exists)
         send("wait", in: app)
         primary(app)
-        XCTAssertTrue(button("chat-stop", app).isEnabled)
+        try requireSetup(button("chat-stop", app).isEnabled, "Missing active turn")
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             XCTAssertFalse(activity.exists)
         } else {
@@ -260,18 +260,18 @@ extension ChatUITests {
         XCTAssertFalse(app.buttons["chat-stop"].exists)
         closeSheet(app, "Close tasks")
         primary(app)
-        XCTAssertTrue(button("chat-stop", app).isEnabled)
+        try requireSetup(button("chat-stop", app).isEnabled, "Missing active turn")
         try await peer("finish-wait")
-        received("wait", in: app)
+        try received("wait", in: app)
         XCTAssertTrue(activity.waitForNonExistence(timeout: 5))
     }
 
     @MainActor @objc
     func testHistorySearchNeverReplaysOrRetargetsAnUnsentDraft() async throws {
         let app = try await launch(connectedChat: true)
-        createTask("private note", name: "Writer", in: app)
+        try createTask("private note", name: "Writer", in: app)
         selectWorker("Writer", in: app)
-        received("private note", in: app)
+        try received("private note", in: app)
         draft("worker draft", in: app, worker: true)
         closeSheet(app)
         draft("main draft", in: app)
@@ -284,7 +284,7 @@ extension ChatUITests {
         XCTAssertTrue(sheet.staticTexts["No conversations found"].waitForExistence(timeout: 5))
         search.typeKey("a", modifierFlags: .command)
         search.typeText("PRIVATE NOTE")
-        received("private note", in: app)
+        try received("private note", in: app)
         XCTAssertTrue(sheet.staticTexts["Your draft stays in its original conversation."].exists)
         button("history-open", app).click()
         transcript(app, recipient: "Writer")
@@ -340,7 +340,7 @@ extension ChatUITests {
         let messages = (1...5).map { "Read part \($0)" }
         for request in messages {
             send(request, in: app)
-            received(request, in: app)
+            try received(request, in: app)
             let response = message("Received: " + request, in: app)
             XCTAssertLessThan(response.frame.maxY, composer.frame.minY)
             XCTAssertLessThan(message(request, in: app).frame.minY, response.frame.minY)
