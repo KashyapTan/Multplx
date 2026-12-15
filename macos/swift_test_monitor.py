@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import xml.etree.ElementTree as ET
 
 
 def progress(line):
@@ -78,6 +79,22 @@ def diagnose(parent, directory):
             sample.unlink()
 
 
+def result_status(command, status, current):
+    # A GUI fixture can end the helper with status 0 before Swift Testing
+    # flushes xUnit. Attribute that failure here, before an export is tried.
+    # The coverage step still checks the exact discovered inventory.
+    if status or "--xunit-output" not in command:
+        return status
+    path = command[command.index("--xunit-output") + 1]
+    try:
+        if ET.parse(path).find(".//testcase") is not None:
+            return 0
+    except (OSError, ET.ParseError):
+        pass
+    print(f"::error::SwiftPM exited without complete xUnit output. Last test event was {current}.", flush=True)
+    return 1
+
+
 def run(command, stall=120):
     with tempfile.TemporaryDirectory(prefix="mx-swift-", dir="/tmp") as scratch:
         directory = Path(scratch).resolve()
@@ -95,7 +112,7 @@ def run(command, stall=120):
                     deadline = time.monotonic() + stall
                     print("SwiftPM:", name, flush=True)
                 if process.poll() is not None:
-                    return process.returncode
+                    return result_status(command, process.returncode, current)
                 if deadline is None and time.monotonic() >= probe_at:
                     # Allow the normal job budget for compilation. Also
                     # catch a helper blocked before emitting its first event.

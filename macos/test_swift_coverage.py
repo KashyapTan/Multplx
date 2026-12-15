@@ -172,6 +172,21 @@ class SwiftProgressTests(unittest.TestCase):
             record = {"kind": "event", "payload": {"kind": kind, "testID": name}}
             self.assertEqual(monitor.progress(json.dumps(record)), expected)
 
+    def test_zero_exit_during_a_gui_test_fails_before_export(self):
+        with TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as output:
+            path = Path(tmp) / "results.xml"
+            command = ["swift", "test", "--xunit-output", str(path)]
+            name = "MultplxTests.Scope/navigation"
+            self.assertEqual(monitor.result_status(command, 7, name), 7)
+            self.assertEqual(monitor.result_status(command, 0, name), 1)
+            for broken in ("<testsuites>\n", "<testsuites/>"):
+                path.write_text(broken)
+                self.assertEqual(monitor.result_status(command, 0, name), 1)
+            self.assertIn(f"Last test event was {name}", output.getvalue())
+            self.assertNotIn(str(path), output.getvalue())
+            path.write_text("<testsuites><testsuite><testcase/></testsuite></testsuites>")
+            self.assertEqual(monitor.result_status(command, 0, name), 0)
+
     def test_only_direct_swiftpm_helpers_qualify_for_diagnostics(self):
         responses = [b"1 2 3", "42 /tools/swiftpm-testing-helper", "42 /tools/swiftc",
                      "77 /tools/swiftpm-testing-helper"]
