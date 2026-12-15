@@ -74,10 +74,13 @@ impl State {
                 if let Source::Choice(_, allow) = entry.source {
                     row.target = None;
                     row.actor = "human".into();
-                    row.text = if allow {
-                        "Allow requested"
-                    } else {
-                        "Deny requested"
+                    // Resolution also covers expiry. Describe the human choice
+                    // and the request lifecycle without claiming execution.
+                    row.text = match (allow, p.resolved_ms.is_some()) {
+                        (true, false) => "Chose to approve the request. Awaiting confirmation.",
+                        (false, false) => "Chose to decline the request. Awaiting confirmation.",
+                        (true, true) => "Chose to approve the request. It is now closed.",
+                        (false, true) => "Chose to decline the request. It is now closed.",
                     }
                     .into();
                 } else {

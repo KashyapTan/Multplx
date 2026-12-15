@@ -430,7 +430,10 @@ fn permissions_cannot_be_approved_by_observation_and_resolution_survives_reopen(
     assert_eq!(p.counts.approvals, 0);
     let choice = find(&p, "decision");
     assert_eq!(choice.actor, "human");
-    assert_eq!(choice.text, "Deny requested");
+    assert_eq!(
+        choice.text,
+        "Chose to decline the request. Awaiting confirmation."
+    );
     assert_eq!(choice.correlation_id, prompt.correlation_id);
     assert!(find(&p, "permission").target.is_none());
     let mut state = host.store.state().clone();
@@ -447,7 +450,10 @@ fn permissions_cannot_be_approved_by_observation_and_resolution_survives_reopen(
     assert_eq!(archived.id, prompt.id);
     assert_eq!(archived.status, "resolved");
     assert!(archived.read && archived.target.is_none());
-    assert_eq!(find(&p, "decision").text, "Deny requested");
+    assert_eq!(
+        find(&p, "decision").text,
+        "Chose to decline the request. It is now closed."
+    );
     assert!(host.snapshot().questions.is_empty());
 }
 
@@ -683,6 +689,14 @@ fn same_provider_prompt_id_can_be_reused_on_another_turn_without_inheriting_a_ch
         .permission(&first, "42", "First", None)
         .unwrap();
     state.history.decision(&first, "42", true).unwrap();
+    host.store.commit(state.clone()).unwrap();
+    let waiting = all(&mut host, &main);
+    let approval = find(&waiting, "decision");
+    assert_eq!(
+        approval.text,
+        "Chose to approve the request. Awaiting confirmation."
+    );
+    assert!(approval.target.is_none());
     state.history.resolved(&first, "42");
     let second = Target {
         turn_id: Some("next".into()),
@@ -722,7 +736,11 @@ fn same_provider_prompt_id_can_be_reused_on_another_turn_without_inheriting_a_ch
     let p = all(&mut host, &second);
     assert_eq!(p.counts.approvals, 1);
     let choice = find(&p, "decision");
-    assert_eq!(choice.text, "Allow requested");
+    assert_eq!(choice.id, approval.id);
+    assert_eq!(
+        choice.text,
+        "Chose to approve the request. It is now closed."
+    );
     let prompts = page(
         &mut host,
         &read(&second, false, Some(EventCategory::Permission), None, 40),
