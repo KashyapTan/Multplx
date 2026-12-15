@@ -24,6 +24,27 @@ private actor OrbitShellPeer: NativeHostTransport {
         let op = try JSONDecoder().decode(Request.self, from: data).op
         operations.append(op)
         guard !offline else { throw NativeHostError.disconnected }
+        // A mounted TaskDetail follows blocker reports for the selected
+        // task. This is a scoped read, separate from the workspace handshake.
+        if op == "read_events" {
+            struct Read: Decodable {
+                let target: NativeTarget
+                let scoped: Bool
+                let limit: Int
+            }
+            struct Events: Encodable {
+                let v = 1
+                let type = "events"
+                let id: String
+                let page: NativeEventPage
+            }
+            let request = try JSONDecoder().decode(Read.self, from: data)
+            try #require(request.scoped && request.limit == 40)
+            try #require(request.target == AgentFixture.target("leaf", generation: generation))
+            let page = NativeEventPage(ownerID: "owner", homeID: "home-main", cursor: generation,
+                                       counts: NativeEventCounts(), events: [])
+            return try JSONEncoder().encode(Events(id: id, page: page))
+        }
         guard ["hello", "snapshot"].contains(op) else {
             Issue.record("Unexpected host operation \(op)")
             throw NativeHostError.invalidFrame
@@ -245,6 +266,7 @@ extension NativeSessionTests {
             try await view.wait(for: "task sidebar and details") {
                 view.views(NSScrollView.self).count >= 2 && view.displayedText("Details") != nil
             }
+            for _ in 0..<100 where await peer.operations.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
             try view.click(CGPoint(x: view.host.bounds.maxX - 34, y: 24))
             try await view.wait(for: "close tasks") { workspace.sheet == nil }
             workspace.showHistory()
@@ -252,7 +274,7 @@ extension NativeSessionTests {
                 view.views(NSTextField.self).contains { $0.placeholderString == "Search conversations" }
             }
             #expect(workspace.selected == key)
-            #expect(await peer.operations == ["hello"])
+            #expect(await peer.operations == ["hello", "read_events"])
         }
     }
 
@@ -296,7 +318,8 @@ extension NativeSessionTests {
         await workspace.reconcile()
         try await view.wait(for: "reconnected tasks") { view.displayedText("Details") != nil }
         #expect(workspace.sheet?.id == WorkspaceSheet.tasks.id)
-        #expect(await peer.operations == ["hello", "hello"])
+        for _ in 0..<100 where await peer.operations.count < 3 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(await peer.operations == ["hello", "hello", "read_events"])
     }
 
     @Test @MainActor func orbitShellPreservesWorkerWhenItsDraftGoesMissing() async throws {
