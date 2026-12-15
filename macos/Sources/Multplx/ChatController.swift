@@ -55,13 +55,13 @@ extension NativeAgent {
         replies[key] = text.isEmpty ? nil : text
     }
     let drafts = ChatDraftShelf()
+    let inboxDecisions = InboxDecisionState()
 
     var main: NativeAgent? { snapshot?.main }
     var suggestedHarness: ChatHarness? { primaryProvider ?? .codex }
     var messages: [ChatMessage] { main.map(transcript) ?? [] }
     var isReady: Bool { host?.isReady == true }
     var problem: String? { host?.problem?.localizedDescription }
-    var busyMode: String { UserDefaults.standard.string(forKey: "busyFollowUp") == "steer" ? "steer" : "queue" }
 
     func bind(host: NativeHostStore) {
         guard self.host == nil else { return }
@@ -186,14 +186,36 @@ extension NativeAgent {
             && ["idle", "starting", "busy", "blocked", "completed", "queued", "waiting"].contains(agent.state)
     }
 
+    /// Explicit browser handoff only. Preserve the body literally, without
+    /// transferring page content or writing to a held or uncertain message.
+    func appendLink(_ url: URL, to target: NativeTarget) throws {
+        guard main?.target == target, target.taskID == "main", canManageQueue(target) else {
+            throw NativeHostError.stale
+        }
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              ["https", "http"].contains(parts.scheme?.lowercased() ?? ""),
+              parts.host?.isEmpty == false, parts.user == nil, parts.password == nil,
+              parts.query == nil, parts.fragment == nil else {
+            throw ChatFailure.unavailable("Choose an HTTP or HTTPS link without credentials, a query or a fragment.")
+        }
+        let saved = drafts.drafts(for: target)
+        let draft = saved.draft
+        guard saved.edit == nil, !saved.managing, !draft.busy, !draft.unconfirmed else {
+            throw ChatFailure.unavailable("Finish editing or check delivery in the orchestrator conversation first.")
+        }
+        if let issue = saved.storageProblem { throw ChatFailure.unavailable(issue) }
+        let separator = draft.text.isEmpty || draft.text.hasSuffix("\n") ? "" : "\n"
+        draft.text += separator + url.absoluteString
+    }
+
     func send(_ text: String, attachments: [ChatAttachment]) async throws {
         guard let main else { throw NativeHostError.stale }
-        try await send(text, attachments: attachments, target: main.target, mode: busyMode)
+        try await send(text, attachments: attachments, target: main.target, mode: BusyFollowUp.mode(for: main.target))
     }
 
     func send(_ text: String, attachments: [ChatAttachment], to task: PortfolioTask) async throws {
         guard let target = task.nativeTarget, target.taskID != "main" else { throw NativeHostError.stale }
-        try await send(text, attachments: attachments, target: target, mode: busyMode)
+        try await send(text, attachments: attachments, target: target, mode: BusyFollowUp.mode(for: target))
     }
 
     func send(_ text: String, attachments: [ChatAttachment], target: NativeTarget, mode: String,
@@ -214,7 +236,7 @@ extension NativeAgent {
         guard let agent = agent(for: target), agent.target == target,
               agent.messages.contains(where: { $0.id == replay.original.id }),
               transcript(for: agent).contains(where: replay.matches) else { throw NativeHostError.stale }
-        try await send(replay.validatedContent(), attachments: replay.original.attachments, target: target, mode: busyMode)
+        try await send(replay.validatedContent(), attachments: replay.original.attachments, target: target, mode: BusyFollowUp.mode(for: target))
     }
 
     func hold(_ item: NativeQueueItem, target: NativeTarget) async throws -> NativeQueueItem {

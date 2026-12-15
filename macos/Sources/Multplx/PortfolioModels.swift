@@ -15,6 +15,7 @@ struct PortfolioSnapshot: Sendable {
     let descendants: [PortfolioDescendant]
     let domains: [PortfolioDomain]
     let nativeChildren: [PortfolioNativeChild]
+    var orbitIndices: [String: Int]? = nil
 }
 
 struct PortfolioFreshness: Sendable {

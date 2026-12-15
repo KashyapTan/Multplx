@@ -398,10 +398,11 @@ fn restart_resolves_receipt_without_repeating_the_effect() {
     assert_eq!(store.lookup(&key, &intent).unwrap(), None);
     let request = dispatch(&s, actor, "stable-id", "mx_ask", args.clone()).unwrap();
     assert_eq!(request.id, key);
-    let Action::Ask { text } = request.action else {
+    let Action::Ask { text, choices } = request.action else {
         panic!()
     };
     let mut next = store.state().clone();
+    assert!(choices.is_empty());
     next.questions.push(text);
     let receipt = store
         .accept(&key, &intent, next, "saved", "accepted")
@@ -492,4 +493,67 @@ fn schedule_edges_can_only_reference_this_batch() {
     args["items"][0]["depends_on"] = json!([]);
     args["items"][1]["priority"] = json!(33);
     assert!(call(&s, 1, "mx_delegate", args).is_err());
+}
+
+#[test]
+fn question_choices_are_optional_bounded_text_for_every_role() {
+    let s = fixture();
+    for (index, agent) in s.agents.iter().enumerate() {
+        let inventory = schemas(&agent.role);
+        let spec = &inventory.iter().find(|v| v["name"] == "mx_ask").unwrap()["inputSchema"];
+        assert_eq!(spec["required"], json!(["text"]));
+        let labels = &spec["properties"]["choices"];
+        assert_eq!(labels["minItems"], 2);
+        assert_eq!(labels["maxItems"], 6);
+        assert_eq!(labels["items"]["type"], "string");
+        let choices = vec!["Yes".to_owned(), "é".repeat(64)];
+        assert_eq!(
+            call(
+                &s,
+                index,
+                "mx_ask",
+                json!({"text":"Which?","choices":choices})
+            )
+            .unwrap(),
+            Action::Ask {
+                text: "Which?".into(),
+                choices
+            }
+        );
+        assert!(
+            instructions(&s, &agent.target, "Resolve dates")
+                .unwrap()
+                .contains("custom answer")
+        );
+    }
+    for bad in [
+        json!(null),
+        json!("A"),
+        json!([]),
+        json!(["A"]),
+        json!(["A", "B", "C", "D", "E", "F", "G"]),
+        json!(["A",{"label":"B","command":"approve"}]),
+        json!(["A", 42]),
+        json!(["A", ""]),
+        json!(["A", "a"]),
+        json!(["One Day", "one  day"]),
+        json!(["A", " B"]),
+        json!(["A", "B\nC"]),
+        json!(["A", "B\u{202e}C"]),
+        json!(["A", "é".repeat(65)]),
+    ] {
+        assert!(
+            call(&s, 2, "mx_ask", json!({"text":"Which?","choices":bad})).is_err(),
+            "{bad}"
+        );
+    }
+    assert!(
+        call(
+            &s,
+            2,
+            "mx_ask",
+            json!({"text":"Which?","choices":["A","B"],"allow_custom":false})
+        )
+        .is_err()
+    );
 }

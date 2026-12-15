@@ -322,3 +322,123 @@ fn revision_and_follow_up_require_the_current_direct_parent_and_are_saved_once()
         assert!(state.chats[&actor.conversation_id].queue.items().is_empty());
     }
 }
+
+#[test]
+fn choices_survive_restart_and_route_one_custom_answer_to_the_asking_assignment() {
+    let (_tmp, mut host, main) = fixture();
+    call(
+        &mut host,
+        &main,
+        "delegate",
+        "mx_delegate",
+        json!({"items":[
+            {"id":"reader","name":"Reader","role":"researcher","text":"Check dates"}
+        ]}),
+    );
+    let leaf = host.store.state().tree.children(&main).unwrap().remove(0);
+    let worker = start(&mut host, leaf);
+    let args = json!({"text":"Which date?","choices":["Monday","Tuesday"]});
+    let receipt = replay(&mut host, &worker, "ask", "mx_ask", args);
+    assert_eq!(receipt["status"], "pending");
+    assert!(matches!(
+        host.call(
+            &worker,
+            "ask",
+            "mx_ask",
+            json!({"text":"Which date?","choices":["Sunday","Tuesday"]})
+        ),
+        Err(Fault("conflict", _))
+    ));
+    let mut tree = host.store.state().tree.clone();
+    let id = receipt["question_id"].as_str().unwrap();
+    assert!(tree.ask(&worker, id, "Which date?").is_err());
+    let old = settle(&mut host, &worker);
+    settle(&mut host, &main);
+    let home = host.home.clone();
+    drop(host);
+
+    let mut host = Host::open(&home).unwrap();
+    let request = |name: &str, command| Request {
+        v: VERSION,
+        id: name.into(),
+        command,
+    };
+    let Ok(Reply::Snapshot { snapshot, .. }) = host.handle(&request("reconnect", Command::Hello))
+    else {
+        panic!()
+    };
+    let [question] = snapshot.questions.as_slice() else {
+        panic!()
+    };
+    assert_eq!(question.id, id);
+    assert_eq!(question.choices, ["Monday", "Tuesday"]);
+    assert_ne!(question.target.owner_id, old.owner_id);
+    assert_eq!(question.target.conversation_id, old.conversation_id);
+    let answer = |target: Target, text: &str| Command::Answer {
+        target,
+        question_id: id.into(),
+        text: text.into(),
+    };
+    let root = host.store.state().chats[MAIN].agent.target.clone();
+    for target in [old, root] {
+        assert!(
+            host.handle(&request("stale", answer(target, "Monday")))
+                .is_err()
+        );
+    }
+    let response = request(
+        "custom",
+        answer(question.target.clone(), "Wednesday instead"),
+    );
+    let saved = host.handle(&response).unwrap_or_else(|e| panic!("{}", e.1));
+    assert_eq!(host.handle(&response).ok(), Some(saved));
+    assert!(
+        host.handle(&request(
+            "second",
+            answer(question.target.clone(), "Tuesday")
+        ))
+        .is_err()
+    );
+    let state = host.store.state();
+    assert_eq!(state.tree.questions()[0].status, "saved");
+    assert!(state.chats[MAIN].queue.items().is_empty());
+    let chat = &state.chats[&question.target.conversation_id];
+    assert!(chat.permissions.is_empty());
+    let pending = chat.queue.items();
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].text.ends_with("Wednesday instead"));
+    let responder = start(&mut host, question.target.clone());
+    let message = host.store.state().chats[&responder.conversation_id]
+        .queue
+        .active()
+        .unwrap()
+        .message
+        .id
+        .clone();
+    assert_ne!(id, message);
+    let mut state = host.store.state().clone();
+    state.tree.submitted(&responder, &message).unwrap();
+    host.store.commit(state).unwrap();
+    assert_eq!(host.snapshot().questions[0].status, "sent");
+    assert!(
+        host.call(
+            &responder,
+            "wrong",
+            "mx_reply",
+            json!({"answer_message_id":id,"text":"Received"})
+        )
+        .is_err()
+    );
+    replay(
+        &mut host,
+        &responder,
+        "reply",
+        "mx_reply",
+        json!({"answer_message_id":message,"text":"Received"}),
+    );
+    let resolved = &host.snapshot().questions[0];
+    assert_eq!(resolved.status, "answered");
+    assert_eq!(resolved.choices, question.choices);
+    assert!(!host.store.state().tree.delivered(&responder).unwrap());
+    assert!(host.runs.is_empty());
+}

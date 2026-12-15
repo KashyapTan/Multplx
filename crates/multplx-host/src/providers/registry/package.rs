@@ -8,6 +8,7 @@
 //! by relative name. Tree = SHA256 of "<path> <lowercase SHA256>\n" per file.
 //! No links, wrappers, extra libraries, PATH discovery or post-install steps.
 
+pub(super) mod discovery;
 mod disk;
 use super::{Error, private_directory};
 pub(super) use disk::{Installed, private};
@@ -32,6 +33,7 @@ pub(super) struct Release {
     entry_size: u64,
     archive_size: u64,
     archive_sha256: &'static str,
+    metadata_sha256: &'static str,
 }
 
 const CODEX: [Release; 2] = [
@@ -40,6 +42,7 @@ const CODEX: [Release; 2] = [
         order: 1,
         archive_size: 167025079,
         archive_sha256: "60613f4f92d319ffc3065b8c07bb1339069eaec7b8e29050c69aed1f59224ef5",
+        metadata_sha256: "57c25aa8f9eb9f8c6955725b929470f8e191894ecda047163b582064d070e09f",
         entry_size: 279061520,
         sha256: "5a636cfee64f3f39399a37ba9808fdeb737c6d90c5534dfa90deab7b8b9126c7",
         tree: "10c7ff548a45fcca3b6470fbd22c87d3637c22035f9c3f442887ccdc7a88b37f",
@@ -49,6 +52,7 @@ const CODEX: [Release; 2] = [
         order: 2,
         archive_size: 170807262,
         archive_sha256: "3bde8796924a26ba7a424aca76c739634bad495517d605b712dbf0a1c565c32c",
+        metadata_sha256: "159fa433c07c58a8c42a968d334f58acf56e825083eff43d1a6d0d379e750982",
         entry_size: 287628112,
         sha256: "6d04966587a2a8e4673cb93d1e2ea42c750b272b30abfa03c69e70a32012dd53",
         tree: "301f61c3f16643e842fe85d63c1cb7aef6822f9065ae18075e06349a2bda40ef",
@@ -101,6 +105,7 @@ impl Release {
             order: 0,
             tree: "",
             archive_sha256: "",
+            metadata_sha256: "",
             entry_size: 0,
             archive_size: 0,
         }

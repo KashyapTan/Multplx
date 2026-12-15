@@ -18,8 +18,8 @@ import Testing
         for display in [CGSize(width: 800, height: 600), CGSize(width: 1440, height: 860), CGSize(width: 1920, height: 1080)] {
             for scale: CGFloat in [0.8, 1, 1.3] {
                 let size = RuntimeSetup.size(on: display, scale: scale)
-                #expect(size.width * scale <= display.width * 0.9)
-                #expect(size.height * scale <= display.height * 0.9)
+                #expect(size.width == floor(display.width * 0.92 / scale))
+                #expect(size.height == floor(display.height * 0.92 / scale))
                 #expect(size.width >= min(1280, floor(display.width * 0.8 / scale)))
                 #expect(size.height >= min(900, floor(display.height * 0.8 / scale)))
                 if display.width >= 1440 { #expect(size.width > 764 && size.height > 542) }

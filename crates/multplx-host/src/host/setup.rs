@@ -245,13 +245,26 @@ impl Host {
         self.store.verify()?;
         let id = req.id.clone();
         let result = match &req.command {
-            Command::AdoptProvider { provider, path, .. } => {
+            Command::AdoptProvider {
+                provider,
+                path,
+                expected_version,
+                ..
+            } => {
+                let expected = expected_version.clone();
                 let provider = provider.clone();
                 let path = PathBuf::from(path);
                 let registry = self.registry.clone();
                 let tx = self.updates.clone();
                 thread::spawn(move || {
-                    let result = registry.adopt(&provider, &path).map_err(|e| e.to_string());
+                    let result = registry.adopt_expected(&provider, &path, expected.as_deref())
+                        .map_err(|e| match (expected.is_some(), e) {
+                            (true, crate::providers::Error::InvalidConfig
+                                | crate::providers::Error::Unsupported
+                                | crate::providers::Error::Stale) =>
+                                "The detected Codex installation changed or failed verification. Select it again.".into(),
+                            _ => e.to_string(),
+                        });
                     let _ = tx.send(Update::Setup(Finished { id, result }));
                 });
                 return Ok(());

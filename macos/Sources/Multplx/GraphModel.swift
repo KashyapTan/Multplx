@@ -50,6 +50,11 @@ struct GraphModel {
 
     let nodes: [GraphNode]
     let byID: [String: GraphNode]
+    let orbitIndices: [String: Int]
+
+    func orbitIndex(for id: String) -> Int {
+        orbitIndices[id] ?? -1
+    }
 
     init(_ snapshot: PortfolioSnapshot) {
         let attention = Dictionary(grouping: snapshot.attention, by: \.taskKey)
@@ -150,6 +155,7 @@ struct GraphModel {
         var seen: Set<String> = []
         let nodes = ([root] + managed + native).filter { seen.insert($0.id).inserted }
         self.nodes = nodes
+        self.orbitIndices = snapshot.orbitIndices ?? OrbitDeck.assign(nodes.map(\.id), home: snapshot.home)
         self.byID = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) })
     }
 

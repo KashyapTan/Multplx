@@ -3,6 +3,7 @@ import SwiftUI
 import Testing
 import WebKit
 @testable import Multplx
+@testable import PersonalShell
 
 /// Only the test starts listeners. Bind exclusively to disposable loopback ports.
 @MainActor
@@ -248,5 +249,111 @@ struct CompanionBrowserTests {
         page.stop()
         try #require(!page.loading)
         try #require(page.view == nil)
+    }
+}
+
+extension CompanionBrowserTests {
+    @Test func userLinksPreserveDraftAndRetainOnlyUntilTabClose() async throws {
+        let server = try BrowserFixture()
+        defer { server.listener.cancel() }
+        let origin = try await server.origin()
+        let tools = CompanionToolsState()
+        let tabs = tools.browser
+        defer { tabs.clear() }
+        let draft = tabs.current
+        draft.input = "https://example.test/unsent"
+        let invalid = try #require(URL(string: "multplx://stop"))
+        #expect(!CompanionBrowserLink.allows(invalid))
+        #expect(!tabs.open(invalid))
+        #expect(server.requests.isEmpty)
+        #expect(tabs.current === draft)
+        let url = try #require(URL(string: origin + "/one"))
+        #expect(CompanionBrowserLink.allows(url))
+        try #require(tabs.open(url))
+        tools.open(.browser)
+        let host = HostedView(CompanionBrowserView(tabs: tabs), width: 840, height: 550)
+        defer { host.close() }
+        let page = tabs.current
+        #expect(page !== draft)
+        try await host.wait(for: "explicitly requested page") { page.shareableURL == url }
+        let original = try #require(page.view)
+        #expect(page.shareableURL == url)
+        tools.visible = false
+        tools.open(.github)
+        tools.open(.browser)
+        #expect(tabs.current === page)
+        #expect(page.view === original)
+        #expect(server.requests.filter { $0 == "/one" }.count == 1)
+        page.input = origin + "/two"
+        #expect(page.shareableURL == nil)
+        #expect(server.requests.filter { $0 == "/two" }.isEmpty)
+        tabs.select(0)
+        #expect(tabs.current.input == "https://example.test/unsent")
+        tabs.select(20)
+        #expect(tabs.current === draft)
+        tabs.close(page)
+        tabs.close(page)
+        #expect(page.view == nil)
+        #expect(original.navigationDelegate == nil)
+        #expect(tabs.current === draft)
+        tabs.add()
+        tabs.close(draft)
+        #expect(tabs.index == 0)
+        tabs.close(tabs.current)
+        #expect(tabs.pages.count == 1)
+        #expect(tabs.current.input.isEmpty)
+        #expect(tools.shells.sessions.isEmpty)
+    }
+
+    @Test func browserDraftHandoffExcludesCredentialsAndPrivateParameters() throws {
+        for raw in ["https://user:secret@example.test/path", "https://example.test/?token=x",
+                    "https://example.test/#fragment", "file:///private/path", "http://example.test/"] {
+            let url = try #require(URL(string: raw))
+            #expect(!CompanionBrowserLink.canShare(url))
+        }
+        let safe = try #require(URL(string: "https://example.test/path"))
+        #expect(CompanionBrowserLink.canShare(safe))
+    }
+}
+
+extension CompanionBrowserTests {
+    @Test func modalSwitchingKeepsTheWorkspaceInert() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let workspace = Workspace(demo: true, host: NativeHostStore(home: home))
+        let tools = workspace.companionTools
+        let sheet = HostedView(CompanionToolSheet(workspace: workspace), width: 900, height: 630)
+        defer { sheet.close() }
+        try await sheet.wait(for: "browser without initial navigation") {
+            sheet.views(NSTextField.self).contains(where: \.isEditable)
+        }
+        let original = tools.browser.current
+        original.input = "https://example.test/unsubmitted"
+        workspace.openBrowserLink(try #require(URL(string: "https://example.test/")))
+        #expect(original.selected == nil)
+        #expect(tools.browser.pages.count == 1)
+        #expect(sheet.views(WKWebView.self).isEmpty)
+
+        // Restoring a presentation cannot authorize launching a new shell.
+        tools.selection = .terminal
+        try await sheet.wait(for: "address field detached") {
+            !sheet.views(NSTextField.self).contains(where: \.isEditable)
+        }
+        #expect(tools.shells.current == nil)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { tools.shells.shutdown(); try? FileManager.default.removeItem(at: directory) }
+        try tools.shells.open(ShellLaunch(directory: directory, home: directory))
+        let session = try #require(tools.shells.current)
+        try await sheet.wait(for: "terminal view") {
+            sheet.views(ShellTerminal.self).first === session.terminal
+        }
+        workspace.showGitHubPanel()
+        try await sheet.wait(for: "terminal view detached") { sheet.views(ShellTerminal.self).isEmpty }
+        #expect(tools.visible)
+        #expect(tools.selection == .github)
+        #expect(tools.shells.current === session)
+        #expect(!session.process.closed)
+        #expect(tools.browser.current === original)
+        #expect(original.input == "https://example.test/unsubmitted")
     }
 }

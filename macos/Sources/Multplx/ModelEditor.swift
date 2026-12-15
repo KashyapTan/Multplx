@@ -16,30 +16,38 @@ struct ModelEditor: View {
     let host: NativeHostStore
     let target: NativeTarget
     let defaults: ModelDefaults
+    let review: AgentSettings?
     let onSave: (ModelDefaults) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var choice: ModelChoice?
     @State private var provider: NativeProviderInfo?
     @State private var saving = false
     @State private var error: String?
+    @State private var permission: AgentPermission?
+    @State private var confirmEdit = false
+    private var scoped: Bool { review?.preferences != nil }
 
     init(role: ModelRole, host: NativeHostStore, target: NativeTarget, defaults: ModelDefaults,
-         onSave: @escaping (ModelDefaults) -> Void) {
+         review: AgentSettings? = nil, onSave: @escaping (ModelDefaults) -> Void) {
         self.role = role
         self.host = host
         self.target = target
         self.defaults = defaults
+        self.review = review
         self.onSave = onSave
 
         let snapshot = host.snapshot
         var initial = defaults[role]
-        if role == .current, let current = snapshot?.main,
-           let harness = ChatHarness(rawValue: current.provider),
-           let model = current.requestedModel ?? ProviderAccount(snapshot?.providers.first { $0.id == current.provider }).models.first {
+        if review?.preferences != nil {
+            initial = review?.choice
+        } else if role == .current, let current = snapshot?.main,
+                  let harness = ChatHarness(rawValue: current.provider),
+                  let model = current.requestedModel ?? ProviderAccount(snapshot?.providers.first { $0.id == current.provider }).models.first {
             initial = ModelChoice(harness: harness, model: model)
         }
         _choice = State(initialValue: initial)
-        _provider = State(initialValue: snapshot?.providers.first { $0.id == initial?.harness.rawValue })
+        _permission = State(initialValue: review?.permission)
+        _provider = State(initialValue: review?.provider ?? snapshot?.providers.first { $0.id == initial?.harness.rawValue })
     }
 
     struct ProviderOption: Identifiable {
@@ -63,10 +71,11 @@ struct ModelEditor: View {
     // state change to invalidate a menu initially built with an empty list.
     var providerOptions: [ProviderOption] {
         let snapshot = host.snapshot
-        let current = snapshot?.main
+        let current = scoped ? snapshot?.settingsAgent(target) : snapshot?.main
         let ready = host.isReady && current?.target == target
         return ChatHarness.allCases.map { harness in
-            let supported = role != .current || target.sessionID == nil || current?.provider == harness.rawValue
+            let supported = scoped ? review?.agent.provider == harness.rawValue
+                : role != .current || target.sessionID == nil || snapshot?.main?.provider == harness.rawValue
             let info = ready && supported ? snapshot?.providers.first { $0.id == harness.rawValue } : nil
             return ProviderOption(harness, info: info)
         }
@@ -75,8 +84,12 @@ struct ModelEditor: View {
     var body: some View {
         let options = providerOptions
         VStack(alignment: .leading, spacing: 16) {
-            Text(role.title).font(.system(size: 19, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            Text(review?.name ?? role.title).lineLimit(2).font(.system(size: 19, weight: .semibold)).accessibilityAddTraits(.isHeader)
             Text(role.detail).foregroundStyle(AstraStyle.muted)
+            if scoped, let review {
+                Text(verbatim: ProviderAccount(review.provider).display)
+                    .font(.callout).foregroundStyle(AstraStyle.muted)
+            }
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 12) {
                 GridRow {
                     Text("Provider")
@@ -109,9 +122,9 @@ struct ModelEditor: View {
                             }
                         }
                     }
-                    if role != .current, let provider, !choice.efforts(in: provider).isEmpty || choice.effort != "default" {
+                    if role != .current || scoped, let provider, !choice.efforts(in: provider).isEmpty || choice.effort != "default" {
                         GridRow {
-                            Text("Effort")
+                            Text("Reasoning effort")
                             selector("Effort", value: ModelChoice.effortName(choice.effort)) {
                                 ForEach(["default"] + choice.efforts(in: provider), id: \.self) { value in
                                     Button(ModelChoice.effortName(value)) { self.choice?.effort = value }
@@ -120,7 +133,23 @@ struct ModelEditor: View {
                         }
                     }
                 }
+                if scoped, let review, let permission {
+                    GridRow {
+                        Text("Permissions")
+                        if review.availablePermissions.count > 1 {
+                            selector("Permissions", value: permission.title) {
+                                ForEach(review.availablePermissions) { value in
+                                    Button(value.title) { self.permission = value }
+                                }
+                            }
+                        } else { Text(permission.title).foregroundStyle(AstraStyle.muted) }
+                    }
+                }
             }.disabled(saving)
+            if scoped {
+                Text("Applies to the next turn. Model and effort can affect usage and cost.")
+                    .foregroundStyle(AstraStyle.muted).fixedSize(horizontal: false, vertical: true)
+            }
             if !validChoice {
                 Text("Select an available model from a connected account. If the conversation changed, reopen this editor.")
                     .foregroundStyle(AstraStyle.muted).fixedSize(horizontal: false, vertical: true)
@@ -133,7 +162,10 @@ struct ModelEditor: View {
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("models-cancel")
                 Spacer()
-                Button(saving ? "Saving…" : "Save") { Task { await save() } }
+                Button(saving ? "Saving…" : "Save") {
+                    if permission == .workspaceEdit && review?.permission != .workspaceEdit { confirmEdit = true }
+                    else { Task { await save() } }
+                }
                     .buttonStyle(AstraButtonStyle(primary: true)).keyboardShortcut(.defaultAction)
                     .disabled(!validChoice)
                     .accessibilityIdentifier("models-save")
@@ -142,6 +174,12 @@ struct ModelEditor: View {
         .frame(width: 406).padding(22).astraPanel()
         .buttonStyle(AstraButtonStyle())
         .interactiveDismissDisabled(saving)
+        .alert("Allow workspace edits?", isPresented: $confirmEdit) {
+            Button("Cancel", role: .cancel) {}
+            Button("Allow edits and save") { Task { await save(allowEditing: true) } }
+        } message: {
+            Text("\(review?.name ?? "This agent") will be able to change files in its assigned checkout on future turns.")
+        }
     }
 
     private func selector<Content: View>(_ title: String, value: String,
@@ -158,21 +196,32 @@ struct ModelEditor: View {
     }
 
     private var validChoice: Bool {
+        if scoped {
+            guard let choice, let permission, let review, review.id == target else { return false }
+            return review.permits(choice, permission: permission, host: host)
+        }
         guard host.isReady, host.snapshot?.main?.target == target else { return false }
         guard let choice else { return role != .current }
         guard let provider, host.snapshot?.providers.contains(provider) == true else { return false }
         return choice.allowed(in: provider, role: role)
     }
 
-    private func save() async {
+    private func save(allowEditing: Bool = false) async {
         guard !saving, validChoice else { return }
         saving = true
         defer { saving = false }
         do {
-            onSave(try await defaults.saving(choice, for: role, host: host, target: target, provider: provider))
+            if scoped, let choice, let permission, let review {
+                try await review.save(choice, permission: permission, allowEditing: allowEditing, host: host)
+                onSave(defaults)
+            } else {
+                onSave(try await defaults.saving(choice, for: role, host: host, target: target, provider: provider))
+            }
             dismiss()
         } catch {
-            self.error = error.localizedDescription
+            if scoped {
+                self.error = "Settings couldn’t be confirmed. Reopen this conversation to check the account and current choices."
+            } else { self.error = error.localizedDescription }
         }
     }
 }

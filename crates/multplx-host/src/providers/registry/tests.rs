@@ -215,3 +215,15 @@ fn unselected_workspaces_and_interrupted_updates_do_not_activate_candidates() {
     assert!(r.digest("codex").is_err());
     assert!(Registry::load(&r.root).installation("codex").is_none());
 }
+
+#[test]
+fn a_missing_detected_package_does_not_fall_back_to_a_manual_import() {
+    let (_tmp, registry, candidate) = setup();
+    assert_eq!(
+        registry.adopt_expected("codex", &candidate, Some("0.174.0")),
+        Err(Error::Stale)
+    );
+    assert!(!registry.root.join("artifacts").exists());
+    registry.adopt("codex", &candidate).unwrap();
+    assert_eq!(registry.digest("codex").unwrap(), PIN);
+}

@@ -113,6 +113,19 @@ impl Adapter {
         if v["model"] != self.model || v["modelProvider"] != "openai" {
             return Err(Error::Model);
         }
+        let effort = if field == "sandbox" {
+            &v["reasoningEffort"]
+        } else {
+            &v["effort"]
+        };
+        if self
+            .config
+            .effort
+            .as_ref()
+            .is_some_and(|e| effort != e.as_str())
+        {
+            return Err(Error::Model);
+        }
         let s = &v[field];
         let valid = crate::providers::policy::active(&self.config, v, field);
         if !valid
@@ -148,6 +161,21 @@ impl Adapter {
 
     pub(super) fn check_thread(&mut self, rpc: Rpc) -> Output {
         self.request(rpc, json!({"threadId":self.session}))
+    }
+
+    fn resume_verified(&mut self) -> Output {
+        // A saved thread can retain a prior profile, model and effort despite
+        // launch defaults. Only the reviewed conversation may override those
+        // settings. Never accept a caller-supplied path, cwd or history.
+        let mut params = json!({"threadId":self.session});
+        if self.config.apply_preferences {
+            params["permissions"] = json!(crate::providers::policy::profile(&self.config));
+            params["model"] = json!(self.model);
+        }
+        if let Some(effort) = &self.config.effort {
+            params["config"] = json!({"model_reasoning_effort":effort});
+        }
+        self.request(Rpc::Resume, params)
     }
 
     fn turns(&mut self, cursor: Option<String>) -> Output {
@@ -209,7 +237,7 @@ impl Adapter {
                     if !self.mcp_current() {
                         return self.mcp_changed();
                     }
-                    self.check_thread(Rpc::Resume)
+                    self.resume_verified()
                 }
             }
             Rpc::Resume => {

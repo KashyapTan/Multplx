@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
+mod events;
+pub use events::*;
+
 pub const VERSION: u32 = 1;
 /// Pilot limits for the shared root, including the main conversation.
 pub const MIN_ACTIVE_TURNS: u16 = 1;
@@ -116,6 +119,9 @@ pub enum Command {
         target: Target,
         provider: String,
         path: String,
+        /// Only set when the user picked a detected installation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_version: Option<String>,
     },
     CreateGroup {
         target: Target,
@@ -188,10 +194,36 @@ pub enum Command {
         target: Target,
         action: SettingsAction,
     },
+    SetPreferences {
+        target: Target,
+        provider: String,
+        account: String,
+        model: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+        permission: FileAccess,
+        revision: u64,
+    },
     SetModel {
         target: Target,
         provider: String,
         model: String,
+    },
+    ReadEvents {
+        target: Target,
+        scoped: bool,
+        before: Option<String>,
+        #[serde(default = "default_page_size")]
+        limit: u16,
+        category: Option<EventCategory>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<EventSelection>,
+    },
+    MarkEvent {
+        target: Target,
+        event_id: String,
+        origin: Target,
+        marker: EventMarker,
     },
     InspectBatch {
         target: Target,
@@ -242,6 +274,9 @@ pub enum Command {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SettingsAction {
+    DetectProvider {
+        provider: String,
+    },
     InspectLegacy {
         path: String,
     },
@@ -311,6 +346,7 @@ impl SettingsAction {
         matches!(
             self,
             Self::Concurrency
+                | Self::DetectProvider { .. }
                 | Self::Models
                 | Self::Skills
                 | Self::Mcp
@@ -359,7 +395,10 @@ impl Command {
             | Self::CancelLogin { target, .. }
             | Self::Update { target, .. }
             | Self::Settings { target, .. }
+            | Self::SetPreferences { target, .. }
             | Self::SetModel { target, .. }
+            | Self::ReadEvents { target, .. }
+            | Self::MarkEvent { target, .. }
             | Self::InspectBatch { target, .. }
             | Self::Batch { target, .. }
             | Self::QuitConfirmed { target, .. }
@@ -384,6 +423,10 @@ pub struct Frame {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Reply {
+    Events {
+        id: String,
+        page: Box<EventPage>,
+    },
     Settings {
         id: String,
         value: serde_json::Value,
@@ -473,6 +516,8 @@ pub struct BatchItem {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbox_counts: Option<InboxCounts>,
     pub owner_id: String,
     pub home_id: String,
     pub cursor: u64,
@@ -501,6 +546,24 @@ pub struct ProjectGroup {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileAccess {
+    ReadOnly,
+    WorkspaceEdit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Preferences {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub permission: FileAccess,
+    pub permissions: Vec<FileAccess>,
+    pub editable: bool,
+    pub revision: u64,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Agent {
     pub target: Target,
     pub name: String,
@@ -519,6 +582,8 @@ pub struct Agent {
     pub project_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub requested_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferences: Option<Preferences>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actual_model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -573,6 +638,30 @@ pub struct Question {
     pub kind: String,
     pub text: String,
     pub status: String,
+    /// Suggested answer text only. Permission controls never use choices.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
+}
+
+impl Question {
+    pub(crate) const MAX_CHOICES: usize = 6;
+    pub(crate) const MAX_LABEL_BYTES: usize = 128;
+
+    pub(crate) fn validate_choices(choices: &[String]) -> Result<(), String> {
+        if choices.is_empty() {
+            return Ok(());
+        }
+        let mut labels = HashSet::new();
+        if !(2..=Self::MAX_CHOICES).contains(&choices.len()) || choices.iter().any(|label| {
+            label.trim().is_empty() || label.trim() != label
+                || label.len() > Self::MAX_LABEL_BYTES
+                || label.chars().any(|c| c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200b}'))
+                || !labels.insert(label.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase())
+        }) {
+            return Err("Offer 2–6 distinct single-line answers of at most 128 bytes each.".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -669,6 +758,29 @@ impl Request {
             target.validate()?;
         }
         match &self.command {
+            Command::ReadEvents {
+                before,
+                limit,
+                selected,
+                ..
+            } => {
+                if !(1..=100).contains(limit) {
+                    return Err("event page limit must be 1 to 100".into());
+                }
+                if let Some(token) = before {
+                    identifier(token)?;
+                }
+                if let Some(pin) = selected {
+                    identifier(&pin.id)?;
+                    pin.origin.validate()?;
+                }
+            }
+            Command::MarkEvent {
+                origin, event_id, ..
+            } => {
+                origin.validate()?;
+                identifier(event_id)?;
+            }
             Command::Send {
                 text, attachments, ..
             }
@@ -697,10 +809,32 @@ impl Request {
             Command::Decide { question_id, .. } => identifier(question_id)?,
             Command::AddAttachment { path, .. }
             | Command::AddProject { path, .. }
-            | Command::LocateProject { path, .. }
-            | Command::AdoptProvider { path, .. } => absolute_path(path)?,
+            | Command::LocateProject { path, .. } => absolute_path(path)?,
+            Command::AdoptProvider {
+                path,
+                provider,
+                expected_version,
+                ..
+            } => {
+                absolute_path(path)?;
+                identifier(provider)?;
+                if let Some(version) = expected_version {
+                    identifier(version)?;
+                }
+            }
             Command::RemoveAttachment { attachment_id, .. } => identifier(attachment_id)?,
             Command::ReadEvidence { evidence_id, .. } => identifier(evidence_id)?,
+            Command::SetPreferences {
+                provider,
+                account,
+                model,
+                effort,
+                ..
+            } => {
+                for id in [provider, account, model].into_iter().chain(effort) {
+                    identifier(id)?;
+                }
+            }
             Command::SetCommitIdentity {
                 target,
                 project_id,
@@ -797,6 +931,7 @@ impl Request {
                     return Err("settings require the main conversation".into());
                 }
                 match action {
+                    SettingsAction::DetectProvider { provider } => identifier(provider)?,
                     SettingsAction::ReviewMcp { name, revision }
                     | SettingsAction::SetMcpEnabled { name, revision, .. } => {
                         identifier(name)?;

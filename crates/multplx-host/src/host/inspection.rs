@@ -30,6 +30,9 @@ impl Settings {
     ) -> Result<serde_json::Value, String> {
         use SettingsAction::*;
         match action {
+            DetectProvider { provider } => Ok(serde_json::json!({
+                "candidate": crate::providers::registry::detect(provider)
+            })),
             InspectLegacy { .. }
             | LegacyStatus { .. }
             | ImportLegacy { .. }
@@ -132,4 +135,31 @@ impl Host {
         self.results.push(reply);
         Ok(())
     }
+}
+
+#[test]
+fn detection_is_a_read_without_an_install_or_a_client_supplied_search_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = Settings {
+        home: temp.path().join("absent"),
+        projects: vec![],
+    };
+    for provider in ["codex", "claude", "cursor", "unknown"] {
+        let action: SettingsAction = serde_json::from_value(serde_json::json!({
+            "kind":"detect_provider","provider":provider
+        }))
+        .unwrap();
+        assert!(action.is_read());
+        assert_eq!(
+            settings.execute(&action, "read").unwrap(),
+            serde_json::json!({"candidate":null})
+        );
+    }
+    assert!(
+        serde_json::from_value::<SettingsAction>(serde_json::json!({
+            "kind":"detect_provider","provider":"codex","path":"/tmp"
+        }))
+        .is_err()
+    );
+    assert!(!settings.home.exists());
 }

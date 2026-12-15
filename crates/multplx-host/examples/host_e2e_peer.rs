@@ -167,6 +167,10 @@ impl Peer {
             "account/read" if self.controls.join("signed-out").exists() => {
                 json!({"account":null,"requiresOpenaiAuth":true})
             }
+            "account/read" if self.controls.join("preferences-account").exists() => {
+                json!({"account":{"type":"chatgpt","planType":"plus"},"userId":"changed-user","requiresOpenaiAuth":true,
+                "workspaceRouting":{"chatgptAccountId":"personal-1"}})
+            }
             "account/read" => json!({"account":{"type":"chatgpt","email":"user@example.invalid",
                 "planType":"plus","workspaceName":"Personal"},"userId":"u1","requiresOpenaiAuth":true,
                  "workspaceRouting":{"chatgptAccountId":"personal-1"}}),
@@ -197,6 +201,10 @@ impl Peer {
                 );
                 json!({"status":"canceled"})
             }
+            "model/list" if self.controls.join("preferences").exists() => json!({"data":[
+                {"model":"fixture","hidden":false,"isDefault":true,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"medium"}]},
+                {"model":"compact","hidden":false,"isDefault":false,"supportedReasoningEfforts":[{"reasoningEffort":"low"}]}
+                ],"nextCursor":null}),
             "model/list" => json!({"data":[{"model":"fixture","hidden":false,"isDefault":true,
                 "inputModalities":["text","image"],
                 "supportedReasoningEfforts":[{"reasoningEffort":"medium"}]}],"nextCursor":null}),
@@ -226,7 +234,21 @@ impl Peer {
             }
             "thread/start" | "thread/resume" => {
                 if method == "thread/resume" {
-                    assert_eq!(p, &json!({"threadId":self.session}));
+                    if self.controls.join("preferences").exists() {
+                        let profile = self.profile().0;
+                        let (model, effort) = if env::args().any(|arg| arg == r#"model="compact""#)
+                        {
+                            ("compact", "low")
+                        } else {
+                            ("fixture", "medium")
+                        };
+                        assert_eq!(
+                            p,
+                            &json!({"threadId":self.session,"model":model,"permissions":profile,"config":{"model_reasoning_effort":effort}})
+                        );
+                    } else {
+                        assert_eq!(p, &json!({"threadId":self.session}));
+                    }
                     assert!(!self.controls.join("foreign-queue").exists());
                     if self.controls.join("lose-upgrade-reply").exists() {
                         process::exit(1);
@@ -264,14 +286,28 @@ impl Peer {
                     "fixture"
                 } else if self.controls.join("substitute-model").exists() {
                     "unexpected-model"
+                } else if env::args().any(|a| a == r#"model="compact""#) {
+                    "compact"
                 } else {
                     "fixture"
                 };
-                json!({"thread":self.thread(),"model":model,"modelProvider":"openai",
+                let effort = env::args().find_map(|arg| {
+                    serde_json::from_str::<String>(arg.strip_prefix("model_reasoning_effort=")?)
+                        .ok()
+                });
+                let effort = p["config"]["model_reasoning_effort"]
+                    .as_str()
+                    .or(effort.as_deref());
+                json!({"thread":self.thread(),"model":model,"reasoningEffort":effort,"modelProvider":"openai",
                     "cwd":self.cwd,"runtimeWorkspaceRoots":[self.cwd],"instructionSources":[],
                     "approvalPolicy":"on-request","approvalsReviewer":"user","activePermissionProfile":{"id":profile,"extends":null},"sandbox":sandbox})
             }
-            "turn/start" => return self.start(id, p),
+            "turn/start" => {
+                if self.controls.join("preferences").exists() {
+                    self.record("selection", json!([p["model"], p["effort"], self.writable]));
+                }
+                return self.start(id, p);
+            }
             "turn/interrupt" => {
                 assert_eq!(p["threadId"], self.session);
                 assert_eq!(p["turnId"], self.turn);
@@ -353,7 +389,8 @@ impl Peer {
             "delegate" => self.delegate("scope", "coordinator", "coordinate"),
             "coordinate" => self.delegate("leaf", "researcher", "investigate"),
             "investigate" => self.waiting = Some("finish-leaf"),
-            "question" => self.tool("mx_ask", json!({"text":"Choose the release name"})),
+            "question" => self.ask_date(),
+            "progress-then-question" => self.update("first", "Checked dependencies"),
             "permission" => {
                 self.command("item/started", "inProgress");
                 println!(
@@ -386,8 +423,26 @@ impl Peer {
         self.tool("mx_delegate", json!({"items":[item]}));
     }
 
+    fn ask_date(&mut self) {
+        self.tool(
+            "mx_ask",
+            json!({"text":"Choose the release date","choices":["Monday","Tuesday"]}),
+        );
+    }
+
+    fn update(&mut self, stage: &str, text: &str) {
+        self.call_tool(
+            format!("{}-progress-{stage}", self.turn),
+            "mx_report_status",
+            json!({"status":"progress","text":text}),
+        );
+    }
+
     fn tool(&mut self, name: &str, arguments: Value) {
-        let id = format!("{}-{name}", self.turn);
+        self.call_tool(format!("{}-{name}", self.turn), name, arguments);
+    }
+
+    fn call_tool(&mut self, id: String, name: &str, arguments: Value) {
         self.call = Some(id.clone());
         println!(
             "{}",
@@ -426,7 +481,11 @@ impl Peer {
             return;
         }
         assert_eq!(result["success"], true);
-        if call.ends_with("mx_inspect") {
+        if call.ends_with("-progress-first") {
+            self.update("second", "Checked release calendar");
+        } else if call.ends_with("-progress-second") {
+            self.ask_date();
+        } else if call.ends_with("mx_inspect") {
             let payload: Value =
                 serde_json::from_str(result["contentItems"][0]["text"].as_str().unwrap()).unwrap();
             let leaf = payload["agents"]

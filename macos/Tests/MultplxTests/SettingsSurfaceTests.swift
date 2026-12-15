@@ -70,14 +70,14 @@ struct SettingsSurfaceTests {
         let peer = SettingsPeer("missing")
         let host = await settingsHost(peer)
         var prompts = 0
-        let connections = ProviderConnections(consent: { provider, acquire, update in
-            #expect(provider == .codex && acquire && !update)
+        let connections = ProviderConnections(consent: { prompt in
+            #expect(prompt.provider == .codex && prompt.acquire && !prompt.update)
             prompts += 1
             return .cancel
         }, open: { _ in Issue.record("A cancelled connection opened a browser"); return false })
         let view = models(host, connections: connections)
         defer { view.close() }
-        try await view.wait(for: "providers") { !view.views(NSScrollView.self).isEmpty }
+        try await view.wait(for: "providers") { connections.setup.primary != nil && !view.views(NSScrollView.self).isEmpty }
         let scroll = try #require(view.views(NSScrollView.self).first)
         let area = scroll.convert(scroll.bounds, to: view.host)
         try view.click(CGPoint(x: area.maxX - 55, y: area.minY + 58))

@@ -51,6 +51,38 @@ private final class RowFrames {
         #expect(frames["answer"].height > 310)
     }
 
+    @Test func compactAnswerKeepsMarkdownLinksAndOpensTheFullReaderOnlyOnRequest() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let raw = "**Review** [the plan](https://example.invalid/plan)\nNext steps"
+        let row = ChatMessage(id: "answer", role: .assistant, text: raw, model: "recorded")
+        let preview = row.answerPreview
+        #expect(String(preview.characters) == "Review the plan…")
+        #expect(preview.runs.contains { $0[AttributeScopes.FoundationAttributes.LinkAttribute.self]?.absoluteString == "https://example.invalid/plan" })
+        var opened = false
+        let group = try #require(ChatMessageGroup.rows([row]).first)
+        let view = HostedView(ChatMessageView(group: group, assistant: "Orchestrator", pasteboard: board,
+                                              openConversation: { opened = true }) { EmptyView() }
+            .chatMessageSurface(compact: true)
+            .frame(maxWidth: .infinity, maxHeight: .infinity), width: 396, height: 240)
+        defer { view.close() }
+        func tray() -> NSView? {
+            view.views(ChatMessageHitArea.Area.self).first { $0.action == nil }
+        }
+        try await view.wait(for: "message") { !view.views(ChatMessageHitArea.Area.self).isEmpty }
+        #expect(tray() == nil)
+        try view.clickMessage(CGPoint(x: 16, y: 120))
+        try await view.wait(for: "answer tray") { tray() != nil }
+        let panel = try #require(tray())
+        let frame = panel.convert(panel.bounds, to: view.host)
+        #expect(frame.maxY <= 110)
+        try view.clickMessage(CGPoint(x: frame.maxX - 66, y: frame.midY))
+        try await view.wait(for: "raw Markdown") { board.string(forType: .string) == raw }
+        #expect(!opened)
+        try view.clickMessage(CGPoint(x: frame.maxX - 23, y: frame.midY))
+        try await view.wait(for: "open full conversation") { opened && tray() == nil }
+    }
+
     @Test func promptsAndActionTraysToggleIndependentlyWithAnExactCopy() async throws {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
@@ -65,6 +97,9 @@ private final class RowFrames {
             ForEach(rows) { row in
                 ChatMessageView(group: row, assistant: "Reviewer", pasteboard: board) {
                     ChatMessageActions(message: row.first, unavailable: nil) { _ in Issue.record("Unexpected replay") }
+                        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("rows")) }) {
+                            frames.frames["controls"] = $0
+                        }
                         .onAppear { frames.actions.insert(row.id) }
                         .onDisappear { frames.actions.remove(row.id) }
                 }
@@ -72,12 +107,13 @@ private final class RowFrames {
                     frames.frames[row.id] = $0
                 }
             }
-        }.coordinateSpace(name: "rows")
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading), width: 490, height: 720)
+        }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .chatMessageSurface().coordinateSpace(name: "rows"), width: 490, height: 720)
         defer { view.close() }
         func click(_ id: String, right: CGFloat) throws {
             let frame = frames[id]
-            try view.click(CGPoint(x: frame.maxX - right, y: frame.minY + 23))
+            try view.clickMessage(CGPoint(x: frame.maxX - right, y: frame.minY + 23))
         }
         try await view.wait(for: "message frames") { frames.frames.count == 3 }
         let first = frames["1"].height
@@ -85,22 +121,48 @@ private final class RowFrames {
         #expect(first < 60)
         #expect(last > first) // Failed status stays visible.
         #expect(frames.actions.isEmpty)
-        try click("1", right: 55)
+        try click("1", right: 19)
         try await view.wait(for: "first prompt") { frames["1"].height > first + 10 }
         #expect(frames["3"].height == last)
-        try click("3", right: 55)
+        try click("3", right: 19)
         try await view.wait(for: "second prompt") { frames["3"].height > last + 10 }
-        try click("1", right: 55)
+        try click("1", right: 19)
         try await view.wait(for: "collapse first") { frames["1"].height == first }
         #expect(frames["3"].height > last + 10)
-        try click("1", right: 23)
-        try await view.wait(for: "prompt actions") { frames.actions == ["1"] && frames["1"].height > first }
-        let frame = frames["1"]
-        try view.click(CGPoint(x: frame.maxX - 71, y: frame.maxY - 13))
+        try view.clickMessage(CGPoint(x: 310, y: 23), draggingTo: CGPoint(x: 393, y: 23))
+        await Task.yield()
+        #expect(frames.actions.isEmpty)
+        try click("1", right: 125)
+        try await view.wait(for: "prompt actions") { frames.actions == ["1"] && frames["controls"].width > 0 }
+        // Metadata floats independently without changing the scroll position.
+        #expect(frames["1"].height == first)
+        let controls = frames["controls"]
+        try view.click(CGPoint(x: controls.minX - 32, y: controls.midY))
         try await view.wait(for: "original prompt") { board.string(forType: .string) == prompt }
-        try click("1", right: 23)
+        try click("1", right: 125)
         try await view.wait(for: "tray closed") { frames.actions.isEmpty && frames["1"].height == first }
         #expect(rows[1].copy(to: board))
         #expect(board.string(forType: .string) == response)
+    }
+}
+
+extension HostedView {
+    /// Dispatch to this hidden host through AppKit's normal local-event path
+    /// so the message observer sees the same down, drag and up as the text.
+    func clickMessage(_ point: CGPoint, draggingTo destination: CGPoint? = nil) throws {
+        host.layoutSubtreeIfNeeded()
+        let events: [NSEvent.EventType] = destination == nil
+            ? [.leftMouseDown, .leftMouseUp] : [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
+        for type in events {
+            let p = type == .leftMouseDown ? point : destination ?? point
+            try #require(host.bounds.contains(p))
+            let event = try #require(NSEvent.mouseEvent(
+                with: type, location: host.convert(p, to: nil), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+            try #require(event.window === window)
+            NSApplication.shared.sendEvent(event)
+        }
     }
 }

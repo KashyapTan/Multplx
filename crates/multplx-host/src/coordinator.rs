@@ -95,7 +95,7 @@ fn check_id(id: &str) -> Result<()> {
 
 /// Hash length-delimited parts so arbitrary caller-local IDs cannot collide
 /// by introducing a separator. These keys are identifiers, never capabilities.
-fn key(prefix: &str, parts: &[&str]) -> String {
+pub(crate) fn key(prefix: &str, parts: &[&str]) -> String {
     let mut hash = Sha256::new();
     for part in parts {
         hash.update((part.len() as u64).to_be_bytes());
@@ -104,7 +104,7 @@ fn key(prefix: &str, parts: &[&str]) -> String {
     format!("{prefix}-{:x}", hash.finalize())
 }
 
-fn same_assignment(a: &Target, b: &Target) -> bool {
+pub(crate) fn same_assignment(a: &Target, b: &Target) -> bool {
     a.home_id == b.home_id
         && a.conversation_id == b.conversation_id
         && a.task_id == b.task_id
@@ -189,6 +189,39 @@ impl Tree {
 
     pub fn item(&self, target: &Target) -> Result<Option<&BatchItem>> {
         Ok(self.node(target)?.assignment.as_ref().map(|a| &a.item))
+    }
+
+    // The event feed reads the original fact, never its per-ancestor receipts.
+    pub(crate) fn facts(&self) -> impl Iterator<Item = &Wake> {
+        self.events.values()
+    }
+
+    pub(crate) fn assignments(&self) -> impl Iterator<Item = (&Target, u64)> {
+        self.batches
+            .values()
+            .flat_map(|b| b.slots.iter().map(|t| (t, b.accepted_ms)))
+    }
+
+    pub(crate) fn accepted_at(&self, target: &Target) -> Result<Option<u64>> {
+        Ok(self
+            .node(target)?
+            .assignment
+            .as_ref()
+            .and_then(|a| self.batches.get(&a.batch))
+            .map(|b| b.accepted_ms))
+    }
+
+    pub(crate) fn pinned_dependencies(&self, target: &Target) -> Result<&[Target]> {
+        Ok(&self.node(target)?.dependencies)
+    }
+
+    pub(crate) fn verified(&self, origin: &Target, id: &str) -> bool {
+        self.artifacts.get(id).is_some_and(|e| {
+            e.verified
+                && e.target
+                    .as_ref()
+                    .is_some_and(|t| same_assignment(t, origin))
+        })
     }
 
     pub fn task(&self, target: &Target) -> Result<Option<&TaskRecord>> {

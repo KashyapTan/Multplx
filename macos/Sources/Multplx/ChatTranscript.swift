@@ -30,6 +30,14 @@ extension NativeMessage {
 }
 
 enum ChatTranscript {
+    /// Preserve host sequence, including identical repeated requests. Tool
+    /// activity and recovery notices remain in the full scoped conversation.
+    static func recent(_ messages: [ChatMessage]) -> [ChatMessage] {
+        Array(messages.lazy.filter {
+            $0.role != .recovery && (!$0.text.isEmpty || !$0.attachments.isEmpty)
+        }.suffix(4))
+    }
+
     static func isOperational(_ text: String) -> Bool {
         text.hasPrefix("\u{2063}MULTPLX_OP:") || text.hasPrefix("[mx-from-")
     }

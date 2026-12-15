@@ -15,7 +15,7 @@ use std::{
     time::Duration,
 };
 
-fn responses(listener: TcpListener) {
+fn responses(listener: TcpListener, changed: bool) {
     for (i, exchange) in listener.incoming().take(3).enumerate() {
         let mut conn = BufReader::new(exchange.unwrap());
         conn.get_ref()
@@ -37,6 +37,13 @@ fn responses(listener: TcpListener) {
         conn.read_exact(&mut body).unwrap();
         let wire = String::from_utf8(body).unwrap();
         assert!(wire.contains("mx_inspect"));
+        if changed {
+            let request: Value = serde_json::from_str(&wire).unwrap();
+            assert_eq!(
+                request["reasoning"]["effort"],
+                if i == 2 { "high" } else { "medium" }
+            );
+        }
         if i == 2 {
             assert!(wire.contains("Revised assignment"));
         }
@@ -203,7 +210,14 @@ fn exercise(cfg: &mut Config, port: u16) {
                         }
                         Some("thread/resume") => {
                             assert!(mock && resume);
-                            assert_eq!(v["params"], json!({"threadId":cfg.resume}));
+                            if cfg.apply_preferences {
+                                assert_eq!(
+                                    v["params"],
+                                    json!({"threadId":cfg.resume,"permissions":"multplx-read-only","model":cfg.model,"config":{"model_reasoning_effort":cfg.effort}})
+                                );
+                            } else {
+                                assert_eq!(v["params"], json!({"threadId":cfg.resume}));
+                            }
                             resumes += 1;
                         }
                         Some("turn/start") => {
@@ -289,6 +303,11 @@ fn exercise(cfg: &mut Config, port: u16) {
 #[test]
 #[ignore = "requires explicit MX_TEST_CODEX absolute executable, local synthetic inference only"]
 fn local_codex_approval_stop_and_same_thread_resume() {
+    run_case(false);
+    run_case(true);
+}
+
+fn run_case(changed: bool) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let home = root.join("provider");
@@ -322,11 +341,19 @@ fn local_codex_approval_stop_and_same_thread_resume() {
         Sha256::digest(json!(["codex", "openai", "chatgpt", "test", "fixture"]).to_string())
     ));
     cfg.mcp_servers = vec![approved];
+    if changed {
+        cfg.effort = Some("medium".into());
+    }
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let server = thread::spawn(move || responses(listener));
+    let server = thread::spawn(move || responses(listener, changed));
     exercise(&mut cfg, port);
     cfg.instructions = "Revised assignment".into();
+    if changed {
+        cfg.effort = Some("high".into());
+        cfg.apply_preferences = true;
+        cfg.writable = false;
+    }
     if let Some(path) = std::env::var_os("MX_TEST_CODEX_NEXT") {
         cfg.executable = PathBuf::from(path);
         assert!(cfg.executable.is_absolute());

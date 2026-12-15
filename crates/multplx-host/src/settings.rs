@@ -137,7 +137,7 @@ pub fn selection(root: &Path, role: &str, provider: &str) -> Result<Selection, S
     Ok(selected(&defaults(root)?, role, provider))
 }
 
-fn selected(choices: &Defaults, role: &str, provider: &str) -> Selection {
+pub(crate) fn selected(choices: &Defaults, role: &str, provider: &str) -> Selection {
     let selected = if primary(role) {
         choices.primary.as_ref()
     } else {

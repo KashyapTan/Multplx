@@ -18,6 +18,34 @@ import HostBridge
     @ObservationIgnored private var refreshing: Task<Void, Never>?
     @ObservationIgnored private var observers: [(NativeHostSnapshot) -> Void] = []
     @ObservationIgnored private let transport: any NativeHostTransport
+    @ObservationIgnored private var eventListeners: [UUID: AsyncStream<Void>.Continuation] = [:]
+    @ObservationIgnored private var scopedEvents: [NativeTarget: NativeEventFeed] = [:]
+    @ObservationIgnored private(set) lazy var events = NativeEventFeed(host: self)
+
+    func events(for target: NativeTarget) -> NativeEventFeed {
+        if let feed = scopedEvents[target] { return feed }
+        // The modal owns the lifetime of its subscription. Do not accumulate
+        // entire conversations when opening many agents in sequence.
+        scopedEvents = scopedEvents.filter { $0.value.following }
+        let feed = NativeEventFeed(host: self, target: target)
+        scopedEvents[target] = feed
+        return feed
+    }
+
+    func eventChanges(_ token: UUID) -> AsyncStream<Void> {
+        let (changes, listener) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        eventListeners[token] = listener
+        listener.yield(())
+        return changes
+    }
+
+    func stopEventChanges(_ token: UUID) {
+        eventListeners.removeValue(forKey: token)?.finish()
+    }
+
+    private func signalEventFeeds() {
+        for listener in eventListeners.values { listener.yield(()) }
+    }
 
     #if canImport(HostBridge)
     let background: BackgroundHost
@@ -176,11 +204,14 @@ import HostBridge
                 throw NativeHostError.stale
             }
         }
+        let changed = !connected || revalidating || snapshot?.ownerID != current.ownerID
+            || snapshot?.cursor != current.cursor
         self.snapshot = current
         revalidating = false
         problem = nil
         connected = true
         for observer in observers { observer(current) }
+        if changed { signalEventFeeds() }
         if let cache { Task { await cache.save(current) } }
     }
 
@@ -189,7 +220,8 @@ import HostBridge
     ) async throws -> Reply {
         try Task.checkCancellation()
         let data = try NativeRequest(id: id, operation: operation, payload: payload).bytes()
-        let reading = operation == "read_evidence" || operation == "read_work"
+        let eventRead = operation == "read_events"
+        let reading = eventRead || operation == "read_evidence" || operation == "read_work"
         guard let current = snapshot, isReady || (reading && connected && problem == nil),
               let target = try? JSONDecoder().decode(NativeTargetPayload.self, from: data).target,
               target.ownerID == current.ownerID,
@@ -207,11 +239,14 @@ import HostBridge
         }
         let frame: NativeFrame
         let response: Data
+        let session = generation
         do {
             (frame, response) = try await exchange(data, id: id)
         } catch {
+            guard generation == session else { throw NativeHostError.disconnected }
             if shutdown { draining = false }
-            invalidate(error)
+            // A dismissed read may be cancelled before it reaches the pipe.
+            if !(reading && error is CancellationError) { invalidate(error) }
             throw error
         }
         if frame.type == "error", let code = frame.code, let message = frame.message {
@@ -220,7 +255,8 @@ import HostBridge
             throw NativeHostError(code: code, message: message, retryable: frame.retryable ?? false)
         }
         let settingsRead = ["settings", "update"].contains(operation) && frame.type == "settings"
-        guard settingsRead || frame.type == (reading ? "artifact" : "receipt"),
+        let expectedType = eventRead ? "events" : (reading ? "artifact" : "receipt")
+        guard settingsRead || frame.type == expectedType,
               frame.type != "receipt" || frame.cursor != nil,
               let value = try? JSONDecoder().decode(Reply.self, from: response) else {
             if shutdown { draining = false }
@@ -267,5 +303,6 @@ import HostBridge
         connected = false
         expectedCursor = 0
         problem = error as? NativeHostError ?? .disconnected
+        signalEventFeeds()
     }
 }

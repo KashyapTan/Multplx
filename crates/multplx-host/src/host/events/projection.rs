@@ -1,0 +1,193 @@
+//! Resolve immutable subjects and authors separately from current routing.
+use super::*;
+
+impl State {
+    pub(super) fn project_entry(&self, entry: Entry<'_>, questions: &[Question]) -> InboxEvent {
+        let origin = entry.origin();
+        let bound = self.bound(origin);
+        let marker = self.history.markers.get(&entry.id);
+        let mut row = InboxEvent {
+            id: entry.id,
+            origin: origin.clone(),
+            target: bound.cloned(),
+            category: entry.category,
+            kind: entry.kind.into(),
+            status: if bound.is_some() {
+                "recorded"
+            } else {
+                "historical"
+            }
+            .into(),
+            text: String::new(),
+            timestamp_ms: entry
+                .stamp_ns
+                .and_then(|ns| u64::try_from(ns / 1_000_000).ok()),
+            actor: "host".into(),
+            actor_id: None,
+            parent_id: None,
+            correlation_id: None,
+            question_id: None,
+            evidence_id: None,
+            verified: false,
+            delivered: false,
+            read: marker.is_some(),
+            acknowledged: marker == Some(&EventMarker::Acknowledged),
+        };
+        match entry.source {
+            Source::Turn(t) => {
+                row.parent_id.clone_from(&t.parent);
+                let (status, text) = match t.stage {
+                    Stage::Started => ("started", "Provider confirmed turn start"),
+                    Stage::Settled(None) => ("not_submitted", "Turn ended before submission"),
+                    Stage::Settled(Some(Outcome::Completed)) => ("completed", "Turn completed"),
+                    Stage::Settled(Some(Outcome::Failed)) => ("failed", "Turn failed"),
+                    Stage::Settled(Some(Outcome::Interrupted)) => {
+                        ("interrupted", "Turn interrupted")
+                    }
+                };
+                row.status = status.into();
+                row.text = text.into();
+            }
+            Source::Assignment(t) => {
+                if let Some(chat) = self.chats.get(&t.conversation_id)
+                    && let Ok(Some(task)) = self.tree.task(&chat.agent.target)
+                {
+                    row.parent_id = task
+                        .transfers
+                        .first()
+                        .map(|x| x.from_coordinator.clone())
+                        .or_else(|| chat.agent.parent_id.clone());
+                    if let Some(brief) = task.briefs.first() {
+                        row.text.clone_from(&brief.scope);
+                    }
+                }
+            }
+            Source::Permission(p) | Source::Choice(p, _) => {
+                row.parent_id.clone_from(&p.parent);
+                row.question_id = Some(p.id.clone());
+                row.correlation_id = Some(permission_id(origin, &p.id));
+                row.target = bound.filter(|t| *t == origin).cloned();
+                if let Source::Choice(_, allow) = entry.source {
+                    row.target = None;
+                    row.actor = "human".into();
+                    row.text = if allow {
+                        "Allow requested"
+                    } else {
+                        "Deny requested"
+                    }
+                    .into();
+                } else {
+                    row.actor = "provider".into();
+                    row.text.clone_from(&p.text);
+                    let live = questions
+                        .iter()
+                        .find(|q| q.kind == "permission" && q.id == p.id && q.target == *origin);
+                    row.status = if p.resolved_ms.is_some() {
+                        "resolved"
+                    } else if let Some(q) = live
+                        && (q.status != "pending" || self.actionable(q))
+                    {
+                        &q.status
+                    } else {
+                        "uncertain"
+                    }
+                    .into();
+                    if row.status != "pending" {
+                        row.target = None;
+                    }
+                }
+            }
+            Source::Fact(f) => {
+                let e = &f.envelope;
+                row.parent_id.clone_from(&e.parent_id);
+                row.correlation_id = Some(e.correlation_id.clone());
+                row.text.clone_from(&e.summary);
+                match entry.kind {
+                    "question" => {
+                        row.question_id = row.correlation_id.clone();
+                        let q = questions.iter().find(|q| {
+                            q.kind == "question"
+                                && q.id == e.correlation_id
+                                && same_assignment(&q.target, origin)
+                        });
+                        row.status = match q {
+                            Some(q) if q.status != "pending" || self.actionable(q) => &q.status,
+                            _ => "superseded",
+                        }
+                        .into();
+                    }
+                    "decision" => row.question_id.clone_from(&e.artifact),
+                    "reply" => {
+                        row.question_id = self
+                            .tree
+                            .facts()
+                            .find(|v| {
+                                v.envelope.kind == "human-decision"
+                                    && v.envelope.correlation_id == e.correlation_id
+                                    && same_assignment(&v.origin, origin)
+                            })
+                            .and_then(|v| v.envelope.artifact.clone());
+                    }
+                    _ => row.evidence_id.clone_from(&e.artifact),
+                }
+                if let Some(id) = &row.evidence_id {
+                    row.verified = self.tree.verified(origin, id);
+                    row.delivered = entry.kind == "delivery"
+                        || self.tree.facts().any(|fact| {
+                            fact.envelope.kind == "final-disposition"
+                                && fact.envelope.artifact.as_ref() == Some(id)
+                                && same_assignment(&fact.origin, origin)
+                        });
+                }
+                if entry.kind == "result" {
+                    row.status = if bound.is_none() {
+                        "superseded"
+                    } else if !row.verified {
+                        "revoked"
+                    } else if row.delivered {
+                        "delivered"
+                    } else {
+                        "verified"
+                    }
+                    .into();
+                } else if bound.is_some() && row.category == EventCategory::Update {
+                    row.status = "reported".into();
+                }
+                // The envelope sender is the task subject for both human
+                // answers and parent validation. It is not a general author.
+                match entry.kind {
+                    "decision" => row.actor = "human".into(),
+                    "delivery" => {
+                        row.actor = "agent".into();
+                        row.actor_id.clone_from(&e.parent_id);
+                    }
+                    "cancellation" | "retirement" | "note" => {}
+                    "blocked" | "failed" => {
+                        match self
+                            .history
+                            .issues
+                            .get(&key("issue", &[&origin.home_id, &e.correlation_id]))
+                        {
+                            Some(Reporter::Host) => {}
+                            Some(Reporter::Agent) => {
+                                row.actor = "agent".into();
+                                row.actor_id = Some(origin.conversation_id.clone());
+                            }
+                            None => row.actor = "unknown".into(),
+                        }
+                    }
+                    "evidence" | "result"
+                        if row
+                            .evidence_id
+                            .as_ref()
+                            .is_some_and(|id| self.ledger.service_authored(id)) => {}
+                    _ => {
+                        row.actor = "agent".into();
+                        row.actor_id = Some(origin.conversation_id.clone());
+                    }
+                }
+            }
+        }
+        row
+    }
+}

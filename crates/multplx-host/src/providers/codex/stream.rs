@@ -39,7 +39,7 @@ impl Adapter {
             "threadId": self.session, "clientUserMessageId": id, "input": input,
             "model": self.model, "effort": self.config.effort
         });
-        // Resume stays ID-only. The next intentional turn carries the
+        // After a verified resume, the next intentional turn carries the
         // current assignment even if its accepted brief changed on disk.
         if self.config.resume.is_some() && !self.config.instructions.is_empty() {
             p["additionalContext"] = json!({

@@ -42,7 +42,7 @@ struct WorkspaceOptionsTests {
             self.host = host
             await host.refresh()
             let content = RuntimeSetup(workspace: Workspace(host: host), restoreStatusItem: { "" },
-                                       section: .menuBar, displayLimit: CGSize(width: 1200, height: 845))
+                                       section: .graph, displayLimit: CGSize(width: 1174, height: 827))
                 .defaultAppStorage(defaults)
                 .transaction { $0.animation = nil }
             let mounted = HostedView(AnyView(content), width: 1080, height: 760)
@@ -65,7 +65,7 @@ struct WorkspaceOptionsTests {
                 ))
                 try #require(mounted.window.performKeyEquivalent(with: shortcut))
             } else {
-                try mounted.click(CGPoint(x: 55, y: 90))
+                try mounted.click(CGPoint(x: 55, y: 129))
             }
             await Task.yield()
             let scroll = try #require(mounted.views(NSScrollView.self).first { $0.bounds.width > 540 })
@@ -86,7 +86,7 @@ struct WorkspaceOptionsTests {
         @MainActor func openAdvanced() async throws -> CGRect {
             #expect(stepper() == nil)
             #expect(await peer.actions.isEmpty)
-            try view.click(CGPoint(x: pane.minX + 6, y: pane.minY + 239))
+            try view.click(CGPoint(x: pane.minX + 6, y: pane.minY + 175))
             try await view.wait(for: "workspace concurrency limit") { self.stepper() != nil }
             #expect(await peer.actions == ["concurrency"])
             return try #require(stepper())
@@ -105,10 +105,10 @@ struct WorkspaceOptionsTests {
         let fixture = try await Fixture(keyboard: true)
         defer { fixture.close() }
         let stored = try #require(UserDefaults(suiteName: fixture.suite))
-        let row = fixture.pane.minY + 115
-        try fixture.view.click(CGPoint(x: fixture.pane.maxX - 29, y: row))
+        let row = fixture.pane.minY + 245
+        try fixture.view.click(CGPoint(x: fixture.pane.maxX - 43, y: row))
         try await fixture.view.wait(for: "Steer preference") { stored.string(forKey: "busyFollowUp") == "steer" }
-        try fixture.view.click(CGPoint(x: fixture.pane.maxX - 88, y: row))
+        try fixture.view.click(CGPoint(x: fixture.pane.maxX - 101, y: row))
         try await fixture.view.wait(for: "Queue preference") { stored.string(forKey: "busyFollowUp") == "queue" }
         #expect(await fixture.peer.actions.isEmpty)
     }

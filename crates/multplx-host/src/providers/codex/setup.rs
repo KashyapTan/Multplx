@@ -76,8 +76,8 @@ pub(super) fn args(c: &Config) -> Vec<String> {
         args.extend(["-c".into(), flag.into()]);
     }
     mcp::args(c, &mut args);
-    // ID-only thread/resume inherits the launch profile. Model and effort
-    // are public choices, never put instructions or credentials on argv.
+    // Model and effort are public choices. Never put instructions or
+    // credentials on argv. Saved threads can also require explicit overrides.
     if let Some(model) = &c.model {
         args.extend(["-c".into(), format!("model={}", json!(model))]);
     }
@@ -326,6 +326,15 @@ impl Adapter {
                 .map(|e| key(&e["reasoningEffort"]))
                 .filter(|e| !matches!(e,Ok(s) if s=="ultra"))
                 .collect::<Result<Vec<_>>>()?;
+            // Clearing an explicit effort must restore the verified model
+            // default, even when a saved thread remembers an older choice.
+            if self.config.apply_preferences
+                && name == self.model
+                && self.config.effort.is_none()
+                && !efforts.is_empty()
+            {
+                self.config.effort = Some(key(&m["defaultReasoningEffort"])?);
+            }
             if self.models.insert(name, efforts).is_some() {
                 return Err(Error::Model);
             }

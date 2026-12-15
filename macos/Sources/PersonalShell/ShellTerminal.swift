@@ -15,9 +15,20 @@ final class ShellTerminal: TerminalView {
         return options
     }
 
+    var isSelected: () -> Bool = { false }
+
     var acceptsInput: Bool {
         guard let window else { return false }
-        return window.isKeyWindow && window.firstResponder === self && !isHiddenOrHasHiddenAncestor
+        return isSelected() && window.isKeyWindow && window.firstResponder === self && !isHiddenOrHasHiddenAncestor
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window else { return }
+        DispatchQueue.main.async { [weak self, weak window] in
+            guard let self, let window, self.window === window, self.isSelected() else { return }
+            window.makeFirstResponder(self)
+        }
     }
 
     override func paste(_ sender: Any) {
@@ -58,6 +69,8 @@ final class ShellTab: Identifiable, TerminalViewDelegate {
         directory = launch.directory
         let dimensions = terminal.terminalDimensions
         process = try ShellProcess(launch: launch, columns: dimensions.cols, rows: dimensions.rows)
+        terminal.nativeBackgroundColor = NSColor(white: 0.045, alpha: 1)
+        terminal.nativeForegroundColor = NSColor(white: 0.9, alpha: 1)
         terminal.linkReporting = .none
         terminal.terminalDelegate = self
         // SwiftTerm draws the Mac terminal itself. Expose its keyboard target
@@ -101,14 +114,7 @@ struct TerminalSurface: NSViewRepresentable {
     let tab: ShellTab
     @AppStorage("consoleFontSize") private var size = 13
 
-    func makeNSView(context: Context) -> ShellTerminal {
-        let terminal = tab.terminal
-        DispatchQueue.main.async { [weak terminal] in
-            guard let terminal, let window = terminal.window else { return }
-            window.makeFirstResponder(terminal)
-        }
-        return terminal
-    }
+    func makeNSView(context: Context) -> ShellTerminal { tab.terminal }
 
     func updateNSView(_ view: ShellTerminal, context: Context) {
         let points = CGFloat(min(max(size, 9), 20))

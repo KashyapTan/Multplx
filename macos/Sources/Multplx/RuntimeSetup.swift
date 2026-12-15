@@ -1,7 +1,13 @@
 import SwiftUI
 
 enum SetupSection: String, CaseIterable, Identifiable {
+    case chat = "Chat"
     case workspace = "Workspace"
+    case graph = "Graph"
+    case tasks = "Tasks"
+    case github = "GitHub"
+    case browser = "Browser"
+    case terminal = "Manual terminal"
     case projects = "Projects"
     case models = "Models"
     case usage = "Usage"
@@ -13,14 +19,58 @@ enum SetupSection: String, CaseIterable, Identifiable {
     case menuBar = "Menu bar"
 
     var id: Self { self }
+    var label: String { self == .models ? "Models & accounts" : rawValue }
+    var isLink: Bool { [.tasks, .github, .browser, .terminal].contains(self) }
+
+    var symbol: String {
+        switch self {
+        case .chat: "bubble.left"
+        case .workspace: "rectangle.3.group"
+        case .graph: "atom"
+        case .tasks: "checklist"
+        case .github: "arrow.triangle.branch"
+        case .browser: "globe"
+        case .terminal: "terminal"
+        case .projects: "folder"
+        case .models: "cpu"
+        case .usage: "chart.bar"
+        case .mcp: "powerplug"
+        case .skills: "shippingbox"
+        case .tools: "arrow.triangle.2.circlepath"
+        case .appearance: "textformat"
+        case .notifications: "bell"
+        case .menuBar: "menubar.rectangle"
+        }
+    }
+
+    static var navigation: [Self] {
+        [.chat, .workspace, .graph, .tasks, .projects, .github, .browser, .terminal,
+         .models, .skills, .mcp, .usage, .appearance, .notifications, .menuBar, .tools]
+    }
     var identifier: String {
         switch self {
-        case .models, .usage, .mcp, .skills: "settings-" + rawValue.lowercased()
+        case .models, .usage, .mcp, .skills, .chat, .graph, .github, .tasks, .browser: "settings-" + rawValue.lowercased()
+        case .terminal: "settings-terminal"
         default: "settings-" + icon
         }
     }
+    /// The bundled SVG is a fallback on systems missing a particular SF Symbol.
+    @MainActor @ViewBuilder var artwork: some View {
+        if let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) {
+            Image(nsImage: image)
+        } else {
+            AstraIcon(icon)
+        }
+    }
+
     var icon: String {
         switch self {
+        case .chat: "message-square"
+        case .graph: "rotate-3d"
+        case .tasks: "list-checks"
+        case .github: "git-branch"
+        case .browser: "monitor"
+        case .terminal: "square-terminal"
         case .workspace: "panels-top-left"
         case .projects: "folders"
         case .models: "coding-agent"
@@ -47,37 +97,43 @@ struct RuntimeSetup: View {
     @State private var statusItemResult: String?
     @State private var exportResult: String?
     @State private var advanced = false
-    @AppStorage("busyFollowUp") private var busyMode = "queue"
 
     init(workspace: Workspace, restoreStatusItem: @escaping () -> String,
-         section: SetupSection = .workspace, projects: ProjectSettingsModel? = nil, displayLimit: CGSize? = nil) {
+         section: SetupSection = .chat, projects: ProjectSettingsModel? = nil, displayLimit: CGSize? = nil) {
         self.workspace = workspace
         self.restoreStatusItem = restoreStatusItem
         self.displayLimit = displayLimit
-        _section = State(initialValue: MacAppUpdateLaunch.reviewAfterLaunch && section == .workspace ? .tools : section)
+        _section = State(initialValue: MacAppUpdateLaunch.reviewAfterLaunch && [.chat, .workspace].contains(section) ? .tools : section)
         _projects = State(initialValue: projects ?? ProjectSettingsModel(environment: workspace.settingsEnvironment))
     }
 
+    static let optionsWidth: CGFloat = 980
+
     static func size(on display: CGSize?, scale: CGFloat) -> CGSize {
         let display = display ?? CGSize(width: 1024, height: 672)
-        return CGSize(width: min(1280, floor(display.width * 0.9 / scale)),
-                      height: min(900, floor(display.height * 0.9 / scale)))
+        return CGSize(width: floor(display.width * 0.92 / scale),
+                      height: floor(display.height * 0.92 / scale))
     }
 
     var body: some View {
         let size = Self.size(on: displayLimit ?? displaySize ?? NSScreen.main?.visibleFrame.size,
                              scale: workspace.zoom.scale)
-        let compact = size.width < 820
+        let compact = size.width < 760
         let inset: CGFloat = compact ? 12 : 24
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Image(nsImage: AppBrand.workspaceMark).renderingMode(.template).resizable()
                     .scaledToFit().frame(width: 31, height: 22).accessibilityHidden(true)
-                Text("Workspace settings")
+                Text("Settings")
                     .font(.system(size: 19, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button("Done") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark").font(.system(size: 12, weight: .medium))
+                        .frame(width: 32, height: 32).background(AstraStyle.hover, in: Circle())
+                        .contentShape(Circle())
+                }
+                .keyboardShortcut(.cancelAction).buttonStyle(.plain)
+                .accessibilityLabel("Done").help("Close settings (Esc)")
             }
             .buttonStyle(AstraButtonStyle())
             .padding(.horizontal, inset)
@@ -103,6 +159,14 @@ struct RuntimeSetup: View {
 
     @ViewBuilder private var page: some View {
         switch section {
+        case .chat:
+            options {
+                ChatSettings(host: workspace.host, target: workspace.settingsTarget,
+                             gitHubConnected: workspace.github.connection != nil, navigate: select)
+            }
+        case .graph: options { OrbitGraphSettings(workspace: workspace) }
+        case .tasks, .github, .browser, .terminal:
+            options { Button("Open " + section.label) { select(section) } }
         case .projects:
             ProjectSettings(model: projects, home: workspace.demo ? nil : workspace.home)
                 .id(workspace.home)
@@ -143,20 +207,27 @@ struct RuntimeSetup: View {
                 Text(section.rawValue)
                     .font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 content()
-            }.frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(maxWidth: Self.optionsWidth, alignment: .leading)
+                .frame(maxWidth: .infinity)
         }
     }
 
     private func select(_ item: SetupSection) {
-        section = item
+        switch item {
+        case .github: workspace.showTool(.github)
+        case .browser: workspace.showTool(.browser)
+        case .terminal: workspace.showTool(.terminal)
+        case .tasks: workspace.showTasks()
+        default: section = item
+        }
     }
 
     private func navigation(compact: Bool) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(spacing: 2) {
-                    ForEach(Array(SetupSection.allCases.enumerated()), id: \.element) { index, item in
-                        if item == .models || item == .tools {
+                    ForEach(Array(SetupSection.navigation.enumerated()), id: \.element) { index, item in
+                        if item == .tasks || item == .models || item == .appearance {
                             Divider().padding(.vertical, compact ? 4 : 10).padding(.horizontal, 8)
                         }
                         navigationItem(item, index: index, compact: compact)
@@ -165,7 +236,7 @@ struct RuntimeSetup: View {
                 }
                 .padding(compact ? 6 : 12)
             }
-            .frame(width: compact ? 52 : 210)
+            .frame(width: compact ? 52 : 224)
             .background(AstraStyle.rail)
             .accessibilityLabel("Settings sections")
             .onChange(of: section, initial: true) { _, item in proxy.scrollTo(item) }
@@ -174,37 +245,42 @@ struct RuntimeSetup: View {
 
     private func navigationItem(_ item: SetupSection, index: Int, compact: Bool) -> some View {
         let key = String((index + 1) % 10)
+        let hasShortcut = index < 10 && !item.isLink
         return Button { select(item) } label: {
             HStack(spacing: 12) {
-                AstraIcon(item.icon, size: 18)
+                item.artwork.font(.system(size: 15)).frame(width: 19).accessibilityHidden(true)
                 if !compact {
-                    Text(item.rawValue).fontWeight(section == item ? .semibold : .medium)
+                    Text(item.label).fontWeight(section == item ? .semibold : .regular)
+                    if item.isLink {
+                        Spacer(minLength: 0)
+                        Image(systemName: "arrow.up.right").font(.caption).foregroundStyle(AstraStyle.muted)
+                    }
                 }
             }
             .padding(.horizontal, compact ? 8 : 12)
-            .frame(maxWidth: .infinity, minHeight: compact ? 35 : 40, alignment: compact ? .center : .leading)
+            .frame(maxWidth: .infinity, minHeight: compact ? 33 : 36, alignment: compact ? .center : .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .astraSelection(section == item)
-        .keyboardShortcut(KeyEquivalent(Character(key)), modifiers: [.option, .command])
+        .keyboardShortcut(hasShortcut ? KeyboardShortcut(KeyEquivalent(Character(key)), modifiers: [.option, .command]) : nil)
         .focused($focusedSection, equals: item)
         .onMoveCommand { direction in
             guard direction == .down || direction == .up else { return }
             let next = index + (direction == .down ? 1 : -1)
-            guard SetupSection.allCases.indices.contains(next) else { return }
-            let destination = SetupSection.allCases[next]
-            select(destination)
+            guard SetupSection.navigation.indices.contains(next) else { return }
+            let destination = SetupSection.navigation[next]
+            if !destination.isLink { select(destination) }
             focusedSection = destination
         }
-        .help("\(item.rawValue)  ⌥⌘\(key)")
+        .help(hasShortcut ? "\(item.label)  ⌥⌘\(key)" : item.label)
         .accessibilityLabel(item.rawValue)
         .accessibilityIdentifier(item.identifier)
         .accessibilityAddTraits(section == item ? .isSelected : [])
     }
 
     private func activityButton(_ title: String, icon: String) -> some View {
-        Button { workspace.sheet = .activity } label: { AstraLabel(title, icon: icon) }
+        Button { workspace.showInbox() } label: { AstraLabel(title, icon: icon) }
     }
 
     @ViewBuilder private var workspaceOptions: some View {
@@ -231,20 +307,6 @@ struct RuntimeSetup: View {
                 AstraSettingRow(title: "Connect an account", detail: "Choose a provider to start chatting.") {
                     Button("Open Models") { select(.models) }.buttonStyle(AstraButtonStyle(primary: true))
                 }
-            }
-            AstraSettingRow(title: "When a chat is busy", detail: busyMode == "steer"
-                ? "Stop the whole turn, then send once it stops. Queued messages stay in order."
-                : "Send messages in order after the current turn.") {
-                HStack(spacing: 1) {
-                    ForEach(["queue", "steer"], id: \.self) { mode in
-                        AstraSegment(title: mode.capitalized, selected: mode == (busyMode == "steer" ? "steer" : "queue")) {
-                            busyMode = mode
-                        }
-                        .help(mode == "steer" ? "Interrupt the entire turn in this chat before sending." : "Wait for this chat’s turn to finish.")
-                        .accessibilityIdentifier("settings-busy-\(mode)")
-                    }
-                }.padding(3).astraCard(radius: 11).accessibilityElement(children: .contain)
-                    .accessibilityLabel("Queue or Steer")
             }
             if !workspace.demo {
                 BackgroundSettings(host: host)

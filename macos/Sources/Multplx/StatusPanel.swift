@@ -53,8 +53,23 @@ struct StatusPanel: View {
         openWorkspace()
     }
 
+    private var usesInbox: Bool { workspace.host.snapshot?.inboxCounts != nil }
+
+    private func tasks(in section: StatusScope) -> [PortfolioTask] {
+        let snapshot = workspace.store.snapshot
+        let rows = section.tasks(in: snapshot)
+        guard usesInbox else { return rows }
+        switch section {
+        case .attention: return []
+        case .active:
+            let existing = Set(rows.map(\.id))
+            return rows + StatusScope.attention.tasks(in: snapshot).filter { !existing.contains($0.id) }
+        case .completed: return rows
+        }
+    }
+
     private func count(for section: StatusScope) -> Int {
-        let tasks = section.tasks(in: workspace.store.snapshot)
+        let tasks = tasks(in: section)
         return section == .attention ? workspace.attentionCount + tasks.count : tasks.count
     }
 
@@ -205,6 +220,26 @@ struct StatusPanel: View {
 
     @ViewBuilder
     private func attentionRows(_ snapshot: PortfolioSnapshot) -> some View {
+        if usesInbox {
+            let counts = workspace.host.events.counts
+            if counts.questions > 0 { inboxRow("Questions", count: counts.questions, icon: "circle-help") }
+            if counts.approvals > 0 { inboxRow("Approvals", count: counts.approvals, icon: "shield-check") }
+            if counts.results > 0 { inboxRow("Unread results", count: counts.results, icon: "circle-check") }
+            if count(for: .attention) == 0 { empty("Nothing needs your attention") }
+        } else {
+            legacyAttentionRows(snapshot)
+        }
+    }
+
+    private func inboxRow(_ title: String, count: Int, icon: String) -> some View {
+        StatusRow(title: "\(title) · \(count)", detail: "Review in Inbox", icon: icon, expanded: inWorkspace) {
+            workspace.showInbox()
+            openWorkspace()
+        }
+    }
+
+    @ViewBuilder
+    private func legacyAttentionRows(_ snapshot: PortfolioSnapshot) -> some View {
         ForEach(workspace.prompts, id: \.key) { prompt in
             StatusRow(title: prompt.body, detail: prompt.title, icon: "circle-help", expanded: inWorkspace) {
                 workspace.openNotice(task: prompt.task)
@@ -231,7 +266,7 @@ struct StatusPanel: View {
 
     @ViewBuilder
     private func taskRows(_ snapshot: PortfolioSnapshot, scope: StatusScope) -> some View {
-        let tasks = scope.tasks(in: snapshot)
+        let tasks = tasks(in: scope)
         if tasks.isEmpty { empty(scope == .active ? "No active tasks" : "No completed tasks") }
         ForEach(tasks) { task in
             StatusRow(title: task.title, detail: "\(task.project.name) · \(task.statusLabel)",

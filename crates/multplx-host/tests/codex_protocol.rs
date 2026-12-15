@@ -802,6 +802,7 @@ fn readonly_policy_preserves_account_default_and_does_not_expand_access() {
     ])));
     p.until("thread/start");
     let mut opened = defaults("thread/start", true);
+    opened["reasoningEffort"] = json!("high");
     opened["sandbox"] = json!({"type":"readOnly","networkAccess":false});
     opened["activePermissionProfile"]["id"] = json!("multplx-read-only");
     p.result(opened).unwrap();
@@ -1218,3 +1219,49 @@ fn file_approval_rejects_missing_malformed_external_and_mismatched_items() {
 
 #[path = "codex_protocol/mcp.rs"]
 mod mcp;
+
+#[test]
+fn requested_effort_cannot_be_dropped_or_changed_before_ready() {
+    for effort in [Value::Null, json!("medium")] {
+        let mut c = config();
+        c.effort = Some("high".into());
+        let mut p = Peer::new(c);
+        p.until("thread/start");
+        assert_eq!(
+            p.current()["params"]["config"]["model_reasoning_effort"],
+            "high"
+        );
+        let mut opened = defaults("thread/start", true);
+        opened["reasoningEffort"] = effort;
+        assert_eq!(p.result(opened), Err(Error::Model));
+        assert!(!p.events.iter().any(|e| matches!(e, Event::Ready { .. })));
+    }
+}
+
+#[test]
+fn reviewed_resume_requires_the_original_account_and_an_advertised_default() {
+    let mut first = Peer::new(config());
+    first.until("thread/start");
+    let Event::Account(bound) = &first.events[0] else {
+        panic!()
+    };
+    let mut c = config();
+    c.account = Some(bound.clone());
+    c.resume = Some("thread".into());
+    c.model = Some("fixture".into());
+    c.apply_preferences = true;
+    let mut wrong = Peer::new(c.clone());
+    wrong.until("account/read");
+    let mut identity = auth();
+    identity["workspaceRouting"]["chatgptAccountId"] = json!("other");
+    assert_eq!(wrong.result(identity), Err(Error::Auth));
+    assert!(wrong.sent.iter().all(|m| m["method"] != "thread/resume"));
+    for choice in [Value::Null, json!("ultra"), json!("absent")] {
+        let mut p = Peer::new(c.clone());
+        p.until("model/list");
+        let mut catalog = defaults("model/list", false);
+        catalog["data"][0]["defaultReasoningEffort"] = choice;
+        assert!(p.result(catalog).is_err());
+        assert!(p.sent.iter().all(|m| m["method"] != "thread/resume"));
+    }
+}

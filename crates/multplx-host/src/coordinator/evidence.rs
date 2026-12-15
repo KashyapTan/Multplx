@@ -223,6 +223,10 @@ impl Submission {
 }
 
 impl Ledger {
+    pub(crate) fn service_authored(&self, id: &str) -> bool {
+        self.records.get(id).is_some_and(|record| record.service)
+    }
+
     /// Called only for a provider tool from the authenticated active turn.
     pub fn record(
         &mut self,

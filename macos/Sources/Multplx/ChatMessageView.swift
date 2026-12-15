@@ -27,10 +27,19 @@ extension ChatMessage {
     var promptPreview: String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
+            if attachments.isEmpty { return "Empty message" }
             return attachments.count == 1 ? "1 attachment" : "\(attachments.count) attachments"
         }
         guard let newline = trimmed.firstIndex(where: \.isNewline) else { return trimmed }
         return String(trimmed[..<newline]) + "…"
+    }
+
+    var answerPreview: AttributedString {
+        let preview = promptPreview
+        guard let block = ChatMarkdownBlock.parse(preview).first, !block.text.characters.isEmpty else {
+            return AttributedString(preview)
+        }
+        return block.text
     }
 
     var needsAttention: Bool {
@@ -42,25 +51,25 @@ struct ChatMessageView<Actions: View>: View {
     let group: ChatMessageGroup
     let assistant: String
     var pasteboard: NSPasteboard = .general
+    var openConversation: (() -> Void)?
     @ViewBuilder var actions: () -> Actions
 
     @Environment(\.chatTextSize) private var textSize
+    @Environment(\.activeChatMessage) private var active
+    @Environment(\.openURL) private var openURL
     @State private var expanded = false
-    @State private var details = false
-    @State private var copied = false
+    @State private var lastLink: Date?
 
     private var message: ChatMessage { group.first }
     private var isUser: Bool { message.role == .user }
+    private var compact: Bool { openConversation != nil }
+    private var details: Bool { active.wrappedValue == message.id }
+    private var size: CGFloat { max(12, textSize - (compact ? 4 : 3)) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: compact ? 0 : 5) {
             if isUser {
-                ChatPromptLayout {
-                    VStack(alignment: .leading, spacing: 6) {
-                        prompt
-                        if details { tray.padding(.horizontal, 5) }
-                    }
-                }
+                ChatPromptLayout { prompt }
             } else {
                 answer
             }
@@ -69,137 +78,180 @@ struct ChatMessageView<Actions: View>: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(isUser ? "You" : assistant)
         .accessibilityIdentifier(isUser ? "chat-message-user" : "chat-message-assistant")
-        // Compose with the preferences from a work disclosure or replay editor.
         .background { Color.clear.preference(key: ChatRowInteraction.self, value: expanded || details) }
-        .task(id: copied) {
-            guard copied else { return }
-            do {
-                try await Task.sleep(for: .seconds(1.5))
-                copied = false
-            } catch {}
-        }
+        .onDisappear { if details { active.wrappedValue = nil } }
     }
 
     private var prompt: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: compact ? 2 : 8) {
             HStack(alignment: .top, spacing: 4) {
-                if expanded && !message.text.isEmpty {
-                    Text(verbatim: message.text)
-                        .font(.system(size: textSize))
-                        .lineSpacing(textSize * 0.32)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
-                        .accessibilityIdentifier("chat-message-full")
+                messageText {
+                    if expanded {
+                        expandedPrompt
+                    } else {
+                        Text(verbatim: message.promptPreview)
+                            .font(.system(size: size))
+                            .lineLimit(1).truncationMode(.tail)
+                            .frame(minHeight: compact ? 22 : 26, alignment: .leading)
+                    }
+                }
+                if !expanded && !message.attachments.isEmpty && !message.text.isEmpty {
+                    AstraIcon("paperclip", size: 13).foregroundStyle(AstraStyle.muted).padding(.top, 5)
                 }
                 Button { expanded.toggle() } label: {
-                    HStack(spacing: 6) {
-                        if !expanded {
-                            Text(verbatim: message.promptPreview)
-                                .font(.system(size: textSize))
-                                .lineLimit(1).truncationMode(.tail)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            if !message.attachments.isEmpty && !message.text.isEmpty {
-                                AstraIcon("paperclip", size: 14).foregroundStyle(AstraStyle.muted)
-                            }
-                        }
-                        AstraIcon(expanded ? "chevron-up" : "chevron-down", size: 15)
-                            .foregroundStyle(AstraStyle.muted).frame(width: 28, height: 28)
-                    }
-                    .contentShape(Rectangle())
+                    AstraIcon(expanded ? "chevron-up" : "chevron-down", size: compact ? 12 : 14)
+                        .foregroundStyle(AstraStyle.muted)
+                        .frame(width: compact ? 22 : 26, height: compact ? 22 : 26)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("chat-message-expand")
-                .accessibilityLabel(expanded ? "Collapse prompt" : "Expand prompt, \(message.promptPreview)")
+                .accessibilityLabel(expanded ? "Collapse prompt" : "Expand prompt")
                 .accessibilityValue(expanded ? "Expanded" : "Collapsed")
                 .help(expanded ? "Collapse prompt" : "Show full prompt")
-                detailsButton
             }
             if expanded && !message.attachments.isEmpty { AttachmentRow(attachments: message.attachments) }
-            if message.needsAttention { status }
+            if message.needsAttention && !compact { status }
         }
-        .padding(.leading, 16).padding(.trailing, 9).padding(.vertical, 9)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AstraStyle.hover, in: RoundedRectangle(cornerRadius: 15))
+        .padding(.leading, compact ? 10 : 13).padding(.trailing, compact ? 4 : 6)
+        .padding(.vertical, compact ? 0 : 7)
+        .background(AstraStyle.hover, in: RoundedRectangle(cornerRadius: compact ? 11 : 15))
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    @ViewBuilder private var expandedPrompt: some View {
+        let text = Text(verbatim: message.text.isEmpty ? message.promptPreview : message.text)
+            .font(.system(size: size)).lineSpacing(size * 0.28)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, minHeight: compact ? 22 : 26, alignment: .leading)
+            .accessibilityIdentifier("chat-message-full")
+        if compact {
+            ViewThatFits(in: .vertical) {
+                text
+                ScrollView { text }.scrollBounceBehavior(.basedOnSize)
+            }
+            .frame(maxHeight: 96)
+        } else {
+            text
+        }
     }
 
     @ViewBuilder private var answer: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if let activity = group.activity { ChatWorkView(turn: activity).id(activity.id) }
-            if group.hasAnswer { ChatMarkdown(source: message.text, size: textSize).equatable() }
-            if !message.attachments.isEmpty { AttachmentRow(attachments: message.attachments) }
-        }
-        .padding(.vertical, 3)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        if !compact, let activity = group.activity { ChatWorkView(turn: activity).id(activity.id) }
         if group.hasAnswer || !message.attachments.isEmpty {
-            HStack(spacing: 8) {
-                detailsButton
-                if message.needsAttention { status }
-                if details { tray }
+            messageText {
+                if compact {
+                    Text(message.answerPreview)
+                        .font(.system(size: size)).lineLimit(1).truncationMode(.tail)
+                        .frame(minHeight: 20, alignment: .leading)
+                } else if group.hasAnswer {
+                    ChatMarkdown(source: message.text, size: size).equatable()
+                } else {
+                    Text(verbatim: message.promptPreview).font(.system(size: size))
+                }
             }
+            if !compact && !message.attachments.isEmpty { AttachmentRow(attachments: message.attachments) }
+            if message.needsAttention && !compact { status }
         }
     }
 
-    private var detailsButton: some View {
-        Button { details.toggle() } label: {
-            AstraIcon(details ? "x" : "more-horizontal", size: details ? 14 : 18)
-                .foregroundStyle(AstraStyle.muted)
-                .frame(width: 28, height: 28)
-                .background(details ? AstraStyle.hover : .clear, in: Circle())
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(details ? "Hide message details" : "Show details and actions")
-        .accessibilityLabel(details ? "Hide message details" : "Show message details and actions")
-        .accessibilityValue(details ? "Expanded" : "Collapsed")
-        .accessibilityIdentifier("chat-message-details")
+    private func toggle() { active.wrappedValue = details ? nil : message.id }
+
+    /// Keep the click target on the message, separate from prompt expansion.
+    private func messageText<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        let panel = ChatMessageDetails(group: group, assistant: assistant, pasteboard: pasteboard,
+                                       openConversation: openConversation, close: { active.wrappedValue = nil },
+                                       actions: actions)
+        return content()
+            .textSelection(.enabled)
+            .environment(\.openURL, OpenURLAction { url in
+                lastLink = .now
+                active.wrappedValue = nil
+                openURL(url)
+                return .handled
+            })
+            .background(ChatMessageHitArea {
+                if let lastLink, Date.now.timeIntervalSince(lastLink) < NSEvent.doubleClickInterval { return }
+                toggle()
+            })
+            .focusable()
+            .onKeyPress(keys: [.return, .space]) { _ in toggle(); return .handled }
+            .accessibilityElement(children: .contain)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { toggle() }
+            .accessibilityLabel(Text(verbatim: message.text.isEmpty ? message.promptPreview : message.text))
+            .accessibilityValue(details ? "Expanded" : "Collapsed")
+            .accessibilityHint("Show or hide message details and actions")
+            .accessibilityIdentifier("chat-message-details")
+            .help(details ? "Hide message details" : "Show message details and actions")
+            .anchorPreference(key: ChatTrayAnchor.self, value: .bounds) { bounds in
+                details ? .init(id: message.id, bounds: bounds, trailing: isUser, body: AnyView(panel)) : nil
+            }
     }
 
-    private var tray: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 10) {
-                metadata
-                controls
+    @ViewBuilder private var status: some View {
+        if let status = message.status {
+            Text(verbatim: status.capitalized).font(.system(size: 12)).foregroundStyle(.orange)
+                .accessibilityIdentifier("chat-message-status")
+        }
+    }
+}
+
+struct ChatMessageDetails<Actions: View>: View {
+    let group: ChatMessageGroup
+    let assistant: String
+    let pasteboard: NSPasteboard
+    let openConversation: (() -> Void)?
+    let close: () -> Void
+    @ViewBuilder let actions: () -> Actions
+    @State private var copied = false
+    @State private var copyFailed = false
+    private var isUser: Bool { group.first.role == .user }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { metadata; controls }
+                VStack(alignment: .leading, spacing: 4) { metadata; controls }
             }
-            VStack(alignment: .leading, spacing: 5) {
-                metadata
-                controls
+            if copyFailed {
+                Text("Copy failed. Select the original text below.").foregroundStyle(.orange)
+                ScrollView { Text(verbatim: group.copyText).textSelection(.enabled) }.frame(height: 72)
             }
         }
         .font(.system(size: 12))
-        .foregroundStyle(AstraStyle.muted)
-        .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(AstraStyle.card, in: RoundedRectangle(cornerRadius: 13))
+        .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(AstraStyle.line))
+        .shadow(color: .black.opacity(0.25), radius: 10, y: 3)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-message-tray")
+        .background(ChatMessageHitArea(action: nil))
+        .onExitCommand(perform: close)
+        .task(id: copied) {
+            guard copied else { return }
+            do { try await Task.sleep(for: .seconds(1.5)); copied = false } catch {}
+        }
     }
 
     private var metadata: some View {
-        HStack(spacing: 8) {
-            if !message.needsAttention { status }
+        HStack(spacing: 6) {
+            Text(verbatim: isUser ? "You" : assistant).lineLimit(2)
             if let date = group.timestamp {
-                Text(date.formatted(date: .abbreviated, time: .shortened))
+                Text(date.formatted(date: .omitted, time: .shortened))
                     .monospacedDigit()
                     .help(date.formatted(date: .complete, time: .standard))
+                    .accessibilityLabel(date.formatted(date: .complete, time: .standard))
                     .accessibilityIdentifier("chat-message-timestamp")
-            } else {
-                Text("Time unavailable").accessibilityIdentifier("chat-message-timestamp")
             }
-            if let model = message.model {
+            if let model = group.first.model {
                 Text(verbatim: isUser ? "Turn model · \(model)" : model)
                     .textSelection(.enabled)
                     .accessibilityIdentifier("chat-message-attribution")
             }
         }
+        .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
-    }
-
-    @ViewBuilder private var status: some View {
-        if let status = message.status, !status.isEmpty {
-            Text(verbatim: status.capitalized)
-                .font(.system(size: 12))
-                .foregroundStyle(message.needsAttention ? Color.orange : AstraStyle.muted)
-                .accessibilityIdentifier("chat-message-status")
-        }
     }
 
     private var controls: some View {
@@ -207,17 +259,27 @@ struct ChatMessageView<Actions: View>: View {
             if group.hasAnswer {
                 Button {
                     copied = group.copy(to: pasteboard)
+                    copyFailed = !copied
                 } label: {
-                    AstraIcon(copied ? "check" : "copy", size: 14)
-                        .frame(width: 26, height: 26).contentShape(Rectangle())
+                    HStack(spacing: 4) {
+                        AstraIcon(copied ? "check" : "copy", size: 13)
+                        Text(copied ? "Copied" : "Copy")
+                    }.padding(.horizontal, 5).frame(minHeight: 26).contentShape(Rectangle())
                 }
-                .help(copied ? "Message copied" : "Copy full message")
+                .help("Copy full message")
                 .accessibilityLabel(copied ? "Message copied" : "Copy full message")
                 .accessibilityIdentifier("chat-message-copy")
             }
+            if let openConversation {
+                Button { close(); openConversation() } label: {
+                    AstraIcon("history", size: 14).frame(width: 26, height: 26).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Open conversation").help("Open conversation")
+                .accessibilityIdentifier("chat-message-open")
+            }
             if isUser { actions() }
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.plain)
     }
 }
 

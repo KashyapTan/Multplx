@@ -7,10 +7,9 @@ private struct ComposerLayers: View {
 
     var body: some View {
         ZStack {
-            MessageComposer(placeholder: "Message primary", editorID: "primary",
-                            layout: .primary) { _, _ in }
+            MessageComposer(placeholder: "Message primary", editorID: "primary", focusOnAppear: true) { _, _ in }
                 .opacity(showWorker ? 0 : 1).disabled(showWorker).allowsHitTesting(!showWorker).accessibilityHidden(showWorker)
-            MessageComposer(placeholder: "Message worker", editorID: "worker") { _, _ in }
+            MessageComposer(placeholder: "Message worker", editorID: "worker", focusOnAppear: true) { _, _ in }
                 .opacity(showWorker ? 1 : 0).disabled(!showWorker).allowsHitTesting(showWorker).accessibilityHidden(!showWorker)
         }
     }

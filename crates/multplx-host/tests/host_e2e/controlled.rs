@@ -31,6 +31,9 @@ fn codex(snapshot: &Value) -> &Value {
 #[path = "controlled/extensions.rs"]
 mod extensions;
 
+#[path = "controlled/preferences.rs"]
+mod preferences;
+
 #[path = "controlled/usage.rs"]
 mod usage;
 
@@ -860,12 +863,14 @@ fn restart_keeps_a_question_and_routes_one_correlated_answer() {
     });
     let question = &pending["questions"][0];
     assert_eq!(question["kind"], "question");
+    assert_eq!(question["choices"], json!(["Monday", "Tuesday"]));
     host.quit();
     lab.no_children();
     let mut next = lab.launch();
     let hello = next.read("hello");
     let latest = &hello["questions"][0];
     assert_eq!(latest["id"], question["id"]);
+    assert_eq!(latest["choices"], question["choices"]);
     assert_eq!(latest["status"], "pending");
     assert_ne!(latest["target"]["owner_id"], question["target"]["owner_id"]);
     for wrong in [&question["target"], main_target(&hello)] {
@@ -891,6 +896,39 @@ fn restart_keeps_a_question_and_routes_one_correlated_answer() {
     assert_eq!(sent[0]["session"], sent[1]["session"]);
     assert_ne!(sent[0]["turn"], sent[1]["turn"]);
     next.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn inbox_updates_stay_with_the_same_decision_source_without_extra_turns() {
+    let lab = Lab::new();
+    let mut host = lab.connected();
+    host.main(batch("progress-then-question"));
+    let pending = host.until(|s| {
+        s["questions"][0]["status"] == "pending" && agent(s, "leaf")["target"]["turn_id"].is_null()
+    });
+    let question = &pending["questions"][0];
+    assert_eq!(question["choices"], json!(["Monday", "Tuesday"]));
+    let reply = host.ask(json!({"op":"read_events","target":main_target(&pending),"scoped":false}));
+    assert_eq!(reply["type"], "events", "{reply}");
+    let page = &reply["page"];
+    assert_eq!(page["counts"]["questions"], 1);
+    assert_eq!(page["counts"]["approvals"], 0);
+    let rows: Vec<_> = page["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == "progress")
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert_ne!(rows[0]["id"], rows[1]["id"]);
+    assert_eq!(rows[0]["origin"], rows[1]["origin"]);
+    assert_eq!(rows[0]["target"], question["target"]);
+    assert_eq!(rows[0]["text"], "Checked release calendar");
+    assert_eq!(rows[1]["text"], "Checked dependencies");
+    assert_eq!(lab.inputs(), ["progress-then-question"]);
+    host.quit();
     lab.no_children();
 }
 

@@ -24,7 +24,9 @@ import Observation
     private func apply(_ current: NativeHostSnapshot) {
         guard let host else { return }
         do {
-            let updated = try PortfolioSnapshot(native: current, home: host.home)
+            var updated = try PortfolioSnapshot(native: current, home: host.home)
+            let ids = updated.tasks.map(\.id) + updated.nativeChildren.map(\.id)
+            updated.orbitIndices = OrbitDeck.assign(ids, home: updated.home, defaults: .standard)
             projectionError = nil
             snapshot = updated
             onSnapshot?(updated)

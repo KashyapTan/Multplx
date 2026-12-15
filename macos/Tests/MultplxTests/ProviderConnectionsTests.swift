@@ -6,7 +6,7 @@ import Testing
     for revise in [false, true] {
         let peer = SettingsPeer()
         let host = await settingsHost(peer)
-        let connections = ProviderConnections(consent: { _, _, _ in
+        let connections = ProviderConnections(consent: { _ in
             guard revise else { return .cancel }
             await peer.revise()
             await host.refresh()
@@ -28,15 +28,17 @@ import Testing
         let host = await settingsHost(peer)
         var opened = 0
         let connections = ProviderConnections(loginTimeout: mode == "timeout" ? .milliseconds(20) : .seconds(60),
-                                               consent: { _, _, _ in .connect }, open: { _ in opened += 1; return true })
+                                               consent: { _ in .connect }, open: { _ in opened += 1; return true })
         connections.bind(host: host)
         connections.connect(.codex)
         if mode == "cancel" {
-            try await waitForSettings { opened == 1 }
+            try await waitForSettings { connections.browser == .ready }
+            #expect(opened == 0)
+            connections.select(.open, from: connections.setup)
             connections.cancel()
         }
         try await waitForSettings { connections.active == nil }
-        #expect(opened == (trusted ? 1 : 0))
+        #expect(opened == (mode == "cancel" ? 1 : 0))
         #expect(connections.status(.codex) == .signedOut)
         #expect(connections.message(.codex)?.contains("secret") == false)
         #expect(await peer.changes == ["connect", "cancel_login"])
@@ -85,7 +87,7 @@ import Testing
 @MainActor @Test func signOutNeedsCurrentAccountAndSeparateConnect() async throws {
     let peer = SettingsPeer("connected")
     let host = await settingsHost(peer)
-    let connections = ProviderConnections(consent: { _, _, _ in .connect }, open: { _ in false })
+    let connections = ProviderConnections(consent: { _ in .connect }, open: { _ in false })
     connections.bind(host: host)
     let stale = try #require(connections.reviewSignOut())
     #expect(stale.display == "te…@ex… · Workspace Acme… · Plan Plus")
@@ -103,6 +105,7 @@ import Testing
     #expect(await peer.changes == ["sign_out"])
     #expect(connections.status(.codex) == .installed && connections.models(.codex).isEmpty)
     #expect(connections.reviewSignOut() == nil)
+    #expect(connections.setup.primary?.title == "Connect Codex")
     connections.connect(.codex)
     try await waitForSettings { connections.active == nil }
     #expect(await peer.changes == ["sign_out", "connect"])

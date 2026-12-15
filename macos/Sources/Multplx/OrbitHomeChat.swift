@@ -1,0 +1,99 @@
+import SwiftUI
+
+/// The home dock always addresses the orchestrator. A worker sheet may
+/// obscure the dock, but never changes its draft, recipient or queue mode.
+struct OrbitHomeChat: View {
+    let workspace: Workspace
+    let snapshot: PortfolioSnapshot
+    @Binding var hasDraft: Bool
+    @ObservedObject private var controller: ChatController
+    @State private var recentHeight: CGFloat = 0
+
+    init(workspace: Workspace, snapshot: PortfolioSnapshot, hasDraft: Binding<Bool>) {
+        self.workspace = workspace
+        self.snapshot = snapshot
+        _hasDraft = hasDraft
+        _controller = ObservedObject(wrappedValue: workspace.chat)
+    }
+
+    var body: some View {
+        let main = controller.main
+        let writable = main.map {
+            !workspace.demo && !workspace.store.isStale && snapshot.primary?.nativeTarget == $0.target
+                && controller.isReady && !$0.archived
+        } ?? false
+        VStack(spacing: 8) {
+            if let main {
+                recent(main, writable: writable)
+                if !controller.providerReady(main) {
+                    ChatConnection(connections: workspace.providerConnections,
+                                   provider: controller.suggestedHarness ?? .codex)
+                        .disabled(!writable)
+                } else if let expiry = controller.usageDeniedUntil(main) {
+                    UsageDenialNotice(expiry: expiry, connections: workspace.providerConnections,
+                                      refresh: controller.refresh)
+                }
+                if !writable || main.needsReconciliation || main.paused || main.state == "stopping" {
+                    Button {
+                        workspace.showPrimaryChat()
+                    } label: {
+                        Text(!writable ? "Read-only · Review conversation" :
+                                main.portfolioLabel + " · Review conversation")
+                    }
+                    .font(.caption).buttonStyle(.plain).foregroundStyle(.orange)
+                    .accessibilityIdentifier("chat-review-session")
+                }
+            } else if let problem = controller.problem {
+                Text(verbatim: problem).foregroundStyle(.orange).textSelection(.enabled)
+                Button("Check again") { Task { await controller.refresh() } }
+            } else {
+                WorkspaceLoading("Opening workspace")
+            }
+            ChatQueueComposer(controller: controller, agent: main,
+                              canSend: writable && main.map(controller.canSend) == true,
+                              onDraftStateChanged: { hasDraft = $0 }, compact: true)
+        }
+        .frame(maxWidth: 396)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("orbit-home-chat")
+    }
+
+    @ViewBuilder private func recent(_ main: NativeAgent, writable: Bool) -> some View {
+        let messages = ChatTranscript.recent(controller.transcript(for: main))
+        if messages.isEmpty {
+            if !main.historyTruncated && controller.providerReady(main) {
+                Text("What would you like to work on?")
+                    .font(.system(size: 14, weight: .medium)).foregroundStyle(.secondary)
+                    .padding(.bottom, 6)
+            }
+        } else {
+            // Keep the same row identities when an expanded prompt grows
+            // beyond the dock. Switching to a second stack loses disclosure
+            // state and immediately collapses a long prompt.
+            ScrollView {
+                lines(messages, main: main, writable: writable)
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { recentHeight = $0 }
+            }
+            .defaultScrollAnchor(.bottom).scrollBounceBehavior(.basedOnSize)
+            .frame(height: min(175, recentHeight > 0 ? recentHeight : CGFloat(messages.count * 25)))
+            .padding(.horizontal, 13)
+            .chatMessageSurface(compact: true)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("orbit-recent")
+        }
+    }
+
+    private func lines(_ messages: [ChatMessage], main: NativeAgent, writable: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ForEach(ChatMessageGroup.rows(messages)) { group in
+                ChatMessageView(group: group, assistant: main.name, openConversation: workspace.showPrimaryChat) {
+                    if writable && controller.canSend(main) {
+                        ChatMessageActions(message: group.first, unavailable: ChatReplay.unavailableReason(for: group.first)) {
+                            try await controller.replay($0, to: main.target)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

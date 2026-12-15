@@ -110,6 +110,41 @@ impl State {
         Ok(())
     }
 
+    pub(super) fn request_permission(&mut self, prompt: Question) -> Result<bool, String> {
+        let t = &prompt.target;
+        let parent = self.chat(t)?.agent.parent_id.clone();
+        if !self
+            .history
+            .permission(t, &prompt.id, &prompt.text, parent.as_deref())?
+        {
+            return Ok(false);
+        }
+        let chat = self.chat(t)?;
+        chat.permissions.push(prompt);
+        chat.observe(TurnEvent::Blocked {
+            reason: "Permission needed".into(),
+        })?;
+        Ok(true)
+    }
+
+    pub(super) fn resolve_permission(&mut self, t: &Target, id: &str) -> Result<bool, String> {
+        if !self
+            .chat(t)?
+            .permissions
+            .iter()
+            .any(|q| q.id == id && q.target == *t)
+        {
+            return Ok(false);
+        }
+        self.history.resolved(t, id);
+        let chat = self.chat(t)?;
+        chat.permissions.retain(|q| q.id != id || q.target != *t);
+        if chat.permissions.is_empty() {
+            chat.observe(TurnEvent::Unblocked)?;
+        }
+        Ok(true)
+    }
+
     fn finish(&mut self, target: &Target, exit: Option<ExitProof>) -> Result<(), String> {
         let chat = self.chat(target)?;
         let state = chat.record()?.clone();
@@ -188,6 +223,20 @@ impl State {
         }
         self.tree.release(target)?;
         self.tree.update_target(&idle)?;
+        // This runs only after verified settlement. A terminal signal alone
+        // does not prove tool or process completion.
+        self.history.turn(
+            target,
+            self.chats[&target.conversation_id]
+                .agent
+                .parent_id
+                .as_deref(),
+            events::Stage::Settled(if state.submitted {
+                state.terminal
+            } else {
+                None
+            }),
+        );
         Ok(())
     }
 }
@@ -384,15 +433,7 @@ impl Host {
         let project = checkout.as_ref().map(|c| c.path.as_path());
         instructions.push_str(&settings::skill_guidance(&self.home, role, project)?);
         let defaults = settings::selection(&self.home, role, &agent.provider)?;
-        let model = agent
-            .requested_model
-            .as_ref()
-            .or(defaults.model.as_ref())
-            .or_else(|| account.models.first())
-            .ok_or("No verified model".to_owned())?;
-        if !account.models.contains(model) {
-            return Err("Model not verified by this provider".to_owned().into());
-        }
+        let (model, effort) = agent.launch_preferences(account, &defaults)?;
         let cwd = match project {
             Some(path) => path.to_owned(),
             None => self.scratch(target)?,
@@ -406,7 +447,7 @@ impl Host {
                 &instructions,
                 &cwd,
                 Some(model),
-                role == "implementer" && project.is_some(),
+                agent.workspace_edit() && project.is_some(),
             )
             .map_err(|e| e.to_string())?;
         if config.sha256 != account.digest {
@@ -422,14 +463,8 @@ impl Host {
                 Some(crate::providers::policy::GitScope::new(checkout).map_err(|e| e.to_string())?);
         }
         config.tools = tools::schemas(role);
-        if let Some(effort) = defaults.effort
-            && account
-                .efforts
-                .get(model)
-                .is_some_and(|list| list.contains(&effort))
-        {
-            config.effort = Some(effort);
-        }
+        config.effort = effort;
+        config.apply_preferences = agent.preferences.is_some();
         self.launch(target.clone(), config, checkout, None)?;
         Ok(())
     }
@@ -616,7 +651,13 @@ impl Host {
                         .map(|_| Control::Interrupt);
                     chat.agent.target.turn_id = Some(turn);
                     state.tree.submitted(&target, &message)?;
-                    if target.conversation_id != MAIN {
+                    if target.conversation_id == MAIN {
+                        state.history.turn(
+                            &state.chats[MAIN].agent.target,
+                            None,
+                            events::Stage::Started,
+                        );
+                    } else {
                         state.tree.startup(
                             &target,
                             &format!("started-{}", target.execution_id),
@@ -634,23 +675,21 @@ impl Host {
                     })
                 }
                 Event::Permission { id, summary } => {
-                    let chat = state.chat(&target)?;
-                    chat.permissions.push(Question {
+                    let prompt = Question {
                         id,
                         target: target.clone(),
                         kind: "permission".into(),
+                        choices: vec![],
                         text: summary,
                         status: "pending".into(),
-                    });
-                    chat.observe(TurnEvent::Blocked {
-                        reason: "Permission needed".into(),
-                    })?;
+                    };
+                    if !state.request_permission(prompt)? {
+                        return Ok(());
+                    }
                 }
                 Event::Resolved(qid) => {
-                    let chat = state.chat(&target)?;
-                    chat.permissions.retain(|q| q.id != qid);
-                    if chat.permissions.is_empty() {
-                        chat.observe(TurnEvent::Unblocked)?;
+                    if !state.resolve_permission(&target, &qid)? {
+                        return Ok(());
                     }
                 }
                 Event::Progress(note)
@@ -938,6 +977,7 @@ fn a_settled_tool_does_not_hide_the_rest_of_its_turn() {
     unverifiable.chat(&target).unwrap().record().unwrap().proof = None;
     unverifiable.finish(&target, None).unwrap();
     assert_eq!(unverifiable.chats[MAIN].queue.state(), "uncertain");
+    assert!(unverifiable.history.is_empty());
     state
         .finish(
             &target,
@@ -950,6 +990,7 @@ fn a_settled_tool_does_not_hide_the_rest_of_its_turn() {
             }),
         )
         .unwrap();
+    assert!(!state.history.is_empty());
     assert_eq!(
         state.chats[MAIN]
             .agent

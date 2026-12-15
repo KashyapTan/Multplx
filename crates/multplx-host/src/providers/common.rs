@@ -30,6 +30,8 @@ pub struct Config {
     pub account: Option<String>, // expected opaque binding (provider/account hash)
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// A reviewed per-conversation choice for an intentional turn.
+    pub apply_preferences: bool,
     pub resume: Option<String>, // verified session ID or None
     pub probe: bool,
     pub usage_only: bool,  // read the pinned account without sign-in or a turn

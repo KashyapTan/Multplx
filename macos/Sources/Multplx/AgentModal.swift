@@ -16,10 +16,12 @@ struct AgentModal: View {
     let openTask: ((String) -> Void)?
     var pathPasteboard: NSPasteboard = .general
 
+    @Environment(Workspace.self) private var workspace: Workspace?
     @EnvironmentObject private var controller: ChatController
     @Environment(PortfolioStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @Environment(NativeHostStore.self) private var host
+    @State private var gallery = false
     @State private var tab = Tab.chat
     @State private var artifact: PortfolioArtifact?
 
@@ -32,6 +34,22 @@ struct AgentModal: View {
     private var status: String { node.statusLabel }
 
     var body: some View {
+        if let workspace, let agent = node.hostAgent {
+            let scope = AgentWorkspaceScope(agent: agent, node: node, model: model, snapshot: snapshot,
+                                            changed: changed, readOnly: !sameWorkspace || stale || changed)
+            @Bindable var active = selection
+            AgentWorkspace(workspace: workspace, scope: scope, focus: focus, openTask: openTask, tab: $active.workspaceTab) {
+                details
+            }
+            .id(selection.id)
+        } else {
+            standaloneInspector
+        }
+    }
+
+    // The standalone graph and status-only provider observations do not
+    // have a workspace event source or a workspace navigation destination.
+    private var standaloneInspector: some View {
         VStack(spacing: 0) {
             header
             Divider()
@@ -54,7 +72,7 @@ struct AgentModal: View {
                             }
                         }
                         .frame(maxWidth: 760, alignment: .leading).padding(.horizontal, 22).padding(.vertical, 24)
-                    }.id(tab)
+                    }.chatMessageSurface().id(tab)
                 }
             }
         }
@@ -80,9 +98,22 @@ struct AgentModal: View {
         .background(AstraStyle.card)
     }
 
+    var avatarIndex: Int { changed ? -1 : model.orbitIndex(for: node.id) }
+
+    func avatar(inspect: @escaping () -> Void) -> some View {
+        Button(action: inspect) {
+            OrbitAvatar(index: avatarIndex, size: 28).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Inspect \(OrbitCatalog.name(index: avatarIndex))")
+        .disabled(!OrbitCatalog.names.indices.contains(avatarIndex))
+    }
+
     private var identity: some View {
         HStack(spacing: 11) {
-            AstraAvatar(role: node.role, id: node.id, size: 28)
+            avatar { gallery = true }
+                .popover(isPresented: $gallery) { OrbitGallery(index: avatarIndex, model: model) }
+                .onChange(of: avatarIndex) { gallery = false }
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: node.title)
                     .font(.system(size: 16, weight: .semibold)).tracking(-0.4)
@@ -215,9 +246,14 @@ struct AgentModal: View {
                     Text("The accepted brief has no preview.").foregroundStyle(AstraStyle.muted)
                 }
                 if let openTask {
-                    Button { dismiss(); openTask(task.id) } label: {
+                    Button {
+                        // The workspace replaces content inside one sheet.
+                        // Only the standalone graph owns a separate sheet.
+                        if workspace == nil { dismiss() }
+                        openTask(task.id)
+                    } label: {
                         AstraLabel("Open task details", icon: "arrow-right")
-                    }.buttonStyle(AstraButtonStyle())
+                    }.buttonStyle(AstraButtonStyle()).disabled(changed)
                 }
                 Divider()
             }
@@ -239,7 +275,8 @@ struct AgentModal: View {
         }
         folder("Workspace", path: snapshot.home)
         if let agent = node.hostAgent {
-            AgentInspection(agent: agent, snapshot: snapshot, readOnly: readOnly || stale || changed || !sameWorkspace)
+            AgentInspection(agent: agent, snapshot: snapshot, readOnly: readOnly || stale || changed || !sameWorkspace
+                || !host.isReady || host.snapshot?.agents.first(where: { $0.id == agent.id }) != agent)
         } else if let task = node.task {
             fact("Task", task.taskID)
             fact("Attempt", task.attemptID)

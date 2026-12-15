@@ -24,6 +24,18 @@ actor SettingsPeer: NativeHostTransport {
 
     func setSignOutMode(_ mode: String) { signOutMode = mode }
     private var version: String
+    private var onDetect: (@MainActor @Sendable () -> Void)?
+    func onDetection(_ action: @escaping @MainActor @Sendable () -> Void) { onDetect = action }
+
+    private var candidate: [String: String]?
+    private var adoption = "saved"
+    private(set) var detections = 0
+    private(set) var adoptions: [(path: String, expected: String?)] = []
+
+    func setCandidate(_ value: [String: String]?, adoption: String = "saved") {
+        candidate = value
+        self.adoption = adoption
+    }
 
     init(_ state: String = "installed", loginURL: String? = nil, version: String = "1.2.3") {
         self.version = version
@@ -108,14 +120,32 @@ actor SettingsPeer: NativeHostTransport {
             default: state = "installed"
             }
         case "adopt_provider":
-            #expect(body["path"] as? String == "/fixture/codex")
+            let path = try #require(body["path"] as? String)
+            let expected = body["expected_version"] as? String
+            adoptions.append((path, expected))
+            if let expected {
+                #expect(path == candidate?["path"] && expected == candidate?["version"])
+                if adoption == "changed" {
+                    return try reply("error", ["code": "invalid_state", "message": "The detected installation changed."])
+                }
+            } else {
+                #expect(path == "/fixture/codex")
+            }
             state = "installed"
-            version = ProviderDownload.version
+            version = adoption == "wrong" ? "1.2.3" : expected ?? ProviderDownload.version
         case "cancel_login":
             #expect(body["connect_id"] as? String == connectID)
             state = "signed_out"
         case "settings":
             let action = try #require(body["action"] as? [String: Any])
+            if action["kind"] as? String == "detect_provider" {
+                #expect(action["provider"] as? String == "codex")
+                detections += 1
+                await onDetect?()
+                #expect(!Task.isCancelled)
+                let value: [String: Any] = ["candidate": candidate as Any? ?? NSNull()]
+                return try reply("settings", ["value": value])
+            }
             if action["kind"] as? String == "models" { return try reply("settings", ["value": defaults]) }
             if action["kind"] as? String == "concurrency" {
                 return try reply("settings", ["value": ["limit": limit, "active": 4, "min": 1, "max": 20]])
@@ -160,9 +190,9 @@ actor SettingsPeer: NativeHostTransport {
     let peer = SettingsPeer("missing", loginURL: "https://auth.openai.com/authorize?private=secret")
     let host = await settingsHost(peer)
     var opened = 0
-    let connections = ProviderConnections(consent: { _, acquire, update in
-        #expect(!update)
-        #expect(acquire)
+    let connections = ProviderConnections(consent: { prompt in
+        #expect(!prompt.update)
+        #expect(prompt.acquire && prompt.candidate == nil && !prompt.lookupFailed)
         return .existing(URL(fileURLWithPath: "/fixture/codex"))
     }, open: { _ in opened += 1; return true })
     connections.bind(host: host)
@@ -170,7 +200,9 @@ actor SettingsPeer: NativeHostTransport {
     #expect(await peer.changes.isEmpty)
     connections.connect(.codex)
     connections.connect(.codex)
-    try await waitForSettings { opened == 1 }
+    try await waitForSettings { connections.browser == .ready }
+    #expect(opened == 0)
+    connections.select(.open, from: connections.setup)
     await connections.refresh()
     #expect(opened == 1)
     #expect(connections.status(.codex) == .connecting)
@@ -202,8 +234,9 @@ actor SettingsPeer: NativeHostTransport {
     let peer = SettingsPeer("connected", version: "0.174.0")
     let host = await settingsHost(peer)
     var prompts = 0
-    let connections = ProviderConnections(consent: { provider, acquire, update in
-        #expect(provider == .codex && acquire && update)
+    let connections = ProviderConnections(consent: { prompt in
+        #expect(prompt.provider == .codex && prompt.acquire && prompt.update)
+        #expect(prompt.candidate == nil)
         prompts += 1
         return prompts == 1 ? .cancel : .existing(URL(fileURLWithPath: "/fixture/codex"))
     }, open: { _ in Issue.record("Unsolicited login"); return false })

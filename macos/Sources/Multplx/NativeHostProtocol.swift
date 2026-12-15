@@ -59,11 +59,13 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
     @NativeList var providers: [NativeProviderInfo] = []
     @NativeList var projects: [NativeProject] = []
     @NativeList var groups: [NativeProjectGroup] = []
+    var inboxCounts: NativeEventCounts?
 
     enum CodingKeys: String, CodingKey {
         case ownerID = "owner_id", homeID = "home_id", cursor, service
         case readOnly = "read_only", observedAtMs = "observed_at_ms"
         case agents, questions, evidence, providers, projects, groups
+        case inboxCounts = "inbox_counts"
     }
 
     var main: NativeAgent? { agents.first { $0.target.taskID == "main" } }
@@ -92,13 +94,23 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
     @NativeFlag var archived: Bool = false
     @NativeFlag var historyTruncated: Bool = false
     var hasPendingEffects: Bool?
+    var preferences: NativePreferences?
 
     enum CodingKeys: String, CodingKey {
-        case target, name, role, provider, state, queue, messages, reason, usage, paused, archived
+        case target, name, role, provider, state, queue, messages, reason, usage, paused, archived, preferences
         case historyTruncated = "history_truncated", hasPendingEffects = "has_pending_effects"
         case parentID = "parent_id", projectID = "project_id"
         case requestedModel = "requested_model", actualModel = "actual_model"
     }
+}
+
+struct NativePreferences: Codable, Equatable, Sendable {
+    var model, effort: String?
+    let permission: String
+    let permissions: [String]
+    let editable: Bool
+    let revision: UInt64
+    var reason: String?
 }
 
 struct NativeQueueItem: Codable, Equatable, Sendable, Identifiable {
@@ -130,6 +142,7 @@ struct NativeQuestion: Codable, Equatable, Sendable, Identifiable {
     let id: String
     let target: NativeTarget
     let kind, text, status: String
+    @NativeList var choices: [String] = []
 }
 
 struct NativeEvidence: Codable, Equatable, Sendable, Identifiable {

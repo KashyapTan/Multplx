@@ -6,6 +6,7 @@ import Observation
 @Observable final class GraphAgentSelection: Identifiable {
     let id = UUID()
     let node: GraphNode
+    var workspaceTab = AgentWorkspaceTab.transcript
     var answers: [GraphQuestionIdentity: String] = [:]
     var hasDraft: Bool { answers.values.contains { !$0.isEmpty } }
 

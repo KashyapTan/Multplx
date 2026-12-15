@@ -167,7 +167,7 @@ impl Host {
             .home_lease(&target.home_id)
             .ok_or(UNSAFE.to_owned())?;
         let (cwd, checkout) = self.saved_workspace(state, original)?;
-        let writable = agent.role == "implementer" && checkout.is_some();
+        let writable = agent.workspace_edit() && checkout.is_some();
         let mut config = self
             .registry
             .prepare(

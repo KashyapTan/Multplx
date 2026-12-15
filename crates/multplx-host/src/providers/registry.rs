@@ -7,6 +7,7 @@
 //! checks both again before sending work. A new release needs a new probe.
 
 mod package;
+pub(crate) use package::discovery::detect;
 #[cfg(test)]
 mod tests;
 
@@ -124,7 +125,7 @@ impl Registry {
             Ok(None) if Release::available(id) => (
                 "missing",
                 None,
-                "Choose a supported release to install it privately for this workspace.",
+                "No release is selected for this workspace. Connect to check for a supported copy.",
             ),
             Ok(None) if id == "claude" => (
                 "unavailable",
@@ -160,6 +161,15 @@ impl Registry {
     /// Blocking. Call only after explicit user selection, acceptance by the
     /// durable owner and verified drain. Staging never changes a live release.
     pub fn adopt(&self, provider: &str, path: &Path) -> Result<(), Error> {
+        self.adopt_expected(provider, path, None)
+    }
+
+    pub(crate) fn adopt_expected(
+        &self,
+        provider: &str,
+        path: &Path,
+        expected_version: Option<&str>,
+    ) -> Result<(), Error> {
         let _guard = self.importing.try_lock().map_err(|_| Error::Busy)?;
         let id = PROVIDERS
             .into_iter()
@@ -168,10 +178,22 @@ impl Registry {
         if !self.root.is_absolute() || !path.is_absolute() || !Release::available(id) {
             return Err(Error::Unsupported);
         }
+        let recheck = || {
+            if let Some(version) = expected_version
+                && !detect(id).is_some_and(|candidate| candidate.matches(path, version))
+            {
+                return Err(Error::Stale);
+            }
+            Ok(())
+        };
+        recheck()?;
         let base = location(&self.root, id);
         let previous = self.selected(id)?;
         let source = path.canonicalize().map_err(|_| Error::InvalidConfig)?;
         let release = Release::identify(id, &source)?;
+        if expected_version.is_some_and(|version| source != path || release.version != version) {
+            return Err(Error::Stale);
+        }
         if previous
             .as_ref()
             .is_some_and(|old| old.release.order > release.order)
@@ -186,6 +208,7 @@ impl Registry {
             private_directory(&directory).map_err(|_| Error::InvalidConfig)?;
         }
         let staged = release.stage(&base, &source)?;
+        recheck()?;
         let mut slots = self.slots.write().map_err(|_| Error::Uncertain)?;
         // Do not overwrite a concurrent or out-of-band change during staging.
         if let Some(old) = &previous {

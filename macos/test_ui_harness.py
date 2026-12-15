@@ -90,6 +90,28 @@ class FixturesTests(unittest.TestCase):
                 lab.request(url + "events")
             lab.verify()
 
+    def test_first_use_and_signed_out_login_controls_are_isolated(self):
+        with self.isolated() as (lab, fresh, first):
+            retry = lab.base / ("mx-ui-" + str(uuid.uuid4()).upper())
+            second = f"/{lab.token}/{retry.name}/"
+            lab.request(first + "start")
+            lab.request(second + "signed-out")
+            for case, path in [(fresh, first), (retry, second)]:
+                self.assertEqual(list((case / "Workspace").iterdir()), [])
+                self.assertEqual(lab.request(path + "events"), [])
+                self.assertFalse((case / ".host-e2e/finish-login").exists())
+                self.assertFalse((case / "user/.codex/auth.json").exists())
+                self.assertNotEqual((case / "poison/codex").read_bytes(), lab.peer.read_bytes())
+                self.assertEqual((case / ".host-e2e/codex").read_bytes(), lab.peer.read_bytes())
+            self.assertFalse((fresh / ".host-e2e/signed-out").exists())
+            self.assertTrue((retry / ".host-e2e/signed-out").exists())
+            lab.request(second + "finish-login")
+            self.assertTrue((retry / ".host-e2e/finish-login").exists())
+            self.assertFalse((fresh / ".host-e2e/finish-login").exists())
+            with self.assertRaises(FileExistsError):
+                lab.request(second + "finish-login")
+            lab.verify()
+
     def test_preexisting_bytes_and_poisoned_environment(self):
         with self.isolated() as (lab, root, url):
             lab.request(url + "conflict")

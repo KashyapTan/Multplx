@@ -69,6 +69,8 @@ impl State {
                 Some(&report.evidence),
             )?
         } else {
+            self.history
+                .issue(actor, &report.id, events::Reporter::Host);
             self.tree.report(
                 actor,
                 &report.id,
@@ -204,6 +206,7 @@ impl State {
                 project_id: item.project_id,
                 requested_model: Some(item.model),
                 actual_model: None,
+                preferences: None,
                 usage: None,
                 paused: false,
                 archived: false,
@@ -375,8 +378,8 @@ impl State {
                     .verify_completion(&self.tree, &self.projects, &target)?;
                 self.tree.deliver(actor, &target, id, &text)?;
             }
-            Action::Ask { text } => {
-                let q = self.tree.ask(actor, id, &text)?;
+            Action::Ask { text, choices } => {
+                let q = self.tree.ask_with_choices(actor, id, &text, choices)?;
                 return Ok(json!({"question_id":q.id,"status":q.status}));
             }
             Action::Reply {
@@ -420,6 +423,9 @@ impl State {
                 let message =
                     self.tree
                         .report(actor, id, &status, &text, evidence_id.as_deref())?;
+                if matches!(status.as_str(), "blocked" | "failed") {
+                    self.history.issue(actor, id, events::Reporter::Agent);
+                }
                 self.relay(actor, message)?;
             }
             Action::Wait {
@@ -474,6 +480,7 @@ impl State {
             .clone();
         let done = self.timing.complete(&actor)?;
         let message = if done.interrupted {
+            self.history.issue(&actor, &done.id, events::Reporter::Host);
             self.tree
                 .report(&actor, &done.id, "failed", &done.summary, None)?
         } else {
@@ -708,7 +715,8 @@ mod tests {
                     &child,
                     "again",
                     Action::Ask {
-                        text: "Another?".into()
+                        text: "Another?".into(),
+                        choices: vec![]
                     }
                 )
                 .is_err()

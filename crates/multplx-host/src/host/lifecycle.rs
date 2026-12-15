@@ -3,7 +3,7 @@
 use super::*;
 
 impl Host {
-    fn lifecycle_ready(&self, state: &State, target: &Target) -> Result<(), Fault> {
+    pub(super) fn lifecycle_ready(&self, state: &State, target: &Target) -> Result<(), Fault> {
         state.check(target)?;
         let parent = state.tree.parent(target)?;
         let lease = self.store.home_lease(&target.home_id).ok_or_else(|| {
