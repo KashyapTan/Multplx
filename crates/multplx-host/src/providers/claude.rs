@@ -523,7 +523,8 @@ impl Adapter {
             if let Some(sample) = identity.usage(&r["rate_limits"]) {
                 out.push(event(sample));
             } else if self.config.usage_only {
-                return Err(Error::Quota);
+                // No window sample does not mean the user reached a limit.
+                return Err(Error::Protocol);
             }
             self.phase = Phase::Finished;
             out.push(event(Event::Probed));

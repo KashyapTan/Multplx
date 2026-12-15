@@ -738,8 +738,32 @@ fn discovery_reports_effective_efforts_and_denies_unavailable_selection() {
 #[test]
 fn mcp_uses_approved_provider_call_and_preserves_separate_rpc_ids() {
     let mut c = config();
-    c.tools =
-        vec![json!({"name":"mx_inspect","description":"inspect","inputSchema":{"type":"object"}})];
+    for (role, name, args) in [
+        ("orchestrator", "mx_inspect", json!({})),
+        (
+            "orchestrator",
+            "mx_delegate",
+            json!({"items":[{"id":"review","name":"Review","role":"reviewer","text":"Review changes"}]}),
+        ),
+        (
+            "orchestrator",
+            "mx_send",
+            json!({"binding":"a".repeat(64),"text":"Report findings"}),
+        ),
+        (
+            "reviewer",
+            "mx_ask",
+            json!({"text":"Select a format","choices":["Text","Table"]}),
+        ),
+    ] {
+        c.role = role.into();
+        c.tools = multplx_host::tools::schemas(role);
+        approved_call(c.clone(), name, args);
+    }
+}
+
+fn approved_call(c: Config, name: &str, args: Value) {
+    let full = format!("mcp__multplx__{name}");
     let mut a = opened(c);
     let rpc = |key: &str, message: Value| json!({"type":"control_request","request_id":key,"request":{"subtype":"mcp_message","server_name":"multplx","message":message}});
     frame(&mut a,rpc("hello",json!({"id":0,"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":"2025-11-25"}}))).unwrap();
@@ -758,12 +782,16 @@ fn mcp_uses_approved_provider_call_and_preserves_separate_rpc_ids() {
     let turn = input["uuid"].as_str().unwrap();
     frame(&mut a, lifecycle(turn, "started")).unwrap();
     frame(&mut a,json!({"type":"system","subtype":"init","model":MODEL,"cwd":"/example",
-        "permissionMode":"default","tools":["mcp__multplx__mx_inspect"],
+        "permissionMode":"default","tools":[full],
         "mcp_servers":[{"name":"multplx","source":"sdk","status":"connected"}],"claude_code_version":"2.1.332",
         "capabilities":["interrupt_receipt_v1","msg_lifecycle_v1"]})).unwrap();
-    frame(&mut a,json!({"type":"assistant","message":{"id":"m","model":MODEL,
-        "content":[{"type":"tool_use","name":"mcp__multplx__mx_inspect","id":"tool_1","input":{}}]}})).unwrap();
-    let call = json!({"id":2,"jsonrpc":"2.0","method":"tools/call","params":{"name":"mx_inspect","arguments":{},"_meta":{"claudecode/toolUseId":"tool_1"}}});
+    frame(
+        &mut a,
+        json!({"type":"assistant","message":{"id":"m","model":MODEL,
+        "content":[{"type":"tool_use","name":full,"id":"tool_1","input":args}]}}),
+    )
+    .unwrap();
+    let call = json!({"id":2,"jsonrpc":"2.0","method":"tools/call","params":{"name":name,"arguments":args,"_meta":{"claudecode/toolUseId":"tool_1"}}});
     assert_eq!(
         frame(&mut a, rpc("unapproved", call.clone())),
         Err(Error::Policy)
@@ -771,7 +799,7 @@ fn mcp_uses_approved_provider_call_and_preserves_separate_rpc_ids() {
     frame(
         &mut a,
         json!({"type":"control_request","request_id":"approve","request":{"subtype":"can_use_tool",
-        "tool_name":"mcp__multplx__mx_inspect","tool_use_id":"tool_1","input":{}}}),
+        "tool_name":full,"tool_use_id":"tool_1","input":args}}),
     )
     .unwrap();
     a.handle(Input::Decide {
@@ -784,8 +812,8 @@ fn mcp_uses_approved_provider_call_and_preserves_separate_rpc_ids() {
         out,
         [Output::Event(Event::Call {
             id: "tool_1".into(),
-            name: "mx_inspect".into(),
-            args: json!({})
+            name: name.into(),
+            args
         })]
     );
     assert_eq!(frame(&mut a, rpc("replay", call)), Err(Error::Policy));
@@ -1056,4 +1084,32 @@ fn usage_refresh_is_account_bound_and_does_not_assert_spending_permission() {
     }) if Some(account)==c.account.as_ref())));
     assert!(matches!(out.last(), Some(Output::Event(Event::Probed))));
     assert_eq!(a.handle(start()), Err(Error::Busy));
+}
+
+#[test]
+fn personal_subscription_must_match_at_status_initialize_and_usage() {
+    for plan in ["pro", "max", "ultra"] {
+        let c = probe_config();
+        let mut a = new(&c).unwrap();
+        let mut account = status(&c.home);
+        account["subscriptionType"] = json!(plan);
+        a.status(0, account).unwrap();
+        a.handle(Input::Open).unwrap();
+        let mut r = init();
+        r["account"]["subscriptionType"] = json!(plan);
+        for (k, v) in [
+            ("init", r),
+            ("settings", settings(true)),
+            ("hooks", hooks()),
+        ] {
+            frame(&mut a, reply(k, v)).unwrap();
+        }
+        let mut u = usage();
+        u["subscription_type"] = json!(plan);
+        let out = frame(&mut a, reply("usage", u)).unwrap();
+        assert!(out.contains(&Output::Event(Event::AccountDisplay(format!(
+            "fi…@ex… · Claude · {plan}"
+        )))));
+        assert!(matches!(out.last(), Some(Output::Event(Event::Probed))));
+    }
 }

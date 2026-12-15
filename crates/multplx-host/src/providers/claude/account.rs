@@ -65,7 +65,7 @@ impl Identity {
         // Managed organizations can install server policy hooks before
         // initialize. Do not start a session under an unqualified plan.
         let plan = text(&v["subscriptionType"]).map_err(|_| Error::Billing)?;
-        if !matches!(plan, "pro" | "max") {
+        if !matches!(plan, "pro" | "max" | "ultra") {
             return Err(Error::Billing);
         }
         let email = text(&v["email"])?;
