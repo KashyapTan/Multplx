@@ -168,7 +168,10 @@ impl Adapter {
         // A saved thread can retain a prior profile, model and effort despite
         // launch defaults. Only the reviewed conversation may override those
         // settings. Never accept a caller-supplied path, cwd or history.
-        let mut params = json!({"threadId":self.session});
+        // The same complete history is verified in bounded pages before and
+        // after resume. Both supported releases otherwise repeat every turn
+        // in this one response, exceeding the pipe frame limit on long chats.
+        let mut params = json!({"threadId":self.session,"excludeTurns":true});
         if self.config.apply_preferences {
             params["permissions"] = json!(crate::providers::policy::profile(&self.config));
             params["model"] = json!(self.model);

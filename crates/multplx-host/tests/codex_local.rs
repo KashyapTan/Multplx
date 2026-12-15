@@ -229,10 +229,13 @@ fn exercise(cfg: &mut Config, port: u16) {
                             if cfg.apply_preferences {
                                 assert_eq!(
                                     v["params"],
-                                    json!({"threadId":cfg.resume,"permissions":"multplx-read-only","model":cfg.model,"config":{"model_reasoning_effort":cfg.effort}})
+                                    json!({"threadId":cfg.resume,"excludeTurns":true,"permissions":"multplx-read-only","model":cfg.model,"config":{"model_reasoning_effort":cfg.effort}})
                                 );
                             } else {
-                                assert_eq!(v["params"], json!({"threadId":cfg.resume}));
+                                assert_eq!(
+                                    v["params"],
+                                    json!({"threadId":cfg.resume,"excludeTurns":true})
+                                );
                             }
                             resumes += 1;
                         }

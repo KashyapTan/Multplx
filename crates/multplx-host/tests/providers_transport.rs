@@ -75,7 +75,7 @@ for line in sys.stdin:
         reply(data=[dict(id="turn-1",status="interrupted",itemsView="full",items=[dict(type="agentMessage",id="i",text="Hello 🌱")])],nextCursor=None)
     elif method in ("thread/start","thread/resume"):
         if method=="thread/resume":
-            assert not loaded and p=={"threadId":session}
+            assert not loaded and p=={"threadId":session,"excludeTurns":True}
             loaded=True
         else: assert p["cwd"]==cwd
         reply(thread=thread(),model="fixture",modelProvider="openai",cwd=cwd,runtimeWorkspaceRoots=[cwd],instructionSources=[],

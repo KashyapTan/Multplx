@@ -13,6 +13,9 @@ mod personal;
 #[path = "controlled/continuity.rs"]
 mod continuity;
 
+#[path = "controlled/history.rs"]
+mod history;
+
 #[path = "controlled/deferred.rs"]
 mod deferred;
 

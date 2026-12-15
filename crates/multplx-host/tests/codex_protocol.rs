@@ -557,7 +557,10 @@ fn inspect_before_resume_and_compare_full_history_after() {
         p.result(page.clone()).unwrap();
         assert_eq!(p.current()["params"]["cursor"], "next");
         p.until("thread/resume");
-        assert_eq!(p.current()["params"], json!({"threadId":"thread"}));
+        assert_eq!(
+            p.current()["params"],
+            json!({"threadId":"thread","excludeTurns":true})
+        );
         p.until("thread/turns/list");
         p.result(page).unwrap();
         let mut h = history();
