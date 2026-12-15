@@ -369,6 +369,10 @@
       "audience": "maintainer-verification"
     },
     {
+      "path": "docs/verification/cursor-agent-acp.md",
+      "audience": "maintainer-verification"
+    },
+    {
       "path": "docs/verification/codex-completion-wake.md",
       "audience": "maintainer-verification"
     },
