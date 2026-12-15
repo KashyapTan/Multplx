@@ -10,6 +10,7 @@ const SESSION: &str = "1d2d6934-b046-4cac-80a3-d734682c14bf";
 
 fn init() -> Value {
     json!({"claude_code_version":"2.1.332","current_permission_mode":"default","session_state":"idle",
+        "capabilities":["get_usage_detached_v1"],
         "account":{"apiProvider":"firstParty","tokenSource":"claude.ai","email":"fixture@example.invalid",
             "organization":"fixture","subscriptionType":"max"},
         "models":[{"value":"fixture","resolvedModel":MODEL,"supportedEffortLevels":["low","medium","high"]}]})
@@ -35,7 +36,7 @@ fn probe() -> Adapter {
     a
 }
 fn config() -> Config {
-    let out = frame(&mut probe(), reply("init", init())).unwrap();
+    let out = qualified_probe();
     let Output::Event(Event::Account(account)) = &out[0] else {
         panic!()
     };
@@ -61,15 +62,45 @@ fn opened(mut c: Config) -> Adapter {
     assert!(matches!(out.last(),Some(Output::Send(r)) if r["request"]["subtype"]=="get_settings"));
     a
 }
-fn settings() -> Value {
+fn settings(probe: bool) -> Value {
+    let ask = if probe {
+        vec!["mcp__multplx__*"]
+    } else {
+        vec!["Read", "Glob", "Grep", "mcp__multplx__*"]
+    };
+    let effective = json!({"permissions":{"ask":ask,"blockReadsOutsideWorkingDirectories":true,
+        "blockWritesOutsideWorkingDirectories":true},"disableAllHooks":true,
+        "autoMemoryEnabled":false,"disableClaudeAiConnectors":true});
     json!({"applied":{"model":MODEL,"effort":"high","outsideFileToolReadsBlocked":true,
-        "outsideFileToolWritesBlocked":true},"effective":{"permissions":{"ask":["Read","Glob","Grep","mcp__multplx__*"]}}})
+        "outsideFileToolWritesBlocked":true},"effective":effective,
+        "sources":[{"source":"flagSettings","settings":effective}]})
+}
+fn hooks() -> Value {
+    json!({"safeMode":{"managedHooksStillApply":false},"policy":{"allDisabled":true,"policyHookCount":0},"hooks":[],"events":[]})
+}
+fn usage() -> Value {
+    json!({"subscription_type":"max","rate_limits_available":true,"rate_limits":{"extra_usage":{"is_enabled":false}},"behaviors":null})
+}
+fn qualify(a: &mut Adapter, probe: bool) -> Vec<Output> {
+    let check = frame(a, reply("settings", settings(probe))).unwrap();
+    assert!(matches!(&check[..],[Output::Send(r)] if r["request"]["subtype"]=="get_hooks_listing"));
+    let next = frame(a, reply("hooks", hooks())).unwrap();
+    assert!(
+        matches!(&next[..],[Output::Send(r)] if r["request"]==json!({"subtype":"get_usage","skip_behaviors":true}))
+    );
+    frame(a, reply("usage", usage())).unwrap()
+}
+fn qualified_probe() -> Vec<Output> {
+    let mut a = probe();
+    let init = frame(&mut a, reply("init", init())).unwrap();
+    assert!(matches!(&init[..],[Output::Send(r)] if r["request"]["subtype"]=="get_settings"));
+    qualify(&mut a, true)
 }
 fn ready() -> Adapter {
     let mut a = opened(config());
-    let out = frame(&mut a, reply("settings", settings())).unwrap();
+    let out = qualify(&mut a, false);
     assert!(
-        matches!(&out[0],Output::Event(Event::Ready{session,model}) if session==SESSION && model==MODEL)
+        matches!(out.last(),Some(Output::Event(Event::Ready{session,model})) if session==SESSION && model==MODEL)
     );
     a
 }
@@ -127,10 +158,7 @@ fn fail_closed_on_updates_billing_and_account_changes() {
     let mut signed_out = init();
     signed_out["account"] = json!({"apiProvider":"firstParty","tokenSource":"none"});
     let mut a = probe();
-    assert_eq!(
-        frame(&mut a, reply("init", signed_out)).unwrap(),
-        [Output::Event(Event::SignedOut)]
-    );
+    assert_eq!(frame(&mut a, reply("init", signed_out)), Err(Error::Auth));
     assert_eq!(
         a.handle(Input::Login).unwrap(),
         [Output::Event(Event::Blocked(Error::Unsupported))]
@@ -153,7 +181,7 @@ fn fail_closed_on_updates_billing_and_account_changes() {
         ("effort", json!("low"), Error::Model),
         ("outsideFileToolReadsBlocked", json!(false), Error::Policy),
     ] {
-        let mut r = settings();
+        let mut r = settings(false);
         r["applied"][key] = value;
         assert_eq!(
             frame(&mut opened(config()), reply("settings", r)),
@@ -491,14 +519,20 @@ mod native {
                 });
                 let mut v: Value = serde_json::from_str(&line).unwrap();
                 eprintln!("CLI frame {} {}", v["type"], v["subtype"]);
-                // Only the fake API-key billing metadata is replaced. No CLI
-                // arguments, session, model, gates or turn evidence are faked.
+                // This loopback process has only a dummy key. Substitute the
+                // synthetic account and plan report, never the hook listing,
+                // settings, model, session, tool requests or lifecycle.
                 if v["response"]["request_id"] == "init" {
                     assert_eq!(
                         v["response"]["response"]["account"]["apiKeySource"],
                         "ANTHROPIC_API_KEY"
                     );
                     v["response"]["response"]["account"] = init()["account"].clone();
+                }
+                if v["response"]["request_id"] == "usage" {
+                    assert_eq!(v["response"]["response"]["rate_limits_available"], false);
+                    assert_eq!(v["response"]["response"]["behaviors"], Value::Null);
+                    v["response"]["response"] = usage();
                 }
                 if v["subtype"] == "init" {
                     assert_eq!(v["apiKeySource"], "ANTHROPIC_API_KEY");
@@ -512,6 +546,63 @@ mod native {
         assert_eq!(called, first);
         assert!(stop || final_seen);
         session
+    }
+
+    #[test]
+    #[ignore = "explicit MULTPLX_TEST_CLAUDE absolute path to isolated 2.1.332 macOS binary required"]
+    fn signed_out_no_prompt_probe_in_disposable_profile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        let marker = home.join(".claude.json");
+        let seed = br#"{"syntheticFixture":true}"#;
+        std::fs::write(&marker, seed).unwrap();
+        let executable = std::path::PathBuf::from(std::env::var("MULTPLX_TEST_CLAUDE").unwrap());
+        assert!(executable.is_absolute());
+        let mut a = new(&Config {
+            provider: "claude".into(),
+            version: "2.1.332".into(),
+            home: home.clone(),
+            probe: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let Output::Send(init) = a.handle(Input::Open).unwrap().remove(0) else {
+            panic!()
+        };
+        // --bare deliberately prevents a keychain lookup. This measures the
+        // signed-out path and profile writes, never real login availability.
+        let mut child = Command::new(executable)
+            .arg("--bare")
+            .args(a.args())
+            .env_clear()
+            .env("HOME", &home)
+            .envs(a.env())
+            .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+            .env("DISABLE_AUTOUPDATER", "1")
+            .env("ANTHROPIC_BASE_URL", "http://127.0.0.1:1")
+            .current_dir(&home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{init}").unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        let mut rejected = false;
+        for line in output.stdout.lines() {
+            let frame: Value = serde_json::from_str(&line.unwrap()).unwrap();
+            match a.handle(Input::Frame(frame)) {
+                Ok(events) => assert!(events.is_empty()),
+                Err(Error::Auth) => rejected = true,
+                _ => panic!("Unexpected response to signed-out check"),
+            }
+        }
+        assert!(rejected);
+        eprintln!(
+            "Synthetic profile changed after a no-prompt probe: {}",
+            std::fs::read(marker).unwrap() != seed
+        );
     }
 
     #[test]
@@ -621,7 +712,7 @@ fn provider_control_failure_and_held_messages_cannot_release_steer() {
 
 #[test]
 fn discovery_reports_effective_efforts_and_denies_unavailable_selection() {
-    let out = frame(&mut probe(), reply("init", init())).unwrap();
+    let out = qualified_probe();
     assert!(out.iter().any(|e|matches!(e,Output::Event(Event::Efforts{model,efforts}) if model==MODEL && efforts==&["low","medium","high"])));
     let mut c = config();
     c.effort = Some("max".into());
@@ -646,7 +737,7 @@ fn mcp_uses_approved_provider_call_and_preserves_separate_rpc_ids() {
         ),
     )
     .unwrap();
-    frame(&mut a, reply("settings", settings())).unwrap();
+    qualify(&mut a, false);
     let Output::Send(input) = a.handle(start()).unwrap().remove(0) else {
         panic!()
     };
@@ -707,4 +798,107 @@ fn mcp_uses_approved_provider_call_and_preserves_separate_rpc_ids() {
             ..
         })
     ));
+}
+
+#[test]
+fn existing_login_probe_requests_only_metadata_and_never_starts_a_turn() {
+    let mut config = config();
+    config.probe = true;
+    config.resume = None;
+    config.instructions = "Do not send this assignment".into();
+    config.tools = vec![json!({"name":"mx_inspect","inputSchema":{"type":"object"}})];
+    let mut a = new(&config).unwrap();
+    let args = a.args();
+    assert!(args.iter().any(|v| v == "--safe-mode"));
+    assert!(args.iter().any(|v| v == "--no-session-persistence"));
+    assert!(args.iter().any(|v| v == "--strict-mcp-config"));
+    assert!(args.windows(2).any(|v| v == ["--setting-sources", ""]));
+    assert!(args.windows(2).any(|v| v == ["--tools", ""]));
+    assert!(!args.iter().any(|v| matches!(
+        v.as_str(),
+        "--resume" | "--bare" | "login" | "logout" | "--session-id"
+    )));
+    let open = a.handle(Input::Open).unwrap();
+    assert!(
+        matches!(&open[..],[Output::Send(v)] if v["request"]==json!({"subtype":"initialize","sdkMcpServers":[]}))
+    );
+    let out = frame(&mut a, reply("init", init())).unwrap();
+    assert!(matches!(&out[..],[Output::Send(v)] if v["request"]["subtype"]=="get_settings"));
+    assert_eq!(a.handle(start()), Err(Error::Busy));
+    let out = qualify(&mut a, true);
+    assert!(matches!(out.last(), Some(Output::Event(Event::Probed))));
+    assert!(out.iter().all(|v| matches!(
+        v,
+        Output::Event(Event::Account(_) | Event::Probed | Event::Models(_) | Event::Efforts { .. })
+    )));
+    assert_eq!(a.handle(start()), Err(Error::Busy));
+    config.logout = true;
+    assert!(matches!(new(&config), Err(Error::Unsupported)));
+}
+
+#[test]
+fn reject_unverified_or_managed_hook_configuration_before_usage() {
+    let mut inherited = settings(false);
+    inherited["sources"][0]["source"] = json!("userSettings");
+    let mut helper = settings(false);
+    helper["effective"]["apiKeyHelper"] = json!("untrusted");
+    let mut memory = settings(false);
+    memory["effective"]["autoMemoryEnabled"] = json!(true);
+    for v in [inherited, helper, memory] {
+        let mut a = opened(config());
+        assert_eq!(frame(&mut a, reply("settings", v)), Err(Error::Policy));
+        assert_eq!(a.handle(start()), Err(Error::Busy));
+    }
+    for (key, value) in [
+        ("safeMode", json!({"managedHooksStillApply":true})),
+        ("safeMode", Value::Null),
+        ("policy", json!({"allDisabled":true,"policyHookCount":1})),
+        ("policy", json!({"allDisabled":false,"policyHookCount":0})),
+        ("hooks", json!([{}])),
+        ("events", json!([{}])),
+    ] {
+        let mut a = opened(config());
+        frame(&mut a, reply("settings", settings(false))).unwrap();
+        let mut v = hooks();
+        v[key] = value;
+        assert_eq!(frame(&mut a, reply("hooks", v)), Err(Error::Policy));
+        assert_eq!(a.handle(start()), Err(Error::Busy));
+    }
+}
+
+#[test]
+fn unknown_or_paid_usage_never_yields_account_or_ready() {
+    for (key, value) in [
+        ("subscription_type", json!("pro")),
+        ("subscription_type", Value::Null),
+        ("rate_limits_available", json!(false)),
+        ("rate_limits", json!({})),
+        ("rate_limits", json!({"extra_usage":null})),
+        ("rate_limits", json!({"extra_usage":{"is_enabled":true}})),
+        ("rate_limits", json!({"extra_usage":{"is_enabled":"false"}})),
+        ("behaviors", json!({"other_sessions":42})),
+    ] {
+        for probe in [false, true] {
+            let mut c = config();
+            c.probe = probe;
+            if probe {
+                c.resume = None;
+            }
+            let mut a = new(&c).unwrap();
+            a.handle(Input::Open).unwrap();
+            for (k, v) in [
+                ("init", init()),
+                ("settings", settings(probe)),
+                ("hooks", hooks()),
+            ] {
+                let out = frame(&mut a, reply(k, v)).unwrap();
+                assert!(matches!(&out[..], [Output::Send(_)]));
+            }
+            let mut r = usage();
+            r[key] = value.clone();
+            assert_eq!(frame(&mut a, reply("usage", r)), Err(Error::Billing));
+            assert_eq!(frame(&mut a, reply("usage", usage())), Err(Error::Stale));
+            assert_eq!(a.handle(start()), Err(Error::Busy));
+        }
+    }
 }

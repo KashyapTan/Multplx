@@ -1,5 +1,7 @@
 //! One guarded Claude Code process per turn. Only the host may queue work.
 //! The registry gates real deployments separately from protocol qualification.
+//! Only a provider-owned sign-in in the designated private profile is eligible.
+//! Even a no-prompt CLI can write profile files. Never point this at an external home.
 use super::common::*;
 use crate::tools::Mcp;
 use serde_json::{Value, json};
@@ -17,6 +19,8 @@ enum Phase {
     New,
     Initializing,
     Checking,
+    Hooks,
+    Usage,
     Ready,
     Sent,
     Running,
@@ -29,6 +33,8 @@ pub struct Adapter {
     phase: Phase,
     session: String,
     model: String,
+    subscription: String,
+    discovery: Vec<Output>,
     turn: String,
     seen: HashSet<String>,
     interrupt: Option<String>,
@@ -103,7 +109,12 @@ fn event(e: Event) -> Output {
 
 pub fn new(config: &Config) -> Result<Adapter, Error> {
     // Changes to the binary require requalification of the lifecycle wire contract.
-    if config.provider != "claude" || config.version != "2.1.332" || config.bridge.is_some() {
+    if config.provider != "claude"
+        || config.version != "2.1.332"
+        || config.bridge.is_some()
+        || config.logout
+        || config.usage_only
+    {
         return Err(Error::Unsupported);
     }
     if config.probe && config.resume.is_some() {
@@ -139,13 +150,9 @@ pub fn new(config: &Config) -> Result<Adapter, Error> {
 impl AdapterProtocol for Adapter {
     fn args(&self) -> Vec<String> {
         let file_tools = self.file_tools().join(",");
-        let settings = json!({"permissions":{
-            "ask": self.required_asks(),
-            "blockReadsOutsideWorkingDirectories":true,
-            "blockWritesOutsideWorkingDirectories":true
-        }})
-        .to_string();
+        let settings = self.launch_settings().to_string();
         let mut args = vec![
+            "--safe-mode",
             "-p",
             "--input-format",
             "stream-json",
@@ -200,16 +207,15 @@ impl AdapterProtocol for Adapter {
         match input {
             Input::Open if self.phase == Phase::New => {
                 self.phase = Phase::Initializing;
-                let servers: Vec<&str> = if !self.config.probe && !self.config.tools.is_empty() {
-                    vec!["multplx"]
-                } else {
-                    vec![]
-                };
-                Ok(vec![rpc(
-                    "init",
-                    json!({"subtype":"initialize","sdkMcpServers":servers,
-                    "appendSystemPrompt":self.config.instructions}),
-                )])
+                // A probe carries no project prompt, tool definitions or session to resume.
+                let mut init = json!({"subtype":"initialize","sdkMcpServers":[]});
+                if !self.config.probe {
+                    if !self.config.tools.is_empty() {
+                        init["sdkMcpServers"] = json!(["multplx"]);
+                    }
+                    init["appendSystemPrompt"] = json!(self.config.instructions);
+                }
+                Ok(vec![rpc("init", init)])
             }
             Input::Login | Input::CancelLogin => {
                 Ok(vec![event(Event::Blocked(Error::Unsupported))])
@@ -260,7 +266,17 @@ impl AdapterProtocol for Adapter {
             Input::Decide { id, allow } => self.decision(id, allow),
             Input::ToolResult { id, result, error } => self.tool_result(id, result, error),
             Input::Frame(frame) if !matches!(self.phase, Phase::New | Phase::Finished) => {
-                self.frame(frame)
+                let result = self.frame(frame);
+                if result.is_err()
+                    && matches!(
+                        self.phase,
+                        Phase::Initializing | Phase::Checking | Phase::Hooks | Phase::Usage
+                    )
+                {
+                    self.discovery.clear();
+                    self.phase = Phase::Finished;
+                }
+                result
             }
             _ => Err(Error::Stale),
         }
@@ -268,6 +284,19 @@ impl AdapterProtocol for Adapter {
 }
 
 impl Adapter {
+    fn launch_settings(&self) -> Value {
+        json!({
+            "autoMemoryEnabled":false,
+            "disableAllHooks":true,
+            "disableClaudeAiConnectors":true,
+            "permissions":{
+                "ask": self.required_asks(),
+                "blockReadsOutsideWorkingDirectories":true,
+                "blockWritesOutsideWorkingDirectories":true
+            }
+        })
+    }
+
     fn file_tools(&self) -> &'static [&'static str] {
         if self.config.probe {
             &[]
@@ -317,12 +346,20 @@ impl Adapter {
         {
             return Err(Error::Billing);
         }
-        if account["tokenSource"] == "none" {
-            return Ok(vec![event(Event::SignedOut)]);
-        }
         // The CLI owns sign-in. Never infer the account from a directory, token or model list.
         if account["tokenSource"] != "claude.ai" {
             return Err(Error::Auth);
+        }
+        // SignedOut would ask the host to begin a login. This adapter never
+        // starts login, logout or a fallback authentication flow.
+        self.subscription = token(&account["subscriptionType"])
+            .map_err(|_| Error::Auth)?
+            .to_owned();
+        if !matches!(
+            self.subscription.as_str(),
+            "pro" | "max" | "team" | "enterprise" | "ultra"
+        ) {
+            return Err(Error::Billing);
         }
         let mut h = Sha256::new();
         h.update(b"claude\0firstParty\0claude.ai");
@@ -380,47 +417,83 @@ impl Adapter {
         if models.is_empty() || (!self.config.probe && !models.contains(&self.model)) {
             return Err(Error::Model);
         }
-        let mut out = vec![event(Event::Account(binding)), event(Event::Models(models))];
-        out.extend(levels);
-        if self.config.probe {
-            self.phase = Phase::Finished;
-            out.push(event(Event::Probed));
-        } else {
-            self.phase = Phase::Checking;
-            out.push(rpc("settings", json!({"subtype":"get_settings"})));
+        if !r["capabilities"]
+            .as_array()
+            .is_some_and(|values| values.iter().any(|v| v == "get_usage_detached_v1"))
+        {
+            return Err(Error::Unsupported);
         }
-        Ok(out)
+        // Defer all account and model publication until the same process has
+        // proved the effective policy and subscription state.
+        self.discovery = vec![event(Event::Account(binding)), event(Event::Models(models))];
+        self.discovery.extend(levels);
+        self.phase = Phase::Checking;
+        Ok(vec![rpc("settings", json!({"subtype":"get_settings"}))])
     }
 
     fn settings(&mut self, r: &Value) -> Reply {
         let applied = &r["applied"];
-        if applied["model"] != self.model
-            || self
-                .config
-                .effort
-                .as_ref()
-                .is_some_and(|e| applied["effort"] != *e)
+        if !self.config.probe
+            && (applied["model"] != self.model
+                || self
+                    .config
+                    .effort
+                    .as_ref()
+                    .is_some_and(|e| applied["effort"] != *e))
         {
             return Err(Error::Model);
         }
-        let permissions = &r["effective"]["permissions"];
-        let ask = permissions["ask"].as_array().ok_or(Error::Policy)?;
+        let expected = self.launch_settings();
         if applied["outsideFileToolReadsBlocked"] != true
             || applied["outsideFileToolWritesBlocked"] != true
-            || !self
-                .required_asks()
-                .iter()
-                .all(|key| ask.iter().any(|v| v == key))
-            || permissions["additionalDirectories"]
-                .as_array()
-                .is_some_and(|dirs| !dirs.is_empty())
+            || r["effective"] != expected
+            || r["sources"] != json!([{"source":"flagSettings","settings":expected}])
         {
             return Err(Error::Policy);
         }
-        self.phase = Phase::Ready;
-        Ok(vec![event(Event::Ready {
-            session: self.session.clone(),
-            model: self.model.clone(),
-        })])
+        self.phase = Phase::Hooks;
+        Ok(vec![rpc("hooks", json!({"subtype":"get_hooks_listing"}))])
+    }
+
+    fn hooks(&mut self, r: &Value) -> Reply {
+        // Safe mode alone does not rule out managed hooks or forced plugins.
+        if r["safeMode"]["managedHooksStillApply"] != false
+            || r["policy"]["allDisabled"] != true
+            || r["policy"]["policyHookCount"] != 0
+            || r["hooks"] != json!([])
+            || r["events"] != json!([])
+        {
+            return Err(Error::Policy);
+        }
+        self.phase = Phase::Usage;
+        // Without skip_behaviors, the CLI scans other recent transcripts.
+        Ok(vec![rpc(
+            "usage",
+            json!({"subtype":"get_usage","skip_behaviors":true}),
+        )])
+    }
+
+    fn usage(&mut self, r: &Value) -> Reply {
+        // This observation cannot enforce a spending limit. The release gate
+        // remains closed until Anthropic qualifies the actual account route.
+        if r["subscription_type"] != self.subscription
+            || r["rate_limits_available"] != true
+            || r["rate_limits"]["extra_usage"]["is_enabled"] != false
+            || r.get("behaviors") != Some(&Value::Null)
+        {
+            return Err(Error::Billing);
+        }
+        let mut out = std::mem::take(&mut self.discovery);
+        if self.config.probe {
+            self.phase = Phase::Finished;
+            out.push(event(Event::Probed));
+        } else {
+            self.phase = Phase::Ready;
+            out.push(event(Event::Ready {
+                session: self.session.clone(),
+                model: self.model.clone(),
+            }));
+        }
+        Ok(out)
     }
 }
