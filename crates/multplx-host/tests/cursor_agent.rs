@@ -86,6 +86,9 @@ fn session(c: &Config) -> (cursor::Adapter, Vec<Output>) {
     (a, r)
 }
 fn running(c: &Config) -> cursor::Adapter {
+    running_in(c, "saved")
+}
+fn running_in(c: &Config, session_id: &str) -> cursor::Adapter {
     let (mut a, r) = session(c);
     let session = send(&r);
     assert_eq!(session["method"], "session/new");
@@ -94,10 +97,12 @@ fn running(c: &Config) -> cursor::Adapter {
         usize::from(!c.tools.is_empty())
     );
     let mode = if c.writable { "agent" } else { "ask" };
-    let r = a
-        .handle(reply(3, options(mode, "composer", "low")))
-        .unwrap();
-    assert!(matches!(r.last(),Some(Output::Event(Event::Ready{session,..})) if session=="saved"));
+    let mut opened = options(mode, "composer", "low");
+    opened["sessionId"] = json!(session_id);
+    let r = a.handle(reply(3, opened)).unwrap();
+    assert!(
+        matches!(r.last(),Some(Output::Event(Event::Ready{session,..})) if session==session_id)
+    );
     let r = a
         .handle(Input::Start {
             id: "prompt".into(),
@@ -395,17 +400,35 @@ fn decision_only_requests_and_mode_drift_are_fenced() {
 
 #[test]
 fn extensions_do_not_open_other_sessions_or_grant_native_authority() {
-    let mut a = running(&config());
-    let ext = |rpc, session| {
-        Input::Frame(
-            json!({"jsonrpc":"2.0","method":"cursor/task","id":rpc,"params":{
-        "sessionId":session,"toolCallId":"observed","description":"private metadata","prompt":"sensitive"}}),
-        )
-    };
-    let stale = a.handle(ext(1, "elsewhere")).unwrap();
-    assert_eq!(send(&stale)["result"]["outcome"]["outcome"], "cancelled");
-    let observed = a.handle(ext(2, "saved")).unwrap();
-    assert!(
-        matches!(&observed[..],[Output::Event(Event::Started{..}), Output::Event(Event::Progress(label)), Output::Send(_)] if label=="Cursor task · observed")
-    );
+    for (method, expected) in [
+        ("cursor/task", "Cursor task · observed"),
+        ("cursor/update_todos", "Cursor plan · observed"),
+        ("cursor/generate_image", "Cursor image · observed"),
+    ] {
+        let mut a = running(&config());
+        let ext = |rpc, session| {
+            Input::Frame(json!({
+                "jsonrpc":"2.0","method":method,"id":rpc,"params":{
+                    "sessionId":session,"toolCallId":"observed",
+                    "description":"private metadata","prompt":"sensitive"
+                }
+            }))
+        };
+        let stale = a.handle(ext(1, "elsewhere")).unwrap();
+        assert_eq!(send(&stale)["result"]["outcome"]["outcome"], "cancelled");
+        let observed = a.handle(ext(2, "saved")).unwrap();
+        assert_eq!(
+            observed,
+            vec![
+                Output::Event(Event::Started {
+                    turn: "prompt".into()
+                }),
+                Output::Event(Event::Progress(expected.into())),
+                Output::Send(json!({"jsonrpc":"2.0","id":2,"result":{}})),
+            ]
+        );
+    }
 }
+
+#[path = "cursor_agent/questions.rs"]
+mod questions;
