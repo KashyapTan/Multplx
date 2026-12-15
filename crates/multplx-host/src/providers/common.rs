@@ -30,6 +30,13 @@ pub struct Config {
     /// Only CODEX_HOME may use the selected CLI profile. HOME and startup
     /// cwd remain private to this workspace.
     pub codex_home: Option<PathBuf>,
+    /// Registry-verified existing native profile. The hash binds the
+    /// selection, not the user's login or permission to start a turn.
+    pub existing_native: Option<String>,
+    pub claude_home: Option<PathBuf>,
+    pub cursor_home: Option<PathBuf>,
+    /// Driver-issued MCP launch configuration, never accepted from callers.
+    pub cursor_mcp: Option<Value>,
     pub role: String,
     pub instructions: String,
     pub account: Option<String>, // expected opaque binding (provider/account hash)
@@ -187,9 +194,17 @@ pub enum Error {
 
 pub trait AdapterProtocol: Send {
     fn args(&self) -> Vec<String>;
+    /// Optional local account identity check, owned by the same guarded
+    /// driver. No prompts, credentials or sign-in actions in this probe.
+    fn status_args(&self) -> Option<Vec<String>> {
+        None
+    }
+    fn status(&mut self, _code: i32, _value: Value) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
     fn env(&self) -> Vec<(String, String)> {
         vec![]
-    } // provider home ONLY, driver clears inherited env and sets HOME to Config.home
+    } // Only allowlisted provider-specific settings. Never inherit the caller environment.
     fn handle(&mut self, input: Input) -> Result<Vec<Output>, Error>;
 }
 

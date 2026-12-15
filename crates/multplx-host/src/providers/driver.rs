@@ -41,6 +41,12 @@ pub(super) fn command(config: &Config, adapter: &dyn AdapterProtocol) -> Result<
     if config.resume.is_some() && config.account.is_none() {
         return Err(Error::Resume);
     }
+    if config.existing_codex.is_some() || config.codex_home.is_some() {
+        if config.provider != "codex" || config.logout {
+            return Err(Error::Policy);
+        }
+        super::Registry::check_cli_launch(config)?;
+    }
     let mut cmd = Command::new(&config.executable);
     // Codex receives cwd via the thread protocol. Do not load a project
     // config as part of provider discovery or sign-in.
@@ -54,12 +60,15 @@ pub(super) fn command(config: &Config, adapter: &dyn AdapterProtocol) -> Result<
         .env_clear()
         .env("HOME", &config.home);
     for (key, value) in adapter.env() {
-        let expected = match config.provider.as_str() {
-            "codex" => "CODEX_HOME",
-            "claude" => "CLAUDE_CONFIG_DIR",
+        let (expected, dir) = match config.provider.as_str() {
+            "codex" => (
+                "CODEX_HOME",
+                config.codex_home.as_ref().unwrap_or(&config.home),
+            ),
+            "claude" => ("CLAUDE_CONFIG_DIR", &config.home),
             _ => return Err(Error::Policy),
         };
-        if key != expected || Path::new(&value) != config.home {
+        if key != expected || Path::new(&value) != dir {
             return Err(Error::Policy);
         }
         cmd.env(key, value);
