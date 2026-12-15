@@ -12,7 +12,7 @@ struct ChatSessionControls: View {
         if agent.state == "uncertain" { return agent.reason ?? "Turn unverified. Pending messages are held." }
         if agent.state == "stopping" { return "Waiting for confirmation that this turn stopped." }
         if agent.paused { return agent.reason ?? "Queue paused" }
-        if !controller.isReady || !writable || agent.archived { return "Read-only conversation" }
+        if !controller.hasLiveSnapshot || !writable || agent.archived { return "Read-only conversation" }
         return agent.reason
     }
 

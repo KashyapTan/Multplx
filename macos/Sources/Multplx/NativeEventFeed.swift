@@ -186,6 +186,9 @@ private struct EventMark: Encodable, Sendable {
         operation = token
         isLoading = true
         defer { if operation == token { isLoading = false } }
+        // A pending invalidation schedules another read through follow().
+        // Do not replace a valid page with a stale-target error between reads.
+        if let host, following, before == nil, sameScope, host.hasLiveSnapshot, !host.isReady { return }
         guard let host, host.isReady, let snapshot = host.snapshot, let subject = target ?? snapshot.main?.target else {
             problem = host?.problem ?? .stale
             return
@@ -210,6 +213,9 @@ private struct EventMark: Encodable, Sendable {
             // reaches Swift. Catch up once. Never mix pages from two cursors.
             if page.cursor > (host.snapshot?.cursor ?? 0) { await host.refresh() }
             guard operation == token else { return }
+            if following, before == nil, sameScope, host.hasLiveSnapshot, let current = host.snapshot,
+               page.cursor >= snapshot.cursor, page.cursor <= current.cursor,
+               current.cursor > page.cursor || !host.isReady { return }
             guard host.isReady, let current = host.snapshot, current.cursor == page.cursor,
                   current.ownerID == page.ownerID, current.homeID == page.homeID,
                   current.agents.contains(where: { $0.target == subject }),

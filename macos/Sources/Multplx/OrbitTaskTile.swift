@@ -112,7 +112,7 @@ struct OrbitTaskTile: View {
     }
 
     private func tile(_ layout: TaskTilePlacement, base: TaskTilePlacement, area: TaskTileArea) -> some View {
-        let stale = workspace.store.isStale || snapshot.freshness.partial
+        let stale = !workspace.store.hasLiveProjection || snapshot.freshness.partial
         let rows = snapshot.active + snapshot.tasks.filter(\.isHistory)
         let compact = layout.width < 144 || layout.height < 96
         let font = max(11, min(17, layout.width / 16, layout.height / 12))

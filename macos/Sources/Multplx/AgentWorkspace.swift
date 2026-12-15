@@ -21,7 +21,7 @@ struct AgentWorkspace<Details: View>: View {
     private var agent: NativeAgent { scope.agent }
     private var feed: NativeEventFeed { host.events(for: scope.target) }
     private var current: Bool { scope.matches(host.snapshot) && host.home.path == scope.snapshot.home }
-    private var writable: Bool { current && !scope.readOnly && host.isReady }
+    private var writable: Bool { current && !scope.readOnly && host.hasLiveSnapshot }
     private var canControl: Bool { writable && scope.canControlConversation(in: host.snapshot) }
     private var editing: Bool {
         guard tab == .transcript, !inspecting, canControl else { return false }
@@ -40,7 +40,7 @@ struct AgentWorkspace<Details: View>: View {
             Divider()
             if scope.changed {
                 if let recovered = controller.displayedAgent(for: scope.target),
-                   recovered.target.isRecovery(of: scope.target), host.isReady {
+                   recovered.target.isRecovery(of: scope.target), host.hasLiveSnapshot {
                     Button("Open recovered conversation") {
                         _ = workspace.showAgent(recovered.target)
                     }
@@ -188,7 +188,7 @@ struct AgentWorkspace<Details: View>: View {
         switch tab {
         case .task:
             let progress = rows.first { $0.kind == "progress" && $0.target == scope.target && !$0.text.isEmpty }
-            AgentWorkspaceTask(workspace: workspace, scope: scope, task: task, progress: progress, writable: writable,
+            AgentWorkspaceTask(workspace: workspace, scope: scope, task: task, progress: progress, writable: writable && host.isReady,
                                openTask: openTask, showDetails: { inspecting = true })
         case .files:
             AgentWorkspaceFiles(scope: scope, writable: writable, open: { artifact = $0 })
@@ -210,7 +210,7 @@ struct AgentWorkspace<Details: View>: View {
             }
         case .transcript: EmptyView()
         }
-        if feed.isLoading { ProgressView().controlSize(.small) }
+        if !feed.hasPage && feed.isLoading { ProgressView().controlSize(.small) }
     }
 
     private func notice(_ value: String) -> some View {

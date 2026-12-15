@@ -190,7 +190,7 @@ struct NativeChatConversation: View {
                         .disabled(!controller.isReady || !writable)
                         .chatConversationColumn().padding(.vertical, 10)
                 }
-                if writable, controller.isReady, let expiry = controller.usageDeniedUntil(agent) {
+                if writable, controller.hasLiveSnapshot, let expiry = controller.usageDeniedUntil(agent) {
                     UsageDenialNotice(expiry: expiry, connections: connections ?? workspace?.providerConnections,
                                       refresh: controller.refresh)
                         .chatConversationColumn().padding(.bottom, 8)
@@ -236,16 +236,16 @@ struct NativeChatConversation: View {
                         .frame(maxWidth: .infinity)
                     }
                     ChatMessageRows(messages: messages, assistant: agent.name, lazyHistorySpacing: 20) { message in
-                        if writable && controller.canSend(agent) {
+                        if writable && controller.canDisplaySend(agent) {
                             ChatMessageActions(message: message, unavailable: ChatReplay.unavailableReason(for: message)) {
                                 try await controller.replay($0, to: agent.target)
-                            }
+                            }.disabled(!controller.isReady)
                         }
                     }
                     if let workspace { CompanionGitHubCards(workspace: workspace, agent: agent) }
                     ForEach(questions, id: \.chatIdentity) { question in
                         ChatPromptView(question: question, agent: agent, controller: controller)
-                            .disabled(!writable && question.status != "uncertain")
+                            .disabled((!writable || !controller.isReady) && question.status != "uncertain")
                     }
                 }
                 .chatConversationColumn()

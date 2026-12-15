@@ -12,7 +12,8 @@ import Observation
 
     var error: String? { projectionError ?? host?.problem?.message }
     var isStale: Bool { projectionError != nil || host?.isReady == false }
-    var showsStaleWarning: Bool { isStale && snapshot != nil }
+    var hasLiveProjection: Bool { projectionError == nil && host?.hasLiveSnapshot != false }
+    var showsStaleWarning: Bool { !hasLiveProjection && snapshot != nil }
     var observationAge: TimeInterval? { snapshot?.generatedAt.map { max(0, -$0.timeIntervalSinceNow) } }
 
     init(preview: Bool = false, host: NativeHostStore? = nil) {

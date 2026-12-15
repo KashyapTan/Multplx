@@ -189,7 +189,11 @@ extension NativeAgent {
     }
 
     func canSend(_ agent: NativeAgent) -> Bool {
-        canManageQueue(agent.target) && !agent.paused && providerReady(agent) && usageDeniedUntil(agent) == nil
+        isReady && canDisplaySend(agent)
+    }
+
+    func canDisplaySend(_ agent: NativeAgent) -> Bool {
+        canDisplayQueue(agent.target) && !agent.paused && providerReady(agent) && usageDeniedUntil(agent) == nil
             && ["idle", "starting", "busy", "blocked", "completed", "queued", "waiting"].contains(agent.state)
     }
 

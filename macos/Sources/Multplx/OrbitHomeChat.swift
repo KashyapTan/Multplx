@@ -19,8 +19,8 @@ struct OrbitHomeChat: View {
     var body: some View {
         let main = controller.main
         let writable = main.map {
-            !workspace.demo && !workspace.store.isStale && snapshot.primary?.nativeTarget == $0.target
-                && controller.isReady && !$0.archived
+            !workspace.demo && workspace.store.hasLiveProjection && snapshot.primary?.nativeTarget == $0.target
+                && controller.hasLiveSnapshot && !$0.archived
         } ?? false
         VStack(spacing: 8) {
             if let main {
@@ -88,10 +88,10 @@ struct OrbitHomeChat: View {
         VStack(alignment: .leading, spacing: 3) {
             ForEach(ChatMessageGroup.rows(messages)) { group in
                 ChatMessageView(group: group, assistant: main.name, openConversation: workspace.showPrimaryChat) {
-                    if writable && controller.canSend(main) {
+                    if writable && controller.canDisplaySend(main) {
                         ChatMessageActions(message: group.first, unavailable: ChatReplay.unavailableReason(for: group.first)) {
                             try await controller.replay($0, to: main.target)
-                        }
+                        }.disabled(!controller.isReady)
                     }
                 }
             }

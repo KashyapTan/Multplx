@@ -19,7 +19,7 @@ struct AgentWorkspaceEvents: View {
         case .results: results
         default: activity
         }
-        if feed.hasMore {
+        if feed.hasEarlierPage {
             Button("Load earlier events") { Task { await feed.loadMore() } }
                 .disabled(feed.isLoading || !feed.isCurrent || scope.changed)
                 .accessibilityIdentifier("agent-load-earlier")
@@ -89,7 +89,7 @@ struct AgentWorkspaceEvents: View {
             VStack(alignment: .leading, spacing: 9) {
                 header(row)
                 if !row.text.isEmpty { AgentDisclosure(text: row.text, subject: "event") }
-                if feed.question(for: row)?.target == scope.target, writable {
+                if feed.displayedQuestion(for: row)?.target == scope.target, writable {
                     Button("Review decision", action: showDecision)
                 } else if row.category == "update", row.target == scope.target, !row.acknowledged {
                     AgentWorkspaceMarker(feed: feed, event: row).disabled(!writable || !feed.isCurrent)
@@ -112,8 +112,8 @@ struct AgentWorkspaceEvents: View {
     }
 
     @ViewBuilder private func empty(_ title: String) -> some View {
-        if !feed.isLoading && feed.problem == nil {
-            Text(feed.isCurrent ? title : "Event history unavailable.").foregroundStyle(AstraStyle.muted)
+        if feed.problem == nil && (feed.hasPage || !feed.isLoading) {
+            Text(feed.hasPage && host.hasLiveSnapshot ? title : "Event history unavailable.").foregroundStyle(AstraStyle.muted)
         }
     }
 }

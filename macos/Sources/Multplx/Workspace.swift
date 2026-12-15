@@ -677,7 +677,7 @@ struct OrbitSheet: View {
                 let model = GraphModel(snapshot)
                 AgentModal(selection: selection, current: model.byID[selection.node.id],
                            model: model, snapshot: snapshot, readOnly: workspace.demo,
-                           stale: workspace.store.isStale, submissions: workspace.submissions,
+                           stale: !workspace.store.hasLiveProjection, submissions: workspace.submissions,
                            send: workspace.send, answer: workspace.answer,
                            focus: { workspace.centerAgent(selection.node.id) }, openTask: workspace.showTask)
             } else { unavailable() }
