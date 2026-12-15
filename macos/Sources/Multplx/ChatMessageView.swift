@@ -67,8 +67,15 @@ struct ChatMessageView<Actions: View>: View {
     private var details: Bool { active.wrappedValue == message.id }
     private var size: CGFloat { max(12, textSize - (compact ? 4 : 3)) }
 
+    // SwiftUI merges a single child into its accessibility container.
+    // Labeling that container with the speaker erases the reply button's
+    // own label, making consecutive replies indistinguishable in VoiceOver.
+    private var standaloneReply: Bool {
+        !isUser && (compact || (group.activity == nil && message.attachments.isEmpty && !message.needsAttention))
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 0 : 5) {
+        let row = VStack(alignment: .leading, spacing: compact ? 0 : 5) {
             if isUser {
                 ChatPromptLayout { prompt }
             } else {
@@ -76,9 +83,17 @@ struct ChatMessageView<Actions: View>: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(isUser ? "You" : assistant)
-        .accessibilityIdentifier(isUser ? "chat-message-user" : "chat-message-assistant")
+
+        return Group {
+            if standaloneReply {
+                row
+            } else {
+                row
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel(isUser ? "You" : assistant)
+                    .accessibilityIdentifier(isUser ? "chat-message-user" : "chat-message-assistant")
+            }
+        }
         .background { Color.clear.preference(key: ChatRowInteraction.self, value: expanded || details) }
         .onDisappear { if details { active.wrappedValue = nil } }
     }
@@ -191,9 +206,10 @@ struct ChatMessageView<Actions: View>: View {
             .accessibilityAction { toggle() }
             .accessibilityLabel(Text(verbatim: message.text.isEmpty ? message.promptPreview : message.text))
             .accessibilityValue(details ? "Expanded" : "Collapsed")
-            .accessibilityHint("Show or hide message details and actions")
             .accessibilityIdentifier("chat-message-details")
             .help(details ? "Hide message details" : "Show message details and actions")
+            .accessibilityHint(isUser ? "Show or hide message details and actions"
+                : "Reply from \(assistant). Show or hide message details and actions")
             .anchorPreference(key: ChatTrayAnchor.self, value: .bounds) { bounds in
                 details ? .init(id: message.id, bounds: bounds, trailing: isUser, body: AnyView(panel)) : nil
             }
