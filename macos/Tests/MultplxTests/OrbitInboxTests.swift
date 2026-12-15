@@ -160,6 +160,13 @@ struct OrbitInboxTests {
         return workspace
     }
 
+    @Test func inboxSummaryUsesTheCountOfEachCategory() {
+        #expect(NativeEventCounts(questions: 1, approvals: 1, results: 1).inboxSummary ==
+            "1 open question, 1 approval, 1 unread result")
+        #expect(NativeEventCounts(questions: 0, approvals: 2, results: 3).inboxSummary ==
+            "0 open questions, 2 approvals, 3 unread results")
+    }
+
     @Test func categoriesKeepOriginalsDistinctAndPrioritizeCurrentWork() throws {
         let settled = Peer.event("question", id: "settled", status: "answered")
         let activity = Peer.event("activity", id: "meta", kind: "evidence")

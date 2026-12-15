@@ -1,5 +1,14 @@
 import SwiftUI
 
+extension NativeEventCounts {
+    var inboxSummary: String {
+        let q = questions == 1 ? "1 open question" : "\(questions) open questions"
+        let a = approvals == 1 ? "1 approval" : "\(approvals) approvals"
+        let r = results == 1 ? "1 unread result" : "\(results) unread results"
+        return [q, a, r].joined(separator: ", ")
+    }
+}
+
 struct OrbitInboxButton: View {
     let workspace: Workspace
     @State private var hovering = false
@@ -7,7 +16,7 @@ struct OrbitInboxButton: View {
     var body: some View {
         let counts = workspace.host.events.counts
         let summary = workspace.host.hasLiveSnapshot
-            ? "\(counts.questions) open questions, \(counts.approvals) approvals, \(counts.results) unread results"
+            ? counts.inboxSummary
             : "Reconnect to check activity"
         Button {
             workspace.inbox.routeKey = nil

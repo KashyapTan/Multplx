@@ -24,6 +24,7 @@ enum ChatFailure: LocalizedError {
 }
 
 extension NativeAgent {
+    var isFailedWorker: Bool { target.taskID != "main" && state == "failed" }
     var isWorking: Bool { ["starting", "busy"].contains(state) }
     var canInterrupt: Bool { isWorking || (state == "blocked" && target.turnID != nil) }
     var canResumeQueue: Bool {
@@ -186,6 +187,13 @@ extension NativeAgent {
             try self.drafts.preserveAfterRecovery(from: target, to: current.target)
             return receipt
         }
+    }
+
+    func showsComposer(for agent: NativeAgent) -> Bool {
+        guard agent.isFailedWorker else { return true }
+        let drafts = drafts.drafts(for: agent.target)
+        return drafts.edit != nil || drafts.current.hasContent || drafts.current.busy ||
+            drafts.current.unconfirmed || drafts.storageProblem != nil
     }
 
     func canSend(_ agent: NativeAgent) -> Bool {

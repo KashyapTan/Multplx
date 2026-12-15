@@ -1,5 +1,24 @@
 import SwiftUI
 
+extension NativeAgent {
+    var hasPausedMessages: Bool { paused && !queue.isEmpty }
+
+    var homeReviewLabel: String {
+        guard hasPausedMessages else { return portfolioLabel + " · Review conversation" }
+        let count = queue.count == 1 ? "1 message saved" : "\(queue.count) messages saved"
+        return portfolioLabel + " · " + count + " · Review queue"
+    }
+}
+
+extension ChatController {
+    // Open the existing queue disclosure only. Reviewing cannot release a message.
+    func prepareQueueReview(_ agent: NativeAgent) {
+        guard main == agent, hasLiveSnapshot, agent.hasPausedMessages,
+              agent.state == "failed", !agent.archived else { return }
+        drafts.drafts(for: agent.target).expanded = true
+    }
+}
+
 /// The home dock always addresses the orchestrator. A worker sheet may
 /// obscure the dock, but never changes its draft, recipient or queue mode.
 struct OrbitHomeChat: View {
@@ -35,10 +54,11 @@ struct OrbitHomeChat: View {
                 }
                 if !writable || main.needsReconciliation || main.paused || main.state == "stopping" {
                     Button {
+                        if writable { controller.prepareQueueReview(main) }
                         workspace.showPrimaryChat()
                     } label: {
                         Text(!writable ? "Read-only · Review conversation" :
-                                main.portfolioLabel + " · Review conversation")
+                                main.homeReviewLabel)
                     }
                     .font(.caption).buttonStyle(.plain).foregroundStyle(.orange)
                     .accessibilityIdentifier("chat-review-session")
@@ -65,7 +85,7 @@ struct OrbitHomeChat: View {
     @ViewBuilder private func recent(_ main: NativeAgent, writable: Bool) -> some View {
         let messages = ChatTranscript.recent(controller.transcript(for: main))
         if messages.isEmpty {
-            if !main.historyTruncated && controller.providerReady(main) {
+            if !main.historyTruncated && !main.hasPausedMessages && controller.providerReady(main) {
                 Text("What would you like to work on?")
                     .font(.system(size: 14, weight: .medium)).foregroundStyle(.secondary)
                     .padding(.bottom, 6)
