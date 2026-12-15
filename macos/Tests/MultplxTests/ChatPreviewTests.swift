@@ -6,6 +6,10 @@ import Testing
 @MainActor @Suite(.serialized) struct ChatPreviewTests {
     @Test(arguments: [false, true])
     func transcriptFitsWideAndNarrowReaders(narrow: Bool) async throws {
+        try await PromptTrackingLoop().run { try await checkTranscript(narrow: narrow) }
+    }
+
+    private func checkTranscript(narrow: Bool) async throws {
         let dark = narrow
         let width: CGFloat = narrow ? 470 : 1_240
         let height: CGFloat = narrow ? 1_005 : 830
@@ -56,9 +60,13 @@ import Testing
                 $0.convert($0.bounds, to: view.host).minY < $1.convert($1.bounds, to: view.host).minY
             })
             let firstPrompt = prompt.convert(prompt.bounds, to: view.host)
+            let promptID = try #require(prompt.messageID)
             try view.click(CGPoint(x: firstPrompt.maxX + 17, y: firstPrompt.minY + 13))
             try await view.wait(for: "expanded first prompt") {
-                prompt.bounds.height > firstPrompt.height + 10
+                // Expansion can replace the compact text's NSView.
+                view.views(ChatMessageHitArea.Area.self).contains {
+                    $0.messageID == promptID && $0.bounds.height > firstPrompt.height + 10
+                }
             }
             let current = view.views(ChatMessageHitArea.Area.self).filter { $0.action != nil }
             let answer = try #require(current.map { $0.convert($0.bounds, to: view.host) }.max { $0.maxY < $1.maxY })
