@@ -56,15 +56,34 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 printf -v launch_command '%q ' "${run_env[@]}" "$BINARY" launch-harness codex
 printf -v launch_stderr '%q' "$TMP_ROOT/tmux-launch.stderr"
-launch_command+=" 2>$launch_stderr"
-# Apply the same startup budget to both real launches, including hook hashing
-# of the instrumented CLI. Readiness, never a scheduled delay, drives the crash.
-startup_seconds=5
+printf -v launch_status '%q' "$TMP_ROOT/tmux-launch.status"
+launch_command+=" 2>$launch_stderr; echo \$? >$launch_status"
+# Both cold starts fingerprint the real CLI before reserving the child. A
+# stripped 63 MB debug build took 2 s locally and 11.5 s under CPU contention.
+# Use the PTY startup ceiling only until the real child is ready.
+startup_seconds=15
 tmux -L "$socket" new-session -d -s primary "$launch_command"
-for _ in $(seq 1 $((startup_seconds * 20))); do [ -s "$HOME_DIR/state/.lock" ] && break; sleep .05; done
-if [ ! -s "$HOME_DIR/state/.lock" ]; then
-  # Keep the bounded lock assertion, but retain the launcher's actual diagnostic.
-  # Otherwise an exited preflight and a live slow startup look identical in CI.
+if ! "$PYTHON" - "$TMP_ROOT" "$startup_seconds" <<'PY'
+import sys, time
+from pathlib import Path
+
+root = Path(sys.argv[1])
+state = root / "home/state"
+status = root / "tmux-launch.status"
+deadline = time.monotonic() + int(sys.argv[2])
+while time.monotonic() < deadline:
+    if status.exists() and (code := status.read_text().strip()):
+        raise SystemExit(f"tmux launcher exited before child readiness: {code}")
+    if (state / ".lock").exists() and (state / ".lock").stat().st_size:
+        sys.exit(0)
+    time.sleep(.05)
+raise SystemExit("tmux launcher did not publish its lock before the startup deadline")
+PY
+then
+  for marker in home/state/.workspace-launch.lock home/state/workspace-launch.json harness.pid; do
+    if [ -e "$TMP_ROOT/$marker" ]; then present=yes; else present=no; fi
+    printf 'startup marker %s present: %s\n' "$marker" "$present" >&2
+  done
   cat "$TMP_ROOT/tmux-launch.stderr" >&2 2>/dev/null || true
   tmux -L "$socket" capture-pane -p -t primary >&2 2>/dev/null || true
   fail 'synthetic tmux harness did not publish its lock'
@@ -481,16 +500,16 @@ def launch(log):
                             stderr=subprocess.STDOUT, start_new_session=True)
 
 def wait_pid(path, process):
-    deadline = time.monotonic() + int(sys.argv[2])
+    # Publishing .lock after the crash performs no further hook hashing.
+    seconds = int(sys.argv[2]) if process is not None else 5
+    deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if process is not None and process.poll() is not None:
             raise SystemExit(f"launcher exited before child readiness: {process.returncode}")
         if path.exists() and (pid := path.read_text().strip()):
             return int(pid)
         time.sleep(.02)
-    reserved = (state / "workspace-launch.json").exists()
-    raise SystemExit(f"timed out waiting for synthetic child to publish {path.name} "
-                     f"(reservation present: {reserved})")
+    raise SystemExit(f"timed out waiting {seconds}s for synthetic child to publish {path.name}")
 
 def stop_group(launcher):
     try:
@@ -526,6 +545,11 @@ with record.with_suffix(".launch-log").open("w+") as log:
             raise SystemExit("the crash-surviving child did not acquire its lock")
         os.kill(child, 0)
     except BaseException:
+        status = launcher.poll()
+        print(f"crash launcher status: {'running' if status is None else status}; "
+              f"launch lock: {(state / '.workspace-launch.lock').exists()}; "
+              f"reservation: {(state / 'workspace-launch.json').exists()}; "
+              f"child PID published: {record.with_suffix('.crash-pid').exists()}", file=sys.stderr)
         log.seek(0)
         sys.stderr.write(log.read())
         raise
