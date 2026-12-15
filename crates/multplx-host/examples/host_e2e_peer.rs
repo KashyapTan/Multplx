@@ -133,6 +133,9 @@ impl Peer {
                     ] {
                         response["config"]["features"][key] = json!(false);
                     }
+                    if self.controls.join("reported-keyring").exists() {
+                        response["config"]["cli_auth_credentials_store"] = json!("keyring");
+                    }
                     if self.controls.join("ambiguous-auth-store").exists() {
                         response["config"]["cli_auth_credentials_store"] = json!("auto");
                     }

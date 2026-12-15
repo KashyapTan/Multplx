@@ -50,18 +50,19 @@ pub(crate) fn standard_home() -> Result<PathBuf, Error> {
     Err(Error::Unsupported)
 }
 
-fn binding(config: &Config, profile: &Path) -> Result<String, Error> {
+fn binding(config: &Config, profile: &Path) -> Result<(String, String), Error> {
     for path in [&config.cwd, &config.home, &config.executable] {
         if path.starts_with(profile) || profile.starts_with(path) {
             return Err(Error::Policy);
         }
     }
-    let meta = admissible::profile(profile, &config.cwd, &config.home)?;
+    let (meta, store) = admissible::profile(profile, &config.cwd, &config.home)?;
     let mut digest = Sha256::new();
     digest.update(profile.as_os_str().as_encoded_bytes());
     digest.update(meta.dev().to_le_bytes());
     digest.update(meta.ino().to_le_bytes());
-    Ok(format!("{:x}", digest.finalize()))
+    digest.update(store.as_bytes());
+    Ok((format!("{:x}", digest.finalize()), store))
 }
 
 impl Registry {
@@ -106,10 +107,11 @@ impl Registry {
         };
         config.home = base.join("cli-process");
         private_directory(&config.home).map_err(|_| Error::Policy)?;
-        let pin = binding(config, &profile)?;
+        let (pin, store) = binding(config, &profile)?;
         if expected.is_some_and(|old| old != pin) {
             return Err(Error::Auth);
         }
+        config.codex_store = Some(store);
         config.codex_home = Some(profile);
         config.existing_codex = Some(pin);
         Ok(())
@@ -125,7 +127,10 @@ impl Registry {
         if standard() && profile != standard_home()?.join(".codex") {
             return Err(Error::Policy);
         }
-        if config.existing_codex.as_ref() != Some(&binding(config, profile)?) {
+        let (pin, store) = binding(config, profile)?;
+        if config.existing_codex.as_ref() != Some(&pin)
+            || config.codex_store.as_ref() != Some(&store)
+        {
             return Err(Error::Auth);
         }
         Ok(())

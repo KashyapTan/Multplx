@@ -164,3 +164,31 @@ fn account_drift_holds_the_queued_turn_until_explicit_resume() {
     no_auth_changes(&lab);
     lab.no_children();
 }
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn backend_mode_is_verified_and_not_silently_switched() {
+    let lab = Lab::new();
+    let mut h = lab.adopt();
+    let profile = lab
+        .path
+        .join("Workspace/artifacts/providers/codex/cli-profile");
+    fs::DirBuilder::new().mode(0o700).create(&profile).unwrap();
+    let path = profile.join("config.toml");
+    fs::write(
+        &path,
+        "cli_auth_credentials_store='keyring'\nmodel='fixture'",
+    )
+    .unwrap();
+    lab.mark("reported-keyring");
+    connect(&mut h);
+    h.select_model();
+    let before = h.read("snapshot");
+    let events = lab.events().len();
+    fs::write(&path, "cli_auth_credentials_store='auto'").unwrap();
+    h.reject(json!({"op":"refresh_usage","target":main_target(&before),"provider":"codex","account":codex(&before)["account"]}));
+    assert_eq!(lab.events().len(), events);
+    h.quit();
+    no_auth_changes(&lab);
+    lab.no_children();
+}

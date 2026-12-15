@@ -30,7 +30,7 @@ fn absent(file: &File, name: &str) -> bool {
     )
 }
 
-pub(super) fn profile(path: &Path, cwd: &Path, home: &Path) -> Result<Metadata, Error> {
+pub(super) fn profile(path: &Path, cwd: &Path, home: &Path) -> Result<(Metadata, String), Error> {
     if !path.is_absolute() || path.canonicalize().as_deref().ok() != Some(path) {
         return Err(Error::Auth);
     }
@@ -61,7 +61,7 @@ pub(super) fn profile(path: &Path, cwd: &Path, home: &Path) -> Result<Metadata, 
         }
     }
     let file = match openat(&dir, "config.toml", FLAGS, Mode::empty()) {
-        Err(Errno::NOENT) => return Ok(meta),
+        Err(Errno::NOENT) => return Ok((meta, "file".into())),
         Err(_) => return Err(Error::Policy),
         Ok(file) => File::from(file),
     };
@@ -73,10 +73,10 @@ pub(super) fn profile(path: &Path, cwd: &Path, home: &Path) -> Result<Metadata, 
     file.take(MAX + 1)
         .read_to_string(&mut text)
         .map_err(|_| Error::Policy)?;
-    if text.len() as u64 != info.len() || !allowed(&text, cwd, home) {
+    if text.len() as u64 != info.len() {
         return Err(Error::Policy);
     }
-    Ok(meta)
+    Ok((meta, allowed(&text, cwd, home).ok_or(Error::Policy)?))
 }
 
 fn simple(value: &Item) -> bool {
@@ -88,45 +88,88 @@ fn simple(value: &Item) -> bool {
     })
 }
 
-fn allowed(text: &str, cwd: &Path, home: &Path) -> bool {
-    let Ok(config) = text.parse::<DocumentMut>() else {
-        return false;
-    };
-    config.iter().all(|(key, value)| match key {
-        "model"
-        | "review_model"
-        | "model_reasoning_effort"
-        | "plan_mode_reasoning_effort"
-        | "model_reasoning_summary"
-        | "model_verbosity"
-        | "personality" => simple(value),
-        "cli_auth_credentials_store" => value.as_str() == Some("file"),
-        "check_for_update_on_startup" | "suppress_unstable_features_warning" => value.is_bool(),
-        "projects" => value.as_table_like().is_some_and(|projects| {
-            projects.iter().all(|(path, entry)| {
-                let path = Path::new(path);
-                entry.as_table_like().is_some_and(|t| t.len() == 1)
-                    && path.is_absolute()
-                    && match entry.get("trust_level").and_then(Item::as_str) {
-                        Some("untrusted") => true,
-                        Some("trusted") => !cwd.starts_with(path) && !home.starts_with(path),
-                        _ => false,
+fn allowed(text: &str, cwd: &Path, home: &Path) -> Option<String> {
+    let config = text.parse::<DocumentMut>().ok()?;
+    config
+        .iter()
+        .all(|(key, value)| match key {
+            "model"
+            | "review_model"
+            | "model_reasoning_effort"
+            | "plan_mode_reasoning_effort"
+            | "model_reasoning_summary"
+            | "model_verbosity"
+            | "personality" => simple(value),
+            "cli_auth_credentials_store" => {
+                matches!(value.as_str(), Some("file" | "auto" | "keyring"))
+            }
+            "check_for_update_on_startup"
+            | "suppress_unstable_features_warning"
+            | "hide_agent_reasoning" => value.is_bool(),
+            "model_provider" => value.as_str() == Some("openai"),
+            "service_tier" => value.as_str() == Some("default"),
+            "file_opener" => simple(value),
+            "model_context_window" | "model_auto_compact_token_limit" => {
+                value.as_integer().is_some_and(|v| v > 0)
+            }
+            // The reviewed app-server releases treat desktop as opaque
+            // preferences. TUI has executable providers, so name inert
+            // appearance fields individually.
+            "desktop" => value.is_table_like(),
+            "tui" => value.as_table_like().is_some_and(|t| {
+                t.iter().all(|(k, v)| match k {
+                    "theme" | "alternate_screen" => simple(v),
+                    "animations"
+                    | "show_tooltips"
+                    | "show_server_version_notice"
+                    | "screen_reader_detection_done"
+                    | "status_line_use_colors" => v.is_bool(),
+                    "notifications" if v.is_bool() => true,
+                    "notifications" | "status_line" | "terminal_title" => {
+                        v.as_array().is_some_and(|a| a.iter().all(|s| s.is_str()))
                     }
-            })
-        }),
-        "notice" => value.as_table_like().is_some_and(|t| {
-            t.iter().all(|(key, v)| {
-                (key.starts_with("hide_") && v.is_bool())
-                    || (key == "model_migrations"
-                        && v.as_table_like()
-                            .is_some_and(|m| m.iter().all(|(_, v)| simple(v))))
-            })
-        }),
-        "features" => value
-            .as_table_like()
-            .is_some_and(|t| t.iter().all(|(_, v)| v.as_bool() == Some(false))),
-        _ => false,
-    })
+                    _ => false,
+                })
+            }),
+            "history" => value.as_table_like().is_some_and(|t| {
+                t.iter().all(|(k, v)| match k {
+                    "persistence" => matches!(v.as_str(), Some("save-all" | "none")),
+                    "max_bytes" => v.as_integer().is_some_and(|n| n > 0),
+                    _ => false,
+                })
+            }),
+            "projects" => value.as_table_like().is_some_and(|projects| {
+                projects.iter().all(|(path, entry)| {
+                    let path = Path::new(path);
+                    entry.as_table_like().is_some_and(|t| t.len() == 1)
+                        && path.is_absolute()
+                        && match entry.get("trust_level").and_then(Item::as_str) {
+                            Some("untrusted") => true,
+                            Some("trusted") => !cwd.starts_with(path) && !home.starts_with(path),
+                            _ => false,
+                        }
+                })
+            }),
+            "notice" => value.as_table_like().is_some_and(|t| {
+                t.iter().all(|(key, v)| {
+                    (key.starts_with("hide_") && v.is_bool())
+                        || (key == "model_migrations"
+                            && v.as_table_like()
+                                .is_some_and(|m| m.iter().all(|(_, v)| simple(v))))
+                })
+            }),
+            "features" => value
+                .as_table_like()
+                .is_some_and(|t| t.iter().all(|(_, v)| v.as_bool() == Some(false))),
+            _ => false,
+        })
+        .then(|| {
+            config
+                .get("cli_auth_credentials_store")
+                .and_then(Item::as_str)
+                .unwrap_or("file")
+                .to_owned()
+        })
 }
 
 #[cfg(test)]
@@ -143,11 +186,18 @@ mod tests {
                 Path::new("/sandbox/work"),
                 Path::new("/workspace/cli-process"),
             )
+            .is_some()
         };
         assert!(accepts(
             r#"model="gpt-6.1"
 model_reasoning_effort="high"
 personality="pragmatic"
+model_provider="openai"
+service_tier="default"
+desktop.theme="dark"
+tui.status_line=["model-with-reasoning","current-dir"]
+tui.notifications=false
+history.persistence="save-all"
 cli_auth_credentials_store="file"
 [features]
 plugins=false
@@ -161,10 +211,23 @@ hide_full_access_warning=true
 "gpt-5"="gpt-6.1"
 "#
         ));
+        for mode in ["file", "auto", "keyring"] {
+            assert_eq!(
+                allowed(
+                    &format!("cli_auth_credentials_store='{mode}'"),
+                    Path::new("/sandbox/work"),
+                    Path::new("/workspace/cli-process")
+                )
+                .as_deref(),
+                Some(mode)
+            );
+        }
         for blocked in [
             "model = [",
             "model_provider='other'",
-            "cli_auth_credentials_store='auto'",
+            "tui.status_line_provider=['other']",
+            "service_tier='fast'",
+            "cli_auth_credentials_store='ephemeral'",
             "forced_login_method='chatgpt'",
             "forced_chatgpt_workspace_id='other'",
             "chatgpt_base_url='https://example.invalid'",
