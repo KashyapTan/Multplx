@@ -23,8 +23,9 @@ jobs:
       fail-fast: false
       matrix:
         ui: [workspace, chat]
-    # Workspace runs SwiftPM and the isolated Settings journeys before exporting UI results.
-    timeout-minutes: ${{ matrix.ui == 'workspace' && 40 || 30 }}
+    # Hosted builds take ~9 minutes, plus ~5 for packaging and SwiftPM
+    # on workspace. Keep a few minutes after XCTest for result uploads.
+    timeout-minutes: ${{ matrix.ui == 'workspace' && 60 || 42 }}
     env:
       NATIVE_BUILD_CACHE_PATHS: |
         ~/.cargo/registry
@@ -81,6 +82,9 @@ jobs:
           if-no-files-found: error
       - name: Exercise the native app with XCTest
         id: native_ui
+        # Run 49437141981 averaged 52s per workspace and 66s per chat
+        # case. Allow ~25% headroom for 39 and 22 serial cases respectively.
+        timeout-minutes: ${{ matrix.ui == 'workspace' && 43 || 30 }}
         env:
           MULTPLX_COVERAGE_DIR: ${{ runner.temp }}
         if: ${{ !cancelled() && steps.mac_build.outcome == 'success' }}
