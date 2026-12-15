@@ -101,6 +101,7 @@ fn main() {
         return;
     }
     assert_eq!(args.last().unwrap(), "acp");
+    let verify = trace.controls.join("verify-cursor-checkpoint").exists();
     let mode = if args.windows(2).any(|w| w == ["--mode", "ask"]) {
         "ask"
     } else {
@@ -110,7 +111,15 @@ fn main() {
     while let Some(v) = read() {
         let id = &v["id"];
         let p = &v["params"];
-        let result = match v["method"].as_str().unwrap() {
+        let method = v["method"].as_str().unwrap();
+        if verify {
+            trace.record(method, Value::Null);
+            assert!(matches!(
+                method,
+                "initialize" | "cursor/list_available_models" | "session/list" | "session/load"
+            ));
+        }
+        let result = match method {
             "initialize" => json!({"protocolVersion":1,"authMethods":[{"id":"cursor_login"}],
                 "agentCapabilities":{"loadSession":true,"sessionCapabilities":{"list":{}}}}),
             "authenticate" => {
@@ -154,8 +163,12 @@ fn main() {
                     fs::write(trace.controls.join(&trace.session), cwd.to_str().unwrap()).unwrap();
                     trace.record("open", json!(mode));
                 }
-                assert_eq!(p["mcpServers"].as_array().unwrap().len(), 1);
-                bridge = Some(Bridge::new(&p["mcpServers"][0]));
+                if verify {
+                    assert_eq!(p["mcpServers"], json!([]));
+                } else {
+                    assert_eq!(p["mcpServers"].as_array().unwrap().len(), 1);
+                    bridge = Some(Bridge::new(&p["mcpServers"][0]));
+                }
                 json!({"sessionId":trace.session,"configOptions":[
                     {"id":"model","category":"model","type":"select","currentValue":MODEL,"options":[{"value":MODEL}]},
                     {"id":"mode","category":"mode","type":"select","currentValue":mode,"options":[{"value":"ask"},{"value":"agent"}]}]})

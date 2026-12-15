@@ -58,6 +58,116 @@ fn interrupt_and_save(lab: &Lab, h: &mut Host) -> Value {
     stopped
 }
 
+fn relocate_cursor(lab: &Lab) {
+    use multplx_host::providers::Registry;
+    let home = lab.path.join("Workspace");
+    let pool = home.join("artifacts/providers/cursor");
+    let before = Registry::load(&home).installation("cursor").unwrap();
+    // Restore the private profile with a fresh package directory while the
+    // host is offline. Let the real registry verify and publish the new copy.
+    let prior = lab.path.join("prior-cursor");
+    fs::rename(&pool, &prior).unwrap();
+    fs::DirBuilder::new().mode(0o700).create(&pool).unwrap();
+    fs::rename(prior.join("profile"), pool.join("profile")).unwrap();
+    let peer = PathBuf::from(std::env::var_os("MULTPLX_TEST_CURSOR_PEER").unwrap());
+    let registry = Registry::load(&home);
+    registry.adopt("cursor", &peer).unwrap();
+    let restored = registry.installation("cursor").unwrap();
+    assert_ne!(restored.resolved, before.resolved);
+    assert_eq!(restored.sha256, before.sha256);
+    assert_eq!(restored.version, before.version);
+}
+
+fn cursor_update(h: &mut Host) -> Value {
+    let snapshot = h.read("snapshot");
+    let reply =
+        h.ask(json!({"op":"update","target":main_target(&snapshot),"action":{"kind":"status"}}));
+    reply["value"]["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["component"] == "cursor")
+        .unwrap()
+        .clone()
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn cursor_checkpoint_requires_the_original_scratch_directory_and_never_sends_a_turn() {
+    let lab = Lab::new();
+    let mut h = conversation(&lab, "cursor");
+    let stopped = interrupt_and_save(&lab, &mut h);
+    let session = &main_target(&stopped)["session_id"];
+    let mut dirs = fs::read_dir(lab.path.join("Workspace/artifacts/scratch")).unwrap();
+    let scratch = dirs.next().unwrap().unwrap().path();
+    assert!(dirs.next().is_none());
+    relocate_cursor(&lab);
+    lab.mark("verify-cursor-checkpoint");
+    let mut h = lab.launch();
+    let reopened = h.read("hello");
+    let status = cursor_update(&mut h);
+    assert_eq!(status["can_recover"], true, "{status}");
+    assert_eq!(status["candidate"], status["version"]);
+    let request = json!({"op":"update","id":"restore-cursor","target":main_target(&reopened),
+        "action":{"kind":"recover","component":"cursor","expected":status["expected"]}});
+
+    // An identical path with a different directory identity must fail
+    // before the first provider process or durable recovery reservation.
+    let original = lab.path.join("original-scratch");
+    fs::rename(&scratch, &original).unwrap();
+    fs::DirBuilder::new().mode(0o700).create(&scratch).unwrap();
+    let before = lab.events();
+    let refused = h.reject(request.clone());
+    assert_eq!(refused["code"], "invalid_state", "{refused}");
+    assert_eq!(lab.events(), before);
+    assert_eq!(cursor_update(&mut h), status);
+    fs::remove_dir(&scratch).unwrap();
+    fs::rename(original, scratch).unwrap();
+
+    // Restoring the original directory permits the same request. Replaying
+    // the receipt must not open the saved checkpoint a second time.
+    let receipt = h.accept(request.clone());
+    assert_eq!(h.accept(request), receipt);
+    assert_eq!(cursor_update(&mut h)["state"], "current");
+    h.quit();
+    lab.no_children();
+
+    let mut h = lab.launch();
+    let after = h.read("hello");
+    assert_eq!(cursor_update(&mut h)["state"], "current");
+    let row = agent(&after, "main");
+    assert_eq!(&main_target(&after)["session_id"], session);
+    assert_eq!(row["messages"], agent(&stopped, "main")["messages"]);
+    assert_eq!(row["queue"], agent(&stopped, "main")["queue"]);
+    assert_eq!(row["paused"], true);
+    let account = provider(&after, "cursor");
+    assert_eq!(account["state"], "connected");
+    assert_eq!(account["account"], provider(&stopped, "cursor")["account"]);
+    assert_eq!(account["plan_approved"], true);
+    h.quit();
+    lab.no_children();
+    let events = lab.events();
+    let observed = &events[before.len()..];
+    let actions: Vec<_> = observed
+        .iter()
+        .map(|e| e["event"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            "status",
+            "initialize",
+            "cursor/list_available_models",
+            "session/list",
+            "session/load",
+            "resume"
+        ],
+        "{observed:?}"
+    );
+    assert_eq!(&observed.last().unwrap()["session"], session);
+    assert_eq!(lab.inputs(), ["wait"]);
+}
+
 #[test]
 #[ignore = "run host_e2e.sh to pin the synthetic account peers"]
 fn cursor_replaced_profile_cannot_dispatch_saved_work() {
