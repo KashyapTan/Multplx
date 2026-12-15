@@ -1,0 +1,238 @@
+//! Synthetic Cursor status + ACP. Only the host's own scoped MCP helper runs.
+#[path = "host_e2e/account.rs"]
+mod account;
+use account::{Trace, read, tool};
+use serde_json::{Value, json};
+use std::{
+    env, fs,
+    io::{BufRead, BufReader, Write},
+    path::Path,
+    process::{self, Child, ChildStdout, Command, Stdio},
+};
+
+const MODEL: &str = "test-model";
+
+struct Bridge {
+    helper: Child,
+    output: BufReader<ChildStdout>,
+}
+
+impl Bridge {
+    fn new(server: &Value) -> Self {
+        assert_eq!(server["name"], "multplx");
+        let command = Path::new(server["command"].as_str().unwrap());
+        assert!(command.is_absolute() && command.ends_with("multplx-host"));
+        assert_eq!(server["args"], json!(["--cursor-mcp"]));
+        let mut cmd = Command::new(command);
+        cmd.arg("--cursor-mcp").env_clear();
+        for pair in server["env"].as_array().unwrap() {
+            let key = pair["name"].as_str().unwrap();
+            assert!(matches!(
+                key,
+                "MX_CURSOR_TOKEN" | "MX_CURSOR_OWNER" | "MX_CURSOR_SOCKET"
+            ));
+            cmd.env(key, pair["value"].as_str().unwrap());
+        }
+        let mut helper = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = BufReader::new(helper.stdout.take().unwrap());
+        let mut bridge = Self { helper, output };
+        bridge.request(json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
+        bridge.send(json!({"jsonrpc":"2.0","method":"notifications/initialized","params":{}}));
+        let listing =
+            bridge.request(json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}));
+        assert!(listing["tools"].as_array().is_some_and(|a| !a.is_empty()));
+        bridge
+    }
+    fn send(&mut self, v: Value) {
+        writeln!(self.helper.stdin.as_mut().unwrap(), "{v}").unwrap();
+    }
+    fn request(&mut self, v: Value) -> Value {
+        let id = v["id"].clone();
+        self.send(v);
+        let mut line = String::new();
+        self.output.read_line(&mut line).unwrap();
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(reply["id"], id);
+        assert!(reply.get("error").is_none(), "{reply}");
+        reply["result"].clone()
+    }
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        self.helper.stdin.take();
+        self.helper.wait().unwrap();
+    }
+}
+
+fn reply(id: &Value, result: Value) {
+    println!("{}", json!({"jsonrpc":"2.0","id":id,"result":result}));
+}
+
+fn update(trace: &Trace, value: Value) {
+    println!(
+        "{}",
+        json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":trace.session,"update":value}})
+    );
+}
+
+fn main() {
+    let mut trace = Trace::new("cursor");
+    let args: Vec<_> = env::args().skip(1).collect();
+    assert_eq!(
+        env::current_exe().unwrap().with_file_name("index.js"),
+        Path::new(&args[0])
+    );
+    let signed_out = trace.controls.join("signed-out");
+    if args[1..] == ["status", "--format", "json"] {
+        trace.record("status", json!({"email":trace.email()}));
+        let signed_in = !signed_out.exists();
+        let mut result = json!({"status":if signed_in{"authenticated"}else{"unauthenticated"},
+            "isAuthenticated":signed_in,"hasAccessToken":signed_in,"hasRefreshToken":signed_in});
+        if signed_in {
+            result["userInfo"] = json!({"userId":if trace.controls.join("changed-account").exists(){99}else{12},
+                "teamId":34,"email":trace.email()});
+        }
+        println!("{result}");
+        return;
+    }
+    assert_eq!(args.last().unwrap(), "acp");
+    let mode = if args.windows(2).any(|w| w == ["--mode", "ask"]) {
+        "ask"
+    } else {
+        "agent"
+    };
+    let mut bridge = None;
+    while let Some(v) = read() {
+        let id = &v["id"];
+        let p = &v["params"];
+        let result = match v["method"].as_str().unwrap() {
+            "initialize" => json!({"protocolVersion":1,"authMethods":[{"id":"cursor_login"}],
+                "agentCapabilities":{"loadSession":true,"sessionCapabilities":{"list":{}}}}),
+            "authenticate" => {
+                assert_eq!(p["methodId"], "cursor_login");
+                trace.record("login", json!(true));
+                fs::remove_file(&signed_out).unwrap();
+                json!({})
+            }
+            "cursor/list_available_models" => {
+                json!({"models":[{"value":MODEL,"configOptions":[]}]})
+            }
+            "session/list" => {
+                let sessions:Vec<_>=fs::read_dir(&trace.controls).unwrap().filter_map(|entry|{
+                    let path=entry.unwrap().path();
+                    if !path.file_name()?.to_str()?.starts_with("saved-"){return None;}
+                    let cwd=fs::read_to_string(&path).unwrap();
+                    Some(json!({"sessionId":path.file_name().unwrap().to_str().unwrap(),"cwd":cwd}))
+                }).collect();
+                json!({"sessions":sessions})
+            }
+            "session/load" | "session/new" => {
+                let cwd = env::current_dir().unwrap();
+                assert_eq!(p["cwd"], json!(cwd));
+                if v["method"] == "session/load" {
+                    trace.session = p["sessionId"].as_str().unwrap().to_owned();
+                    assert!(
+                        trace
+                            .session
+                            .strip_prefix("saved-")
+                            .unwrap()
+                            .parse::<u32>()
+                            .is_ok()
+                    );
+                    assert_eq!(
+                        fs::read_to_string(trace.controls.join(&trace.session)).unwrap(),
+                        cwd.to_str().unwrap()
+                    );
+                    trace.record("resume", json!(mode));
+                } else {
+                    trace.session = format!("saved-{}", process::id());
+                    fs::write(trace.controls.join(&trace.session), cwd.to_str().unwrap()).unwrap();
+                    trace.record("open", json!(mode));
+                }
+                assert_eq!(p["mcpServers"].as_array().unwrap().len(), 1);
+                bridge = Some(Bridge::new(&p["mcpServers"][0]));
+                json!({"sessionId":trace.session,"configOptions":[
+                    {"id":"model","category":"model","type":"select","currentValue":MODEL,"options":[{"value":MODEL}]},
+                    {"id":"mode","category":"mode","type":"select","currentValue":mode,"options":[{"value":"ask"},{"value":"agent"}]}]})
+            }
+            "session/prompt" => {
+                assert_eq!(p["sessionId"], trace.session);
+                trace.turn = id.as_str().unwrap().to_owned();
+                let text = p["prompt"].as_array().unwrap().last().unwrap()["text"]
+                    .as_str()
+                    .unwrap();
+                trace.record("input", json!(text));
+                update(
+                    &trace,
+                    json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":format!("Received: {text}")}}),
+                );
+                if text == "wait" {
+                    continue;
+                }
+                if let Some((name, args)) = tool(text) {
+                    let key = format!("tool-{}", trace.turn);
+                    update(
+                        &trace,
+                        json!({"sessionUpdate":"tool_call","toolCallId":key,"kind":"other","status":"pending",
+                        "title":format!("multplx: {name}"),"rawInput":{"providerIdentifier":"multplx","toolName":name,"args":args}}),
+                    );
+                    let result = bridge
+                        .as_mut()
+                        .unwrap()
+                        .request(json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+                        "params":{"name":name,"arguments":args}}));
+                    assert_eq!(result["isError"], false, "{result}");
+                    trace.record("call", json!(name));
+                    update(
+                        &trace,
+                        json!({"sessionUpdate":"tool_call_update","toolCallId":key,"status":"completed"}),
+                    );
+                } else if text == "permission" {
+                    permission(&trace);
+                }
+                trace.record("terminal", json!(false));
+                json!({"stopReason":"end_turn"})
+            }
+            "session/cancel" => {
+                assert_eq!(p["sessionId"], trace.session);
+                trace.record("interrupt", json!(true));
+                trace.record("terminal", json!(true));
+                reply(&json!(trace.turn), json!({"stopReason":"cancelled"}));
+                continue;
+            }
+            other => panic!("unexpected request {other}"),
+        };
+        reply(id, result);
+    }
+}
+
+fn permission(trace: &Trace) {
+    let key = format!("tool-{}", trace.turn);
+    let call =
+        json!({"toolCallId":key,"kind":"read","title":"Read fixture.txt","status":"pending"});
+    let mut start = call.clone();
+    start["sessionUpdate"] = json!("tool_call");
+    update(trace, start);
+    println!(
+        "{}",
+        json!({"jsonrpc":"2.0","id":"approval","method":"session/request_permission",
+        "params":{"sessionId":trace.session,"toolCall":call,"options":[
+        {"kind":"allow_once","optionId":"allow","name":"Allow once"},
+        {"kind":"reject_once","optionId":"deny","name":"Deny once"}]}})
+    );
+    let answer = read().unwrap();
+    assert_eq!(answer["id"], "approval");
+    trace.record(
+        "permission",
+        answer["result"]["outcome"]["optionId"].clone(),
+    );
+    update(
+        trace,
+        json!({"sessionUpdate":"tool_call_update","toolCallId":key,"status":"completed"}),
+    );
+}
