@@ -34,6 +34,7 @@ pub(super) struct Probe {
     completed: bool,
     cancel_id: Option<String>,
     cancel_confirmed: bool,
+    login_allowed: bool,
     login_requested: bool,
     logout: bool,
     usage_only: bool,
@@ -324,7 +325,7 @@ impl Host {
                             (true, crate::providers::Error::InvalidConfig
                                 | crate::providers::Error::Unsupported
                                 | crate::providers::Error::Stale) =>
-                                "The detected Codex installation changed or failed verification. Select it again.".into(),
+                                format!("The detected {} installation changed or failed verification. Select it again.",match provider.as_str(){"codex"=>"Codex","claude"=>"Claude","cursor"=>"Cursor",_=>"provider"}),
                             _ => e.to_string(),
                         });
                     let _ = tx.send(Update::Setup(Finished { id, result }));
@@ -432,7 +433,11 @@ impl Host {
         ) {
             self.registry
                 .use_cli_profile(&mut config, None)
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| match e {
+                    crate::providers::Error::Auth => "No compatible CLI profile was found. Check your CLI sign-in or choose a separate sign-in.".to_owned(),
+                    crate::providers::Error::Policy => "This CLI profile has incompatible settings or permissions. Choose a separate sign-in.".to_owned(),
+                    _ => e.to_string(),
+                })?;
             // A reconnect may verify the original account. It must never
             // transfer existing sessions to a new user or workspace.
             for chat in self
@@ -461,6 +466,14 @@ impl Host {
                 .map_err(|e| e.to_string())?;
         }
         let probe = Probe {
+            login_allowed: provider == "codex"
+                && matches!(
+                    req.command,
+                    Command::Connect {
+                        auth_source: None | Some(AuthSource::Private),
+                        ..
+                    }
+                ),
             logout: config.logout,
             usage_only: config.usage_only,
             id: req.id.clone(),
@@ -535,9 +548,7 @@ impl Host {
             Observation::Event(Event::Efforts { model, efforts }) => {
                 probe.account.efforts.insert(model, efforts);
             }
-            Observation::Event(Event::SignedOut | Event::LoginUrl(_))
-                if probe.account.source() == AuthSource::Cli =>
-            {
+            Observation::Event(Event::SignedOut | Event::LoginUrl(_)) if !probe.login_allowed => {
                 op.failed =
                     Some("No verified CLI login. Choose a separate sign-in to continue.".into());
                 control = Some(Control::Shutdown);

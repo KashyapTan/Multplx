@@ -128,3 +128,89 @@ fn allowed(text: &str, cwd: &Path, home: &Path) -> bool {
         _ => false,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn only_harmless_preferences_and_unrelated_trust_are_accepted() {
+        let accepts = |text| {
+            allowed(
+                text,
+                Path::new("/sandbox/work"),
+                Path::new("/workspace/cli-process"),
+            )
+        };
+        assert!(accepts(
+            r#"model="gpt-6.1"
+model_reasoning_effort="high"
+personality="pragmatic"
+cli_auth_credentials_store="file"
+[features]
+plugins=false
+[projects."/elsewhere"]
+trust_level="trusted"
+[projects."/sandbox/work"]
+trust_level="untrusted"
+[notice]
+hide_full_access_warning=true
+[notice.model_migrations]
+"gpt-5"="gpt-6.1"
+"#
+        ));
+        for blocked in [
+            "model = [",
+            "model_provider='other'",
+            "cli_auth_credentials_store='auto'",
+            "forced_login_method='chatgpt'",
+            "forced_chatgpt_workspace_id='other'",
+            "chatgpt_base_url='https://example.invalid'",
+            "profile='custom'",
+            "features.hooks=true",
+            "mcp_servers.docs.command='other'",
+            "notify=['other']",
+            "developer_instructions='other'",
+            "projects.'/sandbox'.trust_level='trusted'",
+            "projects.'/workspace'.trust_level='trusted'",
+            "projects.'/elsewhere'.model_provider='other'",
+        ] {
+            assert!(!accepts(blocked));
+        }
+    }
+
+    #[test]
+    fn missing_unowned_linked_or_unsafe_inputs_prevent_launch() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let dir = root.join("profile");
+        let check = || profile(&dir, &root.join("work"), &root.join("home"));
+        assert!(check().is_err());
+        fs::create_dir(&dir).unwrap();
+        assert!(check().is_ok());
+        let config = dir.join("config.toml");
+        fs::write(&config, "model='gpt-6'").unwrap();
+        assert!(check().is_ok());
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(check().is_err());
+        fs::remove_file(&config).unwrap();
+        let external = root.join("unrelated");
+        fs::write(&external, "").unwrap();
+        symlink(&external, &config).unwrap();
+        assert!(check().is_err());
+        fs::remove_file(&config).unwrap();
+        fs::hard_link(&external, &config).unwrap();
+        assert!(check().is_err());
+        fs::remove_file(&config).unwrap();
+        for name in ["hooks.json", "AGENTS.md", "AGENTS.override.md"] {
+            fs::write(dir.join(name), "").unwrap();
+            assert!(check().is_err());
+            fs::remove_file(dir.join(name)).unwrap();
+        }
+        fs::remove_dir(&dir).unwrap();
+        symlink(root.join("other"), &dir).unwrap();
+        assert!(check().is_err());
+    }
+}

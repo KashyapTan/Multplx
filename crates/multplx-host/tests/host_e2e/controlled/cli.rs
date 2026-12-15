@@ -42,7 +42,7 @@ fn disconnect_is_local_after_restart_and_preserves_the_thread_binding() {
             .iter()
             .filter(|e| e["event"] == "accountSession/list")
             .count(),
-        3
+        4
     );
     let before = lab.events().len();
     h.reject(json!({"op":"sign_out","target":main_target(&reopened),"provider":"codex","account":account}));

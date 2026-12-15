@@ -118,7 +118,21 @@ impl Peer {
                     assert!(!env::args().any(|a| a.starts_with("forced_")
                         || a.starts_with("cli_auth_credentials_store=")
                         || a.starts_with("mcp_servers=")));
+                    let home = PathBuf::from(env::var("HOME").unwrap());
+                    assert!(home.ends_with("cli-process"));
+                    assert_eq!(env::current_dir().unwrap(), home);
                     response["config"]["forced_login_method"] = Value::Null;
+                    response["config"]["skills"] = json!({"include_instructions":false});
+                    for key in [
+                        "mcp_connection_sharing",
+                        "remote_plugin",
+                        "auth_elicitation",
+                        "api_key_model_discovery",
+                        "local_thread_store_compression",
+                        "background_paginated_rollout_migration",
+                    ] {
+                        response["config"]["features"][key] = json!(false);
+                    }
                     if self.controls.join("ambiguous-auth-store").exists() {
                         response["config"]["cli_auth_credentials_store"] = json!("auto");
                     }
@@ -184,13 +198,15 @@ impl Peer {
                 "planType":"plus","workspaceName":"Personal"},"userId":"u1","requiresOpenaiAuth":true,
                  "workspaceRouting":{"chatgptAccountId":"personal-1"}}),
             "accountSession/list" => {
+                assert_eq!(p["refreshWorkspaceMetadata"], true);
                 let user = if self.controls.join("preferences-account").exists() {
                     "changed-user"
                 } else {
                     "u1"
                 };
                 json!({"activeSessionId":"active","sessions":[{"sessionId":"active","isActive":true,
-                    "userId":user,"selectedWorkspaceAccountId":"personal-1"}]})
+                    "userId":user,"selectedWorkspaceAccountId":"personal-1",
+                    "workspaces":[{"accountId":"personal-1","kind":"personal"}]}]})
             }
             "account/logout" => {
                 File::create(self.controls.join("signed-out")).unwrap();
