@@ -27,6 +27,11 @@ private enum ComposerMetrics {
     }
 }
 
+struct ComposerStop {
+    let target: NativeTarget
+    let perform: () -> Void
+}
+
 struct MessageComposer: View {
     @Environment(\.isEnabled) private var isEnabled
     static let draftChangeMessage = "Send or clear your draft, including attachments, before changing conversations."
@@ -39,6 +44,7 @@ struct MessageComposer: View {
     var expandsEditor = false
     var focusOnAppear = false
     var onEscape: (() -> Void)? = nil
+    var stop: ComposerStop? = nil
     var canSend: (String, [ChatAttachment]) -> Bool = { _, _ in true }
     var retainedDraft: MessageDraft? = nil
     var onBusyChanged: (Bool) -> Void = { _ in }
@@ -109,6 +115,11 @@ struct MessageComposer: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier(editorID + "-container")
+            .accessibilityActions {
+                if let stop, content.hasContent, isEnabled {
+                    Button("Stop turn", action: stop.perform)
+                }
+            }
 
             if let error = content.error {
                 HStack(spacing: 7) {
@@ -181,7 +192,7 @@ struct MessageComposer: View {
         ComposerTextInput(text: Binding(get: { draft }, set: { draft = $0 }), focused: $focused,
                           placeholder: inputHint, identifier: editorID,
                           focusOnAppear: focusOnAppear, focusRequest: focusRequest, height: editorHeight, textSize: textSize,
-                          onSubmit: submit, onAttachments: importAttachments, onEscape: onEscape,
+                          onSubmit: submit, onAttachments: importAttachments, onEscape: onEscape, onStop: stop?.perform,
                           expands: expandsEditor)
             .overlay(alignment: .topLeading) {
                 if draft.isEmpty {
@@ -218,6 +229,20 @@ struct MessageComposer: View {
                 .controlSize(.small)
                 .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
                 .accessibilityLabel(content.sending ? "Sending" : "Adding attachments")
+        } else if let stop, !content.hasContent {
+            Button {
+                guard isEnabled, !content.hasContent, !busy else { return }
+                if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
+                stop.perform()
+            } label: {
+                RoundedRectangle(cornerRadius: 2).frame(width: 11, height: 11)
+            }
+            .buttonStyle(ComposerSendStyle())
+            .keyboardShortcut(".", modifiers: .command)
+            .help("Stop this turn and pause the orchestrator’s queue (⌘.). Other agents continue.")
+            .accessibilityLabel("Stop turn")
+            .accessibilityIdentifier("chat-stop")
+            .id(stop.target)
         } else {
             Button(action: submit) {
                 AstraIcon("arrow-up", size: 16)
@@ -225,7 +250,7 @@ struct MessageComposer: View {
             .buttonStyle(ComposerSendStyle())
             .keyboardShortcut(.return, modifiers: .command)
             .disabled(!ready)
-            .help(sendLabel)
+            .help(stop == nil ? sendLabel : "\(sendLabel) · Stop turn with ⌘.")
             .accessibilityLabel(sendLabel)
             .accessibilityIdentifier(editorID + "-send")
         }
@@ -519,6 +544,7 @@ private struct ComposerTextInput: NSViewRepresentable {
     let onSubmit: () -> Void
     let onAttachments: ([ChatAttachmentSource]) -> Void
     let onEscape: (() -> Void)?
+    let onStop: (() -> Void)?
     let expands: Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -563,6 +589,7 @@ private struct ComposerTextInput: NSViewRepresentable {
         guard let editor = scroll.documentView as? Editor else { return }
         context.coordinator.parent = self
         editor.onAttachments = onAttachments
+        editor.onStop = onStop
         editor.setAccessibilityLabel(placeholder)
         editor.isEditable = context.environment.isEnabled
         if !editor.isEditable, let window = editor.window, window.firstResponder === editor {
@@ -642,6 +669,19 @@ private struct ComposerTextInput: NSViewRepresentable {
     private final class Editor: NSTextView {
         var focusOnAppear = false
         var onAttachments: (([ChatAttachmentSource]) -> Void)?
+        var onStop: (() -> Void)?
+
+        // The send arrow stays available with a draft. Command-period still
+        // stops only the active Home turn without invoking submit or Escape.
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            guard let onStop, isEditable, let window, window.firstResponder === self, window.attachedSheet == nil,
+                  event.type == .keyDown, event.charactersIgnoringModifiers == ".",
+                  event.modifierFlags.intersection([.command, .option, .shift, .control]) == .command else {
+                return super.performKeyEquivalent(with: event)
+            }
+            if !event.isARepeat { onStop() }
+            return true
+        }
 
         // Keep the actual document (and hence wrapping and accessibility)
         // within the viewport, including when a vertical scrollbar appears.

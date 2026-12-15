@@ -6,17 +6,44 @@ struct ChatQueueComposer: View {
     let canSend: Bool
     let onDraftStateChanged: (Bool) -> Void
     let compact: Bool
+    private let stopTarget: NativeTarget?
+    @State private var stopping: NativeTarget?
+    @State private var stopFailure: (target: NativeTarget, message: String)?
     @AppStorage private var busyMode: String
 
     init(controller: ChatController, agent: NativeAgent?, canSend: Bool,
-         onDraftStateChanged: @escaping (Bool) -> Void, compact: Bool = false) {
+         onDraftStateChanged: @escaping (Bool) -> Void, compact: Bool = false, stopTarget: NativeTarget? = nil) {
         self.controller = controller
         self.agent = agent
         self.canSend = canSend
         self.onDraftStateChanged = onDraftStateChanged
         self.compact = compact
+        self.stopTarget = stopTarget
         let key = agent.map { BusyFollowUp.preferenceKey(for: $0.target) } ?? "busyFollowUp"
         _busyMode = AppStorage(wrappedValue: "queue", key)
+    }
+
+    // Stop stays available when quota prevents new submissions. Recheck
+    // the captured turn even if a shortcut is delivered after a refresh.
+    private var homeStop: ComposerStop? {
+        guard compact, let target = stopTarget, target == agent?.target,
+              target.taskID == "main", target.turnID?.isEmpty == false,
+              let current = controller.main, current.target == target, current.canInterrupt,
+              !current.paused, controller.canManageQueue(target), stopping == nil else { return nil }
+        return ComposerStop(target: target) {
+            guard stopping == nil, let main = controller.main, main.target == target,
+                  main.canInterrupt, !main.paused, controller.canManageQueue(target) else { return }
+            stopping = target
+            stopFailure = nil
+            Task {
+                defer { stopping = nil }
+                do {
+                    try await controller.stop(target)
+                } catch {
+                    stopFailure = (target, error.localizedDescription)
+                }
+            }
+        }
     }
 
     var body: some View {
@@ -35,6 +62,10 @@ struct ChatQueueComposer: View {
         }
 
         VStack(alignment: .leading, spacing: 6) {
+            if let failure = stopFailure, failure.target == agent?.target {
+                Text(verbatim: failure.message).foregroundStyle(.orange).textSelection(.enabled)
+                    .accessibilityIdentifier("chat-stop-error")
+            }
             if let issue = drafts.storageProblem {
                 Text(issue).foregroundStyle(.orange).textSelection(.enabled)
             }
@@ -42,7 +73,7 @@ struct ChatQueueComposer: View {
                 placeholder: editing ? "Edit queued message" : main ? "Message the orchestrator"
                     : "Message \(agent?.name ?? "agent")",
                 editorID: main ? "chat-composer" : "worker-composer",
-                sendLabel: label, focusOnAppear: true, onEscape: cancel,
+                sendLabel: label, focusOnAppear: true, onEscape: cancel, stop: homeStop,
                 canSend: { _, _ in
                     guard let agent, !drafts.managing, (compact ? drafts.draft : drafts.current) === message,
                           controller.agent(for: agent.target)?.target == agent.target else { return false }

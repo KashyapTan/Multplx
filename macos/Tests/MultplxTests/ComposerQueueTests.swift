@@ -190,7 +190,7 @@ struct ComposerQueueTests {
         drafts.beginEditing(held)
         drafts.current.text = "Unsaved edit"
         let view = HostedView(ChatQueueComposer(controller: controller, agent: agent, canSend: true,
-                                               onDraftStateChanged: { _ in }, compact: true)
+                                               onDraftStateChanged: { _ in }, compact: true, stopTarget: agent.target)
             .environment(host), width: 396, height: 110)
         defer { view.close() }
         try await view.wait(for: "home field") { editor(in: view)?.string == "Separate question" }
@@ -210,6 +210,113 @@ struct ComposerQueueTests {
         #expect(restored.heldID == held.id)
         #expect(restored.current.text == "Unsaved edit")
         #expect(restored.draft.text.isEmpty)
+    }
+
+    @Test func emptyHomeStopInterruptsOnlyTheMainTurnAndPreservesHeldWork() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        var main = ChatFixture.agent()
+        let worker = ChatFixture.agent("reviewer")
+        let held = NativeQueueItem(id: "later@1", text: "Pending", held: true)
+        main.queue = [held]
+        var snapshot = ChatFixture.projection([main, worker])
+        snapshot.providers = [] // An active provider can disconnect before Stop.
+        let peer = ChatPeer(snapshot)
+        var stopped = ChatFixture.agent(state: "interrupted", turn: nil)
+        stopped.paused = true
+        stopped.queue = [held]
+        await peer.afterWrite(ChatFixture.projection([stopped, worker]))
+        let host = NativeHostStore(home: home, transport: peer)
+        let controller = ChatController()
+        controller.bind(host: host)
+        await host.refresh()
+        try #require(!controller.canSend(main))
+        let drafts = controller.drafts.drafts(for: main.target)
+        drafts.beginEditing(held)
+        drafts.current.text = "Unsaved edit"
+        let view = HostedView(ChatQueueComposer(controller: controller, agent: main, canSend: false,
+                                               onDraftStateChanged: { _ in }, compact: true, stopTarget: main.target)
+            .environment(host), width: 396, height: 110)
+        defer { view.close() }
+        let field = try #require(editor(in: view))
+        field.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(await peer.writes.isEmpty)
+        let action = CGPoint(x: view.host.bounds.maxX - 22, y: view.host.bounds.midY)
+        try view.click(action)
+        try await view.wait(for: "paused main turn") { controller.main?.paused == true }
+        try view.click(action) // The stale mounted target cannot stop the next turn.
+        await Task.yield()
+        let writes = await peer.writes
+        #expect(writes.map(\.op) == ["stop"])
+        #expect(writes.first?.target == main.target)
+        #expect(writes.first?.text == nil && writes.first?.mode == nil)
+        #expect(controller.agent(for: worker.target) == worker)
+        #expect(controller.main?.queue == [held])
+        #expect(drafts.current.text == "Unsaved edit")
+        #expect(drafts.draft.deliveryID == nil)
+    }
+
+    @Test func stopShortcutKeepsTextAndAttachmentsOutOfTheStopRequest() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let main = ChatFixture.agent()
+        let peer = ChatPeer(ChatFixture.projection([main]))
+        let host = NativeHostStore(home: home, transport: peer)
+        let controller = ChatController()
+        controller.bind(host: host)
+        await host.refresh()
+        let draft = controller.drafts.drafts(for: main.target).draft
+        draft.text = "Keep this question"
+        draft.attachments = [ChatAttachment(reference: "att_unsent")]
+        let view = HostedView(ChatQueueComposer(controller: controller, agent: main, canSend: true,
+                                               onDraftStateChanged: { _ in }, compact: true, stopTarget: main.target)
+            .environment(host), width: 396, height: 130)
+        defer { view.close() }
+        let field = try #require(editor(in: view))
+        try #require(view.window.makeFirstResponder(field))
+        func shortcut(repeated: Bool) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                         timestamp: ProcessInfo.processInfo.systemUptime,
+                                         windowNumber: view.window.windowNumber, context: nil, characters: ".",
+                                         charactersIgnoringModifiers: ".", isARepeat: repeated, keyCode: 47))
+        }
+        let repeated = try shortcut(repeated: true)
+        #expect(field.performKeyEquivalent(with: repeated))
+        await Task.yield()
+        #expect(await peer.writes.isEmpty)
+        let key = try shortcut(repeated: false)
+        #expect(view.window.performKeyEquivalent(with: key))
+        try await view.wait(for: "Stop receipt") { controller.outcome(for: main) != nil }
+        let writes = await peer.writes
+        #expect(writes.map(\.op) == ["stop"])
+        #expect(writes.first?.target == main.target)
+        #expect(writes.first?.text == nil && writes.first?.attachments == nil)
+        #expect(field.string == "Keep this question")
+        #expect(draft.attachments.map(\.reference) == ["att_unsent"])
+        #expect(draft.deliveryID == nil)
+    }
+
+    @Test func homeStopRejectsChildrenAndMissingOrReplacedTurns() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let main = ChatFixture.agent(turn: "replacement")
+        let worker = ChatFixture.agent("reviewer")
+        let old = ChatFixture.agent(turn: "previous")
+        let starting = ChatFixture.agent(state: "starting", turn: nil)
+        for (recipient, allowed) in [(worker, worker.target), (old, old.target), (main, nil),
+                                     (main, old.target), (starting, starting.target)] {
+            let current = recipient == starting ? starting : main
+            let peer = ChatPeer(ChatFixture.projection([current, worker]))
+            let host = NativeHostStore(home: home, transport: peer)
+            let controller = ChatController()
+            controller.bind(host: host)
+            await host.refresh()
+            try #require(controller.main == current)
+            let view = HostedView(ChatQueueComposer(controller: controller, agent: recipient, canSend: true,
+                                                   onDraftStateChanged: { _ in }, compact: true, stopTarget: allowed)
+                .environment(host), width: 396, height: 110)
+            defer { view.close() }
+            try view.click(CGPoint(x: view.host.bounds.maxX - 22, y: view.host.bounds.midY))
+            await Task.yield()
+            #expect(await peer.writes.isEmpty)
+        }
     }
 
     @Test func workerUsesOwnPreferenceAndRejectsAnEarlierTurn() async throws {

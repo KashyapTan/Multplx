@@ -51,7 +51,8 @@ struct OrbitHomeChat: View {
             }
             ChatQueueComposer(controller: controller, agent: main,
                               canSend: writable && main.map(controller.canSend) == true,
-                              onDraftStateChanged: { hasDraft = $0 }, compact: true)
+                              onDraftStateChanged: { hasDraft = $0 }, compact: true,
+                              stopTarget: writable ? main?.target : nil)
         }
         .frame(maxWidth: 396)
         .accessibilityElement(children: .contain)
