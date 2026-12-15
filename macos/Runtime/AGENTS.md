@@ -14,7 +14,7 @@ A request to use or create a fresh worktree is fulfilled by that allocation.
 Delegate the project and outcome without instructing a child to create another checkout.
 Stay in the worktree rooted at your starting directory on its assigned branch, including after resume.
 Do not create, switch, move or remove worktrees for this assignment.
-If the checkout is wrong, preserve the work and use `mx_report_status` to report the blocker to your parent.
+If the checkout is wrong, preserve the work and report the blocker to your parent.
 
 Use the latest `mx_inspect` binding to address a direct child.
 Respect each project's scope, the accepted brief and any selected workflow.
