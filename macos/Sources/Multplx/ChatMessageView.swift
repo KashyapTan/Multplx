@@ -195,7 +195,7 @@ struct ChatMessageView<Actions: View>: View {
                 openURL(url)
                 return .handled
             })
-            .background(ChatMessageHitArea {
+            .background(ChatMessageHitArea(messageID: message.id) {
                 if let lastLink, Date.now.timeIntervalSince(lastLink) < NSEvent.doubleClickInterval { return }
                 toggle()
             })

@@ -12,8 +12,95 @@ private struct DraftProbe: View {
     }
 }
 
+/// Reproduce selectable text taking the release in mouseDown, before a
+/// local monitor would normally receive mouseUp. Leave the rest of the
+/// gesture and the underlying message bounds to the real hosted window.
+private struct TrackingText: NSViewRepresentable {
+    final class TrackingView: NSView {
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func mouseDown(with event: NSEvent) {
+            while let next = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp],
+                                               until: .distantPast, inMode: .eventTracking, dequeue: true) {
+                if next.type == .leftMouseUp { break }
+            }
+        }
+    }
+    func makeNSView(context: Context) -> TrackingView { TrackingView() }
+    func updateNSView(_ view: TrackingView, context: Context) {}
+}
+
 @Suite(.serialized) struct ChatRowInteractionTests {
     enum Reader: CaseIterable, Sendable { case home, transcript, otherCompact }
+
+    @Test(arguments: [true, false], [true, false]) @MainActor
+    func messageClicksToggleOnceInScrollingReaders(compact: Bool, tracking: Bool) async throws {
+        let messages = [ChatMessage(id: "u", role: .user, text: "Previous request"),
+                        ChatMessage(id: "a", role: .assistant, text: "Received: Previous request")]
+        let rows = ScrollView {
+            VStack(alignment: .leading, spacing: compact ? 3 : 20) {
+                ForEach(ChatMessageGroup.rows(messages)) { group in
+                    ChatMessageView(group: group, assistant: "Orchestrator",
+                                    openConversation: compact ? {} : nil, homeStrip: compact) { EmptyView() }
+                }
+            }
+            .overlay { if tracking { TrackingText() } }
+            .frame(width: compact ? 370 : 880)
+        }
+        .frame(height: compact ? 45 : 400)
+        .chatMessageSurface(compact: compact)
+        .frame(width: 940, height: 530)
+        let view = HostedView(rows, width: 940, height: 530)
+        defer { view.close() }
+        func areas() -> [ChatMessageHitArea.Area] { view.views(ChatMessageHitArea.Area.self) }
+        func hasTray() -> Bool { areas().contains { $0.action == nil } }
+        try await view.wait(for: "both message targets") { areas().count == 2 }
+        for message in messages {
+            let area = try #require(areas().first { $0.messageID == message.id })
+            let frame = area.convert(area.bounds, to: view.host)
+            // The compact reply extends past the text. Check both regions.
+            let text = CGPoint(x: min(frame.minX + 45, frame.midX), y: frame.midY)
+            let close = CGPoint(x: frame.midX, y: frame.midY)
+            try view.clickMessage(text)
+            if tracking { #expect(view.window.currentEvent?.type == .leftMouseUp) }
+            try await view.wait(for: "selected message tray", until: hasTray)
+            try view.clickMessage(close)
+            try await view.wait(for: "tray dismissed") { !hasTray() }
+        }
+    }
+
+    @Test @MainActor func consumedReleaseCannotActivateAfterCancellationOrDrag() async throws {
+        var activations = 0
+        let view = HostedView(TrackingText().background(ChatMessageHitArea(messageID: "a") {
+            activations += 1
+        }), width: 180, height: 50)
+        defer { view.close() }
+        let area = try #require(view.views(ChatMessageHitArea.Area.self).first)
+        let point = CGPoint(x: 42, y: 22)
+        func settle() async throws {
+            @MainActor final class Turn { var finished = false }
+            let turn = Turn()
+            RunLoop.main.perform(inModes: [.default]) {
+                MainActor.assumeIsolated { turn.finished = true }
+            }
+            try await view.wait(for: "end of native mouse tracking") { turn.finished }
+        }
+        try view.clickMessage(point, draggingTo: CGPoint(x: 100, y: 22))
+        try await settle()
+        try view.clickMessage(point)
+        area.messageID = "b"
+        try await settle()
+        try view.clickMessage(point)
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: view.window)
+        try await settle()
+        #expect(activations == 0)
+        try view.clickMessage(point)
+        // A late ordinary delivery of the same release must not double-toggle.
+        let up = try #require(view.window.currentEvent)
+        try #require(up.type == .leftMouseUp && up.window === view.window)
+        NSApplication.shared.sendEvent(up)
+        try await settle()
+        #expect(activations == 1)
+    }
 
     @Test(arguments: [true, false]) @MainActor
     func eachReplyHasOneNamedActionWithSpeakerContext(compact: Bool) async throws {

@@ -87,11 +87,13 @@ extension View {
 /// the hit target and observe local single clicks in visible message bounds.
 /// Never consume an event or change the first responder.
 struct ChatMessageHitArea: NSViewRepresentable {
+    var messageID: String?
     let action: (() -> Void)?
     @Environment(\.isEnabled) private var enabled
 
     func makeNSView(context: Context) -> Area { Area() }
     func updateNSView(_ view: Area, context: Context) {
+        view.messageID = messageID
         view.action = action
         view.available = enabled
     }
@@ -99,10 +101,43 @@ struct ChatMessageHitArea: NSViewRepresentable {
 
     final class Area: NSView {
         var action: (() -> Void)?
-        var available = true
+        var messageID: String? {
+            didSet { if messageID != oldValue { cancelPress() } }
+        }
+        var available = true {
+            didSet { if !available { cancelPress() } }
+        }
         private static let areas = NSHashTable<Area>.weakObjects()
         private static var monitor: Any?
-        private static weak var pressed: Area?
+        private static var pressed: Press? {
+            didSet { if let oldValue { NotificationCenter.default.removeObserver(oldValue) } }
+        }
+
+        @MainActor private final class Press: NSObject {
+            weak var area: Area?
+            let down: NSEvent
+
+            init(_ area: Area, down: NSEvent) {
+                self.area = area
+                self.down = down
+                super.init()
+                NotificationCenter.default.addObserver(self, selector: #selector(cancel(_:)),
+                                                       name: NSWindow.didResignKeyNotification, object: down.window)
+            }
+
+            @objc private func cancel(_ notification: Notification) {
+                if Area.pressed === self { Area.pressed = nil }
+            }
+
+            func finish(_ up: NSEvent) {
+                guard Area.pressed === self else { return }
+                Area.pressed = nil
+                guard up.type == .leftMouseUp, up.timestamp >= down.timestamp,
+                      up.window === down.window, up.locationInWindow == down.locationInWindow,
+                      let area, area.contains(up) else { return }
+                area.action?()
+            }
+        }
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -119,8 +154,12 @@ struct ChatMessageHitArea: NSViewRepresentable {
             }
         }
 
+        private func cancelPress() {
+            if Self.pressed?.area === self { Self.pressed = nil }
+        }
+
         func detach() {
-            if Self.pressed === self { Self.pressed = nil }
+            cancelPress()
             Self.areas.remove(self)
             if Self.areas.allObjects.isEmpty, let monitor = Self.monitor {
                 NSEvent.removeMonitor(monitor)
@@ -135,22 +174,31 @@ struct ChatMessageHitArea: NSViewRepresentable {
         }
 
         private static func track(_ event: NSEvent) {
-            let start = pressed
-            pressed = nil
             switch event.type {
             case .leftMouseDown:
+                pressed = nil
                 guard event.clickCount == 1,
                       event.modifierFlags.intersection([.shift, .control, .command, .option]).isEmpty else { return }
                 let hits = areas.allObjects.filter { $0.contains(event) }
                 // The tray registers a non-actionable area, protecting the row under it.
-                if hits.count == 1 { pressed = hits.first }
-            case .leftMouseUp:
-                guard let start, start.contains(event), start.action != nil else { return }
-                Task { @MainActor [weak start] in
-                    guard let start, start.available, start.window != nil else { return }
-                    start.action?()
+                guard hits.count == 1, let area = hits.first, area.action != nil else { return }
+                let press = Press(area, down: event)
+                pressed = press
+                // Selectable text can take mouse-up inside mouseDown using nextEvent.
+                // That release becomes the window's current event without passing
+                // through local monitors. Check once after native tracking exits.
+                RunLoop.main.perform(inModes: [.default, .modalPanel]) { [weak press] in
+                    MainActor.assumeIsolated {
+                        guard let press, let up = press.area?.window?.currentEvent,
+                              up.type == .leftMouseUp, up.timestamp >= press.down.timestamp else { return }
+                        press.finish(up)
+                    }
                 }
-            default: break // A drag cancels the pending click.
+            case .leftMouseUp:
+                guard let pressed else { return }
+                Task { @MainActor [weak pressed] in pressed?.finish(event) }
+            default:
+                pressed = nil // A drag cancels the pending click.
             }
         }
     }

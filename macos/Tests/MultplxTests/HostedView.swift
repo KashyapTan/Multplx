@@ -7,9 +7,12 @@ import Testing
 @MainActor
 final class HostedWindow: NSWindow {
     private var pending: [NSEvent] = []
+    private var tracked: NSEvent?
+    override var currentEvent: NSEvent? { tracked ?? super.currentEvent }
 
     func sendClick(down: NSEvent, drag: NSEvent?, up: NSEvent, dispatch: (NSEvent) -> Void) {
         // Arm the entire gesture before AppKit enters synchronous mouse tracking.
+        tracked = nil
         pending = [drag, up].compactMap { $0 }
         dispatch(down)
         while !pending.isEmpty { dispatch(pending.removeFirst()) }
@@ -22,7 +25,10 @@ final class HostedWindow: NSWindow {
         }) {
             let event = pending[index]
             // A control asking only for up must not receive a skipped drag afterward.
-            if dequeue { pending.removeFirst(index + 1) }
+            if dequeue {
+                tracked = event // AppKit exposes the last event taken by native tracking.
+                pending.removeFirst(index + 1)
+            }
             return event
         }
         return super.nextEvent(matching: mask, until: expiration, inMode: mode, dequeue: dequeue)
