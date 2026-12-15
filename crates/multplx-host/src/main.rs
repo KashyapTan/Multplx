@@ -5,6 +5,9 @@ fn main() -> ExitCode {
     if args.as_slice() == [OsStr::new("--execution-guard")] {
         return multplx_host::owner::guard_main();
     }
+    if args.as_slice() == [OsStr::new("--cursor-mcp")] {
+        return multplx_host::providers::cursor_bridge::stdio_main();
+    }
     if let [mode, path] = &args[..]
         && mode == OsStr::new("--inspect-legacy")
         && Path::new(path).is_absolute()
