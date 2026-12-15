@@ -123,6 +123,14 @@ impl Adapter {
         }
         let running = matches!(self.phase, Phase::Active | Phase::Stopping);
         match method {
+            "hook/started" | "hook/completed" if self.config.existing_codex.is_some() => {
+                return Err(Error::Policy);
+            }
+            "remoteControl/status/changed"
+                if self.config.existing_codex.is_some() && p["status"] != "disabled" =>
+            {
+                return Err(Error::Policy);
+            }
             "account/login/completed" => return self.login_completed(p),
             "account/updated" if self.phase == Phase::LoggingOut => {}
             "account/updated" => {

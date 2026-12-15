@@ -226,7 +226,10 @@ fn cannot_inherit_a_different_backend_policy_or_external_tool() {
             json!({"openai":{"base_url":"https://example.invalid"}}),
         ),
         ("hooks", json!({"start":{}})),
-        ("plugins", json!({"ambient":{}})),
+        (
+            "plugins",
+            json!({"ambient":{"mcp_servers":{"ambient":{"enabled":true}}}}),
+        ),
     ] {
         let mut p = init(existing());
         let mut cfg = policy();
@@ -424,4 +427,48 @@ fn selected_credential_policy_is_verified_without_overriding_the_store() {
     let mut private = config();
     private.codex_store = Some("auto".into());
     assert!(matches!(codex::new(&private), Err(Error::Auth)));
+}
+
+#[test]
+fn disabled_extensions_keep_only_inert_desktop_preferences() {
+    let mut cfg = policy();
+    cfg["config"]["plugins"] = json!({"sample@local":{"enabled":true},"remote@store":{"enabled":false,"remote_plugin_id":"id","release_id":"revision"}});
+    cfg["config"]["hooks"] = json!({"SessionStart":[],"PreToolUse":[],"state":{"entry":{"enabled":true,"trusted_hash":"synthetic"}}});
+    cfg["config"]["desktop"] = json!({"theme":"dark"});
+    cfg["config"]["tui"] = json!({"animations":true,"status_line":["current-dir"]});
+    let mut p = init(existing());
+    p.notify("remoteControl/status/changed", json!({"status":"disabled"}))
+        .unwrap();
+    p.result(cfg.clone()).unwrap();
+    assert_eq!(p.method(), "configRequirements/read");
+    assert_eq!(
+        p.result(json!({"requirements":{"hooks":{"PreToolUse":[{}]}}})),
+        Err(Error::Policy)
+    );
+    for (pointer, value) in [
+        ("/config/features/plugins", json!(true)),
+        ("/config/features/hooks", json!(true)),
+        (
+            "/config/hooks/SessionStart",
+            json!([{"command":"unexpected"}]),
+        ),
+        ("/config/hooks/state/entry", json!({"command":"unexpected"})),
+        ("/config/plugins/sample@local", json!({"apps":{"extra":{}}})),
+    ] {
+        let mut bad = cfg.clone();
+        *bad.pointer_mut(pointer).unwrap() = value;
+        let mut p = init(existing());
+        assert_eq!(p.result(bad), Err(Error::Policy));
+    }
+    for method in [
+        "remoteControl/status/changed",
+        "hook/started",
+        "hook/completed",
+    ] {
+        let mut p = open(existing());
+        assert_eq!(
+            p.notify(method, json!({"status":"connected"})),
+            Err(Error::Policy)
+        );
+    }
 }

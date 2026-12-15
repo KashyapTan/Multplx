@@ -152,6 +152,42 @@ pub(super) fn args(c: &Config) -> Vec<String> {
     args
 }
 
+// Both reviewed releases retain plugin selection and hook trust records in
+// config/read even when feature execution is disabled. Accept only the
+// inert records the registry admitted. Never inherit handlers or tool policy.
+fn records(value: &Value, allowed: impl Fn(&str, &Value) -> bool) -> bool {
+    value.is_null()
+        || value.as_object().is_some_and(|entries| {
+            entries.values().all(|row| {
+                row.as_object()
+                    .is_some_and(|fields| fields.iter().all(|(key, value)| allowed(key, value)))
+            })
+        })
+}
+
+fn inactive_extensions(v: &Value) -> bool {
+    let plugins = records(&v["plugins"], |key, value| match key {
+        "enabled" | "auto_provision" => value.is_boolean(),
+        "remote_plugin_id" | "release_id" => value.is_string(),
+        _ => false,
+    });
+    let hooks = v["hooks"].is_null()
+        || v["hooks"].as_object().is_some_and(|events| {
+            events.iter().all(|(event, handlers)| {
+                if event == "state" {
+                    records(handlers, |key, value| match key {
+                        "enabled" => value.is_boolean(),
+                        "trusted_hash" | "trusted_content_hash" => value.is_string(),
+                        _ => false,
+                    })
+                } else {
+                    handlers.as_array().is_some_and(Vec::is_empty)
+                }
+            })
+        });
+    plugins && hooks
+}
+
 fn policy(c: &Config, v: &Value) -> Result<()> {
     let blocked = [
         "hooks",
@@ -162,10 +198,11 @@ fn policy(c: &Config, v: &Value) -> Result<()> {
         "multi_agent_v2",
     ];
     if c.existing_codex.is_some() {
-        let inherited = ["profiles", "model_providers", "plugins", "apps", "hooks"];
+        let inherited = ["profiles", "model_providers", "apps"];
         if !v["forced_login_method"].is_null()
             || !v["forced_chatgpt_workspace_id"].is_null()
             || !v["profile"].is_null()
+            || !inactive_extensions(v)
             || v["skills"]["include_instructions"] != false
             || SHARED_DISABLED.iter().any(|f| v["features"][f] != false)
             || [
