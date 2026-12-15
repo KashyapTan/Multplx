@@ -698,6 +698,11 @@ impl Host {
             Command::Settings { action, .. } if main && action.is_read() => {
                 return self.inspect(req, target);
             }
+            Command::Disconnect {
+                provider, account, ..
+            } if main => {
+                self.disconnect(&mut next, provider, account)?;
+            }
             Command::AdoptProvider { .. }
             | Command::Connect { .. }
             | Command::SignOut { .. }
@@ -759,6 +764,9 @@ impl Host {
             next.check_space()?;
         }
         let receipt = self.store.accept(&key, req, next, "saved", &message)?;
+        if let Command::Disconnect { provider, .. } = &req.command {
+            self.diagnostics.remove(provider);
+        }
         if matches!(req.command, Command::RemoveAttachment { .. }) {
             let _ = self.store.state().attachments.collect(&self.home);
         }
@@ -780,7 +788,15 @@ impl Host {
                             | SettingsAction::RollbackLegacy { .. },
                         ..
                     }
-            ) {
+            ) && self
+                .store
+                .state()
+                .operations
+                .get(&id)
+                .is_some_and(|op| !op.completed)
+            {
+                // A rejected launch can finish synchronously. Defer only
+                // pending operations so the client gets exactly one reply.
                 self.deferred.insert(id.clone(), req.clone());
             }
         }

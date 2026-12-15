@@ -167,6 +167,13 @@ pub enum Command {
     Connect {
         target: Target,
         provider: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        auth_source: Option<AuthSource>,
+    },
+    Disconnect {
+        target: Target,
+        provider: String,
+        account: String,
     },
     RefreshUsage {
         target: Target,
@@ -391,6 +398,7 @@ impl Command {
             | Self::Connect { target, .. }
             | Self::RefreshUsage { target, .. }
             | Self::SignOut { target, .. }
+            | Self::Disconnect { target, .. }
             | Self::Reconcile { target }
             | Self::CancelLogin { target, .. }
             | Self::Update { target, .. }
@@ -687,8 +695,20 @@ pub struct AccountUsage {
     pub secondary_minutes: Option<u64>,
 }
 
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthSource {
+    #[default]
+    Private,
+    Cli,
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_source: Option<AuthSource>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_cli_login: bool,
     /// Ephemeral. Send only on the active connection. Never persist this URL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub login_url: Option<String>,
@@ -861,6 +881,9 @@ impl Request {
                 provider, account, ..
             }
             | Command::SignOut {
+                provider, account, ..
+            }
+            | Command::Disconnect {
                 provider, account, ..
             } => {
                 identifier(provider)?;

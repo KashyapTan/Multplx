@@ -9,6 +9,25 @@ const ORIGINAL: &str = "Reconnect the original provider account to resume saved 
 const DENIED: &str = "This account has no available usage. Check usage before continuing.";
 
 impl Account {
+    pub(super) fn source(&self) -> AuthSource {
+        if self.cli_profile.is_some() || self.identity.starts_with("cli:") {
+            AuthSource::Cli
+        } else {
+            AuthSource::Private
+        }
+    }
+
+    pub(super) fn matches_source(&self, provider: &str) -> bool {
+        match self.source() {
+            AuthSource::Private => !self.identity.is_empty(),
+            AuthSource::Cli => {
+                Registry::supports_cli_login(provider)
+                    && self.cli_profile.is_some()
+                    && self.identity.starts_with("cli:")
+            }
+        }
+    }
+
     pub(super) fn check_usage(&self) -> Result<(), &'static str> {
         if usage::current(self.usage.as_ref()).and_then(|u| u.allowed) == Some(false) {
             return Err(DENIED);
@@ -21,7 +40,7 @@ impl State {
     pub(super) fn verified_account(&self, provider: &str) -> Option<&Account> {
         self.providers
             .get(provider)
-            .filter(|a| !a.identity.is_empty() && !a.digest.is_empty())
+            .filter(|a| a.matches_source(provider) && !a.digest.is_empty())
     }
 
     /// No permission to run follows from a local edit. In particular, editing

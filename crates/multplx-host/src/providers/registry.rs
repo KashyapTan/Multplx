@@ -7,6 +7,7 @@
 //! checks both again before sending work. A new release needs a new probe.
 
 mod package;
+mod profile;
 pub(crate) use package::discovery::detect;
 #[cfg(test)]
 mod tests;
@@ -144,6 +145,8 @@ impl Registry {
             ),
         };
         ProviderInfo {
+            auth_source: None,
+            supports_cli_login: Self::supports_cli_login(id),
             id: id.into(),
             state: state.into(),
             version,

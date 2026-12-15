@@ -52,6 +52,9 @@ impl Host {
                 || t.epoch != lease.epoch
                 || t.generation != lease.home.generation
                 || account.is_empty()
+                // Continuity opens the private profile. Never route a CLI
+                // thread through it, including after local disconnect.
+                || account.starts_with("cli:")
                 || identity
                     .replace(account)
                     .is_some_and(|prev| prev != account)

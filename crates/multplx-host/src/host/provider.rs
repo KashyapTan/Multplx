@@ -456,6 +456,11 @@ impl Host {
                 .into());
         }
         config.account = Some(account.identity.clone());
+        if let Some(profile) = &account.cli_profile {
+            self.registry
+                .use_cli_profile(&mut config, Some(profile))
+                .map_err(|e| e.to_string())?;
+        }
         if config.provider == "codex"
             && let Some(checkout) = &checkout
         {

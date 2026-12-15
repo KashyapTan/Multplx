@@ -9,6 +9,8 @@ use std::thread;
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub(super) struct Account {
     pub identity: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_profile: Option<String>,
     #[serde(default)]
     pub display: Option<String>,
     #[serde(default)]
@@ -69,14 +71,18 @@ impl Host {
                 }
                 .into();
                 p.connect_id = (!probe.logout).then(|| probe.id.clone());
-                p.login_url = probe.login_url.clone();
+                p.auth_source = Some(probe.account.source());
+                if probe.account.source() == AuthSource::Private {
+                    p.login_url = probe.login_url.clone();
+                }
                 p.reason = None;
             } else if let Some(error) = self.diagnostics.get(&p.id) {
                 p.state = "failed".into();
                 p.reason = Some(error.clone());
-            } else if let Some(account) = self.store.state().providers.get(&p.id)
+            } else if let Some(account) = self.store.state().verified_account(&p.id)
                 && self.registry.digest(&p.id).ok().as_ref() == Some(&account.digest)
             {
+                p.auth_source = Some(account.source());
                 p.state = "connected".into();
                 p.models = account.models.clone();
                 p.efforts = account.efforts.clone();
@@ -130,6 +136,59 @@ impl Host {
         Ok(reply)
     }
 
+    fn require_idle(&self, state: &State, provider: &str, refresh: bool) -> Result<(), Fault> {
+        if state
+            .operations
+            .values()
+            .any(|op| op.provider == provider && !op.completed)
+            || !refresh
+                && (self.runs.values().any(|r| r.provider == provider)
+                    || state
+                        .chats
+                        .values()
+                        .any(|c| c.agent.provider == provider && c.execution.is_some()))
+        {
+            return Err("Stop or reconcile this provider before changing setup."
+                .to_owned()
+                .into());
+        }
+        Ok(())
+    }
+
+    fn hold_queues(state: &mut State, provider: &str) {
+        for chat in state
+            .chats
+            .values_mut()
+            .filter(|c| c.agent.provider == provider && !c.queue.items().is_empty())
+        {
+            chat.queue.recover();
+        }
+    }
+
+    // A borrowed account has no app-owned logout lifecycle. No launch,
+    // authentication request, profile changes or thread reassignments.
+    pub(super) fn disconnect(
+        &self,
+        state: &mut State,
+        provider: &str,
+        account: &str,
+    ) -> Result<(), Fault> {
+        self.require_idle(state, provider, false)?;
+        if !state
+            .providers
+            .get(provider)
+            .is_some_and(|a| a.source() == AuthSource::Cli && a.identity == account)
+        {
+            return Err(Fault(
+                "stale_target",
+                "Review the CLI account before disconnecting.".into(),
+            ));
+        }
+        Self::hold_queues(state, provider);
+        state.providers.remove(provider);
+        Ok(())
+    }
+
     pub(super) fn stage_setup(&self, state: &mut State, req: &Request) -> Result<(), Fault> {
         let mut operation = Operation::default();
         match &req.command {
@@ -138,26 +197,33 @@ impl Host {
             | Command::SignOut { provider, .. }
             | Command::RefreshUsage { provider, .. } => {
                 let refresh = matches!(req.command, Command::RefreshUsage { .. });
-                if state
-                    .operations
-                    .values()
-                    .any(|op| op.provider == *provider && !op.completed)
-                    || !refresh
-                        && (self.runs.values().any(|r| r.provider == *provider)
-                            || state
-                                .chats
-                                .values()
-                                .any(|c| c.agent.provider == *provider && c.execution.is_some()))
-                {
-                    return Err("Stop or reconcile this provider before changing setup."
+                self.require_idle(state, provider, refresh)?;
+                let current = state.providers.get(provider).map(Account::source);
+                if !refresh && current == Some(AuthSource::Cli) {
+                    return Err("Disconnect the CLI account in this workspace first."
                         .to_owned()
                         .into());
+                }
+                if let Command::Connect {
+                    auth_source: Some(AuthSource::Cli),
+                    ..
+                } = &req.command
+                {
+                    if !Registry::supports_cli_login(provider) {
+                        return Err(Fault(
+                            "unsupported",
+                            "Using a CLI login is unavailable for this provider.".into(),
+                        ));
+                    }
+                    if current.is_some() {
+                        return Err("A private sign-in is already connected.".to_owned().into());
+                    }
                 }
                 if let Command::SignOut { account, .. } | Command::RefreshUsage { account, .. } =
                     &req.command
                 {
                     if provider != "codex"
-                        || !state.providers.get(provider).is_some_and(|a| {
+                        || !state.verified_account(provider).is_some_and(|a| {
                             a.identity == *account
                                 && self.registry.digest(provider).ok().as_ref() == Some(&a.digest)
                         })
@@ -168,11 +234,7 @@ impl Host {
                         ));
                     }
                     if !refresh {
-                        for chat in state.chats.values_mut().filter(|c| {
-                            c.agent.provider == *provider && !c.queue.items().is_empty()
-                        }) {
-                            chat.queue.recover();
-                        }
+                        Self::hold_queues(state, provider);
                     }
                 }
                 if matches!(
@@ -269,7 +331,9 @@ impl Host {
                 });
                 return Ok(());
             }
-            Command::Connect { target, provider }
+            Command::Connect {
+                target, provider, ..
+            }
             | Command::SignOut {
                 target, provider, ..
             }
@@ -359,12 +423,50 @@ impl Host {
             }
             _ => None,
         };
+        if matches!(
+            req.command,
+            Command::Connect {
+                auth_source: Some(AuthSource::Cli),
+                ..
+            }
+        ) {
+            self.registry
+                .use_cli_profile(&mut config, None)
+                .map_err(|e| e.to_string())?;
+            // A reconnect may verify the original account. It must never
+            // transfer existing sessions to a new user or workspace.
+            for chat in self
+                .store
+                .state()
+                .chats
+                .values()
+                .filter(|c| c.agent.provider == provider)
+            {
+                if let Some(id) = chat.account.as_ref().filter(|a| a.starts_with("cli:"))
+                    && config
+                        .account
+                        .replace(id.clone())
+                        .is_some_and(|old| old != *id)
+                {
+                    return Err("Saved CLI sessions belong to different accounts.".into());
+                }
+            }
+        } else if config.usage_only
+            && let Some(profile) = self.store.state().providers[provider]
+                .cli_profile
+                .as_deref()
+        {
+            self.registry
+                .use_cli_profile(&mut config, Some(profile))
+                .map_err(|e| e.to_string())?;
+        }
         let probe = Probe {
             logout: config.logout,
             usage_only: config.usage_only,
             id: req.id.clone(),
             account: Account {
                 digest: config.sha256.clone(),
+                cli_profile: config.existing_codex.clone(),
                 ..Default::default()
             },
             ..Default::default()
@@ -433,6 +535,13 @@ impl Host {
             Observation::Event(Event::Efforts { model, efforts }) => {
                 probe.account.efforts.insert(model, efforts);
             }
+            Observation::Event(Event::SignedOut | Event::LoginUrl(_))
+                if probe.account.source() == AuthSource::Cli =>
+            {
+                op.failed =
+                    Some("No verified CLI login. Choose a separate sign-in to continue.".into());
+                control = Some(Control::Shutdown);
+            }
             Observation::Event(Event::SignedOut)
                 if !self.quitting
                     && !probe.logout
@@ -467,12 +576,14 @@ impl Host {
                     && probe.cancel_id.is_none()
                     && (probe.logout
                         || probe.usage_only
-                        || (!probe.account.identity.is_empty() && !probe.account.models.is_empty()))
+                        || (probe.account.matches_source(&provider)
+                            && !probe.account.models.is_empty()))
                 {
                     if probe.usage_only {
                         if let Some(account) = next.providers.get_mut(&provider)
                             && account.identity == probe.account.identity
                             && account.digest == probe.account.digest
+                            && account.cli_profile == probe.account.cli_profile
                             && let Some(sample) = usage::current(probe.account.usage.as_ref())
                             && account
                                 .usage
