@@ -9,6 +9,7 @@ extension NativeProviderInfo {
 struct ProviderSetup: Equatable {
     enum Action: Equatable {
         case use(ProviderPrompt.Consent)
+        case useCLI(ProviderPrompt.Consent)
         case open, cancel, check
     }
     struct Option: Equatable {
@@ -34,12 +35,13 @@ struct ProviderSetup: Equatable {
     }
 
     private static let terms = "Use your ChatGPT account. Plan limits and charges apply."
+    private static let cliTerms = "A personal ChatGPT workspace is required for the CLI profile. Codex can refresh your sign-in and save new chats in Codex history. Multplx shows only its own chats. Plan limits and charges apply."
     private static let installation = "Multplx verifies Codex and keeps a private copy for this workspace."
     private static let download = "Codex \(ProviderDownload.version) from OpenAI on GitHub (171 MB)."
 
     init(target: NativeTarget?, provider: NativeProviderInfo?, discovery: ProviderConnections.Discovery,
          browser: ProviderConnections.Browser?, active: Bool, interrupted: Bool, cancelling: Bool,
-         notice: String?, hostError: String?) {
+         notice: String?, hostError: String?, attemptedSource: ProviderSignIn?) {
         self.target = target
         self.discovery = discovery
         version = provider?.version
@@ -72,21 +74,33 @@ struct ProviderSetup: Equatable {
                 return
             }
             phase = .package
+            detail = Self.installation + " " + Self.terms
             switch discovery {
             case .detected(let copy):
                 title = notice ?? "Codex \(copy.version) detected"
-                primary = Option("Use detected Codex \(copy.version)", .use(.detected))
+                if provider.canUseCLI {
+                    primary = Option("Use Codex CLI profile", .useCLI(.detected))
+                    detail = Self.installation + "\n\n" + Self.cliTerms
+                    alternatives.append(Option("Use a private sign-in", .use(.detected)))
+                } else {
+                    primary = Option("Use detected Codex \(copy.version)", .use(.detected))
+                }
             case .missing: title = notice ?? "Choose Codex for this workspace"
             case .failed:
                 title = notice ?? "Couldn’t check for a local copy"
                 primary = Option("Retry detection", .check)
             case .checking: break
             }
-            detail = Self.installation + " " + Self.terms
             #if arch(arm64)
             if primary == nil {
-                primary = Option("Download and Connect", .use(.download))
-                detail = Self.download + " " + detail
+                if provider.canUseCLI {
+                    primary = Option("Download for private sign-in", .use(.download))
+                    detail = Self.download + " " + Self.installation + "\n\n" + Self.cliTerms
+                    alternatives.append(Option("Download for CLI profile", .useCLI(.download)))
+                } else {
+                    primary = Option("Download and Connect", .use(.download))
+                    detail = Self.download + " " + detail
+                }
             } else {
                 alternatives.append(Option("Download \(ProviderDownload.version) and Connect (171 MB)", .use(.download)))
             }
@@ -107,10 +121,26 @@ struct ProviderSetup: Equatable {
             title = notice ?? (retry ? provider.reason : nil) ?? (provider.state == "signed_out" ? "Signed out of Codex" : installed)
             detail = "Check your account and models. " + Self.terms
             primary = Option(retry ? "Start again" : "Connect Codex", .use(.connect))
+            if attemptedSource == .cli && retry && !provider.canUseCLI {
+                primary = Option("Use a private sign-in", .use(.connect))
+            }
+            if provider.canUseCLI {
+                let privateLogin = Option("Use a private sign-in", .use(.connect))
+                let check = Option("Use Codex CLI profile", .useCLI(.connect))
+                detail = Self.cliTerms
+                if retry {
+                    detail = "A private sign-in keeps your CLI profile separate.\n\n" + Self.cliTerms
+                    if attemptedSource != .workspace { primary = privateLogin }
+                    alternatives = [check]
+                } else {
+                    primary = check
+                    alternatives = [privateLogin]
+                }
+            }
         } else {
             phase = .unavailable
             title = provider.state == "connecting" ? "Sign-in already in progress" : "Codex unavailable"
-            detail = notice ?? provider.reason ?? "Check the workspace and try again."
+            detail = notice ?? account.detail ?? "Check the workspace and try again."
             primary = Option("Check again", .check)
         }
     }

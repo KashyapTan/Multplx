@@ -15,6 +15,7 @@ import HostBridge
     private var revalidating = false
     private let cache: NativeHostCache?
     @ObservationIgnored private var generation = UUID()
+    @ObservationIgnored private var pendingConnection: ConnectionCheck?
     @ObservationIgnored private var refreshing: Task<Void, Never>?
     @ObservationIgnored private var observers: [(NativeHostSnapshot) -> Void] = []
     @ObservationIgnored private let transport: any NativeHostTransport
@@ -204,6 +205,7 @@ import HostBridge
                 throw NativeHostError.stale
             }
         }
+        try validateConnection(current)
         let changed = !connected || revalidating || snapshot?.ownerID != current.ownerID
             || snapshot?.cursor != current.cursor
         self.snapshot = current
@@ -213,6 +215,56 @@ import HostBridge
         for observer in observers { observer(current) }
         if changed { signalEventFeeds() }
         if let cache { Task { await cache.save(current) } }
+    }
+
+    private struct ConnectionCheck {
+        let id, provider, homeID: String
+        let source: ProviderSignIn
+        let account: String?
+        let explicitSource: Bool
+    }
+
+    /// A connect receipt only starts a probe. Hold its reviewed source and
+    /// prior account until a terminal snapshot, including across pipe resets.
+    func connect(_ provider: NativeProviderInfo, target: NativeTarget, source: ProviderSignIn,
+                 priorAccount: String?, id: String) async throws -> NativeReceipt {
+        struct Payload: Encodable, Sendable {
+            let target: NativeTarget
+            let provider: String
+            let authSource: String?
+        }
+        guard isReady, snapshot?.main?.target == target,
+              snapshot?.providers.first(where: { $0.id == provider.id }) == provider,
+              source != .cli || provider.canUseCLI else { throw NativeHostError.stale }
+        pendingConnection = ConnectionCheck(id: id, provider: provider.id, homeID: target.homeID, source: source,
+                                            account: priorAccount, explicitSource: provider.supportsCLILogin)
+        let payload = Payload(target: target, provider: provider.id, authSource: provider.supportsCLILogin ? source.rawValue : nil)
+        do {
+            let receipt: NativeReceipt = try await request("connect", payload, id: id)
+            if let problem { throw problem }
+            return receipt
+        } catch {
+            if isReady && pendingConnection?.id == id { pendingConnection = nil }
+            throw error
+        }
+    }
+
+    private func validateConnection(_ current: NativeHostSnapshot) throws {
+        guard let check = pendingConnection, check.homeID == current.homeID,
+              let value = current.providers.first(where: { $0.id == check.provider }) else { return }
+        switch value.state {
+        case "connected":
+            guard value.accountSource == check.source,
+                  !check.explicitSource || value.authSource != nil,
+                  check.source != .cli || value.canUseCLI,
+                  check.account == nil || check.account == value.account else {
+                throw NativeHostError(code: "account_changed",
+                                      message: "The account or sign-in method changed. Check the workspace before continuing.")
+            }
+            pendingConnection = nil
+        case "signed_out", "failed": pendingConnection = nil
+        default: break
+        }
     }
 
     func request<Payload: Encodable & Sendable, Reply: Decodable & Sendable>(

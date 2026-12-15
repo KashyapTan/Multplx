@@ -49,7 +49,7 @@ struct ProviderPrompt {
             #endif
         }
         if update { text += "Replacing this copy may require session recovery.\n\n" }
-        return text + "Multplx checks your account and models. Sign-in opens in your browser if needed. Plan limits and charges apply."
+        return text + "Multplx checks your private account and models. You can open browser sign-in if needed. Plan limits and charges apply."
     }
 
     var choices: [(title: String, consent: Consent)] {

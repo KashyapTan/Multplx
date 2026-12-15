@@ -176,11 +176,14 @@ struct NativeProviderInfo: Codable, Equatable, Sendable, Identifiable {
     let id, state: String
     @NativeList var models: [String] = []
     var reason, loginURL, account, version, connectID, accountDisplay: String?
+    var authSource: String?
+    var supportsCLILogin = false
     var usage: NativeAccountUsage?
     var efforts: [String: [String]] = [:]
     enum CodingKeys: String, CodingKey {
         case id, state, models, reason, account, version, efforts, usage
         case loginURL = "login_url", connectID = "connect_id", accountDisplay = "account_display"
+        case authSource = "auth_source", supportsCLILogin = "supports_cli_login"
     }
 }
 
@@ -192,6 +195,8 @@ extension NativeProviderInfo {
         reason = try fields.decodeIfPresent(String.self, forKey: .reason)
         account = try fields.decodeIfPresent(String.self, forKey: .account)
         accountDisplay = try fields.decodeIfPresent(String.self, forKey: .accountDisplay)
+        authSource = try fields.decodeIfPresent(String.self, forKey: .authSource)
+        supportsCLILogin = try fields.decodeIfPresent(Bool.self, forKey: .supportsCLILogin) ?? false
         usage = try fields.decodeIfPresent(NativeAccountUsage.self, forKey: .usage)
         version = try fields.decodeIfPresent(String.self, forKey: .version)
         connectID = try fields.decodeIfPresent(String.self, forKey: .connectID)
@@ -207,6 +212,8 @@ extension NativeProviderInfo {
         try fields.encode(state, forKey: .state)
         try fields.encodeIfPresent(reason, forKey: .reason)
         try fields.encodeIfPresent(account, forKey: .account)
+        try fields.encodeIfPresent(authSource, forKey: .authSource)
+        if supportsCLILogin { try fields.encode(true, forKey: .supportsCLILogin) }
         try fields.encodeIfPresent(version, forKey: .version)
         try fields.encode(models, forKey: .models)
         try fields.encode(efforts, forKey: .efforts)

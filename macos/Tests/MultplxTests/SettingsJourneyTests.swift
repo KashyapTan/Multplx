@@ -15,6 +15,16 @@ actor SettingsPeer: NativeHostTransport {
     private var limit = 8
     private(set) var changes: [String] = []
     private var revision = 1
+    private var cliSupport = false
+    private var authSource: String?
+    private var cliMode = "ready"
+    private(set) var connectSources = [String]()
+    func supportsCLI(_ enabled: Bool, source: String? = nil, mode: String = "ready") {
+        cliSupport = enabled
+        authSource = source
+        cliMode = mode
+        cursor += 1
+    }
     private var usageMode = "allowed"
     private var usage: [String: Any]?
     private(set) var usageIDs: [String] = []
@@ -64,6 +74,9 @@ actor SettingsPeer: NativeHostTransport {
         if ["hello", "snapshot"].contains(operation) {
             var provider: [String: Any] = ["id": "codex", "state": state]
             if state != "missing" { provider["version"] = version }
+            if cliSupport { provider["supports_cli_login"] = true }
+            if state == "connected" || state == "connecting" { provider["auth_source"] = authSource }
+            if state == "failed" { provider["reason"] = "No compatible sign-in was confirmed." }
             if state == "connected" {
                 provider["models"] = usageMode == "no-models" ? [] : ["base", "base", "custom/v2", "--invalid"]
                 provider["efforts"] = ["base": ["low", "high"]]
@@ -90,7 +103,23 @@ actor SettingsPeer: NativeHostTransport {
         switch operation {
         case "connect":
             connectID = id
+            authSource = body["auth_source"] as? String
+            if cliSupport {
+                #expect(authSource == "cli" || authSource == "private")
+            } else { #expect(authSource == nil) }
+            connectSources.append(authSource ?? "legacy")
             state = loginURL == nil ? "connected" : "connecting"
+            if cliMode == "wrong-account" { binding = "replacement" }
+            if authSource == "cli" {
+                switch cliMode {
+                case "failed": state = "failed"
+                case "rejected":
+                    return try reply("error", ["code": "invalid_state", "message": "A personal ChatGPT workspace is required."])
+                case "wrong-source": authSource = "private"
+                case "unexpected-browser": break
+                default: state = "connected"
+                }
+            }
         case "refresh_usage":
             #expect(body["provider"] as? String == "codex")
             #expect(body["account"] as? String == binding)
@@ -106,7 +135,8 @@ actor SettingsPeer: NativeHostTransport {
                          "primary_reset_at": 1_800_010_000, "secondary": 20, "secondary_minutes": 10_080]
                 if usageMode != "unknown" { usage?["allowed"] = usageMode == "allowed" }
             }
-        case "sign_out":
+        case "sign_out", "disconnect":
+            #expect(operation == (authSource == "cli" ? "disconnect" : "sign_out"))
             #expect(body["provider"] as? String == "codex")
             #expect(body["account"] as? String == binding)
             signOutIDs.append(id)
@@ -132,6 +162,7 @@ actor SettingsPeer: NativeHostTransport {
                 #expect(path == "/fixture/codex")
             }
             state = "installed"
+            if cliMode == "revoked" { cliSupport = false }
             version = adoption == "wrong" ? "1.2.3" : expected ?? ProviderDownload.version
         case "cancel_login":
             #expect(body["connect_id"] as? String == connectID)

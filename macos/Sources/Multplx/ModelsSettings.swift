@@ -108,10 +108,15 @@ struct ModelsPane: View {
         }
         .task { await refresh() }
         .alert(item: $signOut) { review in
-            Alert(title: Text("Sign out of Codex?"),
-                  message: Text(verbatim: review.display + "\n\nOnly Multplx signs out. Saved chats still require this account and workspace. Choose Connect to sign in again."),
-                  primaryButton: .destructive(Text("Sign Out")) { Task { await connections.signOut(review) } },
-                  secondaryButton: .cancel())
+            let disconnect = review.disconnect
+            let impact = disconnect
+                ? "Your Codex CLI stays signed in. Saved chats still require the same CLI profile, account and workspace."
+                : "Only Multplx signs out. Saved chats still require this account and workspace. Choose Connect to sign in again."
+            return Alert(title: Text(disconnect ? "Disconnect Codex from Multplx?" : "Sign out of Codex?"),
+                         message: Text(verbatim: review.display + "\n\n" + impact),
+                         primaryButton: .destructive(Text(disconnect ? "Disconnect" : "Sign Out")) {
+                             Task { await connections.signOut(review) }
+                         }, secondaryButton: .cancel())
         }
         .sheet(item: $editing) { edit in
             ModelEditor(role: edit.role, host: host, target: edit.target, defaults: defaults ?? ModelDefaults(), review: edit.review) { confirmed in
@@ -155,6 +160,10 @@ struct ModelsPane: View {
         let account = ProviderAccount(info)
         let details = expanded.contains(provider)
         let identified = info?.state == "connected" && host.isReady && info?.account?.isEmpty == false
+        let source: String? = identified && info?.supportsCLILogin == true ? info?.accountSource?.label : nil
+        let statusParts: [String?] = [status.label, source, identified ? account.display : nil,
+                                      details ? "Expanded" : "Collapsed"]
+        let spokenStatus = statusParts.compactMap { $0 }.joined(separator: " · ")
         let pending = connections.active == provider || (provider == .codex && connections.pendingSignOut != nil)
         let guided = provider == .codex && !identified && connections.pendingSignOut == nil && !connections.signingOut
         let reason = connections.message(provider) ?? account.detail
@@ -172,6 +181,7 @@ struct ModelsPane: View {
                                 AstraLabel(status.label, icon: status.icon).foregroundStyle(AstraStyle.muted)
                             }
                             if identified {
+                                if let source { Text(verbatim: source).foregroundStyle(AstraStyle.muted) }
                                 Text(verbatim: account.display).foregroundStyle(AstraStyle.muted)
                                     .fixedSize(horizontal: false, vertical: true)
                                     .accessibilityIdentifier("models-account-\(provider.rawValue)")
@@ -181,8 +191,7 @@ struct ModelsPane: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(provider.displayName + " account details")
-                .accessibilityValue(status.label + (identified ? " · " + account.display : "") +
-                                    (details ? " · Expanded" : " · Collapsed"))
+                .accessibilityValue(spokenStatus)
                 .accessibilityIdentifier("models-details-\(provider.rawValue)")
                 if guided {
                     ProviderSetupPrimary(connections: connections, setup: connections.setup, settings: true)
@@ -216,14 +225,18 @@ struct ModelsPane: View {
                         Text("This build can’t verify this provider.")
                     }
                     if provider == .codex, let review = connections.reviewSignOut() {
-                        Button("Sign Out…") { signOut = review }
-                            .accessibilityLabel("Sign Out of Codex")
-                            .accessibilityIdentifier("models-sign-out-codex")
+                        Button(review.disconnect ? "Disconnect…" : "Sign Out…") { signOut = review }
+                            .accessibilityLabel(review.disconnect ? "Disconnect Codex from Multplx" : "Sign Out of Codex")
+                            .accessibilityIdentifier(review.disconnect ? "models-disconnect-codex" : "models-sign-out-codex")
                     }
                     if provider == .codex, account.version == "0.174.0", [.installed, .signedOut, .connected].contains(status) {
-                        Button("Update Codex…") { connections.updateCodex() }
-                            .disabled(!canConnect)
-                            .accessibilityIdentifier("models-update-codex")
+                        if status == .connected && info?.accountSource == .cli {
+                            Text("Disconnect from Multplx before updating Codex.")
+                        } else {
+                            Button("Update Codex…") { connections.updateCodex() }
+                                .disabled(!canConnect)
+                                .accessibilityIdentifier("models-update-codex")
+                        }
                     }
                 }
                 .padding(.leading, 22).padding(.top, 4)
@@ -240,9 +253,9 @@ struct ModelsPane: View {
 
     @ViewBuilder private func providerAction(_ provider: ChatHarness, status: ProviderStatus) -> some View {
         if provider == .codex && connections.signingOut {
-            ProgressView().controlSize(.small).accessibilityLabel("Signing out")
+            ProgressView().controlSize(.small).accessibilityLabel("Updating connection")
         } else if provider == .codex, let pending = connections.pendingSignOut {
-            Button("Check sign-out") { Task { await connections.signOut(pending) } }
+            Button(pending.disconnect ? "Check disconnect" : "Check sign-out") { Task { await connections.signOut(pending) } }
                 .disabled(!host.isReady)
                 .accessibilityIdentifier("models-check-sign-out")
         } else if connections.active == provider {

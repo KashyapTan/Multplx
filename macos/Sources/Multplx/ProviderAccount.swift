@@ -1,5 +1,28 @@
 import Foundation
 
+enum ProviderSignIn: String, Sendable {
+    case workspace = "private"
+    case cli
+
+    var label: String {
+        switch self {
+        case .workspace: "Private Multplx sign-in"
+        case .cli: "Codex CLI profile"
+        }
+    }
+}
+
+extension NativeProviderInfo {
+    var canUseCLI: Bool { id == "codex" && supportsCLILogin }
+
+    /// Older private-only hosts had no source field. A host offering both
+    /// modes must explicitly identify the account before it can be used.
+    var accountSource: ProviderSignIn? {
+        if let authSource { return ProviderSignIn(rawValue: authSource) }
+        return supportsCLILogin ? nil : .workspace
+    }
+}
+
 enum ProviderStatus: Equatable {
     case checking, missing, installed, signedOut, connecting, connected, unavailable, unknown
 }
@@ -49,6 +72,11 @@ struct ProviderAccount: Equatable, Sendable {
         case "signed_out": status = .signedOut
         case "connecting": status = .connecting
         case "connected":
+            guard let source = info.accountSource, source == .workspace || info.canUseCLI else {
+                status = .unknown
+                detail = "The sign-in method couldn’t be confirmed. Check the connection."
+                return
+            }
             var seen = Set<String>()
             let ids = info.models.filter { Self.validModel($0) && seen.insert($0).inserted }
             guard let binding = info.account, !binding.isEmpty, info.version?.isEmpty == false,

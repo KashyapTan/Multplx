@@ -50,7 +50,22 @@ struct ProviderSetupControls: View {
             if context != .settings {
                 ProviderSetupPrimary(connections: connections, setup: setup)
             }
-            if !setup.alternatives.isEmpty {
+            if setup.alternatives.count > 2, let separate = setup.alternatives.first {
+                HStack(spacing: 16) {
+                    Button(separate.title) { connections.select(separate.action, from: setup) }
+                        .buttonStyle(.link)
+                        .accessibilityIdentifier(alternativeID(separate.action))
+                    Menu("Other options") {
+                        Text("Private sign-in")
+                        ForEach(setup.alternatives.dropFirst(), id: \.title) { option in
+                            Button(option.title) { connections.select(option.action, from: setup) }
+                                .accessibilityIdentifier(alternativeID(option.action))
+                        }
+                    }
+                    .menuStyle(.borderlessButton).fixedSize()
+                    .accessibilityIdentifier("provider-more-options")
+                }
+            } else if !setup.alternatives.isEmpty {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 16) { alternatives(setup) }.fixedSize(horizontal: true, vertical: false)
                     VStack(alignment: .leading, spacing: 9) { alternatives(setup) }
@@ -68,12 +83,20 @@ struct ProviderSetupControls: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private func alternativeID(_ action: ProviderSetup.Action) -> String {
+        switch action {
+        case .use(.choose): "provider-choose-existing"
+        case .use(.download): "provider-download"
+        case .useCLI: "provider-cli-sign-in"
+        default: "provider-private-sign-in"
+        }
+    }
+
     private func alternatives(_ setup: ProviderSetup) -> some View {
         ForEach(setup.alternatives, id: \.title) { option in
             Button(option.title) { connections.select(option.action, from: setup) }
                 .buttonStyle(.link)
-                .accessibilityIdentifier(option.action == .use(.choose) ? "provider-choose-existing" :
-                    "provider-download")
+                .accessibilityIdentifier(alternativeID(option.action))
         }
     }
 }
