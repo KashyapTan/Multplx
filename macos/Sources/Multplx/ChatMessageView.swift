@@ -52,8 +52,10 @@ struct ChatMessageView<Actions: View>: View {
     let assistant: String
     var pasteboard: NSPasteboard = .general
     var openConversation: (() -> Void)?
+    var homeStrip = false
     @ViewBuilder var actions: () -> Actions
 
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.chatTextSize) private var textSize
     @Environment(\.activeChatMessage) private var active
     @Environment(\.openURL) private var openURL
@@ -65,9 +67,6 @@ struct ChatMessageView<Actions: View>: View {
     private var compact: Bool { openConversation != nil }
     private var details: Bool { active.wrappedValue == message.id }
     private var size: CGFloat { max(12, textSize - (compact ? 4 : 3)) }
-
-    private var bubble: RoundedRectangle { RoundedRectangle(cornerRadius: compact ? 11 : 15) }
-    private var inset: CGFloat { compact ? 10 : 13 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 0 : 5) {
@@ -116,9 +115,9 @@ struct ChatMessageView<Actions: View>: View {
             if expanded && !message.attachments.isEmpty { AttachmentRow(attachments: message.attachments) }
             if message.needsAttention && !compact { status }
         }
-        .padding(.leading, inset).padding(.trailing, compact ? 4 : 6)
+        .padding(.leading, compact ? 10 : 13).padding(.trailing, compact ? 4 : 6)
         .padding(.vertical, compact ? 0 : 7)
-        .background(AstraStyle.hover, in: bubble)
+        .background(AstraStyle.hover, in: RoundedRectangle(cornerRadius: compact ? 11 : 15))
         .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
@@ -142,28 +141,33 @@ struct ChatMessageView<Actions: View>: View {
     @ViewBuilder private var answer: some View {
         if !compact, let activity = group.activity { ChatWorkView(turn: activity).id(activity.id) }
         if group.hasAnswer || !message.attachments.isEmpty {
-            // One stable, column-wide background per reply. Tool progress
-            // stays outside it, and streaming text only changes its height.
             messageText {
-                VStack(alignment: .leading, spacing: 5) {
-                    if compact {
-                        Text(message.answerPreview)
-                            .font(.system(size: size)).lineLimit(1).truncationMode(.tail)
+                if compact {
+                    let preview = Text(message.answerPreview)
+                        .font(.system(size: size)).lineLimit(1).truncationMode(.tail)
+                        .frame(minHeight: 20, alignment: .leading)
+                    if homeStrip {
+                        // A fixed column keeps the outline still as a reply streams.
+                        let shape = RoundedRectangle(cornerRadius: 10)
+                        preview
+                            .padding(.horizontal, 10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color(white: 0.06), in: shape)
+                            .overlay {
+                                shape.strokeBorder(.white.opacity(0.14), lineWidth: 1 / displayScale)
+                                    .allowsHitTesting(false)
+                            }
                     } else {
-                        if group.hasAnswer {
-                            ChatMarkdown(source: message.text, size: size).equatable()
-                        } else {
-                            Text(verbatim: message.promptPreview).font(.system(size: size))
-                        }
-                        if !message.attachments.isEmpty { AttachmentRow(attachments: message.attachments) }
-                        if message.needsAttention { status }
+                        preview
                     }
+                } else if group.hasAnswer {
+                    ChatMarkdown(source: message.text, size: size).equatable()
+                } else {
+                    Text(verbatim: message.promptPreview).font(.system(size: size))
                 }
-                .frame(maxWidth: .infinity, minHeight: compact ? 22 : nil, alignment: .leading)
-                .padding(.horizontal, inset)
-                .padding(.vertical, compact ? 0 : 10)
-                .background(AstraStyle.hover, in: bubble)
             }
+            if !compact && !message.attachments.isEmpty { AttachmentRow(attachments: message.attachments) }
+            if message.needsAttention && !compact { status }
         }
     }
 

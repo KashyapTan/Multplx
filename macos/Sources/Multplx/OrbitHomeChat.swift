@@ -87,7 +87,8 @@ struct OrbitHomeChat: View {
     private func lines(_ messages: [ChatMessage], main: NativeAgent, writable: Bool) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             ForEach(ChatMessageGroup.rows(messages)) { group in
-                ChatMessageView(group: group, assistant: main.name, openConversation: workspace.showPrimaryChat) {
+                ChatMessageView(group: group, assistant: main.name,
+                                openConversation: workspace.showPrimaryChat, homeStrip: true) {
                     if writable && controller.canDisplaySend(main) {
                         ChatMessageActions(message: group.first, unavailable: ChatReplay.unavailableReason(for: group.first)) {
                             try await controller.replay($0, to: main.target)

@@ -13,8 +13,12 @@ private struct DraftProbe: View {
 }
 
 @Suite(.serialized) struct ChatRowInteractionTests {
-    @Test(arguments: [false, true]) @MainActor
-    func consecutiveRepliesKeepOnePanelPerMessageAcrossStreamUpdates(compact: Bool) async throws {
+    enum Reader: CaseIterable, Sendable { case home, transcript, otherCompact }
+
+    @Test(arguments: Reader.allCases) @MainActor
+    func onlyHomeBoxesConsecutiveRepliesAndKeepsThemStableWhileStreaming(reader: Reader) async throws {
+        let compact = reader != .transcript
+        let home = reader == .home
         let work = ChatTurnActivity.begin("tool", at: nil)
         let prompt = ChatMessage(id: "p", role: .user, text: "Check the import.\nStart with timing.")
         let first = ChatMessage(id: "a", role: .assistant, text: "First result.\n\nMore detail.", turnID: "p")
@@ -26,7 +30,7 @@ private struct DraftProbe: View {
             return VStack(alignment: .leading, spacing: compact ? 3 : 20) {
                 ForEach(ChatMessageGroup.rows(visible)) { group in
                     ChatMessageView(group: group, assistant: "Orchestrator",
-                                    openConversation: compact ? {} : nil) { EmptyView() }
+                                    openConversation: compact ? {} : nil, homeStrip: home) { EmptyView() }
                 }
             }
             .frame(width: 370, height: 420, alignment: .topLeading)
@@ -45,11 +49,18 @@ private struct DraftProbe: View {
         let original = messages()
         let boxes = original.map(frame)
         #expect(boxes[0].minX > boxes[1].minX)
-        #expect(boxes[0].width < boxes[1].width)
-        #expect(boxes[1].width == 370)
-        #expect(boxes[2].width == boxes[1].width)
+        if home {
+            #expect(boxes[0].width < boxes[1].width)
+            #expect(boxes[1].width == 370)
+            #expect(boxes[2].width == boxes[1].width)
+        } else {
+            // Standalone readers retain their natural text width.
+            #expect(boxes[1].width < 370)
+            #expect(boxes[2].width < 370)
+        }
         #expect(boxes[1].maxY < boxes[2].minY)
         if compact {
+            #expect(boxes[1].height == 20)
             #expect(boxes[1].height == boxes[2].height)
         } else {
             #expect(boxes[1].height > boxes[2].height)
@@ -64,7 +75,7 @@ private struct DraftProbe: View {
         #expect(original[2] === updated[2])
         #expect(frame(updated[1]) == boxes[1])
         #expect(frame(updated[2]).origin == boxes[2].origin)
-        #expect(frame(updated[2]).width == boxes[2].width)
+        if home { #expect(frame(updated[2]).width == boxes[2].width) }
         if compact {
             #expect(frame(updated[2]).height == boxes[2].height)
         } else {
