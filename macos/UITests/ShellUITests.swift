@@ -21,8 +21,14 @@ extension MultplxUITests {
         let open = app.buttons["Open workspace"]
         XCTAssertTrue(open.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Add invoice payment to checkout")).firstMatch.exists)
-        let popup = app.windows.containing(.button, identifier: "Open workspace").firstMatch
-        XCTAssertTrue(popup.exists)
+        // The borderless NSPanel can have a different AX role than
+        // a workspace window. Its content has a stable identifier.
+        let panels = app.descendants(matching: .any).matching(identifier: "multplx-status-panel")
+        XCTAssertEqual(panels.count, 1)
+        let popup = panels.element
+        XCTAssertTrue(popup.buttons["Open workspace"].exists)
+        XCTAssertTrue(popup.buttons["status-tab-active"].exists)
+        XCTAssertTrue(popup.buttons["status-tab-completed"].exists)
         capture(popup.screenshot(), named: "Multplx menu bar · needs attention")
 
         app.buttons["status-tab-active"].click()
@@ -426,12 +432,14 @@ extension MultplxUITests {
         XCTAssertTrue(button("chat-stop", app).isEnabled)
         send("later", in: app, as: "Queue")
         app.typeKey("q", modifierFlags: .command)
-        button("Cancel Quit", app).click()
+        let cancel = try alertButton("Cancel Quit", in: app.dialogs.buttons)
+        cancel.click()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
         XCTAssertTrue(button("chat-stop", app).isEnabled)
         let live = try await observed(["wait"])
         XCTAssertFalse(live.contains { $0.name == "turn/interrupt" })
         app.typeKey("q", modifierFlags: .command)
-        button("Quit & Stop", app).click()
+        try alertButton("Quit & Stop", in: app.dialogs.buttons).click()
         XCTAssertTrue(app.wait(for: .notRunning, timeout: 15))
         app.launch()
         let queue = button("queue-toggle", app)
@@ -637,8 +645,8 @@ extension MultplxUITests {
         XCTAssertTrue(paused.exists)
         let recover = button("chat-recover", app)
         recover.click()
-        let confirm = button("Verify and recover", app)
-        button("Cancel", app).click()
+        let confirm = try sheetButton("Verify and recover", app)
+        try sheetButton("Cancel", app).click()
         XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
         XCTAssertFalse(app.buttons["chat-resume"].exists)
         try await observed(["no-ack"])

@@ -429,23 +429,32 @@ class WorkspaceUITestCase: XCTestCase {
 
     @MainActor
     func sheetButton(_ title: String, _ app: XCUIApplication) throws -> XCUIElement {
-        // The Touch Bar can mirror the title of an NSAlert action. Its
-        // application-level button is separate from the actual sheet.
-        let matches = app.windows["Multplx"].sheets.buttons.matching(NSPredicate(format: "title == %@", title))
-        try requireSetup(matches.firstMatch.existsOrWait(timeout: 8), "Missing sheet action: " + title)
-        try requireSetup(matches.count == 1, "Expected one sheet action: " + title)
-        try requireSetup(matches.element.isEnabled, "Disabled sheet action: " + title)
+        try alertButton(title, in: app.windows["Multplx"].sheets.buttons)
+    }
+
+    @MainActor
+    func alertButton(_ title: String, in buttons: XCUIElementQuery) throws -> XCUIElement {
+        // AppKit alerts expose titles, SwiftUI alerts expose labels. Both can
+        // mirror their actions in the Touch Bar outside the alert hierarchy.
+        let matches = buttons.matching(NSPredicate(format: "title == %@ OR label == %@", title, title))
+        try requireSetup(matches.firstMatch.existsOrWait(timeout: 8), "Missing alert action: " + title)
+        try requireSetup(matches.count == 1, "Expected one alert action: " + title)
+        try requireSetup(matches.element.isEnabled, "Disabled alert action: " + title)
         return matches.element
     }
 
     @MainActor
     func chooseSettingsItem(_ name: String, in directory: String, app: XCUIApplication) throws {
-        // Both standalone NSOpenPanels and attached sheets live in the app's windows.
-        let controls = app.windows.buttons.matching(identifier: "OKButton")
+        // runModal() may expose a top-level AXDialog. Modeless panels
+        // and attached sheets are under AXWindow. The Touch Bar mirror
+        // repeats the action title, without AppKit's OKButton identifier.
+        let controls = app.buttons.matching(identifier: "OKButton")
         try requireSetup(controls.firstMatch.existsOrWait(timeout: 8), "Missing file chooser")
         try requireSetup(controls.count == 1, "Expected one file chooser")
-        let open = controls.element
-        let options = app.windows.descendants(matching: .any).matching(identifier: "View Options").firstMatch
+        let panel = app.windows.buttons["OKButton"].exists ? app.windows : app.dialogs
+        let open = panel.buttons["OKButton"]
+        try requireSetup(open.exists, "File chooser must be a window, sheet or modal dialog")
+        let options = panel.descendants(matching: .any).matching(identifier: "View Options").firstMatch
         if options.exists, options.label.localizedCaseInsensitiveContains("column") {
             options.click()
             let list = options.descendants(matching: .menuItem).matching(
@@ -458,7 +467,7 @@ class WorkspaceUITestCase: XCTestCase {
         app.typeKey("g", modifierFlags: [.command, .shift])
         app.typeText(directory)
         app.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
-        let file = app.windows.descendants(matching: .any).matching(
+        let file = panel.descendants(matching: .any).matching(
             NSPredicate(format: "label == %@ OR value == %@", name, name)
         ).firstMatch
         try requireSetup(file.existsOrWait(timeout: 8), "Missing fixture: " + name)

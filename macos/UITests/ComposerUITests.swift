@@ -178,7 +178,12 @@ extension ChatUITests {
         let app = try await launch(connectedChat: true)
         draft("Review invoice", in: app)
         button("chat-composer-attach", app).click()
-        button("Cancel", app).click()
+        let chooser = app.windows["Multplx"].sheets["open-panel"]
+        XCTAssertTrue(chooser.waitForExistence(timeout: 8))
+        let cancel = try alertButton("Cancel", in: chooser.buttons)
+        XCTAssertEqual(cancel.identifier, "CancelButton")
+        cancel.click()
+        XCTAssertTrue(chooser.waitForNonExistence(timeout: 5))
         XCTAssertEqual(element("chat-composer", app).value as? String, "Review invoice")
         XCTAssertFalse(element("draft-attachments", app).exists)
         button("chat-composer-attach", app).click()
