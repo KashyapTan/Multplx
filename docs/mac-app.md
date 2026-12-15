@@ -85,7 +85,7 @@ Project workers are asked to check applicable guidance in the assigned checkout 
 Opening a project does not automatically load every project's instructions or grant trust to its settings.
 
 Use an ordinary, user-owned UTF-8 file up to 64 KiB.
-Read-only files can be viewed when safe.
+Codex can use a safe, approved read-only file, but the editor stays closed until it is writable.
 Links, executable files, files writable by other users and `AGENTS.override.md` are unsupported.
 A shared profile must still pass the existing account and configuration checks.
 

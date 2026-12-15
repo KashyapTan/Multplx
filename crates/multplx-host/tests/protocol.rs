@@ -201,6 +201,48 @@ fn refuse_empty_and_duplicate_batch_slots() {
 }
 
 #[test]
+fn instructions_require_an_explicit_profile_and_cannot_select_other_files() {
+    let mut connect = request("connect");
+    connect["provider"] = json!("codex");
+    connect["inherit_personal_instructions"] = json!(true);
+    connect.as_object_mut().unwrap().remove("auth_source");
+    assert!(decode(connect.clone()).is_err());
+    connect["auth_source"] = json!("cli");
+    assert!(decode(connect.clone()).is_ok());
+    connect["provider"] = json!("claude");
+    assert!(decode(connect).is_err());
+    let mut req = request("settings");
+    let digest = "ab".repeat(32);
+    req["action"] = json!({"kind":"personal_instructions","auth_source":"private"});
+    let Command::Settings { action, .. } = decode(req.clone()).unwrap().command else {
+        panic!()
+    };
+    assert!(action.is_read());
+    req["action"]["path"] = json!("/other/file");
+    assert!(decode(req.clone()).is_err());
+    req["action"] = json!({"kind":"save_personal_instructions","auth_source":"cli","expected":digest,"text":"fixture-only draft"});
+    let valid = decode(req.clone()).unwrap();
+    assert!(!format!("{valid:?}").contains("fixture-only draft"));
+    let Command::Settings { action, .. } = valid.command else {
+        panic!()
+    };
+    assert!(!action.is_read());
+    for (field, value) in [
+        ("auth_source", json!("other")),
+        ("text", json!("bad\u{7f}")),
+        ("text", json!("x".repeat(65537))),
+        ("expected", json!("wrong")),
+        ("path", json!("/other/file")),
+    ] {
+        let mut invalid = req.clone();
+        invalid["action"][field] = value;
+        assert!(decode(invalid).is_err());
+    }
+    req["target"] = request("send")["target"].clone();
+    assert!(decode(req).is_err());
+}
+
+#[test]
 fn settings_require_main_and_validate_paths_and_digest() {
     let mut input = request("settings");
     let digest = "ab".repeat(32);
