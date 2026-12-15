@@ -145,24 +145,3 @@ private final class RowFrames {
         #expect(board.string(forType: .string) == response)
     }
 }
-
-extension HostedView {
-    /// Dispatch to this hidden host through AppKit's normal local-event path
-    /// so the message observer sees the same down, drag and up as the text.
-    func clickMessage(_ point: CGPoint, draggingTo destination: CGPoint? = nil) throws {
-        host.layoutSubtreeIfNeeded()
-        let events: [NSEvent.EventType] = destination == nil
-            ? [.leftMouseDown, .leftMouseUp] : [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
-        for type in events {
-            let p = type == .leftMouseDown ? point : destination ?? point
-            try #require(host.bounds.contains(p))
-            let event = try #require(NSEvent.mouseEvent(
-                with: type, location: host.convert(p, to: nil), modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 0, clickCount: 1, pressure: 1
-            ))
-            try #require(event.window === window)
-            NSApplication.shared.sendEvent(event)
-        }
-    }
-}
