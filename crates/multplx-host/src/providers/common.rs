@@ -33,6 +33,8 @@ pub struct Config {
     /// Registry-verified existing native profile. The hash binds the
     /// selection, not the user's login or permission to start a turn.
     pub existing_native: Option<String>,
+    /// Explicit request to sign in with an app-owned profile.
+    pub private_login: bool,
     pub claude_home: Option<PathBuf>,
     pub cursor_home: Option<PathBuf>,
     /// Driver-issued MCP launch configuration, never accepted from callers.
@@ -196,6 +198,12 @@ pub trait AdapterProtocol: Send {
     fn args(&self) -> Vec<String>;
     /// Optional local account identity check, owned by the same guarded
     /// driver. No prompts, credentials or sign-in actions in this probe.
+    fn login_args(&self) -> Option<Vec<String>> {
+        None
+    }
+    fn recheck_status(&self) -> bool {
+        false
+    }
     fn status_args(&self) -> Option<Vec<String>> {
         None
     }
