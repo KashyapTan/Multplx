@@ -27,7 +27,7 @@ fi
 python3 -u -m http.server 0 --bind 127.0.0.1 --directory "$scratch/http" >"$scratch/http.log" 2>&1 &
 server=$!
 trap 'kill "$server" 2>/dev/null || true' EXIT
-for i in {1..50}; do
+for _ in {1..50}; do
   port=$(sed -n 's/.* port \([0-9]*\) .*/\1/p' "$scratch/http.log")
   if [[ -n "$port" ]]; then break; fi
   sleep 0.2
@@ -49,7 +49,7 @@ update_tap() {
 # Build the actual source fallback and let Homebrew choose the platform,
 # relocation requirements, remote filename and checksum. Never relabel a tag.
 build_bottle() {
-  local source=$1 dir=$2 digest metadata filename localname tag checksum cellar version
+  local source=$1 dir=$2 digest metadata bottles filename localname tag checksum cellar version
   mkdir "$dir"
   digest=$(shasum -a 256 "$source" | cut -d ' ' -f1)
   render() {
@@ -65,7 +65,9 @@ build_bottle() {
   update_tap "$dir/formula.rb"
   brew install --build-bottle "$full"
   (cd "$dir" && brew bottle --json --no-rebuild "$full")
-  metadata=("$dir"/*.bottle.json)
+  bottles=("$dir"/*.bottle.json)
+  [[ ${#bottles[@]} == 1 && -s ${bottles[0]} ]] || { echo "Expected one bottle receipt" >&2; exit 1; }
+  metadata=${bottles[0]}
   tag=$(jq -er '.[].bottle.tags | keys | .[0]' "$metadata")
   cellar=$(jq -er '.[].bottle | .cellar // .tags[].cellar' "$metadata")
   checksum=$(jq -er '.[].bottle.tags[].sha256' "$metadata")
@@ -88,12 +90,19 @@ build_bottle() {
 build_bottle "$old" "$scratch/previous"
 build_bottle "$archive" "$scratch/candidate"
 
+# Check the installed product after Homebrew relocation, including the private
+# host hashes and protocol versions the app itself requires before connecting.
+swiftc macos/Sources/HostBridge/BundleManifest.swift macos/Packaging/Verify.swift -o "$scratch/verify-app"
 verify_pour() {
-  local filename
+  local filename installed
   filename=$(cat "$1/filename")
   grep -F "GET /$filename " "$scratch/http.log"
   jq -e '.poured_from_bottle == true' "$(brew --prefix multplx)/INSTALL_RECEIPT.json"
-  codesign --verify --strict "$(brew --prefix multplx)/libexec/Multplx.app"
+  installed=$(realpath "$(brew --prefix multplx)/libexec/Multplx.app")
+  codesign --verify --deep --strict "$installed"
+  plutil -extract CFBundleIdentifier raw "$installed/Contents/Info.plist" | grep -Fx com.kashyaptan.multplx.brew
+  plutil -extract MultplxChannel raw "$installed/Contents/Info.plist" | grep -Fx homebrew
+  "$scratch/verify-app" "$installed"
 }
 workspace() {
   XDG_CONFIG_HOME="$scratch/upgrade/config" XDG_DATA_HOME="$scratch/upgrade/data" \
@@ -120,16 +129,43 @@ brew trust --formula "$full"
 brew install multplx
 verify_pour "$scratch/candidate"
 brew test multplx
-app="$(brew --prefix multplx)/libexec/Multplx.app"
+app=$(realpath "$(brew --prefix multplx)/libexec/Multplx.app")
 XDG_CONFIG_HOME="$scratch/config" XDG_DATA_HOME="$scratch/data" XDG_BIN_HOME="$scratch/bin" \
   packaging/homebrew/test-runtime.sh "$app"
 
-# Launch through macOS Launch Services without modifying quarantine or trust.
-multplx --app
-for i in {1..30}; do
-  pid=$(pgrep -x Multplx || true)
-  if [[ -n "$pid" && -f "$HOME/.config/multplx/package-SHA256SUMS" ]]; then break; fi
+# A fresh native launch must not bootstrap either a default or an XDG CLI home.
+support="$HOME/Library/Application Support/Multplx"
+workspace_home="$support/Workspace"
+snapshot="$support/History/last-workspace.json"
+check_cli_absent() {
+  local path
+  for path in "$HOME/.config/multplx" "$HOME/.local/share/multplx" "$scratch/app-cli"; do
+    [[ ! -e "$path" && ! -L "$path" ]] || { echo "Unexpected CLI state at $path" >&2; exit 1; }
+  done
+}
+check_cli_absent
+[[ ! -e "$workspace_home" && ! -e "$snapshot" ]] || { echo "Expected a fresh Mac workspace" >&2; exit 1; }
+XDG_CONFIG_HOME="$scratch/app-cli/config" XDG_DATA_HOME="$scratch/app-cli/data" \
+  XDG_BIN_HOME="$scratch/app-cli/bin" multplx --app
+
+# A process name alone cannot establish readiness. Only a successful private
+# host handshake saves the first native snapshot, as an offline recovery copy.
+for _ in {1..30}; do
+  if [[ -s "$workspace_home/host.state" && -s "$snapshot" ]]; then break; fi
   sleep 1
 done
-kill -0 "${pid:?}"
-cmp "$app/Contents/Resources/SHA256SUMS" "$HOME/.config/multplx/package-SHA256SUMS"
+[[ -s "$workspace_home/host.state" && -s "$snapshot" ]] || { echo "No native workspace handshake" >&2; exit 1; }
+jq -e --arg home "$workspace_home" '
+  .version == 1 and .home == $home and .snapshot.read_only == true and .snapshot.service == "recovery" and
+  (.snapshot.home_id | length > 0) and (.snapshot.owner_id | length > 0)
+' "$snapshot" >/dev/null || { echo "Invalid native workspace snapshot" >&2; exit 1; }
+check_process() {
+  [[ $1 =~ ^[0-9]+$ && $(ps -ww -p "$1" -o comm=) == "$app/Contents/MacOS/$2" ]] ||
+    { echo "Expected one running $app/Contents/MacOS/$2" >&2; exit 1; }
+}
+pid=$(pgrep -x Multplx || true)
+check_process "$pid" Multplx
+host=$(pgrep -P "$pid" -x multplx-host || true)
+check_process "$host" multplx-host
+kill -0 "$pid" "$host"
+check_cli_absent

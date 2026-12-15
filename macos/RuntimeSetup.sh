@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run inside the native setup console so interactive owner checks stay visible.
+# Compatibility CLI installer for the Homebrew wrappers. The app never invokes it.
 set -euo pipefail
 [[ ${1:-} == install || ${1:-} == upgrade ]] || exit 2
 resources=$(dirname "$0")
