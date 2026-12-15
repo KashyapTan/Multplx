@@ -9,6 +9,42 @@ private final class RowFrames {
     subscript(_ id: String) -> CGRect { frames[id] ?? .zero }
 }
 
+/// AppKit can stop the current run loop when a selection gesture posts an
+/// event. In SwiftPM that loop normally drives async main, so a stop can
+/// exit the helper before Swift Testing writes its results. Keep this
+/// gesture on the original test task and give it a local loop to stop.
+@MainActor private final class PromptTrackingLoop {
+    private var drained: CheckedContinuation<Void, Never>?
+
+    func run(_ interaction: () async throws -> Void) async throws {
+        await withCheckedContinuation { entered in
+            // Start outside a main-queue job so the loop can service async UI work.
+            RunLoop.main.perform {
+                MainActor.assumeIsolated {
+                    entered.resume()
+                    // A stop ends a turn of event processing. Never retry the test.
+                    while self.drained == nil { CFRunLoopRun() }
+                    self.drained?.resume()
+                }
+            }
+        }
+        let result: Result<Void, Error>
+        do {
+            try await interaction()
+            result = .success(())
+        } catch {
+            result = .failure(error)
+        }
+        // The interaction's defers have run. Return to Swift Testing only
+        // after the local loop unwinds, including on the throwing path.
+        await withCheckedContinuation { finished in
+            drained = finished
+            CFRunLoopStop(CFRunLoopGetMain())
+        }
+        try result.get()
+    }
+}
+
 @Suite(.serialized) @MainActor struct ChatDisclosureTests {
     @Test func perMessageMetadataSurvivesSettingsChangesAndMissingFactsStayMissing() throws {
         let bytes = Data(#"[{"id":"a","role":"user","text":"What changed?","status":"sent","timestamp_ms":1800000000123},{"id":"b","role":"assistant","text":"Tests","status":"completed","actual_model":"exact-model","timestamp_ms":1800000005123},{"id":"c","role":"assistant","text":"Earlier","status":"completed"}]"#.utf8)
@@ -84,6 +120,18 @@ private final class RowFrames {
     }
 
     @Test func promptsAndActionTraysToggleIndependentlyWithAnExactCopy() async throws {
+        phase("entering tracking loop")
+        try await PromptTrackingLoop().run { try await promptInteraction() }
+        phase("left tracking loop after cleanup")
+    }
+
+    /// Keep CI progress visible even if the helper exits before flushing xUnit.
+    private func phase(_ step: StaticString) {
+        guard ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" else { return }
+        try? FileHandle.standardError.write(contentsOf: Data("Chat disclosure — \(step)\n".utf8))
+    }
+
+    private func promptInteraction() async throws {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         let prompt = "  Compare these approaches.\nWhich one should we use?\n"
@@ -116,6 +164,7 @@ private final class RowFrames {
             try view.clickMessage(CGPoint(x: frame.maxX - right, y: frame.minY + 23))
         }
         try await view.wait(for: "message frames") { frames.frames.count == 3 }
+        phase("mounted")
         let first = frames["1"].height
         let last = frames["3"].height
         #expect(first < 60)
@@ -129,9 +178,11 @@ private final class RowFrames {
         try click("1", right: 19)
         try await view.wait(for: "collapse first") { frames["1"].height == first }
         #expect(frames["3"].height > last + 10)
+        phase("starting selection drag")
         try view.clickMessage(CGPoint(x: 310, y: 23), draggingTo: CGPoint(x: 393, y: 23))
         await Task.yield()
         #expect(frames.actions.isEmpty)
+        phase("opening actions after drag")
         try click("1", right: 125)
         try await view.wait(for: "prompt actions") { frames.actions == ["1"] && frames["controls"].width > 0 }
         // Metadata floats independently without changing the scroll position.
@@ -139,6 +190,7 @@ private final class RowFrames {
         let controls = frames["controls"]
         try view.click(CGPoint(x: controls.minX - 32, y: controls.midY))
         try await view.wait(for: "original prompt") { board.string(forType: .string) == prompt }
+        phase("copied prompt to private pasteboard")
         try click("1", right: 125)
         try await view.wait(for: "tray closed") { frames.actions.isEmpty && frames["1"].height == first }
         #expect(rows[1].copy(to: board))
