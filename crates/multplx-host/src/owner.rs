@@ -7,7 +7,7 @@
 //! carries only provider output. Neither descriptor is passed to the provider.
 
 mod child;
-mod pipe;
+pub(crate) mod pipe;
 
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};

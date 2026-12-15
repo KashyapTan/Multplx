@@ -10,7 +10,7 @@ use rustix::io::{Errno, read, write};
 
 pub(super) const MAX: usize = 1 << 20;
 
-pub(super) fn nonblocking(fd: &impl AsFd) -> io::Result<()> {
+pub(crate) fn nonblocking(fd: &impl AsFd) -> io::Result<()> {
     fcntl_setfl(fd, fcntl_getfl(fd)? | OFlags::NONBLOCK)?;
     Ok(())
 }
@@ -27,7 +27,7 @@ fn wait(fd: &impl AsFd, event: PollFlags, until: Instant) -> io::Result<bool> {
     Ok(false)
 }
 
-pub(super) fn send(fd: &impl AsFd, mut data: &[u8], until: Instant) -> io::Result<()> {
+pub(crate) fn send(fd: &impl AsFd, mut data: &[u8], until: Instant) -> io::Result<()> {
     while !data.is_empty() {
         match write(fd, data) {
             Ok(0) => return Err(ErrorKind::WriteZero.into()),
@@ -44,7 +44,7 @@ pub(super) fn send(fd: &impl AsFd, mut data: &[u8], until: Instant) -> io::Resul
     Ok(())
 }
 
-pub(super) struct Lines<F> {
+pub(crate) struct Lines<F> {
     fd: F,
     pending: Vec<u8>,
     offset: usize,
@@ -52,7 +52,7 @@ pub(super) struct Lines<F> {
 }
 
 impl<F: AsFd> Lines<F> {
-    pub(super) fn new(fd: F, limit: usize) -> io::Result<Self> {
+    pub(crate) fn new(fd: F, limit: usize) -> io::Result<Self> {
         nonblocking(&fd)?;
         Ok(Self {
             fd,
@@ -77,7 +77,7 @@ impl<F: AsFd> Lines<F> {
         Ok(())
     }
 
-    pub(super) fn next(&mut self, until: Instant) -> io::Result<Option<Vec<u8>>> {
+    pub(crate) fn next(&mut self, until: Instant) -> io::Result<Option<Vec<u8>>> {
         let mut buf = [0; 8192];
         let mut scanned = self.offset;
         loop {
