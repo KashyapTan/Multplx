@@ -110,7 +110,7 @@ impl Adapter {
                 {
                     return Err(Error::Unsupported);
                 }
-                if v["permissionMode"] != "default"
+                if v["permissionMode"] != self.permission_mode()
                     || !v["tools"].as_array().is_some_and(|tools| {
                         tools
                             .iter()
@@ -129,10 +129,13 @@ impl Adapter {
                 self.initialized = true;
                 return Ok(vec![]);
             }
-            "status" if v["status"] == "compacting" => "Compacting conversation",
-            "status" if v["permissionMode"].as_str().is_some_and(|s| s != "default") => {
+            "status"
+                if v.get("permissionMode")
+                    .is_some_and(|s| !s.is_null() && s != self.permission_mode()) =>
+            {
                 return Err(Error::Policy);
             }
+            "status" if v["status"] == "compacting" => "Compacting conversation",
             "status" | "ui_invalidate" | "compact_boundary" | "session_state_changed" => {
                 return Ok(vec![]);
             }

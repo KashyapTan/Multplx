@@ -127,6 +127,17 @@ pub fn new(config: &Config) -> Result<Adapter, Error> {
     {
         return Err(Error::Unsupported);
     }
+    if config.verify_checkpoint
+        && (config.resume.is_none()
+            || config.apply_preferences
+            || config.probe
+            || !config.tools.is_empty())
+    {
+        return Err(Error::Policy);
+    }
+    if config.full_access && config.probe {
+        return Err(Error::Policy);
+    }
     check_cli_launch(config)?;
     if config.probe && config.resume.is_some() {
         return Err(Error::Resume);
@@ -179,7 +190,7 @@ impl AdapterProtocol for Adapter {
             "--tools",
             &file_tools,
             "--permission-mode",
-            "default",
+            self.permission_mode(),
             "--permission-prompt-tool",
             "stdio",
             "--settings",
@@ -352,6 +363,18 @@ impl AdapterProtocol for Adapter {
 }
 
 impl Adapter {
+    fn full_access(&self) -> bool {
+        self.config.full_access && !self.config.verify_checkpoint
+    }
+
+    fn permission_mode(&self) -> &'static str {
+        if self.full_access() {
+            "bypassPermissions"
+        } else {
+            "default"
+        }
+    }
+
     fn launch_settings(&self) -> Value {
         json!({
             "autoMemoryEnabled":false,
@@ -359,15 +382,17 @@ impl Adapter {
             "disableClaudeAiConnectors":true,
             "permissions":{
                 "ask": self.required_asks(),
-                "blockReadsOutsideWorkingDirectories":true,
-                "blockWritesOutsideWorkingDirectories":true
+                "blockReadsOutsideWorkingDirectories":!self.full_access(),
+                "blockWritesOutsideWorkingDirectories":!self.full_access()
             }
         })
     }
 
     fn file_tools(&self) -> &'static [&'static str] {
-        if self.config.probe {
+        if self.config.probe || self.config.verify_checkpoint {
             &[]
+        } else if self.full_access() {
+            &["Read", "Glob", "Grep", "Edit", "Write", "Bash"]
         } else if self.config.writable {
             &["Read", "Glob", "Grep", "Edit", "Write"]
         } else {
@@ -376,12 +401,20 @@ impl Adapter {
     }
 
     fn required_asks(&self) -> Vec<&'static str> {
+        // Explicit asks take precedence even in bypassPermissions. Leave
+        // any provider prompts to the normal guarded stdio decision path.
+        if self.full_access() {
+            return vec![];
+        }
         let mut required = self.file_tools().to_vec();
         required.push("mcp__multplx__*");
         required
     }
 
     fn start(&mut self, id: String, content: Value) -> Reply {
+        if self.config.verify_checkpoint {
+            return Err(Error::Policy);
+        }
         if self.phase != Phase::Ready {
             return Err(Error::Busy);
         }
@@ -405,7 +438,7 @@ impl Adapter {
         if r["session_state"] != "idle" || r["resumes_deferred_tool"] == true {
             return Err(Error::Uncertain);
         }
-        if r["current_permission_mode"] != "default" {
+        if r["current_permission_mode"] != self.permission_mode() {
             return Err(Error::Policy);
         }
         let identity = self.identity.as_ref().ok_or(Error::Auth)?;
@@ -475,8 +508,8 @@ impl Adapter {
             return Err(Error::Model);
         }
         let expected = self.launch_settings();
-        if applied["outsideFileToolReadsBlocked"] != true
-            || applied["outsideFileToolWritesBlocked"] != true
+        if applied["outsideFileToolReadsBlocked"] != !self.full_access()
+            || applied["outsideFileToolWritesBlocked"] != !self.full_access()
             || r["effective"] != expected
             || r["sources"] != json!([{"source":"flagSettings","settings":expected}])
         {

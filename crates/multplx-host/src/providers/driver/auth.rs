@@ -100,6 +100,7 @@ pub(super) fn prepare(
             && c.version.starts_with("2.")
             && c.tools.is_empty()
             && !c.writable
+            && !c.full_access
             && !c.private_login
             && adapter.status_args().is_none())
     {

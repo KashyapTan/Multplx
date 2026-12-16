@@ -1,0 +1,169 @@
+//! Real host actions with a synthetic active message and verified catalog.
+use super::*;
+
+fn user(text: &str) -> (TempDir, Host, Target, Value) {
+    let (tmp, mut host, actor) = fixture_with_message(text);
+    let mut state = host.store.state().clone();
+    let account = state.providers.get_mut("codex").unwrap();
+    for model in ["gpt-6-luna", "gpt-5.6-luna"] {
+        account.models.push(model.into());
+        account
+            .efforts
+            .insert(model.into(), vec!["high".into(), "medium".into()]);
+    }
+    let mut upgrades = serde_json::to_value(&state.upgrades).unwrap();
+    upgrades["components"]["codex"] =
+        json!({"phase":"current","generation":1,"binding":"synthetic"});
+    state.upgrades = serde_json::from_value(upgrades).unwrap();
+    state.capture_routes(&actor);
+    let chat = &state.chats[MAIN];
+    assert_eq!(chat.queue.active().unwrap().message.text, text);
+    assert!(state.task_routes(&actor).is_some());
+    host.store.commit(state).unwrap();
+    let routes = call(&mut host, &actor, "inspect", "mx_inspect", json!({}))["task_routes"].clone();
+    (tmp, host, actor, routes)
+}
+
+fn task(id: &str, reference: &Value) -> Value {
+    json!({"id":id,"name":format!("Task {id}"),"role":"researcher","text":"Research","task_route":reference})
+}
+
+#[test]
+fn effort_is_explicit_even_in_resumed_schema_and_shared_references_are_atomic() {
+    let (_tmp, mut host, actor, r) =
+        user("Use GPT 6 Luna for task A at high effort, task B at medium effort and task C.");
+    let token = &r[0]["ref"];
+    let mut a = task("a", token);
+    a["effort"] = json!("high");
+    let b = json!({"id":"b","name":"Task B","role":"researcher","text":"Research","model":format!("{}:medium",token.as_str().unwrap())});
+    let args = json!({"items":[b,task("c",token),a]});
+    let assigned = replay(&mut host, &actor, "submit", "mx_delegate", args);
+    assert_eq!(assigned["assigned"][0]["effort"], "medium");
+    assert_eq!(assigned["assigned"][1]["effort"], Value::Null);
+    assert_eq!(assigned["assigned"][2]["effort"], "high");
+    assert!(
+        host.call(
+            &actor,
+            "retry",
+            "mx_delegate",
+            json!({"items":[task("d",token)]})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn swapped_labels_wait_together_and_stale_picker_cannot_change_subscriptions() {
+    let (_tmp, mut host, actor, r) = user("Task A with GPT-6 Luna and task B with GPT-5.6 Luna");
+    let args = json!({"items":[task("a",&r[1]["ref"]),task("b",&r[0]["ref"])]});
+    let receipt = replay(&mut host, &actor, "submit", "mx_delegate", args);
+    assert_eq!(receipt["awaiting_model"], json!(["a", "b"]));
+    let mut state: State =
+        serde_json::from_slice(&serde_json::to_vec(host.store.state()).unwrap()).unwrap();
+    let request = state.model_requests().remove(0);
+    let choices: Vec<_> = request
+        .items
+        .iter()
+        .map(|item| ModelChoice {
+            task_id: item.task_id.clone(),
+            option_id: request.options[1].id.clone(),
+            effort: None,
+        })
+        .collect();
+    let mut changed = state.clone();
+    changed.providers.get_mut("codex").unwrap().identity = "different".into();
+    assert!(matches!(
+        changed.choose_models(&actor, &request.id, &request.revision, &choices, false),
+        Err(Fault("stale_target", _))
+    ));
+    assert_eq!(changed.model_requests()[0].items.len(), 2);
+    state
+        .choose_models(&actor, &request.id, &request.revision, &choices, false)
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    assert!(state.model_requests().is_empty());
+    for child in state.tree.children(&actor).unwrap() {
+        let chat = &state.chats[&child.conversation_id];
+        assert_eq!(chat.agent.requested_model.as_deref(), Some("gpt-6-luna"));
+        assert_eq!(chat.assigned_effort.as_ref().unwrap().effort, None);
+    }
+}
+
+#[test]
+fn explicit_question_is_not_a_reusable_grant_after_cancellation() {
+    let (_tmp, mut host, actor, r) = user("Use GPT 6 Luna or GPT 5.6 Luna for task A");
+    let args = json!({"items":[task("a",&json!("ask"))]});
+    replay(&mut host, &actor, "submit", "mx_delegate", args);
+    let mut state = host.store.state().clone();
+    let pending = state.model_requests().remove(0);
+    state
+        .choose_models(&actor, &pending.id, &pending.revision, &[], true)
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    host.store.commit(state).unwrap();
+    assert!(host.snapshot().model_requests.is_empty());
+    for grant in r.as_array().unwrap() {
+        let args = json!({"items":[task("other",&grant["ref"])]});
+        assert!(host.call(&actor, "new", "mx_delegate", args).is_err());
+    }
+}
+
+#[test]
+fn a_coordinator_only_gets_the_requested_reference_and_no_parent_excerpt() {
+    let (_tmp, mut host, actor, r) =
+        user("Use GPT 6 Luna for task A. Confidential context. GPT 5.6 Luna for task B");
+    let lead = json!({"name":"Coordinate","id":"lead","role":"coordinator","text":"Coordinate B","forward_routes":[r[1]["ref"]]});
+    // A second recipient cannot claim an out-of-scope or already forwarded
+    // reference. Reject the entire batch without spending the first grant.
+    let cursor = host.store.cursor();
+    for (role, token, reason) in [
+        ("researcher", &r[0]["ref"], "in-scope coordinator"),
+        ("coordinator", &r[1]["ref"], "already used"),
+    ] {
+        let other = json!({"name":"Other","id":"other","role":role,"text":"Research","forward_routes":[token]});
+        let batch = json!({"items":[lead, other]});
+        assert!(matches!(
+            host.call(&actor, role, "mx_delegate", batch),
+            Err(Fault(_, message)) if message.contains(reason)
+        ));
+        assert_eq!(host.store.cursor(), cursor);
+        let state = host.store.state();
+        assert!(state.tree.children(&actor).unwrap().is_empty());
+        assert_eq!(state.task_routes(&actor).as_ref(), Some(&r));
+    }
+    let args = json!({"items":[lead]});
+    replay(&mut host, &actor, "submit", "mx_delegate", args);
+    let lead = host.store.state().tree.children(&actor).unwrap().remove(0);
+    let active = start(&mut host, lead);
+    let inspect = call(&mut host, &active, "inspect", "mx_inspect", json!({}));
+    let grants = inspect["task_routes"].as_array().unwrap();
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0]["ref"], r[1]["ref"]);
+    assert!(!grants[0]["task"].as_str().unwrap().contains("confidential"));
+    let args = json!({"items":[task("b",&r[0]["ref"])]});
+    assert!(host.call(&active, "wrong", "mx_delegate", args).is_err());
+    let args = json!({"items":[task("b",&r[1]["ref"])]});
+    assert_eq!(
+        call(&mut host, &active, "right", "mx_delegate", args)["assigned"][0]["model"],
+        "gpt-5.6-luna"
+    );
+}
+
+#[test]
+fn a_single_correction_uses_the_explicit_choice_even_if_the_old_model_is_named_last() {
+    let (_tmp, mut host, actor, r) = user("Use GPT-6 Luna instead of GPT-5.6 Luna for task A.");
+    let args = json!({"items":[task("a",&r[0]["ref"])]});
+    assert_eq!(
+        call(&mut host, &actor, "correct", "mx_delegate", args)["assigned"][0]["model"],
+        "gpt-6-luna"
+    );
+}
+
+#[test]
+fn a_subset_cannot_silently_use_another_tasks_model() {
+    let (_tmp, mut host, actor, r) =
+        user("Use GPT-6 Luna for task A. Use GPT-5.6 Luna for task B.");
+    let args = json!({"items":[task("a",&r[1]["ref"])]});
+    assert_eq!(
+        call(&mut host, &actor, "mistake", "mx_delegate", args)["awaiting_model"],
+        json!(["a"])
+    );
+}

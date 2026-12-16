@@ -50,16 +50,22 @@ impl CursorProfile {
         if account.is_empty() || account.starts_with("cli:") {
             return None;
         }
+        let scope = digest((
+            &config.sha256,
+            account,
+            &config.role,
+            config.writable,
+            directory(&config.home)?,
+            directory(&config.cwd)?,
+            checkout.map(|c| (&c.lease, &c.project_id)),
+        ));
         Some(Self {
-            scope: digest((
-                &config.sha256,
-                account,
-                &config.role,
-                config.writable,
-                directory(&config.home)?,
-                directory(&config.cwd)?,
-                checkout.map(|c| (&c.lease, &c.project_id)),
-            )),
+            // Preserve all legacy checkpoint hashes exactly.
+            scope: if config.full_access {
+                digest(("full_access", scope))
+            } else {
+                scope
+            },
             assignment: String::new(),
             effort: config.effort.clone(),
             model: config.model.clone()?,

@@ -14,6 +14,10 @@ You can try it without a project or any terminal setup.
 3. Check your account and [plan limits](mac-app.md#costs-and-limits).
    If prompted, choose a model for **Current chat**.
 
+New sessions request **Full access** by default.
+Agents can run commands, edit files outside a project and use the network without asking first, subject to provider and macOS restrictions.
+To choose a narrower [permission](mac-app.md#session-permissions), open **Workspace settings → Chat → Permissions for new sessions** and select **Save default**.
+
 ## Send a first message
 
 Try this in the message box at the bottom of Home.

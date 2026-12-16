@@ -271,6 +271,7 @@ impl Execution {
             || home_lease.is_empty()
             || worktree_lease.as_ref().is_some_and(|s| s.trim().is_empty())
             || config.writable && worktree_lease.is_none()
+            || config.full_access && (config.probe || config.account.is_none())
         {
             return Err(Error::Stale);
         }

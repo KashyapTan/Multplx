@@ -240,6 +240,57 @@ impl Tree {
         Ok(true)
     }
 
+    /// Select direct done notices for exact results delivered and answered
+    /// in this turn. Never mutate Inbox history or consume an explicit wait.
+    pub(crate) fn answered_notices(
+        &self,
+        parent: &Target,
+        answered: &BTreeMap<String, Target>,
+    ) -> BTreeSet<String> {
+        let Ok(node) = self.open(parent) else {
+            return BTreeSet::new();
+        };
+        self.events
+            .values()
+            .filter_map(|fact| {
+                let event = &fact.envelope;
+                let evidence = event.artifact.as_ref()?;
+                let child = answered.get(evidence)?;
+                let receipt = fact.hops.first()?;
+                let Disposition::FollowUp(id) = &receipt.disposition else {
+                    return None;
+                };
+                let task = self.task(child).ok()??;
+                if event.kind != "done"
+                    || event.automatic_wake != Some(true)
+                    || event.message_id
+                        != key("fact", &[&child.home_id, "done", &event.correlation_id])
+                    || !same_assignment(child, &fact.origin)
+                    || self.parent(child).ok()? != Some(parent)
+                    || !self.delivered(child).ok()?
+                    || self.completion(child).ok()?? != evidence
+                    || !self.verified(child, evidence)
+                    || event
+                        .validate_current(task, &child.conversation_id, &parent.conversation_id)
+                        .is_err()
+                    || receipt.home != parent.home_id
+                    || node
+                        .inbox
+                        .received
+                        .get(receipt.cursor.checked_sub(1)? as usize)?
+                        != &event.message_id
+                    || *id != key("notice", &[&child.home_id, &event.correlation_id])
+                    || node.inbox.waits.values().any(|w| {
+                        same_assignment(&w.target, parent) && w.trigger == event.correlation_id
+                    })
+                {
+                    return None;
+                }
+                Some(id.clone())
+            })
+            .collect()
+    }
+
     /// Home-local page only. A read cannot consume or settle a wake.
     pub fn inbox(&self, actor: &Target, cursor: u64) -> Result<Vec<&Wake>> {
         let inbox = &self.node(actor)?.inbox;

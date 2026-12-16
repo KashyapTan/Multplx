@@ -112,8 +112,21 @@ fn interpreter_requires_the_selected_system_framework_and_a_scoped_checkout() {
 fn active_profile_and_effective_access_must_match() {
     let cfg = sample(Path::new("/test"));
     let p = profile(&cfg);
-    let mut v = json!({"default_permissions":p,"permissions":{(p):{"filesystem":rules(&cfg),"network":{"enabled":false}}}});
+    let mut v = json!({
+        "approval_policy":"on-request","approvals_reviewer":"user",
+        "default_permissions":p,"permissions":{(p):{"filesystem":rules(&cfg),"network":{"enabled":false}}}
+    });
     assert!(effective(&cfg, &v));
+    for (key, drift) in [
+        ("approval_policy", "never"),
+        ("approvals_reviewer", "auto_review"),
+    ] {
+        let mut changed = v.clone();
+        changed[key] = json!(drift);
+        assert!(!effective(&cfg, &changed));
+        changed.as_object_mut().unwrap().remove(key);
+        assert!(!effective(&cfg, &changed));
+    }
     v["permissions"][p]["filesystem"][":root"] = json!("read");
     assert!(!effective(&cfg, &v));
     let mut t = json!({"activePermissionProfile":{"id":p,"extends":null},"sandbox":{

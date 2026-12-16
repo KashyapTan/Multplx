@@ -21,6 +21,12 @@ pub(super) fn validate(c: &Config) -> Result<()> {
     {
         return Err(Error::Unsupported);
     }
+    if c.verify_checkpoint && (c.resume.is_none() || c.probe || c.apply_preferences) {
+        return Err(Error::Policy);
+    }
+    if c.full_access && (c.probe || c.account.is_none()) {
+        return Err(Error::Policy);
+    }
     if !c.home.is_absolute()
         || !c.cwd.is_absolute()
         || c.home.to_str().is_none()
@@ -121,10 +127,16 @@ pub(super) fn args(c: &Config) -> Vec<String> {
         "features.memories=false",
         "allow_login_shell=false",
         "model_provider=\"openai\"",
-        "approval_policy=\"on-request\"",
-        "approvals_reviewer=\"user\"",
     ] {
         args.extend(["-c".into(), flag.into()]);
+    }
+    if !c.full_access {
+        for flag in [
+            r#"approval_policy="on-request""#,
+            r#"approvals_reviewer="user""#,
+        ] {
+            args.extend(["-c".into(), flag.into()]);
+        }
     }
     // Forced login constraints may cause Codex to invalidate a mismatched
     // login. Only use such constraints for an app-owned private login.
@@ -231,8 +243,6 @@ fn policy(c: &Config, v: &Value) -> Result<()> {
         // Compare the configured storage policy. In Auto the provider owns
         // the secure-store choice and fallback. We never resolve it ourselves.
         || v["cli_auth_credentials_store"] != c.codex_store.as_deref().unwrap_or("file")
-        || v["approval_policy"] != "on-request"
-        || v["approvals_reviewer"] != "user"
         || !crate::providers::policy::effective(c, v)
         || v["projects"][c.cwd.to_str().ok_or(Error::InvalidConfig)?]["trust_level"] != "untrusted"
         || !v["notify"].is_null()
@@ -340,6 +350,8 @@ impl Adapter {
                     && r.as_object()
                         .is_some_and(|m| m.values().any(|v| !v.is_null())))
                     || (!r.is_null() && !r.is_object())
+                    || (self.config.full_access
+                        && !crate::providers::policy::permits_full_access(&self.config, r))
                     || !r["hooks"].is_null()
                     || r["allowedLoginMethods"]
                         .as_array()

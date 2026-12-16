@@ -428,8 +428,11 @@ impl Session {
                 }
             }
             Event::Delta { item, .. } | Event::Final { item, .. } if running && id(item) => {}
+            Event::FinalAnswer { item, .. }
+                if running && id(item) && self.config.provider == "codex" => {}
             Event::Usage { .. } if running => {}
             Event::Progress(_) if self.phase != Phase::Terminal => {}
+            Event::CommandRefused(_) if running && self.config.provider == "codex" => {}
             Event::Ended { turn, .. } if running && self.turn.as_ref() == Some(turn) => {
                 if !(self.tools.is_empty() && self.calls.is_empty() && self.permissions.is_empty())
                 {
@@ -737,6 +740,20 @@ mod tests {
         );
         probe.request(&Input::CancelLogin).unwrap();
         assert_eq!(probe.request(&Input::CancelLogin), Err(Error::Stale));
+    }
+
+    #[test]
+    fn refusal_note_is_only_valid_on_an_active_codex_turn() {
+        let note = Event::CommandRefused(crate::providers::CommandRefusal::ReadOnly);
+        let mut other = active();
+        other.config.provider = "claude".into();
+        assert_eq!(other.observe(&note), Err(Error::Protocol));
+        let mut codex = active();
+        codex.config.provider = "codex".into();
+        codex.observe(&note).unwrap();
+        assert!(codex.permissions.is_empty());
+        codex.observe(&end()).unwrap();
+        assert_eq!(codex.observe(&note), Err(Error::Protocol));
     }
 
     #[test]

@@ -23,6 +23,13 @@ fn prepare(lab: &Lab) -> (Host, Value, Value) {
     } else {
         lab.connected()
     };
+    if lab.controls.join("selected-main").exists() {
+        let path = project(lab);
+        host.main(json!({"op":"add_project","path":path}));
+        let id = host.read("snapshot")["projects"][0]["id"].clone();
+        host.main(json!({"op":"select_project","project_id":id}));
+        assert_eq!(agent(&host.read("snapshot"), "main")["project_id"], id);
+    }
     host.queue("wait");
     host.busy();
     host.queue("hold for editing");
@@ -68,6 +75,7 @@ fn preserved(lab: &Lab, host: &mut Host, before: &Value) {
 fn verify_saved_session_without_a_model_turn() {
     let lab = Lab::new();
     lab.mark("require-personal-source");
+    lab.mark("selected-main");
     let (mut host, before, request) = prepare(&lab);
     host.accept(request.clone());
     host.accept(request);
@@ -87,6 +95,10 @@ fn verify_saved_session_without_a_model_turn() {
         main_target(&before)["session_id"]
     );
     assert_eq!(lab.inputs(), ["wait", "explicit continuation"]);
+    assert_eq!(
+        agent(&after, "main")["project_id"],
+        agent(&before, "main")["project_id"]
+    );
     host.quit();
     lab.no_children();
 }

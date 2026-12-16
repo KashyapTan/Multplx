@@ -44,6 +44,15 @@ struct OrbitHomeChat: View {
         VStack(spacing: 8) {
             if let main {
                 recent(main, writable: writable)
+                if let requests = controller.snapshot?.modelRequests, !requests.isEmpty {
+                    if requests.count == 1, let request = requests.first {
+                        ModelRequestButton(request: request, controller: controller, compact: true)
+                            .disabled(!writable)
+                    } else {
+                        Button("Choose models for \(requests.count) requests in Inbox") { workspace.showInbox() }
+                            .buttonStyle(AstraButtonStyle())
+                    }
+                }
                 if !controller.providerReady(main) {
                     ChatConnection(connections: workspace.providerConnections,
                                    provider: controller.suggestedHarness ?? .codex)

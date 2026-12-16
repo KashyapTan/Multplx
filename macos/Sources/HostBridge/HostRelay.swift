@@ -128,16 +128,22 @@ final class HostRelay: @unchecked Sendable {
         process.standardInput = stdin
         process.standardOutput = stdout
         process.standardError = FileHandle.nullDevice
+        // EOF and process exit can arrive in either order. Register before
+        // launch so a fast exit cannot strand waitUntilExit on the reader's
+        // run loop. Keep the lease until the last frame has been consumed.
+        let drain = DispatchWorkItem { [self] in
+            read(stdout.fileHandleForReading)
+            io.sync { closeInput() }
+        }
+        process.terminationHandler = { [self] terminated in
+            let success = terminated.terminationReason == .exit && terminated.terminationStatus == 0
+            drain.notify(queue: io) { [self] in finished(success: success) }
+        }
         try process.run()
         child = process
         lease = config.lease
         input = stdin.fileHandleForWriting
-        DispatchQueue.global(qos: .userInitiated).async { [self] in
-            read(stdout.fileHandleForReading)
-            io.sync { closeInput() }
-            process.waitUntilExit()
-            io.sync { finished(success: process.terminationReason == .exit && process.terminationStatus == 0) }
-        }
+        DispatchQueue.global(qos: .userInitiated).async(execute: drain)
     }
 
     private func read(_ output: FileHandle) {

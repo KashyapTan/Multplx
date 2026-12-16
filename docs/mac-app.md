@@ -31,6 +31,8 @@ Contributors can follow the [local build and validation steps](../CONTRIBUTING.m
    Keep credentials out of chat.
 4. If offered, select **Choose a model for this chat** and save your choice under **Current chat**.
    Choose the orchestrator's provider before saving preferences or starting the first conversation.
+   Check [session permissions](#session-permissions) before sending your first request.
+   New sessions request **Full access** by default.
 5. For repository work, open **Workspace settings → Projects** and add a local checkout with a committed revision.
    Project-free research needs no checkout.
 6. Send a request from Home, such as “Investigate why the export test fails in Atlas and report the cause before making changes.”
@@ -183,8 +185,7 @@ From Home, open **Workspace settings** for the orchestrator.
 Inside a conversation, use **Agent settings** and confirm the name at the top.
 
 - **Chat** controls the selected conversation's model, reasoning effort, permissions and busy behavior where available.
-  Wait for the current turn and queue to finish before changing the model.
-  Only an implementer with a verified project checkout can receive **Workspace edit** permission.
+  Wait for the current turn and queue to finish before changing the model or [session permissions](#session-permissions).
 - **Models & accounts** shows provider connections and **Current chat**.
   Saving a choice links that chat to the selected account.
   Existing sessions and workers keep their provider.
@@ -211,6 +212,28 @@ The GitHub reader requires a registered read-only GitHub App, device authorizati
 Organization approval or SSO can also be required.
 The reader cannot publish or merge a pull request.
 A linked repository and a working provider account are independent of GitHub access.
+
+### Session permissions
+
+Open **Workspace settings → Chat → Permissions for new sessions**, choose a mode and click **Save default**.
+This applies to new agents and a new orchestrator before its first use.
+Existing chats, assignments and explicitly saved choices keep their permissions.
+
+- **Full access** is the default for all roles, including researchers and reviewers.
+  Agents can run commands, change files outside the assigned checkout and use the network without asking first.
+  A separate checkout and a role's tool list do not confine file access.
+  Your provider, organization and macOS can still restrict operations or require approval.
+- **Workspace edit** requests edits in an implementer's assigned checkout.
+  Sessions without a qualifying checkout start with **Read only**.
+- **Read only** lets agents inspect files without permission to edit them.
+
+For one conversation, open **Chat → Permissions** in its settings, choose the access for future turns and click **Save**.
+An explicit **Read only** choice also limits what that agent can delegate.
+If a launch fails and **Permissions** offers a lower setting, you can save it without removing queued messages.
+Review those messages before you select **Resume queue**.
+A Cursor session cannot switch into or out of **Full access** after it starts.
+Choose the desired default before starting a new session.
+Review any individual tool requests in **Inbox → Approvals** and answer questions separately under **Questions**.
 
 ## Closing the window and quitting
 

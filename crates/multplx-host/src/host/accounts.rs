@@ -168,6 +168,9 @@ impl State {
 
 impl Chat {
     pub(super) fn launch_account<'a>(&self, state: &'a State) -> Result<&'a Account, &'static str> {
+        if self.awaiting_model.is_some() {
+            return Err("Choose a model in Inbox before starting this assignment.");
+        }
         let current = state
             .verified_account(&self.agent.provider)
             .ok_or(CONNECT)?;

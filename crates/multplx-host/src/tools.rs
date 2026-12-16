@@ -34,6 +34,9 @@ pub struct Schedule {
     pub priority: i32,
     pub prerequisites: Vec<usize>,
     pub(crate) review_source: Option<Target>,
+    pub(crate) task_route: Option<String>,
+    pub(crate) effort: Option<String>,
+    pub(crate) forward_routes: Vec<String>,
 }
 
 /// Host-local intents only. Do not implement Deserialize on this type.
@@ -127,9 +130,9 @@ pub fn request_id(actor: &Target, call_id: &str) -> String {
 
 fn batch(scope: &Scope<'_>, args: &Value) -> Result<Action, String> {
     let mut requested = args["items"].clone();
-    let mut edges = Vec::<(i32, Vec<String>)>::new();
-    // Omission chooses the host's per-role setting. Explicit selections
-    // must survive unchanged, including an unavailable requested model.
+    let mut edges = Vec::<(Schedule, Vec<String>)>::new();
+    // Keep suggestions intact for validation against the host's role
+    // settings. Only a native user action can authorize an override.
     for item in requested.as_array_mut().ok_or("expected assignments")? {
         let fields = item.as_object_mut().ok_or("invalid assignment")?;
         let priority = fields
@@ -142,7 +145,28 @@ fn batch(scope: &Scope<'_>, args: &Value) -> Result<Action, String> {
             .transpose()
             .map_err(|_| "invalid prerequisites")?
             .unwrap_or_default();
-        edges.push((priority, dependencies));
+        let task_route = fields
+            .remove("task_route")
+            .and_then(|v| v.as_str().map(str::to_owned));
+        let effort = fields
+            .remove("effort")
+            .and_then(|v| v.as_str().map(str::to_owned));
+        let forward_routes = fields
+            .remove("forward_routes")
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|_| "Invalid forwarded model references.")?
+            .unwrap_or_default();
+        edges.push((
+            Schedule {
+                priority,
+                task_route,
+                effort,
+                forward_routes,
+                ..Default::default()
+            },
+            dependencies,
+        ));
         for key in ["provider", "model"] {
             fields
                 .entry(key)
@@ -177,12 +201,12 @@ fn batch(scope: &Scope<'_>, args: &Value) -> Result<Action, String> {
     }
     if edges
         .iter()
-        .all(|(priority, deps)| *priority == 0 && deps.is_empty())
+        .all(|(plan, deps)| *plan == Schedule::default() && deps.is_empty())
     {
         return Ok(Action::Batch(items));
     }
     let mut schedule = Vec::with_capacity(items.len());
-    for (index, (priority, deps)) in edges.into_iter().enumerate() {
+    for (index, (plan, deps)) in edges.into_iter().enumerate() {
         let mut prerequisites = Vec::with_capacity(deps.len());
         let mut review_source = None;
         let mut project = None;
@@ -230,9 +254,9 @@ fn batch(scope: &Scope<'_>, args: &Value) -> Result<Action, String> {
             items[index].project_id = Some(project);
         }
         schedule.push(Schedule {
-            priority,
             prerequisites,
             review_source,
+            ..plan
         });
     }
     Ok(Action::ScheduleBatch { items, schedule })

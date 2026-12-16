@@ -1,37 +1,194 @@
 //! Preferences describe the next intentional turn. Saving them cannot start,
 //! approve, interrupt or replace a session. Provider observations stay intact.
 use super::*;
-use FileAccess::{ReadOnly, WorkspaceEdit};
+use FileAccess::{FullAccess, ReadOnly, WorkspaceEdit};
 use setup::Account;
 
 const CONNECT: &str = "Connect the original provider account before changing this conversation.";
 const STALE: &str = "These preferences changed. Refresh before saving.";
 
-impl Agent {
-    // A preference can narrow an assignment. The caller must separately
-    // verify the actual checkout before granting any write access.
-    pub(super) fn workspace_edit(&self) -> bool {
-        self.role == "implementer"
-            && self.project_id.is_some()
-            && self
+// Missing is legacy. An explicit null or unknown mode is invalid.
+pub(super) fn saved_default<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<FileAccess>, D::Error> {
+    FileAccess::deserialize(deserializer).map(Some)
+}
+
+impl State {
+    pub(super) fn migrate_permissions(&mut self) -> Result<(), String> {
+        if self.default_permission.is_some() {
+            return Ok(());
+        }
+        // The original model picker had to echo Read only for all roles
+        // except implementers. It had no setting for child permissions.
+        // Never infer consent from a revision number or an upgraded row.
+        for chat in self.chats.values_mut() {
+            if chat.assigned_permission.is_some()
+                || chat.initial_preference_revision.is_some()
+                || chat.legacy_model_only
+                || chat
+                    .agent
+                    .preferences
+                    .as_ref()
+                    .is_some_and(|p| p.permission == FullAccess)
+            {
+                return Err("The workspace permission setting is missing. Restore the complete workspace before continuing.".into());
+            }
+            if matches!(
+                chat.agent.role.as_str(),
+                "orchestrator" | "coordinator" | "sub-orchestrator" | "researcher" | "reviewer"
+            ) && chat
+                .agent
                 .preferences
                 .as_ref()
-                .is_none_or(|p| p.permission == WorkspaceEdit)
+                .is_some_and(|p| p.permission == ReadOnly)
+            {
+                chat.legacy_model_only = true;
+            }
+        }
+        self.default_permission = Some(FullAccess);
+        Ok(())
+    }
+}
+
+impl Chat {
+    fn preference_revision(&self) -> u64 {
+        self.agent
+            .preferences
+            .as_ref()
+            .map_or(self.initial_preference_revision.unwrap_or_default(), |p| {
+                p.revision
+            })
     }
 
+    // A new workspace creates main before Settings can open. The first
+    // explicit access change or assignment removes it from the default.
+    pub(super) fn update_unused_main(&mut self, permission: FileAccess) -> Result<(), String> {
+        let target = &self.agent.target;
+        if self
+            .assigned_permission
+            .is_some_and(|current| current != permission)
+            && self.initial_preference_revision.is_some()
+            && self.agent.messages.is_empty()
+            && self.execution.is_none()
+            && self.queue.items().is_empty()
+            && self.queue.active().is_none()
+            && target.session_id.is_none()
+            && target.execution_id == "initial"
+        {
+            let revision = self.preference_revision().checked_add(1).ok_or(STALE)?;
+            self.assigned_permission = Some(permission);
+            let effective = self.permission();
+            if let Some(choice) = &mut self.agent.preferences {
+                choice.revision = revision;
+                choice.permission = effective;
+            } else {
+                self.initial_preference_revision = Some(revision);
+            }
+        }
+        Ok(())
+    }
+
+    fn selected_permission(&self) -> Option<FileAccess> {
+        if self.legacy_model_only {
+            return None;
+        }
+        self.assigned_permission
+            .or_else(|| self.agent.preferences.as_ref().map(|p| p.permission))
+    }
+
+    pub(super) fn permission(&self) -> FileAccess {
+        let choice = self.selected_permission();
+        match choice {
+            Some(FullAccess) => FullAccess,
+            Some(ReadOnly) => ReadOnly,
+            // Legacy chats without an explicit preference retain exactly
+            // their former role scope, regardless of the new global choice.
+            Some(WorkspaceEdit) | None if self.has_edit_assignment() => WorkspaceEdit,
+            _ => ReadOnly,
+        }
+    }
+
+    // An agent cannot widen the user's selection by delegating again.
+    // The implicit scope of an older assignment is not a user selection.
+    pub(super) fn delegation_permission(&self, default: FileAccess) -> FileAccess {
+        match (self.selected_permission(), default) {
+            (Some(ReadOnly), _) | (_, ReadOnly) => ReadOnly,
+            (Some(WorkspaceEdit), _) | (_, WorkspaceEdit) => WorkspaceEdit,
+            _ => FullAccess,
+        }
+    }
+
+    fn has_edit_assignment(&self) -> bool {
+        self.agent.role == "implementer" && self.agent.project_id.is_some()
+    }
+
+    pub(super) fn check_project(
+        &self,
+        checkout: Option<&crate::projects::Checkout>,
+    ) -> Result<(), String> {
+        let agent = &self.agent;
+        let valid = if agent.target.conversation_id == MAIN {
+            // SelectProject changes delegation context. Main always starts
+            // and recovers in its private scratch directory, never a lease.
+            agent.target.task_id == MAIN
+                && agent.role == "orchestrator"
+                && agent.parent_id.is_none()
+                && checkout.is_none()
+        } else {
+            agent.parent_id.is_some()
+                && agent.role != "orchestrator"
+                && ROLES.contains(&agent.role.as_str())
+                && checkout.map(|c| &c.project_id) == agent.project_id.as_ref()
+                && (agent.role != "implementer" || checkout.is_some())
+        };
+        if !valid {
+            return Err(
+                "The assignment role or project checkout changed. Refresh before continuing."
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn workspace_edit(&self) -> bool {
+        self.has_edit_assignment() && self.permission() != ReadOnly
+    }
+
+    fn choices(&self, assigned: bool) -> Vec<FileAccess> {
+        // Cursor Agent can retain Run Everything on a saved session.
+        // Never promise a restricted resume of a previously full session.
+        let pinned = self.agent.provider == "cursor" && self.agent.target.session_id.is_some();
+        if pinned && self.permission() == FullAccess {
+            return vec![FullAccess];
+        }
+        let mut permissions = vec![ReadOnly];
+        if self.has_edit_assignment() && assigned {
+            permissions.push(WorkspaceEdit);
+        }
+        if !pinned {
+            permissions.push(FullAccess);
+        }
+        permissions
+    }
+}
+
+impl Agent {
     fn next_choice<'a>(
         &'a self,
         account: Option<&'a Account>,
         defaults: &'a settings::Selection,
+        assigned: Option<&AssignedEffort>,
     ) -> (Option<&'a String>, Option<String>) {
         let model = self
             .requested_model
             .as_ref()
             .or(defaults.model.as_ref())
             .or_else(|| account?.models.first());
-        let effort = match &self.preferences {
-            Some(choice) => choice.effort.clone(),
-            None => defaults.effort.clone().filter(|effort| {
+        let effort = match (&self.preferences, assigned) {
+            (Some(choice), _) => choice.effort.clone(),
+            (None, Some(choice)) => choice.effort.clone(),
+            (None, None) => defaults.effort.clone().filter(|effort| {
                 account
                     .and_then(|a| a.efforts.get(model?))
                     .is_some_and(|allowed| allowed.contains(effort))
@@ -44,15 +201,20 @@ impl Agent {
         &'a self,
         account: &'a Account,
         defaults: &'a settings::Selection,
+        assigned: Option<&AssignedEffort>,
     ) -> Result<(&'a String, Option<String>), String> {
-        let (model, effort) = self.next_choice(Some(account), defaults);
+        let (model, effort) = self.next_choice(Some(account), defaults, assigned);
         let model = model.ok_or("No verified model")?;
         verify_choice(account, model, effort.as_ref())?;
         Ok((model, effort))
     }
 }
 
-fn verify_choice(account: &Account, model: &String, effort: Option<&String>) -> Result<(), String> {
+pub(super) fn verify_choice(
+    account: &Account,
+    model: &String,
+    effort: Option<&String>,
+) -> Result<(), String> {
     if !account.models.contains(model) {
         return Err("Model not verified by this provider".into());
     }
@@ -191,8 +353,18 @@ impl Host {
         state: &State,
         agent: &Agent,
         providers: &[ProviderInfo],
-    ) -> Result<Vec<String>, Fault> {
-        self.lifecycle_ready(state, &agent.target)?;
+    ) -> Result<(Vec<String>, bool), Fault> {
+        let chat = &state.chats[&agent.target.conversation_id];
+        let reduce_only = chat.permission() == FullAccess
+            && chat.queue.state() == "failed"
+            && !chat.queue.items().is_empty()
+            && chat.account.is_some()
+            && !(agent.provider == "cursor" && agent.target.session_id.is_some());
+        if reduce_only {
+            self.reduction_ready(state, &agent.target)?;
+        } else {
+            self.lifecycle_ready(state, &agent.target)?;
+        }
         let allowed: Vec<_> = providers
             .iter()
             .filter(|p| state.role_support(p) && state.accepts_binding(agent, p))
@@ -207,7 +379,7 @@ impl Host {
                 .map_err(|reason| Fault("blocked", reason.into()))?;
             return Err(Fault("blocked", CONNECT.into()));
         }
-        Ok(allowed)
+        Ok((allowed, reduce_only))
     }
 
     pub(super) fn project_preferences(&self, snapshot: &mut Snapshot) {
@@ -221,37 +393,41 @@ impl Host {
             }
         }
         for agent in &mut snapshot.agents {
+            if state.chats[&agent.target.conversation_id]
+                .awaiting_model
+                .is_some()
+            {
+                continue;
+            }
             let selection = defaults
                 .as_ref()
                 .map(|d| settings::selected(d, &agent.role, &agent.provider))
                 .unwrap_or_default();
             let account = state.verified_account(&agent.provider);
-            let (model, effort) = agent.next_choice(account, &selection);
+            let (model, effort) = agent.next_choice(
+                account,
+                &selection,
+                state.chats[&agent.target.conversation_id]
+                    .assigned_effort
+                    .as_ref(),
+            );
             let access = self.preference_access(state, agent, &snapshot.providers);
-            let providers = access.as_ref().cloned().unwrap_or_default();
+            let (providers, reduce_only) = access.as_ref().cloned().unwrap_or_default();
             let reason = access
                 .err()
                 .map(|f| f.1)
                 .or_else(|| defaults.as_ref().err().cloned());
-            let mut permissions = vec![ReadOnly];
-            if agent.role == "implementer"
-                && agent.project_id.is_some()
-                && state.projects.assigned(&agent.target)
-            {
-                permissions.push(WorkspaceEdit);
-            }
+            let chat = &state.chats[&agent.target.conversation_id];
+            let permissions = chat.choices(state.projects.assigned(&agent.target));
             agent.preferences = Some(Preferences {
                 providers,
                 model: model.cloned(),
                 effort,
-                permission: if agent.workspace_edit() {
-                    WorkspaceEdit
-                } else {
-                    ReadOnly
-                },
+                permission: chat.permission(),
                 permissions,
-                editable: reason.is_none(),
-                revision: agent.preferences.as_ref().map_or(0, |p| p.revision),
+                can_reduce_access: reason.is_none() && reduce_only,
+                editable: reason.is_none() && !reduce_only,
+                revision: chat.preference_revision(),
                 reason,
             });
         }
@@ -264,7 +440,7 @@ impl Host {
         command: &Command,
     ) -> Result<(), Fault> {
         let agent = &state.chats[&target.conversation_id].agent;
-        let allowed = self.preference_access(state, agent, &self.provider_info())?;
+        let (allowed, reduce_only) = self.preference_access(state, agent, &self.provider_info())?;
         let provider = match command {
             Command::SetModel { provider, .. } | Command::SetPreferences { provider, .. } => {
                 provider
@@ -283,7 +459,7 @@ impl Host {
             Command::SetModel {
                 provider, model, ..
             } => {
-                if provider != &agent.provider || agent.preferences.is_some() {
+                if reduce_only || provider != &agent.provider || agent.preferences.is_some() {
                     return Err(Fault("stale_target", STALE.into()));
                 }
                 verify_choice(account, model, None)?;
@@ -299,18 +475,47 @@ impl Host {
                 ..
             } => {
                 if expected != &account.identity
-                    || *revision != agent.preferences.as_ref().map_or(0, |p| p.revision)
+                    || *revision != state.chats[&target.conversation_id].preference_revision()
                 {
                     return Err(Fault("stale_target", STALE.into()));
                 }
                 verify_choice(account, model, effort.as_ref())?;
-                if *permission == WorkspaceEdit
-                    && !(agent.role == "implementer"
-                        && agent.project_id.is_some()
-                        && state
-                            .projects
-                            .checkout(target)?
-                            .is_some_and(|c| Some(&c.project_id) == agent.project_id.as_ref()))
+                let chat = &state.chats[&target.conversation_id];
+                if reduce_only {
+                    let defaults = settings::defaults(&self.home)?;
+                    let choice = settings::selected(&defaults, &agent.role, &agent.provider);
+                    let prior = agent.launch_preferences(
+                        account,
+                        &choice,
+                        chat.assigned_effort.as_ref(),
+                    )?;
+                    if provider != &agent.provider
+                        || *permission == FullAccess
+                        || prior.0 != model
+                        || &prior.1 != effort
+                    {
+                        return Err(Fault(
+                            "blocked",
+                            "Only a permission reduction is available while work is paused.".into(),
+                        ));
+                    }
+                }
+                if !chat
+                    .choices(state.projects.assigned(target))
+                    .contains(permission)
+                {
+                    return Err(Fault(
+                        "blocked",
+                        "This session cannot switch to that permission mode. Start a new chat."
+                            .into(),
+                    ));
+                }
+                if *permission != ReadOnly
+                    && chat.has_edit_assignment()
+                    && !state
+                        .projects
+                        .checkout(target)?
+                        .is_some_and(|c| Some(&c.project_id) == agent.project_id.as_ref())
                 {
                     return Err(Fault(
                         "blocked",
@@ -319,6 +524,14 @@ impl Host {
                 }
                 let revision = revision.checked_add(1).ok_or(STALE.to_owned())?;
                 let chat = state.chat(target)?;
+                // A save of model/effort alone keeps the original assignment
+                // scope. A deliberate permission change is a per-chat override.
+                if chat.permission() != *permission {
+                    chat.assigned_permission = None;
+                    chat.legacy_model_only = false;
+                } else if chat.selected_permission().is_none() {
+                    chat.legacy_model_only = true;
+                }
                 chat.account.get_or_insert_with(|| expected.clone());
                 chat.agent.provider = provider.clone();
                 chat.agent.requested_model = Some(model.clone());
@@ -327,8 +540,9 @@ impl Host {
                 chat.agent.preferences = Some(Preferences {
                     model: Some(model.clone()),
                     effort: effort.clone(),
-                    permission: permission.clone(),
+                    permission: *permission,
                     revision,
+                    can_reduce_access: false,
                     editable: false,
                     providers: vec![],
                     permissions: vec![],
@@ -360,12 +574,12 @@ fn resolution_preserves_a_saved_choice_and_fences_capability_drift() {
     };
     assert!(!agent.preferences.take().unwrap().editable);
     assert_eq!(
-        agent.launch_preferences(&account, &defaults).unwrap(),
+        agent.launch_preferences(&account, &defaults, None).unwrap(),
         (&account.models[1], Some("medium".to_owned()))
     );
     agent.requested_model = Some("first".into());
     assert_eq!(
-        agent.launch_preferences(&account, &defaults).unwrap(),
+        agent.launch_preferences(&account, &defaults, None).unwrap(),
         (&account.models[0], None)
     );
     agent.requested_model = Some("second".into());
@@ -375,17 +589,18 @@ fn resolution_preserves_a_saved_choice_and_fences_capability_drift() {
         permission: ReadOnly,
         providers: vec![],
         permissions: vec![],
+        can_reduce_access: false,
         editable: false,
         revision: 1,
         reason: None,
     });
     assert_eq!(
-        agent.launch_preferences(&account, &defaults).unwrap(),
+        agent.launch_preferences(&account, &defaults, None).unwrap(),
         (&account.models[1], None)
     );
     agent.preferences.as_mut().unwrap().effort = Some("medium".into());
     account.efforts.clear();
-    assert!(agent.launch_preferences(&account, &defaults).is_err());
+    assert!(agent.launch_preferences(&account, &defaults, None).is_err());
     agent.provider = "other".into();
     assert!(
         host.preference_access(host.store.state(), &agent, &[])
@@ -498,4 +713,166 @@ fn unapproved_cursor_cannot_accept_a_batch_send_or_recovered_turn() {
             .is_ok()
     );
     assert!(state.chats[MAIN].launch_account(&state).is_err());
+}
+
+#[test]
+fn old_chats_keep_their_scope_and_new_delegations_respect_explicit_parent_limits() {
+    use serde_json::{from_value, json, to_value};
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir.path().join("workspace")).unwrap();
+    let mut state = to_value(host.store.state()).unwrap();
+    state.as_object_mut().unwrap().remove("default_permission");
+    let row = state["chats"][MAIN].as_object_mut().unwrap();
+    row.remove("assigned_permission");
+    row.remove("initial_preference_revision");
+    let mut prior: State = from_value(state.clone()).unwrap();
+    assert!(prior.default_permission.is_none());
+    prior.migrate_permissions().unwrap();
+    assert_eq!(prior.default_permission, Some(FullAccess));
+    let chat = prior.chats.get_mut(MAIN).unwrap();
+    chat.update_unused_main(FullAccess).unwrap();
+    assert_eq!(chat.permission(), ReadOnly);
+    assert_eq!(chat.delegation_permission(FullAccess), FullAccess);
+    chat.agent.role = "implementer".into();
+    chat.agent.project_id = Some("project".into());
+    assert_eq!(chat.permission(), WorkspaceEdit);
+    assert!(chat.check_project(None).is_err());
+    let mut choice = host.snapshot().agents.remove(0).preferences.unwrap();
+    choice.permission = WorkspaceEdit;
+    chat.agent.preferences = Some(choice.clone());
+    chat.legacy_model_only = true;
+    assert_eq!(chat.delegation_permission(FullAccess), FullAccess);
+    chat.legacy_model_only = false;
+    for permission in [ReadOnly, WorkspaceEdit, FullAccess] {
+        choice.permission = permission;
+        chat.agent.preferences = Some(choice.clone());
+        assert_eq!(chat.permission(), permission);
+        assert_eq!(chat.delegation_permission(FullAccess), permission);
+        assert_eq!(chat.delegation_permission(ReadOnly), ReadOnly);
+        let mut next = chat.clone();
+        next.agent.role = "coordinator".into();
+        next.agent.project_id = None;
+        next.agent.preferences = None;
+        next.assigned_permission = Some(permission);
+        assert_eq!(next.delegation_permission(FullAccess), permission);
+        assert!(!next.workspace_edit());
+    }
+    state["default_permission"] = json!("unknown");
+    assert!(from_value::<State>(state).is_err());
+}
+
+#[test]
+fn cursor_cannot_cross_the_full_access_boundary_on_a_saved_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir.path().join("workspace")).unwrap();
+    let mut chat = host.store.state().chats[MAIN].clone();
+    chat.agent.provider = "cursor".into();
+    assert_eq!(chat.choices(false), [ReadOnly, FullAccess]);
+    chat.agent.target.session_id = Some("saved".into());
+    assert_eq!(chat.choices(false), [FullAccess]);
+    chat.assigned_permission = None;
+    assert_eq!(chat.choices(false), [ReadOnly]);
+    chat.agent.role = "implementer".into();
+    chat.agent.project_id = Some("project".into());
+    assert_eq!(chat.choices(true), [ReadOnly, WorkspaceEdit]);
+    chat.agent.provider = "codex".into();
+    assert_eq!(chat.choices(true), [ReadOnly, WorkspaceEdit, FullAccess]);
+}
+
+#[test]
+fn selected_main_uses_scratch_and_only_children_can_hold_matching_checkouts() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir.path().join("workspace")).unwrap();
+    let mut chat = host.store.state().chats[MAIN].clone();
+    let checkout = crate::projects::Checkout {
+        project_id: "project".into(),
+        path: dir.path().to_owned(),
+        git_common: Default::default(),
+        git_dir: Default::default(),
+        git_identity: None,
+        lease: "lease".into(),
+        branch: "branch".into(),
+        base: "initial".into(),
+        head: "head".into(),
+    };
+    chat.agent.project_id = Some(checkout.project_id.clone());
+    for permission in [Some(FullAccess), Some(ReadOnly), None] {
+        chat.assigned_permission = permission;
+        chat.check_project(None).unwrap();
+        assert!(!chat.workspace_edit());
+        assert!(chat.check_project(Some(&checkout)).is_err());
+    }
+    chat.agent.target.task_id = "work".into();
+    assert!(chat.check_project(None).is_err());
+    chat.agent.target.conversation_id = "worker".into();
+    chat.agent.parent_id = Some(MAIN.into());
+    assert!(chat.check_project(Some(&checkout)).is_err());
+    for role in ["researcher", "implementer", "reviewer"] {
+        chat.agent.role = role.into();
+        chat.agent.project_id = Some(checkout.project_id.clone());
+        chat.check_project(Some(&checkout)).unwrap();
+        assert!(chat.check_project(None).is_err());
+        chat.agent.project_id = Some("different".into());
+        assert!(chat.check_project(Some(&checkout)).is_err());
+        chat.agent.project_id = None;
+        assert!(chat.check_project(Some(&checkout)).is_err());
+        assert_eq!(chat.check_project(None).is_ok(), role != "implementer");
+    }
+}
+
+#[test]
+fn only_the_pre_permissions_picker_forced_read_only_on_model_saves() {
+    use serde_json::{from_value, json, to_value};
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir.path().join("workspace")).unwrap();
+    let mut row = to_value(host.store.state()).unwrap();
+    row.as_object_mut().unwrap().remove("default_permission");
+    let main = row["chats"][MAIN].as_object_mut().unwrap();
+    main.remove("assigned_permission");
+    main.remove("initial_preference_revision");
+    // Old SetPreferences persisted the sole role option even for model
+    // changes. Never consult the projected list as authorization.
+    row["chats"][MAIN]["agent"]["preferences"] = json!({
+        "model":"chosen","effort":"high","revision":5,
+        "permission":"read_only","permissions":[],"editable":false
+    });
+    for role in ROLES {
+        row["chats"][MAIN]["agent"]["role"] = json!(role);
+        let mut prior: State = from_value(row.clone()).unwrap();
+        // The store rotates its owner and republishes before Host::open
+        // reconciles the domain. A crash there must not lose the marker.
+        let rotated = to_value(&prior).unwrap();
+        assert!(rotated.get("default_permission").is_none());
+        prior = from_value(rotated).unwrap();
+        let before = prior.chats[MAIN].agent.clone();
+        prior.migrate_permissions().unwrap();
+        let restored: State = from_value(to_value(&prior).unwrap()).unwrap();
+        let chat = &restored.chats[MAIN];
+        assert_eq!(chat.agent, before);
+        assert_eq!(chat.permission(), ReadOnly);
+        assert_eq!(chat.delegation_permission(ReadOnly), ReadOnly);
+        let cap = if role == "implementer" {
+            ReadOnly
+        } else {
+            FullAccess
+        };
+        assert_eq!(chat.delegation_permission(FullAccess), cap);
+        assert_eq!(chat.preference_revision(), 5);
+    }
+    // An older model save can look identical to a deliberate restriction
+    // made after upgrade. Preserve that restriction at any revision.
+    row["chats"][MAIN]["agent"]["role"] = json!("orchestrator");
+    row["default_permission"] = json!("full_access");
+    let mut upgraded: State = from_value(row.clone()).unwrap();
+    upgraded.migrate_permissions().unwrap();
+    assert_eq!(
+        upgraded.chats[MAIN].delegation_permission(FullAccess),
+        ReadOnly
+    );
+    row["default_permission"] = json!(null);
+    assert!(from_value::<State>(row.clone()).is_err());
+    row.as_object_mut().unwrap().remove("default_permission");
+    row["chats"][MAIN]["assigned_permission"] = json!("read_only");
+    let mut incomplete: State = from_value(row).unwrap();
+    assert!(incomplete.migrate_permissions().is_err());
 }

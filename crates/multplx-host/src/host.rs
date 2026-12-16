@@ -26,6 +26,7 @@ mod actions;
 mod events;
 mod inspection;
 mod lifecycle;
+mod model_routes;
 mod personal;
 mod preferences;
 mod provider;
@@ -50,6 +51,14 @@ fn now() -> u64 {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct State {
+    // Preserve absence through Store::open's lease publication. A missing
+    // field identifies the format before users could set delegation policy.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "preferences::saved_default"
+    )]
+    default_permission: Option<FileAccess>,
     #[serde(default, skip_serializing_if = "events::History::is_empty")]
     history: events::History,
     chats: BTreeMap<String, Chat>,
@@ -70,9 +79,31 @@ struct State {
     pending_quits: std::collections::BTreeSet<String>,
 }
 
+/// A new delegation freezes the verified effort, including an intentional
+/// provider default. Older chats continue to use their existing preferences.
+#[derive(Clone, Serialize, Deserialize)]
+struct AssignedEffort {
+    effort: Option<String>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Chat {
     agent: Agent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    assigned_permission: Option<FileAccess>,
+    // A model-only save on a pre-permissions chat keeps its original
+    // implicit role scope, without turning it into a delegation limit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    legacy_model_only: bool,
+    // Also fence stale model-only saves before the first explicit preference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    initial_preference_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    assigned_effort: Option<AssignedEffort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    routes: Option<model_routes::Grants>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    awaiting_model: Option<model_routes::Pending>,
     queue: QueueState,
     execution: Option<provider::Dispatch>,
     #[serde(default)]
@@ -140,6 +171,7 @@ impl State {
             has_pending_effects: None,
         };
         Self {
+            default_permission: Some(FileAccess::FullAccess),
             history: Default::default(),
             upgrades: crate::upgrade::Upgrades::default(),
             tree: Tree::new(&agent.target, usize::from(DEFAULT_ACTIVE_TURNS), 1),
@@ -155,6 +187,12 @@ impl State {
                 MAIN.into(),
                 Chat {
                     agent,
+                    assigned_permission: Some(FileAccess::FullAccess),
+                    initial_preference_revision: Some(0),
+                    legacy_model_only: false,
+                    assigned_effort: None,
+                    routes: None,
+                    awaiting_model: None,
                     queue: QueueState::new(MAIN),
                     execution: None,
                     recovery: vec![],
@@ -245,7 +283,12 @@ impl Chat {
         {
             agent.reason = Some("Evidence recorded. Completion is still pending.".into());
         }
-        self.project_account(state, &mut agent);
+        if self.awaiting_model.is_some() {
+            agent.state = "blocked".into();
+            agent.reason = Some("Choose a model in Inbox for this assignment.".into());
+        } else {
+            self.project_account(state, &mut agent);
+        }
         agent
     }
 
@@ -350,6 +393,7 @@ impl Host {
             .owner_id
             != lease.owner_id
         {
+            state.migrate_permissions()?;
             for op in state.operations.values_mut().filter(|op| !op.completed) {
                 op.completed = true;
                 op.failed = Some(
@@ -422,6 +466,7 @@ impl Host {
             questions.extend(chat.permissions.iter().cloned());
         }
         let mut snapshot = Snapshot {
+            model_requests: state.model_requests(),
             inbox_counts: Some(state.counts(None, &questions)),
             owner_id: lease.owner_id.clone(),
             home_id: lease.root_id.clone(),
@@ -480,6 +525,7 @@ impl Host {
         if matches!(
             &req.command,
             Command::Connect { .. }
+                | Command::ChooseModels { cancel: false, .. }
                 | Command::ApprovePlan { approved: true, .. }
                 | Command::SignOut { .. }
                 | Command::VerifyAccount { .. }
@@ -492,9 +538,28 @@ impl Host {
         ) {
             self.recheck()?;
         }
+        if self.store.state().chats[&target.conversation_id]
+            .awaiting_model
+            .is_some()
+            && !matches!(
+                req.command,
+                Command::Cancel { .. }
+                    | Command::ReadEvents { .. }
+                    | Command::ReadEvidence { .. }
+                    | Command::Open { .. }
+            )
+        {
+            return Err(Fault(
+                "blocked",
+                "Choose a model in Inbox for this assignment.".into(),
+            ));
+        }
         if matches!(
             req.command,
-            Command::Send { .. } | Command::Resume { .. } | Command::Batch { .. }
+            Command::Send { .. }
+                | Command::Resume { .. }
+                | Command::Batch { .. }
+                | Command::ChooseModels { cancel: false, .. }
         ) {
             self.refresh_plan()?;
         }
@@ -620,6 +685,22 @@ impl Host {
             {
                 message = next.projects.change_project(&self.home, &req.command)?
             }
+            Command::ChooseModels {
+                request_id,
+                revision,
+                choices,
+                cancel,
+                ..
+            } => {
+                next.choose_models(target, request_id, revision, choices, *cancel)?;
+                next.check_space()?;
+                message = if *cancel {
+                    "Pending assignments cancelled."
+                } else {
+                    "Model choices saved."
+                }
+                .into();
+            }
             Command::Batch { items, .. } if main => {
                 next.batch(&self.home, target, &key, items)?;
             }
@@ -704,6 +785,34 @@ impl Host {
             } if main => {
                 self.personal_save(&mut next, target, *auth_source, expected, &text.0)?;
                 message = "Personal instructions saved.".into();
+            }
+            Command::Settings {
+                action: SettingsAction::Permissions,
+                ..
+            } if main => {
+                return Ok(Reply::Settings {
+                    id,
+                    value: serde_json::json!({"permission": next.default_permission}),
+                });
+            }
+            Command::Settings {
+                action:
+                    SettingsAction::SavePermissions {
+                        expected,
+                        permission,
+                    },
+                ..
+            } if main => {
+                if Some(*expected) != next.default_permission {
+                    return Err(Fault(
+                        "conflict",
+                        "The default permissions changed. Refresh settings.".into(),
+                    ));
+                }
+                next.default_permission = Some(*permission);
+                if next.chats.len() == 1 {
+                    next.chat(target)?.update_unused_main(*permission)?;
+                }
             }
             Command::Settings {
                 action: SettingsAction::Concurrency,

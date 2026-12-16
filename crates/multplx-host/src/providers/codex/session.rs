@@ -74,6 +74,16 @@ fn empty(v: &Value) -> Result<()> {
 }
 
 impl Adapter {
+    fn thread_policy(&self, params: &mut Value) {
+        params["approvalPolicy"] = crate::providers::policy::approval(&self.config);
+        params["approvalsReviewer"] = json!("user");
+        if self.config.full_access {
+            params["sandbox"] = json!("danger-full-access");
+        } else {
+            params["permissions"] = json!(crate::providers::policy::profile(&self.config));
+        }
+    }
+
     pub(super) fn open_thread(&mut self) -> Outputs {
         if self.config.resume.is_some() {
             self.phase = Phase::Resuming;
@@ -85,10 +95,9 @@ impl Adapter {
         let mut p = json!({
             "cwd":self.config.cwd,"model":self.model,"modelProvider":"openai",
             "allowProviderModelFallback":false,"developerInstructions":self.config.instructions,
-            "approvalPolicy":"on-request","approvalsReviewer":"user",
-            "permissions":crate::providers::policy::profile(&self.config),
             "dynamicTools":self.config.tools
         });
+        self.thread_policy(&mut p);
         if let Some(effort) = &self.config.effort {
             p["config"] = json!({"model_reasoning_effort":effort})
         }
@@ -129,9 +138,9 @@ impl Adapter {
         let s = &v[field];
         let valid = crate::providers::policy::active(&self.config, v, field);
         if !valid
-            || s["networkAccess"] != false
+            || (!self.config.full_access && s["networkAccess"] != false)
             || v["cwd"] != json!(self.config.cwd)
-            || v["approvalPolicy"] != "on-request"
+            || v["approvalPolicy"] != crate::providers::policy::approval(&self.config)
             || v["approvalsReviewer"] != "user"
             || v["multiAgentMode"] == "proactive"
             || v["reasoningEffort"] == "ultra"
@@ -172,8 +181,12 @@ impl Adapter {
         // after resume. Both supported releases otherwise repeat every turn
         // in this one response, exceeding the pipe frame limit on long chats.
         let mut params = json!({"threadId":self.session,"excludeTurns":true});
+        if !self.config.verify_checkpoint
+            && (self.config.full_access || self.config.apply_preferences)
+        {
+            self.thread_policy(&mut params);
+        }
         if self.config.apply_preferences {
-            params["permissions"] = json!(crate::providers::policy::profile(&self.config));
             params["model"] = json!(self.model);
         }
         if let Some(effort) = &self.config.effort {

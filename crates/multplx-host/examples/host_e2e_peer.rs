@@ -30,6 +30,7 @@ struct Peer {
     controls: PathBuf,
     cwd: PathBuf,
     writable: bool,
+    full: bool,
     loaded: bool,
     session: String,
     turn: String,
@@ -38,6 +39,7 @@ struct Peer {
     waiting: Option<&'static str>,
     call: Option<String>,
     history: Vec<Value>,
+    script: Vec<Value>,
 }
 
 impl Peer {
@@ -80,7 +82,23 @@ impl Peer {
         self.controls.join(&self.session)
     }
 
+    fn approval(&self) -> Value {
+        if self.full {
+            json!({"granular":{"mcp_elicitations":true,"request_permissions":false,
+                "rules":false,"sandbox_approval":false,"skill_approval":false}})
+        } else {
+            json!("on-request")
+        }
+    }
+
     fn profile(&self) -> (&'static str, Value) {
+        if self.full {
+            assert!(
+                !env::args()
+                    .any(|a| a.starts_with("sandbox_mode=") || a.starts_with("approval_policy="))
+            );
+            return ("", json!({}));
+        }
         let name = if self.writable {
             "multplx-workspace-write"
         } else {
@@ -119,6 +137,16 @@ impl Peer {
                     "cli_auth_credentials_store":"file","approval_policy":"on-request",
                     "approvals_reviewer":"user","sandbox_mode":null,"default_permissions":profile,"permissions":{
                         (profile):{"network":{"enabled":false},"filesystem":files}},"mcp_servers":{}}});
+                if self.full {
+                    for key in [
+                        "approval_policy",
+                        "approvals_reviewer",
+                        "default_permissions",
+                        "permissions",
+                    ] {
+                        response["config"][key] = Value::Null;
+                    }
+                }
                 if PathBuf::from(env::var("CODEX_HOME").unwrap()).ends_with("cli-profile") {
                     assert!(!env::args().any(|a| a.starts_with("forced_")
                         || a.starts_with("cli_auth_credentials_store=")
@@ -193,6 +221,11 @@ impl Peer {
                     "rateLimits":{"primary":{"usedPercent":99.25,"windowDurationMins":360,"resetsAt":now+360},
                     "secondary":{"usedPercent":23,"windowDurationMins":7200,"resetsAt":now+7200}}})
             }
+            "configRequirements/read"
+                if self.full && self.controls.join("deny-full-access").exists() =>
+            {
+                json!({"requirements":{"allowedSandboxModes":["read-only","workspace-write"]}})
+            }
             "configRequirements/read" => json!({"requirements":null}),
             "account/read" if self.controls.join("hold-account-read").exists() => return,
             "account/read" if self.controls.join("signed-out").exists() => {
@@ -243,6 +276,12 @@ impl Peer {
                 );
                 json!({"status":"canceled"})
             }
+            "model/list" if self.controls.join("catalog").exists() => {
+                let data: Value =
+                    serde_json::from_slice(&fs::read(self.controls.join("catalog")).unwrap())
+                        .unwrap();
+                json!({"data":data,"nextCursor":null})
+            }
             "model/list" if self.controls.join("preferences").exists() => json!({"data":[
                 {"model":"fixture","hidden":false,"isDefault":true,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"medium"}]},
                 {"model":"compact","hidden":false,"isDefault":false,"supportedReasoningEfforts":[{"reasoningEffort":"low"}]}
@@ -291,23 +330,58 @@ impl Peer {
                 json!({"thread":self.thread()})
             }
             "thread/start" | "thread/resume" => {
+                if self.controls.join("selected-main").exists() {
+                    assert!(
+                        self.cwd.starts_with(
+                            self.controls
+                                .parent()
+                                .unwrap()
+                                .join("Workspace/artifacts/scratch")
+                        )
+                    );
+                }
+                let effort = env::args().find_map(|arg| {
+                    serde_json::from_str::<String>(arg.strip_prefix("model_reasoning_effort=")?)
+                        .ok()
+                });
+                let restore = method == "thread/resume" && p.get("sandbox").is_none() && self.full;
+                if self.full && !restore {
+                    assert_eq!(p["sandbox"], "danger-full-access");
+                    assert!(p.get("permissions").is_none());
+                    assert_eq!(p["approvalPolicy"], self.approval());
+                    assert_eq!(p["approvalsReviewer"], "user");
+                }
                 if method == "thread/resume" {
                     // Saving the current model in the app also sends reviewed
                     // overrides when the ordinary single-model peer resumes.
+                    let mut expected = json!({"threadId":self.session,"excludeTurns":true});
+                    if self.full && !restore {
+                        expected["sandbox"] = json!("danger-full-access");
+                    }
+                    if (self.full && !restore) || p.get("model").is_some() {
+                        expected["approvalPolicy"] = self.approval();
+                        expected["approvalsReviewer"] = json!("user");
+                    }
                     if self.controls.join("preferences").exists() || p.get("model").is_some() {
-                        let profile = self.profile().0;
                         let (model, effort) = if env::args().any(|arg| arg == r#"model="compact""#)
                         {
                             ("compact", "low")
                         } else {
                             ("fixture", "medium")
                         };
-                        assert_eq!(
-                            p,
-                            &json!({"threadId":self.session,"excludeTurns":true,"model":model,"permissions":profile,"config":{"model_reasoning_effort":effort}})
-                        );
+                        expected["model"] = json!(model);
+                        if !self.full {
+                            expected["permissions"] = json!(self.profile().0);
+                        }
+                        expected["config"] = json!({"model_reasoning_effort":effort});
+                        assert_eq!(p, &expected);
                     } else {
-                        assert_eq!(p, &json!({"threadId":self.session,"excludeTurns":true}));
+                        // A saved role can supply effort without overriding the
+                        // resumed thread's model or permission profile.
+                        if let Some(level) = &effort {
+                            expected["config"] = json!({"model_reasoning_effort":level});
+                        }
+                        assert_eq!(p, &expected);
                     }
                     assert!(!self.controls.join("foreign-queue").exists());
                     if self.controls.join("lose-upgrade-reply").exists() {
@@ -330,12 +404,17 @@ impl Peer {
                         (value == "write" && std::path::Path::new(key) != self.cwd).then_some(key)
                     })
                     .collect::<Vec<_>>();
-                let sandbox = if self.writable {
+                let sandbox = if self.full {
+                    json!({"type":"dangerFullAccess"})
+                } else if self.writable {
                     json!({"type":"workspaceWrite","writableRoots":roots,"networkAccess":false,
                         "excludeTmpdirEnvVar":true,"excludeSlashTmp":true})
                 } else {
                     json!({"type":"readOnly","networkAccess":false})
                 };
+                let requested = env::args().find_map(|arg| {
+                    serde_json::from_str::<String>(arg.strip_prefix("model=")?).ok()
+                });
                 let model = if self.controls.join("hold-ready").exists() {
                     self.record("ready-held", Value::Null);
                     let start = std::time::Instant::now();
@@ -346,15 +425,9 @@ impl Peer {
                     "fixture"
                 } else if self.controls.join("substitute-model").exists() {
                     "unexpected-model"
-                } else if env::args().any(|a| a == r#"model="compact""#) {
-                    "compact"
                 } else {
-                    "fixture"
+                    requested.as_deref().unwrap_or("fixture")
                 };
-                let effort = env::args().find_map(|arg| {
-                    serde_json::from_str::<String>(arg.strip_prefix("model_reasoning_effort=")?)
-                        .ok()
-                });
                 let effort = p["config"]["model_reasoning_effort"]
                     .as_str()
                     .or(effort.as_deref());
@@ -387,15 +460,26 @@ impl Peer {
                 }
                 json!({"thread":thread,"model":model,"reasoningEffort":effort,"modelProvider":"openai",
                     "cwd":self.cwd,"runtimeWorkspaceRoots":[self.cwd],"instructionSources":sources,
-                    "approvalPolicy":"on-request","approvalsReviewer":"user","activePermissionProfile":{"id":profile,"extends":null},"sandbox":sandbox})
+                    "approvalPolicy":self.approval(),"approvalsReviewer":"user",
+                    "activePermissionProfile":if self.full {Value::Null} else {json!({"id":profile,"extends":null})},"sandbox":sandbox})
             }
             "turn/start" => {
+                if self.full {
+                    assert_eq!(p["sandboxPolicy"], json!({"type":"dangerFullAccess"}));
+                    assert_eq!(p["approvalPolicy"], self.approval());
+                    assert_eq!(p["approvalsReviewer"], "user");
+                } else {
+                    assert!(p.get("sandboxPolicy").is_none());
+                }
                 if self.controls.join("assert-guidance-resume").exists() {
                     let current = p["additionalContext"]["multplx"]["value"].as_str().unwrap();
                     assert!(current.contains("Follow this contract first."));
                     assert!(!current.contains("PERSONAL-FIXTURE"));
                 }
-                if self.controls.join("preferences").exists() || p["effort"].is_string() {
+                if self.controls.join("catalog").exists()
+                    || self.controls.join("preferences").exists()
+                    || p["effort"].is_string()
+                {
                     self.record("selection", json!([p["model"], p["effort"], self.writable]));
                 }
                 return self.start(id, p);
@@ -441,6 +525,25 @@ impl Peer {
             json!({"threadId":self.session, "turnId":self.turn,
             "tokenUsage":{"total":{"inputTokens":12,"outputTokens":3}}}),
         );
+        if let Ok(bytes) = fs::read(self.controls.join("delegations")) {
+            let calls: Value = serde_json::from_slice(&bytes).unwrap();
+            if let Some(items) = calls.get(&self.text).and_then(Value::as_array) {
+                // Resolve scripted selections from the same public tool view as
+                // a provider rewording an assignment. Never read host state.
+                if items
+                    .iter()
+                    .any(|i| i["task_route"].is_object() || i["forward_routes"].is_array())
+                {
+                    self.script = items.clone();
+                    return self.call_tool(format!("{}-refs", self.turn), "mx_inspect", json!({}));
+                }
+                return self.call_tool(
+                    format!("{}-script", self.turn),
+                    "mx_delegate",
+                    json!({"items":items}),
+                );
+            }
+        }
         match self.text.as_str() {
             text if self.controls.join("deliver-leaf").exists()
                 && (text.contains("Research complete") || text.contains("Fixture checked")) =>
@@ -580,6 +683,36 @@ impl Peer {
         let call = self.call.take().unwrap();
         assert_eq!(id, &call);
         self.record("tool-result", result.clone());
+        if call.ends_with("-refs") {
+            let view: Value =
+                serde_json::from_str(result["contentItems"][0]["text"].as_str().unwrap()).unwrap();
+            let mut items = std::mem::take(&mut self.script);
+            let resolve = |value: &mut Value| {
+                let Some(model) = value["model"].as_str() else {
+                    return;
+                };
+                let route = view["task_routes"]
+                    .as_array()
+                    .and_then(|routes| routes.iter().find(|r| r["model"] == model));
+                *value = route.map_or_else(|| json!("missing-ref"), |r| r["ref"].clone());
+            };
+            for item in &mut items {
+                if let Some(route) = item.get_mut("task_route") {
+                    resolve(route);
+                }
+                if let Some(routes) = item.get_mut("forward_routes").and_then(Value::as_array_mut) {
+                    routes.iter_mut().for_each(resolve);
+                }
+            }
+            return self.call_tool(
+                format!("{}-script", self.turn),
+                "mx_delegate",
+                json!({"items":items}),
+            );
+        }
+        if call.ends_with("-script") {
+            return self.finish("completed");
+        }
         if self.controls.join("deferred-commit").exists() {
             let response: Value =
                 serde_json::from_str(result["contentItems"][0]["text"].as_str().unwrap()).unwrap();
@@ -757,6 +890,7 @@ fn main() {
     let mut peer = Peer {
         cwd: PathBuf::new(),
         controls,
+        full: !env::args().any(|arg| arg.starts_with("default_permissions=")),
         writable: env::args().any(|arg| arg == r#"default_permissions="multplx-workspace-write""#),
         loaded: false,
         session: format!("thread{pid}"),
@@ -766,6 +900,7 @@ fn main() {
         waiting: None,
         call: None,
         history: Vec::new(),
+        script: Vec::new(),
     };
     let (tx, rx) = mpsc::sync_channel(8);
     thread::spawn(move || {

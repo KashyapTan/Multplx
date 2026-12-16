@@ -101,11 +101,29 @@ struct OrbitScene {
         for i in ids.indices.reversed() {
             if let parent = parents[i] { descendants[parent] += descendants[i] + 1 }
         }
+        let heads = ids.indices.dropFirst().filter { (parents[$0] ?? 0) == 0 }
         let nested = children.first?.contains { !children[$0].isEmpty } == true
-        let detached = parents.dropFirst().filter { $0 == nil }.count
-        let heads = (children.first?.count ?? 0) + detached
-        let wide = count > 20 && nested && (7...36).contains(heads)
+        let wide = count > 20 && nested && heads.count >= 7
         self.wide = wide
+        // A mix of individual reports and short branches can still fit
+        // one compact ring. Reserve the sweep of each subtree rather
+        // than shortening its orbit until it crosses its own parent.
+        // 1.6 radii covers the 1.26-radius artwork at the default tilt.
+        let mixed = nested && heads.contains { children[$0].isEmpty }
+        let compact = mixed ? Self.compactOrbits(radius: outer, limit: outer + secondary, reach: heads.map { i in
+            if children[i].isEmpty { return 1.6 * large }
+            let extra = descendants[i] - children[i].count
+            let sweep = max(secondary, 13 * sqrt(Double(descendants[i])))
+            return sweep + (extra == 0 ? 1.6 * medium : Double(extra) * inner + 1.6 * small)
+        }) : nil
+        // Beyond a full ring, sharing the flat layout crowded a moving
+        // branch into its neighbors. Allow up to one extra seat on each
+        // side without letting a deep subtree monopolize an entire band.
+        var orbits = compact ?? []
+        if wide && orbits.isEmpty {
+            let weights = heads.map { heads.count > 36 ? 1 + min(2, descendants[$0]) : 1 }
+            orbits = Self.branchOrbits(weights: weights, count: count)
+        }
         for index in ids.indices {
             let id = ids[index]
             guard index != 0 else {
@@ -114,14 +132,14 @@ struct OrbitScene {
             }
             let anchor = parents[index] ?? 0
             let depth = bodies[anchor].depth + 1
-            let siblings = children[anchor].count + (anchor == 0 ? detached : 0)
+            let siblings = anchor == 0 ? heads.count : children[anchor].count
             let slot = slots[anchor]
             slots[anchor] += 1
             let first = depth == 1
             var radius = first ? large : depth == 2 ? medium : small
             let distance, angle: Double
-            if first && wide {
-                (distance, angle) = Self.branchOrbit(slot: slot, heads: heads, count: count)
+            if first && !orbits.isEmpty {
+                (distance, angle) = orbits[slot]
             } else if first {
                 let capacity = siblings <= 16 && nested ? 9 : 36
                 let band = slot / capacity
@@ -142,7 +160,7 @@ struct OrbitScene {
                 let inCenter = depth == 2 && bodies[anchor].distance < outer * 0.6
                 let spacing = outer * Double.pi / Double(max(1, children[0].count)) * 0.9
                 let childRadius = inCenter ? min(secondary, 32) : min(secondary, spacing)
-                let base = depth == 2 ? (wide ? secondary : childRadius) : depth == 3 ? inner : 17
+                let base = depth == 2 ? (orbits.isEmpty ? childRadius : secondary) : depth == 3 ? inner : 17
                 let spread = siblings > 1 ? 13 * sqrt(Double(descendants[anchor])) : 0
                 distance = max(base, spread, 1.3 * (radius + bodies[anchor].radius))
                 // Align siblings across nearby branches so corresponding
@@ -169,23 +187,49 @@ struct OrbitScene {
         self.children = children
     }
 
+    // A tangent to each subtree's bounding circle gives its half-angle.
+    // Keep existing equal spacing when it already accommodates every branch.
+    private static func compactOrbits(radius: Double, limit: Double, reach: [Double]) -> [(Double, Double)]? {
+        guard let longest = reach.max(), longest < radius,
+              longest > radius * sin(Double.pi / Double(reach.count)) else { return nil }
+        let half = reach.map { asin($0 / radius) }
+        let total = half.reduce(0, +)
+        let distance = radius * max(1, total / Double.pi)
+        guard distance <= limit else { return nil }
+        var offset = -half[0]
+        return half.map { angle in
+            defer { offset += 2 * angle }
+            return (distance, Double.pi + 0.23 + (offset + angle) * Double.pi / total)
+        }
+    }
+
     // Leave room for each moving subtree. Adjacent bands are an entire
     // branch apart, with more seats on longer circumferences.
-    private static func branchOrbit(slot: Int, heads: Int, count: Int) -> (Double, Double) {
-        let three = heads > 17
-        let inside = three ? heads / 2 : (heads > 10 ? heads / 3 : 0)
+    private static func branchOrbits(weights: [Int], count: Int) -> [(Double, Double)] {
+        let three = weights.count > 17
+        let total = weights.reduce(0, +)
+        let inside = three ? total / 2 : (weights.count > 10 ? total / 3 : 0)
         let core = three ? inside / 3 : 0
-        let (start, end, radius): (Int, Int, Double)
-        if slot < core {
-            (start, end, radius) = (0, core, 101)
-        } else if slot < inside {
-            (start, end, radius) = (core, inside, three ? 181 : 108)
-        } else {
-            let outer = count <= 50 ? 202.0 : 233.0
-            (start, end, radius) = (inside, heads, three ? 261 : outer)
+        let outer = count <= 50 ? 202.0 : 233.0
+        var result: [(Double, Double)] = []
+        var used = 0
+        for (limit, radius) in [(core, 101.0), (inside, three ? 181.0 : 108.0), (total, three ? 261.0 : outer)] {
+            // Keep a multi-seat branch together at a band boundary.
+            let start = result.count
+            var end = start, seats = 0
+            while end < weights.count && used < limit {
+                seats += weights[end]
+                used += weights[end]
+                end += 1
+            }
+            var offset = 0.0
+            for weight in weights[start..<end] {
+                let position = offset + Double(weight - 1) * 0.5
+                result.append((radius, Double.pi + 0.23 + position * 2 * Double.pi / Double(seats)))
+                offset += Double(weight)
+            }
         }
-        let phase = Double.pi + 0.23 + Double(slot - start) * 2 * Double.pi / Double(end - start)
-        return (radius, phase)
+        return result
     }
 
     func path(to index: Int) -> Set<Int> {

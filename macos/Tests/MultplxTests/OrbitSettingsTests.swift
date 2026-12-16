@@ -2,8 +2,8 @@ import SwiftUI
 import Testing
 @testable import Multplx
 
-/// Two conversations share a provider and workspace. Only the assigned worker
-/// can edit. A receipt can deliberately disagree with the next snapshot.
+/// Two chats share a provider. The original main is restricted, the new main
+/// can choose Full access and only the worker can choose Workspace edit.
 private actor AgentPreferencePeer: NativeHostTransport {
     enum Fault { case none, switchedAccount, staleTarget, removedModel, removedEffort, unchanged, denied }
     private var fault: Fault = .none
@@ -12,8 +12,23 @@ private actor AgentPreferencePeer: NativeHostTransport {
     private var effort: String? = "high"
     private var permission = "read_only"
     private var revision = 4
+    private var defaultPermission = "full_access"
+    private(set) var reads = 0
+    private var newMain = false
+    private var retained: String?
+    private var canReduce = false
+
+    func pauseLaunch(_ id: String, canReduce: Bool) {
+        permission = "full_access"
+        retained = id
+        self.canReduce = canReduce
+        cursor += 1
+    }
+
+    func useNewMain() { newMain = true; cursor += 1 }
     private(set) var writes = 0
 
+    func changeDefault(_ value: String) { defaultPermission = value }
     func simulate(_ value: Fault) { fault = value; cursor += 1 }
 
     func exchange(_ data: Data, id: String, observe: @escaping @Sendable (NativeHostChange) -> Void) async throws -> Data {
@@ -36,12 +51,25 @@ private actor AgentPreferencePeer: NativeHostTransport {
                 let root = name == "main"
                 var values: [String: Any] = [
                     "model": root ? "original" : model, "permission": root ? "read_only" : permission,
-                    "permissions": root ? ["read_only"] : ["read_only", "workspace_edit"],
+                    "permissions": root ? ["read_only"] : ["read_only", "workspace_edit", "full_access"],
                     "editable": true, "revision": root ? 1 : revision
                 ]
+                if root && newMain {
+                    values["permission"] = "full_access"
+                    values["permissions"] = ["read_only", "full_access"]
+                }
                 if !root { values["effort"] = effort }
-                return ["target": target(name), "name": root ? "Root" : "Importer", "provider": "codex",
-                        "role": root ? "orchestrator" : "implementer", "preferences": values, "state": "idle"]
+                var result: [String: Any] = ["target": target(name), "name": root ? "Root" : "Importer", "provider": "codex",
+                                             "role": root ? "orchestrator" : "implementer", "state": "idle"]
+                if !root, let retained {
+                    result["state"] = "failed"
+                    result["paused"] = true
+                    result["queue"] = [["id": retained, "text": "Waiting", "held": false] as [String: Any]]
+                    values["editable"] = false
+                    values["can_reduce_access"] = canReduce && permission == "full_access"
+                }
+                result["preferences"] = values
+                return result
             }
             let provider: [String: Any] = [
                 "id": "codex", "state": "connected", "account": fault == .switchedAccount ? "different" : "binding",
@@ -53,6 +81,23 @@ private actor AgentPreferencePeer: NativeHostTransport {
                                            "observed_at_ms": 10, "service": "foreground", "read_only": false,
                                            "agents": [agent("main"), agent("worker")], "providers": [provider]]
             return try frame("snapshot", ["snapshot": snapshot])
+        }
+        if op == "settings" {
+            let action = try #require(request["action"] as? [String: String])
+            let supplied = try #require(request["target"] as? NSDictionary)
+            #expect(supplied.isEqual(to: target("main")))
+            if action == ["kind": "permissions"] {
+                reads += 1
+                return try frame("settings", ["value": ["permission": defaultPermission]])
+            }
+            try #require(action["kind"] == "save_permissions")
+            writes += 1
+            guard action["expected"] == defaultPermission else {
+                return try frame("error", ["code": "conflict", "message": "Default changed"])
+            }
+            if fault != .unchanged { defaultPermission = try #require(action["permission"]) }
+            cursor += 1
+            return try frame("receipt", ["cursor": cursor, "status": "saved", "message": "Saved"])
         }
         writes += 1
         try #require(op == "set_preferences")
@@ -138,6 +183,123 @@ struct OrbitSettingsTests {
         #expect(host.snapshot?.settingsAgent(worker.id)?.preferences?.effort == nil)
         #expect(host.snapshot?.settingsAgent(worker.id)?.preferences?.permission == "read_only")
         #expect(await peer.writes == 2)
+    }
+
+    @Test func fullAccessRequiresConfirmationAndHostSupport() async throws {
+        let (peer, host, worker) = try await fixture()
+        let snapshot = try #require(host.snapshot)
+        let root = AgentSettings(agent: try #require(snapshot.main), snapshot: snapshot)
+        let choice = try #require(worker.choice)
+        #expect(root.availablePermissions == [.readOnly])
+        #expect(!root.permits(choice, permission: .fullAccess, host: host))
+        #expect(worker.availablePermissions == [.readOnly, .workspaceEdit, .fullAccess])
+        #expect(AgentPermission.fullAccess.expands(.workspaceEdit))
+        #expect(!AgentPermission.fullAccess.expands(.fullAccess))
+        await #expect(throws: NativeHostError.stale) {
+            try await worker.save(choice, permission: .fullAccess, allowEditing: false, host: host)
+        }
+        #expect(await peer.writes == 0)
+        try await worker.save(choice, permission: .fullAccess, allowEditing: true, host: host)
+        let current = try #require(host.snapshot)
+        let saved = AgentSettings(agent: try #require(current.settingsAgent(worker.id)), snapshot: current)
+        #expect(saved.permission == .fullAccess)
+        try await saved.save(choice, permission: .workspaceEdit, allowEditing: false, host: host)
+        #expect(host.snapshot?.settingsAgent(worker.id)?.preferences?.permission == "workspace_edit")
+        #expect(host.snapshot?.main == snapshot.main)
+        #expect(await peer.writes == 2)
+    }
+
+    @Test func pausedLaunchCanOnlyLowerAccessForTheSameQueueAndModel() async throws {
+        let (peer, host, worker) = try await fixture()
+        func review() async throws -> AgentSettings {
+            await host.refresh()
+            let snapshot = try #require(host.snapshot)
+            return AgentSettings(agent: try #require(snapshot.settingsAgent(worker.id)), snapshot: snapshot)
+        }
+        await peer.pauseLaunch("first", canReduce: false)
+        let locked = try await review()
+        let choice = try #require(locked.choice)
+        #expect(!locked.permits(choice, permission: .readOnly, host: host))
+        await peer.pauseLaunch("first", canReduce: true)
+        let earlier = try await review()
+        #expect(earlier.reductionOnly)
+        #expect(earlier.permits(choice, permission: .workspaceEdit, host: host))
+        await peer.simulate(.switchedAccount)
+        await host.refresh()
+        #expect(!earlier.permits(choice, permission: .readOnly, host: host))
+        await peer.simulate(.none)
+        await peer.pauseLaunch("second", canReduce: true)
+        let current = try await review()
+        #expect(!earlier.permits(choice, permission: .readOnly, host: host))
+        #expect(!current.permits(choice, permission: .fullAccess, host: host))
+        #expect(!current.permits(.init(harness: .codex, model: "original"), permission: .readOnly, host: host))
+        #expect(!current.permits(.init(harness: .codex, model: choice.model, effort: "low"), permission: .readOnly, host: host))
+        let editor = ModelEditor(role: .current, host: host, target: current.id, defaults: .init(), review: current) { _ in }
+        let view = HostedView(editor)
+        defer { view.close() }
+        try await view.wait(for: "only the permission selector enabled") {
+            let menus = view.views(NSPopUpButton.self)
+            return menus.count == 4 && menus.filter(\.isEnabled).count == 1
+        }
+        #expect(await peer.writes == 0)
+        try await current.save(choice, permission: .readOnly, allowEditing: false, host: host)
+        let saved = try await review()
+        #expect(saved.permission == .readOnly)
+        #expect(saved.choice == choice)
+        #expect(saved.agent.paused)
+        #expect(saved.agent.queue == current.agent.queue)
+        #expect(!saved.reductionOnly)
+        #expect(!saved.permits(choice, permission: .fullAccess, host: host))
+        #expect(await peer.writes == 1)
+    }
+
+    @Test func newOrchestratorCanChooseFullAccessButCannotRequestCheckoutEdits() async throws {
+        let (peer, host, _) = try await fixture()
+        await peer.useNewMain()
+        await host.refresh()
+        let current = try #require(host.snapshot)
+        let agent = try #require(current.main)
+        let settings = AgentSettings(agent: agent, snapshot: current)
+        let choice = try #require(settings.choice)
+        #expect(settings.permission == .fullAccess)
+        #expect(settings.availablePermissions == [.readOnly, .fullAccess])
+        #expect(settings.permits(choice, permission: .fullAccess, host: host))
+        #expect(!settings.permits(choice, permission: .workspaceEdit, host: host))
+        #expect(await peer.writes == 0)
+    }
+
+    @Test func workspaceDefaultRequiresAReviewedValueAndReadback() async throws {
+        let (peer, host, worker) = try await fixture()
+        let main = try #require(host.snapshot?.main)
+        await #expect(throws: NativeHostError.stale) {
+            try await SessionPermission.load(host, target: worker.id)
+        }
+        var setting = try await SessionPermission.load(host, target: main.target)
+        #expect(setting.permission == .fullAccess)
+        #expect(await peer.reads == 1)
+        #expect(await peer.writes == 0)
+        for mode in AgentPermission.allCases {
+            setting = try await setting.save(mode, host: host)
+            #expect(setting.permission == mode)
+            #expect(host.snapshot?.main == main)
+            #expect(host.snapshot?.settingsAgent(worker.id) == worker.agent)
+        }
+        #expect(await peer.reads == 4)
+        #expect(await peer.writes == 3)
+        await peer.simulate(.unchanged)
+        await #expect(throws: NativeHostError.stale) {
+            try await setting.save(.readOnly, host: host)
+        }
+        await peer.changeDefault("read_only")
+        await #expect(throws: NativeHostError.self) {
+            try await setting.save(.workspaceEdit, host: host)
+        }
+        await peer.changeDefault("unsupported")
+        await #expect(throws: NativeHostError.stale) {
+            try await SessionPermission.load(host, target: main.target)
+        }
+        #expect(host.isReady)
+        #expect(await peer.writes == 5)
     }
 
     @Test func accountTargetAndCatalogChangesFailClosedButPermitReplacement() async throws {

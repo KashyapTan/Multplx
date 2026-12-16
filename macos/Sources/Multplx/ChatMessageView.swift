@@ -42,8 +42,39 @@ extension ChatMessage {
         return block.text
     }
 
+    /// Keep a short label for context, but spend the rest of the Home line on the answer.
+    var homeAnswerPreview: AttributedString {
+        let source = text.drop(while: \.isWhitespace)
+        guard let newline = source.firstIndex(where: \.isNewline) else { return answerPreview }
+        let body = source[newline...].drop(while: \.isWhitespace)
+        guard !body.isEmpty,
+              let heading = ChatMarkdownBlock.parse(String(source[..<newline])).first,
+              !heading.text.characters.isEmpty else { return answerPreview }
+        guard heading.isShortHeading else { return heading.text + AttributedString("…") }
+
+        let line = body.prefix { !$0.isNewline }
+        guard let answer = ChatMarkdownBlock.parse(String(line)).first, !answer.text.characters.isEmpty else {
+            return answerPreview
+        }
+        var result = heading.text
+        result += AttributedString(heading.text.characters.last == ":" ? " " : " · ")
+        result += answer.text
+        if body[line.endIndex...].contains(where: { !$0.isWhitespace }) { result += AttributedString("…") }
+        return result
+    }
+
     var needsAttention: Bool {
         ["sending", "uncertain", "failed", "interrupted", "held", "queued"].contains(status ?? "")
+    }
+}
+
+private extension ChatMarkdownBlock {
+    var isShortHeading: Bool {
+        guard text.characters.count <= 32 else { return false }
+        if case .heading = kind { return true }
+        return text.characters.last == ":" || text.runs.allSatisfy {
+            $0[AttributeScopes.FoundationAttributes.InlinePresentationIntentAttribute.self]?.contains(.stronglyEmphasized) == true
+        }
     }
 }
 
@@ -157,7 +188,7 @@ struct ChatMessageView<Actions: View>: View {
         if group.hasAnswer || !message.attachments.isEmpty {
             messageText {
                 if compact {
-                    let preview = Text(message.answerPreview)
+                    let preview = Text(homeStrip ? message.homeAnswerPreview : message.answerPreview)
                         .font(.system(size: size)).lineLimit(1).truncationMode(.tail)
                         .frame(minHeight: 20, alignment: .leading)
                     if homeStrip {

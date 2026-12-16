@@ -296,7 +296,9 @@ fn exercise(cfg: &mut Config, port: u16) {
                             turn: turn.clone(),
                         });
                     }
-                    Event::Final { text, .. } => saw_final = text == "fresh",
+                    Event::Final { text, .. } | Event::FinalAnswer { text, .. } => {
+                        saw_final = text == "fresh"
+                    }
                     Event::Ended { status, .. } => {
                         assert_eq!(
                             status,

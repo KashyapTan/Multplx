@@ -92,6 +92,7 @@ for line in sys.stdin:
         emit(id=81,method="item/tool/call",params=dict(**ctx,callId="call",tool="mx_inspect",arguments={}))
     elif method=="reply":
         assert req["id"]==81 and req["result"]["success"]
+        if scenario=="resume": notify("item/completed",**ctx,item=dict(type="agentMessage",id="reply",text="Confirmed",phase="final_answer"))
         if scenario in ("complete","resume"): notify("turn/completed",threadId=session,turn=dict(id=turn,status="completed"))
     elif method=="turn/interrupt":
         assert p==ctx
@@ -419,6 +420,9 @@ fn verified_interrupt_then_exact_resume_and_fresh_turn() {
     let mut fresh = f.launch("replacement");
     fresh.active();
     assert_eq!(fresh.target.turn_id.as_deref(), Some("turn-2"));
+    assert!(
+        matches!(fresh.event(), Event::FinalAnswer { item, text } if item == "reply" && text == "Confirmed")
+    );
     assert!(matches!(
         fresh.event(),
         Event::Ended {

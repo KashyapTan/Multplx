@@ -211,7 +211,6 @@ pub(super) fn validate(c: &Config) -> Result<(), Error> {
 }
 
 pub(super) fn args(c: &Config, args: &mut Vec<String>) {
-    let name = profile(c);
     if let Some(scope) = &c.git_scope
         && let Some(python) = &scope.python
         && let Some(helpers) = scope.git.parent()
@@ -226,6 +225,12 @@ pub(super) fn args(c: &Config, args: &mut Vec<String>) {
             format!("shell_environment_policy.set.PATH={}", json!(path)),
         ]);
     }
+    // Full access is a per-thread and per-turn choice. Do not mask an
+    // existing policy with process-wide sandbox or approval overrides.
+    if c.full_access {
+        return;
+    }
+    let name = profile(c);
     let files = rules(c)
         .iter()
         .map(|(p, v)| format!("{}={}", json!(p), json!(v)))
@@ -241,13 +246,23 @@ pub(super) fn args(c: &Config, args: &mut Vec<String>) {
 }
 
 pub(super) fn effective(c: &Config, v: &Value) -> bool {
+    if c.full_access {
+        return v["default_permissions"].is_null()
+            && v["sandbox_workspace_write"].is_null()
+            && (v["sandbox_mode"].is_null() || v["sandbox_mode"] == "danger-full-access")
+            && (v["permissions"].is_null() || v["permissions"] == json!({}))
+            && (v["approval_policy"].is_null() || v["approval_policy"] == approval(c))
+            && (v["approvals_reviewer"].is_null() || v["approvals_reviewer"] == "user");
+    }
     let name = profile(c);
     let p = &v["permissions"][name];
     let Some(mut files) = p["filesystem"].as_object().cloned() else {
         return false;
     };
     files.remove("glob_scan_max_depth");
-    v["sandbox_mode"].is_null()
+    v["approval_policy"] == "on-request"
+        && v["approvals_reviewer"] == "user"
+        && v["sandbox_mode"].is_null()
         && v["default_permissions"] == name
         && p["extends"].is_null()
         && p["workspace_roots"].is_null()
@@ -255,8 +270,38 @@ pub(super) fn effective(c: &Config, v: &Value) -> bool {
         && Value::Object(files) == json!(rules(c))
 }
 
+/// The legacy sandbox enum and named permission profiles are mutually
+/// exclusive. Keep MCP elicitations separate from routine tool approvals.
+pub(super) fn approval(c: &Config) -> Value {
+    if c.full_access {
+        json!({"granular": {
+            "mcp_elicitations":true, "request_permissions":false,
+            "rules":false, "sandbox_approval":false, "skill_approval":false
+        }})
+    } else {
+        json!("on-request")
+    }
+}
+
+pub(super) fn permits_full_access(c: &Config, requirements: &Value) -> bool {
+    let permits = |key: &str, value: Value| {
+        let list = &requirements[key];
+        list.is_null() || list.as_array().is_some_and(|items| items.contains(&value))
+    };
+    requirements["allowLocal"] != false
+        && requirements["allowedPermissionProfiles"].is_null()
+        && requirements["defaultPermissions"].is_null()
+        && requirements["network"].is_null()
+        && permits("allowedApprovalPolicies", approval(c))
+        && permits("allowedApprovalsReviewers", json!("user"))
+        && permits("allowedSandboxModes", json!("danger-full-access"))
+}
+
 pub(super) fn active(c: &Config, v: &Value, field: &str) -> bool {
     let p = &v["activePermissionProfile"];
+    if c.full_access {
+        return p.is_null() && v[field] == json!({"type":"dangerFullAccess"});
+    }
     if p["id"] != profile(c) || !p["extends"].is_null() {
         return false;
     }

@@ -89,9 +89,16 @@ extension PortfolioSnapshot {
     }
     private var promptSubscription: AnyCancellable?
     private(set) var prompts: [WorkspaceNotice] = []
+    // Model requests belong to the snapshot, not the paged event history.
+    var activityCounts: NativeEventCounts {
+        var counts = host.events.counts
+        if host.hasLiveSnapshot { counts.questions += host.snapshot?.modelRequests.count ?? 0 }
+        return counts
+    }
+
     var attentionCount: Int {
         if host.snapshot != nil {
-            let counts = host.events.counts
+            let counts = activityCounts
             return counts.questions + counts.approvals + counts.results
         }
         return prompts.count + (store.snapshot?.attention.count ?? 0)

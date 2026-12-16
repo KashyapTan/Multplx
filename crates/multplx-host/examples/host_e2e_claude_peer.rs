@@ -71,6 +71,14 @@ fn main() {
     };
     assert_eq!(arg("--setting-sources"), Some(""));
     let settings: Value = serde_json::from_str(arg("--settings").unwrap()).unwrap();
+    let mode = arg("--permission-mode").unwrap();
+    assert!(matches!(mode, "default" | "bypassPermissions"));
+    let full_access = mode == "bypassPermissions";
+    let tools = arg("--tools").unwrap();
+    if full_access {
+        assert!(tools.split(',').any(|t| t == "Bash"));
+        assert_eq!(settings["permissions"]["ask"], json!([]));
+    }
     let resume = arg("--resume");
     trace.session = resume
         .or_else(|| arg("--session-id"))
@@ -80,6 +88,9 @@ fn main() {
         if resume.is_some() { "resume" } else { "open" },
         json!(borrowed),
     );
+    if trace.session.is_empty() {
+        assert!(!full_access && tools.is_empty());
+    }
     let mut mcp = false;
     while let Some(v) = read() {
         let req = &v["request"];
@@ -88,6 +99,8 @@ fn main() {
             assert_eq!(v["client_composed"], true);
             trace.turn = v["uuid"].as_str().unwrap().to_owned();
             let text = v["message"]["content"].as_str().unwrap();
+            trace.record("selection", json!([arg("--model"), arg("--effort")]));
+            trace.record("full_access", json!(full_access));
             trace.record("input", json!(text));
             lifecycle(&trace, "queued");
             lifecycle(&trace, "started");
@@ -99,7 +112,7 @@ fn main() {
             frame(
                 &trace,
                 json!({"type":"system","subtype":"init","model":MODEL,"cwd":env::current_dir().unwrap(),
-                "permissionMode":"default","tools":["Read"],"mcp_servers":servers,"claude_code_version":"2.1.332",
+                "permissionMode":mode,"tools":tools.split(',').collect::<Vec<_>>(),"mcp_servers":servers,"claude_code_version":"2.1.332",
                 "capabilities":["interrupt_receipt_v1","msg_lifecycle_v1"]}),
             );
             if text == "wait" {
@@ -107,9 +120,9 @@ fn main() {
             }
             if let Some((name, args)) = tool(text) {
                 assert!(mcp);
-                use_tool(&trace, name, args);
+                use_tool(&trace, name, args, !full_access);
             } else if text == "permission" {
-                use_tool(&trace, "Read", json!({"file_path":"fixture.txt"}));
+                use_tool(&trace, "Read", json!({"file_path":"fixture.txt"}), true);
             }
             assistant(
                 &trace,
@@ -123,15 +136,15 @@ fn main() {
         let response = match req["subtype"].as_str().unwrap() {
             "initialize" => {
                 mcp = req["sdkMcpServers"] == json!(["multplx"]);
-                json!({"claude_code_version":"2.1.332","current_permission_mode":"default","session_state":"idle",
+                json!({"claude_code_version":"2.1.332","current_permission_mode":mode,"session_state":"idle",
                     "capabilities":["get_usage_detached_v1"],
                     "account":{"apiProvider":"firstParty","tokenSource":"claude.ai","email":trace.email(),
                     "organization":"fixture","subscriptionType":"max"},
                     "models":[{"value":"fixture","resolvedModel":MODEL,"supportedEffortLevels":["low","medium","high"]}]})
             }
             "get_settings" => {
-                json!({"applied":{"model":MODEL,"effort":arg("--effort"),"outsideFileToolReadsBlocked":true,
-                "outsideFileToolWritesBlocked":true},"effective":settings,"sources":[{"source":"flagSettings","settings":settings}]})
+                json!({"applied":{"model":MODEL,"effort":arg("--effort"),"outsideFileToolReadsBlocked":!full_access,
+                "outsideFileToolWritesBlocked":!full_access},"effective":settings,"sources":[{"source":"flagSettings","settings":settings}]})
             }
             "get_hooks_listing" => {
                 json!({"safeMode":{"managedHooksStillApply":false},"policy":{"allDisabled":true,"policyHookCount":0},"hooks":[],"events":[]})
@@ -225,7 +238,7 @@ fn rpc(trace: &Trace, id: &str, message: Value) -> Value {
         .clone()
 }
 
-fn use_tool(trace: &Trace, name: &str, args: Value) {
+fn use_tool(trace: &Trace, name: &str, args: Value, ask: bool) {
     let id = format!("tool-{}", trace.turn);
     let tool_name = if name == "Read" {
         name.to_owned()
@@ -237,16 +250,20 @@ fn use_tool(trace: &Trace, name: &str, args: Value) {
         "tool",
         json!({"type":"tool_use","name":tool_name,"id":id,"input":args}),
     );
-    let approval = control(
-        trace,
-        &format!("approve-{}", trace.turn),
-        json!({"subtype":"can_use_tool","tool_name":tool_name,
+    if ask {
+        let approval = control(
+            trace,
+            &format!("approve-{}", trace.turn),
+            json!({"subtype":"can_use_tool","tool_name":tool_name,
         "tool_use_id":id,"input":args}),
-    );
-    trace.record("permission", approval["behavior"].clone());
+        );
+        trace.record("permission", approval["behavior"].clone());
+        if name != "Read" {
+            assert_eq!(approval["behavior"], "allow");
+            assert_eq!(approval["updatedInput"], args);
+        }
+    }
     if name != "Read" {
-        assert_eq!(approval["behavior"], "allow");
-        assert_eq!(approval["updatedInput"], args);
         let reply = rpc(
             trace,
             "call",

@@ -2,12 +2,28 @@
 //! image. The host publishes it with the request receipt before any new work.
 use super::*;
 
+#[derive(Clone, Copy, PartialEq)]
+enum Purpose {
+    Idle,
+    Retire,
+    ReduceAccess,
+}
+
 impl Host {
     pub(super) fn lifecycle_ready(&self, state: &State, target: &Target) -> Result<(), Fault> {
-        self.lifecycle_check(state, target, false)
+        self.lifecycle_check(state, target, Purpose::Idle)
     }
 
-    fn lifecycle_check(&self, state: &State, target: &Target, retiring: bool) -> Result<(), Fault> {
+    pub(super) fn reduction_ready(&self, state: &State, target: &Target) -> Result<(), Fault> {
+        self.lifecycle_check(state, target, Purpose::ReduceAccess)
+    }
+
+    fn lifecycle_check(
+        &self,
+        state: &State,
+        target: &Target,
+        purpose: Purpose,
+    ) -> Result<(), Fault> {
         state.check(target)?;
         let parent = state.tree.parent(target)?;
         let lease = self.store.home_lease(&target.home_id).ok_or_else(|| {
@@ -28,7 +44,7 @@ impl Host {
                 "The assignment route changed.".into(),
             ));
         }
-        state.idle(target)?;
+        state.check_activity(target, purpose == Purpose::ReduceAccess)?;
         if self.quitting
             || !state.pending_quits.is_empty()
             || chat.agent.archived
@@ -43,7 +59,7 @@ impl Host {
                 .any(|r| r.conversation_id == target.conversation_id)
             || chat.has_pending_effects()
             || matches!(state.tree.state(target)?, "retired" | "blocked")
-            || (!retiring && state.tree.state(target)? == "cancelled")
+            || (purpose != Purpose::Retire && state.tree.state(target)? == "cancelled")
         {
             return Err(Fault(
                 "blocked",
@@ -87,7 +103,7 @@ impl Host {
     }
 
     pub(super) fn retire(&self, state: &mut State, target: &Target) -> Result<String, Fault> {
-        self.lifecycle_check(state, target, true)?;
+        self.lifecycle_check(state, target, Purpose::Retire)?;
         if state.attachments.has_drafts(target)? {
             return Err(Fault(
                 "blocked",

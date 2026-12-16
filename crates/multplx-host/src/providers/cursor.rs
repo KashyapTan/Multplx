@@ -83,6 +83,20 @@ pub fn new(config: &Config) -> Result<Adapter, Error> {
     {
         return Err(Error::Unsupported);
     }
+    if config.full_access && !legacy {
+        return Err(Error::Unsupported);
+    }
+    if config.verify_checkpoint
+        && (config.resume.is_none()
+            || config.apply_preferences
+            || config.probe
+            || !config.tools.is_empty())
+    {
+        return Err(Error::Policy);
+    }
+    if config.full_access && config.probe {
+        return Err(Error::Policy);
+    }
     for path in [&config.cwd, &config.home] {
         if !path.is_absolute()
             || path.to_str().is_none()
@@ -133,7 +147,7 @@ pub fn new(config: &Config) -> Result<Adapter, Error> {
     }
     let mut activity = Activity::default();
     activity.cursor = legacy;
-    activity.writable = legacy && config.writable;
+    activity.writable = legacy && (config.writable || config.full_access);
     Ok(Adapter {
         config: config.clone(),
         agent: legacy.then(agent::Agent::default),
@@ -185,8 +199,20 @@ impl AdapterProtocol for Adapter {
     }
     fn args(&self) -> Vec<String> {
         if self.agent.is_some() {
+            // The pinned CLI applies team controls before Run Everything.
+            // ACP exposes Agent/Ask, not the effective approval policy. Keep
+            // handling every remaining question and one-shot approval.
+            if self.config.full_access && !self.config.verify_checkpoint {
+                return vec![
+                    self.entrypoint(),
+                    "--sandbox".into(),
+                    "disabled".into(),
+                    "--force".into(),
+                    "acp".into(),
+                ];
+            }
             let mut args = vec![self.entrypoint(), "--sandbox".into(), "enabled".into()];
-            if !self.config.probe && !self.config.writable {
+            if !self.config.probe && self.mode() == "ask" {
                 args.extend(["--mode".into(), "ask".into()]);
             }
             args.push("acp".into());

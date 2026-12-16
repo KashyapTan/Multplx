@@ -96,7 +96,11 @@ fn running_in(c: &Config, session_id: &str) -> cursor::Adapter {
         session["params"]["mcpServers"].as_array().unwrap().len(),
         usize::from(!c.tools.is_empty())
     );
-    let mode = if c.writable { "agent" } else { "ask" };
+    let mode = if c.writable || c.full_access {
+        "agent"
+    } else {
+        "ask"
+    };
     let mut opened = options(mode, "composer", "low");
     opened["sessionId"] = json!(session_id);
     let r = a.handle(reply(3, opened)).unwrap();
@@ -303,12 +307,16 @@ fn exact_resume_never_opens_a_new_session_or_replays_history() {
 }
 #[test]
 fn worker_and_orchestrator_route_questions_without_synthesizing_an_answer() {
-    for role in ["orchestrator", "researcher", "implementer"] {
+    for (role, full_access) in ["orchestrator", "researcher", "implementer"]
+        .into_iter()
+        .flat_map(|r| [(r, false), (r, true)])
+    {
         let c = Config {
             role: role.into(),
             tools: vec![json!({"name":"mx_ask"})],
             cursor_mcp: Some(json!({"name":"multplx"})),
             writable: role == "implementer",
+            full_access,
             ..config()
         };
         let mut a = running(&c);
@@ -432,3 +440,103 @@ fn extensions_do_not_open_other_sessions_or_grant_native_authority() {
 
 #[path = "cursor_agent/questions.rs"]
 mod questions;
+
+#[test]
+fn full_access_requests_agent_without_trusting_or_answering_for_the_user() {
+    let c = Config {
+        full_access: true,
+        ..config()
+    };
+    let adapter = cursor::new(&c).unwrap();
+    assert_eq!(
+        adapter.args(),
+        [
+            "/isolated/bin/index.js",
+            "--sandbox",
+            "disabled",
+            "--force",
+            "acp"
+        ]
+    );
+    assert_eq!(adapter.env(), cursor::new(&config()).unwrap().env());
+    assert_eq!(
+        adapter.status_args(),
+        cursor::new(&config()).unwrap().status_args()
+    );
+    assert_eq!(
+        cursor::new(&Config {
+            probe: true,
+            ..c.clone()
+        })
+        .err(),
+        Some(Error::Policy)
+    );
+    assert_eq!(
+        cursor::new(&Config {
+            version: "2.1.0".into(),
+            ..c.clone()
+        })
+        .err(),
+        Some(Error::Unsupported)
+    );
+    let mut a = running(&c);
+    let events = a.handle(Input::Frame(json!({"jsonrpc":"2.0","method":"session/request_permission","id":"approval",
+      "params":{"sessionId":"saved","toolCall":{"toolCallId":"decision-1","title":"Edit README","kind":"edit"},
+       "options":[{"optionId":"one","name":"Only once","kind":"allow_once"},
+        {"optionId":"no","name":"Reject","kind":"reject_once"}]}}))).unwrap();
+    let Some(Output::Event(Event::Permission { id, .. })) = events.last() else {
+        panic!()
+    };
+    assert!(!events.iter().any(|e| matches!(e, Output::Send(_))));
+    let denial = a
+        .handle(Input::Decide {
+            id: id.clone(),
+            allow: false,
+        })
+        .unwrap();
+    assert_eq!(send(&denial)["result"]["outcome"]["optionId"], "no");
+    let update = Input::Frame(
+        json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"saved",
+        "update":{"sessionUpdate":"current_mode_update","currentModeId":"ask"}}}),
+    );
+    assert_eq!(a.handle(update), Err(Error::Policy));
+    let mut restricted = options("ask", "composer", "low");
+    restricted["sessionId"] = json!("new");
+    restricted["configOptions"][0]["options"] = json!([{"value":"ask"}]);
+    let (mut a, _) = session(&c);
+    assert_eq!(a.handle(reply(3, restricted)), Err(Error::Policy));
+}
+
+#[test]
+fn full_checkpoint_only_verifies_saved_agent_mode_and_never_requests_run_everything() {
+    let c = Config {
+        full_access: true,
+        verify_checkpoint: true,
+        resume: Some("saved".into()),
+        ..config()
+    };
+    let (mut a, _) = session(&c);
+    assert_eq!(
+        a.args(),
+        ["/isolated/bin/index.js", "--sandbox", "enabled", "acp"]
+    );
+    a.handle(reply(
+        3,
+        json!({"sessions":[{"sessionId":"saved","cwd":c.cwd}]}),
+    ))
+    .unwrap();
+    let ready = a
+        .handle(reply(4, options("agent", "composer", "low")))
+        .unwrap();
+    assert!(matches!(
+        ready.last(),
+        Some(Output::Event(Event::Ready { .. }))
+    ));
+    assert_eq!(
+        a.handle(Input::Start {
+            id: "prompt".into(),
+            text: "no turn".into()
+        }),
+        Err(Error::Policy)
+    );
+}

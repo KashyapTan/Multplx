@@ -65,7 +65,7 @@ struct ChatSettings: View {
                     Divider().padding(.leading, 14)
                     FollowUpSetting(target: review.id).id(review.id).disabled(!host.isReady || agent.archived)
                 }.astraCard()
-                if let reason = review.restriction ?? review.catalogWarning {
+                if let reason = review.restriction ?? review.catalogWarning ?? review.permissionNotice {
                     Text(verbatim: reason).textSelection(.enabled).foregroundStyle(AstraStyle.muted)
                 }
                 if let actual = agent.actualModel, actual != review.choice?.model {
@@ -82,6 +82,9 @@ struct ChatSettings: View {
                 if target == nil { Button("Check again") { Task { await host.refresh() } } }
             }
             Text("Workspace").font(.headline).padding(.top, 10)
+            if target == nil, let main = host.snapshot?.main, main.preferences != nil {
+                PermissionSettings(host: host, target: main.target).id(main.target)
+            }
             VStack(spacing: 0) {
                 ForEach([SetupSection.models, .skills, .mcp, .github, .usage]) { section in
                     if section != .models { Divider().padding(.leading, 14) }
@@ -124,7 +127,8 @@ struct ChatSettings: View {
 
     @ViewBuilder private func setting(_ title: String, value: String, id: String, review: AgentSettings,
                          available: Bool = true) -> some View {
-        let enabled = available && review.restriction == nil && host.hasLiveSnapshot
+        let permitted = review.restriction == nil || (id == "permissions" && review.reductionOnly)
+        let enabled = available && permitted && host.hasLiveSnapshot
         let row = HStack(spacing: 10) {
             Text(title).fontWeight(.medium)
             Spacer(minLength: 0)

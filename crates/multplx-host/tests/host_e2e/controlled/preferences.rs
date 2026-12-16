@@ -25,7 +25,8 @@ fn verified_revision_survives_restart_and_applies_to_the_next_turn_only() {
     let p = &agent(&before, "main")["preferences"];
     assert_eq!(p["model"], "fixture");
     assert_eq!(p["editable"], true, "{p}");
-    assert_eq!(p["permissions"], json!(["read_only"]));
+    assert_eq!(p["permission"], "full_access");
+    assert_eq!(p["permissions"], json!(["read_only", "full_access"]));
     let request = choice(&before, "main");
     for (key, value) in [
         ("permission", "workspace_edit"),
@@ -101,6 +102,7 @@ fn scoped_downgrade_never_answers_an_approval_or_edits_the_parent() {
     lab.mark("preferences");
     h.main(json!({"op":"connect","provider":"codex"}));
     h.until(|s| codex(s)["state"] == "connected");
+    h.main(json!({"op":"settings","action":{"kind":"save_permissions","expected":"full_access","permission":"workspace_edit"}}));
     let path = project(&lab);
     h.main(json!({"op":"add_project","path":path}));
     let id = h.read("snapshot")["projects"][0]["id"].clone();
@@ -114,7 +116,7 @@ fn scoped_downgrade_never_answers_an_approval_or_edits_the_parent() {
     let w = agent(&idle, "w");
     assert_eq!(
         w["preferences"]["permissions"],
-        json!(["read_only", "workspace_edit"])
+        json!(["read_only", "workspace_edit", "full_access"])
     );
     h.accept(choice(&idle, "w"));
     h.accept(json!({"op":"send","target":w["target"],"mode":"queue","text":"permission"}));
@@ -188,4 +190,133 @@ fn saving_the_only_model_uses_its_verified_default_on_start_and_resume() {
     assert_eq!(trace.last().unwrap()["event"], "model/list");
     h.quit();
     lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn nested_routes_reach_actual_turns_despite_catalog_first_hints() {
+    let lab = Lab::new();
+    lab.mark("preferences");
+    let mut h = lab.adopt();
+    h.main(json!({"op":"connect","provider":"codex"}));
+    let connected = h.until(|s| codex(s)["state"] == "connected");
+    assert_eq!(codex(&connected)["models"], json!(["fixture", "compact"]));
+    let route = json!({"harness":"codex","model":"compact","effort":"low"});
+    h.main(
+        json!({"op":"settings","action":{"kind":"save_models","expected":{},
+        "defaults":{"primary":route,"worker":route,"researcher":route}}}),
+    );
+    h.queue("delegate");
+    let busy = h.until(|s| find(s, "leaf").is_some_and(|a| a["state"] == "busy"));
+    for task in ["scope", "leaf"] {
+        let a = agent(&busy, task);
+        assert_eq!(a["requested_model"], "compact");
+        assert_eq!(a["actual_model"], "compact");
+        assert_eq!(a["preferences"]["effort"], "low");
+    }
+    let hints: Vec<_> = lab
+        .events()
+        .into_iter()
+        .filter(|e| e["event"] == "delegate")
+        .map(|e| e["data"]["model"].clone())
+        .collect();
+    assert_eq!(hints, [json!("fixture"), json!("fixture")]);
+    let expected = json!(["compact", "low", false]);
+    assert_eq!(selections(&lab), vec![expected; 3]);
+    h.quit();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn changing_defaults_fences_stale_model_saves_and_keeps_current_chats() {
+    let lab = Lab::new();
+    let mut h = lab.adopt();
+    lab.mark("preferences");
+    h.main(json!({"op":"connect","provider":"codex"}));
+    let first = h.until(|s| codex(s)["state"] == "connected");
+    let mut stale = choice(&first, "main");
+    stale["permission"] = json!("full_access");
+    let save = |expected: &str, permission: &str| {
+        json!({"op":"settings","action":{
+            "kind":"save_permissions","expected":expected,"permission":permission
+        }})
+    };
+    let read = |h: &mut Host| {
+        let target = main_target(&h.read("snapshot")).clone();
+        h.ask(json!({"op":"settings","target":target,"action":{"kind":"permissions"}}))["value"]["permission"].clone()
+    };
+    assert_eq!(read(&mut h), "full_access");
+    h.main(save("full_access", "workspace_edit"));
+    h.reject(stale);
+    let current = h.read("snapshot");
+    assert_eq!(
+        agent(&current, "main")["preferences"]["permission"],
+        "read_only"
+    );
+    let mut conflict = save("full_access", "read_only");
+    conflict["target"] = main_target(&current).clone();
+    assert_eq!(h.reject(conflict)["code"], "conflict");
+    h.accept(choice(&current, "main"));
+    h.main(save("workspace_edit", "full_access"));
+    assert_eq!(
+        agent(&h.read("snapshot"), "main")["preferences"]["permission"],
+        "full_access"
+    );
+    assert!(lab.inputs().is_empty());
+    h.queue("first");
+    h.idle();
+    h.main(save("full_access", "read_only"));
+    h.quit();
+    let mut h = lab.launch();
+    let first = h.read("hello");
+    assert_eq!(read(&mut h), "read_only");
+    assert_eq!(
+        agent(&first, "main")["preferences"]["permission"],
+        "full_access"
+    );
+    h.main(json!({"op":"batch","items":[{"id":"read","name":"Read","role":"researcher","text":"inspect","provider":"codex","model":"fixture"}]}));
+    let snap = h.until(|s| agent(s, "read")["actual_model"] == "fixture");
+    assert_eq!(
+        agent(&snap, "read")["preferences"]["permission"],
+        "read_only"
+    );
+    h.quit();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn provider_refusal_keeps_the_brief_paused_until_an_explicit_restricted_retry() {
+    let lab = Lab::new();
+    let mut h = lab.adopt();
+    lab.mark("preferences");
+    lab.mark("deny-full-access");
+    h.main(json!({"op":"connect","provider":"codex"}));
+    h.until(|s| codex(s)["state"] == "connected");
+    h.main(json!({"op":"batch","items":[{"id":"work","name":"Work","role":"researcher","text":"retained brief","provider":"codex","model":"fixture"}]}));
+    let paused = h.until(|s| agent(s, "work")["preferences"]["can_reduce_access"] == true);
+    let task = agent(&paused, "work");
+    assert_eq!(task["paused"], true);
+    assert_eq!(task["preferences"]["editable"], false);
+    assert_eq!(task["preferences"]["permission"], "full_access");
+    assert_eq!(task["queue"][0]["text"], "retained brief");
+    assert!(lab.events().iter().all(|e| e["event"] != "thread/start"));
+    let mut lower = choice(&paused, "work");
+    h.reject(lower.clone()); // a model change as well
+    lower["model"] = json!("fixture");
+    lower["effort"] = Value::Null;
+    h.accept(lower);
+    h.quit();
+    let mut h = lab.launch();
+    let before = h.read("hello");
+    let worker = agent(&before, "work");
+    assert_eq!(worker["preferences"]["permission"], "read_only");
+    assert_eq!(worker["paused"], true);
+    assert_eq!(worker["queue"], task["queue"]);
+    assert!(lab.inputs().is_empty());
+    h.accept(json!({"op":"resume","target":worker["target"]}));
+    h.until(|s| {
+        agent(s, "work")["state"] == "idle" && agent(s, "work")["actual_model"] == "fixture"
+    });
+    assert_eq!(lab.inputs(), ["retained brief"]);
+    h.quit();
 }

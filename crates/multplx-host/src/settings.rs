@@ -176,6 +176,16 @@ pub(crate) fn assignment(
     choice
 }
 
+/// Saved routes describe intent only. Never include profile data or imply
+/// that a model has been observed or is still available.
+pub(crate) fn delegation_defaults(choices: &Defaults, parent_provider: &str) -> Value {
+    let route = |role| {
+        let choice = assignment(choices, role, "", "", parent_provider);
+        json!({"provider":choice.provider,"model":choice.model,"effort":choice.effort})
+    };
+    json!({"workers":route("implementer"),"researchers":route("researcher")})
+}
+
 fn report(root: &Path, days: u16, csv: Option<&str>) -> Result<Value, String> {
     if !(1..=365).contains(&days) {
         return Err("Choose between 1 and 365 days.".into());

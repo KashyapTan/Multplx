@@ -14,7 +14,7 @@ struct OrbitInboxButton: View {
     @State private var hovering = false
 
     var body: some View {
-        let counts = workspace.host.events.counts
+        let counts = workspace.activityCounts
         let summary = workspace.host.hasLiveSnapshot
             ? counts.inboxSummary
             : "Reconnect to check activity"
@@ -138,6 +138,8 @@ struct OrbitInbox: View {
     }
 
     @ViewBuilder private func list(compact: Bool) -> some View {
+        let requests = (category == .all || category == .question)
+            ? workspace.host.snapshot?.modelRequests ?? [] : []
         let groups = category.groups(in: feed.rows, snapshot: workspace.host.snapshot)
         let indices = workspace.store.snapshot.map { GraphModel($0).orbitIndices } ?? [:]
         HStack {
@@ -165,7 +167,11 @@ struct OrbitInbox: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if groups.isEmpty && feed.hasPage {
+                    ForEach(requests) { request in
+                        ModelRequestButton(request: request, controller: workspace.chat)
+                            .disabled(workspace.demo).padding(.bottom, 8)
+                    }
+                    if requests.isEmpty && groups.isEmpty && feed.hasPage {
                         Text(feed.hasEarlierPage ? "No inbox items on this page."
                              : category == .all ? "No activity yet." : "No \(category.title.lowercased()) yet.")
                             .foregroundStyle(.secondary).padding(.vertical, 24)
