@@ -1,5 +1,7 @@
 //! Provider-issued actions run under the assignment that owns the private
 //! execution. The model can choose an action, never its own authority.
+mod review;
+
 use super::*;
 use crate::{
     coordinator::evidence::Submission,
@@ -14,6 +16,15 @@ pub(super) struct Completion {
     id: String,
     text: String,
     evidence: String,
+}
+
+// A child may not have started yet. An empty question list at dispatch
+// does not transfer a delegated clarification back to the caller.
+fn delegated(targets: &[Target]) -> Value {
+    json!({
+        "tasks":targets.iter().map(|t|&t.task_id).collect::<Vec<_>>(),
+        "clarifications":"If you assigned a child to ask an Inbox question, let that child ask once and handle the answer. Do not open a second question. Wait for its report."
+    })
 }
 
 impl Chat {
@@ -331,7 +342,10 @@ impl State {
         // An agent cannot opt a human into a billed plan through another
         // recipient. Existing reports still route durably during disconnect,
         // with launch_account fencing dispatch until explicitly reauthorized.
-        if let Action::Send { target, .. } | Action::Revise { target, .. } = &action {
+        if let Action::Send { target, .. }
+        | Action::Revise { target, .. }
+        | Action::RepinReview { review: target, .. } = &action
+        {
             let chat = self
                 .chats
                 .get(&target.conversation_id)
@@ -349,19 +363,29 @@ impl State {
             Action::Inspect(value) => return Ok(value),
             Action::Batch(items) => {
                 let targets = self.batch(home, actor, id, &items)?;
-                return Ok(json!({"tasks":targets.iter().map(|t|&t.task_id).collect::<Vec<_>>()}));
+                return Ok(delegated(&targets));
             }
             Action::ScheduleBatch { items, schedule } => {
                 let targets = self.batch(home, actor, id, &items)?;
                 for (target, plan) in targets.iter().zip(schedule) {
-                    let dependencies: Vec<_> = plan
+                    let mut dependencies: Vec<_> = plan
                         .prerequisites
                         .into_iter()
                         .map(|n| targets[n].clone())
                         .collect();
+                    if let Some(source) = plan.review_source {
+                        if self.tree.parent(&source)? != Some(actor)
+                            || !self.tree.delivered(&source)?
+                        {
+                            return Err("Inspect and accept this direct implementation result before assigning a later review.".into());
+                        }
+                        self.ledger
+                            .verify_completion(&self.tree, &self.projects, &source)?;
+                        dependencies.push(source);
+                    }
                     self.tree.schedule(target, plan.priority, &dependencies)?;
                 }
-                return Ok(json!({"tasks":targets.iter().map(|t|&t.task_id).collect::<Vec<_>>()}));
+                return Ok(delegated(&targets));
             }
             Action::Send { target, text } => self.route(
                 &target,
@@ -371,6 +395,20 @@ impl State {
                     attachments: vec![],
                 },
             )?,
+            Action::RepinReview {
+                review,
+                implementation,
+                expected_old_revision,
+                evidence_id,
+            } => {
+                return self.repin_review(
+                    actor,
+                    &review,
+                    &implementation,
+                    expected_old_revision,
+                    &evidence_id,
+                );
+            }
             Action::Revise { target, text } => {
                 self.idle(&target)?;
                 let new = self.tree.revise(actor, &target, id, &text)?;
@@ -392,7 +430,7 @@ impl State {
             }
             Action::Ask { text, choices } => {
                 let q = self.tree.ask_with_choices(actor, id, &text, choices)?;
-                return Ok(json!({"question_id":q.id,"status":q.status}));
+                return Ok(json!({"question_id":q.id,"status":q.status,"answer_route":"self"}));
             }
             Action::Reply {
                 answer_message_id,
@@ -553,8 +591,22 @@ impl Host {
             provider.account_display = None;
             provider.usage = None;
         }
-        let mut invocation = tools::dispatch(&snapshot, actor, call, name, args.clone())?;
+        let mut invocation = tools::dispatch_with_repair(
+            &snapshot,
+            actor,
+            call,
+            name,
+            args.clone(),
+            |binding, text| {
+                self.store
+                    .state()
+                    .resolve_review_repair(actor, &snapshot, binding, text)
+            },
+        )?;
         if let Action::Inspect(view) = &mut invocation.action {
+            self.store
+                .state()
+                .add_review_repairs(actor, &snapshot, view)?;
             self.store
                 .state()
                 .add_recent_outcomes(actor, &snapshot, view)?;
@@ -565,6 +617,7 @@ impl Host {
                 | Action::ScheduleBatch { .. }
                 | Action::Send { .. }
                 | Action::Revise { .. }
+                | Action::RepinReview { .. }
         ) {
             self.refresh_plan()?;
         }

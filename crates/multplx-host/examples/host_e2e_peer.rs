@@ -270,7 +270,17 @@ impl Peer {
                     .then_some("unseen-page");
                 json!({"data":[],"nextCursor":cursor})
             }
-            "thread/turns/list" => json!({"data":self.history,"nextCursor":null}),
+            "thread/turns/list" => {
+                assert_eq!(p["itemsView"], "full");
+                let limit = usize::try_from(p["limit"].as_u64().unwrap()).unwrap();
+                let first = p["cursor"]
+                    .as_str()
+                    .map(|v| v.parse::<usize>().unwrap())
+                    .unwrap_or_default();
+                let end = (first + limit).min(self.history.len());
+                let cursor = (end < self.history.len()).then(|| end.to_string());
+                json!({"data":&self.history[first..end],"nextCursor":cursor})
+            }
             "thread/read" => {
                 if !self.loaded {
                     self.session = p["threadId"].as_str().unwrap().to_owned();
@@ -294,10 +304,10 @@ impl Peer {
                         };
                         assert_eq!(
                             p,
-                            &json!({"threadId":self.session,"model":model,"permissions":profile,"config":{"model_reasoning_effort":effort}})
+                            &json!({"threadId":self.session,"excludeTurns":true,"model":model,"permissions":profile,"config":{"model_reasoning_effort":effort}})
                         );
                     } else {
-                        assert_eq!(p, &json!({"threadId":self.session}));
+                        assert_eq!(p, &json!({"threadId":self.session,"excludeTurns":true}));
                     }
                     assert!(!self.controls.join("foreign-queue").exists());
                     if self.controls.join("lose-upgrade-reply").exists() {
@@ -371,7 +381,11 @@ impl Peer {
                 if self.controls.join("foreign-guidance").exists() {
                     sources.push(path.with_file_name("AGENTS.override.md"));
                 }
-                json!({"thread":self.thread(),"model":model,"reasoningEffort":effort,"modelProvider":"openai",
+                let mut thread = self.thread();
+                if method == "thread/resume" && p["excludeTurns"] != true {
+                    thread["turns"] = json!(self.history);
+                }
+                json!({"thread":thread,"model":model,"reasoningEffort":effort,"modelProvider":"openai",
                     "cwd":self.cwd,"runtimeWorkspaceRoots":[self.cwd],"instructionSources":sources,
                     "approvalPolicy":"on-request","approvalsReviewer":"user","activePermissionProfile":{"id":profile,"extends":null},"sandbox":sandbox})
             }
@@ -661,7 +675,7 @@ impl Peer {
 
     fn record_leaf(&mut self) {
         let args = if let Ok(commit) = fs::read_to_string(self.controls.join("deferred-commit")) {
-            json!({"summary":"Checked the fixture commit","commit":commit,
+            json!({"summary":"[no-change] This fixture only checks the existing commit","commit":commit,
                 "checks":["passed: git rev-parse HEAD"]})
         } else {
             json!({"summary":"Research complete","artifact":"Verified leaf report"})

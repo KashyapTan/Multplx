@@ -1743,12 +1743,16 @@ JSON
 
   tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" -l "/calm"
   tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" M-s
+  # During a shrinking redraw tmux can show the new reply above the old
+  # watcher result, synthetic wake and a second copy of the same reply.
   active_screen_wait=0
   while [ "$active_screen_wait" -lt 120 ]; do
     tmux -L "$TMUX_SOCKET" capture-pane -p -t "$TMUX_SESSION" >"$hidden_snapshot"
     if [ "$(cat "$home/config/calm" 2>/dev/null)" = on ] &&
       ! grep -Eq 'CALM_E2E_OUTPUT|Thinking\.\.\.|mx_watch_arm_pi|/calm' "$hidden_snapshot" &&
-      grep -Fq "Show a deterministic tool example." "$hidden_snapshot"; then
+      ! grep -Fq -e "watcher: started Pi extension arm child" -e "MULTPLX WATCHER WAKE: signal: /tmp/probe.status" "$hidden_snapshot" &&
+      grep -Fq "Show a deterministic tool example." "$hidden_snapshot" &&
+      [ "$(grep -Fc "The deterministic tool example is complete." "$hidden_snapshot")" -eq 1 ]; then
       break
     fi
     sleep 0.05
@@ -1777,6 +1781,7 @@ JSON
   done
   assert_contains "$(cat "$hidden_snapshot")" "I will run one command." "/calm removed assistant conversation before a tool"
   assert_contains "$(cat "$hidden_snapshot")" "The deterministic tool example is complete." "/calm removed assistant conversation after a tool"
+  [ "$active_screen_wait" -lt 120 ] || fail "/calm did not finish redrawing a single copy of the transcript"
 
   tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" -l "/calm-diagnostic-e2e"
   tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" M-s

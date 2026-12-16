@@ -511,7 +511,7 @@ extension ChatUITests {
             XCTAssertFalse(element("chat-answer-field", app).exists)
             XCTAssertFalse(app.buttons["chat-choice-0"].exists)
             closeSheet(app)
-            openInbox(app, summary: "0 open questions, 1 approvals")
+            openInbox(app, summary: "0 open questions, 1 approval")
             let decision = inboxRow("permission", from: name, in: app)
             decision.click()
             XCTAssertTrue(element("orbit-inbox-permission", app).existsOrWait(timeout: 8))

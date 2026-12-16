@@ -45,7 +45,7 @@ pub fn schemas(role: &str) -> Vec<Value> {
             "provider":text(128),"model":text(256),
             "project_id":text(512),
             "priority":{"type":"integer","minimum":-32,"maximum":32},
-            "depends_on":{"type":"array","maxItems":127,"items":text(64),"description":"Prerequisite ids in this batch. Each requires current completion evidence before this assignment may start."},
+            "depends_on":{"type":"array","maxItems":127,"items":text(64),"description":"Prerequisite task ids in this batch. To review an earlier delivered implementation, use its current direct-child binding from mx_inspect instead. One implementation per reviewer."},
             "hold_seconds":{"type":"integer","minimum":0,"maximum":86400,"description":"Researcher only. Nonzero for an explicit timed hold."}
         }),
         &["id", "name", "role", "text"],
@@ -58,7 +58,7 @@ pub fn schemas(role: &str) -> Vec<Value> {
         ),
         tool(
             "mx_delegate",
-            "Delegate a batch of managed standing assignments. Use unique task ids and approved projects only. Omit project_id for project-free research. Omit provider and model to use role settings.",
+            "Delegate a batch of managed standing assignments. Use unique task ids and approved projects only. Multplx provides a worktree for each project assignment. Never delegate worktree creation. Resolve prerequisite decisions first or assign exactly one child to ask. Omit project_id for project-free research. Omit provider and model to use role settings.",
             object(
                 json!({
                     "items":{"type":"array","minItems":1,"maxItems":128,"items":item}
@@ -73,7 +73,7 @@ pub fn schemas(role: &str) -> Vec<Value> {
         ),
         tool(
             "mx_revise",
-            "Replace an idle direct child's brief with a new revision.",
+            "Revise a settled idle, failed or completed direct child with a complete new brief and empty unpaused queue. For an untouched waiting review, use only the exact review_repair.arguments from mx_inspect to update its prerequisite without changing the brief or pause.",
             directed.clone(),
         ),
         tool(
@@ -101,7 +101,7 @@ pub fn schemas(role: &str) -> Vec<Value> {
         ),
         tool(
             "mx_ask",
-            "Save an unresolved human question on this assignment. Optionally suggest 2–6 distinct single-line answers, each at most 128 UTF-8 bytes. Custom text is always allowed. Answers never grant permissions.",
+            "Ask once if this assignment owns the unresolved decision. Check mx_inspect first. Only the asking assignment receives the answer. Optionally suggest 2–6 distinct single-line answers, each at most 128 UTF-8 bytes. Custom text is always allowed. Answers never grant permissions.",
             object(
                 json!({
                     "text":text(2048),
@@ -135,13 +135,17 @@ pub fn schemas(role: &str) -> Vec<Value> {
         } else {
             &["summary", "artifact"][..]
         };
+        let mut fields = json!({
+            "summary":text(1024),"artifact":text(65536),"commit":text(64),
+            "checks":{"type":"array","minItems":1,"maxItems":32,"items":text(2048)},"limitations":text(4096)
+        });
+        if role == "implementer" {
+            fields["no_change_reason"] = text(512);
+        }
         tools.push(tool(
             "mx_record_evidence",
-            "Submit results for owner verification. Reports require inline artifact text. Implementation requires full commit and checks such as 'passed: cargo test'. Limits are in bytes.",
-            object(json!({
-                "summary":text(1024),"artifact":text(65536),"commit":text(64),
-                "checks":{"type":"array","minItems":1,"maxItems":32,"items":text(2048)},"limitations":text(4096)
-            }),required),
+            "Submit results for owner verification. Reports require inline artifact text. For implementation supply the assigned worktree's full HEAD commit and checks such as 'passed: cargo test'. Only if HEAD equals the starting commit, provide no_change_reason explaining why the task already meets the requirement. Keep reason and summary together under 1000 bytes.",
+            object(fields, required),
         ));
         tools.push(tool(
             "mx_report_status",

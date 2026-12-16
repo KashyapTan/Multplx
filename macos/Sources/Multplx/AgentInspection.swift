@@ -185,6 +185,7 @@ private struct AgentLifecycle: View {
                     Button(intent.action.title) { perform(intent) }
                         .disabled(working || readOnly || intent.target != agent.target || !actions.contains(intent.action)
                                   || (intent.action == .resume && intent.resume != AgentResume(agent.target, in: host.snapshot)))
+                        .accessibilityHint(Text(intent.action.detail))
                         .accessibilityIdentifier("agent-confirm-action")
                 }.buttonStyle(AstraButtonStyle())
             }.padding(24).frame(width: 420).astraPanel()

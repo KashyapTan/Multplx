@@ -1,3 +1,4 @@
+import Darwin
 import SwiftUI
 
 /// The host verifies the lease and supplies the path, branch, base, HEAD and
@@ -18,7 +19,7 @@ struct ProjectWorkSnapshot {
 
     @MainActor static func current(_ target: NativeTarget, host: NativeHostStore) -> Bool {
         host.isReady && target.ownerID == host.snapshot?.ownerID && target.taskID != "main"
-            && host.snapshot?.agents.contains { $0.target == target && !$0.archived && $0.projectID != nil } == true
+            && host.snapshot?.agents.contains { $0.target == target && (!$0.archived || $0.state == "retired") && $0.projectID != nil } == true
     }
 
     @MainActor static func read(_ target: NativeTarget, host: NativeHostStore) async throws -> Self {
@@ -30,9 +31,26 @@ struct ProjectWorkSnapshot {
         guard reply.evidenceID == "work", parts.count == 2, parts[1].hasPrefix("Branch "),
               parts[0].hasPrefix("/"), parts[0].count > 1,
               !parts[0].contains(where: { $0.isNewline }) else { throw NativeHostError.invalidFrame }
-        let directory = URL(filePath: String(parts[0]), directoryHint: .isDirectory)
-        guard directory.standardizedFileURL.path == parts[0] else { throw NativeHostError.invalidFrame }
+        let directory = try await verifiedDirectory(String(parts[0]))
+        try Task.checkCancellation()
+        guard current(target, host: host) else { throw NativeHostError.stale }
         return Self(directory: directory, summary: String(parts[1]), truncated: reply.truncated)
+    }
+
+    // The host sends the physical checkout path. Foundation can display an
+    // existing /private/tmp checkout as /tmp, so compare physical bytes instead.
+    private static func verifiedDirectory(_ path: String) async throws -> URL {
+        guard !path.utf8.contains(0),
+              path.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
+                  .allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
+              let physical = realpath(path, nil) else { throw NativeHostError.invalidFrame }
+        defer { free(physical) }
+        var metadata = stat()
+        guard String(cString: physical).utf8.elementsEqual(path.utf8),
+              lstat(path, &metadata) == 0, metadata.st_mode & S_IFMT == S_IFDIR else {
+            throw NativeHostError.invalidFrame
+        }
+        return URL(filePath: path, directoryHint: .isDirectory)
     }
 
     @MainActor static func canReviewCleanup(_ target: NativeTarget, host: NativeHostStore) -> Bool {
@@ -76,6 +94,10 @@ private struct ProjectWorkSheet: View {
     @State private var message: String?
     @State private var busy = false
 
+    private var retired: Bool {
+        host.snapshot?.agents.contains { $0.target == target && $0.state == "retired" } == true
+    }
+
     var body: some View {
         let current = ProjectWorkSnapshot.current(target, host: host)
         VStack(alignment: .leading, spacing: 12) {
@@ -95,12 +117,16 @@ private struct ProjectWorkSheet: View {
                         WorkspacePathButton(path: work.directory.path)
                         Spacer()
                         Button("Reveal work") { Task { await load(reveal: true) } }
-                        Button("Review cleanup") { Task { await cleanup() } }
-                            .disabled(!ProjectWorkSnapshot.canReviewCleanup(target, host: host))
-                            .help("Finish pending work before reviewing cleanup.")
+                        if !retired {
+                            Button("Review cleanup") { Task { await cleanup() } }
+                                .disabled(!ProjectWorkSnapshot.canReviewCleanup(target, host: host))
+                                .help("Finish pending work before reviewing cleanup.")
+                        }
                     }.disabled(busy)
-                    Text("Cleanup review keeps all files. The diff excludes submodules and the contents of untracked files.")
-                        .foregroundStyle(AstraStyle.muted)
+                    if !retired {
+                        Text("Cleanup review keeps all files. The diff excludes submodules and the contents of untracked files.")
+                            .foregroundStyle(AstraStyle.muted)
+                    }
                     if work.truncated { Text("Only part of the diff fits here. Reveal the folder to inspect the full changes.") }
                     ScrollView([.horizontal, .vertical]) {
                         Text(verbatim: work.summary).font(.system(.body, design: .monospaced)).textSelection(.enabled)

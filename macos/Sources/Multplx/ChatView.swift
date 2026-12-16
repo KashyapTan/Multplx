@@ -207,7 +207,26 @@ struct NativeChatConversation: View {
                 }
                 Spacer()
             }
-            if writable {
+            if writable, let agent, agent.isFailedWorker {
+                let drafts = controller.drafts.drafts(for: agent.target)
+                if drafts.edit == nil {
+                    HStack {
+                        Text(drafts.draft.hasContent
+                             ? "This worker failed. Your unsent draft stays here."
+                             : "This worker failed and can’t receive new messages.")
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        if let workspace, let main = controller.main {
+                            Button("Open orchestrator") { _ = workspace.showAgent(main.target) }
+                                .disabled(!controller.hasLiveSnapshot || !controller.drafts.canLeave(agent.target))
+                                .accessibilityIdentifier("failed-worker-orchestrator")
+                        }
+                    }
+                    .font(.callout).buttonStyle(AstraButtonStyle())
+                    .chatConversationColumn().padding(.bottom, 16)
+                }
+            }
+            if writable, agent.map({ controller.showsComposer(for: $0) }) ?? true {
                 ChatQueueComposer(controller: controller, agent: agent, canSend: agent.map(controller.canSend) ?? false,
                                   onDraftStateChanged: onDraftStateChanged)
                     .chatConversationColumn().padding(.bottom, 25)
@@ -222,7 +241,7 @@ struct NativeChatConversation: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     if agent.historyTruncated { EarlierMessagesNotice() }
-                    if messages.isEmpty && questions.isEmpty && !agent.historyTruncated {
+                    if messages.isEmpty && questions.isEmpty && !agent.historyTruncated && !agent.hasPausedMessages && !agent.isFailedWorker {
                         VStack(spacing: 10) {
                             Text(agent.target.taskID == "main" ? "What would you like to work on?" : "No messages yet")
                                 .font(.system(size: 23, weight: .semibold))

@@ -27,7 +27,7 @@ Only humans merge pull requests.
 
 ### Native Mac app
 
-Open Multplx in Finder, choose a provider or **Set up later**, and explore the agent graph.
+Follow [Your first task in Multplx for Mac](./docs/mac-getting-started.md) to sign in, send a request and find your agents on the graph.
 The standalone Mac build includes a private host and works without public commands, terminal setup or Homebrew.
 The supported Codex, Claude Code and Cursor Agent packages require Apple silicon.
 Account, model and service access are checked separately.

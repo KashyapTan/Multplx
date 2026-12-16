@@ -480,6 +480,21 @@ else:
 PY
 [ "$(wc -l <"$TMP_ROOT/harness.count" | tr -d ' ')" = 1 ] || fail 'attach launched a second harness'
 touch "$TMP_ROOT/harness.stop"
+# The stop marker only requests shutdown. Let launch-harness reap the child
+# and finish its exit handlers before closing the terminal.
+for _ in $(seq 1 100); do
+  [ -s "$TMP_ROOT/tmux-launch.status" ] && break
+  sleep .05
+done
+if [ ! -s "$TMP_ROOT/tmux-launch.status" ]; then
+  cat "$TMP_ROOT/tmux-launch.stderr" >&2 || true
+  fail 'tmux launcher did not report an exit status after shutdown'
+fi
+launch_exit=$(cat "$TMP_ROOT/tmux-launch.status")
+if [ "$launch_exit" != 0 ]; then
+  cat "$TMP_ROOT/tmux-launch.stderr" >&2 || true
+  fail "tmux launcher exited with status $launch_exit after shutdown"
+fi
 tmux -L "$socket" kill-server 2>/dev/null || true
 rm -f "$HOME_DIR/state/.lock" "$HOME_DIR/state/workspace-launch.json"
 pass 'both tmux attachment paths preserved one synthetic harness'

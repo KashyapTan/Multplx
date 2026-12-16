@@ -27,7 +27,8 @@
     "operator-example"
   ],
   "readmeSetupTargets": [
-    "docs/getting-started.md"
+    "docs/getting-started.md",
+    "docs/mac-getting-started.md"
   ],
   "requiredOwnerPointers": [
     {
@@ -250,6 +251,10 @@
     },
     {
       "path": "docs/mac-app.md",
+      "audience": "operator-current"
+    },
+    {
+      "path": "docs/mac-getting-started.md",
       "audience": "operator-current"
     },
     {

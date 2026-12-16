@@ -69,6 +69,15 @@ private actor InboxPeer: NativeHostTransport {
         advance()
     }
 
+    func setWorkerAccount(_ account: String) {
+        var info = NativeProviderInfo(id: "claude", state: "connected")
+        info.account = account
+        info.version = "1"
+        info.authSource = "cli"
+        snapshot.providers = [info]
+        advance()
+    }
+
     func disconnect() { disconnected = true }
     func holdNextPage() { holdRead = true }
 
@@ -92,6 +101,7 @@ private actor InboxPeer: NativeHostTransport {
         var next = NativeHostSnapshot(ownerID: snapshot.ownerID, homeID: snapshot.homeID, cursor: snapshot.cursor + 1,
                                       service: snapshot.service, readOnly: false, observedAtMs: 123_001)
         next.agents = snapshot.agents
+        next.providers = snapshot.providers
         next.questions = snapshot.questions
         next.evidence = snapshot.evidence
         next.inboxCounts = snapshot.inboxCounts
@@ -158,6 +168,13 @@ struct OrbitInboxTests {
         await host.refresh()
         try #require(host.isReady)
         return workspace
+    }
+
+    @Test func inboxSummaryUsesTheCountOfEachCategory() {
+        #expect(NativeEventCounts(questions: 1, approvals: 1, results: 1).inboxSummary ==
+            "1 open question, 1 approval, 1 unread result")
+        #expect(NativeEventCounts(questions: 0, approvals: 2, results: 3).inboxSummary ==
+            "0 open questions, 2 approvals, 3 unread results")
     }
 
     @Test func categoriesKeepOriginalsDistinctAndPrioritizeCurrentWork() throws {
@@ -418,6 +435,42 @@ struct OrbitInboxTests {
         feed.pin(nil)
         await state.submit(intent, for: prompt, via: chat, review: review)
         #expect(await peer.writes.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func answerRequiresUnchangedRecipientAndExplicitClickAfterActivity(accountChanged: Bool) async throws {
+        let peer = Peer()
+        await peer.setWorkerAccount("first")
+        let host = NativeHostStore(home: AgentFixture.home, transport: peer)
+        let chat = ChatController()
+        chat.bind(host: host)
+        await host.refresh()
+        let feed = host.events
+        await feed.refresh()
+        feed.pin(Peer.question)
+        let review = InboxReview(selection: InboxSelection(event: Peer.question, question: Peer.ask), feed: feed)
+        try #require(review.accepts(Peer.ask))
+        chat.saveReplyDraft("Print", for: Peer.ask)
+        if accountChanged { await peer.setWorkerAccount("replacement") }
+        else { await peer.advance() }
+        await host.refresh()
+        #expect(!review.accepts(Peer.ask))
+        #expect(chat.inboxDecisions.canDisplayResponse(Peer.ask, via: chat))
+        await feed.refresh()
+        #expect(review.accepts(Peer.ask) == !accountChanged)
+        #expect(chat.replyDraft(for: Peer.ask) == "Print")
+        #expect(await peer.writes.isEmpty)
+        for _ in 0..<2 {
+            await chat.inboxDecisions.submit(.answer("Print"), for: Peer.ask, via: chat, review: review)
+        }
+        let writes = await peer.writes
+        if accountChanged {
+            #expect(writes.isEmpty)
+            #expect(chat.replyDraft(for: Peer.ask) == "Print")
+        } else {
+            #expect(writes.map(\.op) == ["answer"])
+            #expect(writes.first?.target == Peer.leaf && writes.first?.text == "Print")
+        }
     }
 
     @Test func disconnectedInboxShowsTheHostErrorAndStopsResponses() async throws {

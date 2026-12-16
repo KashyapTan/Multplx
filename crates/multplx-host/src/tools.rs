@@ -8,8 +8,8 @@ mod scope;
 
 pub use mcp::{Mcp, McpEvent, mcp_result};
 pub use schema::schemas;
-pub use scope::instructions;
 pub(crate) use scope::outcome_targets;
+pub use scope::{instructions, launch_instructions};
 
 use crate::protocol::{BatchItem, MAX_FRAME_BYTES, Question, Snapshot, Target};
 use scope::Scope;
@@ -26,12 +26,14 @@ pub struct Invocation {
     pub action: Action,
 }
 
-/// Edges are indices into this batch only. The coordinator resolves these
+/// New assignments use batch indices. An earlier accepted implementation
+/// requires the current direct-child binding. The coordinator resolves these
 /// to exact accepted Targets and rejects cycles before publication.
 #[derive(Debug, PartialEq, Default)]
 pub struct Schedule {
     pub priority: i32,
     pub prerequisites: Vec<usize>,
+    pub(crate) review_source: Option<Target>,
 }
 
 /// Host-local intents only. Do not implement Deserialize on this type.
@@ -48,6 +50,12 @@ pub enum Action {
     Send {
         target: Target,
         text: String,
+    },
+    RepinReview {
+        review: Target,
+        implementation: Box<Target>,
+        expected_old_revision: u64,
+        evidence_id: String,
     },
     Revise {
         target: Target,
@@ -94,7 +102,7 @@ pub enum Action {
     },
 }
 
-fn digest(data: &impl Serialize) -> String {
+pub(crate) fn digest(data: &impl Serialize) -> String {
     let bytes = serde_json::to_vec(data).expect("infallible binding tuple");
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -141,7 +149,7 @@ fn batch(scope: &Scope<'_>, args: &Value) -> Result<Action, String> {
                 .or_insert_with(|| Value::String(String::new()));
         }
     }
-    let items: Vec<BatchItem> =
+    let mut items: Vec<BatchItem> =
         serde_json::from_value(requested).map_err(|_| "invalid assignments")?;
     let mut ids = BTreeMap::new();
     for (index, item) in items.iter().enumerate() {
@@ -151,7 +159,7 @@ fn batch(scope: &Scope<'_>, args: &Value) -> Result<Action, String> {
                 .id
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-            || ids.insert(&item.id, index).is_some()
+            || ids.insert(item.id.clone(), index).is_some()
         {
             return Err("invalid or duplicate task id".into());
         }
@@ -176,16 +184,55 @@ fn batch(scope: &Scope<'_>, args: &Value) -> Result<Action, String> {
     let mut schedule = Vec::with_capacity(items.len());
     for (index, (priority, deps)) in edges.into_iter().enumerate() {
         let mut prerequisites = Vec::with_capacity(deps.len());
+        let mut review_source = None;
+        let mut project = None;
+        let review = items[index].role == "reviewer";
         for id in deps {
-            let dep = *ids.get(&id).ok_or("unknown prerequisite in batch")?;
-            if index == dep || prerequisites.contains(&dep) {
-                return Err("invalid or repeated prerequisite".into());
+            let source_project = if let Some(&dep) = ids.get(&id) {
+                if index == dep || prerequisites.contains(&dep) {
+                    return Err("invalid or repeated prerequisite".into());
+                }
+                prerequisites.push(dep);
+                if review && id.len() == 64 && scope.child(&id).is_ok() {
+                    return Err("Use an unambiguous batch task id for the implementation.".into());
+                }
+                if !review || items[dep].role != "implementer" {
+                    continue;
+                }
+                items[dep].project_id.as_ref()
+            } else if review && id.len() == 64 {
+                let source = scope.child(&id)?;
+                if source.role != "implementer" || source.state != "completed" {
+                    return Err("Select a delivered implementation from mx_inspect.".into());
+                }
+                review_source = Some(source.target.clone());
+                source.project_id.as_ref()
+            } else {
+                return Err("unknown prerequisite in batch".into());
+            };
+            let source_project = source_project
+                .filter(|p| scope.project(p))
+                .ok_or("The implementation needs an available project in scope.")?;
+            if project.replace(source_project.clone()).is_some() {
+                return Err(
+                    "Assign separate reviewers for multiple implementation results.".into(),
+                );
             }
-            prerequisites.push(dep);
+        }
+        if let Some(project) = project {
+            if items[index]
+                .project_id
+                .as_ref()
+                .is_some_and(|id| id != &project)
+            {
+                return Err("Use the same project for the implementation and reviewer.".into());
+            }
+            items[index].project_id = Some(project);
         }
         schedule.push(Schedule {
             priority,
             prerequisites,
+            review_source,
         });
     }
     Ok(Action::ScheduleBatch { items, schedule })
@@ -201,6 +248,23 @@ pub fn dispatch(
     call_id: &str,
     name: &str,
     args: Value,
+) -> Result<Invocation, String> {
+    dispatch_with_repair(current, actor, call_id, name, args, |_, _| {
+        Err("Review repair requires current assignment evidence.".into())
+    })
+}
+
+pub(crate) const REPAIR_PREFIX: &str = "review:";
+
+/// Existing Codex threads retain the original mx_revise schema. Use a
+/// distinct non-hex binding namespace so no expired repair can be a brief.
+pub(crate) fn dispatch_with_repair(
+    current: &Snapshot,
+    actor: &Target,
+    call_id: &str,
+    name: &str,
+    args: Value,
+    repair: impl FnOnce(&str, &str) -> Result<Action, String>,
 ) -> Result<Invocation, String> {
     let scope = Scope::resolve(current, actor)?;
     if actor.session_id.is_none() || actor.turn_id.is_none() || scope.actor.state != "busy" {
@@ -220,6 +284,9 @@ pub fn dispatch(
     let action = match name {
         "mx_inspect" => Action::Inspect(scope.inspect()?),
         "mx_delegate" => batch(&scope, &args)?,
+        "mx_revise" if required("binding")?.starts_with(REPAIR_PREFIX) => {
+            repair(&required("binding")?, &required("text")?)?
+        }
         "mx_send" | "mx_revise" | "mx_cleanup" | "mx_deliver" | "mx_cancel"
         | "mx_read_evidence" => {
             let child = scope.child(&required("binding")?)?;
@@ -308,7 +375,12 @@ pub fn dispatch(
         },
         "mx_start_hold" => Action::StartHold,
         "mx_record_evidence" => Action::Record {
-            summary: required("summary")?,
+            // Keep one persisted representation for both legacy tool schemas
+            // and newer callers. Existing ledger digests remain unchanged.
+            summary: match string("no_change_reason") {
+                Some(reason) => format!("[no-change] {reason}\n{}", required("summary")?),
+                None => required("summary")?,
+            },
             artifact: string("artifact"),
             commit: string("commit"),
             checks: args["checks"]

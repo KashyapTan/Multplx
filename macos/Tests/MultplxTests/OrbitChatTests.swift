@@ -3,6 +3,30 @@ import Testing
 @testable import Multplx
 
 @Suite @MainActor struct OrbitChatTests {
+    @Test func failedWorkerPreservesDraftAndHomeReviewOnlyExpandsTheSavedQueue() async throws {
+        var main = ChatFixture.agent(state: "failed", turn: nil)
+        main.paused = true
+        main.queue = [NativeQueueItem(id: "retained", text: "Original request", held: false)]
+        let worker = ChatFixture.agent("worker", state: "failed", turn: nil)
+        let (chat, peer) = try await ChatFixture.open(ChatFixture.projection([main, worker]))
+        #expect(main.homeReviewLabel == "Failed · Queue paused · 1 message saved · Review queue")
+        #expect(!chat.canSend(main) && !chat.canSend(worker))
+        #expect(worker.isFailedWorker && !chat.showsComposer(for: worker))
+        let drafts = chat.drafts.drafts(for: worker.target)
+        drafts.draft.text = "Worker draft"
+        #expect(chat.showsComposer(for: worker) && !chat.canSend(worker))
+        let home = chat.drafts.drafts(for: main.target)
+        var changed = main
+        changed.queue = []
+        chat.prepareQueueReview(changed)
+        #expect(!home.expanded)
+        chat.prepareQueueReview(main)
+        #expect(home.expanded && home.draft.text.isEmpty)
+        #expect(drafts.draft.text == "Worker draft" && !drafts.expanded)
+        #expect(chat.main?.queue == main.queue)
+        #expect(await peer.writes.isEmpty)
+    }
+
     @Test func homeRetainsTheLastFourMessagesInDeliveryOrder() {
         let text = "  Please review\nKeep it small.\n"
         let rows = [

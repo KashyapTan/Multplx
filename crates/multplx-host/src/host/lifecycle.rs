@@ -4,6 +4,10 @@ use super::*;
 
 impl Host {
     pub(super) fn lifecycle_ready(&self, state: &State, target: &Target) -> Result<(), Fault> {
+        self.lifecycle_check(state, target, false)
+    }
+
+    fn lifecycle_check(&self, state: &State, target: &Target, retiring: bool) -> Result<(), Fault> {
         state.check(target)?;
         let parent = state.tree.parent(target)?;
         let lease = self.store.home_lease(&target.home_id).ok_or_else(|| {
@@ -38,10 +42,8 @@ impl Host {
                 .values()
                 .any(|r| r.conversation_id == target.conversation_id)
             || chat.has_pending_effects()
-            || matches!(
-                state.tree.state(target)?,
-                "retired" | "cancelled" | "blocked"
-            )
+            || matches!(state.tree.state(target)?, "retired" | "blocked")
+            || (!retiring && state.tree.state(target)? == "cancelled")
         {
             return Err(Fault(
                 "blocked",
@@ -82,6 +84,30 @@ impl Host {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn retire(&self, state: &mut State, target: &Target) -> Result<String, Fault> {
+        self.lifecycle_check(state, target, true)?;
+        if state.attachments.has_drafts(target)? {
+            return Err(Fault(
+                "blocked",
+                "Resolve draft attachments before retiring.".into(),
+            ));
+        }
+        if let Some(parent) = state.tree.parent(target)?
+            && matches!(state.tree.state(parent)?, "idle" | "blocked")
+            && state.ledger.recorded_by_assignment(parent)
+            && state.tree.delivered(target)?
+        {
+            return Err(Fault(
+                "blocked",
+                "Resolve pending coordinator evidence before retiring this child.".into(),
+            ));
+        }
+        state.tree.retire(target)?;
+        state.chat(target)?.agent.archived = true;
+        self.store.verify()?;
+        Ok(state.projects.retire(target)?)
     }
 
     pub(super) fn lifecycle(

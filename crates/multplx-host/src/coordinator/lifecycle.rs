@@ -257,6 +257,24 @@ impl Tree {
         {
             return Err("unfinished assignment, delivery, reply or execution".into());
         }
+        if matches!(node.phase, Phase::Delivered(_))
+            && self
+                .parent(target)?
+                .is_some_and(|parent| self.completion(parent).is_ok_and(|id| id.is_some()))
+        {
+            return Err("The coordinator result includes this child. Resolve or retire the coordinator first.".into());
+        }
+        if self.nodes.values().any(|other| {
+            !matches!(other.phase, Phase::Cancelled | Phase::Retired)
+                && other
+                    .dependencies
+                    .iter()
+                    .any(|edge| same_assignment(edge, target))
+        }) {
+            return Err(
+                "Another assignment depends on this result. Resolve or retire it first.".into(),
+            );
+        }
         self.children_settled(target)?;
         self.relay(
             target,

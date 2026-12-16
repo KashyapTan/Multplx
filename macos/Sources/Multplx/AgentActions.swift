@@ -105,7 +105,7 @@ enum AgentAction: String, CaseIterable, Identifiable {
         case .cancel: "Cancel this assignment. Its history stays available."
         case .archive: "Move this entry to history. Archiving keeps the saved conversation."
         case .open: "Return this entry to the workspace without starting another turn."
-        case .retire: "End this agent’s availability for follow-ups. This action cannot be undone."
+        case .retire: "Permanently end follow-ups. Multplx moves an unchanged and unused managed checkout to a recovery folder. All files stay on disk. Find the folder in Review work. Branches and conversation history stay available."
         }
     }
 
@@ -120,7 +120,9 @@ enum AgentAction: String, CaseIterable, Identifiable {
         }
         guard agent.state != "busy" else { return [] }
         let pending = snapshot.questions.contains { $0.target == target && $0.status == "pending" }
-        let child = snapshot.agents.contains { $0.parentID == target.conversationID && $0.state != "retired" }
+        let child = snapshot.agents.contains {
+            $0.parentID == target.conversationID && !["completed", "cancelled", "retired"].contains($0.state)
+        }
         var actions = [Self]()
         if agent.canResumeQueue && !pending { actions.append(.resume) }
         guard !pending else { return actions }

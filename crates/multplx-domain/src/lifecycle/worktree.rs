@@ -2,6 +2,8 @@
 //! independent homes cannot issue competing leases for the same repository.
 //! A durable reservation precedes Git; filesystem locks never span Git work.
 
+mod retirement;
+
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::MetadataExt;
@@ -29,6 +31,8 @@ pub enum State {
     Disposed,
     Removing,
     Removed,
+    Archiving,
+    Archived,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
@@ -610,7 +614,7 @@ impl Store {
             self.verify_worktree(&allocation, false).err()
         };
         Ok(Observation {
-            path: PathBuf::from(&allocation.binding.path),
+            path: self.observed_path(&allocation),
             allocation: Some(allocation),
             error,
         })
@@ -643,14 +647,15 @@ impl Store {
                 .unwrap_or_default();
             match self.inspect(id) {
                 Ok(allocation) => {
-                    known.insert(PathBuf::from(&allocation.binding.path));
+                    let checked = self.observed_path(&allocation);
+                    known.insert(checked.clone());
                     let error = if allocation.state == State::Removed {
                         None
                     } else {
                         self.verify_worktree(&allocation, false).err()
                     };
                     result.push(Observation {
-                        path: PathBuf::from(&allocation.binding.path),
+                        path: checked,
                         allocation: Some(allocation),
                         error,
                     });
@@ -699,7 +704,8 @@ impl Store {
     }
 
     fn verify_worktree(&self, allocation: &Allocation, base: bool) -> Result<()> {
-        let path = Path::new(&allocation.binding.path);
+        let checked = self.observed_path(allocation);
+        let path = checked.as_path();
         let metadata =
             fs::symlink_metadata(path).map_err(|e| format!("allocation path unavailable: {e}"))?;
         if metadata.file_type().is_symlink() || !metadata.is_dir() {
@@ -1164,6 +1170,9 @@ impl Store {
         }
         let _operation = self.operation()?;
         let mut current = self.token(token)?;
+        if matches!(current.state, State::Archiving | State::Archived) {
+            return Err("allocation is reserved for native recovery".into());
+        }
         if matches!(current.state, State::Removed | State::Removing) {
             return Err("allocation is already removing or removed".into());
         }
@@ -1243,7 +1252,7 @@ impl Store {
         if current.state == State::Removed {
             return Ok(current);
         }
-        if !matches!(current.state, State::Disposed | State::Removing) {
+        if token.persistent || !matches!(current.state, State::Disposed | State::Removing) {
             return Err("prune requires an explicitly disposed allocation".into());
         }
         let path = Path::new(&current.binding.path);
@@ -1552,6 +1561,104 @@ mod tests {
             attempt_id: id,
             persistent: false,
         }
+    }
+
+    #[test]
+    fn native_archive_preserves_a_late_ignored_write_and_replays_after_git_moves() {
+        let (_tmp, home, project) = fixture();
+        let git = Git::isolated(Path::new("/usr/bin/git"), None).unwrap();
+        let store = Store::with_git(&project, git.clone()).unwrap();
+        let allocation = store
+            .acquire(
+                &Acquire {
+                    persistent: true,
+                    ..request(&home, &project, "archive")
+                },
+                None,
+            )
+            .unwrap();
+        let path = Path::new(&allocation.binding.path);
+        let branch = "multplx/archive";
+        git.run(path, &["switch", "-c", branch]).unwrap();
+        git.run(
+            &project.canonical_path,
+            &["worktree", "lock", &allocation.binding.path],
+        )
+        .unwrap();
+        assert!(store.retire_unchanged(&allocation, &home, branch).is_err());
+        assert_eq!(
+            store.inspect(&allocation.binding.allocation_id).unwrap(),
+            allocation
+        );
+        git.run(
+            &project.canonical_path,
+            &["worktree", "unlock", &allocation.binding.path],
+        )
+        .unwrap();
+        // A foreign destination created after validation must remain in place.
+        let destination = store
+            .paths
+            .with_extension("recovery")
+            .join(&allocation.binding.allocation_id);
+        assert!(
+            store
+                .archive(
+                    &allocation,
+                    &home,
+                    branch,
+                    || {
+                        fs::create_dir(&destination).unwrap();
+                        fs::write(destination.join("keep"), b"foreign").unwrap();
+                    },
+                    None
+                )
+                .is_err()
+        );
+        assert!(path.is_dir());
+        assert!(store.retire_unchanged(&allocation, &home, branch).is_err());
+        assert_eq!(fs::read(destination.join("keep")).unwrap(), b"foreign");
+        fs::rename(&destination, destination.with_extension("preserved")).unwrap();
+        let err = store
+            .archive(
+                &allocation,
+                &home,
+                branch,
+                || {
+                    // After the LAST safety check, write and close a real ignored file.
+                    fs::create_dir(path.join("cache")).unwrap();
+                    fs::write(path.join("cache/only-copy"), b"late edit").unwrap();
+                },
+                Some(Fault::AfterGit),
+            )
+            .unwrap_err();
+        assert!(err.contains("injected"), "{err}");
+        assert!(!path.exists());
+        drop(store);
+        let store = Store::with_git(&project, git.clone()).unwrap();
+        let archived = store.retire_unchanged(&allocation, &home, branch).unwrap();
+        assert_eq!(archived.state, State::Archived);
+        assert_eq!(archived.binding, allocation.binding);
+        let observed = store.observe(&allocation.binding).unwrap();
+        assert!(observed.error.is_none());
+        assert_eq!(
+            fs::read(observed.path.join("cache/only-copy")).unwrap(),
+            b"late edit"
+        );
+        assert_eq!(
+            git.run(&observed.path, &["branch", "--show-current"])
+                .unwrap(),
+            branch
+        );
+        assert_eq!(
+            store.retire_unchanged(&allocation, &home, branch).unwrap(),
+            archived
+        );
+        assert!(store.prune(&allocation.binding, true, None).is_err());
+        assert!(store.retain(&allocation.binding, "reopen").is_err());
+        assert_eq!(
+            fs::read(observed.path.join("cache/only-copy")).unwrap(),
+            b"late edit"
+        );
     }
 
     #[test]

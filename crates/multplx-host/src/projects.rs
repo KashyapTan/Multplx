@@ -1,6 +1,8 @@
 //! Exact checkout selection, persistent project reservations and worktree review.
 //! The host authenticates the live target. Only the stable assignment survives a
 //! host restart or a new turn. Every Git effect uses the same domain owner.
+pub(crate) mod review;
+
 use crate::protocol::{BatchItem, Command, Project, ProjectGroup, Target};
 use multplx_domain::{
     lifecycle::worktree::{Acquire, Allocation, Git, State, Store},
@@ -37,6 +39,8 @@ struct Assignment {
     attempt_id: String,
     generation: u64,
     reservation: Option<Box<Reservation>>,
+    #[serde(default)]
+    retired: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +54,8 @@ struct Reservation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     handoff: Option<String>,
     source: ProjectBinding,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review: Option<review::ReviewPin>,
     allocation: Option<Allocation>,
 }
 
@@ -570,6 +576,7 @@ impl Projects {
                     source,
                     request: nonce()?,
                     handoff: None,
+                    review: None,
                     allocation: None,
                 }))
             } else {
@@ -583,6 +590,7 @@ impl Projects {
                     attempt_id: target.attempt_id.clone(),
                     generation: target.generation,
                     reservation,
+                    retired: false,
                 },
             );
         }
@@ -608,7 +616,11 @@ impl Projects {
         if target.task_id == "main" && target.conversation_id == "main" {
             return Ok(None);
         }
-        Ok(self.assignment(target)?.reservation.as_deref())
+        let assignment = self.assignment(target)?;
+        if assignment.retired {
+            return Err("This assignment is retired.".into());
+        }
+        Ok(assignment.reservation.as_deref())
     }
 
     /// Stage only the new binding. The old lease remains historical until
@@ -628,6 +640,7 @@ impl Projects {
         {
             return Err("Transfer requires a fresh attempt for this exact assignment.".into());
         }
+        self.reservation(old)?;
         let mut next = self.assignment(old)?.clone();
         if let Some(plan) = next.reservation.as_mut() {
             let active = plan
@@ -717,6 +730,7 @@ impl Projects {
 
     /// Merge just this worker's completed asynchronous seed into fresh host state.
     pub fn adopt(&mut self, target: &Target, prepared: &Self) -> R<()> {
+        self.reservation(target)?;
         let mut current = self.assignment(target)?.clone();
         let result = prepared.assignment(target)?;
         if let Some(plan) = current.reservation.as_mut()
@@ -765,6 +779,26 @@ impl Projects {
     /// Read-only local review. Never run repository-supplied diff drivers,
     /// text converters or shell commands. Untracked files are listed by name.
     pub fn read_work(&self, target: &Target) -> R<(String, bool)> {
+        if let Ok(assignment) = self.assignment(target)
+            && assignment.retired
+        {
+            let plan = assignment
+                .reservation
+                .as_ref()
+                .ok_or("No assigned worktree.")?;
+            let archived = plan.allocation.as_ref().ok_or("No worktree was created.")?;
+            let path = plan.recovery(archived)?;
+            return Ok((
+                format!(
+                    "{}\nBranch {}\nBase {}\n\nRetired worktree kept on disk. Reveal the recovery folder to inspect all files, including ignored files.\n{}",
+                    path.display(),
+                    plan.branch(),
+                    plan.source.starting_revision,
+                    path.display()
+                ),
+                false,
+            ));
+        }
         let checkout = self
             .checkout(target)?
             .ok_or("This agent has no assigned worktree.")?;
@@ -826,13 +860,79 @@ impl Projects {
         Ok((text, truncated))
     }
 
+    pub(crate) fn unallocated(&self, target: &Target) -> R<bool> {
+        Ok(self.reservation(target)?.is_some_and(|reservation| {
+            reservation.allocation.is_none()
+                && reservation.handoff.is_none()
+                && reservation.review.is_none()
+        }))
+    }
+
+    pub(crate) fn assigned(&self, target: &Target) -> bool {
+        matches!(self.reservation(target), Ok(Some(_)))
+    }
+
     pub fn retained(&self, target: &Target) -> bool {
-        !matches!(self.reservation(target), Ok(None))
+        if self.assignment(target).is_ok_and(|a| a.retired) {
+            return false;
+        }
+        match self.reservation(target) {
+            Ok(None) => false,
+            Ok(Some(plan)) if plan.allocation.is_none() => plan.unused().is_err(),
+            _ => true,
+        }
+    }
+
+    /// App Retire only, after the host has fenced the execution and staged
+    /// the tree transition. Keep the original assignment and recovery receipt.
+    pub(crate) fn retire(&mut self, target: &Target) -> R<String> {
+        self.reservation(target)?;
+        let assignment = self
+            .assignments
+            .get_mut(&target.conversation_id)
+            .ok_or("Unknown assignment.")?;
+        let message = match assignment.reservation.as_mut() {
+            None => "Agent retired.".to_owned(),
+            Some(plan) => {
+                if let Some(active) = &plan.allocation {
+                    if active.binding.task_id != target.task_id
+                        || active.binding.attempt_id != target.attempt_id
+                        || active.request_id != *plan.handoff.as_ref().unwrap_or(&plan.request)
+                    {
+                        return Err(
+                            "Worktree transfer or ownership unresolved. Checkout retained.".into(),
+                        );
+                    }
+                    let archived = plan.store(&git()?)?.retire_unchanged(
+                        active,
+                        &plan.root,
+                        &plan.branch(),
+                    )?;
+                    let recovery = plan.recovery(&archived)?;
+                    plan.allocation = Some(archived);
+                    format!(
+                        "Agent retired. Branch and files kept on disk at {}.",
+                        recovery.display()
+                    )
+                } else {
+                    plan.unused()?;
+                    "Agent retired. No worktree was created.".to_owned()
+                }
+            }
+        };
+        assignment.retired = true;
+        Ok(message)
     }
 
     /// A review does not dispose of a standing agent's lease, remove files,
     /// infer remote landing or transfer the assignment to another task.
     pub fn cleanup(&self, target: &Target) -> R<String> {
+        if let Some(plan) = self.reservation(target)?
+            && plan.allocation.is_none()
+        {
+            plan.unused()?;
+            return Ok("No worktree has been created. Only a project reservation exists.".into());
+        }
         let Some(checked) = self.checkout(target)? else {
             return Ok("No assigned worktree.".into());
         };
@@ -841,7 +941,7 @@ impl Projects {
         } else if checked.head != checked.base {
             "Local commits have no verified landing evidence."
         } else {
-            "No local changes found. This standing assignment still owns the lease."
+            "No local changes found. This standing assignment keeps the worktree for reuse. Retiring the agent moves the worktree to a recovery folder and keeps all files on disk."
         };
         Ok(format!(
             "Worktree retained at {}. {reason}",
@@ -851,6 +951,25 @@ impl Projects {
 }
 
 impl Reservation {
+    fn recovery(&self, archived: &Allocation) -> R<PathBuf> {
+        let observation = self.store(&git()?)?.observe(&archived.binding)?;
+        if archived.state != State::Archived
+            || observation.error.is_some()
+            || observation.allocation.as_ref() != Some(archived)
+            || archived.owner_home != self.root
+            || archived.project != self.source
+            || archived.request_id != *self.handoff.as_ref().unwrap_or(&self.request)
+        {
+            return Err("Recovery folder identity changed. Files retained.".into());
+        }
+        Ok(observation.path)
+    }
+
+    fn unused(&self) -> R<()> {
+        self.store(&git()?)?
+            .verify_unused_request(&self.root, &self.request)
+    }
+
     fn store(&self, git: &Git) -> R<Store> {
         if directory(&self.root)? != self.root_identity {
             return Err("The owning workspace was replaced. Worktree retained.".into());

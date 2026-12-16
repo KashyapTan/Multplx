@@ -75,7 +75,7 @@ for line in sys.stdin:
         reply(data=[dict(id="turn-1",status="interrupted",itemsView="full",items=[dict(type="agentMessage",id="i",text="Hello 🌱")])],nextCursor=None)
     elif method in ("thread/start","thread/resume"):
         if method=="thread/resume":
-            assert not loaded and p=={"threadId":session}
+            assert not loaded and p=={"threadId":session,"excludeTurns":True}
             loaded=True
         else: assert p["cwd"]==cwd
         reply(thread=thread(),model="fixture",modelProvider="openai",cwd=cwd,runtimeWorkspaceRoots=[cwd],instructionSources=[],
@@ -358,6 +358,9 @@ fn rejects_invalid_frames_auth_drift_and_unverified_executables() {
         let mut peer = f.launch(mode);
         let obs = peer.next();
         assert!(matches!(obs, Observation::Failure(_)));
+        if mode == "oversize" {
+            assert!(matches!(obs, Observation::Failure(Error::Oversize)));
+        }
         if mode == "account" {
             assert!(matches!(obs, Observation::Failure(Error::Auth)));
         }

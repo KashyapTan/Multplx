@@ -89,7 +89,7 @@ struct OrbitInboxDetail: View {
             // Keep the editor mounted during a refresh. Sending still requires
             // a current pin and the exact live prompt at the time of the action.
             let review = InboxReview(selection: selection, feed: feed)
-            let canRespond = available && feed.displayedQuestion(for: event) == question
+            let canRespond = available && feed.displayedQuestion(for: event) == question && feed.matchesPinnedRecipient(event)
             if question.kind == "permission" {
                 Text(verbatim: "Request \(question.id) · Execution \(question.target.executionID)")
                     .font(.callout).textSelection(.enabled)
@@ -102,7 +102,7 @@ struct OrbitInboxDetail: View {
                     .disabled(!canRespond)
             }
             if available && !canRespond {
-                Text("This request changed. Reopen it before responding.").foregroundStyle(.secondary)
+                Text("This request or account changed. Reopen it before responding.").foregroundStyle(.secondary)
             }
         } else if available && event.status == "pending" {
             Text("This request changed. Reopen it before responding.").foregroundStyle(.secondary)

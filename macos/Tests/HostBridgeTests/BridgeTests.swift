@@ -127,8 +127,12 @@ private final class Answer<T>: @unchecked Sendable {
         ready.signal()
     }
 
-    func wait() throws -> T {
-        guard ready.wait(timeout: .now() + 5) == .success, let value else { throw BridgeFailure.interrupted }
+    func wait(_ phase: String = #function, line: Int = #line) throws -> T {
+        guard ready.wait(timeout: .now() + 5) == .success, let value else {
+            // Only the fixture operation and call site, never request or reply contents.
+            print("Bridge fixture reply timed out for \(phase) at BridgeTests.swift:\(line)")
+            throw BridgeFailure.interrupted
+        }
         return value
     }
 }
@@ -268,23 +272,23 @@ extension BridgeTests {
             guard let remote = connection.remoteObjectProxy as? HostRPC else { throw BridgeFailure.invalid }
             return (connection, remote)
         }
-        func verify(_ remote: HostRPC, _ proof: String) throws -> Bool {
+        func verify(_ remote: HostRPC, _ proof: String, line: Int = #line) throws -> Bool {
             let result = Answer<Bool>()
             remote.identify(proof) { result.send($0) }
-            return try result.wait()
+            return try result.wait("identify", line: line)
         }
         func exchange(_ remote: HostRPC, _ op: String, target: [String: Any]? = nil,
-                      cursor: UInt64? = nil, id: String = UUID().uuidString) throws -> Data? {
+                      cursor: UInt64? = nil, id: String = UUID().uuidString, line: Int = #line) throws -> Data? {
             var body: [String: Any] = ["id": id, "v": 1, "op": op]
             body["target"] = target
             body["cursor"] = cursor
             let bytes = try JSONSerialization.data(withJSONObject: body)
             let result = Answer<Data?>()
             remote.exchange(bytes) { result.send($0) }
-            return try result.wait()
+            return try result.wait(op, line: line)
         }
-        func hello(_ remote: HostRPC) throws -> (target: [String: Any], cursor: UInt64?) {
-            guard let data = try exchange(remote, "hello"),
+        func hello(_ remote: HostRPC, line: Int = #line) throws -> (target: [String: Any], cursor: UInt64?) {
+            guard let data = try exchange(remote, "hello", line: line),
                   let object = try JSONSerialization.jsonObject(with: Wire.present(data)) as? [String: Any],
                   let snapshot = object["snapshot"] as? [String: Any],
                   let agents = snapshot["agents"] as? [[String: Any]],

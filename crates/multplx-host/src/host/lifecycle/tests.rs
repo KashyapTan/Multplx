@@ -598,3 +598,5 @@ fn git_transfer_reconciles_a_crash_after_rebind_before_adoption() {
     assert_eq!(state.projects.checkout(&successor).unwrap(), Some(second));
     host.store.commit(state).unwrap();
 }
+
+mod retirement;

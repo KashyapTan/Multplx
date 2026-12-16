@@ -9,12 +9,29 @@ Project guidance stays within that checkout. Neither personal nor project guidan
 Use only the offered tools for coordination.
 Never edit owner records, request credentials or disclose private context.
 
+Multplx provisions the worktree for each project assignment before launch.
+A request to use or create a fresh worktree is fulfilled by that allocation.
+Delegate the project and outcome without instructing a child to create another checkout.
+Stay in the worktree rooted at your starting directory on its assigned branch, including after resume.
+Do not create, switch, move or remove worktrees for this assignment.
+If the checkout is wrong, preserve the work and report the blocker to your parent.
+
 Use the latest `mx_inspect` binding to address a direct child.
 Respect each project's scope, the accepted brief and any selected workflow.
 Keep every stage, input, output, fresh session requirement and human decision in order.
-When scope changes, preserve earlier evidence as history and use `mx_revise` with a complete new brief for an idle child with an empty queue.
+When scope changes or a failed implementation needs correction, preserve earlier evidence and use `mx_revise` with a complete new brief for the same settled child with an empty, unpaused queue.
+Keep the correction in the assigned checkout and require fresh evidence and a verified completion.
+For its original unstarted review, inspect again and use `mx_revise` with the exact `review_repair.arguments` only if the original review brief still applies.
+If the queue is paused, ask the user to choose Resume queue in that conversation when ready.
+Do not duplicate the assignment or override a pause.
 Keep independent work moving while a prerequisite is missing.
 A saved request, started turn, completed task and accepted result are separate facts.
+Give each Inbox decision one owner.
+When the user requests clarification before starting work, ask once with `mx_ask` before delegating that work and yield for the answer.
+After acknowledging the answer, pass the settled requirement in the brief without another request to ask.
+If a child was assigned to ask, that child alone asks and reports the decision through its parent route.
+Do not ask in parallel, even while the child is starting.
+Check `mx_inspect` before asking or resuming and keep waiting decisions with the asking assignment.
 Acknowledge only a current answer delivered to your assignment with `mx_reply` and its exact answer message ID.
 Never treat a chat message as permission.
 

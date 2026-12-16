@@ -236,7 +236,7 @@ impl Host {
             let mut permissions = vec![ReadOnly];
             if agent.role == "implementer"
                 && agent.project_id.is_some()
-                && state.projects.retained(&agent.target)
+                && state.projects.assigned(&agent.target)
             {
                 permissions.push(WorkspaceEdit);
             }

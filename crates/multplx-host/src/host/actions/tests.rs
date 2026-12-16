@@ -43,7 +43,7 @@ fn start(host: &mut Host, mut target: Target) -> Target {
     let Some(QueueEffect::Start { turn_id, .. }) = chat.queue.release().unwrap() else {
         panic!()
     };
-    let provider_turn_id = format!("turn-{}", target.task_id);
+    let provider_turn_id = format!("turn-{turn_id}");
     chat.queue
         .observe(
             &turn_id,
@@ -54,7 +54,7 @@ fn start(host: &mut Host, mut target: Target) -> Target {
         .unwrap();
     target.turn_id = Some(provider_turn_id);
     target.session_id = Some(format!("session-{}", target.task_id));
-    target.execution_id = format!("execution-{}", target.task_id);
+    target.execution_id = format!("execution-{turn_id}");
     chat.agent.target = target.clone();
     chat.execution = Some(provider::Dispatch {
         submitted: true,
@@ -139,9 +139,13 @@ fn schedule_is_atomic_and_waits_for_current_verified_completion() {
     assert!(host.store.state().tree.children(&main).unwrap().is_empty());
 
     args["items"][1]["depends_on"] = json!([]);
-    assert_eq!(
-        replay(&mut host, &main, "batch", "mx_delegate", args),
-        json!({"tasks":["review","read","other"]})
+    let receipt = replay(&mut host, &main, "batch", "mx_delegate", args);
+    assert_eq!(receipt["tasks"], json!(["review", "read", "other"]));
+    assert!(
+        receipt["clarifications"]
+            .as_str()
+            .unwrap()
+            .contains("Do not open a second question")
     );
     let state = host.store.state();
     let children = state.tree.children(&main).unwrap();
@@ -340,6 +344,13 @@ fn choices_survive_restart_and_route_one_custom_answer_to_the_asking_assignment(
     let args = json!({"text":"Which date?","choices":["Monday","Tuesday"]});
     let receipt = replay(&mut host, &worker, "ask", "mx_ask", args);
     assert_eq!(receipt["status"], "pending");
+    assert_eq!(receipt["answer_route"], "self");
+    let waiting = call(&mut host, &main, "inspect", "mx_inspect", json!({}));
+    let question = &waiting["questions"][0];
+    assert_eq!(question["id"], receipt["question_id"]);
+    assert_eq!(question["task"], worker.task_id);
+    assert_eq!(question["answer_route"], "descendant");
+    assert_eq!(host.snapshot().questions.len(), 1);
     assert!(matches!(
         host.call(
             &worker,
@@ -506,3 +517,8 @@ fn recent_outcomes_are_explicit_only_and_never_promote_unsettled_evidence() {
     assert_eq!(extra, &open["recent_outcomes"]);
     assert!(host.store.state().chats[MAIN].queue.items().is_empty());
 }
+
+#[path = "tests/review.rs"]
+mod review;
+#[path = "review_tests.rs"]
+mod review_tests;
