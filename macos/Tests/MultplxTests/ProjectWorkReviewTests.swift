@@ -5,6 +5,9 @@ import Testing
 private actor ProjectReviewPeer: NativeHostTransport {
     enum Mode { case normal, wrongArtifact, invalidPath, retired }
     private var mode: Mode = .normal
+    private var directory: String
+    init(directory: String) { self.directory = directory }
+    func setDirectory(_ path: String) { directory = path }
     private var turn: String?
     private var change: (@Sendable () async -> Void)?
     private(set) var actions: [String] = []
@@ -53,7 +56,7 @@ private actor ProjectReviewPeer: NativeHostTransport {
                 turn = "second"
                 await change()
             }
-            let path = mode == .invalidPath ? "../unverified" : "/fixture/work tree"
+            let path = mode == .invalidPath ? "../unverified" : directory
             return try frame("artifact", [
                 "evidence_id": mode == .wrongArtifact ? "other" : "work",
                 "text": "\(path)\nBranch local\nBase abc\nHEAD def\n\nWorking tree\n\nTracked changes from base\n+Hello",
@@ -67,14 +70,25 @@ private actor ProjectReviewPeer: NativeHostTransport {
 }
 
 @MainActor struct ProjectWorkReviewTests {
+    // A real, existing checkout exercises macOS's /private/tmp presentation alias.
+    private let folder = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+        .appending(path: "multplx-review-" + UUID().uuidString + " work tree", directoryHint: .isDirectory)
+
+    private func fixture() throws -> ProjectReviewPeer {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        return ProjectReviewPeer(directory: folder.path)
+    }
+
     @Test func exposesOnlyVerifiedWorkAndReviewsWithoutDeleting() async throws {
-        let peer = ProjectReviewPeer()
+        let peer = try fixture()
+        defer { try? FileManager.default.removeItem(at: folder) }
         let host = NativeHostStore(home: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString),
                                    transport: peer)
         await host.refresh()
         let target = try #require(host.snapshot?.agents.first?.target)
         let work = try await ProjectWorkSnapshot.read(target, host: host)
-        #expect(work.directory.path == "/fixture/work tree")
+        #expect(work.directory.path == folder.path)
         #expect(work.summary.hasPrefix("Branch local"))
         #expect(work.summary.hasSuffix("+Hello"))
         #expect(work.truncated)
@@ -88,21 +102,48 @@ private actor ProjectReviewPeer: NativeHostTransport {
         }
     }
 
+    @Test func onlyCanonicalExistingWorkDirectoriesAreAccepted() async throws {
+        let peer = try fixture()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let host = NativeHostStore(home: folder.appending(path: "Workspace"), transport: peer)
+        await host.refresh()
+        let target = try #require(host.snapshot?.agents.first?.target)
+        let checkout = folder.appending(path: ".multplx-worktrees-abc/" + String(repeating: "1", count: 64))
+        try FileManager.default.createDirectory(at: checkout, withIntermediateDirectories: true)
+        let link = folder.appending(path: "alias")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: checkout)
+        let file = checkout.appending(path: "tracked")
+        try Data("work".utf8).write(to: file)
+        for path in [checkout.path + "/.", checkout.path + "/..", link.path, file.path,
+                     checkout.path + "/missing", checkout.path + "\0suffix"] {
+            await peer.setDirectory(path)
+            await #expect(throws: NativeHostError.invalidFrame) {
+                try await ProjectWorkSnapshot.read(target, host: host)
+            }
+        }
+        await peer.setDirectory(checkout.path)
+        let read = try await ProjectWorkSnapshot.read(target, host: host)
+        #expect(read.directory.path == checkout.path)
+        #expect(read.summary.hasSuffix("+Hello"))
+    }
+
     @Test func retiredRecoveryIsReadOnly() async throws {
-        let peer = ProjectReviewPeer()
+        let peer = try fixture()
+        defer { try? FileManager.default.removeItem(at: folder) }
         await peer.respond(.retired)
         let host = NativeHostStore(home: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString),
                                    transport: peer)
         await host.refresh()
         let target = try #require(host.snapshot?.agents.first?.target)
         let work = try await ProjectWorkSnapshot.read(target, host: host)
-        #expect(work.directory.path == "/fixture/work tree")
+        #expect(work.directory.path == folder.path)
         #expect(!ProjectWorkSnapshot.canReviewCleanup(target, host: host))
         #expect(await peer.actions == ["read_work"])
     }
 
     @Test func changingTurnFencesReadResultAndCleanupRequest() async throws {
-        let peer = ProjectReviewPeer()
+        let peer = try fixture()
+        defer { try? FileManager.default.removeItem(at: folder) }
         let host = NativeHostStore(home: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString),
                                    transport: peer)
         await host.refresh()
