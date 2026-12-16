@@ -1,6 +1,7 @@
 # Your first task in Multplx for Mac
 
 Start on **Home** and tell Multplx what you'd like to get done.
+The graph shows the team, and the composer at the bottom addresses the orchestrator.
 Your main agent, the **Orchestrator**, assigns work to other agents and brings their results back to you.
 You can try it without a project or any terminal setup.
 
@@ -27,6 +28,7 @@ Try this in the message box at the bottom of Home.
 > Compare the trade-offs and give me a short recommendation.
 
 Choose **Send** and watch the graph as agents join the work.
+Select an agent to inspect its assignment or open its conversation.
 Home shows recent replies.
 Press **⌘1** there for the full conversation.
 
@@ -63,36 +65,10 @@ Use **Check delivery** when offered.
 Review saved messages before choosing **Resume queue**.
 If a worker can't receive replies, ask the orchestrator about the existing task.
 
-## Set up Home widgets
-
-**Tasks** starts at the bottom left. To add a widget, open **Workspace settings → Widgets** and turn it on.
-Widgets use recorded activity or local data. Turning one on never starts an agent or sends a message.
-
-Drag the title to move a widget and any corner to resize it. Use the chevron for a one-line summary or the diagonal arrows for a larger view.
-Hover over a control for its name. With the title focused, use the arrow keys to move, **Shift** and arrows to resize, or **Option** and a horizontal arrow to change sides.
-Return to **Widgets** to show a hidden widget or reset the layout.
-
-- **Questions** lets you select questions and send the same answer to each. Check every recipient first. Use **Inbox → Approvals** for tool requests.
-- **Review Groups** can alert you when all selected results are delivered. Enable alerts in **Workspace settings → Notifications**. The original results stay in Inbox.
-- **Git & Pull Requests** uses your selected checkout. Connect [GitHub](mac-app.md#workspace-settings) separately for pull requests.
-- **Notes** saves one page locally. **Copy Tray** saves only the text or images you paste into it. Neither sends content to agents.
-- **Calendar** needs Full Access from macOS to read events. Choose the calendars to show. Multplx doesn't edit them.
-
-### Use Stay Awake
-
-Set a duration, then choose **Start** to prevent idle sleep. Select the closed laptop to request closed-lid mode for that duration or the remaining time.
-This needs administrator approval and affects the whole Mac. It can block manual Sleep and use extra battery.
-Lid behavior varies by Mac. Keep it ventilated and out of bags.
-
-Choose the open laptop to restore normal lid behavior and keep the timer running. Choose **Stop**, hide the widget or turn it off to end the timer.
-An interruption can leave sleep disabled across restarts. If a red **!** appears, click it or open **Workspace settings → Widgets**, even if the widget is hidden.
-Check whether another app needs to prevent sleep before choosing **Open lid** to restore sleep for the whole Mac.
-
 ## Before you leave
 
-Check the changes, tests and any remaining questions.
-If you have a pull request, the final merge is yours.
+Check the changes, tests and remaining questions.
+Leave the final merge to a human reviewer.
 Keep Multplx running during active work unless **Workspace settings → Workspace** confirms that background work is on.
 
-Explore **Browser** and **Terminal** on Home or visit [Workspace settings](mac-app.md#workspace-settings) for skills, usage and other tools.
-For an interrupted session, see [updates and recovery](mac-app.md#updates-and-recovery).
+See [Multplx for Mac](mac-app.md) for [Home widgets](mac-app.md#home-widgets), account options and recovery.
