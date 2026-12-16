@@ -5,7 +5,7 @@ use crate::tools::{McpEvent, mcp_result};
 pub(super) struct Tool {
     pub name: String,
     input: Value,
-    approved: bool,
+    decision: Option<bool>,
     called: bool,
 }
 
@@ -81,14 +81,17 @@ impl Adapter {
         match r["subtype"].as_str() {
             Some("can_use_tool") if can_call => {
                 let tool_id = token(&r["tool_use_id"])?;
-                let tool = self.tools.get(tool_id).ok_or(Error::Stale)?;
-                if tool.approved
-                    || self.pending.values().any(|p| p == tool_id)
+                let tool = self.tools.get_mut(tool_id).ok_or(Error::Stale)?;
+                if tool.decision.is_some()
+                    || tool.called
                     || tool.name != r["tool_name"]
                     || tool.input != r["input"]
                 {
                     return Err(Error::Policy);
                 }
+                // A real prompt always supersedes native permission. Pending,
+                // cancelled, oversized or declined prompts cannot authorize MCP.
+                tool.decision = Some(false);
                 // Do not show a truncated operation and then approve the hidden remainder.
                 let summary = format!("Allow {} once?\n{}", tool.name, tool.input);
                 if summary.len() > 8192 {
@@ -122,8 +125,9 @@ impl Adapter {
                         args,
                     } if can_call => {
                         let tool_id = token(&msg["params"]["_meta"]["claudecode/toolUseId"])?;
+                        let full_access = self.full_access();
                         let tool = self.tools.get_mut(tool_id).ok_or(Error::Stale)?;
-                        if !tool.approved
+                        if !tool.decision.unwrap_or(full_access)
                             || tool.called
                             || tool.input != args
                             || tool.name != format!("mcp__multplx__{name}")
@@ -151,7 +155,7 @@ impl Adapter {
         }
         let key = self.pending.remove(&id).ok_or(Error::Stale)?;
         let tool = self.tools.get_mut(&key).ok_or(Error::Stale)?;
-        tool.approved = allow;
+        tool.decision = Some(allow);
         let body = if allow {
             json!({"behavior":"allow","updatedInput":tool.input})
         } else {
@@ -180,7 +184,7 @@ impl Adapter {
             Tool {
                 name: name.into(),
                 input: input.clone(),
-                approved: false,
+                decision: None,
                 called: false,
             },
         );

@@ -108,6 +108,12 @@ fn main() {
     } else {
         "agent"
     };
+    let full_access = args[1..] == ["--sandbox", "disabled", "--force", "acp"];
+    assert!(
+        full_access
+            || args[1..] == ["--sandbox", "enabled", "--mode", "ask", "acp"]
+            || args[1..] == ["--sandbox", "enabled", "acp"]
+    );
     let mut bridge = None;
     while let Some(v) = read() {
         let id = &v["id"];
@@ -180,6 +186,7 @@ fn main() {
                 let text = p["prompt"].as_array().unwrap().last().unwrap()["text"]
                     .as_str()
                     .unwrap();
+                trace.record("full_access", json!(full_access));
                 trace.record("input", json!(text));
                 update(
                     &trace,

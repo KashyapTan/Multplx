@@ -54,6 +54,7 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
     let readOnly: Bool
     let observedAtMs: UInt64
     @NativeList var agents: [NativeAgent] = []
+    @NativeList var modelRequests: [NativeModelRequest] = []
     @NativeList var questions: [NativeQuestion] = []
     @NativeList var evidence: [NativeEvidence] = []
     @NativeList var providers: [NativeProviderInfo] = []
@@ -65,6 +66,7 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
         case ownerID = "owner_id", homeID = "home_id", cursor, service
         case readOnly = "read_only", observedAtMs = "observed_at_ms"
         case agents, questions, evidence, providers, projects, groups
+        case modelRequests = "model_requests"
         case inboxCounts = "inbox_counts"
     }
 
@@ -73,6 +75,8 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
     func validate() throws {
         guard !ownerID.isEmpty, !homeID.isEmpty,
               Set(agents.map(\.target.conversationID)).count == agents.count,
+              Set(modelRequests.map(\.id)).count == modelRequests.count,
+              modelRequests.allSatisfy(\.isWellFormed),
               Set(providers.map(\.id)).count == providers.count,
               agents.filter({ $0.target.taskID == "main" }).count <= 1,
               agents.allSatisfy({ !$0.target.ownerID.isEmpty && !$0.target.homeID.isEmpty
@@ -113,6 +117,12 @@ struct NativePreferences: Codable, Equatable, Sendable {
     let revision: UInt64
     var reason: String?
     var providers: [String]?
+    var canReduceAccess: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case model, effort, permission, permissions, editable, revision, reason, providers
+        case canReduceAccess = "can_reduce_access"
+    }
 }
 
 struct NativeQueueItem: Codable, Equatable, Sendable, Identifiable {
@@ -325,7 +335,7 @@ extension NativeHostSnapshot {
     // An uncertain message may be isolated history. Missing proof is not idle.
     var permitsIdleTransition: Bool {
         let idle = ["idle", "interrupted", "failed", "completed", "cancelled", "unavailable", "retired"]
-        guard agents.allSatisfy({ agent in
+        guard modelRequests.isEmpty, agents.allSatisfy({ agent in
             agent.hasPendingEffects == false && agent.target.turnID == nil && agent.queue.isEmpty
                 && idle.contains(agent.state)
         }), providers.allSatisfy({ $0.connectID == nil && $0.state != "connecting" }) else { return false }

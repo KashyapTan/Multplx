@@ -71,7 +71,11 @@ fn opened(mut c: Config) -> Adapter {
     c.probe = false;
     let mut a = signed(&c);
     a.handle(Input::Open).unwrap();
-    let out = frame(&mut a, reply("init", init())).unwrap();
+    let mut info = init();
+    if c.full_access && !c.verify_checkpoint {
+        info["current_permission_mode"] = json!("bypassPermissions");
+    }
+    let out = frame(&mut a, reply("init", info)).unwrap();
     assert!(matches!(out.last(),Some(Output::Send(r)) if r["request"]["subtype"]=="get_settings"));
     a
 }
@@ -95,7 +99,10 @@ fn usage() -> Value {
     json!({"subscription_type":"max","rate_limits_available":true,"rate_limits":{"extra_usage":{"is_enabled":false}},"behaviors":null})
 }
 fn qualify(a: &mut Adapter, probe: bool) -> Vec<Output> {
-    let check = frame(a, reply("settings", settings(probe))).unwrap();
+    qualify_settings(a, settings(probe))
+}
+fn qualify_settings(a: &mut Adapter, config: Value) -> Vec<Output> {
+    let check = frame(a, reply("settings", config)).unwrap();
     assert!(matches!(&check[..],[Output::Send(r)] if r["request"]["subtype"]=="get_hooks_listing"));
     let next = frame(a, reply("hooks", hooks())).unwrap();
     assert!(
@@ -758,13 +765,18 @@ fn mcp_uses_approved_provider_call_and_preserves_separate_rpc_ids() {
     ] {
         c.role = role.into();
         c.tools = multplx_host::tools::schemas(role);
-        approved_call(c.clone(), name, args);
+        approved_call(c.clone(), name, args, Some(true));
     }
 }
 
-fn approved_call(c: Config, name: &str, args: Value) {
+fn approved_call(c: Config, name: &str, args: Value, explicit: Option<bool>) {
     let full = format!("mcp__multplx__{name}");
-    let mut a = opened(c);
+    let mode = if c.full_access {
+        "bypassPermissions"
+    } else {
+        "default"
+    };
+    let mut a = opened(c.clone());
     let rpc = |key: &str, message: Value| json!({"type":"control_request","request_id":key,"request":{"subtype":"mcp_message","server_name":"multplx","message":message}});
     frame(&mut a,rpc("hello",json!({"id":0,"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":"2025-11-25"}}))).unwrap();
     frame(
@@ -775,14 +787,18 @@ fn approved_call(c: Config, name: &str, args: Value) {
         ),
     )
     .unwrap();
-    qualify(&mut a, false);
+    if c.full_access {
+        qualify_settings(&mut a, full_settings());
+    } else {
+        qualify(&mut a, false);
+    }
     let Output::Send(input) = a.handle(start()).unwrap().remove(0) else {
         panic!()
     };
     let turn = input["uuid"].as_str().unwrap();
     frame(&mut a, lifecycle(turn, "started")).unwrap();
     frame(&mut a,json!({"type":"system","subtype":"init","model":MODEL,"cwd":"/example",
-        "permissionMode":"default","tools":[full],
+        "permissionMode":mode,"tools":[full],
         "mcp_servers":[{"name":"multplx","source":"sdk","status":"connected"}],"claude_code_version":"2.1.332",
         "capabilities":["interrupt_receipt_v1","msg_lifecycle_v1"]})).unwrap();
     frame(
@@ -792,21 +808,40 @@ fn approved_call(c: Config, name: &str, args: Value) {
     )
     .unwrap();
     let call = json!({"id":2,"jsonrpc":"2.0","method":"tools/call","params":{"name":name,"arguments":args,"_meta":{"claudecode/toolUseId":"tool_1"}}});
-    assert_eq!(
-        frame(&mut a, rpc("unapproved", call.clone())),
-        Err(Error::Policy)
-    );
-    frame(
+    if !c.full_access {
+        assert_eq!(
+            frame(&mut a, rpc("unapproved", call.clone())),
+            Err(Error::Policy)
+        );
+    }
+    if let Some(allow) = explicit {
+        let request = frame(
         &mut a,
         json!({"type":"control_request","request_id":"approve","request":{"subtype":"can_use_tool",
         "tool_name":full,"tool_use_id":"tool_1","input":args}}),
     )
     .unwrap();
-    a.handle(Input::Decide {
-        id: "approve".into(),
-        allow: true,
-    })
-    .unwrap();
+        assert!(matches!(
+            &request[..],
+            [Output::Event(Event::Permission { .. })]
+        ));
+        assert_eq!(
+            frame(&mut a, rpc("pending", call.clone())),
+            Err(Error::Policy)
+        );
+        a.handle(Input::Decide {
+            id: "approve".into(),
+            allow,
+        })
+        .unwrap();
+        if !allow {
+            assert_eq!(
+                frame(&mut a, rpc("declined", call.clone())),
+                Err(Error::Policy)
+            );
+            return;
+        }
+    }
     let out = frame(&mut a, rpc("rpc-request", call.clone())).unwrap();
     assert_eq!(
         out,
@@ -1112,4 +1147,117 @@ fn personal_subscription_must_match_at_status_initialize_and_usage() {
         )))));
         assert!(matches!(out.last(), Some(Output::Event(Event::Probed))));
     }
+}
+
+fn full_settings() -> Value {
+    let effective = json!({"permissions":{"ask":[], "blockReadsOutsideWorkingDirectories":false,
+        "blockWritesOutsideWorkingDirectories":false},"disableAllHooks":true,
+        "autoMemoryEnabled":false,"disableClaudeAiConnectors":true});
+    json!({"applied":{"model":MODEL,"effort":"high","outsideFileToolReadsBlocked":false,
+        "outsideFileToolWritesBlocked":false},"effective":effective,
+        "sources":[{"source":"flagSettings","settings":effective}]})
+}
+
+#[test]
+fn full_access_keeps_role_tools_and_real_questions_and_never_overrules_a_decline() {
+    let c = Config {
+        full_access: true,
+        role: "reviewer".into(),
+        tools: multplx_host::tools::schemas("reviewer"),
+        ..config()
+    };
+    for decision in [None, Some(false), Some(true)] {
+        approved_call(
+            c.clone(),
+            "mx_ask",
+            json!({"text":"Which version?"}),
+            decision,
+        );
+    }
+}
+
+#[test]
+fn full_access_verifies_actual_mode_settings_and_status_even_during_compaction() {
+    let c = Config {
+        full_access: true,
+        ..config()
+    };
+    for resume in [None, c.resume.clone()] {
+        let adapter = new(&Config {
+            resume,
+            ..c.clone()
+        })
+        .unwrap();
+        let args = adapter.args();
+        let value = |key: &str| args.windows(2).find(|p| p[0] == key).unwrap()[1].as_str();
+        assert_eq!(value("--permission-mode"), "bypassPermissions");
+        assert_eq!(value("--permission-prompt-tool"), "stdio");
+        assert_eq!(value("--tools"), "Read,Glob,Grep,Edit,Write,Bash");
+        assert_eq!(
+            serde_json::from_str::<Value>(value("--settings")).unwrap(),
+            full_settings()["effective"]
+        );
+        assert!(
+            !adapter
+                .status_args()
+                .unwrap()
+                .iter()
+                .any(|s| s.contains("bypass"))
+        );
+    }
+    assert!(matches!(
+        new(&Config {
+            probe: true,
+            resume: None,
+            ..c.clone()
+        }),
+        Err(Error::Policy)
+    ));
+    let mut a = signed(&c);
+    a.handle(Input::Open).unwrap();
+    assert_eq!(frame(&mut a, reply("init", init())), Err(Error::Policy));
+    assert_eq!(
+        frame(&mut opened(c.clone()), reply("settings", settings(false))),
+        Err(Error::Policy)
+    );
+    let mut managed = full_settings();
+    managed["sources"][0] = json!({"source":"policySettings","settings":{"permissions":{"disableBypassPermissionsMode":"disable"}}});
+    assert_eq!(
+        frame(&mut opened(c.clone()), reply("settings", managed)),
+        Err(Error::Policy)
+    );
+    let mut a = opened(c);
+    qualify_settings(&mut a, full_settings());
+    assert_eq!(
+        frame(
+            &mut a,
+            json!({"type":"system","subtype":"status","status":"compacting","permissionMode":"default"})
+        ),
+        Err(Error::Policy)
+    );
+    assert_eq!(
+        frame(
+            &mut ready(),
+            json!({"type":"system","subtype":"status","status":"compacting","permissionMode":"bypassPermissions"})
+        ),
+        Err(Error::Policy)
+    );
+}
+
+#[test]
+fn full_checkpoint_reopens_without_tools_or_permission_to_start() {
+    let c = Config {
+        full_access: true,
+        verify_checkpoint: true,
+        ..config()
+    };
+    let mut a = opened(c);
+    let args = a.args();
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["--permission-mode", "default"])
+    );
+    assert!(args.windows(2).any(|pair| pair == ["--tools", ""]));
+    qualify_settings(&mut a, settings(true));
+    assert_eq!(a.handle(start()), Err(Error::Policy));
 }

@@ -139,6 +139,16 @@ impl ActiveTurn {
         !self.stopping && self.permission_denied && self.terminal == Some(Outcome::Interrupted)
     }
 
+    pub(crate) fn completed_cleanly(&self) -> bool {
+        self.terminal == Some(Outcome::Completed)
+            && !self.stopping
+            && !self.permission_denied
+            && !self.owner_lost
+            && !self.conflict
+            && self.uncertain.is_none()
+            && self.blocked.is_none()
+    }
+
     fn interrupt(&mut self) -> Option<QueueEffect> {
         if !self.stopping
             || self.interrupt_issued
@@ -305,6 +315,26 @@ impl QueueState {
         if !self.paused() && (self.active.is_some() || !self.pending.is_empty()) {
             self.pause(false, "Queue paused after restart");
         }
+    }
+
+    /// Consume only untouched internal notices. Keep both dedupe indexes,
+    /// even after removal. A released and restored ticket has revision > 1.
+    pub(crate) fn retire_notices(&mut self, notices: &BTreeSet<String>, routed: &BTreeSet<String>) {
+        if self.paused() || self.active.is_some() {
+            return;
+        }
+        self.pending.retain(|p| {
+            let id = &p.message.id;
+            !(p.revision == 1
+                && p.mode == Mode::Queue
+                && !p.held
+                && p.replaces.is_none()
+                && p.message.attachments.is_empty()
+                && notices.contains(id)
+                && routed.contains(id)
+                && self.message_ids.contains(id)
+                && self.requests.contains_key(&format!("routed:{id}")))
+        });
     }
 
     /// An assignment may close with an unsent brief, decision or notice.
@@ -765,5 +795,56 @@ mod tests {
         let saved = queue.clone();
         assert!(queue.release().is_err());
         assert_eq!(queue, saved);
+    }
+
+    #[test]
+    fn answered_notice_requires_pristine_route_and_preserves_dedupe() {
+        let ids = BTreeSet::from(["one".into()]);
+        let mut q = QueueState::new("parent");
+        q.apply("routed:one", send("completion", vec![])).unwrap();
+        let unchanged = |mut copy: QueueState| {
+            let saved = copy.clone();
+            copy.retire_notices(&ids, &ids);
+            assert_eq!(copy, saved);
+        };
+        q.retire_notices(&ids, &BTreeSet::new());
+        assert_eq!(q.pending.len(), 1);
+        let mut missing = q.clone();
+        missing.requests.clear();
+        unchanged(missing);
+        let mut held = q.clone();
+        held.apply(
+            "hold",
+            QueueCommand::Hold {
+                item_id: "one@1".into(),
+            },
+        )
+        .unwrap();
+        unchanged(held);
+        let mut stopped = q.clone();
+        stopped
+            .apply("stop", QueueCommand::Stop { turn_id: None })
+            .unwrap();
+        unchanged(stopped);
+        let mut claimed = q.clone();
+        let Some(QueueEffect::Start { turn_id, .. }) = claimed.release().unwrap() else {
+            panic!()
+        };
+        unchanged(claimed.clone());
+        claimed
+            .observe(
+                &turn_id,
+                TurnEvent::NotSubmitted {
+                    reason: "unavailable".into(),
+                },
+            )
+            .unwrap();
+        claimed.apply("resume", QueueCommand::Resume).unwrap();
+        unchanged(claimed);
+        q.retire_notices(&ids, &ids);
+        assert!(q.pending.is_empty());
+        q.apply("routed:one", send("completion", vec![])).unwrap();
+        assert!(q.pending.is_empty());
+        assert!(q.apply("new", send("completion", vec![])).is_err());
     }
 }

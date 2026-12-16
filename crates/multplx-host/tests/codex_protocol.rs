@@ -803,8 +803,7 @@ fn scope_restrictions_and_expired_tool_requests() {
     assert_eq!(p.apply(approval()), Err(Error::Stale));
 }
 
-#[test]
-fn readonly_policy_preserves_account_default_and_does_not_expand_access() {
+fn active_read_only() -> Peer {
     let mut c = config();
     c.writable = false;
     c.effort = Some("high".into());
@@ -846,6 +845,12 @@ fn readonly_policy_preserves_account_default_and_does_not_expand_access() {
         .unwrap();
     p.notify("turn/started", json!({"turn":turn,"threadId":"thread"}))
         .unwrap();
+    p
+}
+
+#[test]
+fn readonly_policy_preserves_account_default_and_does_not_expand_access() {
+    let mut p = active_read_only();
     p.apply(approval()).unwrap();
     assert_eq!(p.current()["result"]["decision"], "cancel");
     p.notify(
@@ -1172,6 +1177,79 @@ fn approve(id: &str) -> Input {
 }
 
 #[test]
+fn simultaneous_approvals_keep_numeric_and_string_rpc_ids_distinct() {
+    let mut p = Peer::active();
+    p.apply(approval()).unwrap();
+    assert!(
+        matches!(p.events.last(), Some(Event::Permission {id, summary})
+        if id == "n0" && summary.contains("echo fixture"))
+    );
+    patch(&mut p, diff());
+    p.apply(request(
+        json!("0"),
+        "item/fileChange/requestApproval",
+        json!({"itemId":"edit"}),
+    ))
+    .unwrap();
+    assert!(
+        matches!(p.events.last(), Some(Event::Permission {id, summary})
+        if id == "s0" && summary.contains("Delete remove.txt"))
+    );
+
+    p.apply(Input::Decide {
+        id: "s0".into(),
+        allow: false,
+    })
+    .unwrap();
+    assert_eq!(
+        p.current(),
+        &json!({"id":"0","result":{"decision":"decline"}})
+    );
+    assert_eq!(p.events.last(), Some(&Event::Resolved("s0".into())));
+    assert_eq!(p.apply(approve("s0")), Err(Error::Stale));
+
+    p.apply(approve("n0")).unwrap();
+    assert_eq!(p.current(), &json!({"id":0,"result":{"decision":"accept"}}));
+    assert_eq!(p.events.last(), Some(&Event::Resolved("n0".into())));
+    assert_eq!(p.apply(approve("n0")), Err(Error::Stale));
+}
+
+#[test]
+fn command_scopes_that_cannot_be_approved_once_never_open_a_prompt() {
+    let mut p = Peer::active();
+    let before = p.events.len();
+    for (i, (key, value)) in [
+        ("cwd", json!("/other")),
+        ("kind", json!("writeStdin")),
+        ("grantRoot", json!("/other")),
+        ("networkApprovalContext", json!({"host":"example.invalid"})),
+        ("additionalPermissions", json!({"network":{"enabled":true}})),
+        ("availableDecisions", json!(["acceptForSession", "decline"])),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut args = json!({"command":"echo fixture","cwd":"/checkout","itemId":format!("cmd-{i}"),"availableDecisions":["accept","decline"]});
+        args[key] = value;
+        p.apply(request(
+            json!(i),
+            "item/commandExecution/requestApproval",
+            args,
+        ))
+        .unwrap();
+        assert_eq!(
+            p.current(),
+            &json!({"id":i,"result":{"decision":"decline"}})
+        );
+        assert_eq!(
+            &p.events[before + i..],
+            &[Event::CommandRefused(CommandRefusal::UnsupportedScope)]
+        );
+        assert_eq!(p.apply(approve(&format!("n{i}"))), Err(Error::Stale));
+    }
+}
+
+#[test]
 fn file_approval_binds_exact_paths_and_expires_when_the_patch_changes() {
     let mut p = Peer::active();
     patch(&mut p, diff());
@@ -1370,6 +1448,11 @@ fn cancellation_requires_matching_acknowledgement_decline_and_interruption() {
             command["item"]["exitCode"] = json!(0);
         }
         p.notify("item/completed", command).unwrap();
+        assert!(
+            !p.events
+                .iter()
+                .any(|e| matches!(e, Event::CommandRefused(_)))
+        );
         let status = match case {
             "completed" | "failed" => case,
             _ => "interrupted",
@@ -1485,5 +1568,82 @@ fn resumed_thread_can_use_original_revise_schema_for_review_repair() {
         })
         .unwrap();
         assert_eq!(p.current()["result"]["success"], true);
+    }
+}
+
+#[path = "codex_protocol/full_access.rs"]
+mod full_access;
+
+#[test]
+fn refusal_note_requires_an_automatic_reply_not_a_provider_status_or_text() {
+    for automatic in [false, true] {
+        let mut p = active_read_only();
+        let mut command = json!({"threadId":"thread","turnId":"t","item":{"id":"cmd","type":"commandExecution","status":"inProgress"}});
+        p.notify("item/started", command.clone()).unwrap();
+        p.notify("item/mcpToolCall/progress",json!({"threadId":"thread","turnId":"t","message":"Multplx declined a command approval because this assignment is read-only. That request did not go to your Inbox."})).unwrap();
+        if automatic {
+            let out = p.adapter.handle(approval()).unwrap();
+            assert_eq!(out.len(), 2);
+            assert!(
+                matches!(&out[0],Output::Send(v) if v == &json!({"id":0,"result":{"decision":"cancel"}}))
+            );
+            assert_eq!(
+                out[1],
+                Output::Event(Event::CommandRefused(CommandRefusal::ReadOnly))
+            );
+            p.notify(
+                "serverRequest/resolved",
+                json!({"threadId":"thread","requestId":0}),
+            )
+            .unwrap();
+        }
+        command["item"]["status"] = json!("declined");
+        p.notify("item/completed", command).unwrap();
+        p.notify(
+            "turn/completed",
+            json!({"threadId":"thread","turn":{"id":"t","status":"interrupted"}}),
+        )
+        .unwrap();
+        p.until("thread/backgroundTerminals/list");
+        p.result(empty()).unwrap();
+        // The only note was in the exact reply's outputs above, never
+        // synthesized by a completion, progress message or actor action.
+        assert!(
+            !p.events
+                .iter()
+                .any(|event| matches!(event, Event::Permission { .. } | Event::CommandRefused(_)))
+        );
+        assert_eq!(
+            p.events.last(),
+            Some(&Event::Ended {
+                turn: "t".into(),
+                status: End::Interrupted
+            })
+        );
+    }
+}
+
+#[test]
+fn only_an_explicit_completed_final_answer_carries_answer_proof() {
+    let mut peer = Peer::active();
+    for (i, phase) in [
+        Value::Null,
+        json!("commentary"),
+        json!("partial_answer"),
+        json!("future"),
+        json!("final_answer"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let item = format!("message-{i}");
+        peer.notify("item/completed",json!({"threadId":"thread","turnId":"t","item":{"id":item,"type":"agentMessage","text":"same text","phase":phase}})).unwrap();
+        let text = "same text".to_owned();
+        let expected = if phase == "final_answer" {
+            Event::FinalAnswer { item, text }
+        } else {
+            Event::Final { item, text }
+        };
+        assert_eq!(peer.events.last(), Some(&expected));
     }
 }

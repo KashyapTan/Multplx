@@ -4,6 +4,8 @@
 //! together. A wire Evidence is a projection only. Never accept it as proof
 //! or read a path supplied by a model. Re-resolve projects at each gate.
 
+mod reports;
+
 use super::{Result, Tree, check_id, same_assignment};
 use crate::projects::{Checkout, Projects, review::ReviewPin};
 use crate::protocol::{Evidence, Target};
@@ -455,6 +457,43 @@ impl Ledger {
     /// Only a direct, same-project implementation edge can supply a Git
     /// snapshot. Callers verify the full dependency graph at each gate.
     pub(crate) fn review_pin(&self, tree: &Tree, reviewer: &Target) -> Result<Option<ReviewPin>> {
+        Ok(self.review_source(tree, reviewer)?.map(|(pin, _)| pin))
+    }
+
+    /// Rebuild private dependency context for every launch and resume. Keep
+    /// reported text out of the saved worktree pin and sibling read tools.
+    pub(crate) fn dependency_instructions(
+        &self,
+        tree: &Tree,
+        projects: &Projects,
+        target: &Target,
+        checkout: Option<&Checkout>,
+    ) -> Result<String> {
+        let dependencies = tree.dependencies(target)?;
+        if dependencies.is_empty() {
+            return Ok(String::new());
+        }
+        // Verify the graph once for both projections. A pinned review may
+        // also need reports from separate direct prerequisites.
+        self.verify_all(tree, projects, dependencies.clone())?;
+        let mut instructions = String::new();
+        if let Some((pin, submission)) = self.review_source(tree, target)? {
+            projects.check_review(target, Some(&pin), checkout)?;
+            instructions = pin.instructions(
+                checkout.ok_or("Review requires a verified checkout.")?,
+                &submission.checks,
+                &submission.limitations,
+            )?;
+        }
+        instructions.push_str(&self.report_instructions(tree, target, &dependencies)?);
+        Ok(instructions)
+    }
+
+    fn review_source(
+        &self,
+        tree: &Tree,
+        reviewer: &Target,
+    ) -> Result<Option<(ReviewPin, &Submission)>> {
         let Some(item) = tree.item(reviewer)?.filter(|i| i.role == "reviewer") else {
             return Ok(None);
         };
@@ -504,12 +543,24 @@ impl Ledger {
             {
                 return Err("The implementation result is stale. Inspect the current assignment before reviewing.".into());
             }
-            pin = Some(ReviewPin {
-                project: checkout.project_id.clone(),
-                base: checkout.base.clone(),
-                commit: checkout.head.clone(),
-                evidence: id.to_owned(),
-            });
+            let task = tree.task(&source)?.ok_or("Missing implementation task.")?;
+            let checks = record.submission.validate(task, Some(checkout))?;
+            if record.implementation.as_ref().is_none_or(|delivery| {
+                delivery.evidence_id != id
+                    || delivery.commit != checkout.head
+                    || delivery.checks != checks
+            }) {
+                return Err("Inconsistent implementation evidence.".into());
+            }
+            pin = Some((
+                ReviewPin {
+                    project: checkout.project_id.clone(),
+                    base: checkout.base.clone(),
+                    commit: checkout.head.clone(),
+                    evidence: id.to_owned(),
+                },
+                &record.submission,
+            ));
         }
         Ok(pin)
     }

@@ -4,6 +4,10 @@ use super::*;
 use tempfile::TempDir;
 
 fn fixture() -> (TempDir, Host, Target) {
+    fixture_with_message("Delegate")
+}
+
+fn fixture_with_message(text: &str) -> (TempDir, Host, Target) {
     let tmp = tempfile::tempdir().unwrap();
     let mut host = Host::open(&tmp.path().join("workspace")).unwrap();
     let mut state = host.store.state().clone();
@@ -20,7 +24,7 @@ fn fixture() -> (TempDir, Host, Target) {
     host.store.commit(state).unwrap();
     let send = Command::Send {
         target: main.clone(),
-        text: "Delegate".into(),
+        text: text.into(),
         attachments: vec![],
         mode: BusyMode::Queue,
     };
@@ -66,10 +70,13 @@ fn start(host: &mut Host, mut target: Target) -> Target {
 }
 
 fn settle(host: &mut Host, actor: &Target) -> Target {
+    settle_with_outcome(host, actor, Outcome::Completed)
+}
+
+fn settle_with_outcome(host: &mut Host, actor: &Target, outcome: Outcome) -> Target {
     let mut state = host.store.state().clone();
     let chat = state.chat(actor).unwrap();
     let turn = chat.queue.active().unwrap().turn_id.clone();
-    let outcome = Outcome::Completed;
     chat.queue
         .observe(&turn, TurnEvent::Terminal { outcome })
         .unwrap();
@@ -83,7 +90,9 @@ fn settle(host: &mut Host, actor: &Target) -> Target {
         )
         .unwrap();
     if let Some(report) = chat.execution.take().unwrap().completion {
-        state.settle_completion(actor, report, true).unwrap();
+        state
+            .settle_completion(actor, report, outcome == Outcome::Completed)
+            .unwrap();
     }
     let idle = Target {
         turn_id: None,
@@ -187,6 +196,12 @@ fn schedule_is_atomic_and_waits_for_current_verified_completion() {
             .verify_dependencies(&state.tree, &state.projects, &review)
             .is_err()
     );
+    assert!(
+        state
+            .ledger
+            .dependency_instructions(&state.tree, &state.projects, &review, None)
+            .is_err()
+    );
 
     settle(&mut host, &reader);
     let state = host.store.state();
@@ -215,6 +230,12 @@ fn schedule_is_atomic_and_waits_for_current_verified_completion() {
         state
             .ledger
             .verify_dependencies(&state.tree, &state.projects, &review)
+            .is_err()
+    );
+    assert!(
+        state
+            .ledger
+            .dependency_instructions(&state.tree, &state.projects, &review, None)
             .is_err()
     );
 }
@@ -518,7 +539,164 @@ fn recent_outcomes_are_explicit_only_and_never_promote_unsettled_evidence() {
     assert!(host.store.state().chats[MAIN].queue.items().is_empty());
 }
 
+#[path = "tests/reports.rs"]
+mod reports;
 #[path = "tests/review.rs"]
 mod review;
 #[path = "review_tests.rs"]
 mod review_tests;
+#[path = "tests/routing.rs"]
+mod routing;
+
+#[path = "tests/model_choices.rs"]
+mod model_choices;
+
+#[test]
+fn nested_sibling_decisions_survive_restart_without_crossing_queues_or_replies() {
+    let (_tmp, mut host, main) = fixture();
+    call(
+        &mut host,
+        &main,
+        "delegate",
+        "mx_delegate",
+        json!({"items":[{"id":"scope","name":"Scope","role":"coordinator","text":"Coordinate dates"}]}),
+    );
+    let scope = host.store.state().tree.children(&main).unwrap().remove(0);
+    let parent = start(&mut host, scope);
+    call(
+        &mut host,
+        &parent,
+        "delegate",
+        "mx_delegate",
+        json!({"items":[
+            {"id":"east","name":"East","role":"researcher","text":"Check east dates"},
+            {"id":"west","name":"West","role":"researcher","text":"Check west dates"}
+        ]}),
+    );
+    let children = host.store.state().tree.children(&parent).unwrap();
+    settle(&mut host, &parent);
+    settle(&mut host, &main);
+    // Both provider sessions reuse the same tool call ID, wording and choices.
+    let [first, second] = [0, 1].map(|i| {
+        let actor = start(&mut host, children[i].clone());
+        let receipt = replay(
+            &mut host,
+            &actor,
+            "ask",
+            "mx_ask",
+            json!({"text":"Which day?","choices":["Monday","Tuesday"]}),
+        );
+        (
+            settle(&mut host, &actor),
+            receipt["question_id"].as_str().unwrap().to_owned(),
+        )
+    });
+    assert_ne!(first.1, second.1);
+    let request = |id: &str, command| Request {
+        v: VERSION,
+        id: id.into(),
+        command,
+    };
+    let answer = |target: &Target, id: &str, text: &str| {
+        request(
+            text,
+            Command::Answer {
+                target: target.clone(),
+                question_id: id.into(),
+                text: text.into(),
+            },
+        )
+    };
+    let cursor = host.store.cursor();
+    assert!(
+        host.handle(&answer(&first.0, &second.1, "crossed"))
+            .is_err()
+    );
+    assert_eq!(host.store.cursor(), cursor);
+    let answers = [
+        answer(&second.0, &second.1, "Tuesday"),
+        answer(&first.0, &first.1, "Wednesday"),
+    ];
+    let receipts = answers
+        .each_ref()
+        .map(|req| host.handle(req).unwrap_or_else(|e| panic!("{}", e.1)));
+    let home = host.home.clone();
+    drop(host);
+    let mut host = Host::open(&home).unwrap();
+    host.handle(&request("reconnect", Command::Hello))
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    let cursor = host.store.cursor();
+    for (req, receipt) in answers.iter().zip(receipts) {
+        assert_eq!(host.handle(req).ok(), Some(receipt));
+    }
+    assert_eq!(host.store.cursor(), cursor);
+    let state = host.store.state();
+    for target in [&main, &parent] {
+        assert!(
+            state.chats[&target.conversation_id]
+                .queue
+                .items()
+                .is_empty()
+        );
+    }
+    let responders = [(&first, "Wednesday"), (&second, "Tuesday")].map(|((old, id), text)| {
+        let chat = &host.store.state().chats[&old.conversation_id];
+        assert!(chat.queue.paused());
+        let queue = chat.queue.items();
+        assert_eq!(queue.len(), 1);
+        assert!(queue[0].text.contains(id) && queue[0].text.ends_with(text));
+        let target = chat.agent.target.clone();
+        let resume = request(
+            &format!("resume-{text}"),
+            Command::Resume {
+                target: target.clone(),
+                account: None,
+            },
+        );
+        host.handle(&resume).unwrap_or_else(|e| panic!("{}", e.1));
+        let actor = start(&mut host, target);
+        let mut state = host.store.state().clone();
+        let active = state.chats[&actor.conversation_id].queue.active().unwrap();
+        assert_eq!(active.message.text, queue[0].text);
+        let message = active.message.id.clone();
+        state.tree.submitted(&actor, &message).unwrap();
+        host.store.commit(state).unwrap();
+        (actor, message)
+    });
+    for (i, (actor, message)) in responders.iter().enumerate() {
+        let cursor = host.store.cursor();
+        assert!(
+            host.call(
+                actor,
+                "wrong",
+                "mx_reply",
+                json!({"answer_message_id":responders[1 - i].1,"text":"Wrong"})
+            )
+            .is_err()
+        );
+        assert_eq!(host.store.cursor(), cursor);
+        replay(
+            &mut host,
+            actor,
+            "reply",
+            "mx_reply",
+            json!({"answer_message_id":message,"text":"Received"}),
+        );
+        settle(&mut host, actor);
+        let questions = host.store.state().tree.questions();
+        assert_eq!(questions.len(), 2);
+        for q in questions {
+            assert_eq!(
+                q.status,
+                if i == 1 || q.id == first.1 {
+                    "answered"
+                } else {
+                    "sent"
+                }
+            );
+        }
+    }
+}
+
+#[path = "tests/settlement.rs"]
+mod settlement;

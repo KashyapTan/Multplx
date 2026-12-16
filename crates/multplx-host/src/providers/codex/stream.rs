@@ -8,6 +8,9 @@ impl Adapter {
         text: String,
         attachments: Vec<Attachment>,
     ) -> Outputs {
+        if self.config.verify_checkpoint {
+            return Err(Error::Policy);
+        }
         if self.phase != Phase::Ready {
             return Err(Error::Busy);
         }
@@ -39,6 +42,11 @@ impl Adapter {
             "threadId": self.session, "clientUserMessageId": id, "input": input,
             "model": self.model, "effort": self.config.effort
         });
+        if self.config.full_access {
+            p["approvalPolicy"] = crate::providers::policy::approval(&self.config);
+            p["approvalsReviewer"] = json!("user");
+            p["sandboxPolicy"] = json!({"type":"dangerFullAccess"});
+        }
         // After a verified resume, the next intentional turn carries the
         // current assignment even if its accepted brief changed on disk.
         if self.config.resume.is_some() && !self.config.instructions.is_empty() {
@@ -247,9 +255,11 @@ impl Adapter {
                 if !self.finals.insert(id.clone()) {
                     return Err(Error::Stale);
                 }
-                Event::Final {
-                    item: id,
-                    text: v["text"].as_str().ok_or(Error::Protocol)?.into(),
+                let text = v["text"].as_str().ok_or(Error::Protocol)?.into();
+                if v["phase"] == "final_answer" {
+                    Event::FinalAnswer { item: id, text }
+                } else {
+                    Event::Final { item: id, text }
                 }
             }
             "commandExecution" | "fileChange" | "dynamicToolCall" | "mcpToolCall" | "webSearch"

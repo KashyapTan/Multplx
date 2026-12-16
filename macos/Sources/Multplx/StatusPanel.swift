@@ -221,7 +221,7 @@ struct StatusPanel: View {
     @ViewBuilder
     private func attentionRows(_ snapshot: PortfolioSnapshot) -> some View {
         if usesInbox {
-            let counts = workspace.host.events.counts
+            let counts = workspace.activityCounts
             if counts.questions > 0 { inboxRow("Questions", count: counts.questions, icon: "circle-help") }
             if counts.approvals > 0 { inboxRow("Approvals", count: counts.approvals, icon: "shield-check") }
             if counts.results > 0 { inboxRow("Unread results", count: counts.results, icon: "circle-check") }

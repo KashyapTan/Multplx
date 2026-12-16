@@ -13,9 +13,8 @@ struct TaskDetail: View {
     @Environment(NativeHostStore.self) private var host: NativeHostStore?
     @State private var reports: NativeEventFeed?
 
-    private var reportAgent: NativeAgent? {
+    private var scopedAgent: NativeAgent? {
         guard let host, host.home.path == snapshot.home, let agent = task.nativeAgent,
-              !task.isHistory, agent.state == "idle" || agent.state == "blocked",
               agent.target.ownerID == host.snapshot?.ownerID,
               host.snapshot?.agents.contains(agent) == true else { return nil }
         return agent
@@ -23,7 +22,7 @@ struct TaskDetail: View {
 
     var body: some View {
         let attention = snapshot.attention.filter { $0.taskKey == task.id }
-        let blocker = reportAgent.flatMap { agent in
+        let blocker = scopedAgent.flatMap { agent in
             reports.flatMap { TaskBlockerReport.current($0, for: agent) }
         }
         ScrollView {
@@ -39,6 +38,10 @@ struct TaskDetail: View {
                         sectionTitle("Latest update")
                         AgentDisclosure(text: change, subject: "update")
                     }
+                }
+                if let agent = scopedAgent, let reports, reports.isCurrent,
+                   let record = reports.task, record.target == agent.target, !record.dependencies.isEmpty {
+                    prerequisites(record)
                 }
                 ForEach(task.dependencies.filter(\.blocking)) { dependency in
                     let target = snapshot.tasks.first { $0.id == dependency.taskKey }
@@ -66,14 +69,42 @@ struct TaskDetail: View {
             .padding(.horizontal, 34).padding(.top, 18).padding(.bottom, 34)
             .frame(maxWidth: .infinity)
         }
-        .task(id: reportAgent?.target) {
+        .task(id: scopedAgent?.target) {
             reports = nil
-            guard let host, let agent = reportAgent else { return }
-            // Only the selected detail follows reports. Never change the
-            // subscription or filters of the agent modal or Inbox.
+            guard let host, let agent = scopedAgent else { return }
+            // One scoped read supplies both the pinned prerequisites and
+            // blocker reports, independently of the agent modal and Inbox.
             let feed = NativeEventFeed(host: host, target: agent.target)
             reports = feed
             await feed.follow()
+        }
+    }
+
+    @ViewBuilder private func prerequisites(_ record: NativeEventTask) -> some View {
+        let links = record.prerequisites(in: snapshot)
+        VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("Dependencies")
+            ForEach(links) { linked in
+                Button {
+                    guard let state = host?.snapshot, reports?.isCurrent == true,
+                          let current = reports?.task, current.target == record.target,
+                          current.canOpenPrerequisite(linked, in: state) else { return }
+                    showTask(linked.key)
+                } label: {
+                    HStack {
+                        Text(verbatim: linked.title)
+                        Text(verbatim: linked.statusLabel).foregroundStyle(AstraStyle.muted)
+                        AstraIcon("chevron-right", size: 13)
+                    }
+                }
+                .buttonStyle(AstraButtonStyle())
+                .help("Open prerequisite task details.")
+                .accessibilityLabel(Text(verbatim: "Open prerequisite \(linked.title)"))
+                .accessibilityValue(Text(verbatim: linked.statusLabel))
+            }
+            if links.count != record.dependencies.count {
+                Text("Some earlier dependencies are unavailable.").foregroundStyle(AstraStyle.muted)
+            }
         }
     }
 

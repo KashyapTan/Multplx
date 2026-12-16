@@ -56,7 +56,13 @@ pub struct Config {
     pub logout: bool,      // explicit Codex-only probe of the pinned account
     pub tools: Vec<Value>, // {name,description,inputSchema} for direct integration only
     pub mcp_servers: Vec<ApprovedServer>,
+    /// Verified implementation checkout and Git identity. Provider access
+    /// alone never confers a project lease or delivery authority.
     pub writable: bool,
+    /// Explicit session policy from the host, never inherited by probes.
+    pub full_access: bool,
+    /// Check a saved session for an upgrade without applying next-turn choices.
+    pub verify_checkpoint: bool,
     pub bridge: Option<PathBuf>, // scoped bundled MCP executable
 }
 #[derive(Clone, PartialEq)]
@@ -139,7 +145,16 @@ pub enum Event {
         item: String,
         text: String,
     },
+    /// A completed Codex agentMessage explicitly marked final_answer.
+    /// Final alone also covers commentary and unknown phases.
+    FinalAnswer {
+        item: String,
+        text: String,
+    },
     Progress(String),
+    /// Host policy response on the matched command RPC. Provider text, tool
+    /// outcomes and a human's decision cannot create this observation.
+    CommandRefused(CommandRefusal),
     Usage {
         input: u64,
         output: u64,
@@ -162,6 +177,12 @@ pub enum Event {
     Blocked(Error),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandRefusal {
+    ReadOnly,
+    UnsupportedScope,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
     Completed,
     /// Turn interrupted after an acknowledged human denial of this command.
@@ -183,7 +204,9 @@ pub enum Error {
     Model,
     #[error("The provider has reached a usage limit")]
     Quota,
-    #[error("Provider safety controls could not be verified")]
+    #[error(
+        "The provider could not confirm the requested permissions. Check its policy or choose a more restricted mode."
+    )]
     Policy,
     #[error("The saved conversation needs recovery")]
     Resume,

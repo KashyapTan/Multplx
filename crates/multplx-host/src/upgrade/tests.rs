@@ -438,6 +438,10 @@ fn cursor_private_checkpoint_binds_the_original_scope_and_effective_settings() {
     assert!(missing.accepts(&[]));
     for mut changed in [
         Config {
+            full_access: !config.full_access,
+            ..config.clone()
+        },
+        Config {
             writable: true,
             ..config.clone()
         },

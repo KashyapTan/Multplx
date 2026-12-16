@@ -258,6 +258,34 @@ impl Tree {
         Ok(())
     }
 
+    /// Resolve the native picker's unstarted placeholder once. The
+    /// original task, accepted brief, project, edges and priority stay fixed.
+    pub(crate) fn resolve_model(
+        &mut self,
+        target: &Target,
+        provider: &str,
+        model: &str,
+    ) -> Result<()> {
+        check_id(provider)?;
+        check_id(model)?;
+        let node = self.node(target)?;
+        if node.admitted || node.phase != Phase::Open || target.session_id.is_some() {
+            return Err("The assignment has changed.".into());
+        }
+        let assignment = self
+            .edit(target)
+            .assignment
+            .as_mut()
+            .ok_or("Missing task")?;
+        if assignment.item.provider != "pending" || assignment.item.model != "pending" {
+            return Err("The model is already assigned.".into());
+        }
+        assignment.item.provider = provider.to_owned();
+        assignment.item.model = model.to_owned();
+        assignment.task.runtime.provider = provider.to_owned();
+        Ok(())
+    }
+
     pub fn brief(&self, target: &Target) -> Result<String> {
         let node = self.node(target)?;
         let pending = node

@@ -656,3 +656,47 @@ extension NativeSessionTests {
         }
     }
 }
+
+@Test func orbitSceneReservesSpaceForBranchesAmongDirectReports() {
+    // Two small sibling groups, two chains that can swing back across
+    // their own ancestors, then a graph with 50 parent-child pairs.
+    for count in [10, 20, 30, 46, 100] {
+        let branches = (1...count).map { i -> GraphLayout.Branch in
+            let parent: Int
+            if count == 100 {
+                parent = i.isMultiple(of: 2) ? i - 1 : 0
+            } else if i <= count - 4 {
+                parent = 0
+            } else if count == 20 || count == 30 {
+                parent = i == count - 3 ? 3 : i == count - 1 ? 4 : i - 1
+            } else {
+                parent = i <= count - 2 ? 3 : 4
+            }
+            return .init(id: String(i), parentID: String(parent), isHistorical: false)
+        }
+        let scene = OrbitScene(layout: GraphLayout(rootID: "0", branches: branches), branches: branches)
+        #expect(scene.bodies.count == count + 1)
+        for branch in branches {
+            let parent = scene.indices[branch.id].flatMap { scene.bodies[$0].parent }
+            #expect(parent.map { scene.bodies[$0].id } == branch.parentID)
+        }
+        let size = CGSize(width: 960, height: 380)
+        var clearance = Double.infinity, misses = 0
+        for second in stride(from: 0, through: 700, by: 20) {
+            let points = scene.project(at: Double(second), camera: OrbitCamera(), size: size)
+            for i in points.indices.dropFirst() {
+                let point = points[i]
+                var nearest = points[0].center - point.center
+                for j in points.indices where i != j {
+                    let offset = points[j].center - point.center
+                    clearance = min(clearance, length(offset) - point.radius - points[j].radius)
+                    if length_squared(offset) < length_squared(nearest) { nearest = offset }
+                }
+                let inside = point.center + normalize(nearest) * (0.65 * point.radius)
+                if OrbitScene.hit(inside, in: points) != i { misses += 1 }
+            }
+        }
+        #expect(clearance > 0)
+        #expect(misses == 0)
+    }
+}

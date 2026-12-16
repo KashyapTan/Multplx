@@ -237,11 +237,15 @@ struct NativeChatConversation: View {
     private func transcript(_ agent: NativeAgent) -> some View {
         let messages = controller.transcript(for: agent)
         let questions = controller.questions(for: agent)
+        let modelRequests = controller.snapshot?.modelRequests.filter { $0.target == agent.target } ?? []
         return GeometryReader { geometry in
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     if agent.historyTruncated { EarlierMessagesNotice() }
-                    if messages.isEmpty && questions.isEmpty && !agent.historyTruncated && !agent.hasPausedMessages && !agent.isFailedWorker {
+                    if agent.awaitingModel {
+                        Text("Choose a model in Inbox to start this task.")
+                            .foregroundStyle(.secondary).frame(maxWidth: .infinity)
+                    } else if messages.isEmpty && questions.isEmpty && modelRequests.isEmpty && !agent.historyTruncated && !agent.hasPausedMessages && !agent.isFailedWorker {
                         VStack(spacing: 10) {
                             Text(agent.target.taskID == "main" ? "What would you like to work on?" : "No messages yet")
                                 .font(.system(size: 23, weight: .semibold))
@@ -262,6 +266,9 @@ struct NativeChatConversation: View {
                         }
                     }
                     if let workspace { CompanionGitHubCards(workspace: workspace, agent: agent) }
+                    ForEach(modelRequests) { request in
+                        ModelRequestButton(request: request, controller: controller).disabled(!writable)
+                    }
                     ForEach(questions, id: \.chatIdentity) { question in
                         ChatPromptView(question: question, agent: agent, controller: controller)
                             .disabled((!writable || !controller.isReady) && question.status != "uncertain")

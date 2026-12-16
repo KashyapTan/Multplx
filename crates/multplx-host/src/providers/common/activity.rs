@@ -55,6 +55,7 @@ impl ToolActivity {
 
     pub(in crate::providers) fn claude(name: &str, error: Option<bool>) -> Self {
         let label = match name {
+            "Bash" => "Command",
             "Read" => "File read",
             "Glob" | "Grep" => "File search",
             "Edit" | "Write" => "File change",
@@ -157,6 +158,11 @@ mod tests {
                 ToolActivity::claude("Grep", Some(true)),
                 "File search",
                 "failed",
+            ),
+            (
+                ToolActivity::claude("Bash", Some(false)),
+                "Command",
+                "completed",
             ),
             (
                 ToolActivity::claude("Edit", Some(false)),

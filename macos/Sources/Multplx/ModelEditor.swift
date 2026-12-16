@@ -26,6 +26,7 @@ struct ModelEditor: View {
     @State private var permission: AgentPermission?
     @State private var confirmEdit = false
     private var scoped: Bool { review?.preferences != nil }
+    private var reductionOnly: Bool { review?.reductionOnly == true }
 
     init(role: ModelRole, host: NativeHostStore, target: NativeTarget, defaults: ModelDefaults,
          review: AgentSettings? = nil, onSave: @escaping (ModelDefaults) -> Void) {
@@ -115,11 +116,11 @@ struct ModelEditor: View {
                                 // even if the host refreshes the list meanwhile.
                                 provider = option.info
                                 choice = selected
-                                if scoped && option.id.rawValue != review?.agent.provider { permission = .readOnly }
                             }.disabled(option.firstChoice == nil)
                         }
                     }
                     .id(options.map(\.models))
+                    .disabled(reductionOnly)
                 }
                 if let choice {
                     GridRow {
@@ -128,7 +129,7 @@ struct ModelEditor: View {
                             ForEach(ProviderAccount(provider).models, id: \.self) { id in
                                 Button(id) { self.choice = ModelChoice(harness: choice.harness, model: id) }
                             }
-                        }
+                        }.disabled(reductionOnly)
                     }
                     if role != .current || scoped, let provider, !choice.efforts(in: provider).isEmpty || choice.effort != "default" {
                         GridRow {
@@ -137,7 +138,7 @@ struct ModelEditor: View {
                                 ForEach(["default"] + choice.efforts(in: provider), id: \.self) { value in
                                     Button(ModelChoice.effortName(value)) { self.choice?.effort = value }
                                 }
-                            }
+                            }.disabled(reductionOnly)
                         }
                     }
                 }
@@ -148,23 +149,25 @@ struct ModelEditor: View {
                             selector("Permissions", value: permission.title) {
                                 ForEach(review.availablePermissions) { value in
                                     Button(value.title) { self.permission = value }
+                                        .disabled(reductionOnly && value == .fullAccess)
                                 }
                             }
                         } else { Text(permission.title).foregroundStyle(AstraStyle.muted) }
                     }
                 }
             }.disabled(saving)
-            if scoped {
-                let switching = choice != nil && choice?.harness.rawValue != review?.agent.provider
-                Text(switching ? "Saving links this chat to the selected account. Model and effort can affect cost."
-                               : "Applies to the next turn. Model and effort can affect usage and cost.")
-                    .foregroundStyle(AstraStyle.muted).fixedSize(horizontal: false, vertical: true)
+            if scoped, let permission {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(permission.detail)
+                    if let notice = review?.permissionNotice { Text(notice).foregroundStyle(AstraStyle.muted) }
+                }.font(.callout).fixedSize(horizontal: false, vertical: true)
+                Text(saveDetail).foregroundStyle(AstraStyle.muted).fixedSize(horizontal: false, vertical: true)
             }
             if choice?.harness == .cursor || choice?.harness == .claude {
                 Text(choice?.harness == .cursor ? ProviderAccount.cursorTerms : ProviderAccount.claudeTerms)
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
             }
-            if !validChoice {
+            if !validChoice && !(reductionOnly && permission == .fullAccess) {
                 Text("Select an available model from a connected account. If the conversation changed, reopen this editor.")
                     .foregroundStyle(AstraStyle.muted).fixedSize(horizontal: false, vertical: true)
             }
@@ -177,7 +180,7 @@ struct ModelEditor: View {
                     .accessibilityIdentifier("models-cancel")
                 Spacer()
                 Button(saving ? "Saving…" : "Save") {
-                    if permission == .workspaceEdit && review?.permission != .workspaceEdit { confirmEdit = true }
+                    if permission?.expands(review?.permission) == true { confirmEdit = true }
                     else { Task { await save() } }
                 }
                     .buttonStyle(AstraButtonStyle(primary: true)).keyboardShortcut(.defaultAction)
@@ -188,11 +191,13 @@ struct ModelEditor: View {
         .frame(width: 406).padding(22).astraPanel()
         .buttonStyle(AstraButtonStyle())
         .interactiveDismissDisabled(saving)
-        .alert("Allow workspace edits?", isPresented: $confirmEdit) {
+        .alert(permission == .fullAccess ? "Allow full access?" : "Allow workspace edits?", isPresented: $confirmEdit) {
             Button("Cancel", role: .cancel) {}
-            Button("Allow edits and save") { Task { await save(allowEditing: true) } }
+            Button(permission == .fullAccess ? "Allow full access and save" : "Allow edits and save") {
+                Task { await save(allowEditing: true) }
+            }
         } message: {
-            Text("\(review?.name ?? "This agent") will be able to change files in its assigned checkout on future turns.")
+            Text("\(review?.name ?? "This agent") · Future turns\n\n\(permission?.detail ?? "")")
         }
     }
 
@@ -207,6 +212,16 @@ struct ModelEditor: View {
         .astraCard(radius: 9)
         .accessibilityLabel(title).accessibilityValue(value).help(value)
         .accessibilityIdentifier("models-" + title.lowercased())
+    }
+
+    private var saveDetail: String {
+        if reductionOnly {
+            return "Choose a lower permission level. Saving leaves messages paused until you select Resume queue."
+        }
+        if let choice, choice.harness.rawValue != review?.agent.provider {
+            return "Saving links this chat to the selected account. Model and effort can affect cost."
+        }
+        return "Model and effort can affect usage and cost."
     }
 
     private var validChoice: Bool {

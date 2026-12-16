@@ -53,8 +53,9 @@ struct AgentWorkspaceScope {
         snapshot.artifacts.filter { $0.nativeTarget == target }
     }
 
-    func dependency(_ target: NativeTarget) -> GraphNode? {
-        guard let node = related(target.conversationID), node.hostAgent?.target == target else { return nil }
+    func dependency(_ pin: NativeTarget) -> GraphNode? {
+        guard !changed, let node = model.byID[PortfolioTask.key(for: pin)],
+              node.task?.matchesPrerequisite(pin, of: target) == true else { return nil }
         return node
     }
 
@@ -67,6 +68,35 @@ struct AgentWorkspaceScope {
         return files.first {
             $0.evidenceID == id && $0.evidenceTarget?.belongsToAssignment(row.origin) == true
         }
+    }
+}
+
+// Scheduling pins an assignment before its first execution. Resolve only
+// the same assignment under the current subject's owner. The pin itself
+// never authorizes navigation, completion, a decision or any other action.
+extension PortfolioTask {
+    func matchesPrerequisite(_ pin: NativeTarget, of subject: NativeTarget) -> Bool {
+        guard let current = nativeTarget, current.ownerID == subject.ownerID,
+              current.taskID != "main", current.conversationID != subject.conversationID else { return false }
+        return current.belongsToAssignment(pin)
+    }
+}
+
+extension NativeEventTask {
+    func prerequisites(in snapshot: PortfolioSnapshot) -> [PortfolioTask] {
+        guard !dependencies.isEmpty else { return [] }
+        let tasks = Dictionary(grouping: snapshot.tasks, by: \.id)
+        return dependencies.compactMap { pin in
+            guard let matches = tasks[PortfolioTask.key(for: pin)], matches.count == 1,
+                  let task = matches.first, task.matchesPrerequisite(pin, of: target) else { return nil }
+            return task
+        }
+    }
+
+    func canOpenPrerequisite(_ task: PortfolioTask, in state: NativeHostSnapshot) -> Bool {
+        guard target.ownerID == state.ownerID, state.agents.contains(where: { $0.target == target }),
+              let destination = task.nativeTarget, state.agents.contains(where: { $0.target == destination }) else { return false }
+        return dependencies.contains { task.matchesPrerequisite($0, of: target) }
     }
 }
 

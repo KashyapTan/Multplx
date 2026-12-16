@@ -114,9 +114,10 @@ impl Host {
                         "",
                         &cwd,
                         agent.actual_model.as_deref(),
-                        agent.workspace_edit() && checkout.is_some(),
+                        chat.workspace_edit() && checkout.is_some(),
                     )
                     .map_err(|e| e.to_string())?;
+                config.full_access = chat.permission() == FileAccess::FullAccess;
                 config.account = chat.account.clone();
                 state
                     .upgrades
@@ -132,6 +133,7 @@ impl Host {
         t: &Target,
     ) -> Result<(PathBuf, Option<crate::projects::Checkout>), Fault> {
         let checkout = state.projects.checkout(t)?;
+        state.chats[&t.conversation_id].check_project(checkout.as_ref())?;
         let path = checkout
             .as_ref()
             .map(|c| c.path.clone())
@@ -220,7 +222,7 @@ impl Host {
             .home_lease(&target.home_id)
             .ok_or(UNSAFE.to_owned())?;
         let (cwd, checkout) = self.saved_workspace(state, original)?;
-        let writable = agent.workspace_edit() && checkout.is_some();
+        let writable = chat.workspace_edit() && checkout.is_some();
         let mut config = self
             .registry
             .prepare(
@@ -241,7 +243,9 @@ impl Host {
         {
             return Err(UNSAFE.to_owned().into());
         }
+        config.full_access = chat.permission() == FileAccess::FullAccess;
         config.account = chat.account.clone();
+        config.verify_checkpoint = true;
         // This recovery route is private-profile only. Preserve explicit
         // consent only for the saved account being verified.
         config.personal_instructions_approved = config.provider == "codex"

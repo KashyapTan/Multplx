@@ -147,6 +147,15 @@ fn scoped_permission(name: &str) {
     assert_ne!(records[0]["turn"], records[1]["turn"]);
     assert_eq!(records[0]["session"], records[1]["session"]);
     assert_eq!(lab.inputs(), ["permission", "permission"]);
+    // New workers request the configured default on both fresh and resumed
+    // turns. Real permission prompts from either provider still need a user.
+    let requests: Vec<_> = lab
+        .events()
+        .into_iter()
+        .filter(|e| e["event"] == "full_access")
+        .map(|e| e["data"].clone())
+        .collect();
+    assert_eq!(requests, [true, true]);
     h.quit();
     lab.no_children();
 }
@@ -294,6 +303,19 @@ fn lifecycle(name: &str) {
             .iter()
             .any(|m| m["role"] == "assistant" && m["text"] == "Received: saved")
     );
+    if name == "cursor" {
+        // Bypass the picker with a current account, target and revision.
+        // A saved restricted session still cannot switch to Full access.
+        let prefs = &agent(&done, "main")["preferences"];
+        assert_eq!(prefs["editable"], true);
+        assert_eq!(prefs["permission"], "read_only");
+        let mut request = select(&done, name);
+        request["permission"] = json!("full_access");
+        assert_eq!(h.reject(request)["code"], "blocked");
+        let after = h.read("snapshot");
+        assert_eq!(&agent(&after, "main")["preferences"], prefs);
+        assert_eq!(main_target(&after), main_target(&done));
+    }
     h.queue("wait");
     let again = h.busy();
     h.main(json!({"op":"send","mode":"steer","text":"new request"}));

@@ -710,6 +710,7 @@ fn permissions_require_a_current_writable_target_and_a_scoped_decision() {
     let lab = Lab::new();
     let path = project(&lab);
     let mut host = lab.connected();
+    host.main(json!({"op":"settings","action":{"kind":"save_permissions","expected":"full_access","permission":"workspace_edit"}}));
     host.queue("permission");
     host.idle();
     let decisions = || {
@@ -1078,3 +1079,6 @@ fn verified_command_denial_pauses_worker_and_informs_parent_without_a_turn() {
         [json!("cancel")]
     );
 }
+
+#[path = "controlled/model_choices.rs"]
+mod model_choices;

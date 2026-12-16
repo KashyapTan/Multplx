@@ -135,8 +135,12 @@ impl Adapter {
         }
         self.ready(source)
     }
-    fn mode(&self) -> &'static str {
-        if self.config.writable { "agent" } else { "ask" }
+    pub(super) fn mode(&self) -> &'static str {
+        if self.config.writable || self.config.full_access {
+            "agent"
+        } else {
+            "ask"
+        }
     }
     pub(super) fn configured(&mut self, source: &Value) -> Outputs {
         let current_mode = selector(source, "mode")?.ok_or(Error::Policy)?.0;
@@ -213,6 +217,9 @@ impl Adapter {
     }
 
     pub(super) fn prompt(&mut self, id: String, text: String, files: &[Attachment]) -> Outputs {
+        if self.config.verify_checkpoint {
+            return Err(Error::Policy);
+        }
         if self.phase != Phase::Ready {
             return Err(Error::Busy);
         }

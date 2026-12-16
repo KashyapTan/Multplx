@@ -70,6 +70,27 @@ private final class RowFrames {
         #expect(ChatPromptLayout.inset(width: 740) > 80)
     }
 
+    @Test func homeIncludesTheFirstBodyLineAfterShortHeadings() {
+        let source = "Available to borrow:\r\n \r\n- **Tea for Two** [1 copy](https://example.invalid/G12)\n- An Atlas of Tides"
+        let reply = ChatMessage(id: "a", role: .assistant, text: source)
+        let preview = reply.homeAnswerPreview
+        #expect(String(preview.characters) == "Available to borrow: Tea for Two 1 copy…")
+        #expect(preview.runs.contains { $0.inlinePresentationIntent == .stronglyEmphasized })
+        #expect(preview.runs.contains { $0.link?.absoluteString == "https://example.invalid/G12" })
+        #expect(String(reply.answerPreview.characters) == "Available to borrow:…")
+        #expect(ChatMessageGroup(first: reply).copyText == source)
+
+        func home(_ text: String) -> String {
+            String(ChatMessage(id: "a", role: .assistant, text: text).homeAnswerPreview.characters)
+        }
+        #expect(home("## Summary\n\nAll 12 tests passed.\n") == "Summary · All 12 tests passed.")
+        #expect(home("**Status**\nReady") == "Status · Ready")
+        #expect(home("**Status:**\n\n") == "Status:")
+        #expect(home("One test failed.\nMore details") == "One test failed.…")
+        #expect(home("A longer introduction that fills the line:\nMore details") ==
+                "A longer introduction that fills the line:…")
+    }
+
     @Test func narrowReaderWrapsLongTokensAndCode() async throws {
         let token = String(repeating: "abc123", count: 42)
         let raw = "https://example.invalid/path/" + token

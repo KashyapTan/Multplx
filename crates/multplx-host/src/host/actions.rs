@@ -20,11 +20,21 @@ pub(super) struct Completion {
 
 // A child may not have started yet. An empty question list at dispatch
 // does not transfer a delegated clarification back to the caller.
-fn delegated(targets: &[Target]) -> Value {
+fn delegated(state: &State, targets: &[Target]) -> Value {
     json!({
         "tasks":targets.iter().map(|t|&t.task_id).collect::<Vec<_>>(),
+        "awaiting_model":targets.iter().filter(|t|state.chats[&t.conversation_id].awaiting_model.is_some()).map(|t|&t.task_id).collect::<Vec<_>>(),
+        "assigned":targets.iter().filter(|t|state.chats[&t.conversation_id].awaiting_model.is_none()).map(|t| {
+            let child = &state.chats[&t.conversation_id];
+            json!({"task":t.task_id, "provider":child.agent.provider, "model":child.agent.requested_model, "effort":child.assigned_effort.as_ref().and_then(|a| a.effort.as_ref())})
+        }).collect::<Vec<_>>(),
         "clarifications":"If you assigned a child to ask an Inbox question, let that child ask once and handle the answer. Do not open a second question. Wait for its report."
     })
+}
+
+enum BatchSource<'a> {
+    User,
+    Agent(&'a [tools::Schedule]),
 }
 
 impl Chat {
@@ -101,13 +111,21 @@ impl State {
     }
 
     pub(super) fn idle(&self, target: &Target) -> Result<(), String> {
+        self.check_activity(target, false)
+    }
+
+    pub(super) fn check_activity(
+        &self,
+        target: &Target,
+        reducing_access: bool,
+    ) -> Result<(), String> {
         let c = self
             .chats
             .get(&target.conversation_id)
             .filter(|c| c.agent.target == *target)
             .ok_or("Assignment changed")?;
         if c.queue.active().is_some()
-            || !c.queue.items().is_empty()
+            || (!c.queue.items().is_empty() && !(reducing_access && c.queue.state() == "failed"))
             || self.timing.active(target)
             || c.execution.is_some()
             || !c.permissions.is_empty()
@@ -123,7 +141,9 @@ impl State {
     }
 
     pub(super) fn check_space(&self) -> Result<(), String> {
-        let mut used = 0;
+        let mut used = serde_json::to_vec(&self.model_requests())
+            .map_err(|e| e.to_string())?
+            .len();
         for c in self.chats.values() {
             let mut agent = c.project(self);
             agent.messages.clear();
@@ -144,6 +164,23 @@ impl State {
         id: &str,
         items: &[BatchItem],
     ) -> Result<Vec<Target>, String> {
+        self.create_batch(home, parent, id, items, BatchSource::User)
+    }
+
+    fn create_batch(
+        &mut self,
+        home: &Path,
+        parent: &Target,
+        id: &str,
+        items: &[BatchItem],
+        origin: BatchSource<'_>,
+    ) -> Result<Vec<Target>, String> {
+        use model_routes::Decision;
+        let delegated = matches!(origin, BatchSource::Agent(_));
+        let routes = match origin {
+            BatchSource::Agent(schedule) => self.decide_routes(parent, id, items, schedule)?,
+            BatchSource::User => items.iter().map(|_| (Decision::Role, None)).collect(),
+        };
         let source = self
             .chats
             .get(&parent.conversation_id)
@@ -156,22 +193,79 @@ impl State {
         {
             return Err("The parent provider account changed. Reconnect before delegating.".into());
         }
+        let default = self
+            .default_permission
+            .ok_or("Workspace permissions are unavailable.")?;
+        let permission = if delegated {
+            source.delegation_permission(default)
+        } else {
+            default
+        };
         let mut items = items.to_owned();
-        let defaults = items
-            .iter()
-            .any(|item| item.provider.is_empty() || item.model.is_empty())
-            .then(|| settings::defaults(home))
-            .transpose()?;
+
+        let defaults = (delegated
+            || items
+                .iter()
+                .any(|item| item.provider.is_empty() || item.model.is_empty()))
+        .then(|| settings::defaults(home))
+        .transpose()?;
         let mut accounts = Vec::with_capacity(items.len());
-        for item in &mut items {
+        for (item, (decision, transfer)) in items.iter_mut().zip(routes) {
+            match decision {
+                Decision::Pending(pending) => {
+                    item.provider = "pending".into();
+                    item.model = "pending".into();
+                    accounts.push((None, None, Some(pending), transfer));
+                    continue;
+                }
+                Decision::Selected { option, effort } => {
+                    let inherited = defaults
+                        .as_ref()
+                        .and_then(|d| settings::selected(d, &item.role, &option.provider).effort)
+                        .filter(|e| option.efforts.contains(e));
+                    let account = self
+                        .verified_account(&option.provider)
+                        .ok_or("The requested account changed.")?;
+                    let assigned = AssignedEffort {
+                        effort: effort.or(inherited),
+                    };
+                    preferences::verify_choice(account, &option.model, assigned.effort.as_ref())?;
+                    item.provider = option.provider;
+                    item.model = option.model;
+                    accounts.push((
+                        Some(account.identity.clone()),
+                        Some(assigned),
+                        None,
+                        transfer,
+                    ));
+                    continue;
+                }
+
+                Decision::Role => {}
+            }
+            let mut assigned = None;
+            let mut suggested = None;
             if let Some(defaults) = &defaults {
+                // Tool arguments are authored by a provider. A model name
+                // in them is never proof of a user's model override.
                 let choice = settings::assignment(
                     defaults,
                     &item.role,
-                    &item.provider,
-                    &item.model,
+                    if delegated { "" } else { &item.provider },
+                    if delegated { "" } else { &item.model },
                     &source.agent.provider,
                 );
+                if delegated {
+                    if !item.provider.is_empty() && item.provider != choice.provider {
+                        return Err("The requested provider differs from the saved assignment route. Check delegation_defaults in mx_inspect and omit provider and model to use that route.".into());
+                    }
+                    assigned = Some(AssignedEffort {
+                        effort: choice.effort,
+                    });
+                    if !item.model.is_empty() {
+                        suggested = Some(std::mem::take(&mut item.model));
+                    }
+                }
                 item.provider = choice.provider;
                 item.model = choice.model.unwrap_or_default();
             }
@@ -191,7 +285,23 @@ impl State {
                     .ok_or("Choose a verified model for the selected provider.")?
                     .clone();
             }
-            accounts.push(account.map(|a| a.identity.clone()));
+            if let Some(selection) = &assigned {
+                let verified =
+                    account.ok_or("Connect the provider saved for this role before delegating.")?;
+                preferences::verify_choice(verified, &item.model, selection.effort.as_ref())?;
+                if suggested
+                    .as_ref()
+                    .is_some_and(|hint| !verified.models.contains(hint))
+                {
+                    return Err("Unverified model suggestion. Check delegation_defaults in mx_inspect and omit provider and model to use the saved role.".into());
+                }
+            }
+            accounts.push((
+                account.map(|a| a.identity.clone()),
+                assigned,
+                None,
+                transfer,
+            ));
         }
         // A fresh main conversation can launch its first batch from the UI.
         // Its eventual routed reports must stay with that same account.
@@ -204,8 +314,13 @@ impl State {
         }
         let targets = self.tree.batch(parent, id, &items, now())?;
         self.projects.bind_batch(home, &targets, &items)?;
-        for ((target, item), account) in targets.iter().zip(items).zip(accounts) {
+        for ((target, item), (account, assigned_effort, awaiting_model, mut routes)) in
+            targets.iter().zip(items).zip(accounts)
+        {
             let cid = &target.conversation_id;
+            if let Some(grants) = &mut routes {
+                grants.bind(target, &item.text);
+            }
             let agent = Agent {
                 target: target.clone(),
                 name: item.name,
@@ -217,7 +332,7 @@ impl State {
                 reason: None,
                 parent_id: Some(parent.conversation_id.clone()),
                 project_id: item.project_id,
-                requested_model: Some(item.model),
+                requested_model: awaiting_model.is_none().then_some(item.model),
                 actual_model: None,
                 preferences: None,
                 usage: None,
@@ -233,6 +348,12 @@ impl State {
                 cid.clone(),
                 Chat {
                     agent,
+                    assigned_permission: Some(permission),
+                    initial_preference_revision: None,
+                    legacy_model_only: false,
+                    assigned_effort,
+                    routes,
+                    awaiting_model,
                     queue: QueueState::new(cid),
                     execution: None,
                     permissions: vec![],
@@ -302,6 +423,7 @@ impl State {
             return Err("Send or delete queued drafts before cancelling this assignment.".into());
         }
         self.tree.cancel(target)?;
+        self.chat(target)?.awaiting_model = None;
         self.timing.cancel(target);
         self.chat(target)?
             .apply(
@@ -350,6 +472,9 @@ impl State {
                 .chats
                 .get(&target.conversation_id)
                 .ok_or("Assignment changed")?;
+            if chat.awaiting_model.is_some() {
+                return Err("The user is choosing a model for this assignment in Inbox.".into());
+            }
             self.require_plan(&chat.agent.provider)?;
         }
         match action {
@@ -362,11 +487,13 @@ impl State {
             } => return Ok(json!({"artifact": self.ledger.read(&target,&evidence_id)?})),
             Action::Inspect(value) => return Ok(value),
             Action::Batch(items) => {
-                let targets = self.batch(home, actor, id, &items)?;
-                return Ok(delegated(&targets));
+                let targets =
+                    self.create_batch(home, actor, id, &items, BatchSource::Agent(&[]))?;
+                return Ok(delegated(self, &targets));
             }
             Action::ScheduleBatch { items, schedule } => {
-                let targets = self.batch(home, actor, id, &items)?;
+                let targets =
+                    self.create_batch(home, actor, id, &items, BatchSource::Agent(&schedule))?;
                 for (target, plan) in targets.iter().zip(schedule) {
                     let mut dependencies: Vec<_> = plan
                         .prerequisites
@@ -385,7 +512,7 @@ impl State {
                     }
                     self.tree.schedule(target, plan.priority, &dependencies)?;
                 }
-                return Ok(delegated(&targets));
+                return Ok(delegated(self, &targets));
             }
             Action::Send { target, text } => self.route(
                 &target,
@@ -427,6 +554,13 @@ impl State {
                 self.ledger
                     .verify_completion(&self.tree, &self.projects, &target)?;
                 self.tree.deliver(actor, &target, id, &text)?;
+                if actor.conversation_id == MAIN
+                    && let Some(evidence) = self.tree.completion(&target)?.map(str::to_owned)
+                    && !self.ledger.service_authored(&evidence)
+                    && let Some(run) = &mut self.chat(actor)?.execution
+                {
+                    run.accepted.insert(evidence, target);
+                }
             }
             Action::Ask { text, choices } => {
                 let q = self.tree.ask_with_choices(actor, id, &text, choices)?;
@@ -604,6 +738,18 @@ impl Host {
             },
         )?;
         if let Action::Inspect(view) = &mut invocation.action {
+            if let Some(routes) = self.store.state().task_routes(actor) {
+                view["task_routes"] = routes;
+            }
+            let provider = &self.store.state().chats[&actor.conversation_id]
+                .agent
+                .provider;
+            if let Ok(choices) = settings::defaults(&self.home) {
+                view["delegation_defaults"] = settings::delegation_defaults(&choices, provider);
+                if view.to_string().len() > tools::MAX_INSPECT_BYTES {
+                    return Err("scoped context exceeds limit".to_owned().into());
+                }
+            }
             self.store
                 .state()
                 .add_review_repairs(actor, &snapshot, view)?;

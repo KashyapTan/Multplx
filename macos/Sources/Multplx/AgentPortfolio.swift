@@ -9,8 +9,10 @@ extension NativeTarget {
 }
 
 extension NativeAgent {
+    var awaitingModel: Bool { provider == "pending" && state == "blocked" }
+
     var allowsConversation: Bool {
-        !archived && ["idle", "queued", "waiting", "starting", "busy", "blocked", "interrupted",
+        !archived && !awaitingModel && ["idle", "queued", "waiting", "starting", "busy", "blocked", "interrupted",
                       "completed", "failed"].contains(state)
     }
 
@@ -30,6 +32,7 @@ extension NativeAgent {
         case "queued": "Queued"
         case "busy": "Working"
         case "waiting": "Waiting"
+        case "blocked" where awaitingModel: "Awaiting model"
         case "blocked" where !queue.isEmpty && target.turnID == nil: "Waiting · \(queue.count) queued"
         case "blocked": "Blocked"
         case "stopping": "Stopping"

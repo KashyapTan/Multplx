@@ -57,6 +57,7 @@ extension NativeAgent {
     }
     let drafts = ChatDraftShelf()
     let inboxDecisions = InboxDecisionState()
+    let modelDecisions = ModelDecisionState()
 
     var main: NativeAgent? { snapshot?.main }
     var suggestedHarness: ChatHarness? { primaryProvider ?? .codex }
@@ -68,6 +69,7 @@ extension NativeAgent {
     func bind(host: NativeHostStore) {
         guard self.host == nil else { return }
         self.host = host
+        modelDecisions.bind(host)
         drafts.bind(home: host.home)
         host.addObserver { [weak self] snapshot in
             guard let self else { return }
@@ -190,6 +192,7 @@ extension NativeAgent {
     }
 
     func showsComposer(for agent: NativeAgent) -> Bool {
+        if agent.awaitingModel { return false }
         guard agent.isFailedWorker else { return true }
         let drafts = drafts.drafts(for: agent.target)
         return drafts.edit != nil || drafts.current.hasContent || drafts.current.busy ||

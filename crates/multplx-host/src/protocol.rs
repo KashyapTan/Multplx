@@ -10,7 +10,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 mod events;
+mod model_routes;
 pub use events::*;
+pub use model_routes::*;
 
 pub const VERSION: u32 = 1;
 /// Pilot limits for the shared root, including the main conversation.
@@ -81,6 +83,13 @@ pub enum Command {
     Delete {
         target: Target,
         item_id: String,
+    },
+    ChooseModels {
+        target: Target,
+        request_id: String,
+        revision: String,
+        cancel: bool,
+        choices: Vec<ModelChoice>,
     },
     Answer {
         target: Target,
@@ -330,6 +339,11 @@ pub enum SettingsAction {
     LegacyStatus {
         digest: String,
     },
+    Permissions,
+    SavePermissions {
+        expected: FileAccess,
+        permission: FileAccess,
+    },
     Concurrency,
     SaveConcurrency {
         expected: u16,
@@ -385,7 +399,8 @@ impl SettingsAction {
     pub fn is_read(&self) -> bool {
         matches!(
             self,
-            Self::Concurrency
+            Self::Permissions
+                | Self::Concurrency
                 | Self::PersonalInstructions { .. }
                 | Self::DetectProvider { .. }
                 | Self::Models
@@ -410,6 +425,7 @@ impl Command {
             | Self::Edit { target, .. }
             | Self::CancelEdit { target, .. }
             | Self::Delete { target, .. }
+            | Self::ChooseModels { target, .. }
             | Self::Answer { target, .. }
             | Self::Decide { target, .. }
             | Self::Archive { target }
@@ -576,6 +592,8 @@ pub struct BatchItem {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_requests: Vec<ModelRequest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inbox_counts: Option<InboxCounts>,
     pub owner_id: String,
@@ -605,11 +623,13 @@ pub struct ProjectGroup {
     pub project_ids: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FileAccess {
     ReadOnly,
     WorkspaceEdit,
+    #[default]
+    FullAccess,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -622,6 +642,9 @@ pub struct Preferences {
     pub effort: Option<String>,
     pub permission: FileAccess,
     pub permissions: Vec<FileAccess>,
+    /// A paused launch can be retried under narrower permissions only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_reduce_access: bool,
     pub editable: bool,
     pub revision: u64,
     pub reason: Option<String>,
@@ -886,6 +909,28 @@ impl Request {
             Command::Hold { item_id, .. }
             | Command::CancelEdit { item_id, .. }
             | Command::Delete { item_id, .. } => identifier(item_id)?,
+            Command::ChooseModels {
+                request_id,
+                revision,
+                cancel,
+                choices,
+                ..
+            } => {
+                identifier(request_id)?;
+                identifier(revision)?;
+                if choices.len() > 128 || *cancel != choices.is_empty() {
+                    return Err(
+                        "Supply one model choice per unresolved assignment, or cancel them.".into(),
+                    );
+                }
+                for choice in choices {
+                    identifier(&choice.task_id)?;
+                    identifier(&choice.option_id)?;
+                    if let Some(effort) = &choice.effort {
+                        identifier(effort)?;
+                    }
+                }
+            }
             Command::Answer {
                 question_id, text, ..
             } => {

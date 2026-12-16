@@ -120,7 +120,8 @@ impl Adapter {
                 let allows = |value: &str| decisions.is_none_or(|ds| ds.iter().any(|d| d == value));
                 // Never grant a session, network rule, expanded writable root
                 // or other permission hidden behind a binary user decision.
-                if !self.config.writable
+                let read_only = !(self.config.writable || self.config.full_access);
+                if read_only
                     || !allows("accept")
                     || (!allows("decline") && !allows("cancel"))
                     || !p["grantRoot"].is_null()
@@ -135,10 +136,20 @@ impl Adapter {
                     if !command && allows("decline") {
                         return Ok(decline_file(id));
                     }
-                    return Ok(vec![reply(
+                    let mut outputs = vec![reply(
                         id,
                         json!({"decision":if allows("decline"){"decline"}else{"cancel"}}),
-                    )]);
+                    )];
+                    if command {
+                        // The driver sends the exact negative response first.
+                        // This is not confirmation of a terminal turn outcome.
+                        outputs.push(event(Event::CommandRefused(if read_only {
+                            CommandRefusal::ReadOnly
+                        } else {
+                            CommandRefusal::UnsupportedScope
+                        })));
+                    }
+                    return Ok(outputs);
                 }
                 let action = if command {
                     text(&p["command"])?
