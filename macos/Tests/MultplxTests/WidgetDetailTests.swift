@@ -87,11 +87,15 @@ struct WidgetDetailTests {
                 try await preview.wait(for: "full image") { preview.displaysRedImage() }
                 let document = try #require(preview.views(NSScrollView.self).first?.documentView)
                 let fitted = document.frame.size
-                try #require(preview.widgetElements().first { $0.help == "Zoom in on the image" }).press()
+                let zoom = try #require(preview.widgetElements().first { $0.help == "Zoom in on the image" })
+                #expect(zoom.role == .button && zoom.label == "Zoom in on image")
+                try zoom.press()
                 try await preview.wait(for: "larger image") {
                     document.frame.width > fitted.width && document.frame.height > fitted.height
                 }
-                try #require(preview.widgetElements().first { $0.help == "Fit the image to the preview" }).press()
+                let fit = try #require(preview.widgetElements().first { $0.help == "Fit the image to the preview" })
+                #expect(fit.role == .button && fit.label == "Fit image to preview")
+                try fit.press()
                 try await preview.wait(for: "image fits again") { document.frame.size == fitted }
             } else {
                 try await preview.wait(for: "complete saved text") { preview.documentText().contains(text) }
