@@ -78,14 +78,7 @@ impl Projects {
         if saved != pin {
             return Err(MISMATCH.into());
         }
-        if let Some(pin) = saved {
-            let checkout = checkout.ok_or(MISMATCH)?;
-            pin.matches(checkout)?;
-            if !clean(&git()?, &checkout.path)? {
-                return Err(DIRTY.into());
-            }
-        }
-        Ok(())
+        self.check_review_result(target, checkout)
     }
 
     // A reviewer may have run checks since launch. Ignore their build

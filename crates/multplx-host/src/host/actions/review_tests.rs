@@ -27,7 +27,8 @@ fn review_flow(later: bool, unchanged: bool) {
     git(&source, &["config", "user.name", "Fixture"]);
     git(&source, &["config", "user.email", "test@example.invalid"]);
     fs::write(source.join("seed"), "base").unwrap();
-    git(&source, &["add", "seed"]);
+    fs::write(source.join(".gitignore"), "build/").unwrap();
+    git(&source, &["add", "seed", ".gitignore"]);
     git(&source, &["commit", "-m", "Seed"]);
     let mut state = host.store.state().clone();
     let project = state.projects.add(&host.home, &source).unwrap().id;
@@ -101,6 +102,22 @@ fn review_flow(later: bool, unchanged: bool) {
         fs::remove_file(draft).unwrap();
     }
     let proof = call(&mut host, &worker, "record", "mx_record_evidence", facts);
+    if unchanged {
+        fs::write(work.path.join("seed"), "edited").unwrap();
+        let state = host.store.state();
+        assert!(
+            state
+                .ledger
+                .verify_report(
+                    &state.tree,
+                    &state.projects,
+                    &worker,
+                    proof["evidence_id"].as_str().unwrap()
+                )
+                .is_err()
+        );
+        fs::write(work.path.join("seed"), "base").unwrap();
+    }
     call(
         &mut host,
         &worker,
@@ -108,7 +125,26 @@ fn review_flow(later: bool, unchanged: bool) {
         "mx_report_status",
         json!({"status":"done","text":"Ready","evidence_id":proof["evidence_id"]}),
     );
-    settle(&mut host, &worker);
+    let completed = settle(&mut host, &worker);
+    if unchanged {
+        fs::write(work.path.join("pending"), "late change").unwrap();
+        let state = host.store.state();
+        assert!(
+            state
+                .ledger
+                .verify_completion(&state.tree, &state.projects, &completed)
+                .is_err()
+        );
+        if !later {
+            assert!(
+                state
+                    .ledger
+                    .verify_dependencies(&state.tree, &state.projects, &child(&host, "check"))
+                    .is_err()
+            );
+        }
+        fs::remove_file(work.path.join("pending")).unwrap();
+    }
     if later {
         let token = binding(&mut host, &main, "latest", "writer");
         let next = json!({"items":[review(token.clone())]});
@@ -178,6 +214,8 @@ fn review_flow(later: bool, unchanged: bool) {
     } else {
         assert!(context.contains("helper") && context.contains("\"path_list_incomplete\":true"));
     }
+    fs::create_dir(checkout.path.join("build")).unwrap();
+    fs::write(checkout.path.join("build/test.log"), "passed").unwrap();
     let mut restored: State = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
     restored
         .projects

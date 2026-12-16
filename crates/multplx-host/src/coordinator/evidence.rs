@@ -127,6 +127,18 @@ fn text(value: &str, max: usize) -> Result<()> {
 }
 
 impl Submission {
+    // HEAD alone cannot reveal files added after a no-change result.
+    // Recheck at every gate, including parent delivery and review release.
+    fn verify_unchanged(&self, binding: &Binding) -> Result<()> {
+        if self.commit.is_some()
+            && let Some(source) = &binding.checkout
+            && source.head == source.base
+        {
+            crate::projects::review::check_no_change(&source.path)?;
+        }
+        Ok(())
+    }
+
     fn validate(
         &self,
         task: &TaskRecord,
@@ -302,12 +314,7 @@ impl Ledger {
         let (binding, linked) = Self::binding(tree, projects, actor)?;
         self.verify_all(tree, projects, linked)?;
         let checks = submission.validate(task, binding.checkout.as_ref())?;
-        if submission.commit.is_some()
-            && let Some(source) = &binding.checkout
-            && source.head == source.base
-        {
-            crate::projects::review::check_no_change(&source.path)?;
-        }
+        submission.verify_unchanged(&binding)?;
         if let Some(previous) = self.records.get(&id) {
             previous.check(&id)?;
             if previous.target != *actor
@@ -407,6 +414,7 @@ impl Ledger {
         if binding != record.binding {
             return Err("accepted brief, worktree HEAD or linked results changed".into());
         }
+        record.submission.verify_unchanged(&binding)?;
         Ok(linked)
     }
 
