@@ -165,7 +165,7 @@ private struct HostedBoard: View {
         case .stayAwake: #expect(!shows("Set timer to 30 minutes"))
         case .screenshotTray:
             try await waitFor("Preview saved text")
-            #expect(!shows("Tile size"))
+            #expect(!view.widgetElements().contains { $0.role == .slider })
         default: break
         }
 
@@ -212,7 +212,22 @@ private struct HostedBoard: View {
             let checkout = try #require(native.projects.first)
             try await inspect("Shop", close: "Close Project", detail: checkout.path)
         case .stayAwake: try await waitFor("Set timer to 30 minutes")
-        case .screenshotTray: try await waitFor("Tile size")
+        case .screenshotTray:
+            // A hidden SwiftUI slider label can surface as a label or a title
+            // depending on AppKit. Identify the action and check its effect.
+            func sizeSlider() -> HostedWidgetElement? {
+                view.widgetElements().first { $0.role == .slider && $0.id == "copy-tray-tile-size" }
+            }
+            try await view.wait(for: "Copy Tray size slider") { sizeSlider() != nil }
+            let grid = try #require(view.views(NSScrollView.self).first)
+            let height = try #require(grid.documentView?.bounds.height)
+            try #require(height > 0)
+            // Step past a column boundary, allowing for pixel rounding.
+            try #require(sizeSlider()).increment()
+            try #require(sizeSlider()).increment()
+            try await view.wait(for: "Larger saved preview") {
+                (grid.documentView?.bounds.height ?? 0) > height
+            }
         default: break
         }
 
@@ -245,6 +260,9 @@ private struct HostedBoard: View {
         try await view.pressWidget("Expand " + kind.title)
         try await waitFor("Enlarge " + kind.title)
         #expect(WidgetLayout(data: defaults.data(forKey: key) ?? Data()) == layout)
+        if kind == .screenshotTray {
+            #expect(!view.widgetElements().contains { $0.role == .slider })
+        }
         if kind != .projectUpdates {
             try await view.wait(for: "\(kind.title) restored data") { content(kind, view.widgetElements()) }
         }

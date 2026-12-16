@@ -104,7 +104,10 @@ private struct CopyTrayPanel: View {
                     Spacer(minLength: 0)
                     if layout.showsScale {
                         Slider(value: $scale, in: 96...310, step: 8) { Text("Tile size") }
-                            .labelsHidden().frame(maxWidth: 135).help("Resize all previews")
+                            .labelsHidden().frame(maxWidth: 135)
+                            .accessibilityLabel("Tile size")
+                            .accessibilityIdentifier("copy-tray-tile-size")
+                            .help("Resize all previews")
                     }
                 }
                 if tray.items.isEmpty {
