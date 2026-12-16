@@ -826,12 +826,18 @@ extension MultplxUITests {
         closeSheet(app, "orbit-inbox-close")
         expect(button("orbit-inbox-button", app), NSPredicate(format: "value CONTAINS %@", "0 unread results"))
         selectWorker("scope", in: app)
-        button("queue-toggle", app).click()
-        // Verify the parent's queued message separately from the transcript.
-        let queue = app.scrollViews.containing(.button, identifier: "queue-delete-1").element
+        let toggle = button("queue-toggle", app)
+        XCTAssertEqual(toggle.label, "Queued · 1")
+        toggle.click()
+        // A worker report routes to the parent's queue. Verify it separately from the transcript.
+        let queue = app.scrollViews.containing(NSPredicate(
+            format: "elementType == %d AND value == %@", XCUIElement.ElementType.staticText.rawValue, "Routed"
+        )).element
         XCTAssertTrue(queue.staticTexts.matching(NSPredicate(
             format: "value CONTAINS %@", "Research complete"
-        )).firstMatch.waitForExistence(timeout: 5))
+        )).element.waitForExistence(timeout: 5))
+        XCTAssertFalse(queue.buttons["queue-edit-1"].exists)
+        XCTAssertFalse(queue.buttons["queue-delete-1"].exists)
         try await observed(["delegate", "coordinate", "investigate"])
     }
 
