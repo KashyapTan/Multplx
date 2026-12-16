@@ -68,7 +68,7 @@ If a worker can't receive replies, ask the orchestrator about the existing task.
 ## Before you leave
 
 Check the changes, tests and remaining questions.
-Only you can merge a pull request.
+Leave the final merge to a human reviewer.
 Keep Multplx running during active work unless **Workspace settings → Workspace** confirms that background work is on.
 
 See [Multplx for Mac](mac-app.md) for [Home widgets](mac-app.md#home-widgets), account options and recovery.
