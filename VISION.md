@@ -49,7 +49,7 @@ The [private runtime contract](macos/Runtime/AGENTS.md) serves the Mac host's ro
 Keep each contract aligned with its own runtime.
 
 This development checkout is not an operational home.
-Do not run operational session start here or use private homes as test fixtures.
+For development, do not run Multplx session start in this checkout or use private homes as test fixtures.
 Preserve unrelated changes and user data.
 Do not inspect or use the local `firstmate/` directory.
 Use disposable fixtures for tests and keep signing credentials out of pull requests.
