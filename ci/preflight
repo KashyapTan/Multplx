@@ -166,7 +166,14 @@ PYTHON""")
         return plan
 
     add("documentation", "target/release/mx doc-audience-check", ("release",))
-    add("rust-advisories", """cargo audit --version | grep -Ex 'cargo-audit 0[.]22[.]2'
+    # The Cargo subcommand can repeat the audit suffix. Match the entire
+    # banner so a second line cannot hide a conflicting version.
+    add("rust-advisories", r"""cargo audit --version | python3 -c '
+import sys
+version = sys.stdin.buffer.read().removesuffix(b"\n")
+if version not in (b"cargo-audit 0.22.2", b"cargo-audit-audit 0.22.2"):
+    sys.exit("Expected cargo-audit 0.22.2")
+print(version.decode())'
 cargo audit --deny warnings""")
     add("rust-coverage", """rustup run 1.99.1 rustc --version
 rustup run 1.99.1 cargo llvm-cov --version | grep -Ex 'cargo-llvm-cov 0[.]8[.]7'

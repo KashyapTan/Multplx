@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -40,6 +41,47 @@ class PlanTests(unittest.TestCase):
             if not stage["skip"]:
                 self.assertNotRegex(stage["command"], r"macos/(build|test-bundle|test-ui)\.sh|--install|publish\.sh")
             self.assertEqual(0, subprocess.call(["/bin/bash", "-n", "-c", stage["command"]]), name)
+
+    def test_audit_requires_a_successful_exact_pin_before_scanning(self):
+        command = plan()["rust-advisories"]["command"]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "python3").symlink_to(sys.executable)
+            cargo = root / "cargo"
+            cargo.write_text("""#!/bin/bash
+echo "$*" >> calls
+case "$*" in
+    'audit --version') printf '%s' "$VERSION"; exit "$PROBE" ;;
+    'audit --deny warnings') exit "$SCAN" ;;
+    *) exit 99 ;;
+esac
+""")
+            cargo.chmod(0o755)
+            pin = "cargo-audit 0.22.2\n"
+            for banner, probe, scan, expected in [
+                (pin, 0, 0, 0),
+                ("cargo-audit-audit 0.22.2\n", 0, 0, 0),
+                ("cargo-audit 0.22.1\n", 0, 0, 1),
+                ("cargo-audit-audit 0.22.20\n", 0, 0, 1),
+                ("cargo-audit 0x22x2\n", 0, 0, 1),
+                ("cargo-audit 0.22.2-dev\n", 0, 0, 1),
+                ("unexpected " + pin, 0, 0, 1),
+                (pin + "cargo-audit 0.23.0\n", 0, 0, 1),
+                ("", 0, 0, 1),
+                (pin, 17, 0, 17),
+                (pin, 0, 23, 23),
+            ]:
+                with self.subTest(banner=banner, probe=probe, scan=scan):
+                    calls = root / "calls"
+                    calls.write_text("")
+                    env = dict(PATH=str(root), VERSION=banner, PROBE=str(probe), SCAN=str(scan))
+                    result = subprocess.run(["/bin/bash", "-euo", "pipefail", "-c", command],
+                                            env=env, cwd=root, capture_output=True)
+                    self.assertEqual(result.returncode, expected)
+                    wanted = ["audit --version"]
+                    if expected in (0, 23):
+                        wanted.append("audit --deny warnings")
+                    self.assertEqual(calls.read_text().splitlines(), wanted)
 
     def test_swift_build_uses_selected_testing_framework_without_running_tests(self):
         command = plan("fast", {"macos/Package.swift"})["swift-build"]["command"]
