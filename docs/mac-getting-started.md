@@ -45,6 +45,9 @@ Name the project in your next Home message.
 
 > In Notes, find where we save a note and show me the relevant files without changing anything.
 
+When you ask for a change, Multplx automatically gives the agent making it a separate checkout.
+Open that agent's **Files → Review work** when available to preview the changes.
+
 ## Follow up or pause
 
 In **Agent settings → Chat → When busy**, **Queue** saves follow-ups for later by default.
