@@ -104,11 +104,10 @@ private struct CopyTrayMedia: View {
         Group {
             switch content {
             case .image(let picture):
-                let image = Image(decorative: picture, scale: 1)
                 if preview {
                     GeometryReader { proxy in
                         ScrollView([.horizontal, .vertical]) {
-                            image.resizable().scaledToFit()
+                            Image(picture, scale: 1, label: Text(item.label)).resizable().scaledToFit()
                                 .frame(width: proxy.size.width * (zoomed ? 2 : 1),
                                        height: proxy.size.height * (zoomed ? 2 : 1))
                         }
@@ -117,9 +116,9 @@ private struct CopyTrayMedia: View {
                                 .help(zoomed ? "Fit the image to the preview" : "Zoom in on the image")
                                 .accessibilityLabel(zoomed ? "Fit image to preview" : "Zoom in on image")
                         }
-                    }.accessibilityLabel(item.label)
+                    }
                 } else {
-                    image.resizable().scaledToFit()
+                    Image(decorative: picture, scale: 1).resizable().scaledToFit()
                 }
             case .text(let text):
                 if preview {
