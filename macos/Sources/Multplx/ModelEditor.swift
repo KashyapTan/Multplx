@@ -23,7 +23,8 @@ struct ModelEditor: View {
     @State private var provider: NativeProviderInfo?
     @State private var saving = false
     @State private var error: String?
-    @State private var permission: AgentPermission?
+    @State private var access: ChatPermissionDraft
+    private var permission: AgentPermission? { access.permission }
     @State private var confirmEdit = false
     private var scoped: Bool { review?.preferences != nil }
     private var reductionOnly: Bool { review?.reductionOnly == true }
@@ -47,7 +48,7 @@ struct ModelEditor: View {
             initial = ModelChoice(harness: harness, model: model)
         }
         _choice = State(initialValue: initial)
-        _permission = State(initialValue: review?.permission)
+        _access = State(initialValue: ChatPermissionDraft(review))
         _provider = State(initialValue: review?.provider ?? snapshot?.providers.first { $0.id == initial?.harness.rawValue })
     }
 
@@ -148,7 +149,7 @@ struct ModelEditor: View {
                         if review.availablePermissions.count > 1 {
                             selector("Permissions", value: permission.title) {
                                 ForEach(review.availablePermissions) { value in
-                                    Button(value.title) { self.permission = value }
+                                    Button(value.title) { access.select(value) }
                                         .disabled(reductionOnly && value == .fullAccess)
                                 }
                             }
@@ -158,7 +159,15 @@ struct ModelEditor: View {
             }.disabled(saving)
             if scoped, let permission {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(permission.detail)
+                    Text(permission == .readOnly ? "This chat can inspect files without editing them." : permission.detail)
+                    if let summary = access.workerSummary {
+                        Text(verbatim: summary).accessibilityIdentifier("models-worker-access")
+                    }
+                    if access.canLimitWorkers {
+                        Button("Limit new workers to Read only") { access.select(.readOnly) }
+                            .buttonStyle(.link).disabled(saving)
+                            .accessibilityIdentifier("models-limit-workers")
+                    }
                     if let notice = review?.permissionNotice { Text(notice).foregroundStyle(AstraStyle.muted) }
                 }.font(.callout).fixedSize(horizontal: false, vertical: true)
                 Text(saveDetail).foregroundStyle(AstraStyle.muted).fixedSize(horizontal: false, vertical: true)
@@ -241,7 +250,8 @@ struct ModelEditor: View {
         defer { saving = false }
         do {
             if scoped, let choice, let permission, let review {
-                try await review.save(choice, permission: permission, allowEditing: allowEditing, host: host)
+                try await review.save(choice, permission: permission, allowEditing: allowEditing,
+                                      pinReadOnly: access.pinReadOnly, host: host)
                 onSave(defaults)
             } else {
                 onSave(try await defaults.saving(choice, for: role, host: host, target: target, provider: provider))

@@ -232,6 +232,10 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<String>,
         permission: FileAccess,
+        /// An explicit Read only choice also limits future delegations when
+        /// the actor already reads only. Preserve older receipt identities.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pin_read_only: bool,
         revision: u64,
     },
     SetModel {
@@ -708,6 +712,12 @@ pub struct Preferences {
     pub effort: Option<String>,
     pub permission: FileAccess,
     pub permissions: Vec<FileAccess>,
+    /// Projected ceilings on agent-issued delegations. The first includes
+    /// the workspace default. The second reflects this chat alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_permission: Option<FileAccess>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_permission_limit: Option<FileAccess>,
     /// A paused launch can be retried under narrower permissions only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub can_reduce_access: bool,
@@ -1055,8 +1065,13 @@ impl Request {
                 account,
                 model,
                 effort,
+                permission,
+                pin_read_only,
                 ..
             } => {
+                if *pin_read_only && *permission != FileAccess::ReadOnly {
+                    return Err("pin_read_only requires read_only permission".into());
+                }
                 for id in [provider, account, model].into_iter().chain(effort) {
                     identifier(id)?;
                 }

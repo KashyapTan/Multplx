@@ -47,6 +47,62 @@ enum AgentPermission: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// Current access is a snapshot. A workspace default can temporarily narrow
+/// worker access without setting a lasting limit on this conversation.
+struct WorkerAccess: Equatable, Sendable {
+    let effective: AgentPermission
+    let limit: AgentPermission
+
+    init?(_ preferences: NativePreferences?) {
+        guard let preferences,
+              let effective = preferences.workerPermission.flatMap(AgentPermission.init(rawValue:)),
+              let limit = preferences.workerPermissionLimit.flatMap(AgentPermission.init(rawValue:)),
+              !effective.expands(limit) else { return nil }
+        self.effective = effective
+        self.limit = limit
+    }
+
+    var summary: String {
+        if limit == .fullAccess { return "New workers · \(effective.title) (workspace default)" }
+        if effective == limit { return "New workers · \(effective.title) (chat limit)" }
+        return "New workers · \(effective.title) (workspace default). Chat limit · \(limit.title)"
+    }
+}
+
+/// A menu action records intent even when it repeats the displayed value.
+/// Opening the editor and changing model or effort never count as a choice.
+struct ChatPermissionDraft {
+    let original: AgentPermission?
+    let workers: WorkerAccess?
+    private(set) var selection: AgentPermission?
+
+    init(_ review: AgentSettings?) {
+        original = review?.permission
+        workers = review?.workerAccess
+    }
+
+    var permission: AgentPermission? { selection ?? original }
+    var pinReadOnly: Bool { selection == .readOnly && workers != nil }
+
+    mutating func select(_ permission: AgentPermission) {
+        selection = permission
+    }
+
+    var workerSummary: String? {
+        guard let workers else { return nil }
+        if pinReadOnly && workers.limit != .readOnly {
+            return "Save to keep new workers Read only, even if the workspace default changes."
+        }
+        guard permission == original, original != .fullAccess || workers.effective != original else { return nil }
+        return workers.summary
+    }
+
+    var canLimitWorkers: Bool {
+        guard let workers else { return false }
+        return original == .readOnly && workers.limit != .readOnly && selection == nil
+    }
+}
+
 /// One reviewed combination of agent, provider identity, capabilities and
 /// preference revision. Saves are never replayed on a refreshed target.
 struct AgentSettings: Identifiable, Sendable {
@@ -77,6 +133,8 @@ struct AgentSettings: Identifiable, Sendable {
     }
 
     var permission: AgentPermission? { preferences.flatMap { AgentPermission(rawValue: $0.permission) } }
+
+    var workerAccess: WorkerAccess? { WorkerAccess(preferences) }
 
     var availablePermissions: [AgentPermission] {
         AgentPermission.allCases.filter { preferences?.permissions.contains($0.rawValue) == true }
@@ -139,6 +197,7 @@ struct AgentSettings: Identifiable, Sendable {
         let provider, account, model: String
         let effort: String?
         let permission: String
+        let pinReadOnly: Bool?
         let revision: UInt64
     }
 
@@ -165,14 +224,16 @@ struct AgentSettings: Identifiable, Sendable {
     }
 
     @MainActor func save(_ choice: ModelChoice, permission: AgentPermission, allowEditing: Bool,
-                         host: NativeHostStore) async throws {
-        guard permits(choice, permission: permission, host: host),
+                         pinReadOnly: Bool = false, host: NativeHostStore) async throws {
+        guard !pinReadOnly || (permission == .readOnly && workerAccess != nil),
+              permits(choice, permission: permission, host: host),
               let selected = eligible.first(where: { $0.id == choice.harness.rawValue }), let account = selected.account,
               let preferences, !permission.expands(self.permission) || allowEditing
         else { throw NativeHostError.stale }
         let request = Request(target: id, provider: selected.id, account: account,
                               model: choice.model, effort: choice.effort == "default" ? nil : choice.effort,
-                              permission: permission.rawValue, revision: preferences.revision)
+                              permission: permission.rawValue, pinReadOnly: pinReadOnly ? true : nil,
+                              revision: preferences.revision)
         let receipt: NativeReceipt = try await host.request("set_preferences", request)
         guard receipt.status == "saved", host.isReady, let snapshot = host.snapshot,
               let confirmed = snapshot.settingsAgent(id), confirmed.provider == request.provider,
@@ -181,10 +242,22 @@ struct AgentSettings: Identifiable, Sendable {
               ProviderAccount(current).models.contains(request.model),
               let value = confirmed.preferences, value.revision > request.revision,
               value.model == request.model, value.effort == request.effort, value.permission == request.permission,
-              value.permissions.contains(request.permission)
+              value.permissions.contains(request.permission),
+              confirmsWorkerLimit(value, permission: permission, pinned: pinReadOnly)
         else {
             throw NativeHostError(code: "unconfirmed",
                 message: "Changes couldn’t be confirmed. Reopen Settings to check before trying again.")
         }
+    }
+
+    private func confirmsWorkerLimit(_ value: NativePreferences, permission: AgentPermission, pinned: Bool) -> Bool {
+        if pinned {
+            let access = WorkerAccess(value)
+            return access?.effective == .readOnly && access?.limit == .readOnly
+        }
+        if permission == self.permission, let workerAccess {
+            return WorkerAccess(value)?.limit == workerAccess.limit
+        }
+        return true
     }
 }

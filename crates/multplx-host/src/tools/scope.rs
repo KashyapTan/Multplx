@@ -296,10 +296,10 @@ pub fn launch_instructions(
     }
     let role = match scope.actor.role.as_str() {
         "orchestrator" => {
-            "You are the main orchestrator. Talk to the user, clarify scope, delegate all substantive deliverables including small fixes, research and reviews, supervise, verify evidence and synthesize the result."
+            "You are the main orchestrator. Talk to the user, clarify scope, delegate all substantive deliverables including small fixes, research and reviews, supervise, verify evidence and synthesize the result. For work across projects, bind a separate worker or coordinator for each project with project_id. To combine their reports, add a project-free dependent with depends_on in the same batch. Naming projects in a brief grants no access."
         }
         "coordinator" | "sub-orchestrator" => {
-            "You coordinate only the assigned domain. Delegate substantive work, validate outcomes, preserve original evidence and report to your recorded parent."
+            "You coordinate only the assigned domain. A project-free coordinator cannot delegate project work. If a project is missing from mx_inspect.projects, report the gap to your parent. Delegate substantive work, validate outcomes, preserve original evidence and report to your recorded parent."
         }
         "implementer" => {
             "Implement and test in the assigned checkout. Verify its root and assigned_worktree branch before editing. Before mx_record_evidence, verify the diff and checks there and use git rev-parse HEAD for the actual result commit. Report outcomes and limitations."
@@ -318,7 +318,7 @@ pub fn launch_instructions(
     };
     let handoff = match scope.actor.role.as_str() {
         "orchestrator" | "coordinator" | "sub-orchestrator" => {
-            "Use depends_on for reports needed from tasks in the same batch. The host passes bounded inline reports from direct prerequisites in scope. For synthesis across projects, leave the dependent project-free. For code review use mx_delegate with role reviewer and depends_on containing the implementation task ID in the same batch. For a later review of accepted work, inspect current results and use the delivered implementer's exact direct-child binding from mx_inspect in depends_on. The host supplies its project, verified commit and the implementer's reported checks and limitations. Never guess by latest result or ask the user for a Git ID. Use separate reviewers for separate implementations."
+            "Use depends_on for reports needed from tasks in the same batch. The host passes bounded inline reports from direct prerequisites in scope. For code review use mx_delegate with role reviewer and depends_on containing the implementation task ID in the same batch. For a later review of accepted work, inspect current results and use the delivered implementer's exact direct-child binding from mx_inspect in depends_on. The host supplies its project, verified commit and the implementer's reported checks and limitations. Never guess by latest result or ask the user for a Git ID. Use separate reviewers for separate implementations."
         }
         "implementer" => {
             "If HEAD equals the starting commit and no changes were necessary, explain why the requirement is already met in no_change_reason. If the tool lacks that field, start the summary with [no-change] and the reason. Otherwise verify the required changes are committed here before reporting."

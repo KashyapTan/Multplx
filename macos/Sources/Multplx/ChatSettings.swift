@@ -38,6 +38,7 @@ struct ChatSettings: View {
         VStack(alignment: .leading, spacing: 14) {
             if let snapshot = host.snapshot, let agent = snapshot.settingsAgent(target) {
                 let review = AgentSettings(agent: agent, snapshot: snapshot)
+                let access = ChatPermissionDraft(review)
                 let account = ProviderAccount(review.provider)
                 HStack {
                     Text(verbatim: review.name).font(.headline).accessibilityAddTraits(.isHeader)
@@ -61,7 +62,14 @@ struct ChatSettings: View {
                             id: "effort", review: review, available: supported)
                     Divider().padding(.leading, 14)
                     setting("Permissions", value: review.permission?.title ?? "Unavailable",
-                            id: "permissions", review: review, available: review.availablePermissions.count > 1)
+                            id: "permissions", review: review,
+                            available: review.availablePermissions.count > 1 || access.canLimitWorkers)
+                    if let summary = access.workerSummary {
+                        Text(verbatim: summary).font(.callout).foregroundStyle(AstraStyle.muted)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 14).padding(.bottom, 12)
+                            .accessibilityIdentifier("chat-worker-access")
+                    }
                     Divider().padding(.leading, 14)
                     FollowUpSetting(target: review.id).id(review.id).disabled(!host.isReady || agent.archived)
                 }.astraCard()

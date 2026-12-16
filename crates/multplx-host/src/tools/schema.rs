@@ -46,7 +46,7 @@ pub fn schemas(role: &str) -> Vec<Value> {
             "task_route":{"type":"string","minLength":1,"maxLength":128,"description":"Matching ref from this turn's task_routes, only when the user directs this model for this task. For a genuine request with a missing or ambiguous choice use ask. Omit for comparisons, history, examples and negations."},
             "effort":{"type":"string","minLength":1,"maxLength":64,"description":"Set alongside task_route only when the user explicitly specifies this task’s reasoning effort."},
             "forward_routes":{"type":"array","items":text(128),"minItems":1,"maxItems":64,"description":"Coordinator only. Pass only references for its assigned child tasks and explain their mapping in the brief."},
-            "project_id":text(512),
+            "project_id":{"type":"string","minLength":1,"maxLength":512,"description":"One ID from mx_inspect.projects. A coordinator can delegate project work only within that project. Omit for a project-free assignment."},
             "priority":{"type":"integer","minimum":-32,"maximum":32},
             "depends_on":{"type":"array","maxItems":127,"items":text(64),"description":"Prerequisite task ids in this batch. To review an earlier delivered implementation, use its current direct-child binding from mx_inspect instead. One implementation per reviewer."},
             "hold_seconds":{"type":"integer","minimum":0,"maximum":86400,"description":"Researcher only. Nonzero for an explicit timed hold."}
@@ -61,7 +61,7 @@ pub fn schemas(role: &str) -> Vec<Value> {
         ),
         tool(
             "mx_delegate",
-            "Delegate a batch of managed standing assignments. Use unique task ids and approved projects only. Multplx provides a worktree for each project assignment. Never delegate worktree creation. Resolve prerequisite decisions first or assign exactly one child to ask. Omit project_id for project-free research. Omit provider and model for role defaults. Use task_route to select an explicit user choice from task_routes in mx_inspect. The host applies the verified user request or role settings. Do not duplicate tasks in awaiting_model. Use mx_inspect for delegation_defaults.",
+            "Delegate a batch of managed standing assignments. Use unique task ids and approved projects only. Multplx provides a worktree for each project assignment. Never delegate worktree creation. Resolve prerequisites first or assign one child per decision to ask. Honor the user's choice of who asks each question. Omit provider and model for role defaults. Use task_route to select an explicit user choice from task_routes in mx_inspect. The host applies the verified user request or role settings. Do not duplicate tasks in awaiting_model. Use mx_inspect for delegation_defaults.",
             object(
                 json!({
                     "items":{"type":"array","minItems":1,"maxItems":128,"items":item}

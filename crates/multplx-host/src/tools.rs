@@ -193,7 +193,10 @@ fn batch(scope: &Scope<'_>, args: &Value) -> Result<Action, String> {
             .is_some_and(|id| !scope.project(id))
             || (item.role == "implementer" && item.project_id.is_none())
         {
-            return Err("select an available in-scope project for this assignment".into());
+            if scope.actor.parent_id.is_some() && scope.actor.project_id.is_none() {
+                return Err("This assignment has no project. Ask your parent to delegate the project work separately.".into());
+            }
+            return Err("Select an available project from mx_inspect.projects.".into());
         }
         if item.hold_seconds != 0 && item.role != "researcher" {
             return Err("timed holds require a researcher".into());

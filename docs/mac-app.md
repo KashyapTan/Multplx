@@ -239,7 +239,12 @@ Existing chats, assignments and explicitly saved choices keep their permissions.
 - **Read only** lets agents inspect files without permission to edit them.
 
 For one conversation, open **Chat → Permissions** in its settings, choose the access for future turns and click **Save**.
-An explicit **Read only** choice also limits what that agent can delegate.
+A chat can be **Read only** while its new workers follow a broader workspace default.
+Check **New workers** under **Permissions** to see which limit applies.
+To keep workers read-only even if the workspace default changes, choose **Limit new workers to Read only** or select **Read only** again and click **Save**.
+The saved setting shows **Read only (chat limit)**.
+Changing only the model or reasoning effort keeps the previous worker limit.
+Other chats, existing workers and the workspace default stay unchanged.
 If a launch fails and **Permissions** offers a lower setting, you can save it without removing queued messages.
 Review those messages before you select **Resume queue**.
 A Cursor session cannot switch into or out of **Full access** after it starts.

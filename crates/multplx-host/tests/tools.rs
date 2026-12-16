@@ -74,6 +74,12 @@ fn role_scoped_bootstrap_and_inspection_share_only_needed_data() {
                 && boot.contains("accepted work")
                 && boot.contains("Only humans merge")
         );
+        assert!(
+            boot.contains("When delegating and accepting results, check the full current request")
+        );
+        assert!(
+            boot.contains("keep applicable choices and drop earlier filters that no longer apply")
+        );
         for secret in [
             "private-session",
             "private-turn",
@@ -247,6 +253,56 @@ fn recipient_is_an_exact_current_direct_child() {
     assert!(call(&s, 1, "mx_send", json!({"binding":token,"text":"nudge"})).is_err());
     s.agents[2].state = "uncertain".into();
     assert!(call(&s, 1, "mx_cleanup", json!({"binding":child(&s,1,"task")})).is_err());
+}
+
+#[test]
+fn project_names_in_a_brief_never_bind_a_project_free_coordinator() {
+    let mut s = fixture();
+    s.agents.truncate(2);
+    s.agents[1].project_id = None;
+    s.questions.clear();
+    s.evidence.clear();
+    let brief = "Arrange independent checks for p and q.";
+    let boot = instructions(&s, &s.agents[1].target, brief).unwrap();
+    assert!(boot.contains(brief));
+    assert_eq!(inspect(&s, 1)["projects"], json!([]));
+    let check = |id: &str| json!({"id":id,"role":"researcher","name":"Check","text":"Verify","project_id":id});
+    for id in ["p", "q", "unknown"] {
+        let denied = call(&s, 1, "mx_delegate", json!({"items":[check(id)]})).unwrap_err();
+        assert_eq!(
+            denied,
+            "This assignment has no project. Ask your parent to delegate the project work separately."
+        );
+    }
+    assert!(boot.contains("A project-free coordinator cannot delegate project work"));
+    let main = instructions(&s, &s.agents[0].target, brief).unwrap();
+    assert!(main.contains("separate worker or coordinator for each project"));
+    assert!(main.contains("project-free dependent with depends_on"));
+    let tools = schemas("orchestrator");
+    let delegate = tools.iter().find(|t| t["name"] == "mx_delegate").unwrap();
+    let project =
+        &delegate["inputSchema"]["properties"]["items"]["items"]["properties"]["project_id"];
+    assert!(
+        project["description"]
+            .as_str()
+            .unwrap()
+            .contains("mx_inspect.projects")
+    );
+    let combine = json!({"id":"summary","role":"researcher","name":"Summary","text":"Combine","depends_on":["p","q"]});
+    let Action::ScheduleBatch { items, schedule } = call(
+        &s,
+        0,
+        "mx_delegate",
+        json!({"items":[check("p"),check("q"),combine]}),
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(items[0].project_id.as_deref(), Some("p"));
+    assert_eq!(items[1].project_id.as_deref(), Some("q"));
+    assert!(items[2].project_id.is_none());
+    assert!(schedule[0].prerequisites.is_empty() && schedule[1].prerequisites.is_empty());
+    assert_eq!(schedule[2].prerequisites, [0, 1]);
 }
 
 #[test]
@@ -655,7 +711,18 @@ fn one_assignment_owns_each_clarification_without_matching_question_text() {
     }
     let boot = instructions(&s, &s.agents[0].target, "Ask in Inbox before coding").unwrap();
     assert!(boot.contains("before delegating that work"));
+    assert!(boot.contains("assign the question to that worker"));
     assert!(boot.contains("that child alone asks"));
+    let tools = schemas("orchestrator");
+    let delegate = tools.iter().find(|t| t["name"] == "mx_delegate").unwrap();
+    assert!(
+        delegate["description"]
+            .as_str()
+            .unwrap()
+            .contains("user's choice of who asks each question")
+    );
+    assert!(boot.contains("Different workers may ask independent questions in parallel"));
+    assert!(boot.contains("each worker ask directly"));
     s.questions[0].status = "sent".into();
     assert_eq!(inspect(&s, 1)["questions"][0]["answer_route"], "descendant");
     s.questions[0].status = "answered".into();
