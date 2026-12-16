@@ -595,7 +595,7 @@ struct OrbitHeader: View {
     }
 
     static func agentCount(_ snapshot: PortfolioSnapshot) -> String {
-        let delegated = snapshot.tasks.count + snapshot.nativeChildren.count
+        let delegated = snapshot.currentGraphAgents?.count ?? (snapshot.tasks.count + snapshot.nativeChildren.count)
         return delegated == 1 ? "1 agent" : "\(delegated) agents"
     }
 
@@ -604,6 +604,10 @@ struct OrbitHeader: View {
             // Native menus reinterpret template images as untinted menu art.
             AstraIcon("workflow", size: 14)
             Menu(Self.agentCount(snapshot)) {
+                if let current = snapshot.currentGraphAgents?.count, current < snapshot.tasks.count {
+                    Text("\(current) current · \(snapshot.tasks.count - current) previous")
+                    Divider()
+                }
                 Button("Orchestrator", action: workspace.showPrimaryChat)
                 Button("Tasks", action: workspace.showTasks)
                 if !workspace.demo {

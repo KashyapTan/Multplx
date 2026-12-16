@@ -120,13 +120,22 @@ struct GraphModel {
                 || task.role.lowercased().contains("orchestrator")
             let role = coordinator ? "Coordinator" : Self.roleLabel(task.role)
             let status = Self.taskStatus(task, attention: attention)
+            let historical = snapshot.currentGraphAgents.map { !$0.contains(task.id) } ?? task.isHistory
+            let label: String
+            if attention.contains(where: { $0.kind == .question }) {
+                label = "Answer needed"
+            } else if let agent = task.nativeAgent, task.state == "completed", !agent.archived,
+                      task.observationQuality == "current", let accepted = agent.parentDelivered {
+                label = accepted ? "Accepted by parent" : "Awaiting parent acceptance"
+            } else {
+                label = task.statusLabel
+            }
             return GraphNode(
                 id: task.id, parentID: parentForTask(task), title: task.title,
                 subtitle: task.project.id == "unassigned" ? role : "\(role) · \(task.project.name)",
                 role: role, symbol: coordinator ? "point.3.connected.trianglepath.dotted" : Self.taskSymbol(task.role),
-                status: status, statusLabel: status == .attention && attention.contains(where: { $0.kind == .question })
-                    ? "Answer needed" : task.statusLabel,
-                isHistorical: task.isHistory && attention.isEmpty, task: task, attention: attention
+                status: status, statusLabel: label,
+                isHistorical: historical && attention.isEmpty, task: task, attention: attention
             )
         }
 

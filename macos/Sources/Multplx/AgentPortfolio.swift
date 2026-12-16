@@ -51,6 +51,34 @@ extension NativeAgent {
 }
 
 extension PortfolioSnapshot {
+    /// The host binds parentDelivered to the current assignment. An older report,
+    /// a user's read receipt and a worker's completion alone cannot settle it.
+    private static func currentGraphAgents(in snapshot: NativeHostSnapshot,
+                                           agents: [String: NativeAgent]) -> Set<String> {
+        let decisions = Set(snapshot.questions.compactMap { question -> String? in
+            guard let agent = agents[question.target.conversationID],
+                  !["answered", "superseded"].contains(question.status),
+                  question.target.belongsToAssignment(agent.target) else { return nil }
+            return agent.id
+        })
+        var current = Set<String>()
+        for agent in agents.values where agent.target.ownerID == snapshot.ownerID && agent.target.taskID != "main" {
+            let pending = !agent.queue.isEmpty || agent.target.turnID != nil
+                || agent.hasPendingEffects == true || decisions.contains(agent.id)
+            let accepted = agent.state == "completed" && agent.parentDelivered == true && agent.hasPendingEffects == false
+            if !pending && (accepted || agent.archived || agent.state == "cancelled" || agent.state == "retired") {
+                continue
+            }
+            // Keep the parent chain for context. Each conversation is visited at most once.
+            var next: NativeAgent? = agent
+            while let node = next, node.target.taskID != "main",
+                  current.insert(PortfolioTask.key(for: node.target)).inserted {
+                next = node.parentID.flatMap { agents[$0] }
+            }
+        }
+        return current
+    }
+
     /// Project exactly one row per host conversation. The main agent owns the
     /// graph root. Archived rows keep their original target for inspection.
     init(native: NativeHostSnapshot, home: URL) throws {
@@ -167,6 +195,7 @@ extension PortfolioSnapshot {
 
         self.init(home: home.path, statePath: nil, generatedAt: observed, freshness: fresh, tasks: tasks,
                   projects: projects, attention: attention, artifacts: artifacts, primary: primary,
-                  descendants: [], domains: [], nativeChildren: [])
+                  descendants: [], domains: [], nativeChildren: [],
+                  currentGraphAgents: Self.currentGraphAgents(in: native, agents: agents))
     }
 }

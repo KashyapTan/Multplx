@@ -121,7 +121,15 @@ Reconnect with the original profile, account and workspace to continue saved con
 The compact composer on Home always addresses the orchestrator.
 Select the orchestrator or press **⌘1** to open the full conversation.
 Select a worker on the graph to read its assignment and send a direct message.
+
+Home counts workers and coordinators with current work, even when they are waiting for a decision or parent acceptance.
+Once a parent accepts a result and nothing is pending, the agent leaves the default graph.
+A coordinator stays visible while a child still has work.
+Results stay in **Inbox**.
+
 Use **Find Agent** (**⌘F**) to search by name, task or role, or **Recenter** to reset the view.
+Open **Previous agents** to browse earlier work or turn on **Show history on graph** to see it alongside current work.
+Sending a follow-up to a completed agent brings it back to the graph.
 Open **Navigate → Conversation history** to search saved chats without starting a turn.
 Choose **Open conversation** to return to a chat.
 To continue, the provider must recognize the saved session in its original workspace and account.
