@@ -283,8 +283,16 @@ import HostBridge
     ) async throws -> Reply {
         try Task.checkCancellation()
         let data = try NativeRequest(id: id, operation: operation, payload: payload).bytes()
-        let eventRead = operation == "read_events"
-        let reading = eventRead || operation == "read_evidence" || operation == "read_work"
+        let readType: String? = switch operation {
+        case "read_events": "events"
+        case "read_evidence", "read_work": "artifact"
+        case "read_changes": "changes"
+        case "read_performance": "performance"
+        case "read_dependencies": "dependencies"
+        case "read_decisions": "decisions"
+        default: nil
+        }
+        let reading = readType != nil
         guard let current = snapshot, isReady || (reading && connected && problem == nil),
               let target = try? JSONDecoder().decode(NativeTargetPayload.self, from: data).target,
               target.ownerID == current.ownerID,
@@ -318,7 +326,7 @@ import HostBridge
             throw NativeHostError(code: code, message: message, retryable: frame.retryable ?? false)
         }
         let settingsRead = ["settings", "update"].contains(operation) && frame.type == "settings"
-        let expectedType = eventRead ? "events" : (reading ? "artifact" : "receipt")
+        let expectedType = readType ?? "receipt"
         guard settingsRead || frame.type == expectedType,
               frame.type != "receipt" || frame.cursor != nil,
               let value = try? JSONDecoder().decode(Reply.self, from: response) else {

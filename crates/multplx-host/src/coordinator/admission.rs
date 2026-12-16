@@ -1,5 +1,5 @@
 use super::*;
-use crate::protocol::{MAX_ACTIVE_TURNS, MIN_ACTIVE_TURNS};
+use crate::protocol::{AdmissionGate, MAX_ACTIVE_TURNS, MIN_ACTIVE_TURNS};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Scheduler {
@@ -86,17 +86,42 @@ impl Tree {
     }
 
     fn blocker(&self, node: &Node) -> Option<&'static str> {
+        Some(match self.gate(node) {
+            AdmissionGate::Execution => "Waiting for the current execution to settle.",
+            AdmissionGate::Closed => "This assignment is closed.",
+            AdmissionGate::Decision => "Waiting for a decision on this assignment.",
+            AdmissionGate::Dependencies => "Waiting for verified prerequisite results.",
+            AdmissionGate::Capacity => {
+                "Waiting for an active turn slot. Unconfirmed stops still count."
+            }
+            AdmissionGate::BackgroundCapacity => {
+                "Waiting for an active turn slot. One slot is reserved for main Chat."
+            }
+            AdmissionGate::CoordinatorCapacity => {
+                "Waiting for a coordinator slot. Capacity is reserved for workers."
+            }
+            AdmissionGate::ProviderCapacity => "Waiting for provider capacity.",
+            AdmissionGate::ProjectCapacity => "Waiting for project capacity.",
+            AdmissionGate::None => return None,
+        })
+    }
+
+    pub(crate) fn admission_gate(&self, target: &Target) -> Result<AdmissionGate> {
+        Ok(self.gate(self.node(target)?))
+    }
+
+    fn gate(&self, node: &Node) -> AdmissionGate {
         if node.admitted {
-            return Some("Waiting for the current execution to settle.");
+            return AdmissionGate::Execution;
         }
         if node.phase != Phase::Open {
-            return Some("This assignment is closed.");
+            return AdmissionGate::Closed;
         }
         if node.inbox.waiting_for_human(&node.target) {
-            return Some("Waiting for a decision on this assignment.");
+            return AdmissionGate::Decision;
         }
         if !node.dependencies.iter().all(|d| self.current_completion(d)) {
-            return Some("Waiting for verified prerequisite results.");
+            return AdmissionGate::Dependencies;
         }
         let mut running = 0;
         let mut background = 0;
@@ -122,13 +147,13 @@ impl Tree {
         }
         let limits = &self.scheduler;
         if running >= limits.capacity {
-            return Some("Waiting for an active turn slot. Unconfirmed stops still count.");
+            return AdmissionGate::Capacity;
         }
         if node.parent.is_some() && background >= limits.background_slots() {
-            return Some("Waiting for an active turn slot. One slot is reserved for main Chat.");
+            return AdmissionGate::BackgroundCapacity;
         }
         if node.scoped_coordinator() && coordinators >= limits.coordinator_slots() {
-            return Some("Waiting for a coordinator slot. Capacity is reserved for workers.");
+            return AdmissionGate::CoordinatorCapacity;
         }
         if let Some(assignment) = &node.assignment {
             let item = &assignment.item;
@@ -137,7 +162,7 @@ impl Tree {
                 .get(&item.provider)
                 .is_some_and(|v| same_provider >= *v)
             {
-                return Some("Waiting for provider capacity.");
+                return AdmissionGate::ProviderCapacity;
             }
             if item
                 .project_id
@@ -145,10 +170,10 @@ impl Tree {
                 .and_then(|p| limits.project_limits.get(p))
                 .is_some_and(|v| same_project >= *v)
             {
-                return Some("Waiting for project capacity.");
+                return AdmissionGate::ProjectCapacity;
             }
         }
-        None
+        AdmissionGate::None
     }
 
     /// Rotate eligible parent homes first. Age priority by dispatch count so
@@ -267,7 +292,7 @@ impl Tree {
         Ok(())
     }
 
-    pub(super) fn current_completion(&self, original: &Target) -> bool {
+    pub(crate) fn current_completion(&self, original: &Target) -> bool {
         let Some(node) = self.nodes.get(&original.conversation_id) else {
             return false;
         };

@@ -700,3 +700,71 @@ fn nested_sibling_decisions_survive_restart_without_crossing_queues_or_replies()
 
 #[path = "tests/settlement.rs"]
 mod settlement;
+
+#[test]
+fn empty_queues_keep_question_recipient_identity_across_same_label_account_changes() {
+    let (_tmp, mut host, main) = fixture();
+    call(
+        &mut host,
+        &main,
+        "delegate",
+        "mx_delegate",
+        json!({"items":[
+            {"id":"reader","name":"Reader","role":"researcher","text":"Read"}
+        ]}),
+    );
+    let target = host.store.state().tree.children(&main).unwrap().remove(0);
+    let child = start(&mut host, target);
+    for actor in [&main, &child] {
+        call(
+            &mut host,
+            actor,
+            "question",
+            "mx_ask",
+            json!({"text":"Which date?"}),
+        );
+    }
+    let child = settle(&mut host, &child);
+    let main = settle(&mut host, &main);
+    let mut state = host.store.state().clone();
+    let mut account = state.providers.remove("codex").unwrap();
+    account.display = Some("Shared display".into());
+    for (identity, verified, expected) in [
+        (Some("fixture"), true, true),
+        (None, false, false),
+        (Some("different-private-id"), true, false),
+        (Some("fixture"), false, false),
+        (Some("fixture"), true, true),
+    ] {
+        if let Some(id) = identity {
+            account.identity = id.into();
+            account.verification_required = !verified;
+            state.providers.insert("codex".into(), account.clone());
+        } else {
+            state.providers.remove("codex");
+        }
+        host.store.commit(state.clone()).unwrap();
+        let snapshot = host.snapshot();
+        assert_eq!(snapshot.questions.len(), 2);
+        for target in [&main, &child] {
+            let agent = snapshot
+                .agents
+                .iter()
+                .find(|a| a.target == *target)
+                .unwrap();
+            assert!(agent.queue.is_empty());
+            assert_eq!(agent.question_account_matches, Some(expected));
+            assert!(
+                !serde_json::to_string(agent)
+                    .unwrap()
+                    .contains("different-private-id")
+            );
+            assert_eq!(
+                state.chats[&target.conversation_id]
+                    .agent
+                    .question_account_matches,
+                None
+            );
+        }
+    }
+}

@@ -56,7 +56,7 @@ struct MacAppUpdateView: View {
                 detail: supported ? "Choose a downloaded Multplx app. Your workspace stays in place and the previous build is kept."
                                   : UpdateIssue.unsupported.localizedDescription) {
                 Button("Choose Update…") { choose() }
-                    .disabled(!supported || busy || !workspace.host.isReady)
+                    .disabled(!supported || busy || workspace.widgets.quitting || !workspace.host.isReady)
             }
             if busy { ProgressView().controlSize(.small) }
             if let message { Text(verbatim: message).textSelection(.enabled) }
@@ -64,7 +64,7 @@ struct MacAppUpdateView: View {
     }
 
     private func choose() {
-        guard supported, !MacAppUpdateLaunch.installing else { return }
+        guard supported, !workspace.widgets.quitting, !MacAppUpdateLaunch.installing else { return }
         let panel = NSOpenPanel()
         panel.title = "Choose a newer Multplx app"
         panel.prompt = "Review Update"
@@ -75,7 +75,7 @@ struct MacAppUpdateView: View {
     }
 
     private func review(_ source: URL) async {
-        guard !MacAppUpdateLaunch.installing else { return }
+        guard !workspace.widgets.quitting, !MacAppUpdateLaunch.installing else { return }
         busy = true
         MacAppUpdateLaunch.installing = true
         defer {
@@ -111,15 +111,36 @@ struct MacAppUpdateView: View {
                 guard try await MacAppUpdateScope.review(host, current: current) == scope else {
                     throw UpdateIssue.changed
                 }
-                guard workspace.companionTools.confirmClosingShells() else {
-                    try record.archiveRecord()
-                    message = "Update deferred."
-                    return
+                try await workspace.widgets.handoff.requestUpdate {
+                    guard !workspace.copyTrayWrites.busy else {
+                        try record.archiveRecord()
+                        message = "Update deferred. Wait for Copy Tray to finish saving, then try again."
+                        return false
+                    }
+                    guard workspace.widgetNotes.finishSaving() else {
+                        try record.archiveRecord()
+                        message = "Update deferred. Save or copy your unsaved Notes before reopening Multplx."
+                        return false
+                    }
+                    guard workspace.companionTools.confirmClosingShells() else {
+                        try record.archiveRecord()
+                        message = "Update deferred."
+                        return false
+                    }
+                    if workspace.widgets.awake.needsCleanup {
+                        message = "Stopping Stay Awake…"
+                        guard await workspace.widgets.awake.prepareToQuit(), !workspace.widgets.awake.needsCleanup else {
+                            try record.archiveRecord()
+                            message = "Update deferred. Confirm that Stay Awake stopped before reopening Multplx."
+                            return false
+                        }
+                    }
+                    message = "Waiting for the workspace to close…"
+                    let receipt = try await host.stopForQuit(target: scope.target, cursor: scope.cursor,
+                                                           id: record.id.uuidString, forUpdate: true)
+                    try await replace(record, receipt: receipt)
+                    return MacAppUpdateLaunch.handingOff
                 }
-                message = "Waiting for the workspace to close…"
-                let receipt = try await host.stopForQuit(target: scope.target, cursor: scope.cursor,
-                                                       id: record.id.uuidString, forUpdate: true)
-                try await replace(record, receipt: receipt)
             } catch {
                 if host.isReady { try? record.archiveRecord() }
                 throw error

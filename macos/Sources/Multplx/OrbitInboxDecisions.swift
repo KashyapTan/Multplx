@@ -66,9 +66,10 @@ import SwiftUI
         return false
     }
 
+    @discardableResult
     func submit(_ intent: Intent, for question: NativeQuestion, via controller: ChatController,
-                review: InboxReview? = nil) async {
-        guard validate(question, via: controller, review: review) else { return }
+                review: InboxReview? = nil) async -> Bool {
+        guard validate(question, via: controller, review: review) else { return false }
         let key = question.chatIdentity
         do {
             switch (intent, question.kind) {
@@ -78,14 +79,16 @@ import SwiftUI
             case (.permission(let allow), "permission"):
                 phases[key] = .sending
                 try await controller.decide(question, allow: allow)
-            default: return
+            default: return false
             }
             // Permission responses can be submitted before provider settlement.
             phases[key] = controller.snapshot?.questions.contains(question) == true
                 ? .check("Response submitted. Waiting for the workspace to confirm.") : nil
+            return true
         } catch {
             phases[key] = (error as? ChatFailure)?.isDeliveryUnconfirmed == true
                 ? .check(error.localizedDescription) : .failed(error.localizedDescription)
+            return false
         }
     }
 

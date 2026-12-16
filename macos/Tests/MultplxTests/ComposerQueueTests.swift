@@ -41,9 +41,9 @@ struct ComposerQueueTests {
         let store = ChatAttachmentStore(home: home)
         let copy = try store.importAttachment(.file(file))
         chat.draft.attachments = [copy]
-        chat.beginEditing(NativeQueueItem(id: "m1@1", text: "Original", held: false))
+        chat.beginEditing(NativeQueueItem(id: "m1@1", text: "Original", held: false, routed: false))
         #expect(chat.edit == nil)
-        let hold = NativeQueueItem(id: "m1@2", text: "Original", held: true, attachments: ["att_one"])
+        let hold = NativeQueueItem(id: "m1@2", text: "Original", held: true, routed: false, attachments: ["att_one"])
         chat.beginEditing(hold)
         #expect(chat.current.text == hold.text)
         #expect(chat.current.attachments.first?.reference == "att_one")
@@ -139,8 +139,8 @@ struct ComposerQueueTests {
     @Test(arguments: ["edit", "cancel_edit"])
     func mountedEditorRestoresThePreviousDraftAfterReturnOrEscape(_ operation: String) async throws {
         defer { try? FileManager.default.removeItem(at: root) }
-        let queue = [NativeQueueItem(id: "m1@4", text: "Identical", held: true, attachments: ["att_1"]),
-                     NativeQueueItem(id: "m2@2", text: "Identical", held: true, attachments: ["att_1"])]
+        let queue = [NativeQueueItem(id: "m1@4", text: "Identical", held: true, routed: false, attachments: ["att_1"]),
+                     NativeQueueItem(id: "m2@2", text: "Identical", held: true, routed: false, attachments: ["att_1"])]
         let peer = ComposerPeer(target: target(), queue: queue)
         let host = NativeHostStore(home: home, transport: peer)
         let controller = ChatController()
@@ -178,7 +178,7 @@ struct ComposerQueueTests {
 
     @Test func homeSendsOrdinaryDraftWithoutReplacingTheHeldTranscriptEdit() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
-        let held = NativeQueueItem(id: "later@4", text: "Review pricing", held: true)
+        let held = NativeQueueItem(id: "later@4", text: "Review pricing", held: true, routed: false)
         let peer = ComposerPeer(target: target(), queue: [held])
         let host = NativeHostStore(home: home, transport: peer)
         let controller = ChatController()
@@ -216,7 +216,7 @@ struct ComposerQueueTests {
         defer { try? FileManager.default.removeItem(at: root) }
         var main = ChatFixture.agent()
         let worker = ChatFixture.agent("reviewer")
-        let held = NativeQueueItem(id: "later@1", text: "Pending", held: true)
+        let held = NativeQueueItem(id: "later@1", text: "Pending", held: true, routed: false)
         main.queue = [held]
         var snapshot = ChatFixture.projection([main, worker])
         snapshot.providers = [] // An active provider can disconnect before Stop.
@@ -365,7 +365,7 @@ struct ComposerQueueTests {
 
     @Test func pendingHeaderHoldsAndDeletesOnlyItsOwnItem() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
-        let queued = NativeQueueItem(id: "later@2", text: "Original", held: false)
+        let queued = NativeQueueItem(id: "later@2", text: "Original", held: false, routed: false)
         let peer = ComposerPeer(target: target(), queue: [queued])
         let host = NativeHostStore(home: home, transport: peer)
         let controller = ChatController()
@@ -401,8 +401,8 @@ struct ComposerQueueTests {
 
     @Test func twoPendingRowsSurviveRefreshHoldAndKeyboardSaveAtNarrowWidth() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
-        let first = NativeQueueItem(id: "first@1", text: "First queued message", held: false)
-        let second = NativeQueueItem(id: "second@1", text: "Second queued message", held: false)
+        let first = NativeQueueItem(id: "first@1", text: "First queued message", held: false, routed: false)
+        let second = NativeQueueItem(id: "second@1", text: "Second queued message", held: false, routed: false)
         let peer = ComposerPeer(target: target(), queue: [first, second])
         let host = NativeHostStore(home: home, transport: peer)
         let controller = ChatController()
@@ -472,7 +472,7 @@ struct ComposerQueueTests {
 
     @Test func replacedQueueItemLeavesUnsentEditRecoverableAndCannotBecomeANewSend() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
-        let held = NativeQueueItem(id: "later@4", text: "Original", held: true)
+        let held = NativeQueueItem(id: "later@4", text: "Original", held: true, routed: false)
         let peer = ComposerPeer(target: target(), queue: [held])
         let host = NativeHostStore(home: home, transport: peer)
         let controller = ChatController()
@@ -529,7 +529,7 @@ struct ComposerQueueTests {
 
     @Test func selectingASkillPreservesTheActiveEditAndRequiresExplicitSubmission() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
-        let held = NativeQueueItem(id: "second@4", text: "Write notes", held: true, attachments: ["att_file"])
+        let held = NativeQueueItem(id: "second@4", text: "Write notes", held: true, routed: false, attachments: ["att_file"])
         let peer = ComposerPeer(target: target(), queue: [held])
         let host = NativeHostStore(home: home, transport: peer)
         let controller = ChatController()
@@ -727,7 +727,7 @@ private actor ComposerPeer: NativeHostTransport {
     func resumeRefresh() { paused = false }
 
     func replaceHeldItem() {
-        queue = [NativeQueueItem(id: "later@5", text: "Original", held: true)]
+        queue = [NativeQueueItem(id: "later@5", text: "Original", held: true, routed: false)]
     }
 
     func exchange(_ request: Data, id: String,
@@ -769,7 +769,7 @@ private actor ComposerPeer: NativeHostTransport {
                 } else {
                     let held = input.op == "hold"
                     queue[index] = NativeQueueItem(id: held ? "held@3" : "updated", text: input.text ?? old.text,
-                                                   held: held, attachments: input.attachments ?? old.attachments)
+                                                   held: held, routed: false, attachments: input.attachments ?? old.attachments)
                 }
             }
             if input.op == "add_attachment" { reply["attachment_id"] = "att_fixture" }

@@ -307,6 +307,7 @@ pub(super) fn command_output_with(
 /// verified absolute executable and isolate local operations from user setup.
 #[derive(Clone, Debug, Default)]
 pub struct Git {
+    deadline: Option<Instant>,
     program: Option<PathBuf>,
     support: Option<PathBuf>,
 }
@@ -320,6 +321,7 @@ impl Git {
             return Err("absolute Git paths required".into());
         }
         Ok(Self {
+            deadline: None,
             program: Some(program.to_owned()),
             support: support.map(Path::to_owned),
         })
@@ -365,8 +367,25 @@ impl Git {
         command
     }
 
+    /// Share one time budget across an inspection, including registry reads
+    /// and worktree verification through clones of the same isolated Git.
+    pub fn with_deadline(mut self, deadline: Instant) -> Self {
+        self.deadline = Some(deadline);
+        self
+    }
+
+    pub(crate) fn output(&self, command: &mut Command) -> Result<std::process::Output> {
+        let Some(deadline) = self.deadline else {
+            return command_output(command);
+        };
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or("Git inspection timed out")?;
+        command_output_with(command, None, remaining.min(Duration::from_secs(30)))
+    }
+
     pub fn run(&self, path: &Path, args: &[&str]) -> Result<String> {
-        let output = command_output(self.command().arg("-C").arg(path).args(args))?;
+        let output = self.output(self.command().arg("-C").arg(path).args(args))?;
         if !output.status.success() {
             return Err(format!(
                 "Git {}: {}",

@@ -167,10 +167,7 @@ impl State {
 }
 
 impl Chat {
-    pub(super) fn launch_account<'a>(&self, state: &'a State) -> Result<&'a Account, &'static str> {
-        if self.awaiting_model.is_some() {
-            return Err("Choose a model in Inbox before starting this assignment.");
-        }
+    fn bound_account<'a>(&self, state: &'a State) -> Result<&'a Account, &'static str> {
         let current = state
             .verified_account(&self.agent.provider)
             .ok_or(CONNECT)?;
@@ -179,20 +176,42 @@ impl Chat {
             Some(id) if id != &current.identity => return Err(ORIGINAL),
             _ => {}
         }
+        Ok(current)
+    }
+
+    pub(super) fn launch_account<'a>(&self, state: &'a State) -> Result<&'a Account, &'static str> {
+        if self.awaiting_model.is_some() {
+            return Err("Choose a model in Inbox before starting this assignment.");
+        }
+        let current = self.bound_account(state)?;
         state.require_plan(&self.agent.provider)?;
         current.check_usage()?;
         Ok(current)
     }
 
-    pub(super) fn project_account(&self, state: &State, agent: &mut Agent) {
+    fn pending_account_issue(&self, state: &State) -> Option<&'static str> {
         if self.queue.active().is_some()
-            || agent.queue.is_empty()
-            || state.timing.active(&agent.target)
-            || matches!(agent.state.as_str(), "cancelled" | "retired")
+            || !self.queue.has_pending()
+            || state.timing.active(&self.agent.target)
         {
+            return None;
+        }
+        self.launch_account(state).err()
+    }
+
+    /// The dependency list contains only open tasks. Share the same account
+    /// review gate as the snapshot without copying the queue or transcript.
+    pub(super) fn projected_open_queue_paused(&self, state: &State) -> bool {
+        self.queue.paused() || self.pending_account_issue(state) == Some(REVIEW)
+    }
+
+    pub(super) fn project_account(&self, state: &State, agent: &mut Agent) {
+        // An unanswered question can exist while the queue is empty.
+        agent.question_account_matches = Some(self.bound_account(state).is_ok());
+        if matches!(agent.state.as_str(), "cancelled" | "retired") {
             return;
         }
-        if let Err(reason) = self.launch_account(state) {
+        if let Some(reason) = self.pending_account_issue(state) {
             if reason == REVIEW {
                 // Legacy and offline queues can be locally ready without an
                 // account. Only explicit Resume can authorize their release.

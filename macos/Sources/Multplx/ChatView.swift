@@ -174,6 +174,7 @@ struct NativeChatConversation: View {
     let agent: NativeAgent?
     let writable: Bool
     @Environment(Workspace.self) private var workspace: Workspace?
+    var resumeVisit: ResumePointsVisit?
     var connections: ProviderConnections?
     var onDraftStateChanged: (Bool) -> Void = { _ in }
 
@@ -258,7 +259,8 @@ struct NativeChatConversation: View {
                         }
                         .frame(maxWidth: .infinity)
                     }
-                    ChatMessageRows(messages: messages, assistant: agent.name, lazyHistorySpacing: 20) { message in
+                    ChatMessageRows(messages: messages, assistant: agent.name, lazyHistorySpacing: 20,
+                                    resumeViewport: resumeVisit == nil ? nil : geometry.size.height) { message in
                         if writable && controller.canDisplaySend(agent) {
                             ChatMessageActions(message: message, unavailable: ChatReplay.unavailableReason(for: message)) {
                                 try await controller.replay($0, to: agent.target)
@@ -280,6 +282,7 @@ struct NativeChatConversation: View {
             }
             .defaultScrollAnchor(.bottom)
             .chatMessageSurface()
+            .resumeReader(resumeVisit, messages: messages)
         }
     }
 }

@@ -95,17 +95,23 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
     @NativeList var messages: [NativeMessage] = []
     var reason, parentID, projectID, requestedModel, actualModel: String?
     var usage: NativeUsage?
+    /// Parent disposition at the snapshot cursor. Missing on older hosts.
+    var parentDelivered: Bool?
     @NativeFlag var paused: Bool = false
     @NativeFlag var archived: Bool = false
     @NativeFlag var historyTruncated: Bool = false
     var hasPendingEffects: Bool?
+    /// A connected provider alone does not establish a question's recipient.
+    var questionAccountMatches: Bool?
     var preferences: NativePreferences?
 
     enum CodingKeys: String, CodingKey {
         case target, name, role, provider, state, queue, messages, reason, usage, paused, archived, preferences
         case historyTruncated = "history_truncated", hasPendingEffects = "has_pending_effects"
+        case questionAccountMatches = "question_account_matches"
         case parentID = "parent_id", projectID = "project_id"
         case requestedModel = "requested_model", actualModel = "actual_model"
+        case parentDelivered = "parent_delivered"
     }
 }
 
@@ -128,6 +134,9 @@ struct NativePreferences: Codable, Equatable, Sendable {
 struct NativeQueueItem: Codable, Equatable, Sendable, Identifiable {
     let id, text: String
     let held: Bool
+    /// Older hosts omit provenance. Only an explicit composer record is editable.
+    var routed: Bool?
+    var userEditable: Bool { routed == false }
     @NativeList var attachments: [String] = []
 }
 

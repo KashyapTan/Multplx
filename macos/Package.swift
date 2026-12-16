@@ -11,10 +11,14 @@ let package = Package(
         .target(name: "PersonalShell", dependencies: ["SwiftTerm"], swiftSettings: [
             .unsafeFlags(["-strict-concurrency=complete", "-warnings-as-errors"], .when(configuration: .debug))
         ]),
+        .target(name: "PowerLease", swiftSettings: [
+            .unsafeFlags(["-strict-concurrency=complete", "-warnings-as-errors"], .when(configuration: .debug))
+        ]),
+        .testTarget(name: "PowerLeaseTests", dependencies: ["PowerLease"]),
         .target(name: "HostBridge"),
         .executableTarget(name: "MultplxService", dependencies: ["HostBridge"]),
         .testTarget(name: "HostBridgeTests", dependencies: ["HostBridge"]),
-        .executableTarget(name: "Multplx", dependencies: ["PersonalShell", "HostBridge"], resources: [
+        .executableTarget(name: "Multplx", dependencies: ["PersonalShell", "HostBridge", "PowerLease"], resources: [
             .copy("Resources/multplx-orbit.svg"),
             .copy("Resources/multplx-orbit-white.svg"),
             .copy("Resources/NativeKit"),

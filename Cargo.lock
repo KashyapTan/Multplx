@@ -942,6 +942,7 @@ dependencies = [
 name = "multplx-host"
 version = "0.1.0"
 dependencies = [
+ "libproc",
  "multplx-core",
  "multplx-domain",
  "nix",

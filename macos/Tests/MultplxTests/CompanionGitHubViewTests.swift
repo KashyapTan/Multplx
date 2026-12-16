@@ -4,7 +4,7 @@ import UserNotifications
 @testable import Multplx
 
 /// Exercise the actual reader, REST decoding and device flow, with no live credential store or network.
-private actor PanelPeer: GitHubTransport, GitHubVault {
+actor PanelPeer: GitHubTransport, GitHubVault {
     var requests: [URLRequest] = []
     private var tokens: [GitHubAccount: GitHubTokens] = [:]
     private var status = 200
@@ -34,10 +34,14 @@ private actor PanelPeer: GitHubTransport, GitHubVault {
             return json(#"{"id":\#(accountID),"login":"sample\#(accountID)"}"#)
         case "/user/installations":
             return json("""
-                {"installations":[{"app_id":12,"app_slug":"reader","repository_selection":"selected",
+                {"installations":[{"id":87,"app_id":12,"app_slug":"reader","repository_selection":"selected",
                 "account":{"login":"org","id":23},"permissions":{"metadata":"read",
                 "pull_requests":"read","checks":"read","statuses":"read"}}]}
                 """)
+        case "/user/installations/87/repositories":
+            return json(#"{"repositories":[{"full_name":"org/demo"}]}"#)
+        case "/repos/org/demo/pulls":
+            return json(#"[{"number":8,"state":"open","base":{"repo":{"full_name":"org/demo"}},"title":"List preview"}]"#)
         case "/repos/org/demo/pulls/8":
             return json("""
                 {"number":8,"title":"Report for account \(accountID)","state":"open","draft":true,"merged":false,
@@ -67,7 +71,7 @@ private actor PanelPeer: GitHubTransport, GitHubVault {
 }
 
 @MainActor
-private struct PanelFixture {
+struct PanelFixture {
     let suite = "GitHubPanel." + UUID().uuidString
     let peer = PanelPeer()
     let defaults: UserDefaults

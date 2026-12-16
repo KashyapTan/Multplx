@@ -52,7 +52,7 @@ struct ChatQueueComposer: View {
         // ordinary home draft available, without silently saving the edit.
         let message = compact ? drafts.draft : drafts.current
         let editing = drafts.edit === message
-        let held = editing ? agent?.queue.first { $0.id == drafts.heldID && $0.held } : nil
+        let held = editing ? agent?.queue.first { $0.id == drafts.heldID && $0.held && $0.userEditable } : nil
         let active = agent?.canInterrupt == true
         let mode = active && busyMode == "steer" ? "steer" : "queue"
         let label = editing ? "Save edit" : active ? mode.capitalized : "Send"
@@ -120,7 +120,7 @@ struct ChatPendingMessages: View {
                 queue(agent, drafts: drafts, allowed: allowed)
             }
             if let id = drafts.heldID {
-                if let index = agent.queue.firstIndex(where: { $0.id == id && $0.held }) {
+                if let index = agent.queue.firstIndex(where: { $0.id == id && $0.held && $0.userEditable }) {
                     HStack {
                         Text("Editing #\(index + 1) · Return keeps its place")
                         Spacer()
@@ -191,22 +191,26 @@ struct ChatPendingMessages: View {
                                 let skill = item.attachments.first(where: ChatAttachment.isSkillReference)
                                 attachments(skill: skill.map { ChatAttachment(reference: $0).name },
                                             total: item.attachments.count)
-                                if drafts.heldID == item.id {
-                                    Text("Editing").foregroundStyle(.secondary)
-                                } else {
-                                    Button(item.held ? "Resume edit" : "Edit") {
-                                        QueueChange.hold.perform(item, for: agent, controller: controller, drafts: drafts)
+                                if item.userEditable {
+                                    if drafts.heldID == item.id {
+                                        Text("Editing").foregroundStyle(.secondary)
+                                    } else {
+                                        Button(item.held ? "Resume edit" : "Edit") {
+                                            QueueChange.hold.perform(item, for: agent, controller: controller, drafts: drafts)
+                                        }
+                                        .disabled(!allowed || drafts.edit != nil)
+                                        .accessibilityLabel("Edit message \(index + 1)")
+                                        .accessibilityIdentifier("queue-edit-\(index + 1)")
                                     }
-                                    .disabled(!allowed || drafts.edit != nil)
-                                    .accessibilityLabel("Edit message \(index + 1)")
-                                    .accessibilityIdentifier("queue-edit-\(index + 1)")
+                                    Button("Delete", role: .destructive) {
+                                        QueueChange.delete.perform(item, for: agent, controller: controller, drafts: drafts)
+                                    }
+                                    .disabled(!allowed)
+                                    .accessibilityLabel("Delete message \(index + 1)")
+                                    .accessibilityIdentifier("queue-delete-\(index + 1)")
+                                } else {
+                                    Text(item.routed == true ? "Routed" : "Read-only").foregroundStyle(.secondary)
                                 }
-                                Button("Delete", role: .destructive) {
-                                    QueueChange.delete.perform(item, for: agent, controller: controller, drafts: drafts)
-                                }
-                                .disabled(!allowed)
-                                .accessibilityLabel("Delete message \(index + 1)")
-                                .accessibilityIdentifier("queue-delete-\(index + 1)")
                             }
                             .frame(height: 28)
                         }
@@ -225,7 +229,7 @@ struct ChatPendingMessages: View {
     case hold, cancel, delete
 
     func perform(_ item: NativeQueueItem, for agent: NativeAgent?, controller: ChatController, drafts: ChatDrafts) {
-        guard let target = agent?.target, controller.canManageQueue(target),
+        guard item.userEditable, let target = agent?.target, controller.canManageQueue(target),
               controller.drafts.drafts(for: target) === drafts,
               !drafts.managing, !drafts.draft.busy, !drafts.current.busy else { return }
         if self == .cancel && drafts.heldID != item.id { return }

@@ -7,7 +7,7 @@ private let hashA = String(repeating: "a", count: 40)
 private let hashB = String(repeating: "b", count: 40)
 private let user = #"{"id":74,"login":"octo"}"#
 private let permissions = """
-{"total_count":1,"installations":[{"app_id":11,"app_slug":"reader","repository_selection":"selected",
+{"total_count":1,"installations":[{"id":87,"app_id":11,"app_slug":"reader","repository_selection":"selected",
  "account":{"login":"Team","id":111},"permissions":{"metadata":"read","checks":"read","statuses":"read","pull_requests":"read"}}]}
 """
 
@@ -23,8 +23,10 @@ private func metadata(_ sha: String = hashA) -> GitHubResponse {
     """, 200, ["etag":"\"pull-\(sha)\""])
 }
 
+private let selectedProject = response(#"{"repositories":[{"full_name":"Team/Project"}]}"#)
+
 private func reading(last: GitHubResponse = metadata(), run: String = "skipped") -> [GitHubResponse] {
-    [response(user), response(permissions), metadata(),
+    [response(user), response(permissions), selectedProject, metadata(),
      response("""
         {"check_runs":[{"head_sha":"\(hashA)","status":"completed","name":"test","conclusion":"\(run)"}]}
         """),
@@ -160,7 +162,7 @@ struct CompanionGitHubTests {
         #expect(result.reviews.first?.commit != result.key.sha)
         let requests = await peer.requests
         let base = "/repos/team/project"
-        #expect(requests.compactMap { $0.url?.path } == ["/user","/user/installations","\(base)/pulls/23",
+        #expect(requests.compactMap { $0.url?.path } == ["/user","/user/installations","/user/installations/87/repositories","\(base)/pulls/23",
             "\(base)/commits/\(hashA)/check-runs","\(base)/commits/\(hashA)/status","\(base)/pulls/23/reviews","\(base)/pulls/23"])
         for request in requests {
             #expect(request.httpMethod == "GET" && request.httpBody == nil)
@@ -217,10 +219,10 @@ struct CompanionGitHubTests {
 
     @Test func paginationAndPrivateForkArePartial() async throws {
         var script = reading()
-        script[4] = response("",404)
-        var checks = script[3]
+        script[5] = response("",404)
+        var checks = script[4]
         checks.headers["link"] = "<https://attacker.test/>; rel=\"next\""
-        script.replaceSubrange(3...3, with: [checks,checks,checks])
+        script.replaceSubrange(4...4, with: [checks,checks,checks])
         let peer = Peer(script)
         let app = try registration()
         let (pr, account, identity) = try sample(app)
@@ -259,7 +261,7 @@ struct CompanionGitHubTests {
         reader.refresh(pull)
         await reader.operation?.value
         #expect(try await vault.load(account).refresh == "ghr_fixture")
-        #expect(await peer.requests.count == 12)
+        #expect(await peer.requests.count == 13)
         #expect(reader.snapshot(pull)?.key.sha == hashA)
         #expect(reader.snapshot(otherPull) == nil)
 
@@ -390,5 +392,60 @@ struct CompanionGitHubTests {
         await #expect(throws: GitHubError.signIn) { try await api.renew(pair) }
         let requests = await peer.requests
         #expect(requests.count == 1 && requests.first?.url?.path == "/login/oauth/access_token")
+    }
+}
+
+extension CompanionGitHubTests {
+    @Test func conversationMentionMustBelongToSelectedRepositoriesBeforeReadingMetadata() async throws {
+        let app = try registration()
+        let (_, account, identity) = try sample(app)
+        let links = GitHubPull.links(in: "See Team/Other#1 and Team/Project#23", site: app.site)
+        let other = try #require(links.first)
+        let allowed = try #require(links.last)
+        let peer = Peer([response(user), response(permissions), selectedProject])
+        let api = GitHubAPI(app, transport: peer)
+        await #expect(throws: GitHubError.installation) {
+            try await api.read(other, account: account, identity: identity, token: "fixture")
+        }
+        #expect(await peer.requests.map { $0.url?.path } ==
+            ["/user", "/user/installations", "/user/installations/87/repositories"])
+        var script = reading()
+        script.insert(response(#"{"repositories":[]}"#, 200, ["link": "<https://other.test/>; rel=\"next\""]), at: 2)
+        await peer.append(script)
+        let details = try await api.read(allowed, account: account, identity: identity, token: "fixture")
+        #expect(details.key.pull == allowed && details.key.account == account)
+        #expect(await peer.requests.allSatisfy { $0.url?.host == "api.github.com" })
+    }
+
+    @Test func discoveryRequiresSelectedInstallationAndValidatesBaseAndSite() async throws {
+        let app = try registration()
+        let (_, account, identity) = try sample(app)
+        let repository = try #require(GitHubRepository("github.com/team/project"))
+        for invalid in ["github.com/team/../project", "token@github.com/team/project", "github.com/team/project?secret"] {
+            #expect(GitHubRepository(invalid) == nil)
+        }
+        let other = try #require(GitHubRepository("other.ghe.com/team/project"))
+        let selected = response(permissions)
+        let access = selectedProject
+        let valid = #"[{"base":{"repo":{"full_name":"Team/Project"}},"title":"Topic","number":4,"state":"open"}]"#
+        let peer = Peer([response(user), selected, access, response(valid, 200, ["link":"<https://other.test/>; rel=\"next\""])])
+        let api = GitHubAPI(app, transport: peer)
+        await #expect(throws: GitHubError.configuration) {
+            try await api.openPulls(other, account: account, identity: identity, token: "fixture")
+        }
+        #expect(await peer.requests.isEmpty)
+        let result = try await api.openPulls(repository, account: account, identity: identity, token: "fixture")
+        #expect(result.more && result.items.first?.id.number == 4 && result.account == account)
+        let requests = await peer.requests
+        #expect(requests.map { $0.url?.path } == ["/user", "/user/installations", "/user/installations/87/repositories", "/repos/team/project/pulls"])
+        #expect(requests.allSatisfy { $0.url?.host == "api.github.com" && $0.httpMethod == "GET" })
+        await peer.append([response(user), selected, response(#"{"repositories":[]}"#)])
+        await #expect(throws: GitHubError.installation) {
+            try await api.openPulls(repository, account: account, identity: identity, token: "fixture")
+        }
+        await peer.append([response(user), selected, access, response(valid.replacingOccurrences(of: "Team", with: "Other"))])
+        await #expect(throws: GitHubError.invalid) {
+            try await api.openPulls(repository, account: account, identity: identity, token: "fixture")
+        }
     }
 }

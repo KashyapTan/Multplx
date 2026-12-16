@@ -4,7 +4,7 @@ import Observation
 
 /// Keep drafts with the assignment across turns and verified owner restarts.
 /// An execution or a turn may change while the user types.
-@MainActor final class ChatDraftShelf {
+@Observable @MainActor final class ChatDraftShelf {
     private var startup = ChatDrafts()
     private var chats: [ChatDraftKey: ChatDrafts] = [:]
     private var directory: URL
@@ -47,6 +47,18 @@ import Observation
         return chats[key]?.canLeave(key) == true
     }
 
+    func loadedCounts(_ key: ChatDraftKey) -> DraftCounts? {
+        chats[key].map { drafts in
+            let messages = [drafts.draft] + drafts.alternates
+            return DraftCounts(count: messages.filter { $0.hasContent || $0.unconfirmed }.count,
+                               heldID: drafts.heldID, storageProblem: drafts.storageProblem != nil)
+        }
+    }
+
+    func unreadArchives(_ keys: [ChatDraftKey]) -> DraftArchiveRequest {
+        DraftArchiveRequest(directory: directory, keys: keys.filter { chats[$0] == nil })
+    }
+
     func drafts(for target: NativeTarget?) -> ChatDrafts {
         guard let target else { return startup }
         let key = ChatDraftKey(target)
@@ -62,7 +74,7 @@ import Observation
     }
 }
 
-private struct ChatDraftKey: Codable, Hashable {
+struct ChatDraftKey: Codable, Hashable, Sendable {
     let home, conversation, task, attempt: String
     let generation, revision: UInt64
 
@@ -103,13 +115,7 @@ private struct ChatDraftKey: Codable, Hashable {
             let manager = FileManager.default
             try manager.createDirectory(at: directory, withIntermediateDirectories: true,
                                         attributes: [.posixPermissions: 0o700])
-            guard Self.isPrivate(directory, type: S_IFDIR) else { throw ChatAttachmentError.invalidStorage }
-            if manager.fileExists(atPath: file.path) {
-                guard Self.isPrivate(file, type: S_IFREG) else { throw ChatAttachmentError.invalidStorage }
-                let archive = try JSONDecoder().decode(Archive.self, from: Data(contentsOf: file))
-                guard archive.key == key, (archive.edit == nil) == (archive.heldID == nil) else {
-                    throw ChatAttachmentError.invalidStorage
-                }
+            if let archive = try Self.archive(for: key, file: file) {
                 let restored = archive.draft.restore(attachments)
                 if draft.hasContent || draft.busy {
                     // A typed startup draft and a recovered draft can coexist.
@@ -222,6 +228,39 @@ private struct ChatDraftKey: Codable, Hashable {
         } catch {
             storageProblem = "Changes couldn’t be saved on this Mac. Keep the app open to retain the draft."
         }
+    }
+
+    // Read metadata without binding a composer, rewriting its archive,
+    // restoring attachments or moving the startup draft into another chat.
+    static func counts(for key: ChatDraftKey, in directory: URL) -> DraftCounts {
+        do {
+            let file = try key.file(in: directory)
+            var info = stat()
+            if lstat(directory.path, &info) != 0 && errno == ENOENT { return DraftCounts() }
+            guard let archive = try archive(for: key, file: file) else { return DraftCounts() }
+            let saved = ([archive.draft] + archive.alternates).filter {
+                !$0.text.isEmpty || !$0.files.isEmpty || $0.deliveryID != nil || $0.missingAttachment
+            }
+            return DraftCounts(count: saved.count, heldID: archive.heldID)
+        } catch {
+            return DraftCounts(storageProblem: true)
+        }
+    }
+
+    // Both the composer and the read-only count require exactly the same
+    // private file, recipient key and held-edit pairing.
+    private static func archive(for key: ChatDraftKey, file: URL) throws -> Archive? {
+        guard isPrivate(file.deletingLastPathComponent(), type: S_IFDIR) else {
+            throw ChatAttachmentError.invalidStorage
+        }
+        var info = stat()
+        if lstat(file.path, &info) != 0 && errno == ENOENT { return nil }
+        guard isPrivate(file, type: S_IFREG) else { throw ChatAttachmentError.invalidStorage }
+        let archive = try JSONDecoder().decode(Archive.self, from: Data(contentsOf: file))
+        guard archive.key == key, (archive.edit == nil) == (archive.heldID == nil) else {
+            throw ChatAttachmentError.invalidStorage
+        }
+        return archive
     }
 
     private struct Archive: Codable {

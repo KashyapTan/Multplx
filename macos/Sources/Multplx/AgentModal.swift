@@ -38,7 +38,8 @@ struct AgentModal: View {
             let scope = AgentWorkspaceScope(agent: agent, node: node, model: model, snapshot: snapshot,
                                             changed: changed, readOnly: !sameWorkspace || stale || changed)
             @Bindable var active = selection
-            AgentWorkspace(workspace: workspace, scope: scope, focus: focus, openTask: openTask, tab: $active.workspaceTab) {
+            AgentWorkspace(workspace: workspace, scope: scope, focus: focus, openTask: openTask, tab: $active.workspaceTab,
+                           resumeVisit: selection.visit(in: workspace, agent: agent)) {
                 details
             }
             .id(selection.id)

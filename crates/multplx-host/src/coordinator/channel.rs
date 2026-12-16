@@ -592,3 +592,50 @@ impl Tree {
         due
     }
 }
+
+pub(crate) struct DecisionLinks<'a> {
+    pub question: Question,
+    pub asked: &'a Wake,
+    pub submitted: bool,
+    pub reply: Option<&'a Wake>,
+}
+
+impl Tree {
+    /// Look up the original immutable relay keys, including on a historical
+    /// revision. A question ID alone is only unique within its task home.
+    pub(crate) fn decision_links(&self, decision: &Wake) -> Option<DecisionLinks<'_>> {
+        let origin = &decision.origin;
+        let node = self.nodes.get(&origin.conversation_id)?;
+        let id = decision.envelope.artifact.as_deref()?;
+        let record = node.inbox.questions.get(id)?;
+        let answer = record.answer.as_ref()?;
+        let fact = |kind: &str, correlation: &str| {
+            self.events
+                .get(&key("fact", &[&origin.home_id, kind, correlation]))
+                .filter(|w| {
+                    same_assignment(&w.origin, origin)
+                        && w.envelope.kind == kind
+                        && w.envelope.correlation_id == correlation
+                })
+        };
+        let asked = fact("question", id)?;
+        if asked.origin != record.original
+            || asked.envelope.summary != record.question
+            || fact("human-decision", &answer.message)?.envelope.message_id
+                != decision.envelope.message_id
+            || decision.envelope.summary != answer.text
+        {
+            return None;
+        }
+        let reply = fact("resolved", &answer.message);
+        if reply.map(|w| &w.envelope.summary) != answer.reply.as_ref() {
+            return None;
+        }
+        Some(DecisionLinks {
+            question: self.question(node, id),
+            asked,
+            submitted: answer.submitted,
+            reply,
+        })
+    }
+}

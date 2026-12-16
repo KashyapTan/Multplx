@@ -104,9 +104,8 @@ struct GitHubPull: Hashable, Sendable {
         }
         let fields = path.split(separator: "/", omittingEmptySubsequences: false)
         guard fields.count >= 4, fields[2] == "pull",
-              fields[0].range(of: #"^[A-Za-z0-9][A-Za-z0-9-]{0,99}$"#, options: .regularExpression) != nil,
-              fields[1].range(of: #"^[A-Za-z0-9._-]{1,100}$"#, options: .regularExpression) != nil,
-              ![".", ".."].contains(fields[1]), let number = Int(fields[3]), number > 0,
+              GitHubRepository.valid(owner: fields[0], name: fields[1]),
+              let number = Int(fields[3]), number > 0,
               String(number) == fields[3] else { return nil }
         self.repo = "\(fields[0])/\(fields[1])".lowercased()
         self.number = number
@@ -165,4 +164,38 @@ struct GitHubSnapshot: Equatable, Sendable {
         return ([key.sha, state, title, source, destination] + checks.sorted() + statuses.sorted()
                 + decisions.sorted() + warnings.sorted()).joined(separator: "\u{0}")
     }
+}
+
+/// Only a normalized, credential-free host/owner/repository from the checkout.
+struct GitHubRepository: Equatable, Sendable {
+    let site: GitHubSite
+    let name: String
+
+    static func valid(owner: Substring, name: Substring) -> Bool {
+        owner.range(of: #"^[A-Za-z0-9][A-Za-z0-9-]{0,99}\z"#, options: .regularExpression) != nil
+            && name.range(of: #"^[A-Za-z0-9._-]{1,100}\z"#, options: .regularExpression) != nil
+            && ![".", ".."].contains(name)
+    }
+
+    init?(_ origin: String) {
+        let parts = origin.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 3, let site = try? GitHubSite(String(parts[0])),
+              Self.valid(owner: parts[1], name: parts[2]), site.host == parts[0],
+              origin == origin.lowercased() else { return nil }
+        self.site = site
+        self.name = "\(parts[1])/\(parts[2])"
+    }
+}
+
+struct GitHubOpenPulls: Sendable {
+    struct Item: Identifiable, Sendable {
+        let id: GitHubPull
+        let title: String
+    }
+
+    let account: GitHubAccount
+    let repository: GitHubRepository
+    let items: [Item]
+    let more: Bool
+    let observed: Date
 }

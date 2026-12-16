@@ -1,6 +1,7 @@
 //! Exact checkout selection, persistent project reservations and worktree review.
 //! The host authenticates the live target. Only the stable assignment survives a
 //! host restart or a new turn. Every Git effect uses the same domain owner.
+pub mod changes;
 pub(crate) mod review;
 
 use crate::protocol::{BatchItem, Command, Project, ProjectGroup, Target};
@@ -765,6 +766,14 @@ impl Projects {
     }
 
     pub fn checkout(&self, target: &Target) -> R<Option<Checkout>> {
+        self.checkout_with(target, git)
+    }
+
+    fn checkout_with(
+        &self,
+        target: &Target,
+        resolve: impl FnOnce() -> R<Git>,
+    ) -> R<Option<Checkout>> {
         let Some(plan) = self.reservation(target)? else {
             return Ok(None);
         };
@@ -772,7 +781,7 @@ impl Projects {
             .allocation
             .as_ref()
             .ok_or("Worktree setup has not completed.")?;
-        let git = git()?;
+        let git = resolve()?;
         plan.check(&git, &plan.store(&git)?, active).map(Some)
     }
 

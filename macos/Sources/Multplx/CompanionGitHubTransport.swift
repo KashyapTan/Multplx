@@ -47,6 +47,7 @@ final class GitHubTransportSession: NSObject, URLSessionTaskDelegate, GitHubTran
 /// One connection per explicit registration and login. No caller-provided HTTP method, host or resource path.
 actor GitHubAPI {
     enum Resource {
+        case repositories(UInt64), open(GitHubRepository)
         case profile, installations, pull(GitHubPull), checks(GitHubPull, String), statuses(GitHubPull, String), reviews(GitHubPull)
         func url(_ site: GitHubSite, page: Int?) throws -> URL {
             let path: String
@@ -55,6 +56,12 @@ actor GitHubAPI {
                 query = [.init(name: "per_page", value: "100"), .init(name: "page", value: String(page))]
             }
             switch self {
+            case .repositories(let installation):
+                path = "user/installations/\(installation)/repositories"
+            case .open(let repo):
+                guard repo.site == site else { throw GitHubError.configuration }
+                path = "repos/\(repo.name)/pulls"
+                query = [.init(name: "state", value: "open"), .init(name: "per_page", value: "30")]
             case .profile: path = "user"
             case .installations: path = "user/installations"
             case .pull(let pr), .reviews(let pr):

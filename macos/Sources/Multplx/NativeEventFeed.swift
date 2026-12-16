@@ -54,16 +54,25 @@ private struct EventMark: Encodable, Sendable {
 
     // Pin the provider binding with the question, ignoring unrelated usage
     // updates. The binding stays in memory and is never a display label.
-    private struct Recipient: Equatable {
-        let target: NativeTarget
-        let provider: String
-        let account, source, version, state: String?
+    struct Recipient: Equatable {
+        private let target: NativeTarget
+        private let provider: String
+        private let account, source, version, state: String?
 
         init?(_ row: NativeEvent, snapshot: NativeHostSnapshot?) {
-            guard let target = row.target, let snapshot,
+            guard let target = row.target else { return nil }
+            self.init(target, snapshot: snapshot)
+        }
+
+        init?(_ target: NativeTarget, snapshot: NativeHostSnapshot?) {
+            guard let snapshot,
                   let agent = snapshot.agents.first(where: { $0.target == target }) else { return nil }
+            self.init(agent: agent, snapshot: snapshot)
+        }
+
+        init(agent: NativeAgent, snapshot: NativeHostSnapshot) {
             let info = snapshot.providers.first { $0.id == agent.provider }
-            self.target = target
+            target = agent.target
             provider = agent.provider
             account = info?.account
             source = info?.authSource
@@ -310,14 +319,15 @@ private struct EventMark: Encodable, Sendable {
     }
 }
 
-private extension NativeHostSnapshot {
+extension NativeHostSnapshot {
     func actionable(_ question: NativeQuestion) -> Bool {
-        guard !question.id.isEmpty, question.status == "pending", question.target.ownerID == ownerID,
-              let agent = agents.first(where: { $0.target == question.target }), !agent.archived,
-              questions.lazy.filter({ $0.target == question.target && $0.id == question.id }).count == 1 else {
-            return false
-        }
-        return agent.allowsConversation
+        guard pendingForCurrentOwner(question),
+              let agent = agents.first(where: { $0.target == question.target }), agent.allowsConversation else { return false }
+        return questions.lazy.filter { $0.target == question.target && $0.id == question.id }.count == 1
+    }
+
+    func pendingForCurrentOwner(_ question: NativeQuestion) -> Bool {
+        !question.id.isEmpty && question.status == "pending" && question.target.ownerID == ownerID
     }
 }
 

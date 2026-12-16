@@ -164,7 +164,7 @@ private struct GitHubCard: View {
             if let connection = reader.connection, connection.account.registration.site == pull.site {
                 Text("Reading as @\(connection.identity.user.login)").font(.caption).foregroundStyle(.secondary)
                 if let result = reader.snapshot(pull) {
-                    details(result)
+                    GitHubSnapshotDetails(reader: reader, pull: pull, result: result)
                     if let target {
                         Button(reader.watching(pull) ? "Stop updates" : "Notify me of changes") {
                             Task {
@@ -206,7 +206,14 @@ private struct GitHubCard: View {
         }
     }
 
-    private func details(_ result: GitHubSnapshot) -> some View {
+}
+
+struct GitHubSnapshotDetails: View {
+    let reader: CompanionGitHubReader
+    let pull: GitHubPull
+    let result: GitHubSnapshot
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(result.title).font(.headline)
             Text("\(result.state) · \(result.source) → \(result.destination)")

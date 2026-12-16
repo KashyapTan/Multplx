@@ -166,7 +166,14 @@ fn routed_delivery_is_not_an_editable_draft() {
     )
     .unwrap();
     host.store.commit(next).unwrap();
-    let item_id = connect(&mut host).queue[0].id.clone();
+    assert_eq!(connect(&mut host).queue[0].routed, Some(true));
+    assert!(host.handle(&queued(&target, "User follow-up")).is_ok());
+    let items = connect(&mut host).queue;
+    assert_eq!(items[1].routed, Some(false));
+    let old: QueueItem =
+        serde_json::from_str(r#"{"id":"old@1","text":"old","held":false}"#).unwrap();
+    assert_eq!(old.routed, None);
+    let item_id = items[0].id.clone();
     for command in [
         Command::Delete {
             target: target.clone(),
@@ -424,7 +431,14 @@ fn concurrency_increase_schedules_queued_worker_without_releasing_uncertainty() 
         .unwrap();
     let ready = std::slice::from_ref(waiting);
     assert_eq!(state.tree.next(ready, 1), None);
-    let projection = state.chats[&waiting.conversation_id].project(&state);
+    let queued = &state.chats[&waiting.conversation_id];
+    let pending = queued.queue.items();
+    let projection = queued.project(&state);
+    // The UI adds routing provenance to the stored brief.
+    let mut expected = pending.clone();
+    assert_eq!(expected.len(), 1);
+    expected[0].routed = Some(true);
+    assert_eq!(projection.queue, expected);
     assert!(projection.reason.unwrap().contains("active turn slot"));
     host.store.commit(state).unwrap();
     let save = |t: &Target, id: &str, expected, limit| {
@@ -451,10 +465,9 @@ fn concurrency_increase_schedules_queued_worker_without_releasing_uncertainty() 
     assert!(host.schedule);
     let state = host.store.state();
     assert_eq!(state.tree.next(ready, 2), Some(waiting.clone()));
-    assert_eq!(
-        state.chats[&waiting.conversation_id].queue.items(),
-        projection.queue
-    );
+    let eligible = &state.chats[&waiting.conversation_id];
+    assert_eq!(eligible.queue.items(), pending);
+    assert_eq!(eligible.project(state).queue, projection.queue);
     assert_eq!(state.tree.active(), 1);
     let Ok(Reply::Settings { value, .. }) = host.handle(&concurrency_request(
         &target,
@@ -900,4 +913,49 @@ fn project_admission_rejects_an_oversized_projection_before_publication() {
     assert!(host.store.lookup("app:many", &batch).unwrap().is_none());
     assert_eq!(host.store.cursor(), before);
     assert_eq!(host.store.state().chats.len(), 1);
+}
+
+#[test]
+fn read_performance_is_owner_bound_and_stateless() {
+    let tmp = TempDir::new().unwrap();
+    let mut host = Host::open(&tmp.path().join("workspace")).unwrap();
+    let target = connect(&mut host).target;
+    let cursor = host.store.cursor();
+    let mut req = request(
+        "sample",
+        Command::ReadPerformance {
+            target: target.clone(),
+        },
+    );
+    let mut json = serde_json::to_value(&req).unwrap();
+    assert_eq!(json["op"], "read_performance");
+    json["pid"] = 1.into();
+    assert!(Request::decode(&serde_json::to_vec(&json).unwrap()).is_err());
+    let result = host.handle(&req);
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(Reply::Performance {
+            owner_id,
+            observed_at_ms,
+            monotonic_ns,
+            cpu_ns,
+            footprint_bytes,
+            ..
+        }) = result
+        else {
+            panic!("expected a local runtime sample");
+        };
+        assert_eq!(owner_id, target.owner_id);
+        assert!(observed_at_ms > 0 && monotonic_ns > 0 && cpu_ns > 0 && footprint_bytes > 0);
+    }
+    #[cfg(not(target_os = "macos"))]
+    assert!(matches!(result, Err(Fault("metrics_unavailable", _))));
+    req.command = Command::ReadPerformance {
+        target: Target {
+            owner_id: "expired".into(),
+            ..target
+        },
+    };
+    assert!(matches!(host.handle(&req), Err(Fault("stale_target", _))));
+    assert_eq!(host.store.cursor(), cursor);
 }

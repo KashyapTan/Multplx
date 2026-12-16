@@ -33,6 +33,7 @@ final class CompanionGitHubReader {
     private(set) var refreshing: GitHubPull?
     private(set) var stale = Set<GitHubPull>()
     private(set) var issue: GitHubError?
+    private(set) var discovery: GitHubOpenPulls?
     private(set) var notified: GitHubSnapshot.Key?
     var selected: GitHubPull?
     var busy: Bool { operation != nil }
@@ -141,6 +142,7 @@ final class CompanionGitHubReader {
     }
 
     private func clearDetails() {
+        discovery = nil
         cache.removeAll()
         stale.removeAll()
         watches.removeAll()
@@ -188,6 +190,21 @@ final class CompanionGitHubReader {
         watches[pull]?.notice = nil
         watches[pull]?.head = nil
         publish()
+    }
+
+    /// Explicit button action only. Reuse the foreground account, permission
+    /// verification, serialized rotation and disconnect fencing of PR refresh.
+    func discover(_ repository: GitHubRepository) {
+        guard !busy, let connection, let api, repository.site == connection.account.registration.site else { return }
+        discovery = nil
+        start { [self] in
+            let tokens = try await credentials(connection.account, api)
+            let result = try await api.openPulls(repository, account: connection.account,
+                                                 identity: connection.identity, token: tokens.access)
+            try Task.checkCancellation()
+            guard self.connection == connection else { return }
+            discovery = result
+        }
     }
 
     func refresh(_ pull: GitHubPull) {
