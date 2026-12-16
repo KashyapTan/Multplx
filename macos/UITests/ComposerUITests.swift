@@ -474,6 +474,21 @@ extension ChatUITests {
     @MainActor @objc
     func testAttentionAndAgentViewsCannotGrantWritesToReadOnlyMain() async throws {
         let app = try await launch(connectedChat: true)
+        // Restrict just this conversation. Fresh sessions start with Full access.
+        button("workspace-setup", app).click()
+        let current = button("chat-setting-permissions", app)
+        XCTAssertEqual(current.value as? String, "Full access")
+        current.click()
+        let permissions = element("models-permissions", app)
+        XCTAssertTrue(permissions.existsOrWait(timeout: 5))
+        permissions.click()
+        app.menuItems["Read only"].click()
+        button("models-save", app).click()
+        XCTAssertTrue(app.buttons["models-save"].waitForNonExistence(timeout: 8))
+        expect(current, NSPredicate(format: "value == %@", "Read only"))
+        XCTAssertTrue(button("settings-default-full_access", app).isSelected)
+        closeSheet(app, "Done")
+
         send("permission", in: app)
         try await waitForEvent("permission")
         try received("permission", in: app)
