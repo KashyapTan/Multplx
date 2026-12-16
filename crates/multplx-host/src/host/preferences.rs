@@ -425,6 +425,10 @@ impl Host {
                 effort,
                 permission: chat.permission(),
                 permissions,
+                worker_permission: state
+                    .default_permission
+                    .map(|p| chat.delegation_permission(p)),
+                worker_permission_limit: Some(chat.delegation_permission(FullAccess)),
                 can_reduce_access: reason.is_none() && reduce_only,
                 editable: reason.is_none() && !reduce_only,
                 revision: chat.preference_revision(),
@@ -471,6 +475,7 @@ impl Host {
                 model,
                 effort,
                 permission,
+                pin_read_only,
                 revision,
                 ..
             } => {
@@ -524,9 +529,9 @@ impl Host {
                 }
                 let revision = revision.checked_add(1).ok_or(STALE.to_owned())?;
                 let chat = state.chat(target)?;
-                // A save of model/effort alone keeps the original assignment
-                // scope. A deliberate permission change is a per-chat override.
-                if chat.permission() != *permission {
+                // Read only may just reflect the actor's role. Keep that
+                // distinction for model saves, but honor a deliberate reselection.
+                if *pin_read_only || chat.permission() != *permission {
                     chat.assigned_permission = None;
                     chat.legacy_model_only = false;
                 } else if chat.selected_permission().is_none() {
@@ -541,6 +546,8 @@ impl Host {
                     model: Some(model.clone()),
                     effort: effort.clone(),
                     permission: *permission,
+                    worker_permission: None,
+                    worker_permission_limit: None,
                     revision,
                     can_reduce_access: false,
                     editable: false,
@@ -587,6 +594,8 @@ fn resolution_preserves_a_saved_choice_and_fences_capability_drift() {
         model: agent.requested_model.clone(),
         effort: None,
         permission: ReadOnly,
+        worker_permission: None,
+        worker_permission_limit: None,
         providers: vec![],
         permissions: vec![],
         can_reduce_access: false,

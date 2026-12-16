@@ -88,7 +88,10 @@ fn verified_revision_survives_restart_and_applies_to_the_next_turn_only() {
         codex(s)["state"] == "connected" && codex(s)["account"] != codex(&after)["account"]
     });
     assert_eq!(agent(&changed, "main")["preferences"]["editable"], false);
-    h.reject(choice(&changed, "main"));
+    let mut change = choice(&changed, "main");
+    h.reject(change.clone());
+    change["pin_read_only"] = json!(true);
+    h.reject(change);
     assert_eq!(lab.inputs().len(), 2);
     h.quit();
     lab.no_children();
@@ -270,6 +273,9 @@ fn changing_defaults_fences_stale_model_saves_and_keeps_current_chats() {
     let mut h = lab.launch();
     let first = h.read("hello");
     assert_eq!(read(&mut h), "read_only");
+    let current = &agent(&first, "main")["preferences"];
+    assert_eq!(current["worker_permission_limit"], "full_access");
+    assert_eq!(current["worker_permission"], "read_only");
     assert_eq!(
         agent(&first, "main")["preferences"]["permission"],
         "full_access"
@@ -318,5 +324,69 @@ fn provider_refusal_keeps_the_brief_paused_until_an_explicit_restricted_retry() 
         agent(s, "work")["state"] == "idle" && agent(s, "work")["actual_model"] == "fixture"
     });
     assert_eq!(lab.inputs(), ["retained brief"]);
+    h.quit();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn reselecting_read_only_pins_future_delegations_without_widening_the_chat() {
+    let lab = Lab::new();
+    let mut h = lab.adopt();
+    lab.mark("preferences");
+    h.main(json!({"op":"connect","provider":"codex"}));
+    h.until(|s| codex(s)["state"] == "connected");
+    h.main(json!({"op":"settings","action":{"kind":"save_permissions","expected":"full_access","permission":"workspace_edit"}}));
+    let first = h.read("snapshot");
+    let mut model_only = choice(&first, "main");
+    model_only["id"] = json!("old-client");
+    let receipt = h.accept(model_only.clone());
+    model_only["pin_read_only"] = json!(false);
+    assert_eq!(h.accept(model_only.clone()), receipt);
+    model_only["pin_read_only"] = json!(true);
+    assert_eq!(h.reject(model_only)["code"], "conflict");
+    let saved = h.read("snapshot");
+    let before = &agent(&saved, "main")["preferences"];
+    assert_eq!(before["permission"], "read_only");
+    assert_eq!(before["worker_permission"], "workspace_edit");
+    assert_eq!(before["worker_permission_limit"], "workspace_edit");
+    let mut pin = choice(&saved, "main");
+    pin["pin_read_only"] = json!(true);
+    for (key, value, code) in [
+        ("permission", "full_access", "invalid_request"),
+        ("permission", "workspace_edit", "invalid_request"),
+        ("account", "changed", "stale_target"),
+    ] {
+        let mut invalid = pin.clone();
+        invalid[key] = json!(value);
+        assert_eq!(h.reject(invalid)["code"], code);
+    }
+    let stale = pin.clone();
+    pin["id"] = json!("deliberate");
+    assert_eq!(h.accept(pin.clone()), h.accept(pin));
+    assert_eq!(h.reject(stale)["code"], "stale_target");
+    assert!(lab.inputs().is_empty());
+    h.quit();
+
+    let mut h = lab.launch();
+    let saved = h.read("hello");
+    let after = &agent(&saved, "main")["preferences"];
+    assert_eq!(after["revision"], before["revision"].as_u64().unwrap() + 1);
+    assert_eq!(after["worker_permission_limit"], "read_only");
+    h.main(json!({"op":"settings","action":{"kind":"save_permissions","expected":"workspace_edit","permission":"full_access"}}));
+    h.accept(choice(&saved, "main"));
+    h.main(json!({"op":"add_project","path":project(&lab)}));
+    let project = h.read("snapshot")["projects"][0]["id"].clone();
+    fs::write(lab.controls.join("delegations"), json!({
+        "assign":[{"id":"scope","name":"Scope","role":"coordinator","text":"coordinate","project_id":project}],
+        "coordinate":[{"id":"leaf","name":"Leaf","role":"implementer","text":"work","project_id":project}]
+    }).to_string()).unwrap();
+    h.queue("assign");
+    let delegated = h.until(|s| find(s, "leaf").is_some_and(|a| a["actual_model"].is_string()));
+    for actor in ["main", "scope", "leaf"] {
+        let p = &agent(&delegated, actor)["preferences"];
+        assert_eq!(p["permission"], "read_only", "{actor}");
+        assert_eq!(p["worker_permission"], "read_only", "{actor}");
+        assert_eq!(p["worker_permission_limit"], "read_only", "{actor}");
+    }
     h.quit();
 }
