@@ -8,6 +8,7 @@ struct AgentWorkspace<Details: View>: View {
     let focus: () -> Void
     let openTask: ((String) -> Void)?
     @Binding var tab: AgentWorkspaceTab
+    let resumeVisit: ResumePointsVisit?
     @ViewBuilder let details: () -> Details
 
     @Environment(\.dismiss) private var dismiss
@@ -76,6 +77,13 @@ struct AgentWorkspace<Details: View>: View {
         .task(id: current ? scope.target : nil) {
             guard current else { return }
             await feed.follow()
+        }
+        .onDisappear {
+            guard let resumeVisit, workspace.resumePointsEnabled, current, host.hasLiveSnapshot,
+                  let state = host.snapshot, ResumePoint.key(agent, in: state) == resumeVisit.id else { return }
+            let point = ResumePoint(id: resumeVisit.id, tab: tab.rawValue,
+                                    message: resumeVisit.message, date: Date())
+            workspace.resumePoints.record(point, defaults: workspace.widgetDefaults)
         }
         .onChange(of: tabs) { _, visible in
             if !visible.contains(tab) { tab = .transcript }
@@ -167,7 +175,7 @@ struct AgentWorkspace<Details: View>: View {
     @ViewBuilder private var transcript: some View {
         if current {
             NativeChatConversation(controller: controller, agent: agent, writable: canControl,
-                                   connections: scope.node.isRoot && canControl ? workspace.providerConnections : nil)
+                                   resumeVisit: resumeVisit, connections: scope.node.isRoot && canControl ? workspace.providerConnections : nil)
         } else {
             // Never join a stale selection to the successor's live prompts.
             ScrollView {

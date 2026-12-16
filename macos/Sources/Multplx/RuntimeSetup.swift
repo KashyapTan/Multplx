@@ -4,6 +4,7 @@ enum SetupSection: String, CaseIterable, Identifiable {
     case chat = "Chat"
     case workspace = "Workspace"
     case graph = "Graph"
+    case widgets = "Widgets"
     case tasks = "Tasks"
     case github = "GitHub"
     case browser = "Browser"
@@ -28,6 +29,7 @@ enum SetupSection: String, CaseIterable, Identifiable {
         case .chat: "bubble.left"
         case .workspace: "rectangle.3.group"
         case .graph: "atom"
+        case .widgets: "square.grid.2x2"
         case .tasks: "checklist"
         case .github: "arrow.triangle.branch"
         case .browser: "globe"
@@ -46,12 +48,12 @@ enum SetupSection: String, CaseIterable, Identifiable {
     }
 
     static var navigation: [Self] {
-        [.chat, .workspace, .graph, .tasks, .projects, .github, .browser, .terminal,
+        [.chat, .workspace, .graph, .widgets, .tasks, .projects, .github, .browser, .terminal,
          .models, .skills, .mcp, .usage, .preferences, .appearance, .notifications, .menuBar, .tools]
     }
     var identifier: String {
         switch self {
-        case .models, .usage, .mcp, .skills, .chat, .graph, .github, .tasks, .browser: "settings-" + rawValue.lowercased()
+        case .models, .usage, .mcp, .skills, .chat, .graph, .widgets, .github, .tasks, .browser: "settings-" + rawValue.lowercased()
         case .preferences: "settings-user-preferences"
         case .terminal: "settings-terminal"
         default: "settings-" + icon
@@ -70,6 +72,7 @@ enum SetupSection: String, CaseIterable, Identifiable {
         switch self {
         case .chat: "message-square"
         case .graph: "rotate-3d"
+        case .widgets: "layout-grid"
         case .tasks: "list-checks"
         case .github: "git-branch"
         case .browser: "monitor"
@@ -172,6 +175,7 @@ struct RuntimeSetup: View {
                 ChatSettings(host: workspace.host, target: workspace.settingsTarget,
                              gitHubConnected: workspace.github.connection != nil, navigate: select)
             }
+        case .widgets: options { WidgetSettings(workspace: workspace) }
         case .graph: options { OrbitGraphSettings(workspace: workspace) }
         case .tasks, .github, .browser, .terminal:
             options { Button("Open " + section.label) { select(section) } }
@@ -255,8 +259,10 @@ struct RuntimeSetup: View {
     }
 
     private func navigationItem(_ item: SetupSection, index: Int, compact: Bool) -> some View {
-        let key = String((index + 1) % 10)
-        let hasShortcut = index < 10 && !item.isLink
+        // Preserve the existing numbered shortcuts when adding Widgets.
+        let ordinal = index - (SetupSection.navigation.prefix(index).contains(.widgets) ? 1 : 0)
+        let key = String((ordinal + 1) % 10)
+        let hasShortcut = item != .widgets && ordinal < 10 && !item.isLink
         return Button { select(item) } label: {
             HStack(spacing: 12) {
                 item.artwork.font(.system(size: 15)).frame(width: 19).accessibilityHidden(true)

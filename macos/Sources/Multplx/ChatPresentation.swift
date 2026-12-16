@@ -314,6 +314,7 @@ struct ChatMessageRows<Actions: View>: View {
     let messages: [ChatMessage]
     var assistant: String = "Multplx"
     var lazyHistorySpacing: CGFloat?
+    var resumeViewport: CGFloat?
     var pasteboard: NSPasteboard = .general
     @State private var retained = Set<String>()
     @ViewBuilder var actions: (ChatMessage) -> Actions
@@ -347,7 +348,11 @@ struct ChatMessageRows<Actions: View>: View {
         }
     }
 
-    @ViewBuilder private func row(_ group: ChatMessageGroup) -> some View {
+    private func row(_ group: ChatMessageGroup) -> some View {
+        content(group).resumePosition(group.first.id, viewport: resumeViewport)
+    }
+
+    @ViewBuilder private func content(_ group: ChatMessageGroup) -> some View {
         if group.first.role == .recovery, group.first.status == "interrupted" {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 AstraIcon("circle-alert", size: 14).foregroundStyle(.orange).accessibilityHidden(true)

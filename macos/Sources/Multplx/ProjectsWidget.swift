@@ -1,0 +1,175 @@
+import SwiftUI
+
+struct ProjectsWidgetRow: Identifiable {
+    let project: NativeProject
+    let label: String
+    let isDefault: Bool
+    let work: [PortfolioTask]
+
+    var id: String { project.id }
+    var active: [PortfolioTask] { work.filter { !$0.isHistory } }
+    var running: Int { active.filter { ["busy", "starting"].contains($0.state) }.count }
+    var waiting: Int {
+        active.filter { task in
+            ["waiting", "queued", "blocked"].contains(task.state)
+                || (task.state == "idle" && task.nativeAgent?.queue.isEmpty == false)
+        }.count
+    }
+    var totals: String { "\(active.count) active, \(work.count - active.count) past" }
+    var status: String {
+        let live = active
+        if live.isEmpty { return work.isEmpty ? "No tasks yet" : "No active tasks" }
+        let busy = running
+        let pending = waiting
+        if live.count == 1, let task = live.first, task.title != label {
+            if task.nativeAgent?.paused == true { return "Queue paused for \(task.title)" }
+            if task.state == "blocked" { return "\(task.title) is blocked" }
+            if busy == 1 { return "\(task.title) is running" }
+            if pending == 1 { return "\(task.title) is waiting" }
+            return "\(task.title), \(task.statusLabel)"
+        }
+        let other = live.count - busy - pending
+        return [busy > 0 ? "\(busy) running" : nil, pending > 0 ? "\(pending) waiting" : nil,
+                other > 0 ? "\(other) active" : nil].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    static func rows(_ snapshot: PortfolioSnapshot) -> [Self] {
+        let registered = snapshot.projects.filter(\.registered)
+        let counts = Dictionary(grouping: registered) { WorkspaceLocation.label($0.name) }
+        let work = Dictionary(grouping: snapshot.tasks, by: \.project.id)
+        let current = snapshot.primary?.nativeAgent?.projectID
+        return registered.compactMap { project in
+            guard let path = project.path, !path.isEmpty else { return nil }
+            let name = WorkspaceLocation.label(project.name)
+            let label = counts[name]?.count == 1 ? name : WorkspaceLocation.distinguish(name, id: project.id)
+            return Self(project: NativeProject(id: project.id, name: project.name, path: path),
+                        label: label, isDefault: project.id == current, work: work[project.id] ?? [])
+        }.sorted {
+            if $0.isDefault != $1.isDefault { return $0.isDefault }
+            return $0.label.localizedStandardCompare($1.label) == .orderedAscending
+        }
+    }
+
+    func current(in snapshot: PortfolioSnapshot?, home: NativeTarget) -> Bool {
+        guard let snapshot, snapshot.primary?.nativeTarget?.belongsToAssignment(home) == true,
+              snapshot.primary?.nativeTarget?.ownerID == home.ownerID else { return false }
+        return snapshot.projects.contains {
+            $0.registered && $0.id == id && $0.path == project.path && $0.name == project.name
+        }
+    }
+}
+
+@MainActor struct ProjectsWidget: View {
+    let context: WidgetContext
+
+    var body: some View {
+        let count = context.snapshot.projects.filter(\.registered).count
+        let summary = count == 1 ? "1 project" : "\(count) projects"
+        if context.collapsed {
+            WidgetRecordSummary(value: String(count), label: summary, stale: context.stale)
+        } else {
+            let rows = ProjectsWidgetRow.rows(context.snapshot)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 4) {
+                    if context.stale { Text("Last known projects").foregroundStyle(.secondary) }
+                    ForEach(rows) { row in
+                        let status = row.status
+                        Button {
+                            guard let home = context.snapshot.primary?.nativeTarget else { return }
+                            context.showInspector { close in
+                                ProjectsWidgetDetail(workspace: context.workspace, row: row, home: home, close: close)
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                WidgetRecordRow(title: row.label, badge: row.isDefault ? "Default" : nil,
+                                                subtitle: status, extra: context.expanded ? row.totals : nil)
+                                WidgetSymbol(.open, label: "Inspect project")
+                            }.contentShape(Rectangle())
+                        }
+                        .astraSelection(false)
+                        .help(Text(verbatim: "\(row.label)\n\(row.totals)\nInspect the checkout and tasks."))
+                        .accessibilityLabel(Text(verbatim: row.label))
+                        .accessibilityValue(Text(verbatim: "\(row.isDefault ? "Default for new work, " : "")\(row.totals), \(status)"))
+                        .accessibilityHint("Inspect project and open tasks")
+                        .disabled(context.snapshot.primary?.nativeTarget == nil)
+                    }
+                    if rows.isEmpty {
+                        Text(count == 0 ? "Register a checkout in Settings." : "Project checkouts unavailable.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }.widgetCount(context.stale || count < 2 ? 0 : count, label: "Registered projects")
+        }
+    }
+}
+
+@MainActor private struct ProjectsWidgetDetail: View {
+    let workspace: Workspace
+    let row: ProjectsWidgetRow
+    let home: NativeTarget
+    let close: () -> Void
+    @State private var model = ProjectSettingsModel()
+
+    var body: some View {
+        WidgetRecordInspector(title: "Project", close: close) {
+            if let snapshot = workspace.store.snapshot, row.current(in: snapshot, home: home),
+               let current = ProjectsWidgetRow.rows(snapshot).first(where: { $0.id == row.id }) {
+                let stale = workspace.store.isStale || snapshot.freshness.partial
+                Text(verbatim: current.label).font(.headline)
+                Text(verbatim: row.project.path).textSelection(.enabled).foregroundStyle(.secondary)
+                if stale { Text("Last known. Reconnect to make changes.") }
+                if current.isDefault {
+                    Label("Default for new work", systemImage: "checkmark")
+                        .help("New assignments use this project by default.")
+                        .accessibilityLabel("Default for new work")
+                        .accessibilityValue(Text(verbatim: current.label))
+                } else if let target = snapshot.primary?.nativeTarget {
+                    Button("Use for new work") {
+                        guard row.current(in: workspace.store.snapshot, home: home),
+                              !workspace.store.isStale else { return }
+                        Task { await model.use(row.project, target: target) }
+                    }
+                    .buttonStyle(AstraButtonStyle())
+                    .help("Make this project the default for new work. Existing assignments keep their project.")
+                    .accessibilityValue(Text(verbatim: current.label))
+                    .disabled(stale || model.busy || model.target != target)
+                    Text("Existing assignments keep their project.").foregroundStyle(.secondary)
+                }
+                if let error = model.error { Text(verbatim: error) }
+                Divider()
+                Text(current.totals).fontWeight(.semibold)
+                Text(current.status).foregroundStyle(.secondary)
+                if !current.work.isEmpty {
+                    Button("Browse project tasks") {
+                        guard row.current(in: workspace.store.snapshot, home: home) else { return }
+                        close()
+                        workspace.selected = nil
+                        workspace.history = true
+                        workspace.filter = TaskFilter(project: row.id)
+                        workspace.showTasks()
+                    }.buttonStyle(AstraButtonStyle())
+                    .help("Show this project’s active and past tasks.")
+                    .accessibilityValue(Text(verbatim: current.label))
+                    ForEach(current.active) { task in
+                        Button {
+                            guard row.current(in: workspace.store.snapshot, home: home),
+                                  workspace.store.snapshot?.tasks.contains(where: {
+                                      $0.nativeTarget == task.nativeTarget && $0.project.id == row.id
+                                  }) == true else { return }
+                            close()
+                            workspace.showTask(task.key)
+                        } label: {
+                            WidgetRecordRow(title: task.title, badge: nil, subtitle: task.statusLabel)
+                        }.astraSelection(false)
+                        .help("Open task details in the task browser.")
+                        .accessibilityLabel(Text(verbatim: "Open \(task.title)"))
+                        .accessibilityValue(Text(verbatim: task.statusLabel))
+                    }
+                }
+            } else {
+                Text("This checkout changed. Open the project again.")
+            }
+        }
+        .onAppear { model.bind(home: workspace.home, host: workspace.host) }
+    }
+}

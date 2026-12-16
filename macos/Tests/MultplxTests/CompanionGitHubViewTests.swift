@@ -34,10 +34,12 @@ private actor PanelPeer: GitHubTransport, GitHubVault {
             return json(#"{"id":\#(accountID),"login":"sample\#(accountID)"}"#)
         case "/user/installations":
             return json("""
-                {"installations":[{"app_id":12,"app_slug":"reader","repository_selection":"selected",
+                {"installations":[{"id":87,"app_id":12,"app_slug":"reader","repository_selection":"selected",
                 "account":{"login":"org","id":23},"permissions":{"metadata":"read",
                 "pull_requests":"read","checks":"read","statuses":"read"}}]}
                 """)
+        case "/user/installations/87/repositories":
+            return json(#"{"repositories":[{"full_name":"org/demo"}]}"#)
         case "/repos/org/demo/pulls/8":
             return json("""
                 {"number":8,"title":"Report for account \(accountID)","state":"open","draft":true,"merged":false,

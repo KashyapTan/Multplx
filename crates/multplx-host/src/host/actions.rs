@@ -336,10 +336,12 @@ impl State {
                 actual_model: None,
                 preferences: None,
                 usage: None,
+                parent_delivered: None,
                 paused: false,
                 archived: false,
                 history_truncated: false,
                 has_pending_effects: None,
+                question_account_matches: None,
             };
             if self.chats.contains_key(cid) {
                 return Err("Conversation already exists.".into());

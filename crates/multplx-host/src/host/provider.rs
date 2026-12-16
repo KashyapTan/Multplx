@@ -1034,6 +1034,7 @@ impl Host {
     }
 
     pub(super) fn pump(&mut self) -> Result<(), Fault> {
+        self.expire_change_reads(Instant::now());
         // Adjacent text chunks often arrive together. A single commit keeps
         // input responsive while preserving order across calls and turn edges.
         let mut pending = None;

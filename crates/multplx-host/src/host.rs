@@ -27,6 +27,7 @@ mod events;
 mod inspection;
 mod lifecycle;
 mod model_routes;
+mod performance;
 mod personal;
 mod preferences;
 mod provider;
@@ -165,10 +166,12 @@ impl State {
             actual_model: None,
             preferences: None,
             usage: None,
+            parent_delivered: None,
             paused: false,
             archived: false,
             history_truncated: false,
             has_pending_effects: None,
+            question_account_matches: None,
         };
         Self {
             default_permission: Some(FileAccess::FullAccess),
@@ -246,7 +249,17 @@ impl Chat {
     fn project(&self, state: &State) -> Agent {
         let mut agent = self.agent.clone();
         agent.has_pending_effects = Some(self.has_pending_effects());
+        agent.parent_delivered = state.tree.delivered(&agent.target).ok();
         agent.queue = self.queue.items();
+        for item in &mut agent.queue {
+            item.routed = item.id.rsplit_once('@').and_then(|(id, _)| {
+                if self.routed.contains(id) {
+                    Some(true)
+                } else {
+                    self.queue.routed(id)
+                }
+            });
+        }
         agent.paused = self.queue.paused();
         agent.state = self.queue.state().into();
         agent.reason = self.queue.reason().map(str::to_owned).or(agent.reason);
@@ -376,6 +389,8 @@ struct Host {
     diagnostics: BTreeMap<String, String>,
     deferred: BTreeMap<String, Request>,
     readers: BTreeMap<String, Target>,
+    // An expired Git read still occupies its slot until the thread exits.
+    change_deadlines: BTreeMap<String, Option<Instant>>,
     results: Vec<Reply>,
 }
 
@@ -441,6 +456,7 @@ impl Host {
             diagnostics: BTreeMap::new(),
             deferred: BTreeMap::new(),
             readers: BTreeMap::new(),
+            change_deadlines: BTreeMap::new(),
             results: vec![],
             store,
             connected: false,
@@ -519,6 +535,20 @@ impl Host {
             return self.recover_receipt(req, prior);
         }
         self.store.state().check(target)?;
+        if matches!(req.command, Command::ReadPerformance { .. }) {
+            if target.conversation_id != MAIN {
+                return Err(Fault(
+                    "invalid_request",
+                    "Use the main conversation.".into(),
+                ));
+            }
+            return performance::read(id, target).ok_or_else(|| {
+                Fault(
+                    "metrics_unavailable",
+                    "Runtime counters unavailable.".into(),
+                )
+            });
+        }
         if let Some(reply) = self.event_command(req, target, &key)? {
             return Ok(reply);
         }
@@ -639,7 +669,9 @@ impl Host {
                     .ok_or_else(|| Fault("unconfirmed", "Batch receipt not found".into()))?;
                 return Ok(receipt(id, prior));
             }
-            Command::ReadWork { .. } => return self.inspect(req, target),
+            Command::ReadWork { .. } | Command::ReadChanges { .. } => {
+                return self.inspect(req, target);
+            }
             Command::SetCommitIdentity {
                 project_id,
                 name,

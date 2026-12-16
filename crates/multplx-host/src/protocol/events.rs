@@ -86,3 +86,67 @@ pub struct EventTask {
     pub delivered: bool,
     pub dependencies: Vec<Target>,
 }
+
+/// Read-only records for one immutable workspace cursor. No chat payloads,
+/// account labels, paths or authorization travel with dependency pins.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordPage<T> {
+    pub owner_id: String,
+    pub home_id: String,
+    pub cursor: u64,
+    pub project_id: Option<String>,
+    pub rows: Vec<T>,
+    pub next_before: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DependencyStatus {
+    Satisfied,
+    Pending,
+    Stale,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dependency {
+    pub pin: Option<Target>,
+    pub status: DependencyStatus,
+    pub current_state: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdmissionGate {
+    Execution,
+    Closed,
+    Decision,
+    Dependencies,
+    Capacity,
+    BackgroundCapacity,
+    CoordinatorCapacity,
+    ProviderCapacity,
+    ProjectCapacity,
+    None,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DependencyRow {
+    pub target: Target,
+    pub project_id: Option<String>,
+    pub prerequisites: Vec<Dependency>,
+    pub gate: AdmissionGate,
+    pub paused: bool,
+    pub queue_ready: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionRow {
+    pub question: InboxEvent,
+    pub decision: InboxEvent,
+    pub reply: Option<InboxEvent>,
+    pub submitted: bool,
+    pub choices: Vec<String>,
+    pub project_id: Option<String>,
+    pub task_name: String,
+}

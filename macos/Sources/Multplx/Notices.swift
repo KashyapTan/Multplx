@@ -72,6 +72,8 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, ObservableObjec
     }
     private var workspace: [WorkspaceNotice] = []
     private var results: WorkspaceNotice?
+    private var reviews: [WorkspaceNotice] = []
+    private var currentResults: () -> Bool = { true }
     private var github: [WorkspaceNotice] = []
     private var pending: [WorkspaceNotice] = []
     private var inFlight = Set<String>()
@@ -115,7 +117,9 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, ObservableObjec
 
     /// One quiet notification for an unread batch. Paging, restarts and
     /// unrelated cursor changes do not announce the same results again.
-    func updateResults(home: String, unread: Int) {
+    func updateResults(home: String, unread: Int, reviews: [WorkspaceNotice] = [],
+                       current: @escaping () -> Bool = { true }) {
+        currentResults = current
         let notice = WorkspaceNotice.results(home: home)
         if unread == 0, delivered.contains(notice.key) {
             delivered.removeAll { $0 == notice.key }
@@ -123,8 +127,17 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, ObservableObjec
             if delivery.available, results == nil { delivery.remove([notice.key]) }
         }
         let next = unread > 0 ? notice : nil
-        guard next != results else { return }
+        let needsDelivery = (reviews + [next].compactMap { $0 }).contains { !delivered.contains($0.key) }
+        guard next != results || reviews != self.reviews || needsDelivery else { return }
+        self.reviews = reviews
         results = next
+        reconcile()
+    }
+
+    func clearReviewGroups() {
+        reviews = []
+        results = nil
+        currentResults = { false }
         reconcile()
     }
 
@@ -134,7 +147,7 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, ObservableObjec
     }
 
     private func reconcile() {
-        let items = workspace + github + [results].compactMap { $0 }
+        let items = workspace + github + reviews + [results].compactMap { $0 }
         if delivery.available {
             let removed = Set(pending.map(\.key)).subtracting(items.map(\.key))
             if !removed.isEmpty {
@@ -146,18 +159,22 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, ObservableObjec
         for item in items where !delivered.contains(item.key) && inFlight.insert(item.key).inserted {
             Task {
                 defer { inFlight.remove(item.key) }
+                let isResult = item == results || reviews.contains(item)
+                guard enabled, pending.contains(item), !isResult || currentResults() else { return }
                 let content = UNMutableNotificationContent()
                 content.title = item.title
                 content.body = String(item.body.prefix(160))
-                if item != results { content.sound = .default }
+                if !isResult { content.sound = .default }
                 if let task = item.inboxRoute ?? item.task { content.userInfo = ["task": task] }
                 do {
                     try await delivery.add(.init(identifier: item.key, content: content, trigger: nil))
-                    guard enabled, pending.contains(item) else {
+                    guard enabled, pending.contains(item), !isResult || currentResults() else {
                         delivery.remove([item.key])
                         return
                     }
-                    delivered = Array((delivered + [item.key]).suffix(512))
+                    let keep = Set(reviews.map(\.key))
+                    let history = delivered + [item.key]
+                    delivered = history.filter { keep.contains($0) } + history.filter { !keep.contains($0) }.suffix(512)
                     defaults.set(delivered, forKey: "deliveredNotices")
                 } catch { issue = error.localizedDescription }
             }

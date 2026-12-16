@@ -1,0 +1,136 @@
+import Foundation
+import Observation
+
+extension NativeProject {
+    func decisionLabel(ambiguous: Bool) -> String {
+        ambiguous ? "\(name) · \(id)" : name
+    }
+}
+
+extension NativeHostSnapshot {
+    /// Project names are mutable and can be duplicated. Use the stored ID for
+    /// comparisons and include it in the label when a name is ambiguous.
+    func decisionProjectLabel(_ id: String) -> String {
+        guard let project = projects.first(where: { $0.id == id }) else { return id }
+        return project.decisionLabel(ambiguous: projects.contains { $0.id != id && $0.name == project.name })
+    }
+
+    func answeredCount(projectID: String?) -> Int {
+        questions.filter { question in
+            guard question.kind == "question", question.status == "answered" else { return false }
+            guard let projectID else { return true }
+            // Main's selected project can change after a question is asked.
+            let target = question.target
+            guard target.taskID != "main" else { return false }
+            return agents.contains {
+                $0.id == target.conversationID && $0.target.taskID == target.taskID
+                    && $0.target.homeID == target.homeID && $0.projectID == projectID
+            }
+        }.count
+    }
+}
+
+extension NativeDecision {
+    /// Only the recorded human text identifies the decision. The worker’s
+    /// reply, suggested options and receipt status remain separate details.
+    var previewAnswer: String { "“\(decision.text)”" }
+
+    /// A correlated reply may arrive before the submission receipt.
+    var historyStage: String {
+        if reply != nil { return "Reply received" }
+        let stage = submitted ? "Provider started the message" : "Answer saved locally"
+        return question.status == "superseded" ? stage + " for an earlier assignment" : stage
+    }
+
+    var historyTask: String {
+        let task = question.origin.taskID
+        return taskName == task ? taskName : taskName + " · " + task
+    }
+
+    fileprivate var historyIDs: [String] {
+        [question.id, decision.id, reply?.id].compactMap { $0 }
+    }
+
+    func historySource(in snapshot: NativeHostSnapshot?) -> String {
+        let name = question.source(in: snapshot)?.name ?? question.actorID ?? question.actor
+        let project = question.origin.taskID == "main" ? "Workspace" :
+            projectID.map { snapshot?.decisionProjectLabel($0) ?? $0 }
+        let sender = name == taskName ? question.origin.conversationID : name
+        return [sender, project].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+extension NativeEvent {
+    var historyTime: String {
+        guard let timestampMs, timestampMs > 0, let inboxDate else { return "Time unavailable" }
+        return inboxDate.formatted(date: .abbreviated, time: .shortened)
+    }
+}
+
+/// A page cursor is valid only within one project and one workspace revision.
+/// Keep verified rows visible on an earlier-page failure, with an explicit gap.
+@MainActor @Observable final class DecisionHistoryWidgetFeed {
+    struct Scope: Equatable {
+        let target: NativeTarget
+        let cursor: UInt64
+        let projectID: String?
+
+        init?(_ snapshot: NativeHostSnapshot?, projectID: String?) {
+            guard let snapshot, let target = snapshot.main?.target, !snapshot.readOnly else { return nil }
+            self.target = target
+            cursor = snapshot.cursor
+            self.projectID = projectID
+        }
+    }
+
+    private(set) var scope: Scope?
+    private(set) var rows = [NativeDecision]()
+    private(set) var next: String?
+    private(set) var loading = false
+    private(set) var problem: String?
+    private var visited = Set<String>()
+    private var operation = UUID()
+
+    func read(_ scope: Scope?, earlier: Bool,
+              fetch: @MainActor (String?) async throws -> NativeDecisionPage) async {
+        let token = UUID()
+        operation = token
+        let append = earlier && self.scope == scope && next != nil
+        if !append {
+            rows = []
+            visited = []
+            next = nil
+            self.scope = scope
+        }
+        loading = false
+        problem = nil
+        guard let scope, !Task.isCancelled else { return }
+        loading = true
+        defer { if operation == token { loading = false } }
+        do {
+            let page = try await fetch(next)
+            guard operation == token, !Task.isCancelled else { return }
+            // The host reader validates assignments and correlations within
+            // each page. Verify continuity and uniqueness across pages too.
+            let known = Set(rows.flatMap(\.historyIDs))
+            guard page.cursor == scope.cursor, page.ownerID == scope.target.ownerID,
+                  page.homeID == scope.target.homeID, page.projectID == scope.projectID,
+                  page.nextBefore.map({ !visited.contains($0) }) ?? true,
+                  page.rows.allSatisfy({ known.isDisjoint(with: $0.historyIDs) }) else {
+                throw NativeHostError.invalidFrame
+            }
+            rows += page.rows
+            next = page.nextBefore
+            if let next { visited.insert(next) }
+        } catch {
+            guard operation == token, !Task.isCancelled else { return }
+            if append {
+                problem = "History incomplete. Couldn’t verify earlier answers."
+            } else if (error as? NativeHostError)?.code == "incomplete_history" {
+                problem = "History incomplete. A linked decision record is missing."
+            } else {
+                problem = "Decision history unavailable."
+            }
+        }
+    }
+}

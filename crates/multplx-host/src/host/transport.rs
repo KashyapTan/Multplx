@@ -193,10 +193,14 @@ fn send(out: &SyncSender<Vec<u8>>, reply: Reply) -> bool {
         Ok(bytes) => bytes,
         Err(message) => {
             let id = match frame.body {
-                Reply::Settings { id, .. }
+                Reply::Performance { id, .. }
+                | Reply::Settings { id, .. }
+                | Reply::Dependencies { id, .. }
+                | Reply::Decisions { id, .. }
                 | Reply::Events { id, .. }
                 | Reply::Snapshot { id, .. }
                 | Reply::Artifact { id, .. }
+                | Reply::Changes { id, .. }
                 | Reply::Receipt { id, .. }
                 | Reply::Error { id, .. } => id,
                 _ => return false,

@@ -50,18 +50,29 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
 
     @objc private func revalidateConnection(_ note: Notification) {
         guard !workspace.demo else { return }
+        workspace.widgets.recoverSleepIfNeeded(demo: workspace.demo)
         Task { await workspace.host.revalidateAfterWake() }
     }
 
-    private var quitting = false
+    private var quitting = false {
+        didSet { workspace.widgets.quitting = quitting }
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if MacAppUpdateLaunch.handingOff { return .terminateNow }
         if MacAppUpdateLaunch.installing { return .terminateCancel }
         guard !quitting else { return .terminateLater }
+        if workspace.copyTrayWrites.busy {
+            let alert = NSAlert()
+            alert.messageText = "Copy Tray is still saving"
+            alert.informativeText = "Wait for saving to finish, then quit again."
+            alert.runModal()
+            return .terminateCancel
+        }
+        guard workspace.widgetNotes.confirmQuit() else { return .terminateCancel }
         guard workspace.companionTools.confirmClosingShells() else { return .terminateCancel }
         let host = workspace.host
-        guard !workspace.demo, let snapshot = host.snapshot, let main = snapshot.main else { return .terminateNow }
+        guard !workspace.demo, let snapshot = host.snapshot, let main = snapshot.main else { return finishQuit(sender) }
         let affected = snapshot.affectedAttempts
         let background = snapshot.service == "background" && host.isReady
         if !host.isReady && !affected.isEmpty {
@@ -70,7 +81,7 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
             prompt.informativeText = "The workspace connection is unverified. Reconnect to check active work before quitting."
             prompt.addButton(withTitle: "Cancel Quit")
             prompt.addButton(withTitle: "Quit Without Confirmation")
-            return prompt.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+            return prompt.runModal() == .alertSecondButtonReturn ? finishQuit(sender) : .terminateCancel
         }
         if !affected.isEmpty {
             let prompt = NSAlert()
@@ -85,12 +96,33 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
             prompt.addButton(withTitle: "Quit & Stop")
             let answer = prompt.runModal()
             if answer == .alertFirstButtonReturn { return .terminateCancel }
-            if background && answer == .alertSecondButtonReturn { return .terminateNow }
-        } else if background || !host.isReady { return .terminateNow }
+            if background && answer == .alertSecondButtonReturn { return finishQuit(sender) }
+        } else if background || !host.isReady { return finishQuit(sender) }
+        return finishQuit(sender) {
+            try await host.stopForQuit(target: main.target, cursor: snapshot.cursor)
+        }
+    }
+
+    private func finishQuit(_ sender: NSApplication,
+                            stopHost: (@MainActor () async throws -> Void)? = nil) -> NSApplication.TerminateReply {
+        if stopHost == nil && !workspace.widgets.awake.needsCleanup { return .terminateNow }
         quitting = true
         Task {
+            if workspace.widgets.awake.needsCleanup, !(await workspace.widgets.awake.prepareToQuit()) {
+                let warning = NSAlert()
+                warning.messageText = "Stay Awake could not confirm that the timer stopped"
+                warning.informativeText = "Sleep may still be disabled on this Mac. Cancel and check Stay Awake in Settings → Widgets to restore it."
+                warning.addButton(withTitle: "Cancel Quit")
+                warning.addButton(withTitle: "Quit Anyway")
+                guard warning.runModal() == .alertSecondButtonReturn else {
+                    quitting = false
+                    showWorkspace()
+                    sender.reply(toApplicationShouldTerminate: false)
+                    return
+                }
+            }
             do {
-                try await host.stopForQuit(target: main.target, cursor: snapshot.cursor)
+                try await stopHost?()
                 sender.reply(toApplicationShouldTerminate: true)
             } catch {
                 quitting = false
@@ -120,6 +152,7 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
         default: break
         }
         #endif
+        workspace.widgets.recoverSleepIfNeeded(demo: workspace.demo)
         installStatusItem()
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(revalidateConnection),
                                                          name: NSWorkspace.didWakeNotification, object: nil)

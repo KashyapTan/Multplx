@@ -309,16 +309,17 @@ fn git_value(path: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 fn git_value_with(git: &Git, path: &Path, args: &[&str]) -> Result<String, String> {
-    let output = crate::lifecycle::worktree::command_output(
-        git.command()
-            // Registry inspection is read-only. Suppress optional Git locks and
-            // index refreshes so observing a checkout cannot mutate its home.
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .arg("-C")
-            .arg(path)
-            .args(args),
-    )
-    .map_err(|e| e.to_string())?;
+    let output = git
+        .output(
+            git.command()
+                // Registry inspection is read-only. Suppress optional Git locks and
+                // index refreshes so observing a checkout cannot mutate its home.
+                .env("GIT_OPTIONAL_LOCKS", "0")
+                .arg("-C")
+                .arg(path)
+                .args(args),
+        )
+        .map_err(|e| e.to_string())?;
     if !output.status.success() {
         return Err(format!(
             "Git {} at {}: {}",

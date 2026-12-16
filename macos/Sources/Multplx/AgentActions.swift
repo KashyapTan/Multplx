@@ -32,10 +32,14 @@ import Foundation
         let digest = SHA256.hash(data: try encoder.encode(answer))
         let id = digest.map { String(format: "%02x", $0) }.joined()
         let receipt: NativeReceipt = try await host.request("answer", answer, id: id)
-        guard ["saved", "sent", "acknowledged", "answered", "queued"].contains(receipt.status) else {
-            throw WorkspaceFailure("Answer delivery is unconfirmed. Check delivery before continuing.")
+        switch receipt.status {
+        case "saved", "sent", "acknowledged", "answered", "queued":
+            return receipt
+        case "failed", "cancelled":
+            throw ChatFailure.unavailable(receipt.message.isEmpty ? "The answer was rejected." : receipt.message)
+        default:
+            throw ChatFailure.uncertain("Answer delivery is unconfirmed. Check delivery before continuing.")
         }
-        return receipt
     }
 }
 

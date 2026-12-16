@@ -3,6 +3,7 @@ import Foundation
 extension GitHubAPI {
     private struct Installations: Decodable {
         struct Entry: Decodable {
+            let id: UInt64?
             let account: GitHubUser?
             let permissions: [String: String]
             let repositorySelection, suspendedAt, appSlug: String?
@@ -17,7 +18,10 @@ extension GitHubAPI {
         let appID: UInt64
     }
 
-    func verify(_ token: String, owner: String? = nil, expected: GitHubAccount? = nil) async throws -> Identity {
+    func verify(_ token: String, expected: GitHubAccount? = nil,
+                repository: GitHubRepository? = nil) async throws -> Identity {
+        if let repository, repository.site != registration.site { throw GitHubError.configuration }
+        let owner = repository?.name.split(separator: "/").first.map(String.init)
         if let expected { try setOwner(expected) } else { clear() }
         let (user, _): (GitHubUser, Bool) = try await get(.profile, token: token)
         guard user.id > 0, !user.login.isEmpty, expected == nil || user.id == expected?.id else { throw GitHubError.signIn }
@@ -33,9 +37,13 @@ extension GitHubAPI {
         guard installations.allSatisfy({
             $0.appId == first.appId && $0.permissions == allowed && $0.repositorySelection == "selected"
         }) else { throw GitHubError.privileges }
-        guard installations.contains(where: {
+        guard let installation = installations.first(where: {
             $0.suspendedAt == nil && (owner == nil || $0.account?.login.lowercased() == owner)
         }) else { throw GitHubError.installation }
+        if let repository {
+            guard let id = installation.id, id > 0 else { throw GitHubError.installation }
+            try await verifySelection(id, repository: repository, token: token)
+        }
         return Identity(user: user, app: slug, appID: first.appId)
     }
 
@@ -94,10 +102,10 @@ extension GitHubAPI {
     }
 
     func read(_ pull: GitHubPull, account: GitHubAccount, identity: Identity, token: String) async throws -> GitHubSnapshot {
-        guard pull.site == registration.site, let owner = pull.repo.split(separator: "/").first else {
+        guard let repository = GitHubRepository("\(pull.site.host)/\(pull.repo)") else {
             throw GitHubError.configuration
         }
-        let verified = try await verify(token, owner: String(owner), expected: account)
+        let verified = try await verify(token, expected: account, repository: repository)
         guard verified == identity else { throw GitHubError.signIn }
         let first = try await metadata(pull, token)
         let sha = first.head.sha
@@ -125,5 +133,46 @@ extension GitHubAPI {
         return GitHubSnapshot(key: .init(account: account, pull: pull, sha: sha), title: last.title, state: state,
                               source: last.head.ref, destination: last.base.ref, updated: last.updatedAt,
                               checks: checks, statuses: statuses, reviews: reviews, warnings: warnings, observed: Date())
+    }
+}
+
+extension GitHubAPI {
+    private struct Repositories: Decodable {
+        struct Repo: Decodable { let fullName: String }
+        let repositories: [Repo]
+    }
+
+    /// Even a public repository must belong to this installation's selection.
+    /// Never follow server-supplied pagination URLs or enumerate beyond the cap.
+    private func verifySelection(_ id: UInt64, repository: GitHubRepository, token: String) async throws {
+        for page in 1...3 {
+            let (batch, more): (Repositories, Bool) = try await get(.repositories(id), token: token, page: page)
+            if batch.repositories.contains(where: { $0.fullName.lowercased() == repository.name }) { return }
+            if !more { break }
+        }
+        throw GitHubError.installation
+    }
+
+    private struct OpenPull: Decodable {
+        struct Base: Decodable { let repo: Repositories.Repo }
+        let base: Base
+        let state, title: String
+        let number: Int
+    }
+
+    func openPulls(_ repository: GitHubRepository, account: GitHubAccount, identity: Identity,
+                   token: String) async throws -> GitHubOpenPulls {
+        let verified = try await verify(token, expected: account, repository: repository)
+        guard verified == identity else { throw GitHubError.signIn }
+        let (batch, more): ([OpenPull], Bool) = try await get(.open(repository), token: token)
+        guard batch.count <= 30, Set(batch.map(\.number)).count == batch.count else { throw GitHubError.invalid }
+        let items = try batch.map { pr -> GitHubOpenPulls.Item in
+            guard pr.base.repo.fullName.lowercased() == repository.name, pr.state == "open",
+                  let pull = GitHubPull("\(repository.name)#\(pr.number)", site: repository.site) else {
+                throw GitHubError.invalid
+            }
+            return .init(id: pull, title: String(pr.title.prefix(300)))
+        }
+        return GitHubOpenPulls(account: account, repository: repository, items: items, more: more, observed: Date())
     }
 }

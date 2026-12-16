@@ -335,3 +335,121 @@ fn delivered_results_survive_retirement_and_are_not_publication_proof() {
         );
     }
 }
+
+#[test]
+fn widget_changes_keeps_assignment_commits_separate_from_work_and_borrowed_files() {
+    use crate::projects::changes::Comparison::*;
+    let (_tmp, mut host, target, source) = managed();
+    let checkout = prepared(&mut host, &target);
+    let tree = &checkout.path;
+    let state = host.store.state();
+    let main = state.chats[MAIN].agent.target.clone();
+    let borrowed = state
+        .projects
+        .read_changes(&main, true, checkout.project_id.clone(), Working, None)
+        .unwrap();
+    assert_eq!((borrowed.unstaged, borrowed.tracked), (1, 1));
+    assert!(borrowed.base.is_none());
+    assert!(
+        state
+            .projects
+            .read_changes(&main, true, checkout.project_id.clone(), Commits, None)
+            .is_err()
+    );
+    assert!(
+        state
+            .projects
+            .read_changes(&target, false, "other".into(), Status, None)
+            .is_err()
+    );
+    assert!(
+        host.handle(&request(
+            "mismatch",
+            Command::ReadChanges {
+                target: main.clone(),
+                project_id: checkout.project_id.clone(),
+                comparison: Working,
+                file: None,
+            }
+        ))
+        .is_err()
+    );
+    let state = host.store.state();
+    let read = |comparison, file| {
+        state.projects.read_changes(
+            &target,
+            false,
+            checkout.project_id.clone(),
+            comparison,
+            file,
+        )
+    };
+    git(tree, &["mv", "tracked", "renamed\nfile"]);
+    fs::write(tree.join("bytes"), [0, 1, 2]).unwrap();
+    git(tree, &["add", "bytes"]);
+    git(tree, &["commit", "-m", "Rename"]);
+    let status = read(Status, None).unwrap();
+    assert_eq!(
+        (status.staged, status.unstaged, status.untracked),
+        (0, 0, 0)
+    );
+    let committed = read(Commits, None).unwrap();
+    assert_eq!(
+        (committed.tracked, committed.binary, committed.additions),
+        (2, 1, 0)
+    );
+    let rename = committed
+        .files
+        .iter()
+        .find(|f| f.previous.is_some())
+        .unwrap();
+    assert_eq!(rename.path, "renamed\nfile");
+    let patch = read(Commits, Some(rename.id.clone()))
+        .unwrap()
+        .patch
+        .unwrap();
+    assert!(patch.contains("rename from tracked"));
+    assert!(read(Working, Some(rename.id.clone())).is_err());
+    fs::write(tree.join("renamed\nfile"), "changed\nagain\n").unwrap();
+    fs::write(tree.join("unknown"), "do not show").unwrap();
+    fs::write(tree.join("private"), "ignored").unwrap();
+    let working = read(Working, None).unwrap();
+    assert_eq!(
+        (working.tracked, working.additions, working.deletions),
+        (1, 2, 1)
+    );
+    assert_eq!(working.names, ["unknown"]);
+    let combined = read(Combined, None).unwrap();
+    assert_eq!(combined.head, committed.head);
+    assert_ne!(combined.head, checkout.head);
+    assert_eq!(combined.base.as_ref(), Some(&checkout.head));
+    assert_eq!(combined.binary, 1);
+    assert_eq!(
+        fs::read_to_string(source.join("tracked")).unwrap(),
+        "borrowed changes"
+    );
+    fs::write(tree.join("renamed\nfile"), "hello\n".repeat(20_000)).unwrap();
+    assert!(read(Working, Some(working.files[0].id.clone())).is_err());
+    let large = read(Working, None).unwrap();
+    let partial = read(Working, Some(large.files[0].id.clone())).unwrap();
+    assert!(partial.truncated);
+    assert_eq!(partial.additions, 20_000);
+    assert!(!partial.patch.as_ref().unwrap().contains("do not show"));
+    for i in 0..300 {
+        fs::write(tree.join(format!("file-{i}")), "more\n").unwrap();
+    }
+    git(tree, &["add", "."]);
+    let many = read(Working, None).unwrap();
+    assert_eq!(many.tracked, 302);
+    assert_eq!(many.additions, 20_301);
+    assert!(many.files.len() < many.tracked);
+    let frame = Frame::new(Reply::Changes {
+        id: "read".into(),
+        changes: Box::new(many),
+    });
+    assert!(frame.encode().is_ok());
+    git(tree, &["config", "filter.local.clean", "false"]);
+    assert!(read(Status, None).is_err());
+}
+
+mod changes;

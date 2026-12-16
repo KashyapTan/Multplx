@@ -239,6 +239,20 @@ pub enum Command {
         provider: String,
         model: String,
     },
+    ReadDependencies {
+        target: Target,
+        project_id: Option<String>,
+        before: Option<String>,
+        #[serde(default = "default_page_size")]
+        limit: u16,
+    },
+    ReadDecisions {
+        target: Target,
+        project_id: Option<String>,
+        before: Option<String>,
+        #[serde(default = "default_page_size")]
+        limit: u16,
+    },
     ReadEvents {
         target: Target,
         scoped: bool,
@@ -275,6 +289,10 @@ pub enum Command {
         target: Target,
         cursor: u64,
     },
+    /// A single counters read from this owner. No foreign process selector.
+    ReadPerformance {
+        target: Target,
+    },
     EndSession {
         target: Target,
     },
@@ -288,6 +306,12 @@ pub enum Command {
     /// Project checkout preview. The owner returns an Artifact with evidence_id "work".
     ReadWork {
         target: Target,
+    },
+    ReadChanges {
+        target: Target,
+        project_id: String,
+        comparison: crate::projects::changes::Comparison,
+        file: Option<String>,
     },
     SetCommitIdentity {
         target: Target,
@@ -471,16 +495,20 @@ impl Command {
             | Self::Settings { target, .. }
             | Self::SetPreferences { target, .. }
             | Self::SetModel { target, .. }
+            | Self::ReadDependencies { target, .. }
+            | Self::ReadDecisions { target, .. }
             | Self::ReadEvents { target, .. }
             | Self::MarkEvent { target, .. }
             | Self::InspectBatch { target, .. }
             | Self::Batch { target, .. }
             | Self::QuitConfirmed { target, .. }
             | Self::QuitForUpdate { target, .. }
+            | Self::ReadPerformance { target }
             | Self::EndSession { target }
             | Self::Transfer { target, .. }
             | Self::Quit { target }
             | Self::ReadWork { target }
+            | Self::ReadChanges { target, .. }
             | Self::SetCommitIdentity { target, .. }
             | Self::ReadEvidence { target, .. } => Some(target),
         }
@@ -497,6 +525,22 @@ pub struct Frame {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Reply {
+    Dependencies {
+        id: String,
+        page: Box<RecordPage<DependencyRow>>,
+    },
+    Decisions {
+        id: String,
+        page: Box<RecordPage<DecisionRow>>,
+    },
+    Performance {
+        id: String,
+        owner_id: String,
+        observed_at_ms: u64,
+        monotonic_ns: u64,
+        cpu_ns: u64,
+        footprint_bytes: u64,
+    },
     Events {
         id: String,
         page: Box<EventPage>,
@@ -528,6 +572,10 @@ pub enum Reply {
         owner_id: String,
         kind: String,
     },
+    Changes {
+        id: String,
+        changes: Box<crate::projects::changes::Changes>,
+    },
     Artifact {
         id: String,
         evidence_id: String,
@@ -541,13 +589,17 @@ pub enum Reply {
 impl std::fmt::Debug for Reply {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::Performance { .. } => "Performance",
             Self::Settings { .. } => "Settings",
             Self::Snapshot { .. } => "Snapshot",
+            Self::Dependencies { .. } => "Dependencies",
+            Self::Decisions { .. } => "Decisions",
             Self::Events { .. } => "Events",
             Self::Event { .. } => "Event",
             Self::Receipt { .. } => "Receipt",
             Self::Error { .. } => "Error",
             Self::Artifact { .. } => "Artifact",
+            Self::Changes { .. } => "Changes",
         })
     }
 }
@@ -689,6 +741,10 @@ pub struct Agent {
     pub actual_model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Current assignment only. Older snapshots and stored chats omit the
+    /// parent disposition. Verification still requires the scoped event page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_delivered: Option<bool>,
     #[serde(default)]
     pub paused: bool,
     #[serde(default)]
@@ -699,10 +755,16 @@ pub struct Agent {
     /// Absent on older frames and stored chat records, never proof of idleness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub has_pending_effects: Option<bool>,
+    /// Only the host can compare the bound recipient with the verified account.
+    /// Absence on older snapshots or chat records does not establish a match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_account_matches: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routed: Option<bool>,
     pub id: String,
     pub text: String,
     pub held: bool,
@@ -881,6 +943,25 @@ impl Request {
             target.validate()?;
         }
         match &self.command {
+            Command::ReadDependencies {
+                before,
+                project_id,
+                limit,
+                ..
+            }
+            | Command::ReadDecisions {
+                before,
+                project_id,
+                limit,
+                ..
+            } => {
+                if !(1..=40).contains(limit) {
+                    return Err("record page limit must be 1 to 40".into());
+                }
+                for value in [before, project_id].into_iter().flatten() {
+                    identifier(value)?;
+                }
+            }
             Command::ReadEvents {
                 before,
                 limit,

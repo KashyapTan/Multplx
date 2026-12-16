@@ -320,6 +320,12 @@ fn only_recorded_parent_delivery_is_displayed_and_revision_preserves_original_pr
     let (_tmp, mut host, main, parent, child) = fixture();
     let mut state = host.store.state().clone();
     let id = complete(&mut state, &child);
+    let projected_delivery = |state: &State| {
+        state.chats[&child.conversation_id]
+            .project(state)
+            .parent_delivered
+    };
+    assert_eq!(projected_delivery(&state), Some(false));
     let mut revoked = state.clone();
     revoked.tree.revoke(&child, &id).unwrap();
     host.store.commit(revoked).unwrap();
@@ -341,6 +347,7 @@ fn only_recorded_parent_delivery_is_displayed_and_revision_preserves_original_pr
         .tree
         .deliver(&parent, &child, "finish", "Reviewed")
         .unwrap();
+    assert_eq!(projected_delivery(&state), Some(true));
     host.store.commit(state.clone()).unwrap();
     let p = all(&mut host, &main);
     assert_eq!(p.counts.unread_results, 1);
@@ -354,6 +361,7 @@ fn only_recorded_parent_delivery_is_displayed_and_revision_preserves_original_pr
         .follow_up(&child, "next", "Another task")
         .unwrap();
     state.chat(&child).unwrap().agent.target = revised.clone();
+    assert_eq!(projected_delivery(&state), Some(false));
     host.store.commit(state).unwrap();
     let p = page(&mut host, &read(&revised, true, None, None, 100));
     assert_eq!(p.counts.unread_results, 0);
@@ -974,3 +982,5 @@ fn event_selection_requires_both_keys_and_no_action_fields() {
 }
 
 mod outcomes;
+
+mod records;

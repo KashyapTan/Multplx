@@ -8,12 +8,14 @@ enum SectionTab { case chat, agents, tasks }
 enum WorkspaceSheet: Identifiable {
     case setup, modelSetup, activity, conversations(ChatHarness)
     case tasks, companion, agent(GraphAgentSelection)
+    case reviewGroup(ReviewGroup, String, String)
 
     var id: String {
         switch self {
         case .setup: "workspace-setup"
         case .modelSetup: "model-setup"
         case .activity: "workspace-activity"
+        case .reviewGroup(_, _, let route): route
         case .conversations(let harness): "conversations-\(harness.rawValue)"
         case .tasks: "workspace-tasks"
         case .companion: "workspace-companion"
@@ -50,6 +52,7 @@ extension PortfolioSnapshot {
     let host: NativeHostStore
     let companionTools = CompanionToolsState()
     let inbox = InboxSession()
+    let widgets: WorkspaceWidgets
     let github: CompanionGitHubReader
     let settingsEnvironment: [String: String]
     let usageCache = UsageCache()
@@ -115,8 +118,10 @@ extension PortfolioSnapshot {
 
     init(demo: Bool = CommandLine.arguments.contains("--demo"),
          settingsEnvironment: [String: String] = [:], host: NativeHostStore? = nil,
-         github: CompanionGitHubReader? = nil, welcomeDefaults: UserDefaults = .standard) {
+         github: CompanionGitHubReader? = nil, welcomeDefaults: UserDefaults = .standard,
+         awake: StayAwakeSession? = nil) {
         self.welcomeDefaults = welcomeDefaults
+        widgets = WorkspaceWidgets(defaults: welcomeDefaults, awake: awake)
         let host = host ?? NativeHostStore()
         self.host = host
         self.github = github ?? CompanionGitHubReader()
@@ -136,11 +141,14 @@ extension PortfolioSnapshot {
             host.addObserver { [weak self] snapshot in
                 guard let self else { return }
                 self.home = self.host.home
+                self.updateWidgets(in: snapshot.homeID)
                 self.reviewWelcome(snapshot)
             }
             providerConnections.bind(host: host)
             chat.bind(host: host)
         }
+        if let id = host.snapshot?.homeID { updateWidgets(in: id) }
+        reviewGroups.bind(self, enabled: { [weak self] in self?.reviewGroupsEnabled ?? false })
         inbox.bind(self)
     }
 
@@ -313,7 +321,12 @@ extension PortfolioSnapshot {
         return true
     }
 
+    func showReviewGroup(_ group: ReviewGroup, key: String, noticeRoute: String) {
+        sheet = .reviewGroup(group, key, noticeRoute)
+    }
+
     func openNotice(task key: String?) {
+        if let key, reviewGroups.openNotice(key, in: self) { return }
         if inbox.route(key, in: self) { return }
         guard let key else { return showPrimaryChat() }
         if github.openNotice(key, in: self) { return }
@@ -421,20 +434,26 @@ struct WorkspaceView: View {
     @State private var viewport: CGSize?
     @State private var hasChatDraft = false
     @State private var extendsTitlebar = true
+    @State private var expandedWidget: WidgetKind?
+    @State private var widgetInspector: WidgetInspector?
     @AppStorage("chatReadingWidth") private var chatReadingWidth = ChatReadingWidth.comfortable
     @AppStorage("chatTextSize") private var chatTextSize = ChatLayout.defaultTextSize
 
     var body: some View {
         let minimum = workspace.zoom.minimumContentSize(in: availableContent)
-        let covered = workspace.sheet != nil
+        let covered = workspace.sheet != nil || widgetInspector != nil
         VStack(spacing: 0) {
-            OrbitHeader(workspace: workspace)
-            connectionStatus
+            Group {
+                OrbitHeader(workspace: workspace)
+                connectionStatus
+            }
+            .disabled(expandedWidget != nil)
+            .accessibilityHidden(expandedWidget != nil)
             if let homeID = workspace.setupHomeID {
                 welcome(homeID)
             } else if let snapshot = workspace.store.snapshot {
                 VStack(spacing: 0) {
-                    OrbitGraph(snapshot: snapshot, paused: covered || phase != .active,
+                    OrbitGraph(snapshot: snapshot, paused: covered || expandedWidget != nil || phase != .active,
                                findAgent: $workspace.findingAgent, focus: workspace.graphFocus,
                                resetSequence: workspace.resetSequence, onOpen: workspace.showAgent)
                     if !workspace.demo {
@@ -443,8 +462,12 @@ struct WorkspaceView: View {
                             .layoutPriority(1)
                     }
                 }
-                // The Tasks tile anchors to the lower left beside the dock.
-                .overlay { OrbitTaskTile(workspace: workspace, snapshot: snapshot) }
+                .disabled(expandedWidget != nil)
+                .allowsHitTesting(expandedWidget == nil)
+                .accessibilityHidden(expandedWidget != nil)
+                .overlay {
+                    OrbitTaskTile(workspace: workspace, snapshot: snapshot, expanded: $expandedWidget, inspector: $widgetInspector)
+                }
                 .id(snapshot.home)
             } else if workspace.startupError == nil && workspace.store.error == nil {
                 WorkspaceLoading("Opening workspace…")
@@ -458,6 +481,8 @@ struct WorkspaceView: View {
         .disabled(covered)
         .allowsHitTesting(!covered)
         .accessibilityHidden(covered)
+        .overlay { WidgetInspectorOverlay(selection: $widgetInspector) }
+        .onChange(of: workspace.sheet?.id) { _, id in if id != nil { widgetInspector = nil } }
         .workspaceScale(workspace.zoom.scale)
         .frame(minWidth: minimum.width, minHeight: minimum.height)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
@@ -667,6 +692,11 @@ struct OrbitSheet: View {
         switch sheet {
         case .activity:
             OrbitInbox(workspace: workspace)
+        case .reviewGroup(let group, let key, let route):
+            ReviewInspector(workspace: workspace, key: key, group: group,
+                            close: { workspace.sheet = nil }, noticeRoute: route)
+                .padding(24)
+                .onExitCommand { workspace.sheet = nil }
         case .conversations:
             if let home = workspace.home {
                 ConversationHistory(home: home, controller: workspace.chat,

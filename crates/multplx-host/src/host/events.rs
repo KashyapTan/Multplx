@@ -3,6 +3,7 @@
 use super::*;
 mod outcomes;
 mod projection;
+mod records;
 use crate::coordinator::{Wake, key, same_assignment};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
@@ -478,6 +479,42 @@ impl Host {
     ) -> Result<Option<Reply>, Fault> {
         let state = self.store.state();
         match &req.command {
+            Command::ReadDependencies {
+                project_id,
+                before,
+                limit,
+                ..
+            } => {
+                let read = records::Read::new(
+                    target,
+                    project_id.as_deref(),
+                    before.as_deref(),
+                    *limit,
+                    self.store.cursor(),
+                )?;
+                Ok(Some(Reply::Dependencies {
+                    id: req.id.clone(),
+                    page: Box::new(state.dependencies_page(read)?),
+                }))
+            }
+            Command::ReadDecisions {
+                project_id,
+                before,
+                limit,
+                ..
+            } => {
+                let read = records::Read::new(
+                    target,
+                    project_id.as_deref(),
+                    before.as_deref(),
+                    *limit,
+                    self.store.cursor(),
+                )?;
+                Ok(Some(Reply::Decisions {
+                    id: req.id.clone(),
+                    page: Box::new(state.decisions_page(read)?),
+                }))
+            }
             Command::ReadEvents {
                 scoped,
                 before,

@@ -49,7 +49,12 @@ impl Settings {
 
 impl Host {
     pub(super) fn inspect(&mut self, req: &Request, target: &Target) -> Result<Reply, Fault> {
-        if self.readers.len() >= 4 || self.readers.contains_key(&req.id) {
+        let changes = matches!(req.command, Command::ReadChanges { .. });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        if self.readers.len() >= 4
+            || self.readers.contains_key(&req.id)
+            || (changes && self.change_deadlines.len() >= 2)
+        {
             return Err(Fault(
                 "busy",
                 "Another inspection is in progress. Try again shortly.".into(),
@@ -64,6 +69,25 @@ impl Host {
                 Box::new(move || {
                     let value = settings.execute(&action, &id)?;
                     Ok(Reply::Settings { id, value })
+                })
+            }
+            Command::ReadChanges {
+                target,
+                project_id,
+                comparison,
+                file,
+            } => {
+                self.check_project(&target, &project_id)?;
+                let projects = self.store.state().projects.clone();
+                let id = req.id.clone();
+                let main = target.conversation_id == MAIN;
+                Box::new(move || {
+                    let changes =
+                        projects.read_changes(&target, main, project_id, comparison, file)?;
+                    Ok(Reply::Changes {
+                        id,
+                        changes: Box::new(changes),
+                    })
                 })
             }
             Command::ReadWork { target } => {
@@ -96,6 +120,9 @@ impl Host {
                 let _ = tx.send(Update::Inspection(id, mcp, read()));
             })
             .map_err(|_| Fault("busy", "Could not start inspection.".into()))?;
+        if changes {
+            self.change_deadlines.insert(req.id.clone(), Some(deadline));
+        }
         self.readers.insert(req.id.clone(), target.clone());
         // The transport suppresses this internal marker and forwards the
         // actual result after it returns through the owner.
@@ -108,6 +135,41 @@ impl Host {
         })
     }
 
+    fn check_project(&self, target: &Target, project_id: &str) -> Result<(), Fault> {
+        if self
+            .store
+            .state()
+            .chats
+            .get(&target.conversation_id)
+            .is_some_and(|chat| {
+                !chat.agent.archived && chat.agent.project_id.as_deref() == Some(project_id)
+            })
+        {
+            Ok(())
+        } else {
+            Err(Fault(
+                "stale_target",
+                "The selected project changed. Refresh to continue.".into(),
+            ))
+        }
+    }
+
+    // A slow mount or signature check can stall outside Git's process
+    // deadline. Return one local failure before the app's pipe times out.
+    pub(super) fn expire_change_reads(&mut self, now: Instant) {
+        for (id, deadline) in &mut self.change_deadlines {
+            if deadline.is_some_and(|end| end <= now) {
+                *deadline = None;
+                self.results.push(Reply::Error {
+                    id: id.clone(),
+                    code: "inspection_timeout".into(),
+                    message: "Git inspection timed out. Review the checkout locally.".into(),
+                    retryable: true,
+                });
+            }
+        }
+    }
+
     pub(super) fn finish_inspection(
         &mut self,
         id: String,
@@ -118,11 +180,22 @@ impl Host {
         let Some(target) = self.readers.remove(&id) else {
             return Ok(());
         };
+        if self.change_deadlines.remove(&id) == Some(None) {
+            // The app already received the failure. A second reply with the
+            // same ID would disconnect every conversation on the pipe.
+            return Ok(());
+        }
         let mut reply = self
             .store
             .state()
             .check(&target)
-            .and_then(|_| result.map_err(Fault::from))
+            .and_then(|_| {
+                let reply = result.map_err(Fault::from)?;
+                if let Reply::Changes { changes, .. } = &reply {
+                    self.check_project(&target, &changes.project_id)?;
+                }
+                Ok(reply)
+            })
             .unwrap_or_else(|Fault(code, message)| Reply::Error {
                 id,
                 code: code.into(),
@@ -162,4 +235,26 @@ fn detection_is_a_read_without_an_install_or_a_client_supplied_search_path() {
         .is_err()
     );
     assert!(!settings.home.exists());
+}
+
+#[test]
+fn widget_changes_timeout_retains_reader_and_discards_late_result() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut host = Host::open(&tmp.path().join("Workspace")).unwrap();
+    let target = host.store.state().chats[MAIN].agent.target.clone();
+    let start = Instant::now();
+    host.readers.insert("git".into(), target.clone());
+    host.readers.insert("settings".into(), target);
+    host.change_deadlines.insert("git".into(), Some(start));
+    host.expire_change_reads(start);
+    host.expire_change_reads(start);
+    assert_eq!(host.readers.len(), 2);
+    assert!(matches!(&host.results[..], [Reply::Error { id, code, .. }]
+        if id == "git" && code == "inspection_timeout"));
+    host.finish_inspection("git".into(), false, Err("late".into()))
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    assert_eq!(host.results.len(), 1);
+    assert!(host.change_deadlines.is_empty());
+    assert_eq!(host.readers.len(), 1);
+    assert!(host.readers.contains_key("settings"));
 }

@@ -213,6 +213,9 @@ impl QueueState {
     pub fn active(&self) -> Option<&ActiveTurn> {
         self.active.as_ref()
     }
+    pub(crate) fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
     pub fn paused(&self) -> bool {
         self.pause.is_some()
     }
@@ -239,10 +242,23 @@ impl QueueState {
         self.active.is_none() && !self.paused() && self.pending.front().is_some_and(|p| !p.held)
     }
 
+    /// Projection only. Missing historical receipts do not establish that
+    /// an item was submitted from a user's composer.
+    pub(crate) fn routed(&self, id: &str) -> Option<bool> {
+        if self.requests.contains_key(&format!("routed:{id}")) {
+            Some(true)
+        } else {
+            self.requests
+                .contains_key(&format!("command:{id}"))
+                .then_some(false)
+        }
+    }
+
     pub fn items(&self) -> Vec<QueueItem> {
         self.pending
             .iter()
             .map(|p| QueueItem {
+                routed: None,
                 id: p.token(),
                 text: p.message.text.clone(),
                 held: p.held,

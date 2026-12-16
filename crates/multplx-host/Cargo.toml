@@ -26,6 +26,7 @@ toml_edit.workspace = true
 nix = { version = "0.32.0", features = ["socket", "time", "user"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+libproc = "0.14.11"
 sysctl = "0.7.1"
 
 [lints]

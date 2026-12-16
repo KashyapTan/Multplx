@@ -6,7 +6,8 @@ import SwiftUI
     func bind(_ workspace: Workspace) {
         guard !workspace.demo else { return }
         workspace.host.addObserver { [weak workspace] snapshot in
-            guard let workspace, workspace.host.isReady, let counts = snapshot.inboxCounts else { return }
+            guard let workspace, !workspace.reviewGroups.isEnabled, workspace.host.isReady,
+                  let counts = snapshot.inboxCounts else { return }
             workspace.notices.updateResults(home: snapshot.homeID, unread: counts.results)
         }
     }

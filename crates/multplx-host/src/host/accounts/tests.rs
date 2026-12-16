@@ -395,3 +395,57 @@ fn confirmed_identity_failure_holds_the_binding_but_transport_failure_does_not()
         "a late event cannot lift the hold"
     );
 }
+
+#[test]
+fn dependency_page_agrees_with_review_pause_after_offline_assignment_connects() {
+    let (_tmp, mut host, main) = setup();
+    let mut state = host.store.state().clone();
+    let targets = state
+        .batch(
+            &host.home,
+            &main,
+            "batch",
+            &[item("offline"), item("review")],
+        )
+        .unwrap();
+    let review = &targets[1];
+    state.tree.schedule(review, 0, &targets[..1]).unwrap();
+    assert!(state.chats[&review.conversation_id].queue.ready());
+    state.providers.insert("codex".into(), account("B"));
+    host.store.commit(state).unwrap();
+    let check = |host: &mut Host, paused: bool| {
+        let cursor = host.store.cursor();
+        let snapshot = host.snapshot();
+        let agent = snapshot
+            .agents
+            .iter()
+            .find(|a| &a.target == review)
+            .unwrap();
+        let req = request(
+            "dependencies",
+            Command::ReadDependencies {
+                target: main.clone(),
+                project_id: None,
+                before: None,
+                limit: 40,
+            },
+        );
+        let Ok(Reply::Dependencies { page, .. }) = host.handle(&req) else {
+            panic!()
+        };
+        assert_eq!(agent.paused, paused);
+        assert_eq!(page.rows.len(), 1);
+        let row = &page.rows[0];
+        assert_eq!(&row.target, review);
+        assert_eq!(row.paused, agent.paused);
+        assert_eq!(row.queue_ready, !paused);
+        assert_eq!(row.gate, AdmissionGate::Dependencies);
+        assert_eq!(host.store.cursor(), cursor);
+    };
+    check(&mut host, true);
+    assert!(
+        host.handle(&request("confirm", resume(review, Some("B"))))
+            .is_ok()
+    );
+    check(&mut host, false);
+}

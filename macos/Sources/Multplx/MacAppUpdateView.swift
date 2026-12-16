@@ -111,10 +111,28 @@ struct MacAppUpdateView: View {
                 guard try await MacAppUpdateScope.review(host, current: current) == scope else {
                     throw UpdateIssue.changed
                 }
+                guard !workspace.copyTrayWrites.busy else {
+                    try record.archiveRecord()
+                    message = "Update deferred. Wait for Copy Tray to finish saving, then try again."
+                    return
+                }
+                guard workspace.widgetNotes.finishSaving() else {
+                    try record.archiveRecord()
+                    message = "Update deferred. Save or copy your unsaved Notes before reopening Multplx."
+                    return
+                }
                 guard workspace.companionTools.confirmClosingShells() else {
                     try record.archiveRecord()
                     message = "Update deferred."
                     return
+                }
+                if workspace.widgets.awake.needsCleanup {
+                    message = "Stopping Stay Awake…"
+                    guard await workspace.widgets.awake.prepareToQuit(), !workspace.widgets.awake.needsCleanup else {
+                        try record.archiveRecord()
+                        message = "Update deferred. Confirm that Stay Awake stopped before reopening Multplx."
+                        return
+                    }
                 }
                 message = "Waiting for the workspace to close…"
                 let receipt = try await host.stopForQuit(target: scope.target, cursor: scope.cursor,
