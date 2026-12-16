@@ -42,9 +42,10 @@ fn large_saved_home_retains_the_thread_and_submits_the_followup_once() {
     let mut h = lab.launch();
     h.read("hello");
     h.queue("followup");
+    // A terminal turn still projects as uncertain while the host verifies
+    // provider exit. A pause fails below and unresolved uncertainty times out.
     let after = h.until(|s| {
         agent(s, "main")["paused"] == true
-            || agent(s, "main")["state"] == "uncertain"
             || (agent(s, "main")["state"] == "idle" && lab.inputs().len() == 2)
     });
     let main = agent(&after, "main");
@@ -56,6 +57,9 @@ fn large_saved_home_retains_the_thread_and_submits_the_followup_once() {
         main["queue"],
         lab.inputs()
     );
+    assert_eq!(main["paused"], false);
+    assert_eq!(main["queue"], json!([]));
+    assert!(main_target(&after)["turn_id"].is_null());
     assert_eq!(main_target(&after)["session_id"], session);
     assert_eq!(lab.inputs(), ["initial", "followup"]);
     assert_eq!(
