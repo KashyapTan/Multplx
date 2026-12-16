@@ -518,7 +518,7 @@ fn recent_outcomes_are_explicit_only_and_never_promote_unsettled_evidence() {
     assert!(host.store.state().chats[MAIN].queue.items().is_empty());
 }
 
-#[path = "review_tests.rs"]
-mod review_tests;
 #[path = "tests/review.rs"]
 mod review;
+#[path = "review_tests.rs"]
+mod review_tests;

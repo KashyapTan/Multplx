@@ -284,7 +284,12 @@ fn delivered_results_survive_retirement_and_are_not_publication_proof() {
                 &actor,
                 "artifact",
                 Submission {
-                    summary: "reviewed".into(),
+                    summary: if change {
+                        "reviewed"
+                    } else {
+                        "[no-change] Existing behavior verified."
+                    }
+                    .into(),
                     artifact: None,
                     commit: Some(commit.clone()),
                     checks: vec!["passed: local comparison".into()],

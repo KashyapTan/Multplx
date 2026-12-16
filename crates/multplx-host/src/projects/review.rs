@@ -15,8 +15,8 @@ const MISMATCH: &str = "The review checkout or prerequisite changed. Preserve th
 const DIRTY: &str = "The assigned review checkout contains local changes. Preserve them and use a fresh reviewer for the verified commit.";
 
 /// Ignored test outputs may be present. Never certify tracked edits,
-/// staged files or a newly created source file as an unchanged result.
-pub(crate) fn check_no_change(path: &Path) -> R<()> {
+/// staged files or a newly created source file as part of a commit.
+pub(crate) fn check_sources(path: &Path) -> R<()> {
     let status = git()?
         .run(
             path,
@@ -29,7 +29,7 @@ pub(crate) fn check_no_change(path: &Path) -> R<()> {
         )
         .map_err(|_| "Cannot confirm the worktree is unchanged.")?;
     if !status.is_empty() {
-        return Err("This worktree has pending files. Preserve them and verify the required result before reporting no change.".into());
+        return Err("This worktree has pending files. Preserve them and commit the required edits here before reporting. If the work is elsewhere, report blocked.".into());
     }
     Ok(())
 }
@@ -78,20 +78,11 @@ impl Projects {
         if saved != pin {
             return Err(MISMATCH.into());
         }
-        self.check_review_result(target, checkout)
-    }
-
-    // A reviewer may have run checks since launch. Ignore their build
-    // products, but never accept a report for a different commit or edits.
-    pub(crate) fn check_review_result(
-        &self,
-        target: &Target,
-        checkout: Option<&Checkout>,
-    ) -> R<()> {
-        if let Some(pin) = self.reservation(target)?.and_then(|r| r.review.as_ref()) {
+        // Test runs may leave ignored build products between turns.
+        if let Some(pin) = saved {
             let checkout = checkout.ok_or(MISMATCH)?;
             pin.matches(checkout)?;
-            check_no_change(&checkout.path).map_err(|_| DIRTY)?;
+            check_sources(&checkout.path).map_err(|_| DIRTY)?;
         }
         Ok(())
     }

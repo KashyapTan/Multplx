@@ -93,6 +93,8 @@ fn review_flow(later: bool, unchanged: bool) {
             facts = evidence("Verified behavior");
             facts["no_change_reason"] = json!("Le résultat demandé existe déjà.");
         }
+    }
+    {
         let draft = work.path.join("draft");
         fs::write(&draft, "pending").unwrap();
         assert!(
@@ -102,7 +104,7 @@ fn review_flow(later: bool, unchanged: bool) {
         fs::remove_file(draft).unwrap();
     }
     let proof = call(&mut host, &worker, "record", "mx_record_evidence", facts);
-    if unchanged {
+    {
         fs::write(work.path.join("seed"), "edited").unwrap();
         let state = host.store.state();
         assert!(
@@ -126,7 +128,7 @@ fn review_flow(later: bool, unchanged: bool) {
         json!({"status":"done","text":"Ready","evidence_id":proof["evidence_id"]}),
     );
     let completed = settle(&mut host, &worker);
-    if unchanged {
+    {
         fs::write(work.path.join("pending"), "late change").unwrap();
         let state = host.store.state();
         assert!(
@@ -192,6 +194,21 @@ fn review_flow(later: bool, unchanged: bool) {
         fs::write(previous.path.join("saved"), "prior work").unwrap();
         assert!(used.pin_review(&reviewer, Some(pin.clone())).is_err());
         assert!(previous.path.join("saved").exists());
+        // An older checkout without a saved pin cannot support a new
+        // acceptance, even if its HEAD happens to match an unchanged result.
+        fs::remove_file(previous.path.join("saved")).unwrap();
+        state.projects = used;
+        host.store.commit(state).unwrap();
+        let old = start(&mut host, reviewer);
+        assert!(
+            host.call(
+                &old,
+                "old-review",
+                "mx_record_evidence",
+                json!({"summary":"Reviewed","artifact":"Older result"})
+            )
+            .is_err()
+        );
         return;
     }
     state

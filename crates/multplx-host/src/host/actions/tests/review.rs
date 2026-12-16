@@ -291,6 +291,24 @@ fn corrected_result_survives_quit_repin_replay_and_explicit_resume() {
             account: None,
         },
     );
+    // The repaired edge must reach the corrected checkout, not the
+    // original project base or the earlier unverified outside work.
+    let mut state = host.store.state().clone();
+    let pin = state
+        .ledger
+        .review_pin(&state.tree, &review)
+        .unwrap()
+        .unwrap();
+    assert_eq!(pin.commit, git(&path, &["rev-parse", "HEAD"]));
+    state.projects.pin_review(&review, Some(pin)).unwrap();
+    assert!(!state.projects.unallocated(&review).unwrap());
+    let checked = state.projects.prepare(&review).unwrap().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(checked.path.join("readme.txt")).unwrap(),
+        "correct"
+    );
+    state.check_submission_workspace(&review).unwrap();
+    host.store.commit(state).unwrap();
     let started = start(&mut host, review);
     assert_eq!(
         host.store.state().chats[&started.conversation_id]
