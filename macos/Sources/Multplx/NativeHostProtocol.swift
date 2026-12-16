@@ -124,10 +124,12 @@ struct NativePreferences: Codable, Equatable, Sendable {
     var reason: String?
     var providers: [String]?
     var canReduceAccess: Bool?
+    var workerPermission, workerPermissionLimit: String?
 
     enum CodingKeys: String, CodingKey {
         case model, effort, permission, permissions, editable, revision, reason, providers
         case canReduceAccess = "can_reduce_access"
+        case workerPermission = "worker_permission", workerPermissionLimit = "worker_permission_limit"
     }
 }
 
