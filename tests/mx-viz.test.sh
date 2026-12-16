@@ -134,31 +134,56 @@ port_available() {
   ' "$1"
 }
 
-select_test_port_base() {
-  local candidates candidate offset available
+reserve_viz_ports() {
+  local ready="$TMP_ROOT/ports.ready"
   if [ -n "${MX_VIZ_TEST_PORT_BASE:-}" ]; then
     case "$MX_VIZ_TEST_PORT_BASE" in
       *[!0-9]*|'') fail "MX_VIZ_TEST_PORT_BASE must be an integer" ;;
     esac
     [ "$MX_VIZ_TEST_PORT_BASE" -ge 1024 ] && [ "$MX_VIZ_TEST_PORT_BASE" -le 65425 ] \
       || fail "MX_VIZ_TEST_PORT_BASE must be from 1024 through 65425"
-    candidates=$MX_VIZ_TEST_PORT_BASE
-  else
-    candidates='52900 53900 54900 55900 56900 57900 58900 59900 60900 61900 62900 63900 64900'
   fi
-  for candidate in $candidates; do
-    available=true
-    for offset in 0 30 60 61 80 81 82 83 84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99; do
-      if ! port_available "$((candidate + offset))"; then
-        available=false
-        break
-      fi
-    done
-    [ "$available" = true ] || continue
-    printf '%s\n' "$candidate"
-    return 0
-  done
-  fail "could not find a free visualization test port range"
+  # Keep the decoys bound from selection through cleanup. A free-port probe
+  # followed by a later bind lets an unrelated loopback client take the port.
+  python3 - "$ready" "${MX_VIZ_TEST_PORT_BASE:-}" <<'PY' &
+import errno
+import signal
+import socket
+import sys
+from contextlib import ExitStack
+from pathlib import Path
+
+ready = Path(sys.argv[1])
+# Keep default dashboard ports below the usual ephemeral client range.
+bases = [int(sys.argv[2])] if sys.argv[2] else range(18900, 31900, 1000)
+for base in bases:
+    with ExitStack() as listeners:
+        try:
+            for offset in (60, *range(80, 100)):
+                server = listeners.enter_context(socket.socket())
+                server.bind(("127.0.0.1", base + offset))
+                server.listen()
+            for offset in (0, 20, 30, 61):
+                with socket.socket() as probe:
+                    probe.bind(("127.0.0.1", base + offset))
+        except OSError as error:
+            if error.errno != errno.EADDRINUSE:
+                raise
+            print(f"Viz fixture port {base + offset} already in use", file=sys.stderr)
+            continue
+        pending = ready.with_suffix(".tmp")
+        pending.write_text(f"{base}\n")
+        pending.replace(ready)
+        signal.pause()
+        sys.exit(0)
+ready.write_text("unavailable\n")
+PY
+  DECOY_PID=$!
+  track_pid "$DECOY_PID"
+  mx_test_wait_until 3000 "decoy listeners" test -s "$ready" \
+    || fail "decoy listeners did not become ready"
+  read -r PORT_BASE <"$ready"
+  [ "$PORT_BASE" != unavailable ] || fail "could not find a free visualization test port range"
 }
 
 assert_loopback_only() {
@@ -201,34 +226,6 @@ for current, directories, files in os.walk(root):
             digest.update(path.read_bytes())
 print(digest.hexdigest())
 PY
-}
-
-start_decoy() {
-  local first=$1 count=$2 ready=$3
-  node - "$first" "$count" "$ready" <<'NODE' &
-const fs = require("node:fs");
-const net = require("node:net");
-const first = Number(process.argv[2]);
-const count = Number(process.argv[3]);
-const ready = process.argv[4];
-const servers = [];
-for (let offset = 0; offset < count; offset += 1) {
-  const server = net.createServer();
-  servers.push(server);
-  server.listen(first + offset, "127.0.0.1");
-}
-let listening = 0;
-for (const server of servers) server.on("listening", () => {
-  listening += 1;
-  if (listening === servers.length) fs.writeFileSync(ready, "ready\n");
-});
-const stop = () => Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve)))).then(() => process.exit(0));
-process.on("SIGTERM", stop);
-NODE
-  DECOY_PID=$!
-  track_pid "$DECOY_PID"
-  mx_test_wait_until 3000 "decoy listeners" test -f "$ready" \
-    || fail "decoy listeners did not become ready"
 }
 
 etag_changed() {
@@ -572,16 +569,15 @@ test_artifact_boundary_and_get_only_server() {
 }
 
 test_port_walk_exhaustion_idle_and_stale_record_safety() {
-  local home readers ready url pid port output stale_home decoy record first_port exhausted_port
+  local home readers url pid port output stale_home decoy record first_port exhausted_port
   home="$TMP_ROOT/ports"
   readers="$TMP_ROOT/readers-ports"
   make_home "$home"
   make_readers "$readers"
   write_snapshot_fixture "$home/snapshot.json" ports "$home/data"
 
-  ready="$home/one.ready"
   first_port=$((PORT_BASE + 60))
-  start_decoy "$first_port" 1 "$ready"
+  kill -0 "$DECOY_PID" || fail "fallback decoy listener exited"
   url=$(start_viz "$home" "$first_port" 1 0.2 "$readers") || fail "dashboard did not walk past a busy port"
   [ "$url" = "http://127.0.0.1:$((first_port + 1))/" ] || fail "dashboard selected the wrong fallback port: $url"
   pid=$(record_value "$home/state/.viz/server.run" pid)
@@ -592,9 +588,8 @@ test_port_walk_exhaustion_idle_and_stale_record_safety() {
   mx_test_wait_until 1000 "idle record cleanup" path_absent "$home/state/.viz/server.run" || fail "idle exit left a run record"
   [ ! -e "$home/snapshot.count.readers" ] || fail "an unpolled dashboard executed the snapshot"
 
-  ready="$home/all.ready"
   exhausted_port=$((PORT_BASE + 80))
-  start_decoy "$exhausted_port" 20 "$ready"
+  kill -0 "$DECOY_PID" || fail "port exhaustion listeners exited"
   if output=$(start_viz "$home" "$exhausted_port" 60 0.2 "$readers" 2>&1); then
     fail "dashboard started with all 20 candidate ports occupied"
   fi
@@ -684,7 +679,7 @@ test_portfolio_scale_fixtures_and_ui_contract() {
   pass "viz has bounded task fixtures and read-only task/agent graph interaction coverage"
 }
 
-PORT_BASE=$(select_test_port_base) || fail "could not select visualization test ports"
+reserve_viz_ports
 
 test_lifecycle_cache_and_read_only_contract
 test_single_flight_stale_service_and_bounded_refresh
