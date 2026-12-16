@@ -14,12 +14,17 @@ elif [[ ${1:-} == --suite ]]; then
   case "$suite" in
     chat) selector=(-only-testing:MultplxUITests/ChatUITests) ;;
     workspace) selector=(-skip-testing:MultplxUITests/ChatUITests) ;;
-    *) echo "Expected --suite chat or --suite workspace" >&2; exit 2 ;;
+    workspace-1|workspace-2)
+      filters=$(python3 "$directory/check-ui-results.py" --selectors "$suite")
+      [[ -n "$filters" ]] || exit 1
+      while IFS= read -r filter; do selector+=("$filter"); done <<< "$filters"
+      ;;
+    *) echo "Expected --suite chat, workspace, workspace-1 or workspace-2" >&2; exit 2 ;;
   esac
   shift 2
 fi
 if [[ ${1:-} == --help || $# -gt 2 ]]; then
-  echo "Usage: $0 [--suite chat|workspace | --smoke] [Multplx.app] [result.xcresult]"
+  echo "Usage: $0 [--suite chat|workspace|workspace-1|workspace-2 | --smoke] [Multplx.app] [result.xcresult]"
   [[ $# -le 2 ]]
   exit
 fi
@@ -52,8 +57,8 @@ fixture="$scratch"
 umask 077
 mkdir "$fixture/user"
 if [[ -n ${MULTPLX_COVERAGE_DIR:-} ]]; then
-  if [[ ${suite:-} != chat && ${suite:-} != workspace ]]; then
-    echo "UI profiling requires --suite chat or --suite workspace" >&2
+  if [[ ${suite:-} != chat && ${suite:-} != workspace && ${suite:-} != workspace-[12] ]]; then
+    echo "UI profiling requires --suite chat, workspace, workspace-1 or workspace-2" >&2
     exit 2
   fi
   mkdir -p "$fixture/profiles" "$MULTPLX_COVERAGE_DIR"

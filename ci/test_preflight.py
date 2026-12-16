@@ -1,0 +1,189 @@
+"""Exercise the real plan and failure handling without installing or building."""
+from contextlib import redirect_stdout
+import io
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+api = runpy.run_path(str(Path(__file__).with_name("preflight")))
+jobs = api["workflow"]()
+
+
+def plan(mode="full", names=None, system="Darwin", **flags):
+    options = dict(mode=mode, jobs=1, scratch_install=False, disposable_mac=False)
+    return api["stages"](SimpleNamespace(**{**options, **flags}), names, system, jobs)
+
+
+class PlanTests(unittest.TestCase):
+    def test_full_uses_actual_pr_contracts(self):
+        full = plan()
+        for lane in api["LANES"]:
+            command = f"target/release/mx test-run --lane {lane}"
+            self.assertIn(command, full[lane]["command"])
+            self.assertIn(command, str(jobs["tests-" + lane]))
+        self.assertEqual(tuple(full["aggregate"]["needs"]), api["LANES"])
+        self.assertIn("cargo test --locked --workspace", full["rust-tests"]["command"])
+        self.assertIn("MX_HOST_E2E ok", full["host-e2e"]["command"])
+        self.assertIn("bash ci/rust-coverage", full["rust-coverage"]["command"])
+        self.assertIn("cargo audit --deny warnings", full["rust-advisories"]["command"])
+        for check in ["mac-app", "mac-distribution", "swift-tests", "swift-coverage",
+                      "platform-package", "homebrew-pr", "mac-pi", "rust-coverage", "other-platform"]:
+            self.assertTrue(full[check]["skip"], check)
+        self.assertFalse(plan(system="Linux")["rust-coverage"]["skip"])
+        for name, stage in full.items():
+            if not stage["skip"]:
+                self.assertNotRegex(stage["command"], r"macos/(build|test-bundle|test-ui)\.sh|--install|publish\.sh")
+            self.assertEqual(0, subprocess.call(["/bin/bash", "-n", "-c", stage["command"]]), name)
+
+    def test_host_log_and_marker_are_independent(self):
+        marker = "MX_HOST_E2E ok"
+        for stdout, stderr, host_exit, expected in [
+            (marker, "diagnostic", 0, 0),
+            (marker, "host failed after marker", 23, 23),
+            ("no marker", marker, 0, 1),
+            (marker + " extra", "diagnostic", 0, 1),
+        ]:
+            with self.subTest(stdout=stdout, stderr=stderr), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                stub = root / "crates/multplx-host/tests/host_e2e.sh"
+                stub.parent.mkdir(parents=True)
+                stub.write_text(f'echo first\necho "{stderr}" >&2\necho "{stdout}"\nexit {host_exit}\n')
+                stage = plan()["host-e2e"]
+                stage["needs"] = ()  # Run the actual shell pipeline without the toolchain probes.
+                manifest = dict(scope="host-e2e", source={})
+                env = api["environment"](root, "fixture", 1)
+                with patch.dict(api["execute"].__globals__, ROOT=root, source=lambda: {}), redirect_stdout(io.StringIO()):
+                    code = api["execute"]({"host-e2e": stage}, manifest, env, ["./ci/preflight", "full"])
+                report = json.loads((root / "report.json").read_text())
+                result = report["stages"]["host-e2e"]
+                self.assertEqual(code, int(expected != 0))
+                self.assertEqual(report["exit"], code)
+                self.assertEqual(result["code"], expected)
+                self.assertEqual(result["status"], "failed" if expected else "passed")
+                self.assertCountEqual(Path(result["log"]).read_text().splitlines(), ["first", stdout, stderr])
+
+    def test_host_profile_must_be_new_and_match_the_instrumented_child(self):
+        require = runpy.run_path(str(Path(__file__).with_name("coverage_probe.py")))["require_host"]
+        build = "a" * 40
+        with tempfile.TemporaryDirectory() as folder, patch.object(subprocess, "check_output") as readelf:
+            target = Path(folder)
+            readelf.return_value = "No build ID"
+            with self.assertRaisesRegex(RuntimeError, "SHA-1 build ID"):
+                require(target, [])
+            readelf.return_value = f"    Build ID: {build}\n"
+            (target / f"Multplx-{'b' * 40}-1_0.profraw").write_bytes(b"harness")
+            with self.assertRaisesRegex(RuntimeError, "fresh host profile"):
+                require(target, [])
+            profile = target / f"Multplx-{build}-2_0.profraw"
+            profile.touch()
+            with self.assertRaisesRegex(RuntimeError, "fresh host profile"):
+                require(target, [])
+            profile.write_bytes(b"host")
+            with self.assertRaisesRegex(RuntimeError, "fresh host profile"):
+                require(target, [profile])
+            with redirect_stdout(io.StringIO()):
+                require(target, [])
+            self.assertEqual(readelf.call_args.args[0], ["readelf", "-n", target / "debug/multplx-host"])
+
+    def test_mac_replay_keeps_all_required_shards(self):
+        replay = api["select"](plan(disposable_mac=True), "swift-coverage")
+        actual = [name[3:] for name in replay if name.startswith("ui-")]
+        self.assertEqual(actual, jobs["mac-app"]["strategy"]["matrix"]["ui"])
+        self.assertEqual(set(replay) - {"ui-" + name for name in actual}, {"mac-app", "swift-tests", "swift-coverage"})
+        self.assertFalse(any(stage["skip"] for stage in replay.values()))
+        self.assertFalse(plan(scratch_install=True)["platform-package"]["skip"])
+        with self.assertRaises(ValueError):
+            api["select"](plan(), "typo")
+
+    def test_fast_routes_and_conservative_fallback(self):
+        rust = plan("fast", {"crates/multplx-host/src/lib.rs"})
+        self.assertIn("-p multplx-host", rust["rust-tests"]["command"])
+        self.assertNotIn("release", rust)
+        self.assertNotIn("swift-build", rust)
+        self.assertIn("swift-build", plan("fast", {"macos/Package.swift"}))
+        shell = plan("fast", {"tests/mx-test-run.test.sh"})
+        self.assertIn("tests/mx-test-run.test.sh", shell["subjects"]["command"])
+        self.assertIn("release", api["select"](shell, "subjects"))
+        self.assertIn("--workspace", plan("fast")["rust-tests"]["command"])
+        self.assertIn("swift-build", plan("fast"))
+
+    def test_changed_inventory_includes_deletions_and_timing_inputs(self):
+        for name in ("tests/removed.test.sh", "crates/multplx-cli/src/tooling/test_manifest.tsv",
+                     "crates/multplx-cli/src/tooling/runner.rs", "docs/mx-test-performance-baseline.json"):
+            fast = plan("fast", {name})
+            self.assertEqual(fast["test-coverage"]["needs"], ("release",))
+            self.assertNotIn("subjects", fast)
+        syntax = plan("fast", {"tests/cmux-test-safety.sh"})["syntax"]["command"]
+        self.assertIn("tests/*.sh", syntax)
+        self.assertIn('Path("ci").glob("*.py")', syntax)
+
+    def test_local_snapshot_and_divergent_changes(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(api["source"].__globals__, ROOT=Path(folder)):
+            root = Path(folder)
+
+            def git(*args):
+                subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+                                "-c", "core.hooksPath=/dev/null", *args], cwd=root, check=True,
+                               env={"PATH": os.environ["PATH"], "HOME": folder, "GIT_CONFIG_NOSYSTEM": "1"})
+
+            git("init", "-q", "-b", "feature")
+            git("commit", "-qm", "base", "--allow-empty")
+            self.assertIsNone(api["changes"]("missing", api["source"]())[0])
+            self.assertIsNone(api["changes"]("HEAD", api["source"]())[0])
+            git("checkout", "-qb", "incoming")
+            (root / "other").write_text("other")
+            git("add", ".")
+            git("commit", "-qm", "other")
+            git("checkout", "-q", "feature")
+            (root / "mine").write_text("mine")
+            git("add", ".")
+            git("commit", "-qm", "mine")
+            (root / "staged").write_text("index")
+            git("add", ".")
+            (root / "mine").write_text("unstaged")
+            (root / "untracked path").write_text("new")
+            before = api["source"]()
+            self.assertEqual(before["dirty"], ["mine", "staged", "untracked path"])
+            self.assertEqual(api["changes"]("incoming", before)[0], {*before["dirty"], "other"})
+            (root / "untracked path").write_text("modified")
+            self.assertNotEqual(before, api["source"]())
+
+    def test_failure_blocking_omissions_and_ambient_credentials(self):
+        with tempfile.TemporaryDirectory() as folder, redirect_stdout(io.StringIO()), patch.dict(
+            os.environ, MULTPLX_SIGN_IDENTITY="secret", MX_CODEX_LIVE_E2E="1", GITHUB_TOKEN="secret"
+        ):
+            run = Path(folder)
+            revision = api["source"]()
+            env = api["environment"](run, revision["head"], 1)
+            self.assertFalse({"MULTPLX_SIGN_IDENTITY", "MX_CODEX_LIVE_E2E", "GITHUB_TOKEN"} & set(env))
+            self.assertEqual(env["HOME"], str(run / "home"))
+            manifest = dict(scope="fake", source=revision)
+            tasks = api["select"](plan(), "homebrew-pr")
+            self.assertEqual(api["execute"](tasks, manifest, env, []), 2)
+            self.assertEqual(tasks["homebrew-pr"]["status"], "ci-only")
+            tasks = api["select"](plan(), "release")
+            tasks["tools"]["command"] = "false | cat"
+            tasks["release"]["command"] = "exit 66"
+            self.assertEqual(api["execute"](tasks, manifest, env, ["./ci/preflight", "full"]), 1)
+            report = json.loads((run / "report.json").read_text())
+            self.assertEqual(report["stages"]["release"]["status"], "blocked")
+            self.assertEqual(report["stages"]["tools"]["replay"], "./ci/preflight full --stage tools")
+            subject = dict(command="true", needs=[], skip="", env={})
+            self.assertEqual(api["execute"]({"subjects": subject}, manifest, env, []), 1)
+            (run / "subjects.json").write_text(json.dumps({"scripts": [{"path": "test", "gate_skip": True}]}))
+            subject["skip"] = ""
+            self.assertEqual(api["execute"]({"subjects": subject}, manifest, env, []), 2)
+            self.assertEqual(subject["status"], "omitted")
+            manifest["source"] = {}
+            self.assertEqual(api["execute"]({}, manifest, env, []), 1)
+            self.assertFalse(manifest["source_unchanged"])
+
+
+if __name__ == "__main__":
+    unittest.main()

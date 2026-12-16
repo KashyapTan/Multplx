@@ -1,0 +1,365 @@
+#!/usr/bin/env python3
+"""Plan or run focused checks and the locally reproducible PR gates."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+from collections import defaultdict
+import platform
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+MX = "target/release/mx test-run"
+LANES = ("portable-parallel-1", "portable-parallel-2", "portable-serial")
+APP = "macos/dist/coverage/Multplx.app"
+
+
+def git(*args):
+    return subprocess.check_output(
+        ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", *args],
+        stderr=subprocess.PIPE, text=True, cwd=ROOT,
+    ).rstrip("\n")
+
+
+def paths(*args):
+    return set(git(*args, "-z").split("\0")) - {""}
+
+
+def source():
+    head = git("rev-parse", "--verify", "HEAD")
+    dirty = (paths("diff", "--no-renames", "--name-only", "HEAD") |
+             paths("diff", "--cached", "--no-renames", "--name-only", "HEAD") |
+             paths("ls-files", "--others", "--exclude-standard"))
+    digest = hashlib.sha256(head.encode())
+    for name in sorted(dirty):
+        if Path(name).parts[0] in ("config", "data", "projects", "state", "firstmate"):
+            raise ValueError("Refusing to read private paths. Use a development checkout.")
+        path = ROOT / name
+        digest.update(os.fsencode(name) + b"\0")
+        if path.is_symlink():
+            digest.update(b"link" + os.fsencode(os.readlink(path)))
+        elif path.is_file():
+            digest.update(str(path.stat().st_mode).encode() + hashlib.sha256(path.read_bytes()).digest())
+        elif path.exists():
+            raise ValueError(f"Unsupported source type: {name}")
+        else:
+            digest.update(b"removed")
+    return dict(head=head, dirty=sorted(dirty), snapshot=digest.hexdigest())
+
+
+def changes(base, revision):
+    # No remote access. A stale tracking ref must not hide known incoming paths.
+    names = set(revision["dirty"])
+    refs = {}
+    try:
+        tip = git("rev-parse", "--verify", "--end-of-options", base + "^{commit}")
+        fork = git("merge-base", tip, revision["head"])
+        refs.update(base=tip, merge_base=fork)
+        for commit in (tip, revision["head"]):
+            names.update(paths("diff", "--no-renames", "--name-only", fork, commit))
+    except subprocess.CalledProcessError:
+        return None, {"fallback": f"Unable to verify {base} locally"}
+    if not names:
+        refs["fallback"] = "Empty comparison"
+    return names or None, refs
+
+
+def workflow():
+    # Psych is already required by packaging/homebrew/test-gate.rb. Read data
+    # only. Never eval a run: block from the checked-out workflow.
+    script = 'puts JSON.generate(YAML.safe_load(File.read(ARGV[0]), aliases: true).fetch("jobs"))'
+    return json.loads(subprocess.check_output(
+        ["ruby", "-rjson", "-ryaml", "-e", script, ".github/workflows/ci.yml"], cwd=ROOT))
+
+
+def stages(args, names, system, jobs):
+    full = args.mode == "full"
+    mac = system == "Darwin"
+    linux = system == "Linux"
+    count = args.jobs
+    plan = {}
+
+    def add(name, command, needs=(), skip="", **env):
+        plan[name] = dict(command=command, needs=needs, skip=skip, env=env)
+
+    def touched(*prefixes):
+        return names is None or any(path.startswith(prefixes) for path in names)
+
+    add("invariants", """ruby packaging/homebrew/test-gate.rb
+test "$(readlink .claude/skills)" = ../.agents/skills
+tracked=$(git ls-files -- data state config projects)
+test -z "$tracked" """.strip())
+    add("syntax", """for file in ci/rust-coverage ci/ubuntu-tools bin/*.sh bin/backends/*.sh macos/*.sh packaging/*.sh packaging/homebrew/*.sh tests/*.sh; do
+  bash -n "$file"
+done
+python3 - <<'PYTHON'
+from pathlib import Path
+for path in [Path("ci/preflight"), *Path("ci").glob("*.py")]:
+    compile(path.read_bytes(), str(path), "exec")
+PYTHON""")
+    if full or touched("ci/", ".github/", "packaging/"):
+        add("preflight-tests", "python3 -B ci/test_preflight.py")
+    if full or touched("macos/", "ci/", ".github/"):
+        add("ui-guards", "python3 -B macos/test_ui_harness.py")
+        add("coverage-guards", "python3 -B -m unittest discover -s macos -p 'test_swift_coverage.py'")
+    if full or touched("macos/"):
+        add("swift-lint", "./macos/lint.sh", skip="" if mac else "macOS with Xcode required")
+        if not args.disposable_mac:
+            add("swift-build", f"swift build --package-path macos --jobs {count} --force-resolved-versions --build-tests",
+                skip="" if mac else "macOS with Xcode required")
+    rust = full or touched("crates/", "Cargo.", "rust-toolchain", ".github/", "ci/rust")
+    changed_tests = {p for p in names or () if p.startswith("tests/") and p.endswith(".test.sh")}
+    scripts = sorted(p for p in changed_tests if (ROOT / p).is_file())
+    # A deleted script still changes the inventory embedded in the release CLI.
+    inventory = bool(changed_tests) or touched("crates/multplx-cli/src/tooling/test_manifest.tsv",
+                                               "crates/multplx-cli/src/tooling/runner.rs",
+                                               "docs/mx-test-performance-baseline.json")
+    if rust or inventory:
+        add("tools", "for tool in cargo rustc rg tmux python3 zsh jq lsof; do command -v \"$tool\"; done\nrustc -vV\ncargo --version")
+    if rust:
+        crates = sorted({p.split("/")[1] for p in names or () if p.startswith("crates/") and p.count("/") > 1})
+        targets = "--workspace"
+        if (not full and crates and not touched("Cargo.", "rust-toolchain", ".github/", "ci/rust")
+                and all((ROOT / "crates" / crate / "Cargo.toml").is_file() for crate in crates)):
+            targets = shlex.join([arg for crate in crates for arg in ("-p", crate)])
+        add("format", "cargo fmt --all -- --check", ("tools",))
+        add("clippy", f"cargo clippy --locked {targets} --all-targets --all-features -- -D warnings", ("tools",))
+        # The edit loop runs library units plus changed integration targets.
+        tests = f"cargo test --locked {targets}"
+        if not full:
+            tests += " --lib"
+            integrations = defaultdict(set)
+            for file in sorted(names or ()):
+                parts = Path(file).parts
+                if len(parts) >= 4 and parts[0] == "crates" and parts[2] == "tests" and file.endswith(".rs"):
+                    target = Path(parts[3]).stem
+                    if (ROOT / "crates" / parts[1] / "tests" / (target + ".rs")).exists():
+                        integrations[parts[1]].add(target)
+            for crate, subjects in integrations.items():
+                command = ["cargo", "test", "--locked", "-p", crate]
+                for subject in sorted(subjects):
+                    command.extend(["--test", subject])
+                tests += "\n" + shlex.join(command)
+        add("rust-tests", tests, ("tools",))
+    if full or inventory:
+        add("release", "cargo build --release --workspace --locked", ("tools",))
+        add("test-coverage", f"{MX} --check-coverage", ("release",))
+    if not full:
+        if scripts:
+            add("subjects", f'{MX} --jobs {count} --json "$RUNNER_TEMP/subjects.json" {shlex.join(scripts)}',
+                ("test-coverage",))
+        return plan
+
+    add("documentation", "target/release/mx doc-audience-check", ("release",))
+    add("rust-advisories", """cargo audit --version | grep -Ex 'cargo-audit 0[.]22[.]2'
+cargo audit --deny warnings""")
+    add("rust-coverage", """rustup run 1.99.1 rustc --version
+rustup run 1.99.1 cargo llvm-cov --version | grep -Ex 'cargo-llvm-cov 0[.]8[.]7'
+tools=$(rustup run 1.99.1 rustc --print target-libdir)/../bin
+test -x "$tools/llvm-cov" && test -x "$tools/llvm-profdata" || exit 1
+bash ci/rust-coverage""", ("tools",), "" if linux else "pinned Ubuntu measurement required",
+        CARGO_TARGET_DIR=str(ROOT / "target/preflight-coverage"))
+    # execute() owns the combined host-e2e.log. Check the marker on stdout alone.
+    add("host-e2e", """bash crates/multplx-host/tests/host_e2e.sh | tee "$RUNNER_TEMP/host-e2e.stdout"
+grep -Fx 'MX_HOST_E2E ok' "$RUNNER_TEMP/host-e2e.stdout" >/dev/null""", ("tools",),
+        CARGO_TARGET_DIR=str(ROOT / "target/preflight-host"))
+    add("platform-package", """packaging/verify-platform.sh
+name="multplx-${RUNNER_OS}-${RUNNER_ARCH}"
+tar -xOf "$RUNNER_TEMP/$name.tar.gz" "$name/runtime/.pi/extensions/mx-native-chat.ts" | cmp .pi/extensions/mx-native-chat.ts -""",
+        ("release",), "" if args.scratch_install else "--scratch-install enables the temporary CLI install and uninstall")
+    add("contracts", f"{MX} --family pure-contract-unit --jobs {count}", ("release",))
+    smoke = [line.strip() for step in jobs["tests-portable-serial"]["steps"]
+             for line in step.get("run", "").splitlines() if line.strip().startswith("tests/")]
+    if not smoke or any(not line.endswith(".test.sh") or not (ROOT / line).is_file() for line in smoke):
+        raise ValueError("Review portable serial production tmux checks in ci.yml")
+    add("tmux", "\n".join(map(shlex.quote, smoke)), ("release",), MX_RUST_BIN=str(ROOT / "target/release/mx"))
+    timings = []
+    for lane in LANES:
+        timings.append(f'"$RUNNER_TEMP/mx-test-timing-{lane}.json"')
+        add(lane, f"{MX} --lane {lane} --jobs {count} --json {timings[-1]}", ("test-coverage",))
+    add("aggregate", f'{MX} --aggregate-json "$RUNNER_TEMP/aggregate.json" ' + " ".join(timings), LANES)
+    add("publication-fixture", "packaging/homebrew/test-publication.sh")
+    add("homebrew-pr", "", skip="CI only: disposable Apple silicon Homebrew install and upgrade")
+    add("mac-pi", "", skip="CI only: pinned Node and two isolated Pi installations with Chrome")
+    add("other-platform", "", skip="CI only: " + ("Linux" if mac else "macOS") + " Rust, archive and private host matrix")
+    reason = "" if args.disposable_mac else "requires --disposable-mac on a dedicated Mac with Xcode and GUI"
+    add("mac-distribution", """git clone --no-hardlinks --no-checkout . "$RUNNER_TEMP/Multplx"
+cd "$RUNNER_TEMP/Multplx"
+git checkout --detach "$GITHUB_SHA"
+test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+./macos/build.sh
+./macos/test-bundle.sh""", skip=reason)
+    add("mac-app", "./macos/build.sh --ui-coverage", skip=reason)
+    add("swift-tests", f'./macos/test-bundle.sh --swift-tests {APP} --jobs {count} --enable-code-coverage --xunit-output "$RUNNER_TEMP/swift.xml"\n'
+        'python3 macos/swift_coverage.py unit "$RUNNER_TEMP"', ("mac-app",), reason)
+    suites = jobs["mac-app"]["strategy"]["matrix"]["ui"]
+    if suites != ["workspace-1", "workspace-2", "chat"]:
+        raise ValueError("Review Mac UI suite configuration in ci.yml")
+    for suite in suites:
+        add("ui-" + suite, f'MULTPLX_COVERAGE_DIR="$RUNNER_TEMP" ./macos/test-ui.sh --suite {suite} {APP} "$RUNNER_TEMP/{suite}.xcresult"',
+            ("mac-app",), reason)
+    add("swift-coverage", 'python3 macos/swift_coverage.py check "$RUNNER_TEMP"',
+        ("swift-tests", *("ui-" + suite for suite in suites)), reason)
+    return plan
+
+
+def select(plan, stage):
+    if not stage:
+        return plan
+    if stage not in plan:
+        raise ValueError(f"Unknown stage for this selection: {stage}. Use --plan.")
+    if plan[stage]["skip"]:
+        return {stage: plan[stage]}
+    wanted = {stage}
+    for name, task in reversed(list(plan.items())):
+        if name in wanted:
+            wanted.update(task["needs"])
+    return {key: value for key, value in plan.items() if key in wanted}
+
+
+def environment(run, head, count):
+    # Keep the compiler installations and caches, never forward activation,
+    # signing, account, live-test or operational-home variables.
+    home = run / "home"
+    home.mkdir()
+    tools = run / "bin"
+    tools.mkdir()
+    # The optional smoke test probes even the system cmux app if PATH misses.
+    block = tools / "cmux"
+    block.write_text("#!/bin/sh\nexit 1\n")
+    block.chmod(0o700)
+    env = {k: os.environ[k] for k in ("LANG", "LC_ALL", "USER", "LOGNAME", "DEVELOPER_DIR") if k in os.environ}
+    env.update(PATH=f"{tools}:{os.environ['PATH']}", HOME=str(home), SHELL="/bin/bash",
+               CARGO_HOME=os.environ.get("CARGO_HOME", str(Path.home() / ".cargo")),
+               RUSTUP_HOME=os.environ.get("RUSTUP_HOME", str(Path.home() / ".rustup")),
+               CARGO_BUILD_JOBS=str(count), RUST_TEST_THREADS=str(count),
+               RUSTUP_TOOLCHAIN="stable", RUSTUP_AUTO_INSTALL="0", TMUX_TMPDIR=str(run),
+               GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1",
+               GITHUB_SHA=head, RUNNER_OS="macOS" if sys.platform == "darwin" else "Linux",
+               RUNNER_ARCH={"aarch64": "ARM64", "arm64": "ARM64", "x86_64": "X64"}[platform.machine()],
+               RUNNER_TEMP=str(run), TMPDIR=str(run), PYTHONDONTWRITEBYTECODE="1")
+    return env
+
+
+def execute(plan, manifest, env, replay):
+    run = Path(env["RUNNER_TEMP"])
+    report = run / "report.json"
+    manifest["stages"] = plan
+    print(f"Report and logs: {report}", flush=True)
+    for name, task in plan.items():
+        start = time.monotonic()
+        blocked = [dep for dep in task["needs"] if not task["skip"] and plan[dep]["status"] != "passed"]
+        if task["skip"]:
+            task["status"] = "ci-only" if task["skip"].startswith("CI only") else "omitted"
+        elif blocked:
+            task.update(status="blocked", skip="requires " + ", ".join(blocked))
+        else:
+            print(f"Running {name}", flush=True)
+            log = run / f"{name}.log"
+            with log.open("wb") as output:
+                result = subprocess.run(["/bin/bash", "-euo", "pipefail", "-c", task["command"]],
+                                        cwd=ROOT, env={**env, **task["env"]}, stdin=subprocess.DEVNULL,
+                                        stdout=output, stderr=subprocess.STDOUT)
+            task.update(status="failed" if result.returncode else "passed", code=result.returncode, log=str(log))
+            if not result.returncode and name == "subjects":
+                try:
+                    rows = json.loads((run / "subjects.json").read_text())["scripts"]
+                    if not rows:
+                        raise ValueError("No scripts executed")
+                    skipped = [row["path"] for row in rows if row["gate_skip"]]
+                    if skipped:
+                        task.update(status="omitted", skip="subject gated: " + ", ".join(skipped))
+                except (OSError, KeyError, ValueError, TypeError) as error:
+                    task.update(status="failed", skip=f"Invalid subject results: {error}")
+            if task["status"] == "failed":
+                task["replay"] = shlex.join([*replay, "--stage", name])
+                print("\n".join(log.read_text(errors="replace").splitlines()[-15:]))
+                print(f"Replay: {task['replay']}")
+        task["seconds"] = round(time.monotonic() - start, 2)
+        print(f"{task['status']:8} {name} {task['seconds']}s {task['skip']}", flush=True)
+        report.write_text(json.dumps(manifest, indent=2) + "\n")
+    manifest["source_unchanged"] = source() == manifest["source"]
+    statuses = {t["status"] for t in plan.values()}
+    if not manifest["source_unchanged"]:
+        print("Source changed during preflight. Rerun against a stable snapshot.")
+    if not manifest["source_unchanged"] or "failed" in statuses:
+        code, label = 1, "FAILED"
+    elif statuses != {"passed"}:
+        code = 2
+        label = "INCOMPLETE (see omitted or CI-only checks)"
+        if "passed" in statuses:
+            label += ". All executed local stages passed"
+    else:
+        code, label = 0, "Selected local checks passed"
+    manifest["exit"] = code
+    report.write_text(json.dumps(manifest, indent=2) + "\n")
+    print(f"{label}. Scope: {manifest['scope']}. Report: {report}")
+    return code
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=["fast", "full"], nargs="?", help="omit to preview fast")
+    parser.add_argument("--plan", action="store_true", help="print commands without running checks")
+    parser.add_argument("--base", default="origin/main", help="local comparison ref for fast, never fetched")
+    parser.add_argument("--jobs", type=int, default=2, choices=range(1, 5), help="Cargo, Rust test, Swift and behavior worker budget")
+    parser.add_argument("--stage", help="run only this stage and prerequisites (names from --plan)")
+    parser.add_argument("--scratch-install", action="store_true", help="full only: test CLI installation in scratch")
+    parser.add_argument("--disposable-mac", action="store_true", help="full only: allow ad hoc builds, signed bundle tests and foreground XCUITest")
+    args = parser.parse_args()
+    if not args.mode:
+        args.mode, args.plan = "fast", True
+    if args.mode != "full" and (args.disposable_mac or args.scratch_install):
+        parser.error("Install and signed Mac checks require full")
+    if args.disposable_mac and sys.platform != "darwin":
+        parser.error("--disposable-mac requires macOS")
+    system = platform.system()
+    if system not in ("Linux", "Darwin"):
+        parser.error("Linux or macOS required")
+    revision = source()
+    manifest = dict(source=revision, system=system, machine=platform.machine(),
+                    scope=args.stage or args.mode, jobs=args.jobs)
+    print(f"{args.mode} on {system}, jobs={args.jobs}, HEAD={revision['head']}, "
+          f"dirty={len(revision['dirty'])}, snapshot={revision['snapshot']}")
+    names = None
+    replay = ["./ci/preflight", args.mode, "--jobs", str(args.jobs)]
+    if args.mode == "fast":
+        names, refs = changes(args.base, revision)
+        manifest.update(comparison=refs, changed=sorted(names or []))
+        print(f"Local {args.base} (freshness unverified): {refs}")
+        print(f"{len(names)} changed paths" if names else "Using broad fast checks")
+        replay += ["--base", refs.get("base", args.base)]
+    elif revision["dirty"] and not args.plan:
+        raise ValueError("Full requires clean committed source. Use fast for local edits.")
+    for flag in ("disposable_mac", "scratch_install"):
+        if getattr(args, flag):
+            replay.append("--" + flag.replace("_", "-"))
+    plan = select(stages(args, names, system, workflow()), args.stage)
+    if args.plan:
+        print("Plan only. Requires Git, Ruby with Psych, Bash and Python 3.9+. Full requires a clean checkout.")
+        print("Logs, report.json and generated artifacts: $RUNNER_TEMP (/tmp/mx-preflight.<unique>)")
+        print("Reuses checkout target/ and macos/.build/. Rust stable. Missing selected commands fail.")
+        print("macOS adds Xcode, signing and foreground UI options. Linux measures pinned Rust coverage.")
+        for key, task in plan.items():
+            print(f"{key} needs={','.join(task['needs']) or '-'} {task['skip']}")
+            if task["command"]:
+                print("  " + (" ".join(f"{k}={v}" for k, v in task["env"].items()) + " " +
+                             task["command"]).strip().replace("\n", "\n  "))
+        return 0
+    with open(__file__) as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        run = Path(tempfile.mkdtemp(prefix="mx-preflight.", dir="/tmp")).resolve()
+        return execute(plan, manifest, environment(run, revision["head"], args.jobs), replay)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as error:
+        sys.exit(f"Preflight failed: {error}")

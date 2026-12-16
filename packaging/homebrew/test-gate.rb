@@ -16,7 +16,7 @@ abort "Every CI job must gate the bottle upload" unless main.fetch("needs").sort
 # would allow the smaller graph to pass.
 required = %w[
   mac-app mac-distribution swift-coverage host-e2e mac-pi
-  rust rust-advisories rust-coverage test-coverage invariants
+  rust rust-release rust-advisories rust-coverage test-coverage invariants
   tests-portable-parallel-1 tests-portable-parallel-2 tests-portable-serial tests-timing-aggregate
 ]
 abort "Missing checks: #{required - tests}" unless (required - tests).empty?
@@ -37,9 +37,23 @@ jobs.each do |name, job|
   end
 end
 
-%w[rust host-e2e publish-platform].each do |name|
+%w[rust rust-release host-e2e publish-platform].each do |name|
   abort "Missing platform in #{name}" unless jobs[name].dig("strategy", "matrix") == { "os" => %w[ubuntu-latest macos-latest] }
 end
+debug = jobs.fetch("rust").fetch("steps")
+release = jobs.fetch("rust-release").fetch("steps")
+abort "Rust test and package setup diverged" unless debug.take(5) == release.take(5)
+abort "Missing required Rust checks" unless debug.drop(5).map { |step| step["run"] } == [
+  "cargo fmt --all -- --check",
+  "cargo clippy --locked --workspace --all-targets --all-features -- -D warnings",
+  "cargo test --locked --workspace"
+] && debug.drop(5).none? { |step| step["if"] }
+abort "Missing Rust release checks" unless release.drop(5).size == 4 &&
+  release.drop(5).none? { |step| step["if"] } &&
+  release[5]["run"] == "cargo build --release --workspace --locked" &&
+  release[6]["run"] == "packaging/verify-platform.sh" &&
+  release[7]["run"].include?("cmp .pi/extensions/mx-native-chat.ts -") &&
+  release[8]["run"] == "target/release/mx test-run --family pure-contract-unit --jobs auto"
 host = jobs.fetch("host-e2e")
 abort "Missing private host proof" unless host.fetch("steps").any? { |step|
   !step["if"] && step["run"].to_s.include?("bash crates/multplx-host/tests/host_e2e.sh | tee") &&
@@ -50,9 +64,9 @@ abort "Missing standalone Mac checks" unless standalone["runs-on"] == "macos-lat
   !step["if"] && step["run"].to_s.include?("git clone ") &&
     step["run"].lines.map(&:strip).last(2) == %w[./macos/build.sh ./macos/test-bundle.sh]
 }
-# A matrix is a single dependency in needs. Require both native test suites.
+# A matrix is a single dependency in needs. Require every native test shard.
 native = jobs.fetch("mac-app")
-abort "Incomplete native UI gate" unless native.dig("strategy", "matrix") == { "ui" => %w[workspace chat] } &&
+abort "Incomplete native UI gate" unless native.dig("strategy", "matrix") == { "ui" => %w[workspace-1 workspace-2 chat] } &&
   !native["continue-on-error"] && native.fetch("steps").any? { |step|
     step["id"] == "native_ui" && step["if"] == "${{ !cancelled() && steps.mac_build.outcome == 'success' }}" &&
       step["run"].to_s.start_with?('./macos/test-ui.sh --suite "${{ matrix.ui }}" ')
@@ -60,8 +74,8 @@ abort "Incomplete native UI gate" unless native.dig("strategy", "matrix") == { "
 abort "Missing signed coverage build" unless native.fetch("steps").any? { |step|
   !step["if"] && step["id"] == "mac_build" && step["run"] == "./macos/build.sh --ui-coverage"
 }
-abort "Missing packaged Swift tests" unless native.fetch("steps").any? { |step|
-  step["id"] == "swift_tests" && step["if"] == "matrix.ui == 'workspace'" &&
+abort "Missing packaged Swift tests" unless native.fetch("steps").one? { |step|
+  step["id"] == "swift_tests" && step["if"] == "matrix.ui == 'workspace-1'" &&
     step["run"].to_s.start_with?("./macos/test-bundle.sh --swift-tests macos/dist/coverage/Multplx.app ")
 }
 abort "Missing Swift coverage gate" unless jobs["swift-coverage"]["needs"] == "mac-app" &&
@@ -70,13 +84,22 @@ abort "Missing Swift coverage gate" unless jobs["swift-coverage"]["needs"] == "m
   }
 host_harness = "crates/multplx-host/tests/host_e2e.sh"
 host_script = File.read(host_harness).gsub(/\\\n\s*/, "")
-abort "Missing Rust coverage gate" unless jobs["rust-coverage"].fetch("steps").any? { |step|
-  !step["if"] && step["id"] == "coverage" && step["run"].to_s.include?("cargo llvm-cov --locked --workspace --all-targets") &&
-    step["run"].include?("set -euo pipefail") && step["run"].include?("bash #{host_harness} --coverage | tee") &&
-    step["run"].include?("grep -Fx 'MX_HOST_E2E coverage ok'") &&
+coverage = File.read("ci/rust-coverage")
+measurement = jobs.fetch("rust-coverage")
+abort "Missing Rust coverage gate" unless measurement.dig("env", "RUSTUP_TOOLCHAIN") == "1.99.1" &&
+  measurement.dig("env", "CARGO_PROFILE_DEV_DEBUG") == "0" &&
+  measurement.fetch("steps").any? { |step|
+    !step["if"] && step["id"] == "coverage" && step["run"] == "bash ci/rust-coverage" &&
+    coverage.include?("export RUSTUP_TOOLCHAIN=1.99.1 CARGO_PROFILE_DEV_DEBUG=0") &&
+    coverage.include?("cargo-llvm-cov 0.8.7") &&
+    coverage.include?("python3 ci/coverage_probe.py --require-host") &&
+    coverage.include?("cargo llvm-cov report --locked --failure-mode any") &&
+    coverage.include?("cargo llvm-cov --locked --workspace --all-targets --no-report") &&
+    coverage.include?("set -euo pipefail") && coverage.include?("bash #{host_harness} --coverage | tee") &&
+    coverage.include?("grep -Fx 'MX_HOST_E2E coverage ok'") &&
     host_script.include?("runner=(cargo llvm-cov --locked --no-report)") &&
     host_script.include?('"${runner[@]}" -p multplx-host --features host-fixtures --test host_e2e -- --include-ignored --test-threads=1') &&
-    step["run"].strip.end_with?("--fail-under-lines 93")
+    coverage.strip.end_with?("--fail-under-lines 93")
 }
 abort "Missing UI result check" unless native.fetch("steps").any? { |step|
   step["run"].to_s.include?('python3 macos/check-ui-results.py "${{ matrix.ui }}"')

@@ -59,6 +59,10 @@ fn checkpoint_command(home: &Path, seconds: &str) -> Command {
         .env("MX_SIGNAL_GRACE", "0")
         .env("MX_CHECK_INTERVAL", "999999")
         .env("MX_HEARTBEAT", "999999")
+        .env_remove("MX_PARENT_CHANNEL_BATCH")
+        .env_remove("MX_WATCH_RELAYED_QUEUE_CONSUMER")
+        .env_remove("MX_WATCH_DEFER_RELAYED_RECEIPT")
+        .env_remove("MX_WATCH_IN_FLIGHT_RELAYED_EVENTS")
         .args([
             "supervision",
             "mx-watch-checkpoint.sh",
@@ -804,7 +808,8 @@ fn canonical_daemon_report_derives_owner_and_rejects_arbitrary_status_path() {
 fn idle_watcher_hands_off_retained_and_live_nested_wakes_by_event() {
     use multplx_core::process::{ProcessProbe, SystemProcessProbe};
     use multplx_core::wake::{WakeDisposition, WakeDispositionKind, WakeQueue};
-    use multplx_domain::lifecycle::parent_channel::{record_outcome, relay};
+    use multplx_domain::lifecycle::parent_channel::{inspect, record_outcome, relay};
+    use std::collections::{BTreeMap, BTreeSet};
     use std::time::SystemTime;
 
     let temp = tempfile::tempdir().expect("tempdir");
@@ -1029,19 +1034,53 @@ fn idle_watcher_hands_off_retained_and_live_nested_wakes_by_event() {
     };
     relay_burst();
     fs::write(root_state.join(".lock"), owner.pid.to_string()).unwrap();
+    let ready = inspect(&root_state).unwrap();
+    assert_eq!(ready.pending_inbox, burst.len(), "{ready:?}");
+    assert!(queue.observe_pending_items().unwrap().is_empty());
+    let prior_receipt = fs::read(&receipt_path).unwrap();
+
+    // Keep a single five-second deadline for the entire burst, including
+    // promotion and archival of every fresh outcome before the first snapshot.
+    let started = std::time::Instant::now();
     let output = run(checkpoint_command(&root, "5").env("MX_WATCH_DEFER_RELAYED_RECEIPT", "1"));
-    assert!(output.status.success(), "{output:?}");
+    assert!(
+        output.status.success(),
+        "burst after {:?}: {output:?}, channel={:?}, queued={:?}",
+        started.elapsed(),
+        inspect(&root_state),
+        queue.observe_pending_items().map(|items| items.len()),
+    );
+    assert_eq!(fs::read(&receipt_path).unwrap(), prior_receipt);
     let claimed = queue
         .claim_available(&owner, SystemTime::now(), 16, &processes)
         .unwrap();
     assert_eq!(claimed.len(), burst.len());
+    let expected_keys = burst
+        .iter()
+        .map(|item| format!("message-{}", item.message_id))
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        claimed
+            .iter()
+            .map(|item| item.record.key.clone())
+            .collect::<BTreeSet<_>>(),
+        expected_keys
+    );
+    let events = claimed
+        .iter()
+        .map(|item| (item.event_id.clone(), item.disposition_history.len()))
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(events.len(), burst.len());
     let text = String::from_utf8_lossy(&output.stdout);
     assert_eq!(text.matches("signal: relayed parent outcomes").count(), 1);
-    let group = text
+    let mut groups = text
         .lines()
-        .find(|line| line.starts_with("relayed-wake-events: "))
-        .unwrap();
-    assert!(claimed.iter().all(|item| group.contains(&item.event_id)));
+        .filter(|line| line.starts_with("relayed-wake-events: "));
+    let group = groups.next().expect("one exact relay group");
+    assert!(groups.next().is_none(), "{text}");
+    let published: BTreeMap<String, usize> =
+        serde_json::from_str(group.strip_prefix("relayed-wake-events: ").unwrap()).unwrap();
+    assert_eq!(published, events);
 
     // The production Pi adapter records its observation by returning the full
     // group from its verified session process, including IDs after the first 8.
@@ -1056,6 +1095,11 @@ fn idle_watcher_hands_off_retained_and_live_nested_wakes_by_event() {
     writeln!(receipt.stdin.take().unwrap(), "{group}").unwrap();
     let receipt = receipt.wait_with_output().unwrap();
     assert!(receipt.status.success(), "{receipt:?}");
+    let recorded: serde_json::Value =
+        serde_json::from_slice(&fs::read(&receipt_path).unwrap()).unwrap();
+    assert_eq!(recorded["owner"], serde_json::json!(owner));
+    assert_eq!(recorded["observed"], true);
+    assert_eq!(recorded["events"], serde_json::json!(events));
     assert!(!root_state.join("worker.status").exists());
     let quiet = watcher_checkpoint(&root);
     assert_eq!(quiet.status.code(), Some(124), "{quiet:?}");

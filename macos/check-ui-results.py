@@ -1,4 +1,4 @@
-"""Require exact, disjoint coverage of native XCTest methods in both CI runs."""
+"""Require exact, disjoint coverage of native XCTest methods in all CI runs."""
 from collections import Counter
 import json
 from pathlib import Path
@@ -37,6 +37,28 @@ def inventory(folder):
     return suites
 
 
+def shards(suites):
+    # Workspace 1 also runs SwiftPM (~8 UI cases). In run 49639662213
+    # the first 16 of 39 cost 819s, leaving 1309s for workspace 2.
+    ordered = sorted(suites["workspace"])
+    split = max(1, (len(ordered) - 8 + 1) // 2)
+    parts = {"workspace-1": ordered[:split], "workspace-2": ordered[split:], "chat": suites["chat"]}
+    if not all(parts.values()) or Counter(name for part in parts.values() for name in part) != Counter(
+            suites["workspace"] + suites["chat"]):
+        raise ValueError("Expected a complete partition with no empty XCTest shards")
+    return parts
+
+
+def selectors(parts, suite):
+    # Use complementary filters, so unexpected Xcode-discovered tests run
+    # and fail the exact results check instead of escaping both shards.
+    option = "only" if suite == "workspace-1" else "skip"
+    if option == "skip":
+        yield "-skip-testing:MultplxUITests/ChatUITests"
+    for name in parts["workspace-1"]:
+        yield f"-{option}-testing:MultplxUITests/MultplxUITests/{name[:-2]}"
+
+
 def verify(suite, expected, nodes):
     observed = list(cases(nodes))
     passed = [test["name"] for test in observed if test["result"] == "Passed"]
@@ -51,14 +73,19 @@ def verify(suite, expected, nodes):
 
 def main(args):
     suites = inventory(Path(__file__).with_name("UITests"))
+    parts = shards(suites)
+    if len(args) == 2 and args[0] == "--selectors" and args[1] in ("workspace-1", "workspace-2"):
+        print(*selectors(parts, args[1]), sep="\n")
+        return
     if args == ["--inventory"]:
-        for suite, names in suites.items():
+        for suite, names in parts.items():
             print(f"{suite} ({len(names)} tests): " + ", ".join(sorted(names)))
         return
+    suites.update(parts)
     suites["all"] = suites["workspace"] + suites["chat"]
     suites["smoke"] = ["testPackagedRuntimeOpensChatAndWorkspace()"]
     if len(args) != 2 or args[0] not in suites:
-        sys.exit("Expected --inventory or {workspace|chat|all|smoke} report.json")
+        sys.exit("Expected --inventory or {workspace|workspace-1|workspace-2|chat|all|smoke} report.json")
     suite, report = args
     print(verify(suite, suites[suite], json.loads(Path(report).read_text())["testNodes"]))
 
