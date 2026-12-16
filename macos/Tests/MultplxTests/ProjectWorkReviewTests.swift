@@ -3,7 +3,7 @@ import Testing
 @testable import Multplx
 
 private actor ProjectReviewPeer: NativeHostTransport {
-    enum Mode { case normal, wrongArtifact, invalidPath }
+    enum Mode { case normal, wrongArtifact, invalidPath, retired }
     private var mode: Mode = .normal
     private var turn: String?
     private var change: (@Sendable () async -> Void)?
@@ -36,7 +36,7 @@ private actor ProjectReviewPeer: NativeHostTransport {
                 "home_id": "workspace", "owner_id": "owner", "cursor": 1, "observed_at_ms": 1,
                 "service": "foreground", "read_only": false, "agents": [
                     ["target": target, "name": "Worker", "role": "implementer", "project_id": "p",
-                     "state": "idle", "provider": "codex"] as [String: Any],
+                     "state": mode == .retired ? "retired" : "idle", "archived": mode == .retired, "provider": "codex"] as [String: Any],
                     ["target": root, "name": "Root", "role": "orchestrator", "state": "idle", "provider": "codex"]
                 ]
             ]
@@ -86,6 +86,19 @@ private actor ProjectReviewPeer: NativeHostTransport {
                 try await ProjectWorkSnapshot.read(target, host: host)
             }
         }
+    }
+
+    @Test func retiredRecoveryIsReadOnly() async throws {
+        let peer = ProjectReviewPeer()
+        await peer.respond(.retired)
+        let host = NativeHostStore(home: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString),
+                                   transport: peer)
+        await host.refresh()
+        let target = try #require(host.snapshot?.agents.first?.target)
+        let work = try await ProjectWorkSnapshot.read(target, host: host)
+        #expect(work.directory.path == "/fixture/work tree")
+        #expect(!ProjectWorkSnapshot.canReviewCleanup(target, host: host))
+        #expect(await peer.actions == ["read_work"])
     }
 
     @Test func changingTurnFencesReadResultAndCleanupRequest() async throws {

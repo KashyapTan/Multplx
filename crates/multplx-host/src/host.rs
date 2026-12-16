@@ -650,12 +650,7 @@ impl Host {
             }
             Command::Cleanup { .. } if !main => message = next.cleanup(target)?,
             Command::Retire { .. } if !main => {
-                next.idle(target)?;
-                if next.projects.retained(target) {
-                    return Err("Worktree retention prevents retirement.".to_owned().into());
-                }
-                next.tree.retire(target)?;
-                next.chat(target)?.agent.archived = true;
+                message = self.retire(&mut next, target)?;
             }
             Command::Cancel { .. } if !main => {
                 control = next.cancel(target, &key)?.map(|_| Control::Interrupt);

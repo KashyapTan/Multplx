@@ -285,7 +285,9 @@ fn done_requires_current_evidence_and_delivery_requires_settled_children() {
             .unwrap()
             .is_some()
     );
+    assert!(t.retire(&w).unwrap_err().contains("coordinator result"));
     t.deliver(&root(), &c, "delivered", "Complete").unwrap();
+    assert!(t.retire(&w).unwrap_err().contains("coordinator result"));
     let mut t = restored(&t);
     for finished in [&c, &w] {
         assert_eq!(t.state(finished).unwrap(), "completed");

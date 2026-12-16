@@ -18,7 +18,7 @@ struct ProjectWorkSnapshot {
 
     @MainActor static func current(_ target: NativeTarget, host: NativeHostStore) -> Bool {
         host.isReady && target.ownerID == host.snapshot?.ownerID && target.taskID != "main"
-            && host.snapshot?.agents.contains { $0.target == target && !$0.archived && $0.projectID != nil } == true
+            && host.snapshot?.agents.contains { $0.target == target && (!$0.archived || $0.state == "retired") && $0.projectID != nil } == true
     }
 
     @MainActor static func read(_ target: NativeTarget, host: NativeHostStore) async throws -> Self {
@@ -76,6 +76,10 @@ private struct ProjectWorkSheet: View {
     @State private var message: String?
     @State private var busy = false
 
+    private var retired: Bool {
+        host.snapshot?.agents.contains { $0.target == target && $0.state == "retired" } == true
+    }
+
     var body: some View {
         let current = ProjectWorkSnapshot.current(target, host: host)
         VStack(alignment: .leading, spacing: 12) {
@@ -95,12 +99,16 @@ private struct ProjectWorkSheet: View {
                         WorkspacePathButton(path: work.directory.path)
                         Spacer()
                         Button("Reveal work") { Task { await load(reveal: true) } }
-                        Button("Review cleanup") { Task { await cleanup() } }
-                            .disabled(!ProjectWorkSnapshot.canReviewCleanup(target, host: host))
-                            .help("Finish pending work before reviewing cleanup.")
+                        if !retired {
+                            Button("Review cleanup") { Task { await cleanup() } }
+                                .disabled(!ProjectWorkSnapshot.canReviewCleanup(target, host: host))
+                                .help("Finish pending work before reviewing cleanup.")
+                        }
                     }.disabled(busy)
-                    Text("Cleanup review keeps all files. The diff excludes submodules and the contents of untracked files.")
-                        .foregroundStyle(AstraStyle.muted)
+                    if !retired {
+                        Text("Cleanup review keeps all files. The diff excludes submodules and the contents of untracked files.")
+                            .foregroundStyle(AstraStyle.muted)
+                    }
                     if work.truncated { Text("Only part of the diff fits here. Reveal the folder to inspect the full changes.") }
                     ScrollView([.horizontal, .vertical]) {
                         Text(verbatim: work.summary).font(.system(.body, design: .monospaced)).textSelection(.enabled)
