@@ -2,11 +2,13 @@ import SwiftUI
 
 @MainActor struct UsageWidget: View {
     let context: WidgetContext
+    @State private var choice: UsageWidgetReading.Choice?
 
     var body: some View {
         let host = context.workspace.host
         if let snapshot = host.snapshot, context.snapshot.home == host.home.path {
-            UsageWidgetContent(context: context, snapshot: snapshot, connections: context.workspace.providerConnections)
+            UsageWidgetContent(context: context, snapshot: snapshot, connections: context.workspace.providerConnections,
+                               choice: $choice)
                 .id(snapshot.ownerID)
         } else {
             Text("Usage unavailable").foregroundStyle(.secondary)
@@ -19,7 +21,7 @@ import SwiftUI
     let snapshot: NativeHostSnapshot
     @ObservedObject var connections: ProviderConnections
     @State private var selection: ChatHarness?
-    @State private var target: NativeTarget?
+    @Binding var choice: UsageWidgetReading.Choice?
     @State private var previous: UsageWidgetAccount?
     @State private var lastExpiry = Date.distantPast
 
@@ -27,7 +29,7 @@ import SwiftUI
 
     var body: some View {
         let now = max(lastExpiry, .now)
-        let reading = UsageWidgetReading(snapshot: snapshot, selection: selection, previous: previous,
+        let reading = UsageWidgetReading(snapshot: snapshot, selection: selection, choice: choice, previous: previous,
                                          stale: stale, checking: connections.refreshingUsage == .codex,
                                          failure: connections.usageMessage(.codex), now: now)
         Group {
@@ -38,21 +40,22 @@ import SwiftUI
                 }.accessibilityLabel(reading.spokenSummary)
             } else {
                 ScrollView {
-                    let agent = reading.conversation(target)
+                    let agent = reading.conversation
                     VStack(alignment: .leading, spacing: context.compact ? 7 : 12) {
-                        if let agent, context.size.width >= 170 {
+                        if !reading.conversations.isEmpty, context.size.width >= 170 {
                             HStack(spacing: 6) {
                                 providerMenu(reading)
-                                conversationMenu(agent, reading)
+                                conversationMenu(reading)
                             }
                         } else {
                             providerMenu(reading)
-                            if let agent { conversationMenu(agent, reading) }
+                            if !reading.conversations.isEmpty { conversationMenu(reading) }
                         }
                         if let agent {
                             conversation(agent)
                         } else {
-                            Text("No conversation yet").foregroundStyle(.secondary)
+                            Text(choice == nil ? "No conversation yet" : "Selected conversation unavailable")
+                                .foregroundStyle(.secondary)
                         }
                         quota(reading)
                     }
@@ -76,7 +79,7 @@ import SwiftUI
     private func providerMenu(_ reading: UsageWidgetReading) -> some View {
         Menu {
             ForEach(ChatHarness.allCases) { harness in
-                Button(harness.displayName) { selection = harness; target = nil }
+                Button(harness.displayName) { selection = harness; choice = nil }
             }
         } label: {
             Text(reading.provider.displayName).lineLimit(1).fontWeight(.medium)
@@ -87,17 +90,19 @@ import SwiftUI
         .accessibilityIdentifier("widget-usage-provider")
     }
 
-    private func conversationMenu(_ agent: NativeAgent, _ reading: UsageWidgetReading) -> some View {
-        Menu {
+    private func conversationMenu(_ reading: UsageWidgetReading) -> some View {
+        let labels = reading.conversationLabels
+        let name = reading.conversation.flatMap { labels[$0.id] }
+        return Menu {
             ForEach(reading.conversations) { item in
-                Button(item.name) { target = item.target }
+                Button(labels[item.id] ?? item.name) { choice = reading.choice(for: item) }
             }
         } label: {
-            Text(agent.name).lineLimit(1).fontWeight(.medium)
+            Text(name ?? "Choose chat").lineLimit(1).truncationMode(.middle).fontWeight(.medium)
         }
         .menuStyle(.borderlessButton)
-        .accessibilityLabel("Select conversation, \(agent.name)")
-        .help("Choose a conversation. Currently showing \(agent.name).")
+        .accessibilityLabel(name.map { "Select conversation, \($0)" } ?? "Select conversation")
+        .help(name.map { "Choose a conversation. Currently showing \($0)." } ?? "Choose a conversation")
         .accessibilityIdentifier("widget-usage-conversation")
     }
 

@@ -28,17 +28,28 @@ struct UsageWidgetAccount: Equatable {
 }
 
 struct UsageWidgetReading {
+    /// A passive selection follows turns within one owner, provider and
+    /// assignment. The current snapshot supplies all displayed data.
+    struct Choice {
+        let provider: ChatHarness
+        let owner: String
+        let target: NativeTarget
+    }
+
     let provider: ChatHarness
     let quota: UsageQuota
     let cached: Bool
     let conversations: [NativeAgent]
     let expiry: Date?
+    let conversation: NativeAgent?
+    private let owner: String
 
-    init(snapshot: NativeHostSnapshot, selection: ChatHarness?, previous: UsageWidgetAccount?,
+    init(snapshot: NativeHostSnapshot, selection: ChatHarness?, choice: Choice? = nil,
+         previous: UsageWidgetAccount?,
          stale: Bool, checking: Bool, failure: String?, now: Date) {
         let current = UsageWidgetAccount(snapshot)?.retaining(previous)
         let preferred = snapshot.main.flatMap { ChatHarness(rawValue: $0.provider) }
-        let provider = selection ?? (current?.sample != nil ? .codex : preferred ?? .codex)
+        let provider = choice?.provider ?? selection ?? (current?.sample != nil ? .codex : preferred ?? .codex)
         self.provider = provider
         let info = snapshot.providers.first { $0.id == provider.rawValue }
         let quota = UsageQuota(info: info, previous: current?.sample, checking: checking && provider == .codex,
@@ -51,12 +62,30 @@ struct UsageWidgetReading {
         } else {
             expiry = nil
         }
+        owner = snapshot.ownerID
         conversations = snapshot.agents.filter { $0.provider == provider.rawValue }
+        if let choice {
+            conversation = choice.owner == snapshot.ownerID ? conversations.first {
+                $0.target.ownerID == choice.target.ownerID && $0.target.belongsToAssignment(choice.target)
+            } : nil
+        } else {
+            conversation = conversations.first { $0.target.taskID == "main" } ?? conversations.first
+        }
     }
 
-    func conversation(_ target: NativeTarget?) -> NativeAgent? {
-        conversations.first { $0.target == target } ?? conversations.first { $0.target.taskID == "main" }
-            ?? conversations.first
+    func choice(for agent: NativeAgent) -> Choice {
+        Choice(provider: provider, owner: owner, target: agent.target)
+    }
+
+    // Build labels once per menu, even when many workers share a name.
+    var conversationLabels: [String: String] {
+        var counts = [String: Int]()
+        for agent in conversations { counts[agent.name, default: 0] += 1 }
+        var labels = [String: String]()
+        for agent in conversations {
+            labels[agent.id] = counts[agent.name] == 1 ? agent.name : "\(agent.name) · \(agent.id)"
+        }
+        return labels
     }
 
     var summary: String {

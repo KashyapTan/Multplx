@@ -23,8 +23,8 @@ struct UsageWidgetTests {
     }
 
     private func reading(_ snapshot: NativeHostSnapshot, provider: ChatHarness? = nil,
-                         prior: UsageWidgetAccount? = nil, stale: Bool = false, age: Double = 0) -> UsageWidgetReading {
-        UsageWidgetReading(snapshot: snapshot, selection: provider, previous: prior, stale: stale,
+                         choice: UsageWidgetReading.Choice? = nil, prior: UsageWidgetAccount? = nil, stale: Bool = false, age: Double = 0) -> UsageWidgetReading {
+        UsageWidgetReading(snapshot: snapshot, selection: provider, choice: choice, previous: prior, stale: stale,
                            checking: false, failure: nil, now: now.addingTimeInterval(age))
     }
 
@@ -59,15 +59,77 @@ struct UsageWidgetTests {
     @Test func separateProviderAndConversationScope() throws {
         let host = try snapshot()
         let codex = reading(host)
-        let main = try #require(codex.conversation(nil))
+        let main = try #require(codex.conversation)
         #expect(main.usage?.inputTokens == 0)
         #expect(main.usage?.outputTokens == 213)
         #expect(main.actualModel == "actual")
         let cursor = reading(host, provider: .cursor, prior: UsageWidgetAccount(host))
         #expect(cursor.summary == "No quota data")
         #expect(cursor.quota.windows.isEmpty)
-        #expect(cursor.conversation(main.target)?.id == "second")
-        #expect(cursor.conversation(nil)?.usage == nil)
+        #expect(cursor.conversation?.id == "second")
+        #expect(cursor.conversation?.usage == nil)
         #expect(reading(host, provider: .claude).conversations.isEmpty)
+    }
+
+    private func worker(_ id: String, turn: String? = nil, owner: String = "host",
+                        provider: String = "codex", revision: UInt64 = 1, tokens: UInt64 = 50) -> NativeAgent {
+        let target = NativeTarget(homeID: id, ownerID: owner, epoch: 1, conversationID: id, taskID: "review",
+                                  attemptID: "attempt", generation: 1, revision: revision,
+                                  executionID: "execution", sessionID: "session", turnID: turn)
+        return NativeAgent(target: target, name: "Review", role: "worker", provider: provider,
+                           state: turn == nil ? "idle" : "busy",
+                           usage: NativeUsage(inputTokens: tokens, outputTokens: 1))
+    }
+
+    @Test func selectedWorkerFollowsItsSettledTurnEvenWithDuplicateNames() throws {
+        var host = try snapshot()
+        let busy = worker("second-review", turn: "active")
+        host.agents += [worker("first-review"), busy]
+        let initial = reading(host)
+        let choice = initial.choice(for: busy)
+        let labels = initial.conversationLabels
+        #expect(labels["main"] == "Root")
+        #expect(labels["first-review"] == "Review · first-review")
+        #expect(labels[busy.id] == "Review · second-review")
+        let settled = worker(busy.id, tokens: 781)
+        host.agents[3] = settled
+        host.agents.swapAt(2, 3)
+        let result = reading(host, choice: choice)
+        #expect(result.conversation == settled)
+        #expect(result.conversation?.usage?.inputTokens == 781)
+        #expect(result.conversationLabels == labels)
+    }
+
+    @Test func removedOrReplacedAssignmentsStayUnavailableUntilReselected() throws {
+        var host = try snapshot()
+        let original = worker("selected")
+        host.agents.append(original)
+        let choice = reading(host).choice(for: original)
+        host.agents.removeLast()
+        #expect(reading(host, choice: choice).conversation == nil)
+        #expect(reading(host).conversation?.id == "main")
+        for changed in [worker(original.id, revision: 2), worker(original.id, owner: "other"),
+                        worker(original.id, provider: "cursor")] {
+            host.agents.append(changed)
+            #expect(reading(host, choice: choice).conversation == nil)
+            host.agents.removeLast()
+        }
+        var replacement = try snapshot(owner: "new-owner")
+        replacement.agents.append(original)
+        #expect(reading(replacement, choice: choice).conversation == nil)
+    }
+
+    @Test func manualChoicePinsTheProviderWhenQuotaBecomesAvailable() throws {
+        var host = try snapshot()
+        let selected = worker("cursor-review", provider: "cursor")
+        host.agents.append(selected)
+        let sample = host.providers[0].usage
+        host.providers[0].usage = nil
+        let choice = reading(host, provider: .cursor).choice(for: selected)
+        host.providers[0].usage = sample
+        let result = reading(host, choice: choice)
+        #expect(result.provider == .cursor)
+        #expect(result.conversation == selected)
+        #expect(result.quota.windows.isEmpty)
     }
 }
