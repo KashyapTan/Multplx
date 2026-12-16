@@ -38,7 +38,7 @@ private struct CopyTrayPanel: View {
     let context: WidgetContext
     @State var tray: CopyTray
     @Environment(\.isEnabled) private var enabled
-    @State private var scale: CGFloat = 172
+    @State private var scale: CGFloat = 176
     @State private var focus = CopyTrayPasteTarget()
 
     private var layout: CopyTrayLayout {
@@ -54,7 +54,12 @@ private struct CopyTrayPanel: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .contentShape(Rectangle())
                     .simultaneousGesture(TapGesture().onEnded { focus.focus() })
-                    .overlay { CopyTrayFocusRing(target: focus, onPaste: paste).allowsHitTesting(false) }
+                    .overlay {
+                        // A keyboard focus ring must not intercept accessibility
+                        // hits on the preview controls underneath.
+                        CopyTrayFocusRing(target: focus, onPaste: paste)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
                     .task(id: context.expanded) {
                         if context.expanded {
                             await Task.yield()
@@ -103,11 +108,7 @@ private struct CopyTrayPanel: View {
                     if tray.working { ProgressView().controlSize(.small) }
                     Spacer(minLength: 0)
                     if layout.showsScale {
-                        Slider(value: $scale, in: 96...310, step: 8) { Text("Tile size") }
-                            .labelsHidden().frame(maxWidth: 135)
-                            .accessibilityLabel("Tile size")
-                            .accessibilityIdentifier("copy-tray-tile-size")
-                            .help("Resize all previews")
+                        CopyTraySizeSlider(scale: $scale).frame(maxWidth: 135)
                     }
                 }
                 if tray.items.isEmpty {
@@ -150,5 +151,42 @@ private struct CopyTrayPanel: View {
 
     private func tile(_ item: TrayEntry) -> some View {
         CopyTrayTile(tray: tray, item: item, height: layout.tileHeight)
+    }
+}
+
+/// Keep the discrete resize control addressable in the same place AppKit
+/// exposes its slider role, including on systems that use a separate cell.
+private struct CopyTraySizeSlider: NSViewRepresentable {
+    @Binding var scale: CGFloat
+
+    func makeNSView(context: Context) -> NSSlider {
+        // Match the 27 reachable stops in the stepped SwiftUI control.
+        let slider = NSSlider(value: scale, minValue: 96, maxValue: 304,
+                              target: context.coordinator, action: #selector(Coordinator.resize(_:)))
+        slider.numberOfTickMarks = 27
+        slider.allowsTickMarkValuesOnly = true
+        slider.toolTip = "Resize all previews"
+        slider.setAccessibilityIdentifier("copy-tray-tile-size")
+        slider.setAccessibilityLabel("Tile size")
+        slider.cell?.setAccessibilityIdentifier("copy-tray-tile-size")
+        slider.cell?.setAccessibilityLabel("Tile size")
+        return slider
+    }
+
+    func updateNSView(_ slider: NSSlider, context: Context) {
+        context.coordinator.scale = $scale
+        slider.isEnabled = context.environment.isEnabled
+        slider.doubleValue = scale
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(scale: $scale) }
+
+    @MainActor final class Coordinator: NSObject {
+        var scale: Binding<CGFloat>
+        init(scale: Binding<CGFloat>) { self.scale = scale }
+
+        @objc func resize(_ slider: NSSlider) {
+            scale.wrappedValue = slider.doubleValue
+        }
     }
 }

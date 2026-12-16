@@ -122,7 +122,10 @@ private struct HostedBoard: View {
             let point = ResumePoint(id: ResumePoint.key(native.agents[2], in: native), tab: "Task", message: nil, date: .now)
             workspace.resumePoints.record(point, defaults: defaults)
         case .screenshotTray:
-            try await CopyTrayStore(home: host.home, homeID: native.homeID).save(.text("Saved receipt"))
+            // Fill the viewport so AppKit measures actual rows even on systems
+            // that stretch a short scroll document to its clip view.
+            let store = CopyTrayStore(home: host.home, homeID: native.homeID)
+            for index in 1...16 { try await store.save(.text("Saved receipt \(index)")) }
         default: break
         }
 
@@ -165,6 +168,7 @@ private struct HostedBoard: View {
         case .stayAwake: #expect(!shows("Set timer to 30 minutes"))
         case .screenshotTray:
             try await waitFor("Preview saved text")
+            #expect(view.views(NSSlider.self).isEmpty)
             #expect(!view.widgetElements().contains { $0.role == .slider })
         default: break
         }
@@ -213,21 +217,7 @@ private struct HostedBoard: View {
             try await inspect("Shop", close: "Close Project", detail: checkout.path)
         case .stayAwake: try await waitFor("Set timer to 30 minutes")
         case .screenshotTray:
-            // A hidden SwiftUI slider label can surface as a label or a title
-            // depending on AppKit. Identify the action and check its effect.
-            func sizeSlider() -> HostedWidgetElement? {
-                view.widgetElements().first { $0.role == .slider && $0.id == "copy-tray-tile-size" }
-            }
-            try await view.wait(for: "Copy Tray size slider") { sizeSlider() != nil }
-            let grid = try #require(view.views(NSScrollView.self).first)
-            let height = try #require(grid.documentView?.bounds.height)
-            try #require(height > 0)
-            // Step past a column boundary, allowing for pixel rounding.
-            try #require(sizeSlider()).increment()
-            try #require(sizeSlider()).increment()
-            try await view.wait(for: "Larger saved preview") {
-                (grid.documentView?.bounds.height ?? 0) > height
-            }
+            try await resizePreviews(in: view)
         default: break
         }
 
@@ -254,19 +244,57 @@ private struct HostedBoard: View {
             }
         case .notes: try await waitFor("On this Mac")
         case .reviewGroups: try await waitFor("Review groups, 0 of 0 ready")
-        case .screenshotTray: try await waitFor("1 saved")
+        case .screenshotTray: try await waitFor("16 saved")
         default: break
         }
         try await view.pressWidget("Expand " + kind.title)
         try await waitFor("Enlarge " + kind.title)
         #expect(WidgetLayout(data: defaults.data(forKey: key) ?? Data()) == layout)
         if kind == .screenshotTray {
+            #expect(view.views(NSSlider.self).isEmpty)
             #expect(!view.widgetElements().contains { $0.role == .slider })
         }
         if kind != .projectUpdates {
             try await view.wait(for: "\(kind.title) restored data") { content(kind, view.widgetElements()) }
         }
         #expect(host.hasLiveSnapshot)
+    }
+
+    private func resizePreviews<Content>(in view: HostedView<Content>) async throws {
+        try await view.wait(for: "Copy Tray size slider in \(view.host.bounds)") { !view.views(NSSlider.self).isEmpty }
+        let slider = try #require(view.views(NSSlider.self).first)
+        let grid = try #require(view.views(NSScrollView.self).first)
+        let document = try #require(grid.documentView)
+        try await view.wait(for: "Populated Copy Tray grid, viewport \(grid.contentSize)") {
+            view.host.layoutSubtreeIfNeeded()
+            return document.bounds.height > grid.contentSize.height
+        }
+        let height = document.bounds.height
+        let frame = slider.convert(slider.bounds, to: nil)
+        let gridFrame = grid.convert(grid.bounds, to: nil)
+        try #require(!frame.isEmpty && frame.minY >= gridFrame.maxY, "Slider \(frame), grid \(gridFrame)")
+        try #require(!slider.isHiddenOrHasHiddenAncestor && slider.isEnabled)
+        // Navigation alone cannot detect an overlay blocking the actual control.
+        let point = view.window.convertPoint(toScreen: NSPoint(x: frame.midX, y: frame.midY))
+        let hit = try #require(view.host.accessibilityHitTest(point) as AnyObject?, "Slider \(frame)")
+        #expect(hit.accessibilityRole?() == .slider, "Slider \(frame), grid \(gridFrame)")
+        #expect(hit.accessibilityIdentifier?() == "copy-tray-tile-size")
+        #expect(hit.accessibilityLabel?() == "Tile size")
+
+        let initial = slider.doubleValue
+        slider.moveRight(nil)
+        try #require(slider.doubleValue == initial + 8)
+        // AppKit may report false for a delivered increment. Check every
+        // resulting value, then verify the grid crosses a column boundary.
+        for _ in 0..<10 {
+            let before = slider.doubleValue
+            _ = slider.accessibilityPerformIncrement()
+            try #require(slider.doubleValue == before + 8)
+            await Task.yield()
+        }
+        try await view.wait(for: "Larger previews, original grid height \(height), viewport \(grid.contentSize)") {
+            document.bounds.height > height
+        }
     }
 
     private func content(_ kind: WidgetKind, _ elements: [HostedWidgetElement]) -> Bool {

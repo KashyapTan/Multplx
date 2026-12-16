@@ -13,10 +13,6 @@ import Testing
     var label: String { node.accessibilityLabel?() ?? node.accessibilityTitle?() ?? "" }
     var value: String { (node.accessibilityValue?() as Any?) as? String ?? "" }
 
-    func increment() throws {
-        try #require(node.accessibilityPerformIncrement?() == true, "Could not increment \(label) (\(id))")
-    }
-
     func press() throws {
         try #require(node.accessibilityPerformPress?() == true, "Could not press \(label) (\(id))")
     }
