@@ -1,9 +1,9 @@
 # Multplx documentation
 
 This index is the human entry point for Multplx documentation.
-Choose the path that matches what you are trying to do; agent operating contracts remain linked from their human-facing owners rather than duplicated here.
+Choose the Mac guide for the standalone workspace or the CLI guide for the separate command-line installation.
 
-[Start with the product overview](../README.md), continue to [Getting Started](getting-started.md), or open the [User guide](user-guide.md) for practical day-to-day operation.
+Start with the [product overview](../README.md) and [Your first task on Mac](mac-getting-started.md).
 
 [Contributor context and design direction](../VISION.md) covers developing Multplx itself, while [the operating contract](../AGENTS.md) defines agent responsibilities.
 The discoverable [operational skills](../.agents/skills/) include task dispatch, supervision and delivery entry points alongside harness and home operations.
@@ -11,7 +11,8 @@ The discoverable [operational skills](../.agents/skills/) include task dispatch,
 ## Start here
 
 - [Your first task in Multplx for Mac](mac-getting-started.md) walks you through sign-in, your first message and where to find replies.
-- [Multplx for Mac](mac-app.md) covers the standalone app, private host, provider limits and update recovery.
+- [Multplx for Mac](mac-app.md) covers source installation, the standalone app, provider limits and update recovery.
+- [Native Mac builds](../CONTRIBUTING.md#native-mac-builds) covers build prerequisites and verification.
 
 ## Command-line workspace
 
@@ -53,7 +54,6 @@ The discoverable [operational skills](../.agents/skills/) include task dispatch,
 - [Orchestrator contract verification](verification/orchestrator-contract.md) records instruction discovery, delivery packaging and bounded behavioral trial evidence.
 - [Agent contract friction](verification/agent-contract-friction.md) distinguishes coordination instruction gaps, command usability defects and application scope limits from the October 2026 native trials.
 - [Supervision verification](verification/supervision.md) and [runtime backend verification](verification/runtime-backends.md) hold the other active version-scoped evidence.
-- [Transcript audit follow-ups](verification/transcript-audit-followups.md) record publication, startup and delivery usability repairs and their validation limits.
 - [Launcher verification](verification/launcher.md) records global path, shell, lock, harness, and performance evidence.
 - [Rust port final cutover](verification/rust-port-final-cutover.md) records the Portion 13 full-suite, isolation, fresh-session, dependency, and performance closeout evidence.
 - [Cursor CLI verification](verification/cursor-cli.md) records the pinned live adapter matrix and explicit unsupported boundaries.
@@ -69,7 +69,7 @@ The discoverable [operational skills](../.agents/skills/) include task dispatch,
 
 | Reader | Suggested path |
 | --- | --- |
-| New operator | [Getting Started](getting-started.md) -> [User guide](user-guide.md) -> [Configuration](configuration.md) -> one backend guide -> [Delivery](delivery.md) |
+| New CLI operator | [Getting Started](getting-started.md) -> [User guide](user-guide.md) -> [Configuration](configuration.md) -> one backend guide -> [Delivery](delivery.md) |
 | Day-to-day operator | [User guide](user-guide.md) -> [Doctor](doctor.md) -> [mx-viz](viz.md) -> [vplan](vplan.md) or [Workflows](workflows.md) |
 | Contributor | [Contributing](../CONTRIBUTING.md) -> [Architecture](architecture.md) -> the relevant mechanism page |
 | Maintainer validating a guarantee | The relevant page under [guard](verification/guards.md), [supervision](verification/supervision.md), backend, or test verification |
