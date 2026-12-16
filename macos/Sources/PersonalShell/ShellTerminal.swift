@@ -1,3 +1,4 @@
+import ScrollChrome
 import SwiftTerm
 import SwiftUI
 
@@ -13,6 +14,49 @@ final class ShellTerminal: TerminalView {
         options.kittyGraphics.localMediaPolicy = []
         options.kittyClipboardPolicy = []
         return options
+    }
+
+    // SwiftTerm manages a standalone NSScroller, not an NSScrollView. Its
+    // non-overlay mode reserves actual terminal columns and disables its own
+    // transient indicator. Mirror only the three values it publishes per frame.
+    private var scrollObservations: [NSKeyValueObservation] = []
+
+    func installScroller() {
+        guard scrollObservations.isEmpty, let source = subviews.compactMap({ $0 as? NSScroller }).first else { return }
+        scrollerStyle = .legacy
+        source.alphaValue = 0
+        source.setAccessibilityElement(false)
+        let bar = AstraScroller()
+        bar.appearance = NSAppearance(named: .darkAqua)
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        bar.target = self
+        bar.action = #selector(scrollFromBar)
+        addSubview(bar)
+        NSLayoutConstraint.activate([
+            bar.leadingAnchor.constraint(equalTo: source.leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: source.trailingAnchor),
+            bar.topAnchor.constraint(equalTo: source.topAnchor),
+            bar.bottomAnchor.constraint(equalTo: source.bottomAnchor)
+        ])
+        scrollObservations = [
+            source.observe(\.isEnabled, options: .initial) { source, _ in
+                MainActor.assumeIsolated { bar.isEnabled = source.isEnabled }
+            },
+            source.observe(\.knobProportion, options: .initial) { source, _ in
+                MainActor.assumeIsolated { bar.knobProportion = source.knobProportion }
+            },
+            source.observe(\.doubleValue, options: .initial) { source, _ in
+                MainActor.assumeIsolated { bar.doubleValue = source.doubleValue }
+            }
+        ]
+    }
+
+    @objc private func scrollFromBar(_ sender: NSScroller) {
+        switch sender.hitPart {
+        case .decrementPage: pageUp()
+        case .incrementPage: pageDown()
+        default: scroll(toPosition: sender.doubleValue)
+        }
     }
 
     var isSelected: () -> Bool = { false }
@@ -67,6 +111,7 @@ final class ShellTab: Identifiable, TerminalViewDelegate {
     init(number: Int, launch: ShellLaunch) throws {
         self.number = number
         directory = launch.directory
+        terminal.installScroller()
         let dimensions = terminal.terminalDimensions
         process = try ShellProcess(launch: launch, columns: dimensions.cols, rows: dimensions.rows)
         terminal.nativeBackgroundColor = NSColor(white: 0.045, alpha: 1)

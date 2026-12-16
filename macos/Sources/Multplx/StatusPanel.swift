@@ -126,7 +126,7 @@ struct StatusPanel: View {
                         .accessibilityIdentifier("status-tab-\(section.rawValue)")
                     }
                 }.padding(3).astraCard(radius: 11)
-                ScrollView {
+                AstraScrollView {
                     LazyVStack(alignment: .leading, spacing: 1) {
                         if let issue = notices.issue {
                             AstraLabel(issue, icon: "circle-alert").font(.callout).padding(8)

@@ -101,7 +101,7 @@ struct TaskCreationSheet: View {
                 Button("Add Task", systemImage: "plus") { append(TaskCreationItem(projectID: item.projectID, provider: item.provider, model: item.model)) }
                     .accessibilityIdentifier("taskCreation.add")
             }
-            ScrollView {
+            AstraScrollView {
                 TaskCreationEditor(item: Binding(get: {
                     model.draft?.items.first { $0.id == item.id } ?? item
                 }, set: { value in
@@ -148,7 +148,7 @@ struct TaskCreationSheet: View {
             Text(model.receipt == nil ? "Your original request is saved locally." :
                  "Open Tasks to follow each assignment. Saved confirms intake only.")
                 .foregroundStyle(AstraStyle.muted)
-            ScrollView {
+            AstraScrollView {
                 VStack(spacing: 9) {
                     ForEach(batch.items) { item in
                         let agent = model.receipt != nil && host.hasLiveSnapshot ? batch.observation(for: item, in: snapshot) : nil
@@ -232,7 +232,7 @@ private struct TaskCreationEditor: View {
         VStack(alignment: .leading, spacing: 12) {
             TextField("Name (optional)", text: $item.name).astraField()
                 .accessibilityIdentifier("taskCreation.name")
-            TextEditor(text: $item.text).scrollContentBackground(.hidden)
+            TextEditor(text: $item.text).astraScrollbars().scrollContentBackground(.hidden)
                 .focused($writing).frame(minHeight: 104).padding(8).astraCard()
                 .accessibilityLabel("Brief").accessibilityIdentifier("taskCreation.brief")
                 .overlay(alignment: .topLeading) {

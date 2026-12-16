@@ -63,7 +63,7 @@ struct AgentModal: View {
                 chat.opacity(tab == .chat ? 1 : 0).allowsHitTesting(tab == .chat)
                     .disabled(tab != .chat).accessibilityHidden(tab != .chat)
                 if tab != .chat {
-                    ScrollView {
+                    AstraScrollView {
                         LazyVStack(alignment: .leading, spacing: 18) {
                             switch tab {
                             case .tasks: tasks

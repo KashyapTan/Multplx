@@ -555,7 +555,7 @@ private struct ComposerTextInput: NSViewRepresentable {
         let scroll = NSScrollView()
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
+        scroll.installAstraScrollers()
         scroll.borderType = .noBorder
 
         let initialHeight = expands ? ComposerMetrics.controlSize : height ?? ComposerMetrics.controlSize

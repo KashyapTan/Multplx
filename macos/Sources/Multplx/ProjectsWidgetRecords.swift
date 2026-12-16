@@ -66,7 +66,7 @@ struct WidgetRecordInspector<Content: View>: View {
                 WorkspaceToolbarButton(symbol: "x", label: "Close \(title)", action: close)
             }
             Divider()
-            ScrollView {
+            AstraScrollView {
                 LazyVStack(alignment: .leading, spacing: 10, content: content)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }

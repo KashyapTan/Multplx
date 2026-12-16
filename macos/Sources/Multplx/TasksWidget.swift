@@ -31,7 +31,7 @@ struct TasksWidget: View {
                 if rows.isEmpty {
                     Text(expanded && history ? "No past tasks" : "No active tasks").foregroundStyle(.secondary)
                 } else {
-                    ScrollView {
+                    AstraScrollView {
                         LazyVStack(alignment: .leading, spacing: 2) {
                             ForEach(rows) { row($0, expanded: expanded).frame(minHeight: rowHeight(expanded)) }
                         }

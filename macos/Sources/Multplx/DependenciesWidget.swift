@@ -56,7 +56,7 @@ private struct DependencyRead: Equatable {
         if context.collapsed {
             WidgetRecordSummary(value: value, label: label, stale: false)
         } else {
-            ScrollView {
+            AstraScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
                     if unresolved > 0 {
                         details(label, rows: ranking.unresolved, key: key)

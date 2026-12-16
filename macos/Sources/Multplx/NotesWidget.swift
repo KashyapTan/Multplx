@@ -105,7 +105,7 @@ import SwiftUI
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = false
-        scroll.autohidesScrollers = true
+        scroll.installAstraScrollers()
         guard let editor = scroll.documentView as? NSTextView else { return scroll }
         editor.drawsBackground = false
         editor.isRichText = false

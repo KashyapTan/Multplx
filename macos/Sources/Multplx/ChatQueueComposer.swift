@@ -181,7 +181,7 @@ struct ChatPendingMessages: View {
             .accessibilityValue(drafts.expanded ? "Expanded" : "Collapsed")
             .accessibilityIdentifier("queue-toggle")
             if drafts.expanded {
-                ScrollView {
+                AstraScrollView {
                     LazyVStack(spacing: 4) {
                         ForEach(Array(agent.queue.enumerated()), id: \.element.id) { index, item in
                             HStack(spacing: 8) {

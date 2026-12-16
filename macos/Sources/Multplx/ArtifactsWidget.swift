@@ -51,7 +51,7 @@ struct ArtifactsWidgetRow: Identifiable {
         if context.collapsed {
             WidgetRecordSummary(value: String(count), label: summary, stale: context.stale)
         } else {
-            ScrollView {
+            AstraScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
                     if context.stale { Text("Last known reports").foregroundStyle(.secondary) }
                     if rows.isEmpty && unavailable.isEmpty { Text("No reports yet").foregroundStyle(.secondary) }

@@ -44,7 +44,7 @@ import SwiftUI
                 }
             } else {
                 let compact = context.size.width < 245 || context.size.height < 190
-                ScrollView {
+                AstraScrollView {
                     StayAwakeRecovery(session: session, compact: compact)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -70,7 +70,7 @@ import SwiftUI
 
     private var setup: some View {
         let short = context.size.height < 156
-        return ScrollView {
+        return AstraScrollView {
             VStack(spacing: short ? 4 : 7) {
                 StayAwakeDial(hours: $hours, minutes: $minutes, size: context.size)
                 if let error = session.error { Text(error).foregroundStyle(.orange) }
@@ -124,7 +124,7 @@ import SwiftUI
                 Text(status).lineLimit(1).accessibilityLabel(status)
             }
         } else {
-            ScrollView {
+            AstraScrollView {
                 VStack(spacing: 6) {
                     if session.duration != nil { StayAwakeTimerBar(session: session) }
                     Text(status).font(.callout)
@@ -186,7 +186,7 @@ import SwiftUI
             .contextMenu { Button("Stop Stay Awake") { session.stop() } }
         } else {
             let dial = context.size.width >= 173 && context.size.height >= 225 && session.error == nil
-            ScrollView {
+            AstraScrollView {
                 VStack(spacing: 6) {
                     if dial {
                         StayAwakeCountdown(size: context.size, remaining: remaining, duration: duration)

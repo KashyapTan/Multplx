@@ -47,7 +47,7 @@ struct ProjectChooser: View {
             TaskSearchField(prompt: "Find a project or group", text: $search, id: "task-project-search")
             Text("Workspace").font(.system(size: 12, weight: .medium)).foregroundStyle(AstraStyle.muted)
                 .padding(.horizontal, 9)
-            ScrollView {
+            AstraScrollView {
                 LazyVStack(alignment: .leading, spacing: 1) {
                     row(nil, "All projects", nil)
                     ForEach(results) { project in

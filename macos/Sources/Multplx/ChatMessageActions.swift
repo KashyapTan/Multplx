@@ -83,7 +83,7 @@ struct ChatMessageActions: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if request.action == .edit {
-                    TextEditor(text: $draft)
+                    TextEditor(text: $draft).astraScrollbars()
                         .font(.system(size: textSize))
                         .padding(5)
                         .scrollContentBackground(.hidden)

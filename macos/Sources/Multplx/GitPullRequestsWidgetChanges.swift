@@ -54,7 +54,7 @@ import SwiftUI
     }
 
     private var content: some View {
-        ScrollView {
+        AstraScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 if let project = host.snapshot?.projects.first(where: { $0.id == scope.projectID }) {
                     Text(project.name).font(.headline)

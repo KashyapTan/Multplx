@@ -240,7 +240,7 @@ struct NativeChatConversation: View {
         let questions = controller.questions(for: agent)
         let modelRequests = controller.snapshot?.modelRequests.filter { $0.target == agent.target } ?? []
         return GeometryReader { geometry in
-            ScrollView {
+            AstraScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     if agent.historyTruncated { EarlierMessagesNotice() }
                     if agent.awaitingModel {

@@ -103,7 +103,7 @@ struct OrbitHomeChat: View {
             // Keep the same row identities when an expanded prompt grows
             // beyond the dock. Switching to a second stack loses disclosure
             // state and immediately collapses a long prompt.
-            ScrollView {
+            AstraScrollView {
                 lines(messages, main: main, writable: writable)
                     .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { recentHeight = $0 }
             }

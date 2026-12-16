@@ -109,7 +109,7 @@ struct ModelRequestPicker: View {
     private var tasks: some View {
         VStack(alignment: .leading, spacing: 7) {
             ScrollViewReader { proxy in
-                ScrollView {
+                AstraScrollView {
                     VStack(spacing: 4) {
                         ForEach(request.items) { item in taskRow(item).id(item.id) }
                     }
@@ -186,7 +186,7 @@ struct ModelRequestPicker: View {
             }
             .padding(9).astraCard(radius: 9)
             ScrollViewReader { proxy in
-                ScrollView {
+                AstraScrollView {
                     LazyVStack(spacing: 2) {
                         if matches.isEmpty { Text("No matching models").foregroundStyle(.secondary).padding() }
                         ForEach(Array(matches.enumerated()), id: \.element.id) { index, option in

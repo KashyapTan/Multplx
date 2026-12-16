@@ -526,7 +526,7 @@ struct WorkspaceView: View {
 
     private func welcome(_ homeID: String) -> some View {
         GeometryReader { bounds in
-            ScrollView {
+            AstraScrollView {
                 ProviderSetupView(connections: workspace.providerConnections,
                                   onSkip: { workspace.finishWelcome(homeID: homeID) },
                                   onReady: { workspace.finishWelcome(homeID: homeID) })

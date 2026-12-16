@@ -106,7 +106,7 @@ private struct CopyTrayMedia: View {
             case .image(let picture):
                 if preview {
                     GeometryReader { proxy in
-                        ScrollView([.horizontal, .vertical]) {
+                        AstraScrollView([.horizontal, .vertical]) {
                             Image(picture, scale: 1, label: Text(item.label)).resizable().scaledToFit()
                                 .frame(width: proxy.size.width * (zoomed ? 2 : 1),
                                        height: proxy.size.height * (zoomed ? 2 : 1))
@@ -122,7 +122,7 @@ private struct CopyTrayMedia: View {
                 }
             case .text(let text):
                 if preview {
-                    ScrollView {
+                    AstraScrollView {
                         Text(verbatim: text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .topLeading)
                     }

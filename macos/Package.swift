@@ -8,7 +8,10 @@ let package = Package(
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.99.5")
     ],
     targets: [
-        .target(name: "PersonalShell", dependencies: ["SwiftTerm"], swiftSettings: [
+        .target(name: "ScrollChrome", swiftSettings: [
+            .unsafeFlags(["-strict-concurrency=complete", "-warnings-as-errors"], .when(configuration: .debug))
+        ]),
+        .target(name: "PersonalShell", dependencies: ["SwiftTerm", "ScrollChrome"], swiftSettings: [
             .unsafeFlags(["-strict-concurrency=complete", "-warnings-as-errors"], .when(configuration: .debug))
         ]),
         .target(name: "PowerLease", swiftSettings: [
@@ -18,7 +21,7 @@ let package = Package(
         .target(name: "HostBridge"),
         .executableTarget(name: "MultplxService", dependencies: ["HostBridge"]),
         .testTarget(name: "HostBridgeTests", dependencies: ["HostBridge"]),
-        .executableTarget(name: "Multplx", dependencies: ["PersonalShell", "HostBridge", "PowerLease"], resources: [
+        .executableTarget(name: "Multplx", dependencies: ["PersonalShell", "HostBridge", "PowerLease", "ScrollChrome"], resources: [
             .copy("Resources/multplx-orbit.svg"),
             .copy("Resources/multplx-orbit-white.svg"),
             .copy("Resources/NativeKit"),
@@ -28,6 +31,6 @@ let package = Package(
             .unsafeFlags(["-strict-concurrency=complete", "-warnings-as-errors"], .when(configuration: .debug))
         ]),
         .target(name: "TestRunLoop", path: "Tests/TestRunLoop", publicHeadersPath: "."),
-        .testTarget(name: "MultplxTests", dependencies: ["Multplx", "PersonalShell", "HostBridge", "TestRunLoop"])
+        .testTarget(name: "MultplxTests", dependencies: ["Multplx", "PersonalShell", "HostBridge", "TestRunLoop", "ScrollChrome"])
     ]
 )

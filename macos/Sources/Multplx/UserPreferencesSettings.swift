@@ -5,7 +5,7 @@ struct UserPreferencesSettings: View {
     let showAccounts: () -> Void
 
     var body: some View {
-        ScrollView {
+        AstraScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text("User Preferences")
                     .font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
@@ -156,6 +156,7 @@ private struct PreferencesTextView: NSViewRepresentable {
         editor.isHorizontallyResizable = false
         editor.textContainer?.widthTracksTextView = true
         scroll.hasHorizontalScroller = false
+        scroll.installAstraScrollers()
         editor.isRichText = false
         editor.importsGraphics = false
         editor.allowsUndo = true

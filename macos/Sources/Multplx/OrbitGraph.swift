@@ -148,7 +148,7 @@ struct OrbitFinder: View {
                 .focused($focused)
                 .accessibilityIdentifier("orbit-agent-search")
                 .onSubmit { if let node = matches.first { choose(node) } }
-            ScrollView {
+            AstraScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
                     if matches.isEmpty { Text("No matches").foregroundStyle(.secondary).padding() }
                     ForEach(matches) { node in

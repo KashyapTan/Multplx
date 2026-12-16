@@ -92,7 +92,7 @@ private struct CopyTrayPanel: View {
                 if tray.items.isEmpty {
                     Text("Paste text or images").foregroundStyle(.secondary).lineLimit(2)
                 } else {
-                    ScrollView(.horizontal) {
+                    AstraScrollView(.horizontal) {
                         LazyHStack(spacing: 6) {
                             ForEach(tray.items) { item in
                                 tile(item).frame(width: max(78, layout.tileHeight * 1.45))
@@ -120,7 +120,7 @@ private struct CopyTrayPanel: View {
                     .font(.callout).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 } else {
-                    ScrollView {
+                    AstraScrollView {
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 1), spacing: 8),
                                                  count: layout.columns), spacing: 8) {
                             ForEach(tray.items) { tile($0) }

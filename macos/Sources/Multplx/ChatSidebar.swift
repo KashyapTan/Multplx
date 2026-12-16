@@ -58,7 +58,7 @@ struct ChatSidebar: View {
             .padding(.horizontal, 12)
             .padding(.top, 13)
             .padding(.bottom, 9)
-            ScrollView {
+            AstraScrollView {
                 LazyVStack(alignment: .leading, spacing: 1) {
                     Button { select(nil) } label: {
                         HStack(spacing: 10) {
