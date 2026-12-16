@@ -28,7 +28,14 @@ if [[ $mode != --build-only ]]; then
   pin="$(shasum -a 256 "$MULTPLX_TEST_CODEX_NEXT")"
   export MULTPLX_TEST_CODEX_NEXT_SHA256="${pin%% *}"
 fi
-cargo build --locked -p multplx-host --example host_e2e_peer >&2
+fixture_build=(cargo build --locked -p multplx-host)
+if [[ $mode == --build-only ]]; then
+  # Each cold Mac fixture verifies the host and client before replying to
+  # hello. Keep the debug host and its checks, but optimize SHA-256 so this
+  # work fits the bridge's existing reply deadline on hosted runners.
+  fixture_build+=(--config 'profile.dev.package.sha2.opt-level=3')
+fi
+"${fixture_build[@]}" --example host_e2e_peer >&2
 peer="$CARGO_TARGET_DIR/debug/examples/host_e2e_peer"
 host="$CARGO_TARGET_DIR/debug/multplx-host"
 export MULTPLX_TEST_CODEX_PEER="$peer"
@@ -50,7 +57,7 @@ export MULTPLX_TEST_CODEX_SHA256="${pin%% *}"
 if [[ $mode == --coverage ]]; then
   runner=(cargo llvm-cov --locked --no-report)
 else
-  cargo build --locked -p multplx-host --features host-fixtures --bin multplx-host >&2
+  "${fixture_build[@]}" --features host-fixtures --bin multplx-host >&2
   runner=(cargo test --locked)
 fi
 if [[ $mode == --build-only ]]; then
