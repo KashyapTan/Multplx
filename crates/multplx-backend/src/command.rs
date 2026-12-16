@@ -208,7 +208,10 @@ impl CommandRunner for SystemCommandRunner {
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
+
+    use rustix::io::Errno;
+    use rustix::process::{Pid, test_kill_process};
 
     use super::{CommandError, CommandRequest, CommandRunner, SystemCommandRunner};
 
@@ -268,14 +271,33 @@ mod tests {
             runner.run(&request),
             Err(CommandError::TimedOut { .. })
         ));
-        let pid = std::fs::read_to_string(pid_file).expect("child pid");
-        let output = std::process::Command::new("kill")
-            .args(["-0", pid.trim()])
+        let child = std::fs::read_to_string(pid_file).expect("child pid");
+        let pid = Pid::from_raw(child.parse().expect("numeric pid")).expect("child pid");
+        if test_kill_process(pid) == Err(Errno::SRCH) {
+            return;
+        }
+
+        // We reap the shell directly. Its orphaned sleep can still be a zombie
+        // after pipe EOF, so allow only that state time for the OS to reap it.
+        let output = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &child])
             .output()
-            .expect("kill probe");
-        assert!(
-            !output.status.success(),
-            "timed-out backend descendant survived"
+            .expect("descendant state");
+        if output.status.success() {
+            let state = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                state.trim().starts_with('Z'),
+                "timed-out backend descendant {pid} survived with state {state}"
+            );
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while test_kill_process(pid).is_ok() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        assert_eq!(
+            test_kill_process(pid),
+            Err(Errno::SRCH),
+            "timed-out backend descendant {pid} was not reaped"
         );
     }
 }
