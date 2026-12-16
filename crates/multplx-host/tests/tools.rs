@@ -662,3 +662,68 @@ fn one_assignment_owns_each_clarification_without_matching_question_text() {
     assert_eq!(inspect(&s, 1)["questions"], json!([]));
     assert_eq!(inspect(&s, 0)["questions"][0]["id"], "q3");
 }
+
+#[test]
+fn review_handoff_uses_one_current_direct_implementation_in_scope() {
+    let mut s = fixture();
+    s.agents[3].state = "completed".into();
+    let token = child(&s, 0, "sibling");
+    let args = |edge: &Value| {
+        json!({"items":[{
+        "id":"quality", "name":"Check","text":"Review edge cases",
+        "role":"reviewer","depends_on":[edge]}]})
+    };
+    let Action::ScheduleBatch { items, schedule } =
+        call(&s, 0, "mx_delegate", args(&token)).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(items[0].project_id.as_deref(), Some("q"));
+    assert!(schedule[0].prerequisites.is_empty());
+    assert!(call(&s, 1, "mx_delegate", args(&token)).is_err());
+    assert!(call(&s, 0, "mx_delegate", args(&json!("sibling"))).is_err());
+    let mut wrong = args(&token);
+    wrong["items"][0]["project_id"] = json!("p");
+    assert!(call(&s, 0, "mx_delegate", wrong).is_err());
+    let mut other = args(&token);
+    other["items"][0]["role"] = json!("researcher");
+    assert!(call(&s, 0, "mx_delegate", other).is_err());
+    let mut multiple = args(&token);
+    multiple["items"][0]["depends_on"] = json!([token, "more"]);
+    multiple["items"].as_array_mut().unwrap().push(
+        json!({"id":"more","name":"More","role":"implementer","project_id":"q","text":"Implement"}),
+    );
+    assert!(call(&s, 0, "mx_delegate", multiple).is_err());
+    let prompt = instructions(&s, &s.agents[0].target, "Review that work.").unwrap();
+    assert!(prompt.contains("direct-child binding from mx_inspect in depends_on"));
+    s.agents[3].target.revision += 1;
+    assert!(call(&s, 0, "mx_delegate", args(&token)).is_err());
+    let token = child(&s, 0, "sibling");
+    s.agents[3].archived = true;
+    assert!(call(&s, 0, "mx_delegate", args(&token)).is_err());
+}
+
+#[test]
+fn intentional_no_change_keeps_the_existing_record_format() {
+    let s = fixture();
+    let args = json!({"summary":"Verified","commit":"a".repeat(40),"checks":["passed: tests"],
+       "no_change_reason":"Bereits erledigt."});
+    let Action::Record { summary, .. } = call(&s, 3, "mx_record_evidence", args).unwrap() else {
+        panic!()
+    };
+    assert_eq!(summary, "[no-change] Bereits erledigt.\nVerified");
+    assert!(
+        instructions(&s, &s.agents[3].target, "Check existing behavior.")
+            .unwrap()
+            .contains("no_change_reason")
+    );
+    assert!(
+        call(
+            &s,
+            1,
+            "mx_record_evidence",
+            json!({"summary":"Report","artifact":"Data","no_change_reason":"Unused"})
+        )
+        .is_err()
+    );
+}

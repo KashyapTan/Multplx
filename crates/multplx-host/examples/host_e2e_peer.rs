@@ -675,7 +675,7 @@ impl Peer {
 
     fn record_leaf(&mut self) {
         let args = if let Ok(commit) = fs::read_to_string(self.controls.join("deferred-commit")) {
-            json!({"summary":"Checked the fixture commit","commit":commit,
+            json!({"summary":"[no-change] This fixture only checks the existing commit","commit":commit,
                 "checks":["passed: git rev-parse HEAD"]})
         } else {
             json!({"summary":"Research complete","artifact":"Verified leaf report"})

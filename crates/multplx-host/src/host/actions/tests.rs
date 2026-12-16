@@ -517,3 +517,6 @@ fn recent_outcomes_are_explicit_only_and_never_promote_unsettled_evidence() {
     assert_eq!(extra, &open["recent_outcomes"]);
     assert!(host.store.state().chats[MAIN].queue.items().is_empty());
 }
+
+#[path = "review_tests.rs"]
+mod review_tests;

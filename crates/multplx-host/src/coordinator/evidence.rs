@@ -5,7 +5,7 @@
 //! or read a path supplied by a model. Re-resolve projects at each gate.
 
 use super::{Result, Tree, check_id, same_assignment};
-use crate::projects::{Checkout, Projects};
+use crate::projects::{Checkout, Projects, review::ReviewPin};
 use crate::protocol::{Evidence, Target};
 use multplx_domain::lifecycle::{
     delivery_evidence::{
@@ -140,11 +140,20 @@ impl Submission {
             text(&self.limitations, 4096)?;
         }
         if task.artifact == ArtifactKind::Implementation {
-            let head = &checkout
-                .ok_or("implementation needs a verified worktree")?
-                .head;
-            if self.commit.as_ref() != Some(head) {
+            let checkout = checkout.ok_or("implementation needs a verified worktree")?;
+            if self.commit.as_ref() != Some(&checkout.head) {
                 return Err("The commit must match the full current HEAD of the assigned worktree. Return to the starting directory and verify the branch, diff and checks there. If your work is elsewhere, preserve both checkouts and report blocked to your parent with mx_report_status. Never substitute an unrelated HEAD.".into());
+            }
+            if checkout.head == checkout.base
+                && self
+                    .summary
+                    .strip_prefix("[no-change]")
+                    .is_none_or(|reason| reason.trim().is_empty())
+            {
+                return Err("This worktree is still at its starting commit. If changes were required, verify and commit them here or report blocked. If no change was needed, explain why in no_change_reason or begin the summary with [no-change] and the reason.".into());
+            }
+            if checkout.head != checkout.base && self.summary.starts_with("[no-change]") {
+                return Err("The assigned branch has commits beyond its base. Review the diff and report the actual implementation.".into());
             }
             if self.checks.is_empty() {
                 return Err("record checks and outcomes, including unrun checks".into());
@@ -293,6 +302,12 @@ impl Ledger {
         let (binding, linked) = Self::binding(tree, projects, actor)?;
         self.verify_all(tree, projects, linked)?;
         let checks = submission.validate(task, binding.checkout.as_ref())?;
+        if submission.commit.is_some()
+            && let Some(source) = &binding.checkout
+            && source.head == source.base
+        {
+            crate::projects::review::check_no_change(&source.path)?;
+        }
         if let Some(previous) = self.records.get(&id) {
             previous.check(&id)?;
             if previous.target != *actor
@@ -325,7 +340,11 @@ impl Ledger {
     fn binding(tree: &Tree, projects: &Projects, actor: &Target) -> Result<(Binding, Vec<Target>)> {
         let item = tree.item(actor)?.ok_or("missing evidence assignment")?;
         let task = tree.task(actor)?.ok_or("missing task metadata")?;
-        let checkout = projects.checkout(actor)?.map(Revision::from);
+        let checkout = projects.checkout(actor)?;
+        if item.role == "reviewer" {
+            projects.check_review_result(actor, checkout.as_ref())?;
+        }
+        let checkout = checkout.map(Revision::from);
         if item.project_id.as_ref() != checkout.as_ref().map(|c| &c.project_id) {
             return Err("checkout does not match the accepted project".into());
         }
@@ -415,6 +434,68 @@ impl Ledger {
         child: &Target,
     ) -> Result<()> {
         self.verify_all(tree, projects, vec![child.clone()])
+    }
+
+    /// Only a direct, same-project implementation edge can supply a Git
+    /// snapshot. Callers verify the full dependency graph at each gate.
+    pub(crate) fn review_pin(&self, tree: &Tree, reviewer: &Target) -> Result<Option<ReviewPin>> {
+        let Some(item) = tree.item(reviewer)?.filter(|i| i.role == "reviewer") else {
+            return Ok(None);
+        };
+        let mut pin = None;
+        for source in tree.dependencies(reviewer)? {
+            let Some(implementation) = tree.item(&source)?.filter(|i| i.role == "implementer")
+            else {
+                continue;
+            };
+            if pin.is_some() {
+                return Err(
+                    "Assign one reviewer per implementation result. No changes were combined."
+                        .into(),
+                );
+            }
+            if tree.parent(&source)? != tree.parent(reviewer)?
+                || item.project_id.is_none()
+                || item.project_id != implementation.project_id
+            {
+                return Err(
+                    "The review requires a direct implementation from the same project and parent."
+                        .into(),
+                );
+            }
+            let id = tree
+                .completion(&source)?
+                .ok_or("Await the verified implementation result.")?;
+            let record = self
+                .records
+                .get(id)
+                .ok_or("Missing implementation evidence.")?;
+            record.check(id)?;
+            let checkout = record
+                .binding
+                .checkout
+                .as_ref()
+                .ok_or("Missing implementation checkout.")?;
+            if !same_assignment(&source, &record.target)
+                || !tree.verified(&source, id)
+                || self
+                    .current
+                    .get(&source.conversation_id)
+                    .map(String::as_str)
+                    != Some(id)
+                || item.project_id.as_ref() != Some(&checkout.project_id)
+                || record.submission.commit.as_ref() != Some(&checkout.head)
+            {
+                return Err("The implementation result is stale. Inspect the current assignment before reviewing.".into());
+            }
+            pin = Some(ReviewPin {
+                project: checkout.project_id.clone(),
+                base: checkout.base.clone(),
+                commit: checkout.head.clone(),
+                evidence: id.to_owned(),
+            });
+        }
+        Ok(pin)
     }
 
     pub fn verify_dependencies(

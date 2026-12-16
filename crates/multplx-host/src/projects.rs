@@ -1,6 +1,8 @@
 //! Exact checkout selection, persistent project reservations and worktree review.
 //! The host authenticates the live target. Only the stable assignment survives a
 //! host restart or a new turn. Every Git effect uses the same domain owner.
+pub(crate) mod review;
+
 use crate::protocol::{BatchItem, Command, Project, ProjectGroup, Target};
 use multplx_domain::{
     lifecycle::worktree::{Acquire, Allocation, Git, State, Store},
@@ -50,6 +52,8 @@ struct Reservation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     handoff: Option<String>,
     source: ProjectBinding,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review: Option<review::ReviewPin>,
     allocation: Option<Allocation>,
 }
 
@@ -570,6 +574,7 @@ impl Projects {
                     source,
                     request: nonce()?,
                     handoff: None,
+                    review: None,
                     allocation: None,
                 }))
             } else {

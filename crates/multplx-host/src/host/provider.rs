@@ -123,6 +123,17 @@ impl Chat {
 }
 
 impl State {
+    // Recheck after the provider handshake but before recording submission.
+    // An intervening change must follow the verified non-submission path.
+    pub(super) fn check_submission_workspace(&self, target: &Target) -> Result<(), String> {
+        self.ledger
+            .verify_dependencies(&self.tree, &self.projects, target)?;
+        let checkout = self.projects.checkout(target)?;
+        let pin = self.ledger.review_pin(&self.tree, target)?;
+        self.projects
+            .check_review(target, pin.as_ref(), checkout.as_ref())
+    }
+
     pub(super) fn fence(&mut self) -> Result<(), String> {
         for chat in self.chats.values_mut() {
             let t = &chat.agent.target;
@@ -449,11 +460,17 @@ impl Host {
                 "Execution reserved",
             )?;
         }
+        let review = next
+            .ledger
+            .review_pin(&next.tree, &target)
+            .and_then(|pin| next.projects.pin_review(&target, pin));
         let mut projects = next.projects.clone();
         self.store.commit(next)?;
         let updates = self.updates.clone();
         thread::spawn(move || {
-            let result = projects.prepare(&target).map(|_| projects);
+            let result = review
+                .and_then(|()| projects.prepare(&target))
+                .map(|_| projects);
             let _ = updates.send(Update::Prepared(Box::new((target, result))));
         });
         self.schedule = true;
@@ -478,6 +495,15 @@ impl Host {
         let agent = &chat.agent;
         let account = chat.launch_account(state).map_err(str::to_owned)?;
         let role = &agent.role;
+        let review = state.ledger.review_pin(&state.tree, target)?;
+        if review.is_some() {
+            state
+                .ledger
+                .verify_dependencies(&state.tree, &state.projects, target)?;
+            state
+                .projects
+                .check_review(target, review.as_ref(), checkout.as_ref())?;
+        }
         let mut snapshot = self.snapshot();
         for provider in &mut snapshot.providers {
             provider.login_url = None;
@@ -491,6 +517,15 @@ impl Host {
             &state.tree.brief(target)?,
             checkout.as_ref(),
         )?;
+        if let Some(pin) = review {
+            instructions.push_str(
+                &pin.instructions(
+                    checkout
+                        .as_ref()
+                        .ok_or_else(|| "Review requires a verified checkout.".to_owned())?,
+                )?,
+            );
+        }
         if chat
             .queue
             .active()
@@ -665,7 +700,9 @@ impl Host {
                         .clone();
                     let attachments = state.turn_attachments(&self.home, &target, &message);
                     let servers_ready = chat.execution.as_ref().is_some_and(|d| d.servers.ready());
+                    let workspace = state.check_submission_workspace(&target);
                     if self.quitting
+                        || workspace.is_err()
                         || !servers_ready
                         || attachments.is_err()
                         || chat.queue.state() == "stopping"
@@ -692,7 +729,7 @@ impl Host {
                         };
                         let _ = run.execution.send(&transport_target, Control::Shutdown);
                         state.chat(&target)?.record()?.failure =
-                            Some(attachments.err().unwrap_or_else(|| {
+                            Some(attachments.err().or_else(|| workspace.err()).unwrap_or_else(|| {
                                 if !servers_ready {
                                     "Review changed or unavailable MCP servers before resuming."
                                         .into()
@@ -702,10 +739,6 @@ impl Host {
                                 }
                             }));
                     } else {
-                        state
-                            .ledger
-                            .verify_dependencies(&state.tree, &state.projects, &target)?;
-                        state.projects.checkout(&target)?;
                         let attachments = attachments?;
                         if run.provider == "cursor" {
                             state.upgrades.cursor_ready(

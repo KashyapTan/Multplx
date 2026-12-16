@@ -363,11 +363,21 @@ impl State {
             Action::ScheduleBatch { items, schedule } => {
                 let targets = self.batch(home, actor, id, &items)?;
                 for (target, plan) in targets.iter().zip(schedule) {
-                    let dependencies: Vec<_> = plan
+                    let mut dependencies: Vec<_> = plan
                         .prerequisites
                         .into_iter()
                         .map(|n| targets[n].clone())
                         .collect();
+                    if let Some(source) = plan.review_source {
+                        if self.tree.parent(&source)? != Some(actor)
+                            || !self.tree.delivered(&source)?
+                        {
+                            return Err("Inspect and accept this direct implementation result before assigning a later review.".into());
+                        }
+                        self.ledger
+                            .verify_completion(&self.tree, &self.projects, &source)?;
+                        dependencies.push(source);
+                    }
                     self.tree.schedule(target, plan.priority, &dependencies)?;
                 }
                 return Ok(delegated(&targets));

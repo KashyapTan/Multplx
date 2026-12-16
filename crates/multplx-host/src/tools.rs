@@ -26,12 +26,14 @@ pub struct Invocation {
     pub action: Action,
 }
 
-/// Edges are indices into this batch only. The coordinator resolves these
+/// New assignments use batch indices. An earlier accepted implementation
+/// requires the current direct-child binding. The coordinator resolves these
 /// to exact accepted Targets and rejects cycles before publication.
 #[derive(Debug, PartialEq, Default)]
 pub struct Schedule {
     pub priority: i32,
     pub prerequisites: Vec<usize>,
+    pub(crate) review_source: Option<Target>,
 }
 
 /// Host-local intents only. Do not implement Deserialize on this type.
@@ -141,7 +143,7 @@ fn batch(scope: &Scope<'_>, args: &Value) -> Result<Action, String> {
                 .or_insert_with(|| Value::String(String::new()));
         }
     }
-    let items: Vec<BatchItem> =
+    let mut items: Vec<BatchItem> =
         serde_json::from_value(requested).map_err(|_| "invalid assignments")?;
     let mut ids = BTreeMap::new();
     for (index, item) in items.iter().enumerate() {
@@ -151,7 +153,7 @@ fn batch(scope: &Scope<'_>, args: &Value) -> Result<Action, String> {
                 .id
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-            || ids.insert(&item.id, index).is_some()
+            || ids.insert(item.id.clone(), index).is_some()
         {
             return Err("invalid or duplicate task id".into());
         }
@@ -176,16 +178,55 @@ fn batch(scope: &Scope<'_>, args: &Value) -> Result<Action, String> {
     let mut schedule = Vec::with_capacity(items.len());
     for (index, (priority, deps)) in edges.into_iter().enumerate() {
         let mut prerequisites = Vec::with_capacity(deps.len());
+        let mut review_source = None;
+        let mut project = None;
+        let review = items[index].role == "reviewer";
         for id in deps {
-            let dep = *ids.get(&id).ok_or("unknown prerequisite in batch")?;
-            if index == dep || prerequisites.contains(&dep) {
-                return Err("invalid or repeated prerequisite".into());
+            let source_project = if let Some(&dep) = ids.get(&id) {
+                if index == dep || prerequisites.contains(&dep) {
+                    return Err("invalid or repeated prerequisite".into());
+                }
+                prerequisites.push(dep);
+                if review && id.len() == 64 && scope.child(&id).is_ok() {
+                    return Err("Use an unambiguous batch task id for the implementation.".into());
+                }
+                if !review || items[dep].role != "implementer" {
+                    continue;
+                }
+                items[dep].project_id.as_ref()
+            } else if review && id.len() == 64 {
+                let source = scope.child(&id)?;
+                if source.role != "implementer" || source.state != "completed" {
+                    return Err("Select a delivered implementation from mx_inspect.".into());
+                }
+                review_source = Some(source.target.clone());
+                source.project_id.as_ref()
+            } else {
+                return Err("unknown prerequisite in batch".into());
+            };
+            let source_project = source_project
+                .filter(|p| scope.project(p))
+                .ok_or("The implementation needs an available project in scope.")?;
+            if project.replace(source_project.clone()).is_some() {
+                return Err(
+                    "Assign separate reviewers for multiple implementation results.".into(),
+                );
             }
-            prerequisites.push(dep);
+        }
+        if let Some(project) = project {
+            if items[index]
+                .project_id
+                .as_ref()
+                .is_some_and(|id| id != &project)
+            {
+                return Err("Use the same project for the implementation and reviewer.".into());
+            }
+            items[index].project_id = Some(project);
         }
         schedule.push(Schedule {
             priority,
             prerequisites,
+            review_source,
         });
     }
     Ok(Action::ScheduleBatch { items, schedule })
@@ -308,7 +349,12 @@ pub fn dispatch(
         },
         "mx_start_hold" => Action::StartHold,
         "mx_record_evidence" => Action::Record {
-            summary: required("summary")?,
+            // Keep one persisted representation for both legacy tool schemas
+            // and newer callers. Existing ledger digests remain unchanged.
+            summary: match string("no_change_reason") {
+                Some(reason) => format!("[no-change] {reason}\n{}", required("summary")?),
+                None => required("summary")?,
+            },
             artifact: string("artifact"),
             commit: string("commit"),
             checks: args["checks"]
