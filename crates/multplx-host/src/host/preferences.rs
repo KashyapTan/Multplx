@@ -89,6 +89,18 @@ impl Chat {
         Ok(())
     }
 
+    fn store_preferences(&mut self, choice: Preferences, pin_read_only: bool) {
+        // Read only may just reflect the actor's role. Keep that distinction
+        // for model saves, but honor a deliberate reselection.
+        if pin_read_only || self.permission() != choice.permission {
+            self.assigned_permission = None;
+            self.legacy_model_only = false;
+        } else if self.selected_permission().is_none() {
+            self.legacy_model_only = true;
+        }
+        self.agent.preferences = Some(choice);
+    }
+
     fn selected_permission(&self) -> Option<FileAccess> {
         if self.legacy_model_only {
             return None;
@@ -529,20 +541,12 @@ impl Host {
                 }
                 let revision = revision.checked_add(1).ok_or(STALE.to_owned())?;
                 let chat = state.chat(target)?;
-                // Read only may just reflect the actor's role. Keep that
-                // distinction for model saves, but honor a deliberate reselection.
-                if *pin_read_only || chat.permission() != *permission {
-                    chat.assigned_permission = None;
-                    chat.legacy_model_only = false;
-                } else if chat.selected_permission().is_none() {
-                    chat.legacy_model_only = true;
-                }
                 chat.account.get_or_insert_with(|| expected.clone());
                 chat.agent.provider = provider.clone();
                 chat.agent.requested_model = Some(model.clone());
                 // Availability is computed on each projection, never persisted
                 // as authority to perform a future write.
-                chat.agent.preferences = Some(Preferences {
+                let choice = Preferences {
                     model: Some(model.clone()),
                     effort: effort.clone(),
                     permission: *permission,
@@ -554,7 +558,8 @@ impl Host {
                     providers: vec![],
                     permissions: vec![],
                     reason: None,
-                });
+                };
+                chat.store_preferences(choice, *pin_read_only);
             }
             _ => unreachable!(),
         }
@@ -867,6 +872,17 @@ fn only_the_pre_permissions_picker_forced_read_only_on_model_saves() {
         };
         assert_eq!(chat.delegation_permission(FullAccess), cap);
         assert_eq!(chat.preference_revision(), 5);
+
+        let mut chat = chat.clone();
+        let mut choice = chat.agent.preferences.clone().unwrap();
+        for (pin, expected) in [(false, cap), (true, ReadOnly), (false, ReadOnly)] {
+            choice.revision += 1;
+            choice.model = Some(format!("model-{}", choice.revision));
+            chat.store_preferences(choice.clone(), pin);
+            chat = from_value(to_value(&chat).unwrap()).unwrap();
+            assert_eq!(chat.permission(), ReadOnly);
+            assert_eq!(chat.delegation_permission(FullAccess), expected);
+        }
     }
     // An older model save can look identical to a deliberate restriction
     // made after upgrade. Preserve that restriction at any revision.
