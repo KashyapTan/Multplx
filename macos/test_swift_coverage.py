@@ -154,6 +154,42 @@ class CoverageTests(unittest.TestCase):
 
 
 class SwiftProgressTests(unittest.TestCase):
+    def test_failure_artifact_only_exports_bounded_source_methods_and_counts(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def summary():
+                monitor.failure_artifact(root)
+                result = root / "swiftpm-failure.json"
+                self.assertLess(result.stat().st_size, 2048)
+                data = json.loads(result.read_text())
+                result.unlink()
+                return data
+
+            self.assertEqual(summary()["xunit"], "unavailable")
+            report = root / "swift.xml"
+            report.write_text("<testsuite>private")
+            self.assertEqual(summary()["xunit"], "malformed")
+            report.write_text("""<testsuite>
+              <testcase classname="HostBridgeTests.BridgeTests" name="testRealProcessReconnectAndScopedQuit(private)">
+                <failure message="private">trace</failure></testcase>
+              <testcase classname="MultplxTests.Suite" name="undeclaredSecret"><error/></testcase>
+              <testcase classname="Other" name="testNotOurs"><failure/></testcase>
+              <testcase classname="MultplxTests" name="::error::private"><failure/></testcase>
+              <testcase classname="MultplxTests" name="private"><skipped/></testcase>
+              <system-out>private</system-out></testsuite>""")
+            self.assertEqual(summary(), {"xunit": "failed", "cases": 5, "failed": 4, "skipped": 1,
+                                         "failed_methods": ["HostBridgeTests.testRealProcessReconnectAndScopedQuit"]})
+            folder = root / "Tests" / "MultplxTests"
+            folder.mkdir(parents=True)
+            (folder / "Cases.swift").write_text("\n".join(f"func case{i}() {{}}" for i in range(20)))
+            report.write_text("<testsuite>" + "".join(
+                f'<testcase classname="MultplxTests" name="case{i}()"><failure/></testcase>'
+                for i in range(20)) + "</testsuite>")
+            with patch.object(monitor, "__file__", str(root / "monitor.py")):
+                data = summary()
+            self.assertEqual((data["failed"], len(data["failed_methods"])), (20, 10))
+
     def test_combined_and_split_streams_only_report_source_names(self):
         record = json.dumps({"kind": "event", "payload": {
             "kind": "testStarted",

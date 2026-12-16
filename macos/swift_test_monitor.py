@@ -103,19 +103,53 @@ def failure_summary(directory, status, report, cases):
     print(f"::error::SwiftPM status={status} xunit={report} cases={cases} {fields}", flush=True)
 
 
-def xunit_status(path):
+def xunit_cases(path):
     try:
         root = ET.parse(path)
     except OSError:
-        return "unavailable", 0
+        return "unavailable", []
     except (ET.ParseError, ValueError, LookupError):
-        return "malformed", 0
+        return "malformed", []
     cases = root.findall(".//testcase")
     if not cases or any(not case.get("name") or not case.get("classname") for case in cases):
-        return "incomplete", len(cases)
+        return "incomplete", cases
     if any(root.find(f".//{tag}") is not None for tag in ("failure", "error", "skipped")):
-        return "failed", len(cases)
-    return "reported", len(cases)
+        return "failed", cases
+    return "reported", cases
+
+
+def xunit_status(path):
+    report, cases = xunit_cases(path)
+    return report, len(cases)
+
+
+def failure_artifact(directory):
+    # This file leaves the runner before XCTest finishes. Only copy method
+    # names present in the checked-out test sources, never runtime labels.
+    report, cases = xunit_cases(directory / "swift.xml")
+    failed = [case for case in cases if case.find("failure") is not None or case.find("error") is not None]
+    methods = {}
+    labels = set()
+    for case in failed:
+        suite = case.get("classname", "")
+        method = case.get("name", "").partition("(")[0]
+        if (not re.fullmatch(r"(?:MultplxTests|HostBridgeTests)(?:\.[A-Za-z_][A-Za-z0-9_]*)*", suite)
+                or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", method)):
+            continue
+        module = suite.partition(".")[0]
+        if module not in methods:
+            folder = Path(__file__).parent / "Tests" / module
+            methods[module] = {name for source in folder.rglob("*.swift") if not source.is_symlink()
+                               for name in re.findall(r"\bfunc\s+([A-Za-z_]\w*)\s*\(", source.read_text())}
+        if method in methods[module]:
+            labels.add(f"{module}.{method}")
+        if len(labels) == 10:
+            break
+    summary = {"xunit": report, "cases": len(cases), "failed": len(failed),
+               "skipped": sum(case.find("skipped") is not None for case in cases),
+               "failed_methods": sorted(labels)}
+    with (directory / "swiftpm-failure.json").open("x") as output:
+        json.dump(summary, output)
 
 
 def result_status(command, status, current, directory):
@@ -192,4 +226,7 @@ def run(command, stall=120):
 
 
 if __name__ == "__main__":
-    sys.exit(run(sys.argv[1:]))
+    if sys.argv[1:] == ["--failure-artifact"]:
+        failure_artifact(Path(os.environ["RUNNER_TEMP"]))
+    else:
+        sys.exit(run(sys.argv[1:]))

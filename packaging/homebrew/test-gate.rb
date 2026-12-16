@@ -78,6 +78,15 @@ abort "Missing packaged Swift tests" unless native.fetch("steps").one? { |step|
   step["id"] == "swift_tests" && step["if"] == "matrix.ui == 'workspace-1'" &&
     step["run"].to_s.start_with?("./macos/test-bundle.sh --swift-tests macos/dist/coverage/Multplx.app ")
 }
+native_steps = native.fetch("steps")
+after_tests = native_steps.index { |step| step["id"] == "swift_tests" } + 1
+diagnostic, upload = native_steps.values_at(after_tests, after_tests + 1)
+abort "Expected failure-only Swift diagnostics before XCTest" unless
+  diagnostic["id"] == "swift_diagnostic" && diagnostic["if"] == "${{ !cancelled() && steps.swift_tests.outcome == 'failure' }}" &&
+  diagnostic["run"] == "python3 -B macos/swift_test_monitor.py --failure-artifact" &&
+  upload["uses"] == "actions/upload-artifact@v4" && upload["if"] == "${{ !cancelled() && steps.swift_diagnostic.outcome == 'success' }}" &&
+  upload.dig("with", "path") == '${{ runner.temp }}/swiftpm-failure.json' &&
+  upload.dig("with", "name") == 'swiftpm-failure-attempt-${{ github.run_attempt }}'
 abort "Missing Swift coverage gate" unless jobs["swift-coverage"]["needs"] == "mac-app" &&
   jobs["swift-coverage"].fetch("steps").any? { |step|
     !step["if"] && step["shell"] == "bash" && step["run"].to_s.start_with?("python3 macos/swift_coverage.py check ")
@@ -128,6 +137,7 @@ jobs.each do |name, job|
   job.fetch("steps", []).each do |step|
     next unless step["uses"].to_s.start_with?("actions/upload-artifact@")
     paths = step.fetch("with").fetch("path").lines.map(&:strip)
+    next if name == "mac-app" && step.equal?(upload)
     abort "Unexpected upload in #{name}" unless (paths - diagnostics).empty?
   end
 end
