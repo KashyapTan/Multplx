@@ -61,7 +61,7 @@ pub fn schemas(role: &str) -> Vec<Value> {
         ),
         tool(
             "mx_delegate",
-            "Delegate a batch of managed standing assignments. Use unique task ids and approved projects only. Multplx provides a worktree for each project assignment. Never delegate worktree creation. Resolve prerequisites first or assign one child per decision to ask. Omit provider and model for role defaults. Use task_route to select an explicit user choice from task_routes in mx_inspect. The host applies the verified user request or role settings. Do not duplicate tasks in awaiting_model. Use mx_inspect for delegation_defaults.",
+            "Delegate a batch of managed standing assignments. Use unique task ids and approved projects only. Multplx provides a worktree for each project assignment. Never delegate worktree creation. Resolve prerequisites first or assign one child per decision to ask. Honor the user's choice of who asks each question. Omit provider and model for role defaults. Use task_route to select an explicit user choice from task_routes in mx_inspect. The host applies the verified user request or role settings. Do not duplicate tasks in awaiting_model. Use mx_inspect for delegation_defaults.",
             object(
                 json!({
                     "items":{"type":"array","minItems":1,"maxItems":128,"items":item}

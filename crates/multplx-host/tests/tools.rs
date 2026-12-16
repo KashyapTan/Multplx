@@ -74,6 +74,12 @@ fn role_scoped_bootstrap_and_inspection_share_only_needed_data() {
                 && boot.contains("accepted work")
                 && boot.contains("Only humans merge")
         );
+        assert!(
+            boot.contains("When delegating and accepting results, check the full current request")
+        );
+        assert!(
+            boot.contains("keep applicable choices and drop earlier filters that no longer apply")
+        );
         for secret in [
             "private-session",
             "private-turn",
@@ -705,7 +711,16 @@ fn one_assignment_owns_each_clarification_without_matching_question_text() {
     }
     let boot = instructions(&s, &s.agents[0].target, "Ask in Inbox before coding").unwrap();
     assert!(boot.contains("before delegating that work"));
+    assert!(boot.contains("assign the question to that worker"));
     assert!(boot.contains("that child alone asks"));
+    let tools = schemas("orchestrator");
+    let delegate = tools.iter().find(|t| t["name"] == "mx_delegate").unwrap();
+    assert!(
+        delegate["description"]
+            .as_str()
+            .unwrap()
+            .contains("user's choice of who asks each question")
+    );
     assert!(boot.contains("Different workers may ask independent questions in parallel"));
     assert!(boot.contains("each worker ask directly"));
     s.questions[0].status = "sent".into();
