@@ -117,6 +117,34 @@ import Testing
         #expect(editor.frame.width <= scroll.contentView.frame.width)
     }
 
+    @Test func horizontalTableHasRoomForItsLastRowInTheTranscript() async throws {
+        let message = """
+        | Entirely visible column | Final table column |
+        |---|---|
+        | Final visible row | Right edge of the table |
+        """
+        let view = HostedView(AstraScrollView {
+            ChatMarkdown(source: message, size: 16)
+        }, width: 168, height: 240)
+        defer { view.close() }
+        let outer = try #require(view.views(NSScrollView.self).first)
+        func nested(_ node: NSView) -> NSScrollView? {
+            if let inner = node as? NSScrollView, inner !== outer { return inner }
+            for child in node.subviews {
+                if let inner = nested(child) { return inner }
+            }
+            return nil
+        }
+        try await view.wait(for: "horizontal table scroller") {
+            view.host.layoutSubtreeIfNeeded()
+            return nested(outer)?.horizontalScroller is AstraScroller
+        }
+        let table = try #require(nested(outer))
+        let grid = try #require(table.documentView)
+        #expect(table.contentView.frame.height >= grid.frame.height)
+        #expect(table.contentView.frame.width < grid.frame.width)
+    }
+
     @Test func terminalKeepsRealColumnsFreeAndTracksScrollback() async throws {
         _ = NSApplication.shared
         let terminal = ShellTerminal(frame: CGRect(x: 0, y: 0, width: 440, height: 240),
@@ -129,6 +157,19 @@ import Testing
         #expect(terminal.scrollerStyle == .legacy)
         #expect(source.alphaValue == 0)
         #expect(bar.frame == source.frame)
+        terminal.feed(text: String(repeating: "local sample line\r\n", count: 90))
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !terminal.canScroll {
+            try #require(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        bar.isEnabled = true
+        bar.doubleValue = 0
+        #expect(bar.sendAction(bar.action, to: bar.target))
+        #expect(terminal.scrollPosition == 0)
+        bar.doubleValue = 1
+        #expect(bar.sendAction(bar.action, to: bar.target))
+        #expect(terminal.scrollPosition == 1)
         source.isEnabled = true
         source.knobProportion = 0.3
         source.doubleValue = 0.75

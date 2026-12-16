@@ -58,6 +58,19 @@ struct WidgetDetailTests {
         await tray.mount(collapsed: false)
         try #require(Set(tray.items.map(\.kind)) == [.image, .text])
 
+        for height: CGFloat in [30, 52, 72] {
+            let strip = HostedView(CopyTrayStrip(tray: tray, height: height, tileWidth: 100)
+                .environment(\.accessibilityEnabled, true), width: 145, height: height)
+            defer { strip.close() }
+            let area = try #require(strip.views(NSScrollView.self).first)
+            try await strip.wait(for: "strip controls") {
+                strip.widgetElements().contains { $0.label.hasPrefix("Copy full") }
+            }
+            #expect(area.contentView.frame.height >= 26)
+            #expect((area.documentView?.frame.height ?? 0) <= area.contentView.frame.height)
+            #expect(area.hasHorizontalScroller == (height >= 52))
+        }
+
         for item in tray.items {
             let kind = item.kind.rawValue
             let copy = "Copy full \(kind) to the clipboard"

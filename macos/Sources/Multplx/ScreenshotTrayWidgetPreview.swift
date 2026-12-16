@@ -25,7 +25,7 @@ struct CopyTrayTile: View {
             .accessibilityLabel("Preview saved \(item.kind.rawValue)")
             .accessibilityValue(item.label)
             .help("Preview this \(item.kind.rawValue)")
-            CopyTrayButton(tray: tray, item: item).padding(4)
+            CopyTrayButton(tray: tray, item: item).padding(min(4, max(0, (height - 26) / 2)))
         }
         .buttonStyle(.plain)
     }
@@ -105,17 +105,17 @@ private struct CopyTrayMedia: View {
             switch content {
             case .image(let picture):
                 if preview {
-                    GeometryReader { proxy in
-                        AstraScrollView([.horizontal, .vertical]) {
-                            Image(picture, scale: 1, label: Text(item.label)).resizable().scaledToFit()
-                                .frame(width: proxy.size.width * (zoomed ? 2 : 1),
-                                       height: proxy.size.height * (zoomed ? 2 : 1))
+                    VStack(alignment: .trailing, spacing: 8) {
+                        GeometryReader { proxy in
+                            AstraScrollView([.horizontal, .vertical]) {
+                                Image(picture, scale: 1, label: Text(item.label)).resizable().scaledToFit()
+                                    .frame(width: proxy.size.width * (zoomed ? 2 : 1),
+                                           height: proxy.size.height * (zoomed ? 2 : 1))
+                            }
                         }
-                        .overlay(alignment: .bottomTrailing) {
-                            Button(zoomed ? "Fit" : "Zoom in") { zoomed.toggle() }
-                                .help(zoomed ? "Fit the image to the preview" : "Zoom in on the image")
-                                .accessibilityLabel(zoomed ? "Fit image to preview" : "Zoom in on image")
-                        }
+                        Button(zoomed ? "Fit" : "Zoom in") { zoomed.toggle() }
+                            .help(zoomed ? "Fit the image to the preview" : "Zoom in on the image")
+                            .accessibilityLabel(zoomed ? "Fit image to preview" : "Zoom in on image")
                     }
                 } else {
                     Image(decorative: picture, scale: 1).resizable().scaledToFit()
