@@ -4,9 +4,9 @@ Multplx is a native Mac workspace for coordinating AI agents across projects thr
 Ask the orchestrator to investigate, implement or review work.
 Follow assignments, answer questions and inspect results as the team works.
 
-![Multplx for Mac showing the agent graph and Tasks widget](docs/images/mac-workspace.png)
+![Multplx Home showing 23 agents, the Tasks widget, recent messages and the composer](docs/images/mac-workspace.png)
 
-Home in the read-only sample workspace. The composer is hidden in this sample.
+Four leads coordinate 16 launch checks for Daylight, a sample calendar app.
 
 ## Get started on Mac
 
