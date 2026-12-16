@@ -52,7 +52,7 @@ struct MCPInventory: Decodable, Equatable, Sendable {
 struct MCPServerRow {
     let server: MCPInventory.Server
 
-    // Saved configuration and cached tool names are not evidence of a live session.
+    // The host samples active turns at refresh. Enablement alone says nothing about connectivity.
     var name: String { server.name }
     var tools: [String] { Set(server.tools.filter(MCPDraft.identifier)).sorted() }
     var source: String {
@@ -80,9 +80,19 @@ struct MCPServerRow {
         return Self.status(server.harnesses.first?.status ?? "unknown")
     }
 
+    var emptyToolsHint: String? {
+        guard server.managed, server.codexEnabled == true, tools.isEmpty,
+              let codex = server.harnesses.first(where: { $0.harness == "codex" }) else { return nil }
+        switch codex.status {
+        case "configured": return "Refresh during a Codex turn to see available tools."
+        case "connected": return "No tool names to display."
+        default: return nil
+        }
+    }
+
     static func status(_ raw: String) -> String {
         switch raw {
-        case "connected": "Last confirmed connected"
+        case "connected": "Connected at refresh"
         case "auth_required": "Sign-in required"
         case "not_started": "Not started"
         case "unknown", "unsupported": "Unavailable"

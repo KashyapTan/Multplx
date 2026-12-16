@@ -225,6 +225,13 @@ pub fn execute(
         SaveModels { defaults, expected } => save(&home, defaults, expected)?,
         Skills => skills::list(root, &home, projects)?,
         ImportSkill { path } => skills::import(root, &home, Path::new(path))?,
+        ReviewSkill { skill_id, revision }
+        | EditSkill {
+            skill_id, revision, ..
+        }
+        | RemoveSkill { skill_id, revision } => {
+            skills::manage(root, &home, projects, skill_id, revision, action)?
+        }
         SetSkill { skill_id, enabled } => {
             skills::toggle(root, &home, projects, skill_id, *enabled)?
         }

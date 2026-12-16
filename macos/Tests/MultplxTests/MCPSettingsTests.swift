@@ -24,7 +24,7 @@ private let emptyInventory = #"{"servers":[],"warnings":[]}"#
     #expect(row.tools == ["query", "read"])
     #expect(row.matches("QUERY") && row.matches("Codex"))
     #expect(!row.matches("secret"))
-    #expect(MCPServerRow.status("connected") == "Last confirmed connected")
+    #expect(MCPServerRow.status("connected") == "Connected at refresh")
 }
 
 @Test func mcpSettingsValidateAndSeparateTransportInputs() throws {
@@ -74,6 +74,39 @@ extension ExtensionSettingsTests {
         host.cacheDisplay(in: host.bounds, to: image)
         let data = try #require(image.representation(using: .png, properties: [:]))
         try data.write(to: URL(fileURLWithPath: path).appendingPathComponent(name + ".png"))
+    }
+
+    @Test func mcpToolHintsFollowTheCodexObservationAtRefresh() async throws {
+        func row(_ status: String, _ detail: String, tools: [String] = [],
+                 provider: String = "codex", enabled: Bool? = true) -> MCPServerRow {
+            MCPServerRow(server: .init(name: "team-docs", transport: "http", source: "Multplx",
+                managed: true, revision: "r1", harnesses: [.init(harness: provider, status: status, detail: detail)],
+                tools: tools, codexEnabled: enabled))
+        }
+        let idle = row("configured", "Enabled for a new Codex session. No active connection confirmed.")
+        let connected = "Connected in the active Codex session."
+        let active = row("connected", connected, tools: ["read", "search"])
+        let empty = row("connected", connected, tools: ["sk-secret"])
+        let failed = row("failed", "Unavailable in the active Codex session.")
+        let off = row("configured", "Not enabled for Codex sessions.", enabled: false)
+        let saved = row("configured", "Saved configuration only. No verified runtime connection is available.",
+                        provider: "cursor", enabled: nil)
+        #expect(idle.summary == "Enabled" && idle.emptyToolsHint == "Refresh during a Codex turn to see available tools.")
+        #expect(active.tools == ["read", "search"] && active.emptyToolsHint == nil)
+        #expect(empty.tools.isEmpty && empty.emptyToolsHint == "No tool names to display.")
+        #expect(failed.summary == "Needs attention" && failed.emptyToolsHint == nil)
+        #expect(off.summary == "Off in Codex" && off.emptyToolsHint == nil)
+        #expect(saved.summary == "Configured" && saved.emptyToolsHint == nil)
+        guard ProcessInfo.processInfo.environment["MX_MCP_SCREENSHOTS"] != nil else { return }
+        for (name, sample) in [("idle", idle), ("active", active), ("empty", empty), ("failed", failed),
+                               ("off", off), ("saved", saved)] {
+            let card = MCPServerCard(row: sample, expanded: true, busy: false, toggle: {}, changeCodex: { _ in }, remove: { _ in })
+            let pane = ScrollView { card.buttonStyle(AstraButtonStyle()).astraCard() }.padding(12).astraPanel()
+            let view = HostedView(pane, width: 360, height: 310)
+            defer { view.close() }
+            view.window.appearance = NSAppearance(named: name == "active" ? .darkAqua : .aqua)
+            try await captureMCP("server-" + name, view.host)
+        }
     }
 
     @Test func mcpSettingsClickReviewAndApplyInDisposableHome() async throws {

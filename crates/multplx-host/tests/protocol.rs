@@ -256,6 +256,18 @@ fn settings_require_main_and_validate_paths_and_digest() {
             false,
         ),
         (
+            json!({"kind":"review_skill","skill_id":digest,"revision":digest}),
+            true,
+        ),
+        (
+            json!({"kind":"edit_skill","skill_id":digest,"revision":digest,"instructions":"private draft"}),
+            false,
+        ),
+        (
+            json!({"kind":"remove_skill","skill_id":digest,"revision":digest}),
+            false,
+        ),
+        (
             json!({"kind":"inspect_legacy","path":"/fixture/archive"}),
             true,
         ),
@@ -271,12 +283,16 @@ fn settings_require_main_and_validate_paths_and_digest() {
             panic!()
         };
         assert_eq!(action.is_read(), is_read);
+        assert!(!format!("{action:?}").contains("private draft"));
     }
     for action in [
         json!({"kind":"usage","days":0}),
         json!({"kind":"usage","days":366}),
         json!({"kind":"usage","days":1,"cursor_csv":"relative"}),
         json!({"kind":"import_skill","path":"../not-absolute"}),
+        json!({"kind":"review_skill","skill_id":"../secret","revision":digest}),
+        json!({"kind":"edit_skill","skill_id":digest,"revision":"bad","instructions":"text"}),
+        json!({"kind":"remove_skill","skill_id":digest,"revision":digest,"path":"/other"}),
         json!({"kind":"import_legacy","path":"relative","digest":digest}),
         json!({"kind":"rollback_legacy","digest":"a"}),
         json!({"kind":"legacy_status","digest":"AA".repeat(32)}),

@@ -12,7 +12,7 @@ use crate::filesystem::{atomic_replace, read_bounded_regular};
 
 mod import;
 mod launch;
-pub use import::import;
+pub use import::{import, import_with};
 pub use launch::Projection;
 
 const PROVIDERS: &[&str] = &["claude", "codex", "cursor", "pi"];
@@ -41,6 +41,9 @@ pub struct Skill {
     /// from exactly the file whose metadata the user reviewed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invocation: Option<String>,
+    /// A private host may establish management authority for its own copy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
     #[serde(skip)]
     native_disabled: bool,
 }
@@ -282,6 +285,7 @@ impl Scan {
                 reason,
                 explicit_only,
                 invocation,
+                revision: None,
                 native_disabled: false,
                 native_providers: providers.iter().copied().collect(),
                 providers: if available { PROVIDERS } else { &[] },

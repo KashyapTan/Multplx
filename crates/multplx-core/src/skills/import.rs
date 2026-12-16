@@ -99,6 +99,16 @@ fn open_selection(path: &Path) -> Result<File, String> {
 /// Called under the home settings lock. File selection deliberately imports
 /// only that file, never adjacent files in an unrelated Downloads folder.
 pub fn import(home: &Path, path: &Path) -> Result<(), String> {
+    import_with(home, path, |_, _| Ok(()))
+}
+
+/// The private host records ownership of this exact staged copy before
+/// publication. Never claim a pre-existing destination, even on retry.
+pub fn import_with(
+    home: &Path,
+    path: &Path,
+    prepare: impl FnOnce(&Path, &str) -> Result<(), String>,
+) -> Result<(), String> {
     let config =
         crate::paths::ExistingRoot::open(home.join("config")).map_err(|e| e.to_string())?;
     let input = open_selection(path)?;
@@ -125,7 +135,10 @@ pub fn import(home: &Path, path: &Path) -> Result<(), String> {
     if folder {
         budget.copy(input, &tree, 0)?;
     } else {
-        fs::create_dir(&tree).map_err(|e| e.to_string())?;
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&tree)
+            .map_err(|e| e.to_string())?;
         budget.copy(input, &tree.join("SKILL.md"), 0)?;
     }
     let name = header(&tree.join("SKILL.md"))?.name;
@@ -138,6 +151,7 @@ pub fn import(home: &Path, path: &Path) -> Result<(), String> {
     }
     let directory = openat(CWD, &root, READ | OFlags::DIRECTORY, Mode::empty())
         .map_err(|_| "Unsafe config/skills directory")?;
+    prepare(&tree, &name)?;
     renameat_with(
         CWD,
         &tree,

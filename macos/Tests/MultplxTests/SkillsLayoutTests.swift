@@ -21,6 +21,7 @@ private enum LayoutSample {
         }
         var audit = skill("audit-release", description, source: "custom", explicit: true)
         let digest = String(repeating: "a", count: 64)
+        audit["revision"] = digest
         audit["invocation"] = "skill_\(digest)_\(digest)_audit-release"
         let rows = [
             audit,
@@ -66,13 +67,17 @@ extension ExtensionSettingsTests {
     }
 
     @Test func extensionSettingsLayout() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
         for width in [360, 640, 1020] {
-            let peer = ExtensionSettingsPeer([.catalog(try LayoutSample.skills()), .catalog(try LayoutSample.mcp())])
+            let peer = ExtensionSettingsPeer([.catalog(try LayoutSample.skills()),
+                .catalog(#"{"instructions":"Review changes since the last release.\n\n- Check the build number.\n- Summarize changes in plain language.","max_instruction_bytes":65120}"#),
+                .catalog(try LayoutSample.mcp())])
             let host = await peer.connect()
             let skills = SkillsSettingsModel()
             let servers = MCPSettingsModel()
             let font = Font.system(size: width == 360 ? 19 : 14)
-            let view = HostedView(SkillsSettingsPane(host: host, model: skills)
+            let view = HostedView(SkillsSettingsPane(host: host, model: skills, pasteboard: board)
                 .buttonStyle(AstraButtonStyle()).padding(12).font(font).astraPanel(),
                 width: CGFloat(width), height: 590)
             defer { view.close() }
@@ -83,6 +88,26 @@ extension ExtensionSettingsTests {
             let rect = list.convert(list.bounds, to: view.host)
             try view.click(CGPoint(x: rect.minX + 48, y: rect.minY + 24))
             try await captureLayout(view.host, name: "skills-details-\(width)")
+
+            // Click the actual disclosure controls at each size, including
+            // the compact layout. No events are posted to the desktop.
+            try await Task.sleep(for: .milliseconds(80))
+            try view.click(CGPoint(x: rect.minX + 198, y: rect.minY + 60))
+            try await view.wait(for: "skill editor") {
+                skills.review?.action == .edit && view.views(NSTextView.self).contains { $0.string == skills.draft }
+            }
+            skills.draft += "\n- Check the release notes."
+            try await captureLayout(view.host, name: "skills-edit-\(width)")
+            try view.click(CGPoint(x: 42, y: view.host.bounds.maxY - 28))
+            try await view.wait(for: "cancelled draft") { skills.review == nil && skills.draft.isEmpty }
+            try await Task.sleep(for: .milliseconds(80))
+            try view.click(CGPoint(x: rect.minX + 48, y: rect.minY + 24))
+            try await Task.sleep(for: .milliseconds(80))
+            try view.click(CGPoint(x: rect.minX + 276, y: rect.minY + 60))
+            try await view.wait(for: "removal confirmation") { skills.review?.action == .remove }
+            try await captureLayout(view.host, name: "skills-remove-\(width)")
+            skills.cancel()
+            #expect(await peer.kinds == ["skills", "review_skill"])
 
             let mcp = HostedView(MCPSettingsPane(model: servers, host: host)
                 .buttonStyle(AstraButtonStyle()).padding(12).font(font).astraPanel(),
@@ -99,6 +124,8 @@ extension ExtensionSettingsTests {
 
 extension ExtensionSettingsTests {
     @Test func compactHeadersAndUnboundedDetails() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
         let catalog = try JSONDecoder().decode(SkillCatalog.self, from: Data(LayoutSample.skills().utf8))
         let inventory = try JSONDecoder().decode(MCPInventory.self, from: Data(LayoutSample.mcp().utf8))
         for width in [320, 600, 1000] {
@@ -106,7 +133,7 @@ extension ExtensionSettingsTests {
                 NSHostingView(rootView: content.font(.system(size: 19)).frame(width: CGFloat(width))).fittingSize
             }
             for row in catalog.skills {
-                let skill = SkillSettingsRow(skill: row, checkout: nil, pasteboard: .general, busy: false,
+                let skill = SkillSettingsRow(skill: row, checkout: nil, pasteboard: board, busy: false,
                                              useInChat: {}, setEnabled: { _ in })
                 let size = measure(skill)
                 #expect(skill.rowLabel.contains(row.name))
@@ -115,7 +142,7 @@ extension ExtensionSettingsTests {
                 #expect(skill.rowLabel.contains("Unavailable.") == !row.available)
                 #expect(size.height <= 48)
                 #expect(size.width == CGFloat(width))
-                let expanded = SkillSettingsRow(skill: row, checkout: nil, pasteboard: .general, busy: false,
+                let expanded = SkillSettingsRow(skill: row, checkout: nil, pasteboard: board, busy: false,
                                                 useInChat: {}, setEnabled: { _ in }, expanded: true)
                 #expect(measure(expanded).height > size.height)
             }

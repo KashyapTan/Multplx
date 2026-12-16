@@ -28,7 +28,7 @@ struct MCPServerCard: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: provider.name + " · " + MCPServerRow.status(provider.status))
                         .fontWeight(.medium)
-                    if !provider.detail.isEmpty {
+                    if !provider.detail.isEmpty && !(provider.harness == "codex" && provider.status == "connected") {
                         ExtensionDetailText(text: provider.detail, subject: "details").foregroundStyle(AstraStyle.muted)
                     }
                 }
@@ -39,12 +39,12 @@ struct MCPServerCard: View {
                     VStack(alignment: .leading) { controls }
                 }.disabled(busy)
             }
-            if row.tools.isEmpty {
-                Text("No tool names reported.").foregroundStyle(AstraStyle.muted)
-            } else {
+            if !row.tools.isEmpty {
                 Text("Tools (\(row.tools.count))").fontWeight(.medium)
                 ExtensionDetailText(text: row.tools.joined(separator: "   ·   "), subject: "tool list")
                     .font(.system(.callout, design: .monospaced))
+            } else if let hint = row.emptyToolsHint {
+                Text(verbatim: hint).foregroundStyle(AstraStyle.muted)
             }
         }.font(.callout)
     }
