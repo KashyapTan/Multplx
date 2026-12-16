@@ -392,17 +392,56 @@ struct OrbitSettingsTests {
         #expect(await peer.writes == 0)
     }
 
+    @Test func widgetSettingsStartWithOnlyTasksEnabled() async throws {
+        let (peer, host, _) = try await fixture()
+        let suite = "WidgetDefaults.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let workspace = Workspace(host: host, welcomeDefaults: defaults)
+        let view = HostedView(RuntimeSetup(workspace: workspace, restoreStatusItem: { "" }, section: .widgets,
+                                           displayLimit: CGSize(width: 1174, height: 827)))
+        defer { view.close() }
+        let kinds = WidgetKind.allCases
+        try await view.wait(for: "one switch per widget") { view.views(NSSwitch.self).count == kinds.count }
+        let controls = view.views(NSSwitch.self).sorted {
+            $0.convert($0.bounds, to: view.host).minY < $1.convert($1.bounds, to: view.host).minY
+        }
+        #expect(controls.count == 17)
+        for (kind, control) in zip(kinds, controls) {
+            #expect(control.state == (kind == .tasks ? .on : .off))
+        }
+        #expect(!workspace.companionTools.visible)
+        #expect(await peer.writes == 0)
+    }
+
     @Test func sidebarGitHubOpensOnlyTheCompanion() async throws {
         let (peer, host, _) = try await fixture()
         let workspace = Workspace(host: host)
         let view = HostedView(RuntimeSetup(workspace: workspace, restoreStatusItem: { "" }, section: .graph,
                                            displayLimit: CGSize(width: 1174, height: 827)))
         defer { view.close() }
-        try await view.wait(for: "sidebar") { view.views(NSScrollView.self).count >= 2 }
-        view.window.displayIfNeeded()
-        try view.click(CGPoint(x: 83, y: 303))
+        // The hidden scroll view exposes each navigation control's focus frame beside
+        // its document. Require a one-to-one mapping before using the live order.
+        let sections = SetupSection.navigation
+        let index = try #require(sections.firstIndex(of: .github))
+        func sidebarFrames() -> [CGRect] {
+            let scrolls = view.views(NSScrollView.self)
+            guard scrolls.count >= 2,
+                  let sidebar = scrolls.min(by: { $0.bounds.width < $1.bounds.width }) else { return [] }
+            return sidebar.contentView.subviews
+                .filter { $0 !== sidebar.documentView && !$0.bounds.isEmpty }
+                .map { $0.convert($0.bounds, to: view.host) }
+                .sorted { $0.minY < $1.minY }
+        }
+        try await view.wait(for: "settings sidebar rows") { sidebarFrames().count == sections.count }
+        let frames = sidebarFrames()
+        try #require(frames.count == sections.count)
+        let frame = frames[index]
+        #expect(!workspace.companionTools.visible)
+        try view.click(CGPoint(x: frame.midX, y: frame.midY))
         try await view.wait(for: "GitHub route") { workspace.companionTools.selection == .github }
         #expect(workspace.companionTools.visible)
+        #expect(workspace.sheet?.id == WorkspaceSheet.companion.id)
         #expect(await peer.writes == 0)
     }
 }

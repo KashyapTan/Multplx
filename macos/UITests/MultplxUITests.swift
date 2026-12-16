@@ -319,9 +319,15 @@ final class MultplxUITests: WorkspaceUITestCase {
             XCTAssertEqual(pause.value as? NSNumber, initial)
         }
         button("settings-graph-reset", app).click()
-        XCTAssertFalse(app.buttons["settings-widgets"].exists)
-        let preferences = app.buttons["settings-bell"]
-        XCTAssertTrue(preferences.waitForExistence(timeout: 5))
+        let sheet = app.windows["Multplx"].sheets.firstMatch
+        button("settings-widgets", app).click()
+        for (id, expected) in [("tasks", true), ("dependencies", false)] {
+            let toggle = element("widget-enable-" + id, app)
+            XCTAssertTrue(toggle.existsOrWait(timeout: 5))
+            XCTAssertEqual(try XCTUnwrap(toggle.value as? NSNumber, id).boolValue, expected, id)
+        }
+        let preferences = sheet.buttons["settings-bell"]
+        revealSettingsControl(preferences, in: sheet, paneAnchor: "settings-widgets")
         preferences.click()
         let notifications = app.descendants(matching: .any).matching(identifier: "notification-preference").firstMatch
         XCTAssertTrue(notifications.waitForExistence(timeout: 5))
