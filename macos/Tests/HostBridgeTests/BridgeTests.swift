@@ -127,6 +127,12 @@ private final class Answer<T>: @unchecked Sendable {
         ready.signal()
     }
 
+    var hasReply: Bool {
+        guard ready.wait(timeout: .now()) == .success else { return false }
+        ready.signal()
+        return true
+    }
+
     func wait(_ phase: String = #function, line: Int = #line) throws -> T {
         guard ready.wait(timeout: .now() + 5) == .success, let value else {
             // Only the fixture operation and call site, never request or reply contents.
@@ -341,6 +347,113 @@ extension BridgeTests {
         #expect(throws: (any Error).self) { try ModeLock(mode) }
         let final = try #require(try exchange(thirdPeer, operation, target: reopened.target, cursor: reopened.cursor))
         #expect(try Wire.decode(final, request: false).type == "receipt")
+        _ = try ModeLock(mode)
+    }
+}
+
+extension BridgeTests {
+    enum Shutdown: CaseIterable {
+        case exitFirst, eofFirst, failed, cancelled, malformed
+    }
+
+    // A child can finish before its last frame is decoded, or close stdout
+    // while it is still running. Control those boundaries without sleeps.
+    @Test(.serialized, arguments: Shutdown.allCases)
+    func testShutdownRequiresDrainedOutputAndCleanExit(_ scenario: Shutdown) throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appending(path: UUID().uuidString).resolvingSymlinksInPath()
+        try files.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? files.removeItem(at: root) }
+        let mode = root.appending(path: "Background")
+        let executable = root.appending(path: "peer")
+        let receipt = #"{"v":1,"id":"stop","type":"receipt","status":"saved"}"#
+        let reply = "echo '\(receipt)'"
+        let finish: String
+        switch scenario {
+        case .exitFirst:
+            finish = """
+            echo '{"v":1,"type":"event","owner_id":"owner","cursor":'$$'}'
+            read -r proceed < gate
+            \(reply)
+            """
+        case .eofFirst:
+            finish = """
+            \(reply)
+            exec 1>&-
+            if read -r unexpected; then exit 2; fi
+            echo ready > ready
+            read -r proceed < gate
+            """
+        case .failed: finish = "\(reply)\nexit 3"
+        case .cancelled: finish = "\(reply)\nkill -TERM $$"
+        case .malformed: finish = #"echo '{"v":1,"type":"receipt"}'"#
+        }
+        let script = """
+        #!/bin/sh
+        set -eu
+        read -r hello
+        echo '{"v":1,"id":"hello","type":"snapshot","snapshot":{"owner_id":"owner"}}'
+        read -r shutdown
+        \(finish)
+        """
+        try script.write(to: executable, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        func fifo(_ name: String) throws -> FileHandle {
+            let path = root.appending(path: name).path
+            try #require(mkfifo(path, 0o600) == 0)
+            let fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC)
+            try #require(fd >= 0)
+            return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        }
+        let gate = try fifo("gate")
+        let ready = try fifo("ready")
+        let pid = Answer<pid_t>()
+        let drain = DispatchSemaphore(value: 0)
+        let lost = Answer<Bool>()
+        let relay = HostRelay(launch: {
+            HostLaunch(executable: executable, home: root, lease: try ModeLock(mode))
+        }, changed: { _, cursor in
+            pid.send(pid_t(cursor))
+            if drain.wait(timeout: .now() + 5) != .success { Issue.record("Output gate was never released") }
+        }, lost: { lost.send(true) })
+        let hello = Answer<Data?>()
+        relay.exchange(Data(#"{"v":1,"id":"hello","op":"hello"}"#.utf8)) { hello.send($0) }
+        try #require(try hello.wait() != nil)
+        let stopped = Answer<Data?>()
+        relay.exchange(Data(#"{"v":1,"id":"stop","op":"quit_for_update","target":{"owner_id":"owner"}}"#.utf8)) {
+            stopped.send($0)
+        }
+        let clean = scenario == .exitFirst || scenario == .eofFirst
+        if clean {
+            defer {
+                // Release both gates even when an observation fails.
+                try? gate.write(contentsOf: Data("release\n".utf8))
+                drain.signal()
+            }
+            if scenario == .exitFirst {
+                let exit = DispatchSource.makeProcessSource(identifier: try pid.wait(), eventMask: .exit, queue: .global())
+                let registered = Answer<Bool>()
+                let exited = Answer<Bool>()
+                exit.setRegistrationHandler { registered.send(true) }
+                exit.setEventHandler { exited.send(true) }
+                exit.activate()
+                defer { exit.cancel() }
+                try #require(try registered.wait())
+                try gate.write(contentsOf: Data("exit\n".utf8))
+                try #require(try exited.wait())
+            } else {
+                var descriptor = pollfd(fd: ready.fileDescriptor, events: Int16(POLLIN), revents: 0)
+                try #require(poll(&descriptor, 1, 5000) == 1)
+            }
+            #expect(!stopped.hasReply)
+            #expect(throws: BridgeFailure.self) { try ModeLock(mode) }
+        }
+        if clean {
+            #expect(try stopped.wait() == Data(receipt.utf8))
+        } else {
+            #expect(try stopped.wait() == nil)
+            #expect(try lost.wait())
+        }
         _ = try ModeLock(mode)
     }
 }
