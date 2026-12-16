@@ -111,7 +111,7 @@ PYTHON""")
     if full or touched("macos/"):
         add("swift-lint", "./macos/lint.sh", skip="" if mac else "macOS with Xcode required")
         if not args.disposable_mac:
-            add("swift-build", f"swift build --package-path macos --jobs {count} --force-resolved-versions --build-tests",
+            add("swift-build", f"./macos/test.sh --build-tests --jobs {count} --force-resolved-versions",
                 skip="" if mac else "macOS with Xcode required")
     rust = full or touched("crates/", "Cargo.", "rust-toolchain", ".github/", "ci/rust")
     changed_tests = {p for p in names or () if p.startswith("tests/") and p.endswith(".test.sh")}

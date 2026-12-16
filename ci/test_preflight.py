@@ -41,6 +41,41 @@ class PlanTests(unittest.TestCase):
                 self.assertNotRegex(stage["command"], r"macos/(build|test-bundle|test-ui)\.sh|--install|publish\.sh")
             self.assertEqual(0, subprocess.call(["/bin/bash", "-n", "-c", stage["command"]]), name)
 
+    def test_swift_build_uses_selected_testing_framework_without_running_tests(self):
+        command = plan("fast", {"macos/Package.swift"})["swift-build"]["command"]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            developer = root / "Command Line Tools"
+            frameworks = developer / "Library/Developer/Frameworks"
+            for tool, body in [("xcode-select", 'echo "$DEVELOPER_DIR"'), ("swift", 'printf "%s\\n" "$@"')]:
+                (root / tool).write_text("#!/bin/bash\n" + body + "\n")
+                (root / tool).chmod(0o755)
+            env = dict(DEVELOPER_DIR=str(developer), PATH=f"{root}:/usr/bin:/bin")
+
+            def arguments(cmd):
+                return subprocess.check_output(["/bin/bash", "-c", cmd], cwd=api["ROOT"], env=env, text=True).splitlines()
+
+            xcode = arguments(command)
+            self.assertEqual(xcode[0], "build")
+            self.assertIn("--build-tests", xcode)
+            self.assertIn("--force-resolved-versions", xcode)
+            self.assertEqual(xcode[xcode.index("--jobs") + 1], "1")
+            self.assertNotIn("-F", xcode)
+            (frameworks / "Testing.framework").mkdir(parents=True)
+            build = arguments(command)
+            self.assertEqual(build[0], "build")
+            self.assertIn("--build-tests", build)
+            self.assertNotIn("--no-parallel", build)
+            self.assertIn("--disable-xctest", build)
+            self.assertIn("--enable-swift-testing", build)
+            self.assertEqual(build.count(str(frameworks)), 3)
+            self.assertIn(str(frameworks / "../usr/lib"), build)
+            execute = arguments("./macos/test.sh --skip-build list")
+            self.assertEqual(execute[0], "test")
+            self.assertIn("--no-parallel", execute)
+            self.assertEqual(execute.count(str(frameworks)), 3)
+            self.assertEqual(execute[-2:], ["--skip-build", "list"])
+
     def test_host_log_and_marker_are_independent(self):
         marker = "MX_HOST_E2E ok"
         for stdout, stderr, host_exit, expected in [
