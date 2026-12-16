@@ -69,45 +69,99 @@ extension ExtensionSettingsTests {
     @Test func extensionSettingsLayout() async throws {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
-        for width in [360, 640, 1020] {
-            let peer = ExtensionSettingsPeer([.catalog(try LayoutSample.skills()),
-                .catalog(#"{"instructions":"Review changes since the last release.\n\n- Check the build number.\n- Summarize changes in plain language.","max_instruction_bytes":65120}"#),
-                .catalog(try LayoutSample.mcp())])
+        for width in [340, 360, 640, 1020] {
+            // The narrow case wraps the action buttons and exercises a save.
+            // Keep the existing cancellation checks at the other sizes.
+            let save = width == 340
+            let catalog = try LayoutSample.skills()
+            var replies: [ExtensionSettingsPeer.Response] = [.catalog(catalog),
+                .catalog(#"{"instructions":"Review changes since the last release.\n\n- Check the build number.\n- Summarize changes in plain language.","max_instruction_bytes":65120}"#)]
+            if save { replies += [.saved, .catalog(catalog)] }
+            let peer = ExtensionSettingsPeer(replies + [.catalog(try LayoutSample.mcp())])
             let host = await peer.connect()
             let skills = SkillsSettingsModel()
             let servers = MCPSettingsModel()
-            let font = Font.system(size: width == 360 ? 19 : 14)
+            let font = Font.system(size: width <= 360 ? 19 : 14)
             let view = HostedView(SkillsSettingsPane(host: host, model: skills, pasteboard: board)
+                .environment(\.accessibilityEnabled, true)
                 .buttonStyle(AstraButtonStyle()).padding(12).font(font).astraPanel(),
                 width: CGFloat(width), height: 590)
             defer { view.close() }
             view.window.appearance = NSAppearance(named: width == 640 ? .darkAqua : .aqua)
             try await view.wait(for: "skill catalog") { skills.visible.count == 7 }
             try await captureLayout(view.host, name: "skills-\(width)")
-            let list = try #require(view.views(NSScrollView.self).first)
-            let rect = list.convert(list.bounds, to: view.host)
-            try view.click(CGPoint(x: rect.minX + 48, y: rect.minY + 24))
-            try await captureLayout(view.host, name: "skills-details-\(width)")
-
-            // Click the actual disclosure controls at each size, including
-            // the compact layout. No events are posted to the desktop.
-            try await Task.sleep(for: .milliseconds(80))
-            try view.click(CGPoint(x: rect.minX + 198, y: rect.minY + 60))
-            try await view.wait(for: "skill editor") {
-                skills.review?.action == .edit && view.views(NSTextView.self).contains { $0.string == skills.draft }
+            // SwiftUI's scroll view may not enumerate its lazy children. Hit
+            // test within this host only, at intervals smaller than a button.
+            func button(_ id: String) -> AnyObject? {
+                view.host.layoutSubtreeIfNeeded()
+                let bounds = view.host.bounds
+                for y in stride(from: bounds.minY + 12, to: bounds.maxY, by: 24) {
+                    for x in stride(from: bounds.minX + 12, to: bounds.maxX, by: 24) {
+                        let point = view.host.convert(CGPoint(x: x, y: y), to: nil)
+                        let item = view.host.accessibilityHitTest(view.window.convertPoint(toScreen: point)) as AnyObject
+                        if item.accessibilityRole?() == .button && item.accessibilityIdentifier?() == id { return item }
+                    }
+                }
+                return nil
             }
-            skills.draft += "\n- Check the release notes."
+            func press(_ id: String, accessible: Bool = false) async throws {
+                try await view.wait(for: "\(width) pt · \(id) · review \(String(describing: skills.review?.action))") {
+                    button(id)?.isAccessibilityEnabled?() == true
+                }
+                let control = try #require(button(id))
+                let frame = try #require(control.accessibilityFrame?())
+                let rect = view.host.convert(view.window.convertFromScreen(frame), from: nil)
+                let center = CGPoint(x: rect.midX, y: rect.midY)
+                try #require(!rect.isEmpty && view.host.bounds.contains(center), "\(width) pt · \(id) · \(rect)")
+                if accessible {
+                    try #require(control.accessibilityPerformPress?() == true)
+                } else {
+                    try view.click(center)
+                }
+            }
+
+            let skill = try #require(skills.visible.first { $0.name == "audit-release" })
+            let row = "skills-row-" + skill.controlID
+            let edit = "skills-edit-" + skill.controlID
+            let remove = "skills-remove-" + skill.controlID
+            try await press(row)
+            try await view.wait(for: "\(width) pt · \(edit)") { button(edit) != nil }
+            try await captureLayout(view.host, name: "skills-details-\(width)")
+            try await press(edit)
+            try await view.wait(for: "\(width) pt · \(edit) · edit review") { skills.review?.action == .edit }
+            try await view.wait(for: "\(width) pt · \(edit) · editor text") {
+                view.views(NSTextView.self).contains { $0.string == skills.draft }
+            }
+            let original = skills.draft
+            skills.draft = ""
+            try await view.wait(for: "\(width) pt · skills-save · blank instructions") {
+                view.views(NSTextView.self).contains { !$0.isFieldEditor && $0.string.isEmpty }
+                    && button("skills-save")?.isAccessibilityEnabled?() == false
+            }
+            let corrected = original + "\n- Check the release notes."
+            skills.draft = corrected
+            try await view.wait(for: "\(width) pt · skills-save · corrected instructions") {
+                view.views(NSTextView.self).contains { $0.string == corrected }
+                    && button("skills-save")?.isAccessibilityEnabled?() == true
+            }
             try await captureLayout(view.host, name: "skills-edit-\(width)")
-            try view.click(CGPoint(x: 42, y: view.host.bounds.maxY - 28))
-            try await view.wait(for: "cancelled draft") { skills.review == nil && skills.draft.isEmpty }
-            try await Task.sleep(for: .milliseconds(80))
-            try view.click(CGPoint(x: rect.minX + 48, y: rect.minY + 24))
-            try await Task.sleep(for: .milliseconds(80))
-            try view.click(CGPoint(x: rect.minX + 276, y: rect.minY + 60))
-            try await view.wait(for: "removal confirmation") { skills.review?.action == .remove }
+            try await press(save ? "skills-save" : "skills-cancel")
+            try await view.wait(for: "\(width) pt · closed editor") {
+                !skills.busy && skills.review == nil && skills.draft.isEmpty
+            }
+            if save {
+                let requests = await peer.calls
+                let change = try extensionAction(try #require(requests.dropFirst(2).first))
+                #expect(change["instructions"] as? String == corrected)
+            }
+            try await press(row)
+            try await press(remove)
+            try await view.wait(for: "\(width) pt · \(remove) · removal confirmation") { skills.review?.action == .remove }
             try await captureLayout(view.host, name: "skills-remove-\(width)")
-            skills.cancel()
-            #expect(await peer.kinds == ["skills", "review_skill"])
+            try await press("skills-cancel", accessible: true)
+            try await view.wait(for: "\(width) pt · cancelled removal") { skills.review == nil }
+            let expected = ["skills", "review_skill"] + (save ? ["edit_skill", "skills"] : [])
+            #expect(await peer.kinds == expected)
 
             let mcp = HostedView(MCPSettingsPane(model: servers, host: host)
                 .buttonStyle(AstraButtonStyle()).padding(12).font(font).astraPanel(),
