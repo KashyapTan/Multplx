@@ -83,7 +83,7 @@ struct ArtifactList: View {
             }
             TaskSearchField(prompt: "Search artifacts", text: $search, id: "artifact-search")
             Text(project).font(.system(size: 12, weight: .medium)).lineLimit(1).foregroundStyle(AstraStyle.muted)
-            ScrollView {
+            AstraScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if let result, result.query.filter == query.filter {
                         if result.files.isEmpty {
@@ -151,7 +151,7 @@ struct ArtifactReader: View {
                         .accessibilityLabel("Static HTML preview")
                 case .text(let text):
                     let markdown = !source && canRenderMarkdown(text)
-                    ScrollView {
+                    AstraScrollView {
                         Group {
                             if markdown {
                                 ChatMarkdown(source: text, size: 16)

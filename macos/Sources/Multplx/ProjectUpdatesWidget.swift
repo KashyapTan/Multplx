@@ -60,7 +60,7 @@ extension NativeEvent {
             WidgetRecordSummary(value: history.incomplete ? "Partial" : String(count),
                                 label: history.incomplete ? "History incomplete" : label, stale: false)
         } else {
-            ScrollView {
+            AstraScrollView {
                 LazyVStack(alignment: .leading, spacing: 7) {
                     if count == 0 && !history.incomplete {
                         Text("No new updates").foregroundStyle(.secondary)
@@ -172,7 +172,7 @@ extension NativeEvent {
             }
             if let current = feed.rows.first(where: { $0.id == event.id && $0.origin == event.origin }),
                let state = workspace.host.snapshot, feed.isCurrent {
-                ScrollView {
+                AstraScrollView {
                     VStack(alignment: .leading, spacing: 9) {
                         Text(verbatim: current.projectUpdateLabel).fontWeight(.medium)
                         Text(verbatim: current.author(in: state)).foregroundStyle(.secondary)

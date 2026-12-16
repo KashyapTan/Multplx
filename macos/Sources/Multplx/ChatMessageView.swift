@@ -175,7 +175,7 @@ struct ChatMessageView<Actions: View>: View {
         if compact {
             ViewThatFits(in: .vertical) {
                 text
-                ScrollView { text }.scrollBounceBehavior(.basedOnSize)
+                AstraScrollView { text }.scrollBounceBehavior(.basedOnSize)
             }
             .frame(maxHeight: 96)
         } else {
@@ -281,7 +281,7 @@ struct ChatMessageDetails<Actions: View>: View {
             }
             if copyFailed {
                 Text("Copy failed. Select the original text below.").foregroundStyle(.orange)
-                ScrollView { Text(verbatim: group.copyText).textSelection(.enabled) }.frame(height: 72)
+                AstraScrollView { Text(verbatim: group.copyText).textSelection(.enabled) }.frame(height: 72)
             }
         }
         .font(.system(size: 12))

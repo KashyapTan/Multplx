@@ -25,7 +25,7 @@ struct TaskDetail: View {
         let blocker = scopedAgent.flatMap { agent in
             reports.flatMap { TaskBlockerReport.current($0, for: agent) }
         }
-        ScrollView {
+        AstraScrollView {
             LazyVStack(alignment: .leading, spacing: 20) {
                 header
                 ForEach(attention) { notice($0) }
@@ -262,7 +262,7 @@ struct ReplySheet: View {
             Text("Answer in conversation").font(.system(size: 18, weight: .semibold))
             Text(item.title).font(.callout).foregroundStyle(AstraStyle.muted).lineLimit(2)
             Divider()
-            ScrollView {
+            AstraScrollView {
                 Text(verbatim: item.text).textSelection(.enabled).lineSpacing(5)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)

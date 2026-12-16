@@ -33,7 +33,7 @@ import SwiftUI
         } else {
             let scope = DecisionHistoryWidgetFeed.Scope(live, projectID: projectID)
             let read = Read(scope: scope, request: request)
-            ScrollView {
+            AstraScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
                     if projectID != nil || !context.compact { filter(live) }
                     if let scope, let live {
@@ -149,7 +149,7 @@ import SwiftUI
                 Spacer()
                 Button("Close", action: close).accessibilityLabel("Close decision history")
             }
-            ScrollView {
+            AstraScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     if !host.isReady || DecisionHistoryWidgetFeed.Scope(host.snapshot, projectID: scope.projectID) != scope {
                         Text("Earlier snapshot. Reopen the decision for the latest status.").foregroundStyle(.orange)

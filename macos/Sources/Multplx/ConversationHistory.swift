@@ -41,12 +41,12 @@ struct ConversationHistory: View {
                         }
                         .tag(agent.id)
                         .accessibilityIdentifier("history-row-" + agent.id)
-                    }
+                    }.astraScrollbars()
                 }
                 .frame(minWidth: 200, idealWidth: 230, maxWidth: 340)
                 if let current {
                     VStack(alignment: .leading) {
-                        ScrollView {
+                        AstraScrollView {
                             VStack(alignment: .leading, spacing: 18) {
                                 if current.historyTruncated { EarlierMessagesNotice() }
                                 if let reason = current.reason {

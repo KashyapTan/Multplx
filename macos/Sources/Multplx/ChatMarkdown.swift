@@ -107,7 +107,7 @@ struct ChatMarkdown: View, Equatable {
         case .table:
             ViewThatFits(in: .horizontal) {
                 table(block)
-                ScrollView(.horizontal) { table(block) }
+                AstraScrollView(.horizontal) { table(block) }
             }
             .padding(.vertical, 5)
         case .prose:

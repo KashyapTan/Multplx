@@ -15,7 +15,7 @@ struct CompanionGitHubView: View {
     }
 
     var body: some View {
-        ScrollView {
+        AstraScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Label("GitHub", systemImage: "arrow.triangle.pull").font(.headline)
                 account

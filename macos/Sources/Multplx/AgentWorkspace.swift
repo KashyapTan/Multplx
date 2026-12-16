@@ -56,7 +56,7 @@ struct AgentWorkspace<Details: View>: View {
             if !inspecting && tab == .transcript {
                 transcript
             } else {
-                ScrollView {
+                AstraScrollView {
                     LazyVStack(alignment: .leading, spacing: 18) {
                         if inspecting {
                             details()
@@ -178,7 +178,7 @@ struct AgentWorkspace<Details: View>: View {
                                    resumeVisit: resumeVisit, connections: scope.node.isRoot && canControl ? workspace.providerConnections : nil)
         } else {
             // Never join a stale selection to the successor's live prompts.
-            ScrollView {
+            AstraScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     if agent.historyTruncated { EarlierMessagesNotice() }
                     ChatMessageRows(messages: ChatTranscript.rows(for: agent), assistant: scope.node.title)

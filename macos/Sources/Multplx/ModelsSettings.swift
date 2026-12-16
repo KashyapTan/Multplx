@@ -69,7 +69,7 @@ struct ModelsPane: View {
                 .help("Check installed providers, connection status and saved models")
                 .accessibilityIdentifier("models-refresh")
             }
-            ScrollView {
+            AstraScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     heading("Providers")
                     VStack(spacing: 0) {

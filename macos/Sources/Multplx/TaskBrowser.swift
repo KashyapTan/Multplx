@@ -210,7 +210,7 @@ struct TaskBrowser: View {
                 }
             }.padding(.horizontal, 15)
             ScrollViewReader { reader in
-                ScrollView {
+                AstraScrollView {
                     LazyVStack(alignment: .leading, spacing: 1) {
                         group("Needs you", sections.urgent, current)
                         group("In progress", sections.active, current)

@@ -17,7 +17,7 @@ struct OrbitInboxDetail: View {
         let available = displayed != nil && event.target == selection.event.target
             && workspace.host.hasLiveSnapshot && feed.problem == nil
         let source = event.source(in: workspace.host.snapshot)
-        ScrollView {
+        AstraScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 HStack {
                     Text(verbatim: source?.name ?? event.origin.taskID).font(.headline)

@@ -21,7 +21,7 @@ import SwiftUI
                     .lineLimit(1).accessibilityLabel("\(points.count) saved positions. Last visited \(latest.0.name)")
                     .help(Text(verbatim: "\(points.count) saved positions. Last visited \(label(latest.0, in: state))"))
             } else {
-                ScrollView {
+                AstraScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         if context.stale { Text("Reconnect to return").foregroundStyle(.secondary) }
                         if let problem { Text(problem).foregroundStyle(.orange) }

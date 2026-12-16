@@ -104,7 +104,7 @@ private struct GraphTextInput: View {
     let placeholder: String
 
     var body: some View {
-        TextEditor(text: $text)
+        TextEditor(text: $text).astraScrollbars()
             .font(.system(size: 12))
             .scrollContentBackground(.hidden)
             .padding(5)

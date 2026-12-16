@@ -16,6 +16,8 @@ struct PortfolioSnapshot: Sendable {
     let domains: [PortfolioDomain]
     let nativeChildren: [PortfolioNativeChild]
     var orbitIndices: [String: Int]? = nil
+    /// Native graph membership, independent of the task browser's completion filter.
+    var currentGraphAgents: Set<String>?
 }
 
 struct PortfolioFreshness: Sendable {

@@ -68,7 +68,7 @@ struct OrbitGallery: View {
     }
 
     private var grid: some View {
-        ScrollView {
+        AstraScrollView {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 6)) {
                 ForEach(OrbitCatalog.names.indices, id: \.self) { index in
                     Button {

@@ -101,7 +101,7 @@ struct AgentTeamStopButton: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Stop these active turns?").font(.headline)
                 Text("Only the listed turns will receive a stop request. Their queues will pause. Other agents, saved work and open questions remain separate.")
-                ScrollView {
+                AstraScrollView {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(team.members) { member in
                             Text(verbatim: "\(member.name) · \(member.id)").fontWeight(.medium)

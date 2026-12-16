@@ -132,7 +132,7 @@ struct DraftsQueuesRow: Identifiable {
                 WidgetRecordSummary(value: short, label: title, stale: context.stale)
             }
         } else {
-            ScrollView {
+            AstraScrollView {
                 LazyVStack(alignment: .leading, spacing: context.compact ? 6 : 9) {
                     if context.stale { Text("Last known counts").foregroundStyle(.secondary) }
                     if let problem { Text(problem).foregroundStyle(.orange) }

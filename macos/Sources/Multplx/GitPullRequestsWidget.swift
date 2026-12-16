@@ -42,7 +42,7 @@ import SwiftUI
                 Text(agent?.target.taskID == "main" && observation == nil ? "Main" : summary).lineLimit(1)
             }.accessibilityLabel(summary)
         } else {
-            ScrollView {
+            AstraScrollView {
                 VStack(alignment: .leading, spacing: context.compact ? 6 : 10) {
                     header
                     if context.stale || !host.isReady {

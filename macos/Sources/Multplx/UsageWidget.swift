@@ -39,7 +39,7 @@ import SwiftUI
                     Text(reading.compactSummary).lineLimit(1)
                 }.accessibilityLabel(reading.spokenSummary)
             } else {
-                ScrollView {
+                AstraScrollView {
                     let agent = reading.conversation
                     VStack(alignment: .leading, spacing: context.compact ? 7 : 12) {
                         if !reading.conversations.isEmpty, context.size.width >= 170 {

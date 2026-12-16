@@ -48,7 +48,7 @@ struct ProjectSettings: View {
                         .accessibilityIdentifier("projects-search")
                     Text("\(catalog.projects.count) registered").foregroundStyle(AstraStyle.muted)
                 }.padding(10).astraCard(radius: 9)
-                ScrollView {
+                AstraScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         let projects = model.visibleProjects
                         if projects.isEmpty {
@@ -112,7 +112,7 @@ struct ProjectSettings: View {
     }
 
     @ViewBuilder private var groupList: some View {
-        ScrollView(.horizontal) {
+        AstraScrollView(.horizontal) {
             HStack(spacing: 4) {
                 AstraSegment(title: "All projects", selected: model.selection == nil) { model.selection = nil }
                 ForEach(model.groups) { group in

@@ -79,7 +79,7 @@ private struct CalendarWidgetContent: View {
     var body: some View {
         let revision = model.revision
         let day = CalendarWidgetQuery.day(containing: date ?? .now)
-        ScrollView {
+        AstraScrollView {
             VStack(alignment: .leading, spacing: 8) {
                 if model.status == .fullAccess, let day {
                     if model.mode == .calendars {

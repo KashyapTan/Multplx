@@ -17,7 +17,7 @@ import SwiftUI
                     .help("Questions, \(count)")
                     .accessibilityLabel("Questions, \(count)")
             } else {
-                ScrollView {
+                AstraScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         if stale {
                             Text("Updating questions…").foregroundStyle(.secondary)
@@ -105,7 +105,7 @@ import SwiftUI
                 Spacer()
                 Button("Close", action: close).accessibilityLabel("Close questions")
             }
-            ScrollView {
+            AstraScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if !controller.isReady || workspace.store.isStale {
                         Text("Waiting for the latest questions.").foregroundStyle(.secondary)

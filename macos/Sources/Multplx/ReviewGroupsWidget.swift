@@ -20,7 +20,7 @@ import SwiftUI
             } else if offline {
                 Text("Reconnect to check results.").foregroundStyle(.secondary)
             } else {
-                ScrollView {
+                AstraScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         if store.groups.isEmpty {
                             Text("Choose tasks to compare. Get one alert when all results arrive.")
@@ -109,7 +109,7 @@ import SwiftUI
                 Spacer()
                 Button("Close", action: close)
             }
-            ScrollView {
+            AstraScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if store.storageKey != key || !store.isEnabled || workspace.store.isStale {
                         Text("Reconnect to the original workspace.")

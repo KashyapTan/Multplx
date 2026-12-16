@@ -217,7 +217,7 @@ struct RuntimeSetup: View {
     }
 
     private func options(@ViewBuilder content: () -> some View) -> some View {
-        ScrollView {
+        AstraScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text(section.rawValue)
                     .font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
@@ -240,7 +240,7 @@ struct RuntimeSetup: View {
 
     private func navigation(compact: Bool) -> some View {
         ScrollViewReader { proxy in
-            ScrollView {
+            AstraScrollView {
                 VStack(spacing: 2) {
                     ForEach(Array(SetupSection.navigation.enumerated()), id: \.element) { index, item in
                         if item == .tasks || item == .models || item == .preferences {

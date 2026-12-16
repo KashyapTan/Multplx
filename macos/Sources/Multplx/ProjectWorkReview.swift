@@ -128,7 +128,7 @@ private struct ProjectWorkSheet: View {
                             .foregroundStyle(AstraStyle.muted)
                     }
                     if work.truncated { Text("Only part of the diff fits here. Reveal the folder to inspect the full changes.") }
-                    ScrollView([.horizontal, .vertical]) {
+                    AstraScrollView([.horizontal, .vertical]) {
                         Text(verbatim: work.summary).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                             .fixedSize().padding(12)
                     }.frame(maxWidth: .infinity, maxHeight: .infinity).astraCard()

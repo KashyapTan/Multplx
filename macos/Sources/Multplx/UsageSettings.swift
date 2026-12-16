@@ -81,7 +81,7 @@ private struct UsageHistory: View {
                     ? "Refresh local history and check limits for the connected Codex account" : "Refresh local history")
                 .disabled(refreshing || cursorCSV != nil || connections.refreshingUsage != nil)
             }
-            ScrollView {
+            AstraScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if refreshing {
                         HStack {

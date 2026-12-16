@@ -526,7 +526,7 @@ struct WorkspaceView: View {
 
     private func welcome(_ homeID: String) -> some View {
         GeometryReader { bounds in
-            ScrollView {
+            AstraScrollView {
                 ProviderSetupView(connections: workspace.providerConnections,
                                   onSkip: { workspace.finishWelcome(homeID: homeID) },
                                   onReady: { workspace.finishWelcome(homeID: homeID) })
@@ -595,7 +595,9 @@ struct OrbitHeader: View {
     }
 
     static func agentCount(_ snapshot: PortfolioSnapshot) -> String {
-        let delegated = snapshot.tasks.count + snapshot.nativeChildren.count
+        let delegated = snapshot.currentGraphAgents?.count ?? GraphModel(snapshot).nodes.count {
+            !$0.isRoot && !$0.isHistorical
+        }
         return delegated == 1 ? "1 agent" : "\(delegated) agents"
     }
 
@@ -604,6 +606,10 @@ struct OrbitHeader: View {
             // Native menus reinterpret template images as untinted menu art.
             AstraIcon("workflow", size: 14)
             Menu(Self.agentCount(snapshot)) {
+                if let current = snapshot.currentGraphAgents?.count, current < snapshot.tasks.count {
+                    Text("\(current) current · \(snapshot.tasks.count - current) previous")
+                    Divider()
+                }
                 Button("Orchestrator", action: workspace.showPrimaryChat)
                 Button("Tasks", action: workspace.showTasks)
                 if !workspace.demo {

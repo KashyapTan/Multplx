@@ -88,7 +88,7 @@ struct PerformanceWidgetContent: View {
     }
 
     var body: some View {
-        ScrollView {
+        AstraScrollView {
             VStack(alignment: .leading, spacing: detail ? 10 : 6) {
                 Group {
                     if size.width >= 124 {

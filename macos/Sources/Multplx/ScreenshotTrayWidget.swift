@@ -92,13 +92,7 @@ private struct CopyTrayPanel: View {
                 if tray.items.isEmpty {
                     Text("Paste text or images").foregroundStyle(.secondary).lineLimit(2)
                 } else {
-                    ScrollView(.horizontal) {
-                        LazyHStack(spacing: 6) {
-                            ForEach(tray.items) { item in
-                                tile(item).frame(width: max(78, layout.tileHeight * 1.45))
-                            }
-                        }
-                    }
+                    CopyTrayStrip(tray: tray, height: context.size.height, tileWidth: max(78, layout.tileHeight * 1.45))
                 }
             }
         } else {
@@ -120,7 +114,7 @@ private struct CopyTrayPanel: View {
                     .font(.callout).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 } else {
-                    ScrollView {
+                    AstraScrollView {
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 1), spacing: 8),
                                                  count: layout.columns), spacing: 8) {
                             ForEach(tray.items) { tile($0) }
@@ -151,6 +145,33 @@ private struct CopyTrayPanel: View {
 
     private func tile(_ item: TrayEntry) -> some View {
         CopyTrayTile(tray: tray, item: item, height: layout.tileHeight)
+    }
+}
+
+struct CopyTrayStrip: View {
+    let tray: CopyTray
+    let height: CGFloat
+    let tileWidth: CGFloat
+
+    var body: some View {
+        // Below this height an indicator would clip the Copy button.
+        if height < 52 {
+            ScrollView(.horizontal, showsIndicators: false) { tiles }
+        } else {
+            AstraScrollView(.horizontal) { tiles }
+        }
+    }
+
+    private var tiles: some View {
+        LazyHStack(spacing: 6) {
+            ForEach(tray.items) { item in
+                // Measure inside the clip view, after AppKit has tiled the bar.
+                GeometryReader { viewport in
+                    CopyTrayTile(tray: tray, item: item, height: viewport.size.height)
+                }
+                .frame(width: tileWidth)
+            }
+        }
     }
 }
 

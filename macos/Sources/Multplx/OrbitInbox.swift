@@ -165,7 +165,7 @@ struct OrbitInbox: View {
             .accessibilityIdentifier("orbit-inbox-category")
         }
         ScrollViewReader { proxy in
-            ScrollView {
+            AstraScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(requests) { request in
                         ModelRequestButton(request: request, controller: workspace.chat)

@@ -46,8 +46,8 @@ struct OrbitGraph: View {
                     focus: focus, resetSequence: resetSequence, open: onOpen)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay(alignment: .top) {
-                if let scope = filters.scope, let node = model.byID[scope] {
-                    Button { filters.scope = nil } label: {
+                if let id = filters.scope ?? filters.revealed, let node = model.byID[id] {
+                    Button { filters.clearFocus() } label: {
                         Label(node.title, systemImage: "xmark.circle").lineLimit(1)
                     }
                     .help("Show full graph")
@@ -57,12 +57,14 @@ struct OrbitGraph: View {
             .popover(isPresented: $findAgent, attachmentAnchor: .point(.top), arrowEdge: .top) {
                 OrbitFinder(model: model, filters: $filters, presented: $findAgent, open: onOpen)
             }
-            .onChange(of: resetSequence) { filters.scope = nil }
+            .onChange(of: resetSequence) { filters.clearFocus() }
             .onChange(of: snapshot.revision) {
-                if let scope = filters.scope, model.byID[scope] == nil { filters.scope = nil }
+                filters.reconcile(model)
             }
             .onChange(of: focus, initial: true) {
-                if let focus, scene.indices[focus.nodeID] == nil { filters = OrbitFilters() }
+                if let focus, scene.indices[focus.nodeID] == nil {
+                    filters.reveal(focus.nodeID, in: model)
+                }
             }
     }
 }
@@ -95,9 +97,43 @@ private struct OrbitCanvas: NSViewRepresentable {
 }
 
 struct OrbitFilters {
-    var includeHistory = true
+    var includeHistory = false
     var collapsed: Set<String> = []
     var scope: String?
+    var revealed: String?
+
+    mutating func clearFocus() {
+        scope = nil
+        revealed = nil
+    }
+
+    mutating func reconcile(_ model: GraphModel) {
+        if let revealed, model.byID[revealed]?.isHistorical != true { self.revealed = nil }
+        if let scope, model.byID[scope] == nil ||
+            (!includeHistory && model.byID[scope]?.isHistorical == true && scope != revealed) {
+            self.scope = nil
+        }
+    }
+
+    /// Centering an earlier conversation should not restore unrelated history
+    /// or reopen collapsed branches outside the requested path.
+    mutating func reveal(_ id: String, in model: GraphModel) {
+        clearFocus()
+        guard let node = model.byID[id] else { return }
+        if node.isHistorical && !includeHistory { revealed = id }
+        var visited = Set<String>()
+        var parent = node.parentID
+        while let next = parent, visited.insert(next).inserted {
+            collapsed.remove(next)
+            parent = model.byID[next]?.parentID
+        }
+    }
+
+    mutating func focusBranch(_ node: GraphNode, in model: GraphModel) {
+        reveal(node.id, in: model)
+        scope = node.isRoot ? nil : node.id
+        collapsed.remove(node.id)
+    }
 
     // The older card view can place an unresolved native task at the root.
     // Keep it reachable here without claiming the orchestrator is its parent.
@@ -108,9 +144,14 @@ struct OrbitFilters {
 
     func scene(_ model: GraphModel) -> OrbitScene {
         // Host updates can reorder records without changing the hierarchy.
-        let branches = model.nodes.map(Self.branch).sorted { $0.id < $1.id }
+        let branches = model.nodes.map { node in
+            let branch = Self.branch(node)
+            guard branch.id == revealed else { return branch }
+            return GraphLayout.Branch(id: branch.id, parentID: branch.parentID, isHistorical: false)
+        }.sorted { $0.id < $1.id }
+        let history: Set<String> = if let scope, scope == revealed { [scope] } else { [] }
         let layout = GraphLayout(rootID: GraphModel.rootID, branches: branches,
-                                 showHistory: includeHistory, collapsed: collapsed)
+                                 showHistory: includeHistory, revealedHistory: history, collapsed: collapsed)
         return OrbitScene(layout: layout, branches: branches, scope: scope)
     }
 
@@ -131,10 +172,13 @@ struct OrbitFinder: View {
     @Binding var presented: Bool
     let open: (GraphNode) -> Void
     @State private var query = ""
+    @State private var showPrevious = false
     @FocusState private var focused: Bool
 
     var body: some View {
         let matches = OrbitFilters.matches(model, query: query)
+        let browsing = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let previous = browsing ? matches.filter(\.isHistorical) : []
         let parents = Set(model.nodes.compactMap { OrbitFilters.branch($0).parentID })
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -148,20 +192,38 @@ struct OrbitFinder: View {
                 .focused($focused)
                 .accessibilityIdentifier("orbit-agent-search")
                 .onSubmit { if let node = matches.first { choose(node) } }
-            ScrollView {
+            AstraScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
                     if matches.isEmpty { Text("No matches").foregroundStyle(.secondary).padding() }
-                    ForEach(matches) { node in
+                    ForEach(browsing ? matches.filter { !$0.isHistorical } : matches) { node in
                         row(node, hasReports: parents.contains(node.id))
+                    }
+                    if !previous.isEmpty {
+                        Button {
+                            showPrevious.toggle()
+                        } label: {
+                            Label("Previous agents · \(previous.count)", systemImage: showPrevious ? "chevron.down" : "chevron.right")
+                                .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading).frame(minHeight: 32)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("orbit-previous-agents")
+                        .accessibilityValue(showPrevious ? "Expanded" : "Collapsed")
+                        if showPrevious {
+                            ForEach(previous) { node in
+                                row(node, hasReports: parents.contains(node.id))
+                            }
+                        }
                     }
                 }
             }
             Divider()
             HStack {
                 Toggle("Show history on graph", isOn: $filters.includeHistory)
-                    .onChange(of: filters.includeHistory) { filters.scope = nil }
+                    .onChange(of: filters.includeHistory) { filters.clearFocus() }
                 Spacer()
-                Button("Show all") { filters = OrbitFilters() }
+                Button("Show all") { filters = OrbitFilters(includeHistory: true) }
             }
         }
         .padding(18)
@@ -192,7 +254,7 @@ struct OrbitFinder: View {
                 let hidden = filters.collapsed.contains(node.id)
                 Button {
                     _ = GraphLayout.setCollapsed(!hidden, branch: node.id, in: &filters.collapsed)
-                    filters.scope = nil
+                    filters.clearFocus()
                 } label: {
                     Label(hidden ? "Expand branch" : "Collapse branch", systemImage: hidden ? "plus.circle" : "minus.circle")
                         .labelStyle(.iconOnly)
@@ -200,7 +262,7 @@ struct OrbitFinder: View {
                 .accessibilityIdentifier("agent-branch-\(node.id)")
                 .help(hidden ? "Expand branch" : "Collapse branch")
                 Button("Focus branch", systemImage: "scope") {
-                    filters = OrbitFilters(scope: node.id == GraphModel.rootID ? nil : node.id)
+                    filters.focusBranch(node, in: model)
                     presented = false
                 }
                 .labelStyle(.iconOnly)

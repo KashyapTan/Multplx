@@ -69,7 +69,7 @@ struct ProjectsWidgetRow: Identifiable {
             WidgetRecordSummary(value: String(count), label: summary, stale: context.stale)
         } else {
             let rows = ProjectsWidgetRow.rows(context.snapshot)
-            ScrollView {
+            AstraScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
                     if context.stale { Text("Last known projects").foregroundStyle(.secondary) }
                     ForEach(rows) { row in

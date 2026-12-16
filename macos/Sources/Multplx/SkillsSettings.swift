@@ -89,7 +89,7 @@ struct SkillsSettingsPane: View {
                         .accessibilityIdentifier("skills-result")
                 }
                 if let catalog = model.catalog {
-                    ScrollView {
+                    AstraScrollView {
                         LazyVStack(alignment: .leading, spacing: 0) { rows(catalog) }.astraCard()
                     }
                     .scrollBounceBehavior(.basedOnSize)
@@ -354,7 +354,7 @@ private struct SkillReviewView: View {
         if editing {
             content
         } else {
-            ScrollView {
+            AstraScrollView {
                 content.frame(maxWidth: 480).frame(maxWidth: .infinity, alignment: .leading)
             }.scrollBounceBehavior(.basedOnSize)
         }
@@ -370,7 +370,7 @@ private struct SkillReviewView: View {
                     .truncationMode(.middle).help(review.skill.name)
                 Text("Edit the imported instructions. The original file stays unchanged.")
                     .font(.callout).foregroundStyle(AstraStyle.muted)
-                TextEditor(text: $model.draft).autocorrectionDisabled()
+                TextEditor(text: $model.draft).astraScrollbars().autocorrectionDisabled()
                     .font(.system(size: 13, design: .monospaced))
                     .scrollContentBackground(.hidden).padding(8).astraCard()
                     .accessibilityLabel("Skill instructions").accessibilityIdentifier("skills-instructions")

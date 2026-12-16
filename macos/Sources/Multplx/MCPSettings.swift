@@ -42,7 +42,7 @@ struct MCPSettingsPane: View {
                         .disabled(model.target == nil || model.target != ExtensionSettings.current(host))
                         .accessibilityIdentifier("mcp-add")
                 }.disabled(model.busy)
-                ScrollView { inventory.frame(maxWidth: .infinity, alignment: .leading) }
+                AstraScrollView { inventory.frame(maxWidth: .infinity, alignment: .leading) }
             } else {
                 edit
             }
@@ -126,13 +126,13 @@ struct MCPSettingsPane: View {
         case .list: EmptyView()
         case .add:
             title("Add MCP server")
-            ScrollView { MCPServerForm(draft: $model.draft) }
+            AstraScrollView { MCPServerForm(draft: $model.draft) }
             controls("Review", reviewing: true)
         case .confirmAdd(let draft):
             // SwiftUI may still render disclosure rows after the editable draft has been cleared.
             // Render and submit the same immutable snapshot, including repeated argument values.
             title("Review server")
-            ScrollView {
+            AstraScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     HStack {
                         AstraIcon(draft.remote ? "network" : "square-terminal", size: 22)
@@ -178,7 +178,7 @@ struct MCPSettingsPane: View {
         case .changeCodex(let server, let review):
             let disabling = server.codexEnabled == true
             title(disabling ? "Disable in Codex" : "Enable in Codex")
-            ScrollView {
+            AstraScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     Text(verbatim: server.name).fontWeight(.semibold)
                     if disabling {
@@ -209,7 +209,7 @@ struct MCPSettingsPane: View {
             controls(disabling ? "Disable in Codex" : "Enable in Codex")
         case .remove(let server):
             title("Remove server")
-            ScrollView {
+            AstraScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     Text("Remove \(server.name) from \(server.harnesses.map(\.name).formatted())?")
                         .fontWeight(.semibold)
