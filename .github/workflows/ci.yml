@@ -15,17 +15,17 @@ concurrency:
 
 jobs:
   mac-app:
-    name: Native Mac app (${{ matrix.ui }})
+    # Keep the existing workspace status name on the SwiftPM owner.
+    name: Native Mac app (${{ matrix.ui == 'workspace-1' && 'workspace' || matrix.ui }})
     runs-on: macos-latest
     # Each runner builds its own signed bundle. UI tests share a desktop only
     # within a shard, where XCTest runs serially. Run SwiftPM tests once.
     strategy:
       fail-fast: false
       matrix:
-        ui: [workspace, chat]
-    # Hosted builds take ~9 minutes, plus ~5 for packaging and SwiftPM
-    # on workspace. Keep a few minutes after XCTest for result uploads.
-    timeout-minutes: ${{ matrix.ui == 'workspace' && 60 || 42 }}
+        ui: [workspace-1, workspace-2, chat]
+    # Keep separate build and UI budgets. Only workspace-1 runs SwiftPM.
+    timeout-minutes: ${{ matrix.ui != 'chat' && 60 || 42 }}
     env:
       NATIVE_BUILD_CACHE_PATHS: |
         ~/.cargo/registry
@@ -47,26 +47,43 @@ jobs:
         with:
           path: ${{ env.NATIVE_BUILD_CACHE_PATHS }}
           key: multplx-native-deps-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.native_tools.outputs.fingerprint }}-${{ hashFiles('Cargo.lock', 'macos/Package.resolved') }}
+      - name: Require fresh native outputs on the exact test commit
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test ! -e macos/dist/coverage
+          test ! -e macos/.build/release
       - name: Build signed application bundle
         id: mac_build
         run: ./macos/build.sh --ui-coverage
       - name: Save native build dependencies
-        if: ${{ github.event_name == 'push' && matrix.ui == 'workspace' && steps.native_cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.event_name == 'push' && matrix.ui == 'workspace-1' && steps.native_cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
           path: ${{ env.NATIVE_BUILD_CACHE_PATHS }}
           key: ${{ steps.native_cache.outputs.cache-primary-key }}
       - name: Verify bundle and branding, then run Swift unit and integration tests
-        if: matrix.ui == 'workspace'
+        if: matrix.ui == 'workspace-1'
         id: swift_tests
         run: |
           ./macos/test-bundle.sh --swift-tests macos/dist/coverage/Multplx.app \
             --jobs 2 --enable-code-coverage --xunit-output "$RUNNER_TEMP/swift.xml"
+      # Upload before the long UI step. Keep this outside the multplx-swift-* coverage inputs.
+      - name: Summarize failed Swift tests without logs
+        id: swift_diagnostic
+        if: ${{ !cancelled() && steps.swift_tests.outcome == 'failure' }}
+        run: python3 -B macos/swift_test_monitor.py --failure-artifact
+      - name: Share Swift failure counts and source methods
+        if: ${{ !cancelled() && steps.swift_diagnostic.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: swiftpm-failure-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/swiftpm-failure.json
+          if-no-files-found: error
       - name: Lint Swift safety rules
-        if: matrix.ui == 'workspace'
+        if: matrix.ui == 'workspace-1'
         run: ./macos/lint.sh
       - name: Verify isolated UI fixtures and result guards
-        if: matrix.ui == 'workspace'
+        if: matrix.ui == 'workspace-1'
         run: python3 -B macos/test_ui_harness.py
       - name: Report Swift line coverage
         if: ${{ !cancelled() && steps.swift_tests.outcome == 'success' }}
@@ -82,9 +99,9 @@ jobs:
           if-no-files-found: error
       - name: Exercise the native app with XCTest
         id: native_ui
-        # Run 49437141981 averaged 52s per workspace and 66s per chat
-        # case. Allow ~25% headroom for 39 and 22 serial cases respectively.
-        timeout-minutes: ${{ matrix.ui == 'workspace' && 43 || 30 }}
+        # Run serially on each isolated desktop. Both workspace shards
+        # retain the existing workspace cap.
+        timeout-minutes: ${{ matrix.ui != 'chat' && 43 || 30 }}
         env:
           MULTPLX_COVERAGE_DIR: ${{ runner.temp }}
         if: ${{ !cancelled() && steps.mac_build.outcome == 'success' }}
@@ -134,7 +151,11 @@ jobs:
         run: python3 macos/swift_coverage.py check "$RUNNER_TEMP/coverage" | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
 
+  # In runs 49624591930 and 49699580364 five Mac jobs started at once.
+  # Admit the three signed shards, PR bottle and Rust tests first. Let
+  # shorter lanes queue after the cheap Linux checks, independent of XCTest.
   mac-distribution:
+    needs: invariants
     name: Standalone Mac app from a clean local clone
     runs-on: macos-latest
     timeout-minutes: 40
@@ -157,6 +178,7 @@ jobs:
 
   # Optional public CLI compatibility, separate from the standalone app.
   mac-pi:
+    needs: invariants
     name: Pi CLI compatibility on macOS
     runs-on: macos-latest
     timeout-minutes: 15
@@ -204,8 +226,8 @@ jobs:
           exit "$status"
 
   rust:
-    # Keep the macOS build and boundary checks on one runner. No package
-    # leaves a test runner. Allow both previous 15-minute budgets on macOS.
+    # Debug tests and release/package work use separate clean runners.
+    # Run 49692939908 exhausted 30 minutes before the boundary tests.
     name: Rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'macos-latest' && 30 || 15 }}
@@ -217,20 +239,24 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Install stable Rust toolchain
+      - &stable_rust
+        name: Install stable Rust toolchain
         run: |
           rustup set profile minimal
           rustup toolchain install stable --component clippy,rustfmt --no-self-update
           rustup default stable
           rustc --version
           cargo --version
-      - name: Install runtime test dependencies (Linux)
+      - &linux_deps
+        name: Install runtime test dependencies (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y lsof ripgrep tmux python3 zsh
-      - name: Install runtime test dependencies (macOS)
+        run: bash ci/ubuntu-tools lsof ripgrep tmux python3 zsh
+      - &mac_deps
+        name: Install runtime test dependencies (macOS)
         if: runner.os == 'macOS'
         run: brew install ripgrep tmux
-      - name: Require runtime test dependencies
+      - &require_deps
+        name: Require runtime test dependencies
         run: |
           set -eu
           for tool in rg tmux python3 zsh cargo; do
@@ -245,6 +271,24 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Test workspace
         run: cargo test --locked --workspace
+
+  rust-release:
+    name: Rust release checks (${{ matrix.os }})
+    needs: invariants
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 30 || 15 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - *stable_rust
+      - *linux_deps
+      - *mac_deps
+      - *require_deps
       - name: Build release workspace
         run: cargo build --release --workspace --locked
       - name: Build and verify platform release package
@@ -293,22 +337,10 @@ jobs:
           cargo install cargo-llvm-cov --version 0.8.7 --locked
           cargo llvm-cov --version
       - name: Install coverage runtime dependencies
-        run: sudo apt-get update && sudo apt-get install -y lsof ripgrep tmux python3 zsh
+        run: bash ci/ubuntu-tools binutils lsof ripgrep tmux python3 zsh
       - name: Enforce workspace line coverage
         id: coverage
-        # Behavior lanes own the named process-driven CLI modules, the PTY-driven workspace dashboard, home seeding, and upstream review.
-        # Pure CLI entrypoint and dispatch code remains in the coverage denominator.
-        run: |
-          set -euo pipefail
-          cargo llvm-cov clean --locked --workspace
-          cargo llvm-cov --locked --workspace --all-targets --no-report
-          # Share the private-host suite's uninstrumented peers, compile-time
-          # trust pins and positive case checks with the instrumented run.
-          bash crates/multplx-host/tests/host_e2e.sh --coverage | tee "$RUNNER_TEMP/host-coverage.log"
-          grep -Fx 'MX_HOST_E2E coverage ok' "$RUNNER_TEMP/host-coverage.log"
-          cargo llvm-cov report --locked --ignore-filename-regex \
-            '(multplx-cli/src/(authority|deep_review|launcher|review|supervision|workflow_runtime|workspace_tui)\.rs|multplx-cli/src/tooling/(documentation|runner)\.rs|multplx-domain/src/lifecycle/(home_seed|upstream_diff)\.rs)' \
-            --fail-under-lines 93
+        run: bash ci/rust-coverage
       - name: Preserve failed coverage inputs and diagnostics
         if: failure() && steps.coverage.outcome == 'failure'
         run: |
@@ -317,11 +349,14 @@ jobs:
 
           destination = pathlib.Path(os.environ['RUNNER_TEMP']) / 'rust-coverage-failure'
           destination.mkdir(parents=True, exist_ok=True)
+          probe = destination.parent / 'rust-coverage-probe'
+          if probe.is_dir():
+              shutil.copytree(probe, destination / 'probe', ignore=shutil.ignore_patterns('alpha', 'beta'))
           source = pathlib.Path('target/llvm-cov-target')
           inputs = sorted(set(source.rglob('*.profraw')) | set(source.rglob('*profraw-list')))
           archive = destination / 'coverage-inputs.tar.gz'
           # Preserve every input, including malformed profiles; never alter the merge inputs.
-          with tarfile.open(archive, 'w:gz', dereference=False) as output:
+          with tarfile.open(archive, 'w:gz', compresslevel=1, dereference=False) as output:
               for path in inputs:
                   output.add(path, arcname=str(path), recursive=False)
           files = []
@@ -362,6 +397,10 @@ jobs:
                               'memory': memory}}
           (destination / 'manifest.json').write_text(json.dumps(facts, indent=2) + '\n')
           PY
+          if ! compgen -G 'target/llvm-cov-target/*.profraw' >/dev/null; then
+            echo "::warning::No raw workspace profiles to export"
+            exit 0
+          fi
           cargo llvm-cov report --json \
             --output-path "$RUNNER_TEMP/rust-coverage-failure/coverage.json" \
             || echo "::warning::Coverage JSON export failed; raw inputs are retained"
@@ -369,6 +408,7 @@ jobs:
         if: failure() && steps.coverage.outcome == 'failure'
         uses: actions/upload-artifact@v4
         with:
+          compression-level: 0
           name: rust-coverage-failure-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/rust-coverage-failure
           if-no-files-found: error
@@ -383,7 +423,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Build Rust runtime
-        run: cargo build --release --workspace --locked
+        run: cargo build --release --locked -p multplx-cli --bin mx
       - name: Prove complete regression partition
         run: target/release/mx test-run --check-coverage
 
@@ -403,7 +443,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Install runtime test dependencies
-        run: sudo apt-get update && sudo apt-get install -y lsof ripgrep tmux python3 zsh
+        run: bash ci/ubuntu-tools lsof ripgrep tmux python3 zsh
       - name: Build Rust runtime
         run: cargo build --release --workspace --locked
       - name: Run portable parallel shard 1
@@ -433,7 +473,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Install runtime test dependencies
-        run: sudo apt-get update && sudo apt-get install -y lsof ripgrep tmux python3 zsh
+        run: bash ci/ubuntu-tools lsof ripgrep tmux python3 zsh
       - name: Build Rust runtime
         run: cargo build --release --workspace --locked
       - name: Run portable parallel shard 2
@@ -468,7 +508,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Install runtime test dependencies
-        run: sudo apt-get update && sudo apt-get install -y lsof ripgrep tmux python3 zsh
+        run: bash ci/ubuntu-tools lsof ripgrep tmux python3 zsh
       - name: Build Rust runtime
         run: cargo build --release --workspace --locked
       - name: Require tmux for e2e tests
@@ -505,6 +545,7 @@ jobs:
           if-no-files-found: warn
 
   host-e2e:
+    needs: invariants
     name: Private host ownership and recovery (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -520,10 +561,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          if [[ ! -x /usr/bin/lsof ]]; then
-            sudo apt-get update
-            sudo apt-get install -y lsof
-          fi
+          if [[ ! -x /usr/bin/lsof ]]; then bash ci/ubuntu-tools lsof; fi
           test -x /usr/bin/lsof
       - name: Exercise the release host and pinned controlled child processes
         env:
@@ -547,7 +585,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Build Rust runtime
-        run: cargo build --release --workspace --locked
+        run: cargo build --release --locked -p multplx-cli --bin mx
       - name: Download lane timing artifacts
         if: >-
           ${{ needs.tests-portable-parallel-1.outputs.timing_artifact_id
@@ -590,6 +628,10 @@ jobs:
           persist-credentials: false
       - name: Require every test lane before uploading installable packages
         run: ruby packaging/homebrew/test-gate.rb
+      - name: Verify local preflight plans and UI selection
+        run: |
+          python3 -B ci/test_preflight.py
+          python3 -B macos/test_ui_harness.py SelectionTests
       - name: Symlinks must stay intact
         run: |
           set -eu
@@ -636,6 +678,7 @@ jobs:
       - swift-coverage
       - mac-pi
       - rust
+      - rust-release
       - rust-advisories
       - rust-coverage
       - test-coverage

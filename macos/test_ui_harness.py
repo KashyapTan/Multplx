@@ -21,10 +21,10 @@ fixtures = module("fixtures", "Tests/Fixtures/native_ui.py")
 
 
 class SelectionTests(unittest.TestCase):
-    def test_both_shards_match_the_filter_and_scheme(self):
+    def test_all_shards_match_the_filter_and_scheme(self):
         root = Path(__file__).parent
         inventory = results.inventory(root / "UITests")
-        for suite, names in inventory.items():
+        for suite, names in results.shards(inventory).items():
             tests = [{"nodeType": "Test Case", "result": "Passed", "name": name} for name in names]
             tree = [{"nodeType": "Test Suite", "children": tests}]
             results.verify(suite, names, tree)
@@ -39,6 +39,27 @@ class SelectionTests(unittest.TestCase):
         project = (root / "MultplxUITests.xcodeproj/project.pbxproj").read_text()
         for source in (root / "UITests").rglob("*.swift"):
             self.assertIn(f"path = {source.name};", project)
+
+    def test_selectors_partition_all_workspace_methods_including_future_additions(self):
+        suites = results.inventory(Path(__file__).parent / "UITests")
+        for count in range(3):
+            if count:
+                suites["workspace"].append(f"testNewCase{count}()")
+            parts = results.shards(suites)
+            self.assertEqual(set(parts), {"workspace-1", "workspace-2", "chat"})
+            self.assertEqual(parts["chat"], suites["chat"])
+            self.assertEqual(parts, results.shards(dict(suites, workspace=suites["workspace"][::-1])))
+            prefix = "MultplxUITests/MultplxUITests/"
+            names = {prefix + method[:-2] for method in suites["workspace"]}
+            selected = list(results.selectors(parts, "workspace-1"))
+            skipped = list(results.selectors(parts, "workspace-2"))
+            self.assertEqual(skipped.pop(0), "-skip-testing:MultplxUITests/ChatUITests")
+            self.assertEqual(selected, ["-only-testing:" + prefix + name[:-2] for name in parts["workspace-1"]])
+            self.assertEqual(skipped, ["-skip-testing:" + prefix + name[:-2] for name in parts["workspace-1"]])
+            self.assertEqual(names - {item.split(":", 1)[1] for item in skipped},
+                             {prefix + name[:-2] for name in parts["workspace-2"]})
+        with self.assertRaises(ValueError):
+            results.shards(dict(suites, workspace=["testOnlyOne()"]))
 
     def test_wrong_owner_duplicated_or_suppressed_test_invalidates_inventory(self):
         with tempfile.TemporaryDirectory() as tmp:

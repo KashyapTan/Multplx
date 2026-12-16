@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -11,7 +12,7 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parent
 SOURCES = ROOT / "Sources"
-SUITES = ("unit", "workspace", "chat")
+SUITES = ("unit", "workspace-1", "workspace-2", "chat")
 MINIMUM = 85
 # Require these integration boundaries even if discovery itself regresses.
 REQUIRED_TESTS = {
@@ -64,11 +65,13 @@ def lines_from_lcov(lcov):
 
 
 def validate(report, suite, digest, sizes):
+    if os.environ.get("GITHUB_SHA") and report.get("commit") != os.environ["GITHUB_SHA"]:
+        raise ValueError(f"{suite}: missing or mismatched commit")
     if report["suite"] != suite or report["sources"] != digest:
         raise ValueError(f"{suite}: wrong suite or Swift source revision")
     files = report["files"]
     expected = set(sizes)
-    # Both signed shards must measure the launch guard. SwiftPM compiles
+    # All signed shards must measure the launch guard. SwiftPM compiles
     # without MULTPLX_UI_TESTS, so it cannot emit counters for this file.
     guard = "Multplx/NativeUITestHome.swift"
     if suite == "unit" and guard in expected and guard not in files:
@@ -111,7 +114,7 @@ def collect(suite, binary, profile, destination, additional=()):
         *(arg for obj in (*additional, service) for arg in ("-object", obj)), SOURCES
     ], text=True)
     report = {
-        "suite": suite, "sources": digest, "files": lines_from_lcov(lcov),
+        "suite": suite, "sources": digest, "commit": os.environ.get("GITHUB_SHA"), "files": lines_from_lcov(lcov),
         "toolchain": subprocess.check_output(["xcrun", "swiftc", "--version"], text=True).splitlines()[0],
     }
     validate(report, suite, digest, sizes)
@@ -187,7 +190,7 @@ def check(directory):
     hits = sum(h for h, _ in rows.values())
     total = sum(t for _, t in rows.values())
     print(f"\n**Combined {hits:,} / {total:,} ({hits/total:.2%}). Required {MINIMUM}%.**")
-    print("Each executable source line counts once across SwiftPM and both XCUITest suites.\n")
+    print("Each executable source line counts once across SwiftPM and all XCUITest shards.\n")
     print("| Source | Covered | Measured | Missed | Coverage |\n| --- | ---: | ---: | ---: | ---: |")
     for name, (h, t) in sorted(rows.items(), key=lambda item: item[1][0] - item[1][1]):
         print(f"| {name} | {h} | {t} | {t-h} | {h/t:.2%} |")
@@ -199,7 +202,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     export = commands.add_parser("collect")
-    export.add_argument("suite", choices=("chat", "workspace"))
+    export.add_argument("suite", choices=(*SUITES[1:], "workspace"))
     export.add_argument("binary", type=Path)
     export.add_argument("profile", type=Path)
     export.add_argument("destination", type=Path)

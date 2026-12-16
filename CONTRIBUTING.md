@@ -53,6 +53,41 @@ Build the release runtime before behavior tests so adapters exercise the changed
 Distinguish deterministic fixtures from live harness, forge and backend evidence.
 The optional deep-review test step remains intent-targeted; CI owns broad regression.
 
+### Local preflight
+
+Run `./ci/preflight fast` before pushing or `./ci/preflight full` on a clean commit before a PR.
+Run `./ci/preflight` or append `--plan` to preview commands, dependencies and platform gaps without building.
+Use `--stage NAME` to replay a failed stage with its prerequisites.
+Stages run one at a time, with `--jobs 2` by default for Cargo, Rust tests, SwiftPM and the behavior scheduler.
+The host and signed Mac scripts set their own two-job build limits.
+
+Fast compares both sides of the merge base with local `origin/main`, plus staged, unstaged and untracked paths.
+It never fetches, so check the reported base commit or use `--base REF` (`--base HEAD` for uncommitted work).
+Missing or empty comparisons select broader Rust and Swift checks.
+Fast checks repository invariants and shell syntax, then selects crate lint, library units and changed integration targets, Swift compilation and guards, or directly edited behavior scripts as applicable.
+Changes to CI helpers and workflows also run the repository naming check.
+Changes to behavior scripts, including deletions, and to the runner, resource manifest or timing baseline also run the inventory guard.
+Behavior tests require a current release build, which can take several minutes the first time.
+Use the full run for cross-crate regressions, the complete behavior partition, packaging and coverage.
+
+Use a trusted development checkout with Git, Bash, Python 3.9+, Ruby with Psych, stable Rust with rustfmt and Clippy, rg, jq, lsof, tmux and zsh.
+Full also requires cargo-audit 0.22.2, and Linux requires binutils (including `readelf`) and the pinned coverage tools below.
+On macOS use Xcode and Swift.
+Cargo, SwiftPM and the advisory database may download dependencies.
+The driver reuses the checkout's Cargo and SwiftPM build caches and isolates host and instrumented builds under `target/`.
+Each run prints a private temporary directory containing logs and `report.json` with its exact source snapshot, commands, outcomes and replay commands.
+Remove that directory after diagnosis, especially after collecting UI results.
+
+Exit 0 means the selected local checks passed or a plan was printed.
+Exit 1 indicates failure or a source change during execution.
+Exit 2 indicates incomplete coverage or invalid arguments.
+Full always leaves the opposite platform, Pi installations and Homebrew install and upgrade to CI.
+Use `./ci/preflight full --scratch-install` to include CLI archive verification and installation in temporary directories.
+Only on a dedicated disposable Mac with a graphical session, add `--disposable-mac` to allow ad hoc signing, local distribution and bundle verification, Swift tests, foreground XCTest and combined Swift coverage.
+No mode publishes, installs a Git hook or opts into live accounts.
+
+### Individual checks
+
 Check and test the toolbelt before pushing:
 
 ```sh
@@ -85,6 +120,10 @@ The line-coverage job pins Rust 1.99.1 and its matching LLVM tools with `cargo-l
 Product build, test, lint and release jobs continue to use latest stable Rust.
 The coverage job's `RUSTUP_TOOLCHAIN` also applies to fixture builds and diagnostic exports, keeping their instrumentation and reporting tools consistent.
 Record compiler/LLVM versions and a same-source comparison when updating the measurement toolchain; coverage denominators can change across compiler versions.
+On Linux, `ci/rust-coverage` compares two shared instrumented binaries with per-process profiles before using continuous counters.
+Continuous mode also requires a fresh profile matching the private host executable’s build ID.
+Missing inputs, a failed comparison or a failed merge block the gate.
+A toolchain without counter relocation keeps per-process profiles.
 The [launcher verification record](docs/verification/launcher.md#coverage-measurement-toolchain) retains the observed compiler drift and its measurements.
 
 The Rust `test-run` command is the single owner of behavior-suite selection, the resource-conflict manifest, resource-aware scheduling, generated portable CI lanes, timing markers, family totals, the coverage guard, assertion parity, and JSON timing artifacts.
@@ -125,6 +164,11 @@ The [Mac guide](docs/mac-app.md) describes the standalone user experience.
 Its private host uses typed requests and a signed resource envelope.
 Keep global configuration, CLI assets and test peers out of distribution builds.
 Keep [the private assignment contract](macos/Runtime/AGENTS.md) aligned with the host's role-specific tool inventory.
+
+CI builds a fresh signed test app on each Mac and runs XCTest serially per desktop.
+Use `python3 macos/check-ui-results.py --inventory` to see the current partitions.
+The first workspace shard runs SwiftPM once and takes fewer UI cases than the second.
+The 85 percent Swift gate combines executable lines from all three UI shards and SwiftPM for the same commit and toolchain.
 
 Controlled host tests, a copied development bundle, Xcode UI tests and signed system tests cover different boundaries.
 CI's private-host and Mac distribution checks use controlled providers or development signing.

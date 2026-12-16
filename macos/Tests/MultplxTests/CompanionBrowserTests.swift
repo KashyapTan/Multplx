@@ -136,17 +136,35 @@ struct CompanionBrowserTests {
         let server = try BrowserFixture()
         defer { server.listener.cancel() }
         let address = try await server.origin() + "/one"
-        let host = HostedView(CompanionBrowserView().disabled(false), width: 400, height: 400)
+        let tabs = CompanionBrowserTabs()
+        defer { tabs.clear() }
+        let page = tabs.current
+        let host = HostedView(CompanionBrowserView(tabs: tabs).disabled(false), width: 400, height: 400)
         defer { host.close() }
         try await host.wait(for: "address field") { host.views(NSTextField.self).contains(where: \.isEditable) }
         let field = try #require(host.views(NSTextField.self).first { $0.isEditable })
         host.window.makeFirstResponder(field)
         let editor = try #require(field.currentEditor() as? NSTextView)
         editor.insertText(address, replacementRange: NSRange(location: 0, length: 0))
+        try await host.wait(for: "address binding") { page.input == address }
+        try #require(page.selected == nil && page.view == nil && !page.loading)
         try #require(server.requests.isEmpty)
+
+        // SwiftUI submission, cold WebKit setup and title delivery are separate
+        // events. Require each to make progress and surface a failed visit early.
+        func waitForVisit(_ phase: String, until ready: () -> Bool) async throws {
+            try await host.wait(for: phase) { page.error != nil || ready() }
+            try #require(page.error == nil, "Browser failed during \(phase)")
+        }
         editor.insertNewline(nil)
-        try await host.wait(for: "visible page") { host.views(WKWebView.self).first?.title == "First" }
+        try await waitForVisit("address submission") { page.selected?.url.absoluteString == address }
+        try await waitForVisit("WebKit mount") { !host.views(WKWebView.self).isEmpty }
         let web = try #require(host.views(WKWebView.self).first)
+        try #require(web === page.view)
+        try await waitForVisit("loopback request") { server.requests.contains("/one") }
+        try await waitForVisit("navigation and visible page title") {
+            !page.loading && host.views(WKWebView.self).first === web && web.title == "First"
+        }
         host.window.makeFirstResponder(web)
         host.host.rootView = CompanionBrowserView().disabled(true)
         try await host.wait(for: "hidden page") { host.views(WKWebView.self).isEmpty }

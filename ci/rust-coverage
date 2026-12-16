@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Run from the checkout root with the coverage toolchain already installed.
+# Keep the measurement compiler and LLVM paired with the recorded baseline.
+set -euo pipefail
+export RUSTUP_TOOLCHAIN=1.99.1 CARGO_PROFILE_DEV_DEBUG=0
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
+export CARGO_LLVM_COV_TARGET_DIR="$CARGO_TARGET_DIR/llvm-cov-target"
+export RUNNER_TEMP="${RUNNER_TEMP:-$CARGO_TARGET_DIR}"
+mkdir -p "$RUNNER_TEMP"
+unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS LLVM_PROFILE_FILE LLVM_PROFILE_FILE_NAME
+unset LLVM_PROFDATA LLVM_COV LLVM_PROFDATA_FLAGS LLVM_COV_FLAGS
+rustup run "$RUSTUP_TOOLCHAIN" rustc -Vv
+cargo llvm-cov --version | grep -Fx 'cargo-llvm-cov 0.8.7'
+
+# Linux ELF counters can be shared from startup, avoiding an exit-time write
+# for every CLI invocation (including processes that fixtures terminate).
+# Value profiling is unavailable in continuous mode. This gate uses line counts.
+if [[ $(uname -s) == Linux ]]; then
+  flags='-Cllvm-args=-runtime-counter-relocation -Clink-arg=-Wl,--build-id=sha1'
+  pattern='Multplx-%b-%c%m.profraw'
+  if python3 ci/coverage_probe.py "$RUNNER_TEMP/rust-coverage-probe" "$pattern" "$flags"; then
+    export RUSTFLAGS="$flags" LLVM_PROFILE_FILE_NAME="$pattern"
+  else
+    status=$?
+    if [[ $status != 77 ]]; then exit "$status"; fi
+    echo '::warning::Continuous profiling unavailable. Using strict per-process coverage.'
+  fi
+fi
+
+cargo llvm-cov clean --locked --workspace
+cargo llvm-cov --locked --workspace --all-targets --no-report
+shopt -s nullglob
+workspace=("$CARGO_LLVM_COV_TARGET_DIR"/*.profraw)
+if (( ${#workspace[@]} == 0 )); then echo 'No workspace coverage profiles' >&2; exit 1; fi
+# Share the private-host suite's uninstrumented peers, compile-time
+# trust pins and positive case checks with the instrumented run.
+bash crates/multplx-host/tests/host_e2e.sh --coverage | tee "$RUNNER_TEMP/host-coverage.log"
+grep -Fx 'MX_HOST_E2E coverage ok' "$RUNNER_TEMP/host-coverage.log"
+# Reject missing or empty inputs before cargo-llvm-cov can reuse stale data.
+for profile in "${workspace[@]}"; do
+  if [[ ! -s $profile ]]; then echo "Lost workspace profile $profile" >&2; exit 1; fi
+done
+profiles=("$CARGO_LLVM_COV_TARGET_DIR"/*.profraw)
+echo "Checking ${#profiles[@]} raw coverage profiles"
+if (( ${#profiles[@]} <= ${#workspace[@]} )); then echo 'No additional host coverage profiles' >&2; exit 1; fi
+for profile in "${profiles[@]}"; do
+  if [[ ! -s $profile ]]; then echo "Empty profile $profile" >&2; exit 1; fi
+  if [[ -n ${LLVM_PROFILE_FILE_NAME:-} && ! ${profile##*/} =~ ^Multplx-[0-9a-f]{40}-[0-9]+_0\.profraw$ ]]; then
+    echo "Unexpected continuous profile $profile" >&2
+    exit 1
+  fi
+done
+if [[ -n ${LLVM_PROFILE_FILE_NAME:-} ]]; then
+  python3 ci/coverage_probe.py --require-host "$CARGO_LLVM_COV_TARGET_DIR" "${workspace[@]}"
+fi
+# Behavior lanes own the named process-driven CLI modules, the PTY-driven
+# workspace dashboard, home seeding and upstream review.
+cargo llvm-cov report --locked --failure-mode any --ignore-filename-regex \
+  '(multplx-cli/src/(authority|deep_review|launcher|review|supervision|workflow_runtime|workspace_tui)\.rs|multplx-cli/src/tooling/(documentation|runner)\.rs|multplx-domain/src/lifecycle/(home_seed|upstream_diff)\.rs)' \
+  --fail-under-lines 93
