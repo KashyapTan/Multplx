@@ -24,6 +24,7 @@ private enum CurrentGraph {
 }
 
 @Test @MainActor func currentGraphCountsCurrentDelegatesAndRetainsAllConversations() throws {
+    #expect(OrbitHeader.agentCount(.preview) == "6 agents")
     var agents = (1...41).map { CurrentGraph.worker("accepted-\($0)") }
     agents += ["idle", "waiting", "busy"].map { CurrentGraph.worker($0, $0, accepted: false) }
     let snapshot = try CurrentGraph.snapshot(agents)

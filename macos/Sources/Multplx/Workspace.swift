@@ -595,7 +595,9 @@ struct OrbitHeader: View {
     }
 
     static func agentCount(_ snapshot: PortfolioSnapshot) -> String {
-        let delegated = snapshot.currentGraphAgents?.count ?? (snapshot.tasks.count + snapshot.nativeChildren.count)
+        let delegated = snapshot.currentGraphAgents?.count ?? GraphModel(snapshot).nodes.count {
+            !$0.isRoot && !$0.isHistorical
+        }
         return delegated == 1 ? "1 agent" : "\(delegated) agents"
     }
 
