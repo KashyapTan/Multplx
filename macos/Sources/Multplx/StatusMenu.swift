@@ -54,14 +54,13 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
         Task { await workspace.host.revalidateAfterWake() }
     }
 
-    private var quitting = false {
-        didSet { workspace.widgets.quitting = quitting }
-    }
-
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if MacAppUpdateLaunch.handingOff { return .terminateNow }
         if MacAppUpdateLaunch.installing { return .terminateCancel }
-        guard !quitting else { return .terminateLater }
+        return workspace.widgets.handoff.requestQuit { reviewQuit(sender) }
+    }
+
+    private func reviewQuit(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if workspace.copyTrayWrites.busy {
             let alert = NSAlert()
             alert.messageText = "Copy Tray is still saving"
@@ -106,7 +105,6 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
     private func finishQuit(_ sender: NSApplication,
                             stopHost: (@MainActor () async throws -> Void)? = nil) -> NSApplication.TerminateReply {
         if stopHost == nil && !workspace.widgets.awake.needsCleanup { return .terminateNow }
-        quitting = true
         Task {
             if workspace.widgets.awake.needsCleanup, !(await workspace.widgets.awake.prepareToQuit()) {
                 let warning = NSAlert()
@@ -115,7 +113,7 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
                 warning.addButton(withTitle: "Cancel Quit")
                 warning.addButton(withTitle: "Quit Anyway")
                 guard warning.runModal() == .alertSecondButtonReturn else {
-                    quitting = false
+                    workspace.widgets.handoff.cancelQuit()
                     showWorkspace()
                     sender.reply(toApplicationShouldTerminate: false)
                     return
@@ -125,7 +123,7 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
                 try await stopHost?()
                 sender.reply(toApplicationShouldTerminate: true)
             } catch {
-                quitting = false
+                workspace.widgets.handoff.cancelQuit()
                 let failure = NSAlert()
                 failure.messageText = "Couldn’t confirm that work stopped"
                 failure.informativeText = error.localizedDescription

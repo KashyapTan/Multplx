@@ -42,6 +42,7 @@ import SwiftUI
                         .accessibilityLabel("Couldn’t open local notes. Try again.")
                 case .ready:
                     NotesWidgetEditor(page: page)
+                        .disabled(!page.acceptsEdits)
                         .id(page.loadID)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     if let problem = page.problem { warning(problem) }
@@ -87,6 +88,10 @@ import SwiftUI
         init(page: NotesWidgetPage) { self.page = page }
 
         func undoManager(for view: NSTextView) -> UndoManager? { undo }
+
+        func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {
+            page.acceptsEdits
+        }
 
         func textDidChange(_ notification: Notification) {
             if let editor = notification.object as? NSTextView { page.edit(editor.string) }

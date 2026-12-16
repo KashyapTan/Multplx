@@ -39,8 +39,8 @@ final class CopyTray {
     private let writes: CopyTrayWrites
     private var copyIntent: UUID?
     @ObservationIgnored private var generation = UUID()
-    var canCopy: Bool { active && !writes.busy }
-    var working: Bool { copyIntent != nil || writes.busy }
+    var canCopy: Bool { active && writes.accepting && !writes.busy }
+    var working: Bool { copyIntent != nil || !writes.accepting || writes.busy }
     private(set) var items: [TrayEntry] = []
     var preview: TrayEntry? {
         didSet { if oldValue != preview { copyIntent = nil } }
@@ -83,7 +83,7 @@ final class CopyTray {
 
     @discardableResult
     func paste() -> Task<Void, Never>? {
-        guard active, preview == nil else { return nil }
+        guard active, writes.accepting, preview == nil else { return nil }
         do {
             guard let content = clipboard.read() else { throw CopyTrayError.noContent }
             return try writes.enqueue(bytes: content.byteCount) { [self] in
@@ -112,7 +112,7 @@ final class CopyTray {
             defer { if copyIntent == intent { copyIntent = nil } }
             do {
                 let original = try await store.original(item)
-                guard active, session == generation, copyIntent == intent, preview == origin,
+                guard active, writes.accepting, session == generation, copyIntent == intent, preview == origin,
                       items.contains(item), !Task.isCancelled else { return }
                 guard clipboard.changeCount() == change else { throw CopyTrayError.changed }
                 guard clipboard.write(original.data, original.type, change) else { throw CopyTrayError.clipboard }

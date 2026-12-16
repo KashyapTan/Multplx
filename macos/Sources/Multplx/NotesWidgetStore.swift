@@ -7,7 +7,12 @@ import Observation
 
     private let center: NotificationCenter
 
-    init(center: NotificationCenter = .default) { self.center = center }
+    private let handoff: WidgetHandoff
+
+    init(center: NotificationCenter = .default, handoff: WidgetHandoff? = nil) {
+        self.center = center
+        self.handoff = handoff ?? WidgetHandoff()
+    }
 
     private func observeLifecycle() {
         for event in [NSApplication.didResignActiveNotification, NSApplication.didHideNotification,
@@ -21,7 +26,7 @@ import Observation
     func page(for file: NotesWidgetFile) -> NotesWidgetPage {
         if let page = pages[file] { return page }
         if pages.isEmpty { observeLifecycle() }
-        let page = NotesWidgetPage(file: file)
+        let page = NotesWidgetPage(file: file, handoff: handoff)
         pages[file] = page
         return page
     }
@@ -58,7 +63,13 @@ import Observation
     @ObservationIgnored private var delay: Task<Void, Never>?
     @ObservationIgnored private var queued: UUID?
 
-    init(file: NotesWidgetFile) { writer = NotesWidgetWriter(file: file) }
+    private let handoff: WidgetHandoff
+    var acceptsEdits: Bool { !handoff.pending }
+
+    init(file: NotesWidgetFile, handoff: WidgetHandoff? = nil) {
+        writer = NotesWidgetWriter(file: file)
+        self.handoff = handoff ?? WidgetHandoff()
+    }
 
     func open() async {
         guard !unsaved, phase != .loading else { return }
@@ -73,7 +84,7 @@ import Observation
     }
 
     func edit(_ value: String) {
-        guard phase == .ready else { return }
+        guard acceptsEdits, phase == .ready else { return }
         text = value
         unsaved = true
         queued = nil

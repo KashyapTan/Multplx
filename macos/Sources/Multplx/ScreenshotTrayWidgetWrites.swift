@@ -6,6 +6,11 @@ import Observation
 // immediately but persist one at a time, in the order the user requested.
 @MainActor @Observable
 final class CopyTrayWrites {
+    private let handoff: WidgetHandoff
+    var accepting: Bool { !handoff.pending }
+
+    init(handoff: WidgetHandoff? = nil) { self.handoff = handoff ?? WidgetHandoff() }
+
     private var pending = 0
     @ObservationIgnored private var retainedBytes = 0
     @ObservationIgnored private var tail: Task<Void, Never>?
@@ -15,6 +20,7 @@ final class CopyTrayWrites {
     func drain() async { await tail?.value }
 
     func enqueue(bytes: Int = 0, _ operation: @escaping @MainActor () async -> Void) throws -> Task<Void, Never> {
+        guard accepting else { throw CancellationError() }
         guard pending < 64, bytes <= 256 * 1024 * 1024 - retainedBytes else { throw CopyTrayError.queueFull }
         let previous = tail
         retainedBytes += bytes

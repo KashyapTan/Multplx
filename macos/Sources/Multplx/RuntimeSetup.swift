@@ -164,7 +164,8 @@ struct RuntimeSetup: View {
         .workspaceScale(workspace.zoom.scale)
         .background(SettingsDisplayReader { displaySize = $0 }.allowsHitTesting(false))
         .astraPanel()
-        .interactiveDismissDisabled(instructions.locked)
+        .disabled(workspace.widgets.quitting)
+        .interactiveDismissDisabled(instructions.locked || workspace.widgets.quitting)
         .environment(workspace.host)
     }
 

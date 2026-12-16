@@ -7,11 +7,12 @@ import Observation
     let defaults: UserDefaults
     let groups: ReviewGroupsStore
     let awake: StayAwakeSession
-    var quitting = false
-    let copyTrayWrites = CopyTrayWrites()
+    let handoff = WidgetHandoff()
+    var quitting: Bool { handoff.pending }
+    @ObservationIgnored lazy var copyTrayWrites = CopyTrayWrites(handoff: handoff)
     @ObservationIgnored lazy var questions = QuestionsWidgetReview()
     @ObservationIgnored lazy var resumePoints = ResumePointsStore()
-    @ObservationIgnored lazy var notes = WidgetNotesStore()
+    @ObservationIgnored lazy var notes = WidgetNotesStore(handoff: handoff)
     private(set) var groupsEnabled = false
     var rememberVisits = false
     @ObservationIgnored private var awakeVisible = false

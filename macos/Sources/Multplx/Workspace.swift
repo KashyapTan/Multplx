@@ -467,6 +467,7 @@ struct WorkspaceView: View {
                 .accessibilityHidden(expandedWidget != nil)
                 .overlay {
                     OrbitTaskTile(workspace: workspace, snapshot: snapshot, expanded: $expandedWidget, inspector: $widgetInspector)
+                        .disabled(workspace.widgets.quitting)
                 }
                 .id(snapshot.home)
             } else if workspace.startupError == nil && workspace.store.error == nil {
