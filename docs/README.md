@@ -10,6 +10,7 @@ The discoverable [operational skills](../.agents/skills/) include task dispatch,
 
 ## Start here
 
+- [Your first task in Multplx for Mac](mac-getting-started.md) walks you through sign-in, your first message and where to find replies.
 - [Multplx for Mac](mac-app.md) covers the standalone app, private host, provider limits and update recovery.
 
 ## Command-line workspace
