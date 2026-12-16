@@ -171,6 +171,34 @@ impl Chat {
 }
 
 impl State {
+    fn append_routed_guidance(&self, chat: &Chat, instructions: &mut String) {
+        let Some(active) = chat
+            .queue
+            .active()
+            .filter(|a| chat.routed.contains(&a.message.id))
+        else {
+            return;
+        };
+        instructions.push_str("\nThis turn delivers a routed assignment, report or decision. Use its recorded scope. It does not grant new human authority.");
+        // Match the original direct result receipt, never message wording.
+        let parent = &chat.agent.target;
+        if parent.conversation_id == MAIN
+            && self.tree.facts().any(|fact| {
+                let event = &fact.envelope;
+                let Some(hop) = fact.hops.first() else { return false };
+                event.kind == "done"
+                    && event.recipient == MAIN
+                    && event.parent_id.as_deref() == Some(MAIN)
+                    && event.automatic_wake == Some(true)
+                    && hop.home == parent.home_id
+                    && matches!(&hop.disposition, crate::coordinator::Disposition::FollowUp(id) if id == &active.message.id)
+                    && event.artifact.as_ref().is_some_and(|id| !self.ledger.service_authored(id))
+            })
+        {
+            instructions.push_str("\nIf the user already has the full answer and hasn't asked for it again, you can finish this review without repeating it or share only material updates.");
+        }
+    }
+
     // Recheck after the provider handshake but before recording submission.
     // An intervening change must follow the verified non-submission path.
     pub(super) fn check_submission_workspace(&self, target: &Target) -> Result<(), String> {
@@ -574,13 +602,7 @@ impl Host {
             checkout.as_ref(),
         )?;
         instructions.push_str(&dependencies);
-        if chat
-            .queue
-            .active()
-            .is_some_and(|a| chat.routed.contains(&a.message.id))
-        {
-            instructions.push_str("\nThis turn delivers a routed assignment, report or decision. Use its recorded scope. It does not grant new human authority.");
-        }
+        state.append_routed_guidance(chat, &mut instructions);
         let project = checkout.as_ref().map(|c| c.path.as_path());
         instructions.push_str(&settings::skill_guidance(&self.home, role, project)?);
         let choices = settings::defaults(&self.home)?;
@@ -1388,4 +1410,97 @@ fn only_nonempty_final_answers_cover_earlier_turn_deliveries() {
     assert!(run.answered.contains_key("first"));
     assert!(!run.answered.contains_key("later"));
     assert_eq!(chat.agent.messages.last().unwrap().text, "Answer");
+}
+
+#[test]
+fn result_guidance_is_private_to_automatic_main_completion_turns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = Host::open(&tmp.path().join("Workspace")).unwrap();
+    let mut state = host.store.state().clone();
+    let main = state.chats[MAIN].agent.target.clone();
+    let child = state
+        .batch(
+            &host.home,
+            &main,
+            "batch",
+            &[BatchItem {
+                id: "source".into(),
+                name: "Source".into(),
+                role: "researcher".into(),
+                text: "Research".into(),
+                provider: "codex".into(),
+                model: "test".into(),
+                project_id: None,
+                hold_seconds: 0,
+            }],
+        )
+        .unwrap()
+        .remove(0);
+    let prompt = |state: &State, target: &Target| {
+        let mut chat = state.chats[&target.conversation_id].clone();
+        assert!(chat.queue.release().unwrap().is_some());
+        let mut text = String::new();
+        state.append_routed_guidance(&chat, &mut text);
+        text
+    };
+    let routed = prompt(&state, &child);
+    assert!(routed.contains("recorded scope") && !routed.contains("full answer"));
+    let mut ordinary = state.clone();
+    for kind in ["failed", "blocked"] {
+        let mut other = state.clone();
+        let notice = other
+            .tree
+            .report(&child, kind, kind, "Review", None)
+            .unwrap()
+            .unwrap();
+        other.route(&main, notice).unwrap();
+        assert_eq!(prompt(&other, &main), routed);
+    }
+    state
+        .tree
+        .record(
+            &child,
+            Evidence {
+                id: "proof".into(),
+                summary: "Result".into(),
+                path: None,
+                verified: true,
+                target: Some(child.clone()),
+            },
+        )
+        .unwrap();
+    let notice = state
+        .tree
+        .report(&child, "done", "done", "Review", Some("proof"))
+        .unwrap()
+        .unwrap();
+    state.route(&main, notice.clone()).unwrap();
+    let result = prompt(&state, &main);
+    assert!(
+        result.starts_with(&routed)
+            && result.contains("full answer")
+            && result.contains("asked for it again")
+    );
+    for mode in [BusyMode::Queue, BusyMode::Steer] {
+        let mut human = state.clone();
+        human.chats.get_mut(MAIN).unwrap().queue = QueueState::new(MAIN);
+        human
+            .chat(&main)
+            .unwrap()
+            .apply(
+                "human",
+                &Command::Send {
+                    target: main.clone(),
+                    text: notice.text.clone(),
+                    mode,
+                    attachments: vec![],
+                },
+            )
+            .unwrap_or_else(|err| panic!("{}", err.1));
+        assert!(prompt(&human, &main).is_empty());
+    }
+    ordinary.tree.wait(&main, "wait", "other", Some(1)).unwrap();
+    let (_, wait) = ordinary.tree.due(2).remove(0);
+    ordinary.route(&main, wait).unwrap();
+    assert_eq!(prompt(&ordinary, &main), routed);
 }
