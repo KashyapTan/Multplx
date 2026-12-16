@@ -141,6 +141,12 @@ class PlanTests(unittest.TestCase):
         self.assertIn("-p multplx-host", rust["rust-tests"]["command"])
         self.assertNotIn("release", rust)
         self.assertNotIn("swift-build", rust)
+        self.assertNotIn("naming", rust)
+        self.assertNotIn("naming", plan())
+        for source in ("ci/preflight", ".github/workflows/ci.yml"):
+            check = plan("fast", {source})["naming"]
+            self.assertEqual(check["command"], "bash tests/mx-naming.test.sh")
+            self.assertEqual(check["needs"], ("invariants",))
         self.assertIn("swift-build", plan("fast", {"macos/Package.swift"}))
         shell = plan("fast", {"tests/mx-test-run.test.sh"})
         self.assertIn("tests/mx-test-run.test.sh", shell["subjects"]["command"])
@@ -168,7 +174,22 @@ class PlanTests(unittest.TestCase):
                                env={"PATH": os.environ["PATH"], "HOME": folder, "GIT_CONFIG_NOSYSTEM": "1"})
 
             git("init", "-q", "-b", "feature")
-            git("commit", "-qm", "base", "--allow-empty")
+            inventory = root / "docs/documentation-audiences.json"
+            inventory.parent.mkdir()
+            inventory.write_text(json.dumps({"scope": {"excludedPrefixes": ["fixture-private/"]}}))
+            git("add", ".")
+            git("commit", "-qm", "base")
+            excluded = root / "fixture-private" / "note"
+            excluded.parent.mkdir()
+            excluded.write_text("must stay unread")
+            with patch.object(Path, "read_bytes", side_effect=AssertionError):
+                with self.assertRaisesRegex(ValueError, "Refusing to read private paths"):
+                    api["source"]()
+            inventory.write_text(json.dumps({"scope": {"excludedPrefixes": []}}))
+            with self.assertRaisesRegex(ValueError, "Refusing to read private paths"):
+                api["source"]()
+            excluded.unlink()
+            git("restore", "docs/documentation-audiences.json")
             self.assertIsNone(api["changes"]("missing", api["source"]())[0])
             self.assertIsNone(api["changes"]("HEAD", api["source"]())[0])
             git("checkout", "-qb", "incoming")

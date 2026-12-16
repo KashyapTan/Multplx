@@ -37,8 +37,14 @@ def source():
              paths("diff", "--cached", "--no-renames", "--name-only", "HEAD") |
              paths("ls-files", "--others", "--exclude-standard"))
     digest = hashlib.sha256(head.encode())
+    # Read exclusions from the committed inventory before touching dirty files.
+    # A local edit to the inventory must not expose an excluded directory.
+    private = {"config", "data", "projects", "state"}
+    if dirty:
+        inventory = json.loads(git("show", f"{head}:docs/documentation-audiences.json"))
+        private.update(Path(prefix).parts[0] for prefix in inventory["scope"]["excludedPrefixes"])
     for name in sorted(dirty):
-        if Path(name).parts[0] in ("config", "data", "projects", "state", "firstmate"):
+        if Path(name).parts[0] in private:
             raise ValueError("Refusing to read private paths. Use a development checkout.")
         path = ROOT / name
         digest.update(os.fsencode(name) + b"\0")
@@ -103,6 +109,9 @@ from pathlib import Path
 for path in [Path("ci/preflight"), *Path("ci").glob("*.py")]:
     compile(path.read_bytes(), str(path), "exec")
 PYTHON""")
+    # The full behavior partition already runs this source-only guard.
+    if not full and touched("ci/", ".github/workflows/"):
+        add("naming", "bash tests/mx-naming.test.sh", ("invariants",))
     if full or touched("ci/", ".github/", "packaging/"):
         add("preflight-tests", "python3 -B ci/test_preflight.py")
     if full or touched("macos/", "ci/", ".github/"):

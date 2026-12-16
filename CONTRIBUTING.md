@@ -65,6 +65,7 @@ Fast compares both sides of the merge base with local `origin/main`, plus staged
 It never fetches, so check the reported base commit or use `--base REF` (`--base HEAD` for uncommitted work).
 Missing or empty comparisons select broader Rust and Swift checks.
 Fast checks repository invariants and shell syntax, then selects crate lint, library units and changed integration targets, Swift compilation and guards, or directly edited behavior scripts as applicable.
+Changes to CI helpers and workflows also run the repository naming check.
 Changes to behavior scripts, including deletions, and to the runner, resource manifest or timing baseline also run the inventory guard.
 Behavior tests require a current release build, which can take several minutes the first time.
 Use the full run for cross-crate regressions, the complete behavior partition, packaging and coverage.
