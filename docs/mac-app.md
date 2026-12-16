@@ -8,8 +8,10 @@ The [command-line workspace](getting-started.md#prerequisites) keeps its own tas
 
 ## Availability and installation
 
-This checkout contains a release candidate.
-A successful development build does not establish a public download, Apple notarization or approval to redistribute a provider.
+To build from source, follow [Native Mac builds](../CONTRIBUTING.md#native-mac-builds).
+From the checkout root, run `./macos/build.sh`, then open `macos/dist/Multplx.app` in Finder.
+This development build uses an ad hoc signature and a separate workspace.
+A public notarized standalone download is not established by this checkout.
 The deployment target is macOS 14 or later.
 The supported provider packages require Apple silicon.
 A working provider also requires a supported build, account, model and service access.
@@ -17,7 +19,7 @@ A working provider also requires a supported build, account, model and service a
 When a verified distribution build is available, copy **Multplx.app** to **Applications** and open it from Finder.
 If macOS rejects the signature or Multplx reports a missing or changed component, keep your existing workspace and obtain an intact compatible build.
 Avoid replacing individual helpers or turning off macOS security checks.
-Contributors can follow the [local build and validation steps](../CONTRIBUTING.md#native-mac-builds).
+The [Homebrew installation guide](getting-started.md) covers the separate CLI distribution, which also includes an ad hoc signed app.
 
 ## First conversation
 
@@ -165,7 +167,7 @@ Increasing the limit can increase usage, and provider limits still apply.
 
 ## Review work and decisions
 
-Open **Tasks** from the graph to check an assignment, its revision and the available evidence.
+Open the **Tasks** widget on Home to check an assignment, its revision and the available evidence.
 Drag the Tasks panel to move it or drag a corner to resize it.
 Use **Inbox** to review **Questions**, **Approvals**, **Updates** and **Results** together.
 Check the sender and current assignment before using **Answer**, **Allow** or **Decline**.
@@ -266,6 +268,31 @@ Wait for **Background host connected** before relying on **Quit** to leave work 
 Permission alone does not verify the active service.
 **Run While App Is Open** switches back to foreground operation when safe.
 A development signature, closing the window or a successful foreground test does not demonstrate continuity across Quit, logout, sleep or restart.
+
+## Home widgets
+
+**Tasks** starts at the bottom left. To add a widget, open **Workspace settings → Widgets** and turn it on.
+Widgets use recorded activity or local data. Turning one on never starts an agent or sends a message.
+
+Drag the title to move a widget and any corner to resize it. Use the chevron for a one-line summary or the diagonal arrows for a larger view.
+Hover over a control for its name. With the title focused, use the arrow keys to move, **Shift** and arrows to resize, or **Option** and a horizontal arrow to change sides.
+Return to **Widgets** to show a hidden widget or reset the layout.
+
+- **Questions** lets you select questions and send the same answer to each. Check every recipient first. Use **Inbox → Approvals** for tool requests.
+- **Review Groups** can alert you when all selected results are delivered. Enable alerts in **Workspace settings → Notifications**. The original results stay in Inbox.
+- **Git & Pull Requests** uses your selected checkout. Connect [GitHub](mac-app.md#workspace-settings) separately for pull requests.
+- **Notes** saves one page locally. **Copy Tray** saves only the text or images you paste into it. Neither sends content to agents.
+- **Calendar** needs Full Access from macOS to read events. Choose the calendars to show. Multplx doesn't edit them.
+
+### Use Stay Awake
+
+Set a duration, then choose **Start** to prevent idle sleep. Select the closed laptop to request closed-lid mode for that duration or the remaining time.
+This needs administrator approval and affects the whole Mac. It can block manual Sleep and use extra battery.
+Lid behavior varies by Mac. Keep it ventilated and out of bags.
+
+Choose the open laptop to restore normal lid behavior and keep the timer running. Choose **Stop**, hide the widget or turn it off to end the timer.
+An interruption can leave sleep disabled across restarts. If a red **!** appears, click it or open **Workspace settings → Widgets**, even if the widget is hidden.
+Check whether another app needs to prevent sleep before choosing **Open lid** to restore sleep for the whole Mac.
 
 ## Updates and recovery
 

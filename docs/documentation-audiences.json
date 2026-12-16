@@ -598,20 +598,8 @@
       "audience": "maintainer-verification"
     },
     {
-      "path": "NBA_ORCHESTRATION_AUDIT.md",
-      "audience": "maintainer-verification"
-    },
-    {
       "path": "plans/actionable-wake-supervision.md",
       "audience": "maintainer-architecture"
-    },
-    {
-      "path": "TRANSCRIPT_ISSUES_2026-10-12.md",
-      "audience": "maintainer-verification"
-    },
-    {
-      "path": "HERDR_WORKSPACE_FOLLOWUP_2026-10-12.md",
-      "audience": "maintainer-verification"
     },
     {
       "path": "debug/work-mac-startup/README.md",
