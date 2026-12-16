@@ -306,3 +306,233 @@ fn approved_legacy_entries_move_inactive_and_unowned_files_stay_untouched() {
     assert!(settings::prepare_codex_profile(&f.root).is_err());
     assert_eq!(fs::read_to_string(legacy).unwrap(), unknown);
 }
+
+fn change_skill(kind: &str, row: &Value) -> Value {
+    json!({"kind":kind,"skill_id":row["id"],"revision":row["revision"]})
+}
+
+fn edit_skill(row: &Value, body: &str) -> Value {
+    let mut action = change_skill("edit_skill", row);
+    action["instructions"] = json!(body);
+    action
+}
+
+#[test]
+fn imported_skill_revisions_pin_use_preserve_headers_and_archive_only_the_private_copy() {
+    let f = Fixture::new();
+    let source = f.root.parent().unwrap().join("source");
+    fs::create_dir_all(source.join("scripts")).unwrap();
+    fs::write(source.join("scripts/side"), "asset").unwrap();
+    let header = "\u{feff}---\r\nname: imported\r\ndescription: One\r\ndisable-model-invocation: true\r\n---  \r\n";
+    let original = format!("{header}original\r\n");
+    fs::write(source.join("SKILL.md"), &original).unwrap();
+    let add = json!({"kind":"import_skill","path":source});
+    f.run(add.clone()).unwrap();
+    let row = || f.read("skills")["skills"][0].clone();
+    let v1 = row();
+    let invoke = |v: &Value| {
+        settings::resolve_skills(
+            &f.root,
+            None,
+            &[v["invocation"].as_str().unwrap().to_owned()],
+        )
+    };
+    let detail = |v: &Value| f.run(change_skill("review_skill", v));
+    assert_eq!(
+        detail(&v1).unwrap(),
+        json!({"instructions":"original\r\n","max_instruction_bytes":65536-header.len()})
+    );
+    assert!(invoke(&v1).is_ok());
+    let remove = change_skill("remove_skill", &v1);
+    for text in ["", "  ", "no\0", &"x".repeat(65537 - header.len())] {
+        assert!(f.run(edit_skill(&v1, text)).is_err());
+        assert_eq!(row(), v1);
+    }
+    let edit = edit_skill(&v1, "updated body");
+    f.run(edit.clone()).unwrap();
+    let v2 = row();
+    assert_eq!(v2["id"], v1["id"]);
+    assert_ne!(v2["revision"], v1["revision"]);
+    assert!(detail(&v1).is_err());
+    assert!(invoke(&v1).is_err());
+    assert!(f.run(edit).is_err());
+    assert!(f.run(remove).is_err());
+    assert!(!v2.to_string().contains("updated body"));
+    assert!(
+        !settings::skill_guidance(&f.root, "worker", None)
+            .unwrap()
+            .contains("updated body")
+    );
+    assert!(String::from_utf8_lossy(&invoke(&v2).unwrap().1[0].bytes).ends_with("updated body"));
+    let config = f.root.join("artifacts/settings/config");
+    let copy = config.join("skills/imported");
+    assert_eq!(
+        fs::read_to_string(copy.join("SKILL.md")).unwrap(),
+        format!("{header}updated body")
+    );
+    assert_eq!(
+        fs::read_to_string(copy.join("scripts/side")).unwrap(),
+        "asset"
+    );
+    let toggle =
+        |enabled: bool| f.run(json!({"kind":"set_skill","skill_id":v1["id"],"enabled":enabled}));
+    toggle(false).unwrap();
+    assert!(invoke(&v2).is_err());
+    assert!(f.run(change_skill("remove_skill", &v2)).is_err());
+    f.run(edit_skill(&row(), "changed while disabled")).unwrap();
+    let disabled = row();
+    assert_eq!(disabled["enabled"], false);
+    assert!(disabled["invocation"].is_null());
+    assert_eq!(
+        detail(&disabled).unwrap()["instructions"],
+        "changed while disabled"
+    );
+    let remove = change_skill("remove_skill", &disabled);
+    f.run(remove.clone()).unwrap();
+    assert_eq!(f.read("skills")["skills"], json!([]));
+    assert!(f.run(remove.clone()).is_err());
+    assert!(!copy.exists());
+    assert_eq!(
+        fs::read_to_string(source.join("SKILL.md")).unwrap(),
+        original
+    );
+    let archived = fs::read_dir(config.join("skill-copies"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.is_dir())
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(archived.join("scripts/side")).unwrap(),
+        "asset"
+    );
+    assert_eq!(
+        fs::read_to_string(archived.join("SKILL.md")).unwrap(),
+        format!("{header}changed while disabled")
+    );
+    f.run(add).unwrap();
+    assert_eq!(row()["enabled"], false);
+    toggle(true).unwrap();
+    assert!(f.run(remove).is_err());
+    assert!(invoke(&v1).is_err());
+    assert!(invoke(&row()).is_ok());
+}
+
+#[test]
+fn skill_mutations_reject_legacy_observations_links_and_unrelated_data() {
+    let f = Fixture::new();
+    let source = f.root.parent().unwrap().join("source");
+    skill(&source);
+    let config = f.root.join("artifacts/settings/config");
+    let copy = config.join("skills/task-example");
+    f.run(json!({"kind":"import_skill","path":source.join("SKILL.md")}))
+        .unwrap();
+    let row = || f.read("skills")["skills"][0].clone();
+    let first = row();
+    let edit = edit_skill(&first, "unwanted");
+    let remove = change_skill("remove_skill", &first);
+    let reject = || {
+        assert!(f.run(edit.clone()).is_err());
+        assert!(f.run(remove.clone()).is_err());
+    };
+    let doc = copy.join("SKILL.md");
+    let bytes = fs::read(&doc).unwrap();
+    fs::write(copy.join("additional"), "outside authority").unwrap();
+    reject();
+    assert!(copy.join("additional").exists());
+    fs::remove_file(copy.join("additional")).unwrap();
+    symlink(&source, copy.join("nested")).unwrap();
+    reject();
+    fs::remove_file(copy.join("nested")).unwrap();
+    let saved = config.join("prior");
+    fs::rename(&doc, &saved).unwrap();
+    reject();
+    symlink(source.join("SKILL.md"), &doc).unwrap();
+    reject();
+    fs::remove_file(&doc).unwrap();
+    fs::hard_link(source.join("SKILL.md"), &doc).unwrap();
+    reject();
+    fs::remove_file(&doc).unwrap();
+    fs::write(&doc, &bytes).unwrap();
+    assert!(row()["revision"].is_null());
+    reject();
+    fs::rename(&copy, config.join("legacy")).unwrap();
+    symlink(&source, &copy).unwrap();
+    reject();
+    assert_eq!(fs::read(source.join("SKILL.md")).unwrap(), bytes);
+    assert_eq!(fs::read(config.join("legacy/SKILL.md")).unwrap(), bytes);
+    assert_eq!(fs::read(saved).unwrap(), bytes);
+}
+
+#[test]
+fn only_one_writer_can_replace_a_reviewed_skill() {
+    let f = Fixture::new();
+    let source = f.root.parent().unwrap().join("source");
+    skill(&source);
+    f.run(json!({"kind":"import_skill","path":source})).unwrap();
+    let first = &f.read("skills")["skills"][0];
+    let barrier = std::sync::Barrier::new(2);
+    let edit = |text| {
+        barrier.wait();
+        f.run(edit_skill(first, text))
+    };
+    let winner = std::thread::scope(|s| {
+        let a = s.spawn(|| edit("one"));
+        let b = edit("two");
+        let a = a.join().unwrap();
+        assert_ne!(a.is_ok(), b.is_ok());
+        if a.is_ok() { "one" } else { "two" }
+    });
+    let row = &f.read("skills")["skills"][0];
+    let result = f.run(change_skill("review_skill", row)).unwrap();
+    assert_eq!(result["instructions"], winner);
+}
+
+#[test]
+fn provider_entries_and_disabled_preferences_survive_archiving_an_import() {
+    let f = Fixture::new();
+    let source = f.root.parent().unwrap().join("source");
+    skill(&source);
+    let native = f.profiles.join("codex/profile/skills/.system/observed");
+    private_directory(&native).unwrap();
+    skill(&native);
+    let original = fs::read(native.join("SKILL.md")).unwrap();
+    let provider = f.read("skills")["skills"][0].clone();
+    assert!(provider["revision"].is_null());
+    f.run(json!({"kind":"set_skill","skill_id":provider["id"],"enabled":false}))
+        .unwrap();
+    f.run(json!({"kind":"import_skill","path":source})).unwrap();
+    let owned = f.read("skills")["skills"][0].clone();
+    let mut forged = change_skill("remove_skill", &owned);
+    forged["skill_id"] = provider["id"].clone();
+    assert!(f.run(forged).is_err());
+    f.run(change_skill("remove_skill", &owned)).unwrap();
+    let remaining = f.read("skills");
+    assert_eq!(remaining["skills"].as_array().unwrap().len(), 1);
+    assert_eq!(remaining["skills"][0]["id"], provider["id"]);
+    assert_eq!(remaining["skills"][0]["enabled"], false);
+    assert_eq!(fs::read(native.join("SKILL.md")).unwrap(), original);
+}
+
+#[test]
+fn new_imports_must_fit_a_chat_selection_and_can_be_saved_at_the_limit() {
+    let f = Fixture::new();
+    let file = f.root.parent().unwrap().join("SKILL.md");
+    let header = "---\nname: bounded\ndescription: Example\n---\n";
+    let limit = 65536 - header.len();
+    let add = || f.run(json!({"kind":"import_skill","path":file}));
+    for body in ["a\0b", &"x".repeat(limit + 1)] {
+        fs::write(&file, format!("{header}{body}")).unwrap();
+        assert!(add().unwrap_err().contains("64 KiB"));
+        assert_eq!(f.read("skills")["skills"], json!([]));
+    }
+    let body = "x".repeat(limit);
+    fs::write(&file, format!("{header}{body}")).unwrap();
+    add().unwrap();
+    let row = &f.read("skills")["skills"][0];
+    assert!(row["invocation"].is_string());
+    let same = edit_skill(row, &body);
+    f.run(same).unwrap();
+    assert_eq!(&f.read("skills")["skills"][0], row);
+    f.run(edit_skill(row, &"y".repeat(limit))).unwrap();
+    assert_ne!(&f.read("skills")["skills"][0], row);
+}

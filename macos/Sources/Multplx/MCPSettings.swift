@@ -84,7 +84,7 @@ struct MCPSettingsPane: View {
                 AstraLabel(result, icon: "circle-check").fontWeight(.medium)
             }
             if model.inventory != nil {
-                note("Changes apply to new sessions. Open a server for its last reported status.")
+                note("Changes apply to new sessions.")
             }
             ForEach(model.inventory?.warnings ?? [], id: \.self) { warning in
                 AstraLabel(warning, icon: "triangle-alert").font(.system(size: 13))

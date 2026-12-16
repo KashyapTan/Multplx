@@ -56,6 +56,23 @@ struct SkillsSettingsPane: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            if let review = model.review {
+                SkillReviewView(review: review, model: model, host: host)
+            } else {
+                inventory
+            }
+        }
+        .task(id: host.snapshot?.main?.target) {
+            if host.hasLiveSnapshot && !host.isReady { await host.refresh() }
+            guard !Task.isCancelled else { return }
+            dismissPicker()
+            await model.refresh(host: host)
+        }
+        .onDisappear(perform: dismissPicker)
+    }
+
+    private var inventory: some View {
         GeometryReader { bounds in
             let compact = bounds.size.height < 470
             VStack(alignment: .leading, spacing: compact ? 8 : 14) {
@@ -67,6 +84,9 @@ struct SkillsSettingsPane: View {
                         .accessibilityElement(children: .combine)
                         .accessibilityLabel(message).accessibilityIdentifier("skills-error")
                         .help(message).padding(12).astraCard()
+                } else if let result = model.result {
+                    AstraLabel(result, icon: "circle-check").font(.callout)
+                        .accessibilityIdentifier("skills-result")
                 }
                 if let catalog = model.catalog {
                     ScrollView {
@@ -78,13 +98,6 @@ struct SkillsSettingsPane: View {
                 }
             }
         }
-        .task(id: host.snapshot?.main?.target) {
-            if host.hasLiveSnapshot && !host.isReady { await host.refresh() }
-            guard !Task.isCancelled else { return }
-            dismissPicker()
-            await model.refresh(host: host)
-        }
-        .onDisappear(perform: dismissPicker)
     }
 
     private var header: some View {
@@ -193,7 +206,9 @@ struct SkillsSettingsPane: View {
         let expected = model.target
         ForEach(skills) { skill in
             SkillSettingsRow(skill: skill, checkout: model.checkoutLabels[skill.id], pasteboard: pasteboard,
-                             busy: !editable || panel != nil, useInChat: {
+                             busy: !editable || panel != nil, manage: { action, copy in
+                Task { await model.begin(action, skill: copy, host: host, expected: expected) }
+            }, useInChat: {
                 if let useInChat {
                     model.use(skill, host: host, expected: expected, place: useInChat)
                 }
@@ -210,6 +225,7 @@ struct SkillSettingsRow: View {
     let checkout: String?
     let pasteboard: NSPasteboard
     let busy: Bool
+    var manage: @MainActor (SkillsSettingsModel.Action, ManagedSkill) -> Void = { _, _ in }
     let useInChat: @MainActor () -> Void
     let setEnabled: @MainActor @Sendable (Bool) -> Void
     @State var expanded = false
@@ -250,13 +266,19 @@ struct SkillSettingsRow: View {
             if !skill.reason.isEmpty {
                 AstraLabel(skill.reason, icon: "circle-alert").foregroundStyle(AstraStyle.text)
             }
-            if skill.explicitOnly == true { Text("Requires an explicit request.") }
-            if skill.usableInvocation != nil {
-                Button("Use in main chat", action: useInChat)
-                    .disabled(busy)
-                    .help("Add this skill to your main chat draft without sending it")
-                    .accessibilityIdentifier("skills-use-" + skill.controlID)
-                    .accessibilityHint("Adds this skill to the main chat draft. You can remove it before sending.")
+            if skill.explicitOnly == true && (!skill.available || !skill.reason.isEmpty) {
+                Text("Requires an explicit request.")
+            }
+            if let copy = ManagedSkill(skill) {
+                ViewThatFits(in: .horizontal) {
+                    HStack { useButton; management(copy) }.fixedSize()
+                    VStack(alignment: .leading) { useButton; management(copy) }
+                }.disabled(busy)
+            } else {
+                useButton.disabled(busy)
+                if skill.source == "custom" {
+                    Text("Only verified imports can be edited or removed here.")
+                }
             }
             if !skill.description.isEmpty {
                 ExtensionDetailText(text: skill.description, subject: "description")
@@ -274,6 +296,7 @@ struct SkillSettingsRow: View {
                 Text("May also be discovered independently by \(skill.nativeProviderNames).")
             }
             if skill.source == "project" {
+                Text("Edit this skill in its project.")
                 if let project = skill.project, let checkout {
                     HStack {
                         Text("Only for assignments in the \(checkout) checkout")
@@ -293,6 +316,98 @@ struct SkillSettingsRow: View {
                 }
             }
         }.font(.callout).foregroundStyle(AstraStyle.muted)
+    }
+
+    @ViewBuilder private var useButton: some View {
+        if skill.usableInvocation != nil {
+            Button("Use in main chat", action: useInChat)
+                .help("Add this skill to your main chat draft without sending it")
+                .accessibilityIdentifier("skills-use-" + skill.controlID)
+                .accessibilityHint("Adds this skill to the main chat draft. You can remove it before sending.")
+        }
+    }
+
+    private func management(_ copy: ManagedSkill) -> some View {
+        HStack {
+            Button("Edit") { manage(.edit, copy) }
+                .accessibilityIdentifier("skills-edit-" + skill.controlID)
+                .help("Edit the imported instructions")
+            Button("Remove…") { manage(.remove, copy) }
+                .accessibilityIdentifier("skills-remove-" + skill.controlID)
+                .help("Remove the imported copy from Skills")
+        }
+    }
+}
+
+private struct SkillReviewView: View {
+    let review: SkillsSettingsModel.Review
+    @Bindable var model: SkillsSettingsModel
+    let host: NativeHostStore
+
+    private var stale: Bool {
+        review.target != ExtensionSettings.current(host) || model.target != review.target
+    }
+
+    private var editing: Bool { review.action == .edit }
+
+    var body: some View {
+        if editing {
+            content
+        } else {
+            ScrollView {
+                content.frame(maxWidth: 480).frame(maxWidth: .infinity, alignment: .leading)
+            }.scrollBounceBehavior(.basedOnSize)
+        }
+    }
+
+    private var content: some View {
+        let problem = review.original?.problem(model.draft)
+        return VStack(alignment: .leading, spacing: 12) {
+            Text(editing ? "Edit skill" : "Remove skill?")
+                .font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            if editing {
+                Text(verbatim: review.skill.name).fontWeight(.semibold).lineLimit(2)
+                    .truncationMode(.middle).help(review.skill.name)
+                Text("Edit the imported instructions. The original file stays unchanged.")
+                    .font(.callout).foregroundStyle(AstraStyle.muted)
+                TextEditor(text: $model.draft).autocorrectionDisabled()
+                    .font(.system(size: 13, design: .monospaced))
+                    .scrollContentBackground(.hidden).padding(8).astraCard()
+                    .accessibilityLabel("Skill instructions").accessibilityIdentifier("skills-instructions")
+                    .disabled(model.busy)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(verbatim: review.skill.name).fontWeight(.semibold)
+                    Text("Multplx will archive its imported copy, including any supporting files. The original stays in place.")
+                        .font(.callout).foregroundStyle(AstraStyle.muted)
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(16).astraCard()
+            }
+            if let issue = model.error ?? (stale ? "The workspace changed. Refresh to review the latest skills." : problem) {
+                AstraLabel(issue, icon: "circle-alert").font(.callout).accessibilityIdentifier("skills-error")
+            }
+            HStack {
+                Button(stale ? (editing ? "Discard and refresh" : "Refresh") : "Cancel") {
+                    let reload = stale
+                    model.cancel()
+                    if reload {
+                        Task {
+                            if !host.isReady { await host.refresh() }
+                            await model.refresh(host: host)
+                        }
+                    }
+                }.accessibilityIdentifier("skills-cancel")
+                Spacer()
+                if model.busy { ProgressView().controlSize(.small) }
+                if !stale {
+                    Button(editing ? "Save" : "Remove", role: editing ? nil : .destructive) {
+                        Task { await model.confirm(review, host: host) }
+                    }
+                    .buttonStyle(AstraButtonStyle(primary: true))
+                    .disabled(problem != nil || review.original?.instructions.utf8.elementsEqual(model.draft.utf8) == true)
+                    .accessibilityIdentifier(editing ? "skills-save" : "skills-confirm-remove")
+                }
+            }.disabled(model.busy)
+        }
     }
 }
 

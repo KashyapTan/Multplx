@@ -1,5 +1,35 @@
 import Foundation
 
+/// Only the host can identify an import it still owns. Source labels, paths
+/// and the ability to attach a skill do not confer permission to change it.
+struct ManagedSkill: Equatable, Sendable {
+    let id: String
+    let name: String
+    let revision: String
+
+    init?(_ skill: SkillCatalog.Skill) {
+        guard skill.source == "custom", skill.available, skill.project == nil,
+              let revision = skill.revision, revision.utf8.count == 64,
+              revision.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
+        id = skill.id
+        name = skill.name
+        self.revision = revision
+    }
+}
+
+struct SkillInstructions: Decodable, Sendable {
+    let instructions: String
+    let limit: Int
+    enum CodingKeys: String, CodingKey { case instructions, limit = "max_instruction_bytes" }
+
+    func problem(_ text: String) -> String? {
+        if text.utf8.count > limit { return "Shorten the instructions to \(limit) bytes or fewer." }
+        if text.utf8.contains(0) { return "Remove null characters from the instructions." }
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Enter instructions to save this skill." }
+        return nil
+    }
+}
+
 struct SkillCatalog: Decodable, Sendable {
     struct Skill: Decodable, Identifiable, Sendable {
         let id: String
@@ -16,6 +46,7 @@ struct SkillCatalog: Decodable, Sendable {
         let project: String?
         let aliases: [String]
         let invocation: String?
+        let revision: String?
 
         var usableInvocation: String? {
             guard available, enabled, source == "project" || source == "custom",
@@ -75,6 +106,18 @@ struct SkillCatalog: Decodable, Sendable {
 }
 
 @MainActor @Observable final class SkillsSettingsModel {
+    enum Action { case edit, remove }
+    struct Review: Identifiable {
+        let id = UUID()
+        let skill: ManagedSkill
+        let target: NativeTarget
+        let action: Action
+        let original: SkillInstructions?
+    }
+    private(set) var review: Review?
+    private(set) var result: String?
+    var draft = ""
+
     enum Filter: String, CaseIterable {
         case all = "All skills", enabled = "Enabled", disabled = "Disabled", unavailable = "Unavailable"
 
@@ -113,9 +156,10 @@ struct SkillCatalog: Decodable, Sendable {
     }
 
     func refresh(host: NativeHostStore) async {
-        guard !busy else { return }
+        guard !busy, review == nil else { return }
         busy = true
         defer { busy = false }
+        result = nil
         error = nil
         await load(host: host)
     }
@@ -142,7 +186,8 @@ struct SkillCatalog: Decodable, Sendable {
 
     func use(_ skill: SkillCatalog.Skill, host: NativeHostStore, expected: NativeTarget?,
              place: @MainActor (String, String, NativeTarget) throws -> Void) {
-        guard !busy else { return }
+        guard !busy, review == nil else { return }
+        result = nil
         do {
             guard let expected, target == expected, expected == ExtensionSettings.current(host),
                   let invocation = skill.usableInvocation,
@@ -156,23 +201,81 @@ struct SkillCatalog: Decodable, Sendable {
         }
     }
 
+    func begin(_ action: Action, skill: ManagedSkill, host: NativeHostStore, expected: NativeTarget?) async {
+        guard !busy, review == nil else { return }
+        busy = true
+        defer { busy = false }
+        result = nil
+        error = nil
+        do {
+            guard let expected, expected == target, expected == ExtensionSettings.current(host),
+                  catalog?.skills.contains(where: { ManagedSkill($0) == skill }) == true else { throw NativeHostError.stale }
+            var original: SkillInstructions?
+            if action == .edit {
+                let body = try await ExtensionSettings.reviewSkill(skill, host: host, target: expected)
+                guard (1...65536).contains(body.limit), body.problem(body.instructions) == nil else {
+                    throw NativeHostError.invalidFrame
+                }
+                original = body
+            }
+            draft = original?.instructions ?? ""
+            review = Review(skill: skill, target: expected, action: action, original: original)
+        } catch {
+            target = nil
+            self.error = ExtensionSettings.message(error, writing: false)
+        }
+    }
+
+    func cancel() {
+        guard !busy else { return }
+        review = nil
+        draft = ""
+    }
+
+    func confirm(_ pending: Review, host: NativeHostStore) async {
+        guard !busy, review?.id == pending.id, target != nil else { return }
+        let change: ExtensionSettings.Change
+        switch pending.action {
+        case .edit:
+            guard let original = pending.original, original.problem(draft) == nil,
+                  !draft.utf8.elementsEqual(original.instructions.utf8) else { return }
+            change = .editSkill(pending.skill, draft)
+        case .remove:
+            change = .removeSkill(pending.skill)
+        }
+        await update(change, host: host, expected: pending.target)
+    }
+
     func update(_ change: ExtensionSettings.Change, host: NativeHostStore, expected: NativeTarget?) async {
         guard !busy else { return }
         busy = true
         defer { busy = false }
         error = nil
+        result = nil
         do {
             guard let expected, expected == target, let catalog else { throw NativeHostError.stale }
             switch change {
             case .setSkill(let id, let enabled):
+                guard review == nil else { return }
                 guard catalog.skills.contains(where: { $0.id == id && $0.available && $0.enabled != enabled }) else {
                     throw NativeHostError.stale
                 }
-            case .importSkill: break
+            case .importSkill: guard review == nil else { return }
+            case .editSkill(let skill, let body):
+                guard review?.skill == skill, review?.action == .edit, body == draft else { return }
+            case .removeSkill(let skill):
+                guard review?.skill == skill, review?.action == .remove else { return }
             default: return
             }
             try await ExtensionSettings.save(change, host: host, target: expected)
             if case .importSkill = change { resetFilters() }
+            if let review {
+                result = review.action == .edit
+                    ? "Saved \(review.skill.name). If it’s already in a draft, remove it and choose it again."
+                    : "Removed \(review.skill.name). Remove any existing attachment from your draft."
+                self.review = nil
+                draft = ""
+            }
             await load(host: host)
             if self.catalog == nil { error = "Saved. Refresh to see the updated skills." }
         } catch {

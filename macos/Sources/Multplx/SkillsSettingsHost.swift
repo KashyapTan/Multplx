@@ -8,11 +8,13 @@ enum ExtensionSettings {
     enum Change: Encodable, Sendable {
         case importSkill(URL)
         case setSkill(String, Bool)
+        case editSkill(ManagedSkill, String)
+        case removeSkill(ManagedSkill)
         case addMCP(MCPDraft.Server)
         case removeMCP(String, String)
         case setMCPEnabled(String, String, Bool)
 
-        private enum Key: String, CodingKey { case kind, path, skillID = "skill_id", enabled, server, name, revision }
+        private enum Key: String, CodingKey { case kind, path, skillID = "skill_id", enabled, server, name, revision, instructions }
 
         func encode(to encoder: Encoder) throws {
             var body = encoder.container(keyedBy: Key.self)
@@ -27,6 +29,15 @@ enum ExtensionSettings {
                 try body.encode("set_skill", forKey: .kind)
                 try body.encode(id, forKey: .skillID)
                 try body.encode(enabled, forKey: .enabled)
+            case .editSkill(let skill, let instructions):
+                try body.encode("edit_skill", forKey: .kind)
+                try body.encode(skill.id, forKey: .skillID)
+                try body.encode(skill.revision, forKey: .revision)
+                try body.encode(instructions, forKey: .instructions)
+            case .removeSkill(let skill):
+                try body.encode("remove_skill", forKey: .kind)
+                try body.encode(skill.id, forKey: .skillID)
+                try body.encode(skill.revision, forKey: .revision)
             case .addMCP(let server):
                 try body.encode("add_mcp", forKey: .kind)
                 try body.encode(server, forKey: .server)
@@ -52,6 +63,7 @@ enum ExtensionSettings {
         let kind: String
         var name: String?
         var revision: String?
+        var skillID: String?
     }
     private struct Reply<Value: Decodable & Sendable>: Decodable, Sendable { let value: Value }
 
@@ -67,6 +79,14 @@ enum ExtensionSettings {
         let action = List(kind: review == nil ? catalog.rawValue : "review_mcp",
                           name: review?.name, revision: review?.revision)
         let reply: Reply<Value> = try await host.request("settings", Request(target: target, action: action))
+        guard current(host) == target else { throw NativeHostError.stale }
+        return reply.value
+    }
+
+    @MainActor static func reviewSkill(_ skill: ManagedSkill, host: NativeHostStore, target: NativeTarget) async throws -> SkillInstructions {
+        guard current(host) == target else { throw NativeHostError.stale }
+        let action = List(kind: "review_skill", revision: skill.revision, skillID: skill.id)
+        let reply: Reply<SkillInstructions> = try await host.request("settings", Request(target: target, action: action))
         guard current(host) == target else { throw NativeHostError.stale }
         return reply.value
     }

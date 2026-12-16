@@ -196,11 +196,22 @@ Inside a conversation, use **Agent settings** and confirm the name at the top.
 - **Workspace** shows connection state, background controls and advanced options.
 - **Projects** manages local checkouts.
   Changing the selected project leaves previous assignments bound to their original checkout.
-- **Skills** and **MCP** manage workspace settings.
-  Built-in guidance and imported content have different trust boundaries.
+- In **Skills**, choose **Add skill** to copy a trusted `SKILL.md` file or its folder.
+  The file can be up to 64 KiB, including its header.
+  Open the imported skill to **Edit** its instructions, then choose **Save**.
+  **Use in main chat** attaches the current version to your draft without sending it.
+  If you edit a skill already in your draft, remove the old attachment and choose the skill again.
+  Turn off the switch to disable a skill in Multplx while keeping its files.
+  Providers can still discover skills independently.
+  **Remove** archives the imported copy and leaves the original in place.
+  Multplx keeps previous versions and removed copies in the private workspace outside the active catalog.
+  Only imports that Multplx can verify support editing and removal.
+- **MCP** manages workspace servers.
   Only add MCP servers you trust.
   A configured server can require separate authorization and access to your files.
-  Check its connection before relying on a tool.
+  Refresh during a Codex turn to check the connection and see available tools.
+  After the turn ends, its tool list disappears on the next refresh.
+  Claude and Cursor show saved configuration only.
 - **Usage** shows available observations.
   Confirm billing with the provider.
 - **Updates & recovery** shows component status and any available recovery actions.

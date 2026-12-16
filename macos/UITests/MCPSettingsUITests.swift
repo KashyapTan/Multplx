@@ -83,8 +83,8 @@ extension MultplxUITests {
         XCTAssertTrue(archive.waitForExistence(timeout: 5))
         XCTAssertEqual(archive.value as? String, "Collapsed")
         archive.click()
-        XCTAssertTrue(sheet.staticTexts["No tool names reported."].waitForExistence(timeout: 5))
-        XCTAssertTrue(sheet.staticTexts["Cursor · Configured"].exists)
+        XCTAssertTrue(sheet.staticTexts["Cursor · Configured"].waitForExistence(timeout: 5))
+        XCTAssertTrue(sheet.staticTexts["Saved configuration only. No verified runtime connection is available."].exists)
         for provider in ["Codex", "Claude"] {
             let prefix = provider + " · "
             let other = NSPredicate(format: "label BEGINSWITH %@ OR value BEGINSWITH %@", prefix, prefix)

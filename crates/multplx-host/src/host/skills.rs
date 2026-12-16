@@ -142,4 +142,43 @@ fn selected_skill_stays_explicit_and_must_still_be_enabled_at_handoff() {
             .turn_attachments(&host.home, &target, &message)
             .is_err()
     );
+    call(SettingsAction::EditSkill {
+        skill_id: row["id"].as_str().unwrap().into(),
+        revision: call(SettingsAction::Skills)["skills"][0]["revision"]
+            .as_str()
+            .unwrap()
+            .into(),
+        instructions: PersonalText("Updated instructions.".into()),
+    });
+    call(SettingsAction::SetSkill {
+        skill_id: row["id"].as_str().unwrap().into(),
+        enabled: true,
+    });
+    // Neither the queued reference nor an already resolved turn can adopt
+    // the replacement text without another explicit user selection.
+    assert!(
+        state
+            .turn_attachments(&host.home, &target, &message)
+            .is_err()
+    );
+    assert!(
+        String::from_utf8_lossy(&parts[0].bytes).contains("Summarize the selected paragraphs.")
+    );
+    let current = &call(SettingsAction::Skills)["skills"][0];
+    let updated = queue::Message {
+        attachments: vec![current["invocation"].as_str().unwrap().into()],
+        ..message
+    };
+    state
+        .pin_human(&host.home, &target, &updated.text, &updated.attachments)
+        .unwrap();
+    call(SettingsAction::RemoveSkill {
+        skill_id: current["id"].as_str().unwrap().into(),
+        revision: current["revision"].as_str().unwrap().into(),
+    });
+    assert!(
+        state
+            .turn_attachments(&host.home, &target, &updated)
+            .is_err()
+    );
 }

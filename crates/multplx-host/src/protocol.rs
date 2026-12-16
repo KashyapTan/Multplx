@@ -358,6 +358,19 @@ pub enum SettingsAction {
     ImportSkill {
         path: String,
     },
+    ReviewSkill {
+        skill_id: String,
+        revision: String,
+    },
+    EditSkill {
+        skill_id: String,
+        revision: String,
+        instructions: PersonalText,
+    },
+    RemoveSkill {
+        skill_id: String,
+        revision: String,
+    },
     SetSkill {
         skill_id: String,
         enabled: bool,
@@ -405,6 +418,7 @@ impl SettingsAction {
                 | Self::DetectProvider { .. }
                 | Self::Models
                 | Self::Skills
+                | Self::ReviewSkill { .. }
                 | Self::Mcp
                 | Self::ReviewMcp { .. }
                 | Self::Usage { .. }
@@ -1086,6 +1100,14 @@ impl Request {
                         }
                     }
                     SettingsAction::DetectProvider { provider } => identifier(provider)?,
+                    SettingsAction::ReviewSkill { skill_id, revision }
+                    | SettingsAction::EditSkill {
+                        skill_id, revision, ..
+                    }
+                    | SettingsAction::RemoveSkill { skill_id, revision } => {
+                        archive_digest(skill_id)?;
+                        archive_digest(revision)?;
+                    }
                     SettingsAction::ReviewMcp { name, revision }
                     | SettingsAction::SetMcpEnabled { name, revision, .. } => {
                         identifier(name)?;

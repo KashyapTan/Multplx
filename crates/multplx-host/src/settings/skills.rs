@@ -1,7 +1,9 @@
 //! Discovery never executes instructions. Only the signed bundle supplies
 //! automatic launch guidance. Imported and project text is untrusted.
+mod copies;
 use super::{ENCODE, PROVIDERS, primary, profiles, sensitive, workspace};
 use crate::attachments::Attachment;
+use crate::protocol::SettingsAction;
 use multplx_core::{
     filesystem::read_bounded_regular,
     skills::{self, Catalog},
@@ -35,6 +37,7 @@ fn display(value: &str) -> bool {
 
 pub(super) fn list(root: &Path, home: &Path, projects: &[PathBuf]) -> Result<Value, String> {
     let mut catalog = catalog(root, home, projects)?;
+    copies::identify(home, &mut catalog.skills);
     for row in &mut catalog.skills {
         row.path.clear();
         row.aliases.clear();
@@ -84,9 +87,29 @@ pub(super) fn import(root: &Path, home: &Path, path: &Path) -> Result<Value, Str
     {
         return Err("Select an external skill folder or SKILL.md.".into());
     }
-    skills::import(home, path)
-        .map_err(|_| "Choose a valid, original skill with a unique name and no links.")?;
+    skills::import_with(home, path, |tree, name| copies::prepare(home, tree, name))
+        .map_err(|_| {
+            "Choose an original skill with a unique, visible name, no links and a SKILL.md text file up to 64 KiB."
+        })?;
     Ok(Value::Null)
+}
+
+pub(super) fn manage(
+    root: &Path,
+    home: &Path,
+    projects: &[PathBuf],
+    id: &str,
+    revision: &str,
+    action: &SettingsAction,
+) -> Result<Value, String> {
+    let mut catalog = catalog(root, home, projects)?;
+    copies::identify(home, &mut catalog.skills);
+    let row = catalog
+        .skills
+        .iter()
+        .find(|row| row.id == id && row.revision.as_deref() == Some(revision))
+        .ok_or(copies::STALE)?;
+    copies::manage(home, row, revision, action)
 }
 
 pub(super) fn toggle(
@@ -123,7 +146,8 @@ pub fn resolve_skills(
     }
     let home = workspace(root, false)?;
     let project = project.map(Path::to_owned);
-    let catalog = catalog(root, &home, project.as_slice())?;
+    let mut catalog = catalog(root, &home, project.as_slice())?;
+    copies::identify(&home, &mut catalog.skills);
     let row = catalog
         .skills
         .iter()
@@ -136,7 +160,13 @@ pub fn resolve_skills(
         .ok_or(CHANGED)?;
     let bytes = read_bounded_regular(&row.path, 64 * 1024).map_err(|_| CHANGED)?;
     let digest = format!("{:x}", Sha256::digest(&bytes));
-    if skills[0] != format!("skill_{}_{digest}_{}", row.id, row.name) {
+    if skills[0]
+        != format!(
+            "skill_{}_{digest}_{}",
+            row.revision.as_ref().unwrap_or(&row.id),
+            row.name
+        )
+    {
         return Err(CHANGED.into());
     }
     let text = std::str::from_utf8(&bytes).map_err(|_| CHANGED)?;
