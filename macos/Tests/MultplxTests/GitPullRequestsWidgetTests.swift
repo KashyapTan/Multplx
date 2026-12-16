@@ -2,7 +2,7 @@ import SwiftUI
 import Testing
 @testable import Multplx
 
-private actor ChangesPeer: NativeHostTransport {
+actor ChangesPeer: NativeHostTransport {
     private var generation: UInt64 = 1
     private var change: (@Sendable () async -> Void)?
     private(set) var reads = 0
