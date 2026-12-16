@@ -1402,3 +1402,88 @@ fn cancellation_requires_matching_acknowledgement_decline_and_interruption() {
         );
     }
 }
+
+#[test]
+fn resumed_thread_can_use_original_revise_schema_for_review_repair() {
+    // The saved thread knows the old definitions. The current owner supplies
+    // fresh instructions on the next turn without replacing the tool list.
+    let mut old = config();
+    old.tools.push(json!({
+        "name":"mx_revise","description":"Replace an idle direct child's brief with a new revision.",
+        "inputSchema":{"type":"object","additionalProperties":false,"required":["binding","text"],
+            "properties":{
+                "binding":{"type":"string","minLength":64,"maxLength":64,"description":"Opaque binding for a direct child from the latest mx_inspect."},
+                "text":{"type":"string","minLength":1,"maxLength":32768}
+            }}
+    }));
+    let mut initial = Peer::new(old.clone());
+    initial.until("thread/start");
+    let Event::Account(account) = &initial.events[0] else {
+        panic!()
+    };
+    let mut current = config();
+    current.resume = Some("thread".into());
+    current.account = Some(account.clone());
+    current.tools = multplx_host::tools::schemas("orchestrator");
+    let revised = current
+        .tools
+        .iter()
+        .find(|s| s["name"] == "mx_revise")
+        .unwrap();
+    assert_eq!(old.tools[1]["inputSchema"], revised["inputSchema"]);
+    current.instructions = include_str!("../../../macos/Runtime/AGENTS.md").into();
+    let mut p = Peer::new(current);
+    p.until("thread/resume");
+    assert!(p.current()["params"].get("dynamicTools").is_none());
+    p.until("thread/backgroundTerminals/list");
+    p.result(empty()).unwrap();
+    p.apply(start()).unwrap();
+    assert!(
+        p.current()["params"]["additionalContext"]["multplx"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("review_repair.arguments")
+    );
+    let turn = json!({"id":"t","status":"inProgress"});
+    p.result(json!({"turn":turn})).unwrap();
+    p.notify("turn/started", json!({"threadId":"thread","turn":turn}))
+        .unwrap();
+    let args = json!({"binding":format!("review:{}", "a".repeat(57)), "text":"Keep this review and update its prerequisite."});
+    for (i, name, input, output) in [
+        (
+            1,
+            "mx_inspect",
+            json!({}),
+            json!({"agents":[{"review_repair":{"arguments":args}}]}),
+        ),
+        (
+            2,
+            "mx_revise",
+            args.clone(),
+            json!({"status":"saved","paused":true}),
+        ),
+    ] {
+        let id = format!("call-{i}");
+        p.apply(request(
+            json!(i),
+            "item/tool/call",
+            json!({"callId":id,"arguments":input,"tool":name}),
+        ))
+        .unwrap();
+        assert_eq!(
+            p.events.last(),
+            Some(&Event::Call {
+                id: id.clone(),
+                name: name.into(),
+                args: input
+            })
+        );
+        p.apply(Input::ToolResult {
+            id,
+            result: output,
+            error: false,
+        })
+        .unwrap();
+        assert_eq!(p.current()["result"]["success"], true);
+    }
+}

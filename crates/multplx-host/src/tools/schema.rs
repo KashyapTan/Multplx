@@ -73,7 +73,7 @@ pub fn schemas(role: &str) -> Vec<Value> {
         ),
         tool(
             "mx_revise",
-            "Replace an idle direct child's brief with a new revision.",
+            "Revise a settled idle, failed or completed direct child with a complete new brief and empty unpaused queue. For an untouched waiting review, use only the exact review_repair.arguments from mx_inspect to update its prerequisite without changing the brief or pause.",
             directed.clone(),
         ),
         tool(

@@ -1,5 +1,7 @@
 //! Provider-issued actions run under the assignment that owns the private
 //! execution. The model can choose an action, never its own authority.
+mod review;
+
 use super::*;
 use crate::{
     coordinator::evidence::Submission,
@@ -340,7 +342,10 @@ impl State {
         // An agent cannot opt a human into a billed plan through another
         // recipient. Existing reports still route durably during disconnect,
         // with launch_account fencing dispatch until explicitly reauthorized.
-        if let Action::Send { target, .. } | Action::Revise { target, .. } = &action {
+        if let Action::Send { target, .. }
+        | Action::Revise { target, .. }
+        | Action::RepinReview { review: target, .. } = &action
+        {
             let chat = self
                 .chats
                 .get(&target.conversation_id)
@@ -390,6 +395,20 @@ impl State {
                     attachments: vec![],
                 },
             )?,
+            Action::RepinReview {
+                review,
+                implementation,
+                expected_old_revision,
+                evidence_id,
+            } => {
+                return self.repin_review(
+                    actor,
+                    &review,
+                    &implementation,
+                    expected_old_revision,
+                    &evidence_id,
+                );
+            }
             Action::Revise { target, text } => {
                 self.idle(&target)?;
                 let new = self.tree.revise(actor, &target, id, &text)?;
@@ -572,8 +591,22 @@ impl Host {
             provider.account_display = None;
             provider.usage = None;
         }
-        let mut invocation = tools::dispatch(&snapshot, actor, call, name, args.clone())?;
+        let mut invocation = tools::dispatch_with_repair(
+            &snapshot,
+            actor,
+            call,
+            name,
+            args.clone(),
+            |binding, text| {
+                self.store
+                    .state()
+                    .resolve_review_repair(actor, &snapshot, binding, text)
+            },
+        )?;
         if let Action::Inspect(view) = &mut invocation.action {
+            self.store
+                .state()
+                .add_review_repairs(actor, &snapshot, view)?;
             self.store
                 .state()
                 .add_recent_outcomes(actor, &snapshot, view)?;
@@ -584,6 +617,7 @@ impl Host {
                 | Action::ScheduleBatch { .. }
                 | Action::Send { .. }
                 | Action::Revise { .. }
+                | Action::RepinReview { .. }
         ) {
             self.refresh_plan()?;
         }

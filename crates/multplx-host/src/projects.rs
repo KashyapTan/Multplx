@@ -831,6 +831,12 @@ impl Projects {
         Ok((text, truncated))
     }
 
+    pub(crate) fn unallocated(&self, target: &Target) -> R<bool> {
+        Ok(self.reservation(target)?.is_some_and(|reservation| {
+            reservation.allocation.is_none() && reservation.handoff.is_none()
+        }))
+    }
+
     pub fn retained(&self, target: &Target) -> bool {
         !matches!(self.reservation(target), Ok(None))
     }

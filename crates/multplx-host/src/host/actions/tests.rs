@@ -43,7 +43,7 @@ fn start(host: &mut Host, mut target: Target) -> Target {
     let Some(QueueEffect::Start { turn_id, .. }) = chat.queue.release().unwrap() else {
         panic!()
     };
-    let provider_turn_id = format!("turn-{}", target.task_id);
+    let provider_turn_id = format!("turn-{turn_id}");
     chat.queue
         .observe(
             &turn_id,
@@ -54,7 +54,7 @@ fn start(host: &mut Host, mut target: Target) -> Target {
         .unwrap();
     target.turn_id = Some(provider_turn_id);
     target.session_id = Some(format!("session-{}", target.task_id));
-    target.execution_id = format!("execution-{}", target.task_id);
+    target.execution_id = format!("execution-{turn_id}");
     chat.agent.target = target.clone();
     chat.execution = Some(provider::Dispatch {
         submitted: true,
@@ -520,3 +520,5 @@ fn recent_outcomes_are_explicit_only_and_never_promote_unsettled_evidence() {
 
 #[path = "review_tests.rs"]
 mod review_tests;
+#[path = "tests/review.rs"]
+mod review;

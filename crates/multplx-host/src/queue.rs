@@ -207,6 +207,24 @@ impl QueueState {
         self.pause.is_some()
     }
 
+    /// Pausing is orthogonal to the pending brief. A released ticket, even
+    /// one later restored after non-submission, is no longer pristine.
+    pub(crate) fn original_brief(&self, id: &str, text: &str) -> bool {
+        self.serial == 0
+            && self.active.is_none()
+            && self.pending.len() == 1
+            && self.pending.front().is_some_and(|p| {
+                p.mode == Mode::Queue
+                    && !p.held
+                    && p.replaces.is_none()
+                    && p.revision == 1
+                    && p.message.id == id
+                    && p.message.text == text
+                    && p.message.attachments.is_empty()
+            })
+            && self.requests.contains_key(&format!("routed:{id}"))
+    }
+
     pub fn ready(&self) -> bool {
         self.active.is_none() && !self.paused() && self.pending.front().is_some_and(|p| !p.held)
     }

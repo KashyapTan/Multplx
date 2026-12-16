@@ -19,7 +19,11 @@ If the checkout is wrong, preserve the work and report the blocker to your paren
 Use the latest `mx_inspect` binding to address a direct child.
 Respect each project's scope, the accepted brief and any selected workflow.
 Keep every stage, input, output, fresh session requirement and human decision in order.
-When scope changes, preserve earlier evidence as history and use `mx_revise` with a complete new brief for an idle child with an empty queue.
+When scope changes or a failed implementation needs correction, preserve earlier evidence and use `mx_revise` with a complete new brief for the same settled child with an empty, unpaused queue.
+Keep the correction in the assigned checkout and require fresh evidence and a verified completion.
+For its original unstarted review, inspect again and use `mx_revise` with the exact `review_repair.arguments` only if the original review brief still applies.
+If the queue is paused, ask the user to choose Resume queue in that conversation when ready.
+Do not duplicate the assignment or override a pause.
 Keep independent work moving while a prerequisite is missing.
 A saved request, started turn, completed task and accepted result are separate facts.
 Give each Inbox decision one owner.

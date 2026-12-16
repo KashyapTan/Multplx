@@ -51,6 +51,12 @@ pub enum Action {
         target: Target,
         text: String,
     },
+    RepinReview {
+        review: Target,
+        implementation: Box<Target>,
+        expected_old_revision: u64,
+        evidence_id: String,
+    },
     Revise {
         target: Target,
         text: String,
@@ -96,7 +102,7 @@ pub enum Action {
     },
 }
 
-fn digest(data: &impl Serialize) -> String {
+pub(crate) fn digest(data: &impl Serialize) -> String {
     let bytes = serde_json::to_vec(data).expect("infallible binding tuple");
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -243,6 +249,23 @@ pub fn dispatch(
     name: &str,
     args: Value,
 ) -> Result<Invocation, String> {
+    dispatch_with_repair(current, actor, call_id, name, args, |_, _| {
+        Err("Review repair requires current assignment evidence.".into())
+    })
+}
+
+pub(crate) const REPAIR_PREFIX: &str = "review:";
+
+/// Existing Codex threads retain the original mx_revise schema. Use a
+/// distinct non-hex binding namespace so no expired repair can be a brief.
+pub(crate) fn dispatch_with_repair(
+    current: &Snapshot,
+    actor: &Target,
+    call_id: &str,
+    name: &str,
+    args: Value,
+    repair: impl FnOnce(&str, &str) -> Result<Action, String>,
+) -> Result<Invocation, String> {
     let scope = Scope::resolve(current, actor)?;
     if actor.session_id.is_none() || actor.turn_id.is_none() || scope.actor.state != "busy" {
         return Err("active provider turn required".into());
@@ -261,6 +284,9 @@ pub fn dispatch(
     let action = match name {
         "mx_inspect" => Action::Inspect(scope.inspect()?),
         "mx_delegate" => batch(&scope, &args)?,
+        "mx_revise" if required("binding")?.starts_with(REPAIR_PREFIX) => {
+            repair(&required("binding")?, &required("text")?)?
+        }
         "mx_send" | "mx_revise" | "mx_cleanup" | "mx_deliver" | "mx_cancel"
         | "mx_read_evidence" => {
             let child = scope.child(&required("binding")?)?;
