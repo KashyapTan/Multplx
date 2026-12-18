@@ -66,7 +66,9 @@ It verifies the package and checks the provider features, account, model and [ag
 Verifying a local Cursor Agent installation can require downloading the matching release from Cursor.
 
 If setup misses a local installation, look for **Choose Existing…** under **Other options** or alongside the sign-in buttons.
-Select the official Codex archive or its `bin/codex` executable, the native Claude executable or `cursor-agent` in its dated release folder.
+Select `bin/codex` from an extracted Codex package, the native Claude executable or `cursor-agent` from its dated release folder.
+For Codex 0.174.0, 0.177.4 and 0.179.0 you can also select the official Apple silicon package archive directly.
+For a standalone Claude executable, Multplx can confirm the version after you select it and the app verifies its signature.
 If a copy fails verification, check the reason and review another detected version or use the offered download.
 
 ### Sharing a CLI profile
@@ -76,6 +78,7 @@ Codex supports `file`, `auto` and `keyring` credential storage when verification
 Before sharing your Codex profile, check the active ChatGPT workspace and review its policies and plan limits.
 If you switch workspaces in the CLI, return to the original one and verify it before continuing a saved conversation.
 Claude must confirm your account and organization, and local policy must allow the connection.
+Claude Team and Enterprise plans remain unavailable because the host cannot confirm their included usage and required policy before launch.
 Custom profile paths, external Cursor logins, API-key setup and Pi are unavailable in this app.
 Multplx never switches profiles automatically.
 If you stop setup, close any remaining browser sign-in window separately.
@@ -87,6 +90,8 @@ They can see prompts and tool activity from the orchestrator and workers across 
 Your organization's managed hooks apply to both private and shared sign-ins.
 Sharing your CLI profile also lets Codex run personal command hooks you already trust.
 Multplx leaves your Codex trust settings unchanged.
+If a permission hook can approve actions automatically, Multplx blocks sessions that require manual decisions, including those using configured MCP servers.
+You can still check your account and sign out.
 
 If Codex asks you to review hooks again, disconnect the account in **Models & accounts** and review the notice before reconnecting.
 If only your personal settings are incompatible, you can use a private sign-in.
@@ -374,11 +379,13 @@ Homebrew and development builds do not use this distribution updater.
 
 ### Updating Codex
 
-Keep the original version if you need to continue a saved CLI session.
+Updating the external CLI leaves this workspace's private package unchanged.
+Keep the original private package if you need to continue a saved CLI session.
 Otherwise, wait for affected conversations to become idle and disconnect any shared Codex CLI profile.
 Choose **Update Codex…** in **Models & accounts** when available.
 Review the new version and confirm the private package replacement.
 When offered, **Recover** checks saved private conversations without sending a message.
+Review the managed hook notice before confirming recovery.
 Reconnect and verify the same account, project and saved conversation before continuing.
 A failed check or lost reply can leave the old conversation blocked.
 Rollback requires a retained previous version and becomes unavailable once session recovery starts.
