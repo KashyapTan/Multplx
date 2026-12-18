@@ -95,6 +95,12 @@ fn discover(
     };
     for prefix in prefixes {
         scan.alias(&prefix.join("bin").join(name));
+        if provider == "cursor" {
+            scan.versions(
+                &prefix.join("Caskroom/cursor-cli"),
+                "dist-package/cursor-agent",
+            );
+        }
         scan.versions(
             &prefix.join("Caskroom").join(cask),
             if provider == "codex" {

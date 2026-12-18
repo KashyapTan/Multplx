@@ -314,3 +314,58 @@ fn unversioned_claude_requires_native_metadata_and_ranks_after_identified_candid
     fs::write(&binary, b"#!/bin/sh").unwrap();
     assert!(!local(&home, "claude").matches(&binary, "unversioned"));
 }
+
+#[test]
+fn cursor_homebrew_dist_package_and_previous_flat_cask_are_both_discovered() {
+    let temp = tempdir().unwrap();
+    let prefix = temp.path().canonicalize().unwrap();
+    let newest = "2026.12.15-99da7c2";
+    let older = "2026.11.03-abc1234";
+    let dist = prefix
+        .join("Caskroom/cursor-cli")
+        .join(newest)
+        .join("dist-package");
+    let flat = prefix.join("Caskroom/cursor-agent").join(older);
+    for dir in [&dist, &flat] {
+        for name in [
+            "cursor-agent",
+            "node",
+            "index.js",
+            "cursor-agent-worker-sea",
+        ] {
+            sparse(&dir.join(name), 1024);
+        }
+    }
+    let entry = dist.join("cursor-agent");
+    let bin = prefix.join("bin");
+    fs::create_dir(&bin).unwrap();
+    symlink(
+        Path::new("../Caskroom/cursor-cli")
+            .join(newest)
+            .join("dist-package/cursor-agent"),
+        bin.join("cursor-agent"),
+    )
+    .unwrap();
+    // The same hint serves manual selection and auto-detection.
+    assert_eq!(Release::hint("cursor", &entry).as_deref(), Some(newest));
+    let from_path = discover("cursor", None, &[], [bin.clone()].into_iter(), None);
+    assert!(from_path.matches(&entry, newest));
+    for linked in [true, false] {
+        if !linked {
+            fs::remove_file(bin.join("cursor-agent")).unwrap();
+        }
+        let choices = local(&prefix, "cursor");
+        assert_eq!(choices.candidate.unwrap().path, entry);
+        assert_eq!(choices.alternatives.len(), 1);
+        assert_eq!(choices.alternatives[0].path, flat.join("cursor-agent"));
+    }
+    fs::remove_file(dist.join("node")).unwrap();
+    let choices = local(&prefix, "cursor");
+    assert_eq!(choices.candidate.unwrap().version, older);
+    assert!(
+        choices
+            .rejected
+            .iter()
+            .any(|r| r.version == newest && r.reason == "layout")
+    );
+}

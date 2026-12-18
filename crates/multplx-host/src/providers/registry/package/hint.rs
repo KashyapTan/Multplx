@@ -63,7 +63,15 @@ impl Release {
                 regular(&dir.join("node"), true)?;
                 regular(&dir.join("index.js"), false)?;
                 regular(&dir.join("cursor-agent-worker-sea"), true)?;
-                dir.file_name()?.to_str()?.to_owned()
+                // Homebrew keeps the archive's dist-package directory.
+                // Only the version label moves up a level. The private
+                // copy still comes from the launcher's own directory.
+                let release = if dir.ends_with("dist-package") {
+                    dir.parent()?
+                } else {
+                    dir
+                };
+                release.file_name()?.to_str()?.to_owned()
             }
             _ => return None,
         };
