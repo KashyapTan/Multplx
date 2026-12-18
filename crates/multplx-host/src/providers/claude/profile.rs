@@ -84,12 +84,12 @@ fn check_management(library: &Path, user: &str, profile: &Path) -> Result<(), Er
         dir.join("managed-mcp.json"),
         prefs.join(plist),
         prefs.join(user).join(plist),
-        profile.join("remote-settings.json"),
     ] {
         if exists(&path).map_err(|_| Error::ClaudePolicy)? {
             return Err(Error::ClaudePolicy);
         }
     }
+    managed::check_cached(profile).map_err(|_| Error::ClaudePolicy)?;
     managed::check(&dir).map_err(|_| Error::ClaudePolicy)
 }
 

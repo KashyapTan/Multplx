@@ -261,10 +261,10 @@ impl Account {
     ) -> Result<bool, Fault> {
         use crate::providers::{Error, Event, Observation};
         let drift = match observation {
-            Observation::Failure(Error::Auth | Error::Billing)
-            | Observation::Event(Event::Blocked(Error::Auth | Error::Billing) | Event::SignedOut) => {
-                true
-            }
+            Observation::Failure(Error::Auth | Error::Billing | Error::ClaudePlan)
+            | Observation::Event(
+                Event::Blocked(Error::Auth | Error::Billing | Error::ClaudePlan) | Event::SignedOut,
+            ) => true,
             Observation::Event(Event::Account(value)) => value != &self.identity,
             Observation::Event(Event::Ready { .. }) => seen != Some(&self.identity),
             _ => false,

@@ -266,6 +266,10 @@ pub enum Error {
         "Claude Code has managed settings that Multplx cannot safely verify. Check with your administrator about required hooks, plugins and server policies."
     )]
     ClaudePolicy,
+    #[error(
+        "Multplx cannot verify included usage and policy for this Claude plan. If permitted, choose a Claude CLI profile signed in with Pro, Max or Ultra."
+    )]
+    ClaudePlan,
     #[error("The saved conversation needs recovery")]
     Resume,
     #[error("Unexpected response from the provider")]

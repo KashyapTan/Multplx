@@ -1100,7 +1100,9 @@ fn reject_drift_expiry_external_billing_and_managed_accounts_before_launch() {
         ("authMethod", json!("api_key"), Error::Billing),
         ("authMethod", json!("oauth_token"), Error::Billing),
         ("apiKeySource", json!("ANTHROPIC_API_KEY"), Error::Billing),
-        ("subscriptionType", json!("enterprise"), Error::Billing),
+        ("subscriptionType", json!("enterprise"), Error::ClaudePlan),
+        ("subscriptionType", json!("team"), Error::ClaudePlan),
+        ("subscriptionType", Value::Null, Error::ClaudePlan),
     ] {
         let mut a = new(&c).unwrap();
         let mut account = status(&c.home);

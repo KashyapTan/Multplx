@@ -68,20 +68,24 @@ mod local {
 
     pub(super) const LIMIT: u64 = 64 * 1024;
 
-    fn trusted(path: &Path, meta: &fs::Metadata) -> bool {
-        (meta.uid() == 0 || cfg!(test) && meta.uid() == rustix::process::geteuid().as_raw())
+    fn trusted(path: &Path, meta: &fs::Metadata, owner: u32) -> bool {
+        meta.uid() == owner
             && meta.mode() & 0o022 == 0
             && path.canonicalize().as_deref().ok() == Some(path)
     }
 
-    fn check_file(path: &Path) -> Result<(), Error> {
+    fn check_file(path: &Path, owner: u32) -> Result<(), Error> {
         if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
             return Err(Error::ClaudePolicy);
         }
         let flags = OFlags::CLOEXEC | OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK;
         let file = File::from(open(path, flags, Mode::empty()).map_err(|_| Error::ClaudePolicy)?);
         let meta = file.metadata().map_err(|_| Error::ClaudePolicy)?;
-        if !meta.is_file() || meta.nlink() != 1 || !trusted(path, &meta) || meta.len() > LIMIT {
+        if !meta.is_file()
+            || meta.nlink() != 1
+            || !trusted(path, &meta, owner)
+            || meta.len() > LIMIT
+        {
             return Err(Error::ClaudePolicy);
         }
         let mut bytes = Vec::new();
@@ -96,17 +100,34 @@ mod local {
             .validate()
     }
 
+    // A cache is not a policy waiver. Only a plain settings object with
+    // the same inert keys may proceed to the independent in-process checks.
+    // Unknown envelopes, stale account credentials and redirected files
+    // cannot stand in for the vendor's effective settings.
+    pub(in crate::providers::claude::profile) fn check_cached(profile: &Path) -> Result<(), Error> {
+        let cache = profile.join("remote-settings.json");
+        if exists(&cache)? {
+            check_file(&cache, rustix::process::geteuid().as_raw())?;
+        }
+        Ok(())
+    }
+
     pub(in crate::providers::claude::profile) fn check(dir: &Path) -> Result<(), Error> {
+        let owner = if cfg!(test) {
+            rustix::process::geteuid().as_raw()
+        } else {
+            0
+        };
         let file = dir.join("managed-settings.json");
         if exists(&file)? {
-            check_file(&file)?;
+            check_file(&file, owner)?;
         }
         let dropins = dir.join("managed-settings.d");
         if exists(&dropins)? {
             let meta = dropins
                 .symlink_metadata()
                 .map_err(|_| Error::ClaudePolicy)?;
-            if !meta.is_dir() || !trusted(&dropins, &meta) {
+            if !meta.is_dir() || !trusted(&dropins, &meta, owner) {
                 return Err(Error::ClaudePolicy);
             }
             for (count, entry) in fs::read_dir(dropins)
@@ -117,18 +138,43 @@ mod local {
                 if count >= 32 || path.extension().is_none_or(|ext| ext != "json") {
                     return Err(Error::ClaudePolicy);
                 }
-                check_file(&path)?;
+                check_file(&path, owner)?;
             }
         }
         Ok(())
     }
 }
 #[cfg(any(test, target_os = "macos"))]
-pub(super) use local::check;
+pub(super) use local::{check, check_cached};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_policy_keeps_the_same_limits_and_refuses_unrecognized_envelopes() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = temp.path().canonicalize().unwrap();
+        let path = profile.join("remote-settings.json");
+        for valid in [
+            "{}",
+            r#"{"spinnerTipsEnabled":true,"autoMemoryEnabled":false}"#,
+        ] {
+            fs::write(&path, valid).unwrap();
+            assert_eq!(check_cached(&profile), Ok(()));
+        }
+        for invalid in [
+            r#"{"settings":{}}"#,
+            r#"{"hooks":{}}"#,
+            r#"{"policyHelper":{}}"#,
+        ] {
+            fs::write(&path, invalid).unwrap();
+            assert_eq!(check_cached(&profile), Err(Error::ClaudePolicy));
+        }
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink("/dev/null", &path).unwrap();
+        assert_eq!(check_cached(&profile), Err(Error::ClaudePolicy));
+    }
 
     #[test]
     fn effective_policy_must_match_approved_inputs_and_host_flags() {
