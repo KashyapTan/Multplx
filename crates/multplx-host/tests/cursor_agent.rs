@@ -1,4 +1,4 @@
-//! Synthetic Cursor Agent 2026.10.01. No provider, real profile or network.
+//! Synthetic Cursor Agent protocol. No provider, real profile or network.
 use multplx_host::providers::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -115,6 +115,38 @@ fn running_in(c: &Config, session_id: &str) -> cursor::Adapter {
         .unwrap();
     assert_eq!(send(&r)["method"], "session/prompt");
     a
+}
+
+#[test]
+fn newer_native_cursor_requires_the_same_capabilities_and_exact_wire_identity() {
+    for v in ["2026.12.15-99da7c2", "2031.01.29-abc"] {
+        let c = Config {
+            version: v.into(),
+            ..config()
+        };
+        running(&c);
+        for (key, value) in [
+            ("protocolVersion", json!(2)),
+            ("agentInfo", json!({"version":"2026.10.01-e373342"})),
+        ] {
+            let mut a = cursor::new(&c).unwrap();
+            a.status(0, status()).unwrap();
+            a.handle(Input::Open).unwrap();
+            let mut response = capabilities();
+            response[key] = value;
+            assert_eq!(a.handle(reply(1, response)).err(), Some(Error::Unsupported));
+        }
+    }
+    for v in ["2026.09.30-abc", "2026.11.32-bad", "1.9.9"] {
+        assert_eq!(
+            cursor::new(&Config {
+                version: v.into(),
+                ..config()
+            })
+            .err(),
+            Some(Error::Unsupported)
+        );
+    }
 }
 
 #[test]

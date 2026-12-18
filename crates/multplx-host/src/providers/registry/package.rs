@@ -1,5 +1,5 @@
-//! Immutable package pins. Only the macOS arm64 release archives listed here
-//! have a reviewed layout. The selected package is private even when its
+//! Offline verification for reviewed Mac arm64 archives, plus authenticated
+//! native installations. The selected package is private even when its
 //! source was a symlink to a package manager's moving generation.
 //!
 //! Reproduce from https://github.com/openai/codex/releases/tag/rust-v<VERSION>
@@ -10,6 +10,9 @@
 
 pub(super) mod discovery;
 mod disk;
+mod hint;
+mod native;
+pub(super) use native::Package;
 mod vendor;
 use super::{Error, private_directory};
 pub(super) use disk::{Installed, private};
@@ -39,7 +42,7 @@ pub(super) struct Release {
     metadata_sha256: &'static str,
 }
 
-const CODEX: [Release; 2] = [
+const CODEX: [Release; 3] = [
     Release {
         layout: Layout::Codex,
         version: "0.174.0",
@@ -61,6 +64,17 @@ const CODEX: [Release; 2] = [
         entry_size: 287628112,
         sha256: "6d04966587a2a8e4673cb93d1e2ea42c750b272b30abfa03c69e70a32012dd53",
         tree: "301f61c3f16643e842fe85d63c1cb7aef6822f9065ae18075e06349a2bda40ef",
+    },
+    Release {
+        layout: Layout::Codex,
+        version: "0.179.0",
+        order: 3,
+        archive_size: 175895402,
+        archive_sha256: "f5ddaf7d46079c0129c96a7f338aaa45720dc01ff0c27354c211e7beeecc9333",
+        metadata_sha256: "719c59ab71ba593f73cafed0d12211f730b6cf8a5510ddda93761dbea00bb326",
+        entry_size: 298985840,
+        sha256: "dff4bebb18d09865a49a8175b4872cbeebeef752e60cdce0d061fa94ad5ab7bf",
+        tree: "21f47f06de5ea2dd9da3fbffb1829b049914b0bd02d5f8efadf620a8e9f5b94b",
     },
 ];
 
@@ -179,6 +193,13 @@ impl Release {
             .ok_or(Error::Unsupported)
     }
 
+    #[cfg(test)]
+    pub fn stage(self, base: &Path, source: &Path) -> Result<Staged, Error> {
+        Package::from(self).stage(base, source)
+    }
+}
+
+impl Package {
     pub fn stage(self, base: &Path, source: &Path) -> Result<Staged, Error> {
         let stage = tempfile::Builder::new()
             .prefix("release-")
@@ -186,7 +207,8 @@ impl Release {
             .tempdir_in(base)
             .map_err(io_error)?;
         let dir = stage.path();
-        if self.archive_size != 0
+        if !self.external
+            && self.archive_size != 0
             && source.symlink_metadata().map_err(io_error)?.len() == self.archive_size
         {
             // Pin an unlinked, bounded copy. Never unpack a path the caller can
@@ -235,12 +257,12 @@ impl Release {
                 .map_err(io_error)?;
             file.sync_all().map_err(io_error)?;
         }
-        let stamp = scan(dir, self, true)?;
+        let stamp = scan(dir, &self, true)?;
         self.verify_signature(dir)?;
         Ok(Staged {
             stage,
             stamp,
-            release: self,
+            release: std::sync::Arc::new(self),
         })
     }
 }
@@ -248,7 +270,7 @@ impl Release {
 pub(super) struct Staged {
     stage: TempDir,
     stamp: [u8; 32],
-    release: Release,
+    pub release: std::sync::Arc<Package>,
 }
 
 fn copy(path: &Path, out: &mut File, limit: u64) -> Result<u64, Error> {
@@ -264,9 +286,13 @@ fn copy(path: &Path, out: &mut File, limit: u64) -> Result<u64, Error> {
 /// Only fixed system binaries and arguments. No provider, shell or package
 /// manager executes during adoption. Bound slow system policy checks.
 fn run(command: &mut Command) -> Result<(), Error> {
+    run_with_output(command, Stdio::null())
+}
+
+fn run_with_output(command: &mut Command, output: Stdio) -> Result<(), Error> {
     let mut child = command
         .env_clear()
-        .stdout(Stdio::null())
+        .stdout(output)
         .stderr(Stdio::null())
         .spawn()
         .map_err(io_error)?;

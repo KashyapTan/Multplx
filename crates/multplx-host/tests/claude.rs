@@ -172,6 +172,22 @@ fn fail_closed_on_updates_billing_and_account_changes() {
     );
     c.version = "2.1.352".into();
     assert!(new(&c).is_ok());
+    for v in ["2.1.352", "3.0.0-rc.1"] {
+        c.version = v.into();
+        let mut a = signed(&c);
+        a.handle(Input::Open).unwrap();
+        let mut response = init();
+        response["claude_code_version"] = json!(v);
+        assert!(frame(&mut a, reply("init", response)).is_ok());
+        let mut a = signed(&c);
+        a.handle(Input::Open).unwrap();
+        assert_eq!(
+            frame(&mut a, reply("init", init())).err(),
+            Some(Error::Unsupported)
+        );
+    }
+    c.version = "2.1.331".into();
+    assert!(matches!(new(&c), Err(Error::Unsupported)));
     c.version = "2.1.bad".into();
     assert!(matches!(new(&c), Err(Error::Unsupported)));
     c = config();

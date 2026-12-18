@@ -16,7 +16,7 @@ use super::common::{Config, Error};
 use crate::protocol::{ProviderInfo, Target};
 use crate::store::private_directory;
 use crate::upgrade::Installation;
-use package::{Installed, Release};
+use package::{Installed, Package, Release};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -103,7 +103,7 @@ impl Registry {
 
     pub fn digest(&self, provider: &str) -> Result<String, Error> {
         let installed = self.selected(provider)?.ok_or(Error::Unsupported)?;
-        Ok(installed.release.sha256.into())
+        Ok(installed.release.sha256.clone())
     }
 
     pub fn info(&self) -> Vec<ProviderInfo> {
@@ -168,6 +168,17 @@ impl Registry {
         path: &Path,
         expected_version: Option<&str>,
     ) -> Result<(), Error> {
+        self.adopt_checked(provider, path, expected_version, true, false)
+    }
+
+    pub(crate) fn adopt_checked(
+        &self,
+        provider: &str,
+        path: &Path,
+        expected_version: Option<&str>,
+        allow_replacement: bool,
+        allow_downgrade: bool,
+    ) -> Result<(), Error> {
         let _guard = self.importing.try_lock().map_err(|_| Error::Busy)?;
         let id = PROVIDERS
             .into_iter()
@@ -188,13 +199,14 @@ impl Registry {
         let base = location(&self.root, id);
         let previous = self.selected(id)?;
         let source = path.canonicalize().map_err(|_| Error::InvalidConfig)?;
-        let release = Release::identify(id, &source)?;
+        let release = Package::resolve(id, &source)?;
         if expected_version.is_some_and(|version| source != path || release.version != version) {
             return Err(Error::Stale);
         }
-        if previous
-            .as_ref()
-            .is_some_and(|old| old.release.order > release.order)
+        if !allow_downgrade
+            && previous.as_ref().is_some_and(|old| {
+                super::version::compare(id, &old.release.version, &release.version).is_gt()
+            })
         {
             return Err(Error::Policy);
         }
@@ -211,14 +223,11 @@ impl Registry {
         // Do not overwrite a concurrent or out-of-band change during staging.
         if let Some(old) = &previous {
             old.check()?;
-            // Claude and Cursor have no qualified upgrade pairs. Reverify
-            // identical imports without replacing a saved session's package.
-            if matches!(id, "claude" | "cursor") {
-                return if old.release == release {
-                    Ok(())
-                } else {
-                    Err(Error::Policy)
-                };
+            if matches!(id, "claude" | "cursor") && old.release == staged.release {
+                return Ok(());
+            }
+            if !allow_replacement {
+                return Err(Error::Resume);
             }
         } else if base.join("current.json").symlink_metadata().is_ok() {
             return Err(Error::Stale);
@@ -254,8 +263,8 @@ impl Registry {
         Ok(Config {
             provider: provider.into(),
             executable: installed.executable(),
-            version: installed.release.version.into(),
-            sha256: installed.release.sha256.into(),
+            version: installed.release.version.clone(),
+            sha256: installed.release.sha256.clone(),
             role: role.into(),
             instructions: instructions.into(),
             cwd,
@@ -273,12 +282,12 @@ fn location(root: &Path, id: &str) -> PathBuf {
 }
 
 fn identity(id: &str, installed: &Installed) -> Installation {
-    let release = installed.release;
+    let release = &installed.release;
     Installation {
         path: installed.executable(),
         resolved: installed.executable(),
-        version: release.version.into(),
-        sha256: release.sha256.into(),
+        version: release.version.clone(),
+        sha256: release.sha256.clone(),
         origin: if release.order == 0 {
             "controlled-peer"
         } else {

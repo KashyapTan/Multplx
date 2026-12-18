@@ -39,7 +39,7 @@ pub(crate) fn cursor_agent(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
-pub(crate) fn supported(provider: &str, value: &str) -> bool {
+pub(super) fn recognized(provider: &str, value: &str) -> bool {
     match provider {
         "codex" | "claude" => semantic(value).is_some(),
         "cursor" => cursor_agent(value),
@@ -47,10 +47,28 @@ pub(crate) fn supported(provider: &str, value: &str) -> bool {
     }
 }
 
+/// Earliest exercised native protocol contracts. Newer builds must still
+/// pass the same permission and protocol handshakes as these releases.
+pub(crate) fn supported(provider: &str, value: &str) -> bool {
+    let floor = match provider {
+        "codex" => "0.174.0",
+        "claude" => "2.1.332",
+        "cursor" => "2026.10.01",
+        _ => return false,
+    };
+    recognized(provider, value) && !compare(provider, value, floor).is_lt()
+}
+
 /// Generic ACP has no role tools or native login. Never treat a semantic
 /// version as a date-stamped Cursor Agent package, or vice versa.
 pub(crate) fn generic_acp(value: &str) -> bool {
-    !cursor_agent(value) && semantic(value).is_some()
+    !cursor_agent(value)
+        && semantic(value).is_some_and(|v| {
+            v >= Version::new(2, 0, 0)
+                && value
+                    .split_once('.')
+                    .is_some_and(|(major, rest)| major.len() != 4 || !rest.contains('-'))
+        })
 }
 
 pub(crate) fn compare(provider: &str, a: &str, b: &str) -> Ordering {
@@ -70,7 +88,7 @@ mod tests {
     #[test]
     fn parse_vendor_versions_and_compare_precedence() {
         for id in ["codex", "claude"] {
-            for v in ["0.173.0", "2.1.352", "30.1.0-rc.12+mac"] {
+            for v in ["2.1.352", "30.1.0-rc.12+mac"] {
                 assert!(supported(id, v));
             }
             for v in ["1.1", "one", "1.2.03", "2.0.1+../../", "1.0.0\n"] {
@@ -79,6 +97,15 @@ mod tests {
             assert!(compare(id, "2.10.0", "2.9.99").is_gt());
             assert!(compare(id, "3.0.0-rc.2", "3.0.0-rc.12").is_lt());
             assert!(compare(id, "3.0.0+one", "3.0.0+two").is_eq());
+        }
+        for (id, lower, first) in [
+            ("codex", "0.174.0-beta.1", "0.174.0"),
+            ("claude", "2.1.331", "2.1.332"),
+            ("cursor", "2026.09.30-00", "2026.10.01-b"),
+        ] {
+            assert!(recognized(id, lower));
+            assert!(!supported(id, lower));
+            assert!(supported(id, first));
         }
         assert!(supported("cursor", "2026.12.15-99da7c2"));
         assert!(compare("cursor", "2026.12.15-99da7c2", "2026.10.01-e373342").is_gt());

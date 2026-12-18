@@ -92,22 +92,13 @@ impl Release {
     pub(super) fn verify_signature(self, dir: &Path) -> Result<(), Error> {
         // The full tree digest also covers JS, dependencies and nested code.
         // Cursor uses a Node.js Foundation runtime and an Anysphere worker.
-        let verify = |name: &str, identifier: &str, team: &str| {
-            let requirement = format!(
-                r#"-R=anchor apple generic and identifier "{identifier}" and certificate leaf[subject.OU] = "{team}" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"#
-            );
-            run(Command::new("/usr/bin/codesign")
-                .args(["--verify", "--strict", &requirement])
-                .arg(dir.join(name))
-                .stdin(Stdio::null())
-                .current_dir("/"))
-        };
         match self.layout {
-            Layout::Codex => verify(self.entry(), "codex", "2DC432GLL2"),
-            Layout::Claude => verify(self.entry(), "com.anthropic.claude-code", "Q6L2SF6YDW"),
+            Layout::Codex => verify(dir, self.entry(), "codex", "2DC432GLL2"),
+            Layout::Claude => verify(dir, self.entry(), "com.anthropic.claude-code", "Q6L2SF6YDW"),
             Layout::Cursor => {
-                verify(self.entry(), "node", "HX7739G8FX")?;
+                verify(dir, self.entry(), "node", "HX7739G8FX")?;
                 verify(
+                    dir,
                     "cursor-agent-worker-sea",
                     "com.anysphere.cursor-agent-worker",
                     "DCNK4UB866",
@@ -119,6 +110,28 @@ impl Release {
             Layout::CursorPeer => Ok(()),
         }
     }
+}
+
+fn verify(dir: &Path, name: &str, identifier: &str, team: &str) -> Result<(), Error> {
+    let requirement = format!(
+        r#"-R=anchor apple generic and identifier "{identifier}" and certificate leaf[subject.OU] = "{team}" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"#
+    );
+    run(Command::new("/usr/bin/codesign")
+        .args(["--verify", "--strict", &requirement])
+        .arg(dir.join(name))
+        .stdin(Stdio::null())
+        .current_dir("/"))
+}
+
+pub(super) fn verify_helpers(dir: &Path) -> Result<(), Error> {
+    for (path, id) in [
+        ("bin/codex-code-mode-host", "codex-code-mode-host"),
+        ("bin/codex-exec-server", "codex-exec-server"),
+        ("codex-path/rg", "com.openai.codex.rg"),
+    ] {
+        verify(dir, path, id, "2DC432GLL2")?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -166,21 +179,21 @@ mod tests {
             tree: Box::leak(format!("{:x}", tree.finalize()).into_boxed_str()),
             ..CURSOR
         };
-        assert!(scan(&dir, CURSOR, true).is_err());
-        let stamp = scan(&dir, fixture, true).unwrap();
-        assert_eq!(scan(&dir, fixture, false).unwrap(), stamp);
+        assert!(scan(&dir, &CURSOR.into(), true).is_err());
+        let stamp = scan(&dir, &fixture.into(), true).unwrap();
+        assert_eq!(scan(&dir, &fixture.into(), false).unwrap(), stamp);
         fs::write(dir.join("unknown.js"), b"extra").unwrap();
-        assert!(scan(&dir, fixture, false).is_err());
+        assert!(scan(&dir, &fixture.into(), false).is_err());
         fs::remove_file(dir.join("unknown.js")).unwrap();
         let script = dir.join("index.js");
         fs::remove_file(&script).unwrap();
         fs::write(&script, b"changed!").unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o400)).unwrap();
-        assert_ne!(stamp, scan(&dir, fixture, false).unwrap());
-        assert!(scan(&dir, fixture, true).is_err());
+        assert_ne!(stamp, scan(&dir, &fixture.into(), false).unwrap());
+        assert!(scan(&dir, &fixture.into(), true).is_err());
         fs::remove_file(&script).unwrap();
         symlink("node", &script).unwrap();
-        assert!(scan(&dir, fixture, false).is_err());
+        assert!(scan(&dir, &fixture.into(), false).is_err());
     }
 
     #[cfg(all(feature = "host-fixtures", debug_assertions))]
@@ -207,7 +220,7 @@ mod tests {
         fs::write(&script, b"unexpected").unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o400)).unwrap();
         assert!(installed.check().is_err());
-        assert!(scan(executable.parent().unwrap(), release, true).is_err());
+        assert!(scan(executable.parent().unwrap(), &release.into(), true).is_err());
         fs::write(&peer, b"wrong peer").unwrap();
         assert!(release.stage(&base, &peer).is_err());
     }

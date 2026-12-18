@@ -1,4 +1,4 @@
-//! Controlled app-server replies for both supported Codex pins.
+//! Controlled app-server replies across supported Codex builds.
 use super::*;
 
 fn full() -> Config {
@@ -65,7 +65,7 @@ fn response() -> Value {
 
 #[test]
 fn approved_thread_load_and_turn_apply_the_same_policy_on_both_pins() {
-    for version in ["0.174.0", "0.177.4"] {
+    for version in ["0.174.0", "0.177.4", "0.179.0", "2.0.0+mac"] {
         for resume in [false, true] {
             let mut p = open(Config {
                 version: version.into(),

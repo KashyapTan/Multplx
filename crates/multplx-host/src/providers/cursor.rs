@@ -71,7 +71,7 @@ fn explicit_model(model: &str) -> bool {
 }
 
 pub fn new(config: &Config) -> Result<Adapter, Error> {
-    let legacy = super::version::cursor_agent(&config.version);
+    let legacy = super::version::supported("cursor", &config.version);
     if config.provider != "cursor" || !legacy && !super::version::generic_acp(&config.version) {
         return Err(Error::Unsupported);
     }

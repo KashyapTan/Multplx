@@ -1,7 +1,7 @@
 //! One replaceable private pointer, no execution via a symlink. A release
 //! that loses the publication race is inert. Never delete old releases or
 //! credentials to recover a malformed or interrupted selection.
-use super::{Error, LIMIT, Release, Staged, private_directory};
+use super::{Error, LIMIT, Package, Staged, private_directory};
 use rustix::fs::{Mode, OFlags, open};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -87,7 +87,7 @@ fn verify_layout(root: &Path, dir: &Path, allowed: &HashSet<&Path>) -> Result<()
     Ok(())
 }
 
-pub(super) fn scan(dir: &Path, release: Release, hash: bool) -> Result<[u8; 32], Error> {
+pub(super) fn scan(dir: &Path, release: &Package, hash: bool) -> Result<[u8; 32], Error> {
     let mut snapshot = Sha256::new();
     let mut tree = Sha256::new();
     let mut left = release.package_limit();
@@ -146,6 +146,8 @@ struct Selection {
     directory: String,
     sha256: String,
     version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tree: Option<String>,
     profile: [u64; 2],
     package: [u64; 2],
 }
@@ -185,7 +187,7 @@ impl Pointer {
 pub(in crate::providers::registry) struct Installed {
     base: PathBuf,
     pointer: Pointer,
-    pub release: Release,
+    pub release: std::sync::Arc<Package>,
     stamp: [u8; 32],
 }
 
@@ -210,7 +212,7 @@ impl Installed {
         self.validate()?;
         ensure(
             Pointer::read(&self.base)? == self.pointer
-                && scan(&self.dir(), self.release, false)? == self.stamp,
+                && scan(&self.dir(), &self.release, false)? == self.stamp,
         )
     }
 
@@ -223,10 +225,15 @@ impl Installed {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-'),
         )?;
-        let release = Release::candidates(id)
-            .into_iter()
-            .find(|r| r.sha256 == selection.sha256 && r.version == selection.version)
-            .ok_or(Error::InvalidConfig)?;
+        let dir = base.join(&selection.directory);
+        ensure(inode(&private(&dir)?) == selection.package)?;
+        let release = std::sync::Arc::new(Package::restore(
+            id,
+            &selection.version,
+            &selection.sha256,
+            selection.tree.as_deref(),
+            &dir,
+        )?);
         let mut installed = Self {
             base: base.into(),
             pointer,
@@ -234,7 +241,11 @@ impl Installed {
             stamp: [0; 32],
         };
         installed.validate()?;
-        installed.stamp = scan(&installed.dir(), release, true)?;
+        installed.stamp = scan(&installed.dir(), &installed.release, true)?;
+        if installed.release.external {
+            installed.release.verify_signature(&installed.dir())?;
+            ensure(scan(&installed.dir(), &installed.release, false)? == installed.stamp)?;
+        }
         Ok(installed)
     }
 
@@ -275,7 +286,7 @@ impl Installed {
     pub fn restore(&self, previous: &Self) -> Result<(), Error> {
         self.check()?;
         previous.validate()?;
-        ensure(scan(&previous.dir(), previous.release, false)? == previous.stamp)?;
+        ensure(scan(&previous.dir(), &previous.release, false)? == previous.stamp)?;
         previous.pointer.publish(&self.base)
     }
 }
@@ -296,8 +307,9 @@ impl Staged {
                 directory,
                 profile: inode(&private(&profile)?),
                 package: inode(&private(self.stage.path())?),
-                sha256: self.release.sha256.into(),
-                version: self.release.version.into(),
+                sha256: self.release.sha256.clone(),
+                tree: self.release.external.then(|| self.release.tree.clone()),
+                version: self.release.version.clone(),
             },
             previous: previous.map(|p| p.pointer.current.clone()),
         };
@@ -308,7 +320,7 @@ impl Staged {
             release: self.release,
         };
         installed.validate()?;
-        ensure(scan(&installed.dir(), self.release, false)? == self.stamp)?;
+        ensure(scan(&installed.dir(), &installed.release, false)? == self.stamp)?;
         File::open(self.stage.path())
             .and_then(|f| f.sync_all())
             .map_err(io_error)?;
