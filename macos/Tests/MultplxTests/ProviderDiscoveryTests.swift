@@ -276,3 +276,35 @@ private func candidate(_ version: String = "0.174.0", prefix: String = "/opt/hom
     #expect(await peer.detections == 2)
     #expect(await peer.changes.isEmpty)
 }
+
+@MainActor @Test func providerDiscoveryCheckAgainFindsNewInstallWithoutOpeningPickerOrSigningIn() async throws {
+    let peer = SettingsPeer("missing")
+    await peer.supportsCLI(true)
+    await peer.setScan(alternatives: [], rejected: [], profile: false)
+    let host = await settingsHost(peer)
+    let connections = ProviderConnections(consent: { _ in
+        Issue.record("Rescanning must not start package selection")
+        return .cancel
+    }, open: { _ in Issue.record("Unexpected browser"); return false })
+    connections.bind(host: host)
+    try await waitForSettings { connections.setup.phase == .package }
+    let empty = connections.setup
+    #if arch(arm64)
+    #expect(empty.primary?.action == .use(.download))
+    #expect(empty.primary?.title == "Download and Connect")
+    #endif
+    #expect(empty.offers(.check) && empty.offers(.use(.choose)))
+    #expect(await peer.detections == 1)
+    await peer.setCandidate(candidate("0.179.0"))
+    await peer.setScan(alternatives: [], rejected: [], profile: true)
+    connections.select(.check, from: empty)
+    try await waitForSettings { connections.setup.detectedVersion == "0.179.0" }
+    let found = connections.setup
+    #expect(found.primary?.title == "Continue with Codex" && found.primary?.action == .useCLI(.detected))
+    #expect(found.offers(.check) && found.offers(.use(.detected)))
+    connections.select(.use(.download), from: empty)
+    #expect(connections.active == nil)
+    #expect(await peer.detections == 2)
+    #expect(await peer.adoptions.isEmpty)
+    #expect(await peer.changes.isEmpty)
+}

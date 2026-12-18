@@ -307,9 +307,7 @@ struct ProviderSetup: Equatable {
             alternatives.append(Option(offersCLI && provider.canUsePrivate ? "Choose for private sign-in…" : "Choose Existing…",
                                        provider.canUsePrivate ? .use(.choose) : .useCLI(.choose)))
         }
-        if discovery == .failed || !diagnostics.isEmpty || harness != .codex {
-            alternatives.append(Option("Check again", .check))
-        }
+        alternatives.append(Option("Check again", .check))
     }
 
     private static let claudeProfile = "Claude checks your CLI profile and may refresh its login and save chats in Claude history. Multplx shows only its own chats. A separate account keeps history private."

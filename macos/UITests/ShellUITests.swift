@@ -353,7 +353,12 @@ extension MultplxUITests {
         XCTAssertTrue(choose.isEnabled)
         let status = element("provider-setup-status", app)
         XCTAssertEqual(status.value as? String ?? status.label, "Choose Codex for this workspace")
-        XCTAssertFalse(window.buttons["provider-check-again"].exists)
+        let check = window.buttons["provider-check-again"]
+        try requireSetup(check.wait(for: \.isHittable, toEqual: true, timeout: 8), "Missing installation rescan")
+        XCTAssertEqual(check.label.isEmpty ? check.title : check.label, "Check again")
+        try requireForeground()
+        check.click()
+        XCTAssertTrue(try existingCodexAction(app).isEnabled)
         XCTAssertTrue(window.buttons["provider-setup-later"].isEnabled)
         XCTAssertFalse(window.sheets.firstMatch.exists)
         XCTAssertFalse(window.buttons["provider-open-login"].exists)
