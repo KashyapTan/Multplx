@@ -1,6 +1,6 @@
 # Cursor Agent in the native host
 
-The native host uses the Cursor Agent CLI for **Grok Build (Cursor)** on Apple silicon.
+The native host uses the Cursor Agent CLI on Apple silicon.
 See [Packages and sign-in](../mac-app.md#packages-and-sign-in) for current compatibility and download options.
 
 The December 14, 2026 checks used a static review of **Cursor Agent 2026.10.01-e373342** and synthetic peers.

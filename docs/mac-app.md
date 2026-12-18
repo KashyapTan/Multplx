@@ -46,9 +46,9 @@ Multplx shows only conversations from its own workspace.
 Choose **Use a private sign-in** to keep the login and chat history separate.
 For Codex, review how [hooks](#codex-hooks) and [personal instructions](#codex-personal-instructions) apply before connecting.
 
-For **Grok Build (Cursor)**, choose **Connect Cursor Agent**.
+For Cursor, choose **Connect Cursor Agent**.
 Cursor reuses this workspace's private sign-in or opens your browser if needed.
-Multplx requires the Cursor Agent CLI here and can't use a standalone `grok` installation or its login.
+This connection requires the Cursor Agent CLI. Other tools that use the `agent` command cannot share their login with Cursor Agent.
 
 If Multplx can't find a compatible installation, review the offered download and its size.
 For Codex or Claude, choose **Download for private sign-in** or **Download for CLI profile**.
@@ -59,7 +59,7 @@ Multplx verifies the package and keeps a private copy even when you share a CLI 
 | --- | --- | --- | --- |
 | Codex | 0.174.0 | 0.179.0 | ChatGPT with a verified personal or organization workspace |
 | Claude Code | 2.1.332 | 2.1.352 | Personal Claude.ai Pro, Max or Ultra with extra usage off |
-| Grok Build (Cursor) CLI | Cursor Agent dated 2026.10.01 | 2026.12.15-99da7c2 | Private Cursor sign-in and [approval for possible charges](#costs-and-limits) |
+| Cursor Agent CLI | 2026.10.01 | 2026.12.15-99da7c2 | Private Cursor sign-in and [approval for possible charges](#costs-and-limits) |
 
 Multplx considers versions at or above these minimums, including releases newer than the offered downloads.
 It verifies the package and checks the provider features, account, model and [agent role](#workspace-settings) before use.
@@ -140,7 +140,7 @@ Multplx cannot enforce a spending cap.
   Use **Verify** when available to refresh the account and usage.
 - **Claude Code** must report its rate limits and confirm that extra usage is off before each turn.
   A check cannot prevent later account changes.
-- For **Grok Build (Cursor)**, Multplx cannot verify your tier or remaining included usage.
+- For Cursor Agent, Multplx cannot verify your tier or remaining included usage.
   **Use my Cursor plan** is off by default.
   Enabling it allows work that may incur charges on the verified account.
   Approval applies only to that private profile, account, team if present and package.

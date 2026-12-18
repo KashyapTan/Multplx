@@ -13,7 +13,7 @@ You can try it without a project or any terminal setup.
    - If you already use Codex or Claude Code, choose **Use Codex CLI profile** or **Use Claude CLI profile** to reuse your login.
      The provider can refresh that login and save chats in your CLI history.
      Choose **Use a private sign-in** to keep your login and history separate.
-   - For **Grok Build (Cursor)**, choose **Connect Cursor Agent** to use this workspace's private Cursor sign-in.
+   - For Cursor, choose **Connect Cursor Agent** to use this workspace's private Cursor sign-in.
    - If Multplx can't find a local installation, use the download offered for your sign-in method.
      Multplx verifies the package and keeps a private copy.
 3. Complete any browser prompts and check your account and [plan limits](mac-app.md#costs-and-limits).

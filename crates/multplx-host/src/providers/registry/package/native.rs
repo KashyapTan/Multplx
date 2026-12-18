@@ -45,8 +45,8 @@ impl From<Release> for Package {
 }
 
 impl Package {
-    /// Expanding beyond the legacy reviewed releases, two packages may
-    /// ship identical entry executables with different JS or helper tools.
+    /// Two releases can use the same executable with different
+    /// JavaScript or helper tools.
     /// Compare the full tree to the durable upgrade and account records.
     pub(in crate::providers::registry) fn identity(&self) -> &str {
         if self.external {
