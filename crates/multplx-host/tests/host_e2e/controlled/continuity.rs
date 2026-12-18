@@ -215,6 +215,10 @@ fn an_earlier_verified_version_requires_an_unused_profile() {
         host.read("hello");
         let next = std::env::var("MULTPLX_TEST_CODEX_NEXT").unwrap();
         host.main(json!({"op":"adopt_provider","provider":"codex","path":next}));
+        fs::write(lab.controls.join("catalog"), "[]").unwrap();
+        host.main(json!({"op":"connect","provider":"codex"}));
+        host.until(|s| codex(s)["state"] == "failed");
+        fs::remove_file(lab.controls.join("catalog")).unwrap();
         if pending {
             host.queue("saved offline");
         }
@@ -233,11 +237,13 @@ fn an_earlier_verified_version_requires_an_unused_profile() {
             assert_eq!(status(&mut host)["state"], "current");
         } else {
             host.accept(request);
+            host.main(json!({"op":"connect","provider":"codex"}));
+            host.until(|s| codex(s)["state"] == "connected");
             let row = status(&mut host);
-            assert_eq!(row["candidate"], "0.174.0");
-            assert_eq!(row["can_recover"], true);
+            assert_eq!(row["version"], "0.174.0");
+            assert_eq!(row["state"], "current");
         }
-        assert!(lab.events().is_empty());
+        assert!(lab.inputs().is_empty());
         host.quit();
     }
 }

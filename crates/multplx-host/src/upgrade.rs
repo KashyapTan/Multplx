@@ -378,6 +378,25 @@ impl Upgrades {
         drain(provider, agents)
     }
 
+    /// A successful explicit selection with no connected account or work
+    /// can proceed directly to its first handshake. An out-of-band change
+    /// or a deferred, interrupted or blocked update still requires review.
+    pub(crate) fn confirm_unused_selection(&mut self, id: &str, agents: &[Agent]) {
+        if PROVIDERS.contains(&id)
+            && self
+                .components
+                .get(id)
+                .is_some_and(|c| c.phase == Phase::Changed && !c.resume)
+            && !affected(id, agents).any(|a| a.target.session_id.is_some() || !a.queue.is_empty())
+            && self.check(id, &self.expected(id), agents).is_ok()
+        {
+            self.components
+                .get_mut(id)
+                .expect("checked provider")
+                .activate();
+        }
+    }
+
     fn expected(&self, id: &str) -> String {
         if BUNDLE.contains(&id) {
             digest(BUNDLE.map(|key| self.components.get(key)))

@@ -41,6 +41,10 @@ pub(super) struct Operation {
     // An interrupted import still requires a fresh connection.
     #[serde(skip)]
     previous: Option<Box<(Account, crate::upgrade::Installation)>>,
+    // Only a live, explicit selection can finish first-time setup without
+    // a separate recovery action. Never infer consent after an interruption.
+    #[serde(skip)]
+    unused_adoption: bool,
     pub(super) completed: bool,
     pub(super) failed: Option<String>,
 }
@@ -72,6 +76,21 @@ impl Run {
 pub(super) struct Finished {
     id: String,
     result: Result<(), String>,
+}
+
+impl State {
+    fn provider_unused(&self, provider: &str) -> bool {
+        self.chats
+            .values()
+            .filter(|c| c.agent.provider == provider)
+            .all(|c| {
+                c.agent.target.session_id.is_none()
+                    && c.no_execution_effects()
+                    && !self.timing.active(&c.agent.target)
+                    && !c.queue.has_pending()
+                    && c.awaiting_model.is_none()
+            })
+    }
 }
 
 fn adoption_error(
@@ -399,6 +418,8 @@ impl Host {
                 if matches!(req.command, Command::AdoptProvider { .. }) {
                     state.upgrades.can_adopt(provider, &state.inventory())?;
                     self.can_upgrade(state, provider)?;
+                    operation.unused_adoption =
+                        current.is_none() && state.provider_unused(provider);
                     if let Some(account) = state.verified_account(provider)
                         && let Some(installation) = self.registry.installation(provider)
                         && account.digest == installation.sha256
@@ -485,20 +506,12 @@ impl Host {
                 expected_version,
                 ..
             } => {
-                // stage_setup has already verified no active work or uncertain
-                // effects. Even paused and held items require the current profile.
-                let mut chats = self
-                    .store
-                    .state()
-                    .chats
-                    .values()
-                    .filter(|chat| chat.agent.provider == *provider);
-                let saved = chats
-                    .clone()
-                    .any(|chat| chat.agent.target.session_id.is_some());
-                let allow_replacement = provider == "codex" || !saved;
-                let allow_downgrade = !saved
-                    && !chats.any(|chat| chat.queue.has_pending() || chat.awaiting_model.is_some());
+                let state = self.store.state();
+                let allow_replacement = provider == "codex"
+                    || !state.chats.values().any(|chat| {
+                        chat.agent.provider == *provider && chat.agent.target.session_id.is_some()
+                    });
+                let allow_downgrade = state.provider_unused(provider);
                 let expected = expected_version.clone();
                 let provider = provider.clone();
                 let path = PathBuf::from(path);
@@ -777,6 +790,15 @@ impl Host {
             if let Some(message) = op.failed.clone() {
                 self.diagnostics.insert(op.provider.clone(), message);
             }
+        }
+        let confirmed = (op.unused_adoption && op.failed.is_none()).then(|| op.provider.clone());
+        if let Some(provider) = confirmed
+            && !next.providers.contains_key(&provider)
+            && next.provider_unused(&provider)
+        {
+            let agents = next.inventory();
+            next.upgrades.verify(&self.runtime, &self.registry, &agents);
+            next.upgrades.confirm_unused_selection(&provider, &agents);
         }
         self.store.commit(next)?;
         self.recheck()?;
