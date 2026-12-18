@@ -1242,7 +1242,7 @@ fn full_access_verifies_actual_mode_settings_and_status_even_during_compaction()
     managed["sources"][0] = json!({"source":"policySettings","settings":{"permissions":{"disableBypassPermissionsMode":"disable"}}});
     assert_eq!(
         frame(&mut opened(c.clone()), reply("settings", managed)),
-        Err(Error::Policy)
+        Err(Error::ClaudePolicy)
     );
     let mut a = opened(c);
     qualify_settings(&mut a, full_settings());
