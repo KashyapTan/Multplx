@@ -30,7 +30,7 @@ extension NativeProviderInfo {
 /// No provider credentials or authorization URLs enter the presentation.
 struct ProviderSetup: Equatable {
     enum Action: Equatable {
-        case changePackage, keepPackage
+        case changePackage, keepPackage, differentClaudeAccount
         case review(ProviderCandidate)
         case use(ProviderPrompt.Consent)
         case useCLI(ProviderPrompt.Consent)
@@ -51,6 +51,7 @@ struct ProviderSetup: Equatable {
     private(set) var title = "Checking Codex…"
     private(set) var detail = ""
     private(set) var diagnostics: [String] = []
+    private(set) var skippedPackages: [String] = []
     private(set) var detectedVersion: String?
     private(set) var primary: Option?
     private(set) var alternatives: [Option] = []
@@ -221,6 +222,15 @@ struct ProviderSetup: Equatable {
         }
         phase = .account
         title = notice ?? provider.reason ?? "\(name) in this workspace"
+        if provider.canSwitchClaudeAccount {
+            primary = Option("Use a different Claude account", .differentClaudeAccount)
+            detail = ProviderAccount.claudeTerms + "\n\nClaude may open your browser to change only this workspace’s private sign-in. Your CLI profile stays separate. Stopping setup won’t undo a sign-in completed in the browser."
+            if provider.canUseCLI {
+                alternatives.append(Option("Use Claude CLI profile", .useCLI(.connect)))
+                detail += "\n\n" + Self.claudeProfile
+            }
+            return
+        }
         configureSignIn(provider, choice: .connect, preferPrivate: attemptedSource == .cli && provider.state == "failed")
     }
 
@@ -235,10 +245,17 @@ struct ProviderSetup: Equatable {
         phase = .package
         let scan = discovery.scan
         let selected = recovery.selection(in: scan)
-        diagnostics = (scan?.rejected ?? []).map { $0.explanation(for: harness) }
+        let rejected = scan?.rejected ?? []
+        if selected == nil {
+            diagnostics = rejected.map { $0.explanation(for: harness) }
+        } else {
+            skippedPackages = rejected.map { $0.explanation(for: harness, skipped: true) }
+        }
         for copy in scan?.copies ?? [] {
             if let failure = recovery.rejected[copy] {
-                diagnostics.append(copy.label + " — " + failure)
+                let issue = copy.label + " — " + failure
+                if selected == nil || selected == copy { diagnostics.append(issue) }
+                else { skippedPackages.append(issue) }
             }
         }
         let choice: ProviderPrompt.Consent
@@ -302,6 +319,8 @@ struct ProviderSetup: Equatable {
         }
     }
 
+    private static let claudeProfile = "Reuse your Claude CLI sign-in. Claude can refresh your login and save chats in Claude history. Multplx shows only its own chats."
+
     private mutating func configureSignIn(_ provider: NativeProviderInfo, choice: ProviderPrompt.Consent,
                                           preferPrivate: Bool, selected: ProviderCandidate? = nil) {
         let name = harness.displayName
@@ -313,7 +332,7 @@ struct ProviderSetup: Equatable {
         case .claude:
             detail = ProviderAccount.claudeTerms
             if provider.canUseCLI {
-                detail += "\n\nReuse your Claude CLI sign-in. Claude can refresh your login and save chats in Claude history. Multplx shows only its own chats."
+                detail += "\n\n" + Self.claudeProfile
             }
             if provider.canUsePrivate { detail += " Private sign-in keeps history separate and may open your browser." }
         }

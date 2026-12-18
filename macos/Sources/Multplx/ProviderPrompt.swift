@@ -86,8 +86,18 @@ struct ProviderScan: Decodable, Equatable, Sendable {
     struct Rejection: Decodable, Equatable, Sendable {
         let origin, version, reason: String
 
-        func explanation(for harness: ChatHarness) -> String {
+        func explanation(for harness: ChatHarness, skipped: Bool = false) -> String {
             let release = ProviderCandidate.valid(version, for: harness) ? " " + version : ""
+            let location = ProviderScan.location(origin) + release + " — "
+            if skipped {
+                let description = switch reason {
+                case "layout": "Incomplete package"
+                case "shim": "Launcher only"
+                case "too_old": "Earlier than \(harness.minimumRelease)"
+                default: "Unsupported build"
+                }
+                return location + description
+            }
             let issue = switch reason {
             case "layout": "Incomplete package. Reinstall from the publisher."
             case "shim": "Launcher only. Choose the original executable."
@@ -96,7 +106,7 @@ struct ProviderScan: Decodable, Equatable, Sendable {
                     ? "Choose the Cursor Agent CLI. The separate grok CLI is unsupported."
                     : "Unsupported build. Try a verified download."
             }
-            return ProviderScan.location(origin) + release + " — " + issue
+            return location + issue
         }
     }
 

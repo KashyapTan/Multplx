@@ -235,7 +235,8 @@ import HostBridge
     /// prior account until a terminal snapshot, including across pipe resets.
     func connect(_ provider: NativeProviderInfo, target: NativeTarget, source: ProviderSignIn,
                  priorAccount: String?, id: String, inheritPersonalInstructions: Bool = false,
-                 approveCodexHooks: Bool = false, approveCodexWorkspace: Bool = false) async throws -> NativeReceipt {
+                 approveCodexHooks: Bool = false, approveCodexWorkspace: Bool = false,
+                 retryPrivateLogin: Bool = false) async throws -> NativeReceipt {
         struct Payload: Encodable, Sendable {
             let target: NativeTarget
             let provider: String
@@ -243,10 +244,13 @@ import HostBridge
             let inheritPersonalInstructions: Bool?
             let approveCodexHooks: Bool?
             let approveCodexWorkspace: Bool?
+            let retryPrivateLogin: Bool?
         }
         guard isReady, snapshot?.main?.target == target,
               snapshot?.providers.first(where: { $0.id == provider.id }) == provider,
-              pendingConnection == nil, provider.allows(source) else { throw NativeHostError.stale }
+              pendingConnection == nil, provider.allows(source),
+              !retryPrivateLogin || (provider.canSwitchClaudeAccount && source == .workspace && priorAccount == nil)
+        else { throw NativeHostError.stale }
         pendingConnection = ConnectionCheck(id: id, provider: provider.id, homeID: target.homeID, source: source,
                                             account: priorAccount, explicitSource: provider.explicitSource)
         let inherit = provider.id == "codex" && provider.explicitSource && inheritPersonalInstructions
@@ -254,7 +258,8 @@ import HostBridge
                               authSource: provider.explicitSource ? source.rawValue : nil,
                               inheritPersonalInstructions: inherit ? true : nil,
                               approveCodexHooks: inherit && approveCodexHooks ? true : nil,
-                              approveCodexWorkspace: inherit && approveCodexWorkspace && source == .cli ? true : nil)
+                              approveCodexWorkspace: inherit && approveCodexWorkspace && source == .cli ? true : nil,
+                              retryPrivateLogin: retryPrivateLogin ? true : nil)
         do {
             let receipt: NativeReceipt = try await request("connect", payload, id: id)
             if let problem { throw problem }

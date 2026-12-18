@@ -71,6 +71,15 @@ struct ProviderSetupControls: View {
                     .font(.callout).textSelection(.enabled)
                     .accessibilityIdentifier("provider-setup-diagnostics")
             }
+            if !setup.skippedPackages.isEmpty {
+                DisclosureGroup("Skipped installations (\(setup.skippedPackages.count))") {
+                    Text(verbatim: setup.skippedPackages.joined(separator: "\n"))
+                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .font(.callout).foregroundStyle(AstraStyle.muted)
+                .accessibilityIdentifier("provider-skipped-packages")
+                .id(provider)
+            }
             if !setup.detail.isEmpty {
                 Text(verbatim: setup.detail)
                     .foregroundStyle(AstraStyle.text.opacity(0.82)).font(.callout)
@@ -150,6 +159,7 @@ struct ProviderSetupPrimary: View {
     }
 
     private func identifier(_ action: ProviderSetup.Action) -> String {
+        if action == .differentClaudeAccount { return "provider-switch-claude-account" }
         if action == .approvePlan { return "provider-cursor-plan-on" }
         if action == .check { return "provider-check-again" }
         if action == .open { return "provider-open-login" }

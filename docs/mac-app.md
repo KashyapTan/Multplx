@@ -79,6 +79,9 @@ Before sharing your Codex profile, check the active ChatGPT workspace and review
 If you switch workspaces in the CLI, return to the original one and verify it before continuing a saved conversation.
 Claude must confirm your account and organization, and local policy must allow the connection.
 Claude Team and Enterprise plans remain unavailable because the host cannot confirm their included usage and required policy before launch.
+If a private Claude sign-in fails because of the plan and Multplx offers **Use a different Claude account**, choose it to sign in with an eligible account for this workspace.
+Your CLI profile stays separate.
+Stopping setup does not undo a sign-in completed in the browser.
 Custom profile paths, external Cursor logins, API-key setup and Pi are unavailable in this app.
 Multplx never switches profiles automatically.
 If you stop setup, close any remaining browser sign-in window separately.

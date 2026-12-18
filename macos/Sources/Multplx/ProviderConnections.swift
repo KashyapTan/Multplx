@@ -186,6 +186,8 @@ import Combine
                 Task { await self.refresh() }
             }
         case .cancel: cancel()
+        case .differentClaudeAccount:
+            prepare(harness, update: false, selection: .connect, retryPrivateLogin: true)
         case .use(let choice): prepare(harness, update: false, selection: choice)
         case .useCLI(let choice): prepare(harness, update: false, selection: choice, source: .cli)
         }
@@ -406,7 +408,7 @@ import Combine
     }
 
     private func prepare(_ provider: ChatHarness, update: Bool, selection: ProviderPrompt.Consent? = nil,
-                         source: ProviderSignIn = .workspace) {
+                         source: ProviderSignIn = .workspace, retryPrivateLogin: Bool = false) {
         guard !changingPlan, active == nil, !signingOut, refreshingUsage == nil, pendingSignOut == nil, let host, host.isReady,
               let target = host.snapshot?.main?.target,
               let original = info(provider) else { return }
@@ -416,6 +418,7 @@ import Combine
         if update && original.state == "connected" && original.accountSource != .workspace { return }
         guard original.allows(source), provider == .codex || selection != nil else { return }
         let acquire = update || original.reviewingPackage(recovery[provider])
+        guard !retryPrivateLogin || (!acquire && source == .workspace && original.canSwitchClaudeAccount) else { return }
         guard acquire || ["installed", "signed_out", "failed"].contains(original.state)
         else { return }
         pendingUsage = nil
@@ -501,7 +504,8 @@ import Combine
                                                      priorAccount: original.account, id: id,
                                                      inheritPersonalInstructions: provider == .codex,
                                                      approveCodexHooks: provider == .codex,
-                                                     approveCodexWorkspace: provider == .codex && source == .cli)
+                                                     approveCodexWorkspace: provider == .codex && source == .cli,
+                                                     retryPrivateLogin: retryPrivateLogin)
                 guard receipt.status == "saved", receipt.id == id else { throw NativeHostError.stale }
                 login = Login(target: target, provider: provider, id: id, version: version, source: source)
                 if cancelled { endLogin("Connection cancelled.") }

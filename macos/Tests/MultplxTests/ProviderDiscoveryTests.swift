@@ -162,7 +162,8 @@ private func candidate(_ version: String = "0.174.0", prefix: String = "/opt/hom
     await peer.supportsCLI(true)
     await peer.setCandidate(candidate("0.199.0"), adoption: "changed")
     await peer.setScan(alternatives: [candidate("0.177.4"), candidate("0.179.0", prefix: "/untrusted")],
-                       rejected: [["origin": "homebrew", "version": "0.173.1", "reason": "too_old"]], profile: true)
+                       rejected: [["origin": "homebrew", "version": "0.173.1", "reason": "too_old"],
+                                  ["origin": "application", "version": "unknown", "reason": "shim"]], profile: true)
     let host = await settingsHost(peer)
     let connections = ProviderConnections()
     connections.bind(host: host)
@@ -170,14 +171,18 @@ private func candidate(_ version: String = "0.174.0", prefix: String = "/opt/hom
     let original = connections.setup
     #expect(original.title.contains("0.199.0"))
     #expect(original.primary?.action == .useCLI(.detected))
-    #expect(original.diagnostics.contains { $0.contains("0.173.1") && $0.contains("0.174.0") })
+    #expect(original.diagnostics.isEmpty)
+    #expect(original.skippedPackages.contains { $0.contains("0.173.1") && $0.contains("0.174.0") })
+    #expect(original.skippedPackages.contains("Mac app — Launcher only"))
+    #expect(!original.skippedPackages.joined().contains("Choose"))
     let earlier = ProviderCandidate(origin: "homebrew", path: candidate("0.177.4")["path"]!, version: "0.177.4")
     #expect(original.offers(.review(earlier)))
     connections.select(.useCLI(.detected), from: original)
     try await waitForSettings { connections.active == nil && connections.setup.phase == .package }
     let retry = connections.setup
     #expect(retry.title.contains("0.177.4"))
-    #expect(retry.diagnostics.contains { $0.contains("0.199.0") && $0.contains("changed") })
+    #expect(retry.diagnostics.isEmpty)
+    #expect(retry.skippedPackages.contains { $0.contains("0.199.0") && $0.contains("changed") })
     #expect(await peer.adoptions.count == 1 && connections.active == nil)
     connections.select(.useCLI(.detected), from: original)
     #expect(connections.active == nil)

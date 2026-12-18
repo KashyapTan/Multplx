@@ -202,6 +202,7 @@ struct NativeProviderInfo: Codable, Equatable, Sendable, Identifiable {
     var authSource: String?
     var supportsCLILogin = false
     var supportsPrivateLogin = false
+    var canRetryPrivateLogin = false
     var personalInstructionsApproved = false
     var manualApprovalsUnavailable = false
     var requiresPlanConsent = false
@@ -217,6 +218,7 @@ struct NativeProviderInfo: Codable, Equatable, Sendable, Identifiable {
         case personalInstructionsApproved = "personal_instructions_approved"
         case manualApprovalsUnavailable = "manual_approvals_unavailable"
         case supportsPrivateLogin = "supports_private_login", roles
+        case canRetryPrivateLogin = "can_retry_private_login"
     }
 }
 
@@ -231,6 +233,7 @@ extension NativeProviderInfo {
         authSource = try fields.decodeIfPresent(String.self, forKey: .authSource)
         supportsCLILogin = try fields.decodeIfPresent(Bool.self, forKey: .supportsCLILogin) ?? false
         supportsPrivateLogin = try fields.decodeIfPresent(Bool.self, forKey: .supportsPrivateLogin) ?? false
+        canRetryPrivateLogin = try fields.decodeIfPresent(Bool.self, forKey: .canRetryPrivateLogin) ?? false
         personalInstructionsApproved = try fields.decodeIfPresent(Bool.self, forKey: .personalInstructionsApproved) ?? false
         manualApprovalsUnavailable = try fields.decodeIfPresent(Bool.self, forKey: .manualApprovalsUnavailable) ?? false
         requiresPlanConsent = try fields.decodeIfPresent(Bool.self, forKey: .requiresPlanConsent) ?? false
@@ -244,7 +247,7 @@ extension NativeProviderInfo {
         efforts = try fields.decodeIfPresent([String: [String]].self, forKey: .efforts) ?? [:]
     }
 
-    // Authorization links, connection IDs, usage and masked account labels stay in memory.
+    // Authorization links, retry offers, connection IDs, usage and masked labels stay in memory.
     func encode(to encoder: Encoder) throws {
         var fields = encoder.container(keyedBy: CodingKeys.self)
         try fields.encode(id, forKey: .id)

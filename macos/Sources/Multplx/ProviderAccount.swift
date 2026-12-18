@@ -18,6 +18,12 @@ extension NativeProviderInfo {
         return "A Codex hook can approve actions automatically. Sessions requiring manual approvals are blocked, including sessions with MCP servers. Review PermissionRequest hooks with your administrator."
     }
 
+    var canSwitchClaudeAccount: Bool {
+        id == "claude" && state == "failed" && supportsPrivateLogin && canRetryPrivateLogin
+            && version?.isEmpty == false && account == nil && connectID == nil
+            && (authSource == nil || accountSource == .workspace)
+    }
+
     var canUseCLI: Bool { (id == "codex" || id == "claude") && supportsCLILogin }
     var explicitSource: Bool { supportsCLILogin || supportsPrivateLogin }
     var canUsePrivate: Bool { id == "codex" || (["claude", "cursor"].contains(id) && supportsPrivateLogin) }
