@@ -66,7 +66,7 @@ mod local {
     use rustix::fs::{Mode, OFlags, open};
     use std::{fs::File, io::Read};
 
-    const LIMIT: u64 = 64 * 1024;
+    pub(super) const LIMIT: u64 = 64 * 1024;
 
     fn trusted(path: &Path, meta: &fs::Metadata) -> bool {
         (meta.uid() == 0 || cfg!(test) && meta.uid() == rustix::process::geteuid().as_raw())
@@ -178,7 +178,7 @@ mod tests {
             fs::write(&extra, input).unwrap();
             assert_eq!(check(&dir), Err(Error::ClaudePolicy));
         }
-        fs::write(&extra, vec![b' '; LIMIT as usize + 1]).unwrap();
+        fs::write(&extra, vec![b' '; local::LIMIT as usize + 1]).unwrap();
         assert_eq!(check(&dir), Err(Error::ClaudePolicy));
         fs::remove_file(&extra).unwrap();
         std::os::unix::fs::symlink(&main, &extra).unwrap();
