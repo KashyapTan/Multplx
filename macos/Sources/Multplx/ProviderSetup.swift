@@ -220,7 +220,7 @@ struct ProviderSetup: Equatable {
             detail = ProviderAccount.claudeTerms + "\n\nClaude may open your browser to change only this workspace’s private sign-in. Your CLI profile stays separate. Stopping setup won’t undo a sign-in completed in the browser."
             if offersCLI {
                 alternatives.append(Option("Use Claude CLI profile", .useCLI(.connect)))
-                detail += "\n\n" + Self.claudeProfile
+                detail += "\n\nIf you choose “Use Claude CLI profile”, Claude may refresh your CLI login and save chats in Claude history."
             }
             return
         }
@@ -334,9 +334,18 @@ struct ProviderSetup: Equatable {
         if offersCLI && (!preferPrivate || !provider.canUsePrivate) {
             primary = Option(choice == .choose ? "Choose \(name)…" : "Continue with " + name, .useCLI(choice))
             if provider.canUsePrivate { alternatives = [Option("Use a separate account", .use(choice))] }
+        } else if offersCLI {
+            let alternate = "Check \(name) CLI profile"
+            alternatives = [Option(alternate, .useCLI(choice))]
+            primary = Option("Sign in privately", .use(choice))
+            detail = "Private sign-in keeps this workspace’s login and chats separate and may open your browser. "
+            if harness == .codex {
+                detail += Self.terms + "\n\nIf you choose “\(alternate)”, Codex uses your active workspace and personal AGENTS.md for all agents. Organization policies apply. Codex may refresh your login, save chats in Codex history and run trusted personal command hooks that can see prompts and tool activity and change or block actions."
+            } else {
+                detail += ProviderAccount.claudeTerms + "\n\nIf you choose “\(alternate)”, Claude may refresh your login and save chats in Claude history."
+            }
         } else {
             primary = Option(signIn, .use(choice))
-            if offersCLI { alternatives = [Option("Check \(name) CLI profile", .useCLI(choice))] }
         }
     }
 }

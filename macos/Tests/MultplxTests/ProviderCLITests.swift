@@ -79,7 +79,7 @@ struct ProviderCLITests {
         #expect(await peer.connectSources == ["cli"])
         let fallback = connections.setup
         #expect(fallback.title.contains("No compatible sign-in"))
-        #expect(fallback.primary?.title == "Sign in to Codex")
+        #expect(fallback.primary?.title == "Sign in privately")
         #expect(fallback.primary?.action == .use(.connect))
         #expect(fallback.offers(.useCLI(.connect)))
         connections.select(.use(.connect), from: fallback)

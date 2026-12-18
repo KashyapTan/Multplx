@@ -221,3 +221,24 @@ import Testing
         }
     }
 }
+
+@Test func providerSetupPrivateFallbackDescribesOnlyExplicitCLIReuse() {
+    let target = NativeTarget(homeID: "root", ownerID: "owner", epoch: 1, conversationID: "main", taskID: "main",
+                              attemptID: "attempt", generation: 1, revision: 1, executionID: "exec", sessionID: nil, turnID: nil)
+    for provider in [ChatHarness.codex, .claude] {
+        for state in ["failed", "signed_out"] {
+            let info = NativeProviderInfo(id: provider.rawValue, state: state, version: "2.1.352",
+                                          supportsCLILogin: true, supportsPrivateLogin: true, cliProfile: true)
+            let setup = ProviderSetup(target: target, provider: info, discovery: .checking, browser: nil,
+                                      active: false, interrupted: false, cancelling: false, notice: nil,
+                                      hostError: nil, attemptedSource: .cli, harness: provider)
+            #expect(setup.primary?.title == "Sign in privately")
+            #expect(setup.primary?.action == .use(.connect))
+            #expect(setup.detail.hasPrefix("Private sign-in") && setup.detail.contains("browser"))
+            #expect(setup.offers(.useCLI(.connect)))
+            #expect(setup.detail.contains("If you choose “Check " + provider.displayName + " CLI profile”"))
+            #expect(setup.detail.contains("refresh") && setup.detail.contains("history"))
+            #expect(setup.detail.contains(provider == .codex ? "Managed Codex hooks" : "extra usage off"))
+        }
+    }
+}
