@@ -78,7 +78,7 @@ impl Package {
     /// report its own version only after an explicit import, in a disposable
     /// profile with no inherited credentials, startup files or user PATH.
     /// Cursor and reviewed packages already have complete vendor tree pins.
-    pub(super) fn confirm_version(&self, dir: &Path) -> Result<(), Error> {
+    pub(super) fn confirm_version(&mut self, dir: &Path) -> Result<(), Error> {
         if !self.external || !matches!(self.layout, Layout::Codex | Layout::Claude) {
             return Ok(());
         }
@@ -99,7 +99,24 @@ impl Package {
             crate::owner::Guard::spawn_verified_probe(&guard, command, &self.sha256)
                 .and_then(|mut child| child.finish_probe(Duration::from_secs(10), || false))
                 .map_err(|_| Error::Transport)?;
-        if proof.code != Some(0) || !agrees(self.layout, &self.version, &bytes) {
+        if proof.code != Some(0) {
+            return Err(Error::Protocol);
+        }
+        if self.layout == Layout::Claude && self.version == "unversioned" {
+            let version = std::str::from_utf8(&bytes)
+                .ok()
+                .and_then(|line| line.trim().strip_suffix(" (Claude Code)"))
+                .ok_or(Error::Protocol)?;
+            if !version::supported("claude", version) {
+                return Err(Error::Unsupported);
+            }
+            if version == CLAUDE.version {
+                ensure(self.sha256 == CLAUDE.sha256 && self.tree == CLAUDE.tree)?;
+                *self = CLAUDE.into();
+            } else {
+                self.version = version.to_owned();
+            }
+        } else if !agrees(self.layout, &self.version, &bytes) {
             return Err(Error::Protocol);
         }
         Ok(())
@@ -145,7 +162,10 @@ impl Package {
         source: Option<&Path>,
         receipt: Option<(&str, &str)>,
     ) -> Result<Self, Error> {
-        if !cfg!(all(target_os = "macos", target_arch = "aarch64")) || !version::supported(id, v) {
+        let inspect = id == "claude" && v == "unversioned" && source.is_some() && receipt.is_none();
+        if !cfg!(all(target_os = "macos", target_arch = "aarch64"))
+            || !(inspect || version::supported(id, v))
+        {
             return Err(Error::Unsupported);
         }
         // An invalid copy of a reviewed build must fail its reviewed digest,
@@ -522,6 +542,11 @@ mod tests {
                 Some(&installed)
             );
             if id == "claude" {
+                let direct = temp.path().join("bin/claude");
+                fs::create_dir(direct.parent().unwrap()).unwrap();
+                fs::copy(&path, &direct).unwrap();
+                registry.adopt(id, &direct).unwrap();
+                assert_eq!(registry.installation(id).as_ref(), Some(&installed));
                 let wrong = temp.path().join("2.1.999/claude");
                 fs::create_dir(wrong.parent().unwrap()).unwrap();
                 fs::copy(&path, &wrong).unwrap();

@@ -203,13 +203,6 @@ impl Registry {
         if expected_version.is_some_and(|version| source != path || release.version != version) {
             return Err(Error::Stale);
         }
-        if !allow_downgrade
-            && previous.as_ref().is_some_and(|old| {
-                super::version::compare(id, &old.release.version, &release.version).is_gt()
-            })
-        {
-            return Err(Error::Policy);
-        }
         for directory in [
             self.root.join("artifacts"),
             self.root.join("artifacts/providers"),
@@ -218,6 +211,13 @@ impl Registry {
             private_directory(&directory).map_err(|_| Error::InvalidConfig)?;
         }
         let staged = release.stage(&base, &source)?;
+        if !allow_downgrade
+            && previous.as_ref().is_some_and(|old| {
+                super::version::compare(id, &old.release.version, &staged.release.version).is_gt()
+            })
+        {
+            return Err(Error::Policy);
+        }
         recheck()?;
         let mut slots = self.slots.write().map_err(|_| Error::Uncertain)?;
         // Do not overwrite a concurrent or out-of-band change during staging.

@@ -200,7 +200,7 @@ impl Release {
 }
 
 impl Package {
-    pub fn stage(self, base: &Path, source: &Path) -> Result<Staged, Error> {
+    pub fn stage(mut self, base: &Path, source: &Path) -> Result<Staged, Error> {
         let stage = tempfile::Builder::new()
             .prefix("release-")
             .permissions(fs::Permissions::from_mode(0o700))
