@@ -456,3 +456,40 @@ fn claude_nested_question_and_answer() {
 fn cursor_nested_question_and_answer() {
     nested("cursor");
 }
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn native_reimport_leaves_the_connected_session_and_consent_unchanged() {
+    for (name, variable) in [
+        ("claude", "MULTPLX_TEST_CLAUDE_PEER"),
+        ("cursor", "MULTPLX_TEST_CURSOR_PEER"),
+    ] {
+        let lab = Lab::new();
+        let mut host = conversation(&lab, name);
+        host.queue("wait");
+        host.busy();
+        host.queue("saved");
+        let before = paused_with_queue(&mut host);
+        let path = std::env::var(variable).unwrap();
+        host.main(json!({"op":"adopt_provider","provider":name,"path":path}));
+        let after = host.read("snapshot");
+        let connected = provider(&after, name);
+        assert_eq!(connected["state"], "connected");
+        for field in ["account", "plan_approved", "models"] {
+            assert_eq!(connected[field], provider(&before, name)[field]);
+        }
+        assert_eq!(main_target(&after), main_target(&before));
+        for field in ["preferences", "messages", "queue", "paused"] {
+            assert_eq!(agent(&after, "main")[field], agent(&before, "main")[field]);
+        }
+        assert_eq!(lab.inputs(), ["wait"]);
+        host.main(json!({"op":"resume"}));
+        assert_eq!(
+            main_target(&host.idle())["session_id"],
+            main_target(&before)["session_id"]
+        );
+        assert_eq!(lab.inputs(), ["wait", "saved"]);
+        host.quit();
+        lab.no_children();
+    }
+}

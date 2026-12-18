@@ -310,7 +310,7 @@ fn native(id: &str) -> Installation {
     let mut old = identity("native");
     let (version, origin, protocol) = match id {
         "claude" => ("2.1.332", "anthropic-native", "stream-json"),
-        "cursor" => (cursor::VERSION, "cursor-agent", "acp-v1"),
+        "cursor" => ("2026.10.01-e373342", "cursor-agent", "acp-v1"),
         _ => unreachable!(),
     };
     old.version = version.into();
@@ -321,8 +321,14 @@ fn native(id: &str) -> Installation {
 
 #[test]
 fn current_native_reimport_is_idempotent_but_does_not_authorize_replacement() {
-    for id in ["claude", "cursor"] {
-        let old = native(id);
+    for (id, version) in [
+        ("claude", "2.1.332"),
+        ("claude", "2.1.352"),
+        ("cursor", "2026.10.01-e373342"),
+        ("cursor", "2026.12.15-99da7c2"),
+    ] {
+        let mut old = native(id);
+        old.version = version.into();
         let mut state = Upgrades::default();
         observe(&mut state, id, Some(old.clone()), &[]);
         let mut work = [agent(id)];
@@ -369,7 +375,8 @@ fn cursor_private_checkpoint_binds_the_original_scope_and_effective_settings() {
     let home = root.path().canonicalize().unwrap();
     let cwd = home.join("work");
     std::fs::create_dir(&cwd).unwrap();
-    let old = native("cursor");
+    let mut old = native("cursor");
+    old.version = "2026.12.15-99da7c2".into();
     let mut state = Upgrades::default();
     observe(&mut state, "cursor", Some(old.clone()), &[]);
     let mut work = [agent("cursor")];
@@ -438,6 +445,14 @@ fn cursor_private_checkpoint_binds_the_original_scope_and_effective_settings() {
     assert!(missing.accepts(&[]));
     for mut changed in [
         Config {
+            version: "2026.12.16-0000".into(),
+            ..config.clone()
+        },
+        Config {
+            version: "2.0.0".into(),
+            ..config.clone()
+        },
+        Config {
             full_access: !config.full_access,
             ..config.clone()
         },
@@ -489,4 +504,100 @@ fn cursor_private_checkpoint_binds_the_original_scope_and_effective_settings() {
     std::fs::rename(&cwd, home.join("prior")).unwrap();
     std::fs::create_dir(&cwd).unwrap();
     assert!(state.verify_cursor(&work[0], &mut config, None).is_err());
+}
+
+#[test]
+fn codex_recovery_accepts_verified_forward_versions_only_with_matching_identity() {
+    let mut old = identity("prior");
+    old.origin = "openai-github".into();
+    old.protocol = "app-server-v2".into();
+    old.version = "0.177.4".into();
+    let mut candidate = old.clone();
+    candidate.path = "/private/next".into();
+    candidate.resolved = candidate.path.clone();
+    let eligible = |new: &Installation| continuity::supported("codex", Some(&old), Some(new));
+    assert!(eligible(&candidate));
+    candidate.sha256 = digest("next");
+    assert!(!eligible(&candidate));
+    for v in ["0.177.4+other", "0.177.4-rc.1", "0.99.0", "invalid", ""] {
+        candidate.version = v.into();
+        assert!(!eligible(&candidate), "{v}");
+    }
+    for v in ["0.180.1", "1.0.0", "21.4.1"] {
+        candidate.version = v.into();
+        assert!(eligible(&candidate), "{v}");
+    }
+    for mut bad in [old.clone(), candidate.clone()] {
+        bad.sha256 = "invalid".into();
+        assert!(!continuity::can_reimport("codex", &bad));
+    }
+    candidate.origin = "controlled-peer".into();
+    assert!(!eligible(&candidate));
+    candidate.origin = old.origin.clone();
+    candidate.protocol = "acp-v1".into();
+    assert!(!eligible(&candidate));
+}
+
+#[test]
+fn a_second_upgrade_requires_the_completed_check_for_the_same_idle_thread() {
+    let mut old = identity("old");
+    old.version = "0.180.1".into();
+    old.protocol = "app-server-v2".into();
+    let mut new = identity("new");
+    new.version = "0.181.0".into();
+    new.protocol = old.protocol.clone();
+    let mut state = Upgrades::default();
+    observe(&mut state, "codex", Some(old), &[]);
+    let mut work = [agent("codex"), agent("codex")];
+    for (i, a) in work.iter_mut().enumerate() {
+        a.target.conversation_id = format!("chat-{i}");
+        a.target.session_id = Some(format!("session-{i}"));
+    }
+    observe(&mut state, "codex", Some(new.clone()), &work);
+    state
+        .reserve("codex", &state.expected("codex"), &work, "check")
+        .unwrap();
+    for i in 0..2 {
+        assert!(!state.inspected_on_current("codex", &work[0].target));
+        let exit = crate::owner::ExitProof {
+            process: crate::owner::ProcessProof {
+                executable: new.resolved.clone(),
+                launch_id: format!("launch-{i}"),
+                guard_pid: 10,
+                child_pid: 11,
+                group: 11,
+                session: 10,
+                guard_lifetime: "guard".into(),
+                child_lifetime: "child".into(),
+            },
+            output_closed: true,
+            code: Some(0),
+            signal: None,
+            escalated: false,
+        };
+        let r = state.recovery.as_mut().unwrap();
+        r.proof = Some(exit.process.clone());
+        r.ready = true;
+        assert_eq!(state.verified_exit(exit).unwrap(), i == 1);
+    }
+    let state = restart(&state);
+    for a in work {
+        let mut t = a.target;
+        assert!(state.inspected_on_current("codex", &t));
+        t.owner_id = "next-owner".into();
+        assert!(!state.inspected_on_current("codex", &t));
+        t.epoch += 1;
+        assert!(state.inspected_on_current("codex", &t));
+        assert!(!state.inspected_on_current("cursor", &t));
+        let mut changed = t.clone();
+        changed.execution_id = "other".into();
+        assert!(!state.inspected_on_current("codex", &changed));
+        t.session_id = Some("other".into());
+        assert!(!state.inspected_on_current("codex", &t));
+    }
+    let mut damaged = restart(&state);
+    let r = damaged.last_recovery.as_mut().unwrap();
+    let target = r.targets[0].clone();
+    r.verified[0].output_closed = false;
+    assert!(!damaged.inspected_on_current("codex", &target));
 }

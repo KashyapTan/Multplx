@@ -61,7 +61,8 @@ impl Host {
                 || session.is_empty()
                 || !sessions.insert(session)
                 || !exit.output_closed
-                || exit.process.executable != prior.resolved
+                || (exit.process.executable != prior.resolved
+                    && !state.upgrades.inspected_on_current(provider, t))
                 || exit.process.launch_id.is_empty()
                 || !matches!(
                     (exit.code, exit.signal),

@@ -164,3 +164,80 @@ fn crash_after_resume_before_activation_does_not_replay() {
     preserved(&lab, &mut reopened, &before);
     reopened.quit();
 }
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn rejected_import_keeps_the_original_account_and_thread() {
+    let lab = Lab::new();
+    let mut host = lab.connected();
+    host.queue("first");
+    let before = host.idle();
+    assert!(main_target(&before)["session_id"].is_string());
+    let bad = lab.controls.join("wrong-build");
+    host.reject(json!({
+        "op":"adopt_provider","provider":"codex","path":bad,"target":main_target(&before)
+    }));
+    let stale = host.reject(json!({
+        "op":"adopt_provider","provider":"codex","path":bad,"target":main_target(&before),
+        "expected_version":"0.177.4"
+    }));
+    let message = stale["message"].as_str().unwrap();
+    assert!(
+        message.contains("Codex 0.177.4") && message.contains("changed"),
+        "{message}"
+    );
+    assert!(!message.contains("wrong-build"));
+    let after = host.read("snapshot");
+    assert_eq!(codex(&after)["state"], "connected");
+    assert_eq!(codex(&after)["account"], codex(&before)["account"]);
+    assert_eq!(main_target(&after), main_target(&before));
+    for field in ["preferences", "requested_model", "messages", "queue"] {
+        assert_eq!(agent(&after, "main")[field], agent(&before, "main")[field]);
+    }
+    assert_eq!(lab.inputs(), ["first"]);
+    host.queue("second");
+    let resumed = host.idle();
+    assert_eq!(
+        main_target(&resumed)["session_id"],
+        main_target(&before)["session_id"]
+    );
+    assert_eq!(lab.inputs(), ["first", "second"]);
+    host.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "requires both build-time pins from host_e2e.sh"]
+fn an_earlier_verified_version_requires_an_unused_profile() {
+    for pending in [false, true] {
+        let lab = Lab::new();
+        let mut host = lab.launch();
+        host.read("hello");
+        let next = std::env::var("MULTPLX_TEST_CODEX_NEXT").unwrap();
+        host.main(json!({"op":"adopt_provider","provider":"codex","path":next}));
+        if pending {
+            host.queue("saved offline");
+        }
+        let before = host.read("snapshot");
+        let first = std::env::var("MULTPLX_TEST_CODEX_PEER").unwrap();
+        let request = json!({"op":"adopt_provider","provider":"codex","path":first,
+            "target":main_target(&before)});
+        if pending {
+            let error = host.reject(request);
+            assert!(error["message"].as_str().unwrap().contains("downgrade"));
+            let after = host.read("snapshot");
+            assert_eq!(
+                agent(&after, "main")["queue"],
+                agent(&before, "main")["queue"]
+            );
+            assert_eq!(status(&mut host)["state"], "current");
+        } else {
+            host.accept(request);
+            let row = status(&mut host);
+            assert_eq!(row["candidate"], "0.174.0");
+            assert_eq!(row["can_recover"], true);
+        }
+        assert!(lab.events().is_empty());
+        host.quit();
+    }
+}

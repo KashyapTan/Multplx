@@ -35,8 +35,8 @@ pub(super) struct Account {
 pub(super) struct Operation {
     provider: String,
     proof: Option<ProcessProof>,
-    // Only a successful byte-identical native re-verification can restore
-    // the prior binding. An interrupted import requires a fresh connection.
+    // A no-op or rejected import can restore the exact verified binding.
+    // An interrupted import still requires a fresh connection.
     #[serde(skip)]
     previous: Option<Box<(Account, crate::upgrade::Installation)>>,
     pub(super) completed: bool,
@@ -70,6 +70,44 @@ impl Run {
 pub(super) struct Finished {
     id: String,
     result: Result<(), String>,
+}
+
+fn adoption_error(
+    provider: &str,
+    expected: Option<&str>,
+    error: crate::providers::Error,
+) -> String {
+    use crate::providers::{Error, version};
+    let name = match provider {
+        "codex" => "Codex",
+        "claude" => "Claude Code",
+        "cursor" => "Cursor Agent",
+        _ => "Provider",
+    };
+    let selection = match expected.filter(|v| version::supported(provider, v)) {
+        Some(v) => format!("{name} {v}"),
+        None => name.to_owned(),
+    };
+    let reason = match error {
+        Error::Resume => {
+            "A replacement cannot verify the saved sessions. Keep the current installation."
+        }
+        Error::Stale => "The selected installation changed during verification. Select it again.",
+        Error::Unsupported => {
+            "The package or version is unsupported. Choose a compatible installation."
+        }
+        Error::InvalidConfig => {
+            "Multplx could not verify the package or its private copy. Check the installation."
+        }
+        Error::Policy => {
+            "Saved sessions or pending work prevent a downgrade. Keep the current version or choose a newer one."
+        }
+        Error::Transport => {
+            "Package verification could not finish. Check the installation and try again."
+        }
+        _ => return format!("Could not import {selection}. {error}"),
+    };
+    format!("Could not import {selection}. {reason}")
 }
 
 impl Host {
@@ -351,8 +389,7 @@ impl Host {
                 if matches!(req.command, Command::AdoptProvider { .. }) {
                     state.upgrades.can_adopt(provider, &state.inventory())?;
                     self.can_upgrade(state, provider)?;
-                    if matches!(provider.as_str(), "claude" | "cursor")
-                        && let Some(account) = state.verified_account(provider)
+                    if let Some(account) = state.verified_account(provider)
                         && let Some(installation) = self.registry.installation(provider)
                         && account.digest == installation.sha256
                     {
@@ -438,20 +475,35 @@ impl Host {
                 expected_version,
                 ..
             } => {
+                // stage_setup has already verified no active work or uncertain
+                // effects. Even paused and held items require the current profile.
+                let mut chats = self
+                    .store
+                    .state()
+                    .chats
+                    .values()
+                    .filter(|chat| chat.agent.provider == *provider);
+                let saved = chats
+                    .clone()
+                    .any(|chat| chat.agent.target.session_id.is_some());
+                let allow_replacement = provider == "codex" || !saved;
+                let allow_downgrade = !saved
+                    && !chats.any(|chat| chat.queue.has_pending() || chat.awaiting_model.is_some());
                 let expected = expected_version.clone();
                 let provider = provider.clone();
                 let path = PathBuf::from(path);
                 let registry = self.registry.clone();
                 let tx = self.updates.clone();
                 thread::spawn(move || {
-                    let result = registry.adopt_expected(&provider, &path, expected.as_deref())
-                        .map_err(|e| match (expected.is_some(), e) {
-                            (true, crate::providers::Error::InvalidConfig
-                                | crate::providers::Error::Unsupported
-                                | crate::providers::Error::Stale) =>
-                                format!("The detected {} installation changed or failed verification. Select it again.",match provider.as_str(){"codex"=>"Codex","claude"=>"Claude","cursor"=>"Cursor",_=>"provider"}),
-                            _ => e.to_string(),
-                        });
+                    let result = registry
+                        .adopt_checked(
+                            &provider,
+                            &path,
+                            expected.as_deref(),
+                            allow_replacement,
+                            allow_downgrade,
+                        )
+                        .map_err(|e| adoption_error(&provider, expected.as_deref(), e));
                     let _ = tx.send(Update::Setup(Finished { id, result }));
                 });
                 return Ok(());
@@ -706,7 +758,6 @@ impl Host {
         op.failed = done.result.err();
         op.completed = true;
         if let Some(previous) = op.previous.take()
-            && op.failed.is_none()
             && self.registry.installation(&op.provider).as_ref() == Some(&previous.1)
         {
             next.providers.insert(op.provider.clone(), previous.0);
