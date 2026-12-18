@@ -32,7 +32,7 @@ private func candidate(_ version: String = "0.174.0", prefix: String = "/opt/hom
     connections.bind(host: host)
     #expect(connections.setup.phase == .checking && connections.setup.primary == nil)
     try await waitForSettings { connections.setup.primary != nil }
-    #expect(connections.setup.primary?.title == "Use detected Codex 0.174.0")
+    #expect(connections.setup.primary?.title == "Sign in to Codex")
     #expect(connections.setup.detail.contains("private copy"))
     #expect(connections.setup.detail.contains("charges apply"))
     #expect(prompts == 0)
@@ -147,7 +147,7 @@ private func candidate(_ version: String = "0.174.0", prefix: String = "/opt/hom
             // The previously offered release is never silently replaced.
             await peer.revise()
             await host.refresh()
-            try await waitForSettings { connections.setup.primary?.title == "Use detected Codex 0.177.4" }
+            try await waitForSettings { connections.setup.detectedVersion == "0.177.4" }
             connections.connect(.codex)
             try await waitForSettings { connections.active == nil }
             #expect(await peer.detections == 3)
@@ -206,9 +206,14 @@ private func candidate(_ version: String = "0.174.0", prefix: String = "/opt/hom
         try await waitForSettings { connections.setup.phase == .package }
         let setup = connections.setup
         #expect(setup.primary?.action == (present ? .useCLI(.detected) : .use(.detected)))
-        #expect(setup.offers(.useCLI(.detected)) && setup.offers(.use(.detected)))
-        #expect(setup.detail.contains("active ChatGPT") && setup.detail.contains("Organization policies"))
-        #expect(setup.detail.contains("Managed Codex hooks") && setup.detail.contains("trusted personal command hooks"))
+        #expect(setup.primary?.title == (present ? "Continue with Codex" : "Sign in to Codex"))
+        #expect(setup.offers(.useCLI(.detected)) == present)
+        #expect(setup.offers(.useCLI(.choose)) == present)
+        #expect(setup.offers(.use(.detected)))
+        #expect(setup.detail.contains("active workspace") == present)
+        #expect(setup.detail.contains("Organization policies") == present)
+        #expect(setup.detail.contains("trusted personal command hooks") == present)
+        #expect(setup.detail.contains("Managed Codex hooks"))
         #expect(setup.detail.contains("prompts and tool activity") && setup.detail.contains("AGENTS.md"))
         let older = ProviderCandidate(origin: "homebrew", path: candidate()["path"]!, version: "0.174.0")
         connections.select(.review(older), from: setup)

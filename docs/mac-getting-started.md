@@ -10,10 +10,11 @@ You can try it without a project or any terminal setup.
 1. Open **Multplx.app** in Finder on an Apple silicon Mac running macOS 14 or later.
    See [availability and installation](mac-app.md#availability-and-installation) if you need a build.
 2. Choose a [provider](mac-app.md#packages-and-sign-in) and review what it will share.
-   - If you already use Codex or Claude Code, choose **Use Codex CLI profile** or **Use Claude CLI profile** to reuse your login.
+   - If Multplx finds a profile, choose **Continue with Codex** or **Continue with Claude** to check its login.
      The provider can refresh that login and save chats in your CLI history.
-     Choose **Use a private sign-in** to keep your login and history separate.
-   - For Cursor, choose **Connect Cursor Agent** to use this workspace's private Cursor sign-in.
+     Choose **More options → Use a separate account** to keep your login and history separate.
+   - Without a profile, choose **Sign in to Codex** or **Sign in to Claude**.
+   - Choose **Continue with Cursor** to use this workspace's private Cursor sign-in.
    - If Multplx can't find a local installation, use the download offered for your sign-in method.
      Multplx verifies the package and keeps a private copy.
 3. Complete any browser prompts and check your account and [plan limits](mac-app.md#costs-and-limits).

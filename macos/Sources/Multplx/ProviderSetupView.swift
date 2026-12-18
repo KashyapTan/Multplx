@@ -88,20 +88,15 @@ struct ProviderSetupControls: View {
             if context != .settings {
                 ProviderSetupPrimary(connections: connections, setup: setup)
             }
-            if setup.alternatives.count > 2, let separate = setup.alternatives.first {
-                HStack(spacing: 16) {
-                    Button(separate.title) { connections.select(separate.action, from: setup) }
-                        .buttonStyle(.link)
-                        .accessibilityIdentifier(alternativeID(separate.action))
-                    Menu("Other options") {
-                        ForEach(setup.alternatives.dropFirst(), id: \.title) { option in
-                            Button(option.title) { connections.select(option.action, from: setup) }
-                                .accessibilityIdentifier(alternativeID(option.action))
-                        }
+            if setup.usesOptionsMenu {
+                Menu("More options") {
+                    ForEach(setup.alternatives, id: \.title) { option in
+                        Button(option.title) { connections.select(option.action, from: setup) }
+                            .accessibilityIdentifier(alternativeID(option.action))
                     }
-                    .menuStyle(.borderlessButton).fixedSize()
-                    .accessibilityIdentifier("provider-more-options")
                 }
+                .menuStyle(.borderlessButton).fixedSize()
+                .accessibilityIdentifier("provider-more-options")
             } else if !setup.alternatives.isEmpty {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 16) { alternatives(setup) }.fixedSize(horizontal: true, vertical: false)

@@ -408,6 +408,7 @@ struct MultiProviderTests {
         let cursor = connections.setup(for: .cursor)
         let claude = connections.setup(for: .claude)
         #expect(cursor.primary?.action == .use(.connect))
+        #expect(cursor.primary?.title == "Continue with Cursor" && !cursor.offers(.useCLI(.connect)))
         #expect(cursor.primary?.title == "Connect Cursor Agent")
         #expect(cursor.detail.contains("private sign-in") && cursor.detail.contains("expires"))
         #expect(cursor.detail.contains("browser") && cursor.detail.contains("choose whether to allow plan charges"))

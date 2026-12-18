@@ -203,6 +203,7 @@ struct NativeProviderInfo: Codable, Equatable, Sendable, Identifiable {
     var supportsCLILogin = false
     var supportsPrivateLogin = false
     var canRetryPrivateLogin = false
+    var cliProfile: Bool?
     var personalInstructionsApproved = false
     var manualApprovalsUnavailable = false
     var requiresPlanConsent = false
@@ -219,6 +220,7 @@ struct NativeProviderInfo: Codable, Equatable, Sendable, Identifiable {
         case manualApprovalsUnavailable = "manual_approvals_unavailable"
         case supportsPrivateLogin = "supports_private_login", roles
         case canRetryPrivateLogin = "can_retry_private_login"
+        case cliProfile = "cli_profile"
     }
 }
 
@@ -234,6 +236,7 @@ extension NativeProviderInfo {
         supportsCLILogin = try fields.decodeIfPresent(Bool.self, forKey: .supportsCLILogin) ?? false
         supportsPrivateLogin = try fields.decodeIfPresent(Bool.self, forKey: .supportsPrivateLogin) ?? false
         canRetryPrivateLogin = try fields.decodeIfPresent(Bool.self, forKey: .canRetryPrivateLogin) ?? false
+        cliProfile = try fields.decodeIfPresent(Bool.self, forKey: .cliProfile)
         personalInstructionsApproved = try fields.decodeIfPresent(Bool.self, forKey: .personalInstructionsApproved) ?? false
         manualApprovalsUnavailable = try fields.decodeIfPresent(Bool.self, forKey: .manualApprovalsUnavailable) ?? false
         requiresPlanConsent = try fields.decodeIfPresent(Bool.self, forKey: .requiresPlanConsent) ?? false

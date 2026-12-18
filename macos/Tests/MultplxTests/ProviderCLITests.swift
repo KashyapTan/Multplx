@@ -45,7 +45,8 @@ struct ProviderCLITests {
         try await waitForSettings { connections.setup.phase == .package }
         let setup = connections.setup
         #expect(setup.title == "Codex 0.174.0 detected")
-        #expect(setup.primary?.title == "Use Codex CLI profile")
+        #expect(setup.primary?.title == "Continue with Codex")
+        #expect(setup.usesOptionsMenu && setup.alternatives.first?.title == "Use a separate account")
         #expect(setup.primary?.action == .useCLI(.detected))
         #expect(setup.offers(.use(.detected)))
         #expect(setup.detail.contains("CLI profile") && setup.detail.contains("refresh"))
@@ -78,7 +79,7 @@ struct ProviderCLITests {
         #expect(await peer.connectSources == ["cli"])
         let fallback = connections.setup
         #expect(fallback.title.contains("No compatible sign-in"))
-        #expect(fallback.primary?.title == "Use a private sign-in")
+        #expect(fallback.primary?.title == "Sign in to Codex")
         #expect(fallback.primary?.action == .use(.connect))
         #expect(fallback.offers(.useCLI(.connect)))
         connections.select(.use(.connect), from: fallback)

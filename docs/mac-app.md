@@ -40,19 +40,20 @@ The [Homebrew installation guide](getting-started.md) covers the separate CLI di
 
 ## Packages and sign-in
 
-If you already use Codex or Claude Code on this Mac, choose **Use Codex CLI profile** or **Use Claude CLI profile** to reuse your login.
+When Multplx finds a CLI profile, choose **Continue with Codex** or **Continue with Claude** to check and reuse its login.
+Finding a profile does not confirm that you’re signed in.
 **The provider can refresh your CLI login and write new chats to its history.**
 Multplx shows only conversations from its own workspace.
-Choose **Use a private sign-in** to keep the login and chat history separate.
+Choose **More options → Use a separate account** to keep the login and chat history separate.
+Without a profile, choose **Sign in to Codex** or **Sign in to Claude**.
 For Codex, review how [hooks](#codex-hooks) and [personal instructions](#codex-personal-instructions) apply before connecting.
 
-For Cursor, choose **Connect Cursor Agent**.
+Choose **Continue with Cursor** to use Cursor Agent.
 Cursor reuses this workspace's private sign-in or opens your browser if needed.
 This connection requires the Cursor Agent CLI. Other tools that use the `agent` command cannot share their login with Cursor Agent.
 
 If Multplx can't find a compatible installation, review the offered download and its size.
-For Codex or Claude, choose **Download for private sign-in** or **Download for CLI profile**.
-For Cursor, choose **Download and Connect**.
+Choose **Download and Connect** for a private sign-in, or continue with your detected profile to download and verify a workspace copy.
 Multplx verifies the package and keeps a private copy even when you share a CLI profile.
 
 | Provider | Minimum version | Download offered | Account requirements |
@@ -65,7 +66,7 @@ Multplx considers versions at or above these minimums, including releases newer 
 It verifies the package and checks the provider features, account, model and [agent role](#workspace-settings) before use.
 Verifying a local Cursor Agent installation can require downloading the matching release from Cursor.
 
-If setup misses a local installation, look for **Choose Existing…** under **Other options** or alongside the sign-in buttons.
+If setup misses a local installation, look for **Choose Existing…** under **More options** or alongside the sign-in buttons.
 Select `bin/codex` from an extracted Codex package, the native Claude executable or `cursor-agent` from its dated release folder.
 For Codex 0.174.0, 0.177.4 and 0.179.0 you can also select the official Apple silicon package archive directly.
 For a standalone Claude executable, Multplx can confirm the version after you select it and the app verifies its signature.

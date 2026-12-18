@@ -105,7 +105,7 @@ import Testing
     #expect(await peer.changes == ["sign_out"])
     #expect(connections.status(.codex) == .installed && connections.models(.codex).isEmpty)
     #expect(connections.reviewSignOut() == nil)
-    #expect(connections.setup.primary?.title == "Connect Codex")
+    #expect(connections.setup.primary?.title == "Sign in to Codex")
     connections.connect(.codex)
     try await waitForSettings { connections.active == nil }
     #expect(await peer.changes == ["sign_out", "connect"])

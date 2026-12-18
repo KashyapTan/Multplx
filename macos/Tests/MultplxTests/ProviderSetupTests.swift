@@ -56,7 +56,7 @@ import Testing
         #expect(await peer.changes.isEmpty)
         if state != "connected" {
             let setup = connections.setup
-            #expect(setup.primary?.title == "Connect Codex")
+            #expect(setup.primary?.title == "Sign in to Codex")
             #expect(setup.alternatives.isEmpty)
             connections.select(.use(.detected), from: setup)
             #expect(connections.active == nil)
@@ -138,7 +138,8 @@ import Testing
                                   attemptedSource: nil, harness: harness)
         #if arch(arm64)
         #expect(setup.primary?.action == .use(.download))
-        #expect(setup.offers(.useCLI(.download)) == (harness == .claude))
+        #expect(!setup.offers(.useCLI(.download)) && !setup.offers(.useCLI(.choose)))
+        #expect(!setup.detail.contains("CLI profile"))
         #expect(setup.detail.contains(ProviderDownload.version(for: harness)))
         #endif
         #expect(setup.offers(.use(.choose)) && setup.offers(.check))
@@ -193,4 +194,30 @@ import Testing
     var regular = info
     regular.manualApprovalsUnavailable = false
     #expect(regular.approvalWarning == nil)
+}
+
+@Test func providerSetupInstalledProfilesGuideOnePrimaryActionAndKeepAccountChoiceExplicit() throws {
+    let target = NativeTarget(homeID: "root", ownerID: "owner", epoch: 1, conversationID: "main", taskID: "main",
+                              attemptID: "attempt", generation: 1, revision: 1, executionID: "exec", sessionID: nil, turnID: nil)
+    for provider in [ChatHarness.codex, .claude] {
+        for present in [true, false] {
+            let info = try JSONDecoder().decode(NativeProviderInfo.self, from: Data("""
+            {"id":"\(provider.rawValue)","state":"installed","version":"1.2.3",
+             "supports_cli_login":true,"supports_private_login":true,"cli_profile":\(present)}
+            """.utf8))
+            let setup = ProviderSetup(target: target, provider: info, discovery: .checking, browser: nil,
+                                      active: false, interrupted: false, cancelling: false, notice: nil,
+                                      hostError: nil, attemptedSource: nil, harness: provider)
+            #expect(setup.primary?.title == (present ? "Continue with " : "Sign in to ") + provider.displayName)
+            #expect(setup.usesOptionsMenu == present)
+            #expect(setup.offers(.useCLI(.connect)) == present)
+            #expect(setup.offers(.use(.connect)))
+            #expect(setup.detail.contains("CLI profile") == present)
+            if present {
+                #expect(setup.alternatives.first?.title == "Use a separate account")
+            } else {
+                #expect(setup.alternatives.isEmpty)
+            }
+        }
+    }
 }
