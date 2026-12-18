@@ -353,7 +353,7 @@ extension MultplxUITests {
         XCTAssertTrue(element("provider-setup", app).exists)
         let status = element("provider-setup-status", app)
         XCTAssertEqual(status.value as? String ?? status.label, "Choose Codex for this workspace")
-        let check = window.buttons["provider-check-again"]
+        let check = window.links["provider-check-again"]
         try requireSetup(check.wait(for: \.isHittable, toEqual: true, timeout: 8), "Missing installation rescan")
         XCTAssertEqual(check.label.isEmpty ? check.title : check.label, "Check again")
         try requireForeground()

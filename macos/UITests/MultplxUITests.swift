@@ -845,13 +845,15 @@ class WorkspaceUITestCase: XCTestCase {
         try requireSetup(primary.firstMatch.existsOrWait(timeout: 18), "Expected no detected installation")
         try requireSetup(primary.element.isEnabled, "Connect button disabled")
         #endif
-        try requireSetup(!window.buttons["provider-choose-existing"].exists, "Picker must be inside More options")
-        let check = window.buttons["provider-check-again"]
+        let inlinePicker = window.descendants(matching: .any).matching(identifier: "provider-choose-existing")
+        try requireSetup(!inlinePicker.firstMatch.exists, "Picker must be inside More options")
+        let check = window.links["provider-check-again"]
         try requireSetup(check.existsOrWait(timeout: 8) && check.isEnabled, "Missing installation rescan")
         XCTAssertEqual(check.label.isEmpty ? check.title : check.label, "Check again")
-        let menu = window.descendants(matching: .any).matching(identifier: "provider-more-options").firstMatch
+        let menu = window.menuButtons["provider-more-options"]
         try requireSetup(menu.wait(for: \.isHittable, toEqual: true, timeout: 8), "Missing More options")
         XCTAssertTrue(menu.isEnabled)
+        XCTAssertEqual(menu.label.isEmpty ? menu.title : menu.label, "More options")
         return menu
     }
 
