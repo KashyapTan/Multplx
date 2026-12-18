@@ -319,10 +319,16 @@ fn private_agent_login_recheck_interrupt_resume_and_changed_user() {
     else {
         panic!("incomplete probe")
     };
+    assert_eq!(d.stop().unwrap().code, Some(0));
+    // Reconnecting with a new process reuses the private vendor login.
+    // Even with explicit permission it must not launch another browser.
+    let mut d = spawn(&c).unwrap();
+    assert!(d.open().unwrap().is_empty());
+    assert_eq!(poll(&mut d), events);
+    assert_eq!(d.stop().unwrap().code, Some(0));
     c.account = Some(binding.clone());
     c.private_login = false;
     c.probe = false;
-    assert_eq!(d.stop().unwrap().code, Some(0));
     for (id, status) in [("first", End::Interrupted), ("second", End::Completed)] {
         let mut d = spawn(&c).unwrap();
         d.open().unwrap();
@@ -386,7 +392,7 @@ fn private_agent_login_recheck_interrupt_resume_and_changed_user() {
     );
     let calls = fs::read_to_string(c.home.join("calls")).unwrap();
     assert_eq!(calls.lines().filter(|s| *s == "authenticate").count(), 1);
-    assert_eq!(calls.lines().filter(|s| *s == "status").count(), 5);
+    assert_eq!(calls.lines().filter(|s| *s == "status").count(), 6);
     assert_eq!(calls.lines().filter(|s| *s == "session/new").count(), 1);
     assert_eq!(calls.lines().filter(|s| *s == "session/load").count(), 1);
     assert!(calls.ends_with("status\n"));

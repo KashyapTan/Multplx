@@ -10,6 +10,7 @@ mod driver;
 pub(crate) mod personal;
 pub mod policy;
 pub mod registry;
+pub(crate) mod version;
 
 pub use common::*;
 pub use driver::Driver;

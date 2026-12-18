@@ -45,7 +45,7 @@ fn prepare(lab: &Lab) -> (Host, Value, Value) {
     assert_eq!(entry["candidate"], "0.177.4", "{entry}");
     assert_eq!(entry["can_recover"], true, "{entry}");
     assert_eq!(entry["can_rollback"], true, "{entry}");
-    let request = json!({"op":"update","id":"recover-pair","target":main_target(&before),"action":{"kind":"recover","component":"codex","expected":entry["expected"]}});
+    let request = json!({"op":"update","id":"recover-pair","target":main_target(&before),"action":{"kind":"recover","component":"codex","expected":entry["expected"],"approve_codex_hooks":true}});
     (host, before, request)
 }
 
@@ -108,6 +108,19 @@ fn verify_saved_session_without_a_model_turn() {
 fn rollback_before_recovery_never_loads_a_thread() {
     let lab = Lab::new();
     let (mut host, before, mut request) = prepare(&lab);
+    request["action"]
+        .as_object_mut()
+        .unwrap()
+        .remove("approve_codex_hooks");
+    let mut unapproved = request.clone();
+    unapproved["id"] = json!("without-hook-consent");
+    assert!(
+        host.reject(unapproved)
+            .to_string()
+            .contains("Review managed Codex hooks")
+    );
+    assert_eq!(status(&mut host)["can_rollback"], true);
+    assert_eq!(count(&lab, "thread/resume"), 0);
     request["action"]["kind"] = json!("rollback");
     host.accept(request);
     assert_eq!(status(&mut host)["version"], "0.174.0");
@@ -163,4 +176,145 @@ fn crash_after_resume_before_activation_does_not_replay() {
     reopened.reject(request);
     preserved(&lab, &mut reopened, &before);
     reopened.quit();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn rejected_import_keeps_the_original_account_and_thread() {
+    let lab = Lab::new();
+    let mut host = lab.connected();
+    host.queue("first");
+    let before = host.idle();
+    assert!(main_target(&before)["session_id"].is_string());
+    let bad = lab.controls.join("wrong-build");
+    host.reject(json!({
+        "op":"adopt_provider","provider":"codex","path":bad,"target":main_target(&before)
+    }));
+    let stale = host.reject(json!({
+        "op":"adopt_provider","provider":"codex","path":bad,"target":main_target(&before),
+        "expected_version":"0.177.4"
+    }));
+    let message = stale["message"].as_str().unwrap();
+    assert!(
+        message.contains("Codex 0.177.4") && message.contains("changed"),
+        "{message}"
+    );
+    assert!(!message.contains("wrong-build"));
+    let after = host.read("snapshot");
+    assert_eq!(codex(&after)["state"], "connected");
+    assert_eq!(codex(&after)["account"], codex(&before)["account"]);
+    assert_eq!(main_target(&after), main_target(&before));
+    for field in ["preferences", "requested_model", "messages", "queue"] {
+        assert_eq!(agent(&after, "main")[field], agent(&before, "main")[field]);
+    }
+    assert_eq!(lab.inputs(), ["first"]);
+    host.queue("second");
+    let resumed = host.idle();
+    assert_eq!(
+        main_target(&resumed)["session_id"],
+        main_target(&before)["session_id"]
+    );
+    assert_eq!(lab.inputs(), ["first", "second"]);
+    host.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "requires both build-time pins from host_e2e.sh"]
+fn an_earlier_verified_version_requires_an_unused_profile() {
+    for pending in [false, true] {
+        let lab = Lab::new();
+        let mut host = lab.launch();
+        host.read("hello");
+        let next = std::env::var("MULTPLX_TEST_CODEX_NEXT").unwrap();
+        host.main(json!({"op":"adopt_provider","provider":"codex","path":next}));
+        fs::write(lab.controls.join("catalog"), "[]").unwrap();
+        host.main(json!({"op":"connect","provider":"codex"}));
+        host.until(|s| codex(s)["state"] == "failed");
+        fs::remove_file(lab.controls.join("catalog")).unwrap();
+        if pending {
+            host.queue("saved offline");
+        }
+        let before = host.read("snapshot");
+        let first = std::env::var("MULTPLX_TEST_CODEX_PEER").unwrap();
+        let request = json!({"op":"adopt_provider","provider":"codex","path":first,
+            "target":main_target(&before)});
+        if pending {
+            let error = host.reject(request);
+            assert!(error["message"].as_str().unwrap().contains("downgrade"));
+            let after = host.read("snapshot");
+            assert_eq!(
+                agent(&after, "main")["queue"],
+                agent(&before, "main")["queue"]
+            );
+            assert_eq!(status(&mut host)["state"], "current");
+        } else {
+            host.accept(request);
+            host.main(json!({"op":"connect","provider":"codex"}));
+            host.until(|s| codex(s)["state"] == "connected");
+            let row = status(&mut host);
+            assert_eq!(row["version"], "0.174.0");
+            assert_eq!(row["state"], "current");
+        }
+        assert!(lab.inputs().is_empty());
+        host.quit();
+    }
+}
+
+#[test]
+#[ignore = "requires both build-time pins from host_e2e.sh"]
+fn preflight_policy_retry_needs_a_new_request_and_fresh_consent() {
+    for fixed in [true, false] {
+        let lab = Lab::new();
+        let (mut host, before, mut retry) = prepare(&lab);
+        let accounts = count(&lab, "account/read");
+        let reads = count(&lab, "thread/read");
+        lab.mark("deny-chatgpt");
+        let error = host.reject(retry.clone());
+        assert!(
+            error["message"].as_str().unwrap().contains("retrying"),
+            "{error}"
+        );
+        host.reject(retry.clone());
+        assert_eq!(count(&lab, "account/read"), accounts);
+        assert_eq!(count(&lab, "thread/read"), reads);
+        assert_eq!(count(&lab, "thread/resume"), 0);
+        host.quit();
+        lab.no_children();
+        let mut host = lab.launch();
+        let after = host.read("hello");
+        assert_eq!(
+            agent(&after, "main")["queue"],
+            agent(&before, "main")["queue"]
+        );
+        let row = status(&mut host);
+        assert_eq!(row["can_recover"], true, "{row}");
+        assert_eq!(row["can_rollback"], false);
+        retry["id"] = json!("retry");
+        retry["target"] = main_target(&after).clone();
+        retry["action"]["expected"] = row["expected"].clone();
+        let mut denied = retry.clone();
+        denied["id"] = json!("without-consent");
+        denied["action"]
+            .as_object_mut()
+            .unwrap()
+            .remove("approve_codex_hooks");
+        host.reject(denied);
+        assert_eq!(count(&lab, "account/read"), accounts);
+        if fixed {
+            fs::remove_file(lab.controls.join("deny-chatgpt")).unwrap();
+            host.accept(retry);
+            assert_eq!(status(&mut host)["state"], "current");
+            preserved(&lab, &mut host, &before);
+        } else {
+            host.reject(retry);
+            let row = status(&mut host);
+            assert_eq!(row["can_recover"], false);
+            assert_eq!(row["can_rollback"], false);
+            assert_eq!(count(&lab, "thread/read"), reads);
+            assert_eq!(count(&lab, "thread/resume"), 0);
+        }
+        host.quit();
+        lab.no_children();
+    }
 }

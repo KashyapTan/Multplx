@@ -307,6 +307,12 @@ impl Session {
                 && !self.config.logout
                 && *observed_at_ms > 0
                 && self.account.as_ref() == Some(account) => {}
+            Event::AutomaticApproval
+                if opening
+                    && self.config.provider == "codex"
+                    && self.config.probe
+                    && !self.config.logout
+                    && self.account.is_some() => {}
             Event::AccountDisplay(label)
                 if opening
                     && self.config.probe
@@ -496,7 +502,7 @@ impl Driver {
         } else if git_identity.is_some() {
             return Err(Error::Policy);
         }
-        let guard = Guard::spawn_verified(guard_exe, command, &config.sha256)
+        let guard = Guard::spawn_verified(guard_exe, command, config.launch_sha256())
             .map_err(|_| Error::Transport)?;
         Ok(Self {
             guard,

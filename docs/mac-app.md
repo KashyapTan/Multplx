@@ -26,9 +26,8 @@ The [Homebrew installation guide](getting-started.md) covers the separate CLI di
 1. Open Multplx and choose a provider in the setup window.
    Choose **Set up later** to explore the graph and return through **Workspace settings → Models & accounts**.
 2. Review the [package and sign-in options](#packages-and-sign-in).
-   Detection checks local package information without signing you in or sending a prompt.
-   Multplx verifies the selected package and keeps a private copy.
-3. Choose the profile you want to use and complete any browser sign-in.
+   Multplx looks for a local installation without signing you in or sending a prompt.
+3. Choose how to sign in and complete any browser prompts.
    Check the account, model list and any plan warning before continuing.
    Keep credentials out of chat.
 4. If offered, select **Choose a model for this chat** and save your choice under **Current chat**.
@@ -41,34 +40,73 @@ The [Homebrew installation guide](getting-started.md) covers the separate CLI di
 
 ## Packages and sign-in
 
-Use a private sign-in to keep the provider login and chat history in a profile for this workspace.
-To reuse an existing sign-in, explicitly choose an eligible Codex or Claude CLI profile instead.
+When Multplx finds a CLI profile, choose **Continue with Codex** or **Continue with Claude** to check and reuse its login.
+Finding a profile does not confirm that you’re signed in.
 **The provider can refresh your CLI login and write new chats to its history.**
 Multplx shows only conversations from its own workspace.
-If a check fails, review the reason and choose how to reconnect.
-Multplx never switches profiles automatically.
+Choose **More options → Use a separate account** to keep the login and chat history separate.
+Without a profile, choose **Sign in to Codex** or **Sign in to Claude**.
+For Codex, review how [hooks](#codex-hooks) and [personal instructions](#codex-personal-instructions) apply before connecting.
 
-| Provider | Supported Mac package | Account requirements |
-| --- | --- | --- |
-| Codex | Official 0.174.0 or 0.177.4 archive or executable inside its package | Private ChatGPT sign-in or **Use Codex CLI profile** with a personal ChatGPT workspace |
-| Claude Code | Installed 2.1.332 executable | Personal Claude.ai Pro, Max or Ultra with a private sign-in or **Use Claude CLI profile** |
-| Cursor Agent | `cursor-agent` from 2026.10.01-e373342 | Private sign-in only, with separate approval for potential charges |
+Choose **Continue with Cursor** to use Cursor Agent.
+Cursor reuses this workspace's private sign-in or opens your browser if needed.
+This connection requires the Cursor Agent CLI. Other tools that use the `agent` command cannot share their login with Cursor Agent.
 
-Use the detected package or select a compatible local copy when prompted.
-For Codex, setup also offers a download of 0.177.4 from OpenAI.
-The CLI profile options require your own standard `~/.codex` or `~/.claude` directory with compatible settings and permissions.
+If Multplx can't find a compatible installation, review the offered download and its size.
+Choose **Download and Connect** for a private sign-in, or continue with your detected profile to download and verify a workspace copy.
+Multplx verifies the package and keeps a private copy even when you share a CLI profile.
+
+| Provider | Minimum version | Download offered | Account requirements |
+| --- | --- | --- | --- |
+| Codex | 0.174.0 | 0.179.0 | ChatGPT with a verified personal or organization workspace |
+| Claude Code | 2.1.332 | 2.1.352 | Personal Claude.ai Pro, Max or Ultra with extra usage off |
+| Cursor Agent CLI | 2026.10.01 | 2026.12.15-99da7c2 | Private Cursor sign-in and [approval for possible charges](#costs-and-limits) |
+
+Multplx considers versions at or above these minimums, including releases newer than the offered downloads.
+It verifies the package and checks the provider features, account, model and [agent role](#workspace-settings) before use.
+Verifying a local Cursor Agent installation can require downloading the matching release from Cursor.
+
+If you install a CLI while setup is open, choose **Check again** to rescan this Mac.
+To select a package yourself, open **More options** and choose **Choose Existing…** or the chooser for your sign-in method.
+Select `bin/codex` from an extracted Codex package, the native Claude executable or `cursor-agent` from its dated release folder.
+For Codex 0.174.0, 0.177.4 and 0.179.0 you can also select the official Apple silicon package archive directly.
+For a standalone Claude executable, Multplx can confirm the version after you select it and the app verifies its signature.
+If a copy fails verification, check the reason and review another detected version or use the offered download.
+
+### Sharing a CLI profile
+
+Use your standard `~/.codex` or `~/.claude` directory with compatible settings and permissions.
 Codex supports `file`, `auto` and `keyring` credential storage when verification succeeds.
+Before sharing your Codex profile, check the active ChatGPT workspace and review its policies and plan limits.
+If you switch workspaces in the CLI, return to the original one and verify it before continuing a saved conversation.
 Claude must confirm your account and organization, and local policy must allow the connection.
+Claude Team and Enterprise plans remain unavailable because the host cannot confirm their included usage and required policy before launch.
+If a private Claude sign-in fails because of the plan and Multplx offers **Use a different Claude account**, choose it to sign in with an eligible account for this workspace.
+Your CLI profile stays separate.
+Stopping setup does not undo a sign-in completed in the browser.
 Custom profile paths, external Cursor logins, API-key setup and Pi are unavailable in this app.
+Multplx never switches profiles automatically.
 If you stop setup, close any remaining browser sign-in window separately.
+
+### Codex hooks
+
+Hooks are commands that Codex can run during a session.
+They can see prompts and tool activity from the orchestrator and workers across projects.
+Your organization's managed hooks apply to both private and shared sign-ins.
+Sharing your CLI profile also lets Codex run personal command hooks you already trust.
+Multplx leaves your Codex trust settings unchanged.
+If a permission hook can approve actions automatically, Multplx blocks sessions that require manual decisions, including those using configured MCP servers.
+You can still check your account and sign out.
+
+If Codex asks you to review hooks again, disconnect the account in **Models & accounts** and review the notice before reconnecting.
+If only your personal settings are incompatible, you can use a private sign-in.
+If a managed hook blocks setup, ask your administrator to review it.
 
 ### Codex personal instructions
 
-**Use Codex CLI profile** shares the selected CLI login and personal instructions across projects.
-Codex can refresh that login and store conversation history in the shared profile.
-It can include `~/.codex/AGENTS.md` in model requests for the main conversation and workers, including resumed conversations.
+With a shared CLI profile, Codex can include `~/.codex/AGENTS.md` in model requests for the main conversation and workers, including resumed conversations.
 Choose private sign-in to keep this workspace's Codex profile and its instructions separate.
-If you connected a shared profile before this option was available, the connection keeps working without an instructions file.
+Earlier connections can continue without an instructions file if they pass the current connection checks.
 To use a personal file, disconnect the shared profile in **Models & accounts** and reconnect it after reviewing the notice.
 Check paused messages before resuming.
 
@@ -104,7 +142,7 @@ Multplx cannot enforce a spending cap.
   Use **Verify** when available to refresh the account and usage.
 - **Claude Code** must report its rate limits and confirm that extra usage is off before each turn.
   A check cannot prevent later account changes.
-- For **Cursor Agent**, Multplx cannot verify your tier or remaining included usage.
+- For Cursor Agent, Multplx cannot verify your tier or remaining included usage.
   **Use my Cursor plan** is off by default.
   Enabling it allows work that may incur charges on the verified account.
   Approval applies only to that private profile, account, team if present and package.
@@ -320,6 +358,7 @@ Review the account, model, permissions and queued work before resuming.
    Replacing a provider can require renewed verification of saved sessions.
    A saved Codex CLI session cannot be verified through the private profile during package replacement.
    Keep its original provider package to continue that session, even if you temporarily disconnect the CLI account.
+   Saved Claude Code and Cursor Agent sessions require an identical copy of the original package.
 3. If another installer changed the app, host or provider, reopen the workspace and review the connection, account, assignment and pending actions before resuming.
    A missing connection does not prove that a request failed.
    Keep uncertain messages and evidence in place without sending duplicates.
@@ -345,17 +384,17 @@ Homebrew and development builds do not use this distribution updater.
 
 ### Updating Codex
 
-For the pinned Codex upgrade from 0.174.0 to 0.177.4, choose **Update Codex…** in **Models & accounts** when available.
-Disconnect a shared Codex CLI profile first.
+Updating the external CLI leaves this workspace's private package unchanged.
+Keep the original private package if you need to continue a saved CLI session.
+Otherwise, wait for affected conversations to become idle and disconnect any shared Codex CLI profile.
+Choose **Update Codex…** in **Models & accounts** when available.
 Review the new version and confirm the private package replacement.
-Let affected conversations reach a verified idle state first.
+When offered, **Recover** checks saved private conversations without sending a message.
+Review the managed hook notice before confirming recovery.
 Reconnect and verify the same account, project and saved conversation before continuing.
 A failed check or lost reply can leave the old conversation blocked.
-Rollback requires a retained previous version and an unused candidate.
+Rollback requires a retained previous version and becomes unavailable once session recovery starts.
 It cannot undo provider requests or restore permission for a different account.
-
-Claude Code and Cursor Agent support reverification of the identical package only.
-No version upgrade is available for either provider.
 
 ### Earlier workspaces
 

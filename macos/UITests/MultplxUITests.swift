@@ -301,7 +301,7 @@ final class MultplxUITests: WorkspaceUITestCase {
         XCTAssertTrue(element("provider-setup-status", app).existsOrWait(timeout: 8))
         XCTAssertFalse(element("workspace-first-setup", app).exists)
         XCTAssertFalse(app.buttons["provider-setup-later"].exists)
-        XCTAssertTrue(try existingCodexAction(app).isEnabled)
+        try inspectCodexOptions(app)
         let afterRestart = try await peer()
         XCTAssertTrue(afterRestart.isEmpty)
         draft("Keep this draft", in: app)
@@ -835,7 +835,7 @@ class WorkspaceUITestCase: XCTestCase {
     }
 
     @MainActor
-    func existingCodexAction(_ app: XCUIApplication) throws -> XCUIElement {
+    func codexOptions(_ app: XCUIApplication) throws -> XCUIElement {
         // The signed host-fixtures build cannot inspect a user's installation.
         // Wait for the passive no-match state. Never invoke the download action.
         let window = app.windows["Multplx"]
@@ -845,12 +845,41 @@ class WorkspaceUITestCase: XCTestCase {
         try requireSetup(primary.firstMatch.existsOrWait(timeout: 18), "Expected no detected installation")
         try requireSetup(primary.element.isEnabled, "Connect button disabled")
         #endif
-        let choose = window.descendants(matching: .any).matching(identifier: "provider-choose-existing").element
+        let inlinePicker = window.descendants(matching: .any).matching(identifier: "provider-choose-existing")
+        try requireSetup(!inlinePicker.firstMatch.exists, "Picker must be inside More options")
+        let check = window.links["provider-check-again"]
+        try requireSetup(check.existsOrWait(timeout: 8) && check.isEnabled, "Missing installation rescan")
+        XCTAssertEqual(check.label.isEmpty ? check.title : check.label, "Check again")
+        let menu = window.menuButtons["provider-more-options"]
+        try requireSetup(menu.wait(for: \.isHittable, toEqual: true, timeout: 8), "Missing More options")
+        XCTAssertTrue(menu.isEnabled)
+        XCTAssertEqual(menu.label.isEmpty ? menu.title : menu.label, "More options")
+        return menu
+    }
+
+    @MainActor
+    func existingCodexAction(_ app: XCUIApplication) throws -> XCUIElement {
+        let options = try codexOptions(app)
+        try requireSetup(ownsForeground(app), "Setup lost foreground access")
+        options.click()
+        let choose = app.menuItems.matching(NSPredicate(
+            format: "identifier == %@ OR label == %@ OR title == %@",
+            "provider-choose-existing", "Choose Existing…", "Choose Existing…")).firstMatch
         try requireSetup(choose.existsOrWait(timeout: 8), "Missing local package option")
         try requireSetup(choose.label == "Choose Existing…" || choose.title == "Choose Existing…",
                          "Unexpected package action")
         try requireSetup(choose.isEnabled && choose.isHittable, "Local package option unavailable")
         return choose
+    }
+
+    @MainActor
+    func inspectCodexOptions(_ app: XCUIApplication) throws {
+        let choose = try existingCodexAction(app)
+        XCTAssertTrue(choose.isEnabled)
+        try requireSetup(ownsForeground(app), "Setup menu lost foreground access")
+        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        try requireSetup(choose.waitForNonExistence(timeout: 5), "Menu remained open")
+        XCTAssertFalse(app.windows["Multplx"].sheets.firstMatch.exists)
     }
 
     @MainActor

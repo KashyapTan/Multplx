@@ -14,13 +14,13 @@ struct ProviderSetupView: View {
         let provider = choices.contains(preferred) ? preferred : (choices.first ?? preferred)
         let setup = connections.setup(for: provider)
         VStack(alignment: .leading, spacing: 20) {
-            Text("Connect " + provider.displayName)
+            Text("Connect " + (provider == .cursor ? provider.packageName : provider.displayName))
                 .font(.system(size: 23, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("provider-setup")
             if choices.count > 1 {
                 Picker("Provider", selection: Binding(get: { provider }, set: { selection = $0 })) {
-                    ForEach(choices, id: \.self) { Text($0.displayName).tag($0) }
+                    ForEach(choices, id: \.self) { Text($0 == .cursor ? $0.packageName : $0.displayName).tag($0) }
                 }.pickerStyle(.segmented).labelsHidden()
                     .disabled(connections.active != nil || connections.changingPlan)
                     .accessibilityIdentifier("provider-setup-selector")
@@ -66,6 +66,20 @@ struct ProviderSetupControls: View {
                         .accessibilityIdentifier("provider-setup-status")
                 }
             }
+            if !setup.diagnostics.isEmpty {
+                Text(verbatim: setup.diagnostics.joined(separator: "\n"))
+                    .font(.callout).textSelection(.enabled)
+                    .accessibilityIdentifier("provider-setup-diagnostics")
+            }
+            if !setup.skippedPackages.isEmpty {
+                DisclosureGroup("Skipped installations (\(setup.skippedPackages.count))") {
+                    Text(verbatim: setup.skippedPackages.joined(separator: "\n"))
+                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .font(.callout).foregroundStyle(AstraStyle.muted)
+                .accessibilityIdentifier("provider-skipped-packages")
+                .id(provider)
+            }
             if !setup.detail.isEmpty {
                 Text(verbatim: setup.detail)
                     .foregroundStyle(AstraStyle.text.opacity(0.82)).font(.callout)
@@ -74,25 +88,23 @@ struct ProviderSetupControls: View {
             if context != .settings {
                 ProviderSetupPrimary(connections: connections, setup: setup)
             }
-            if setup.alternatives.count > 2, let separate = setup.alternatives.first {
+            if setup.usesOptionsMenu || setup.rescan != nil {
                 HStack(spacing: 16) {
-                    Button(separate.title) { connections.select(separate.action, from: setup) }
-                        .buttonStyle(.link)
-                        .accessibilityIdentifier(alternativeID(separate.action))
-                    Menu("Other options") {
-                        Text("Private sign-in")
-                        ForEach(setup.alternatives.dropFirst(), id: \.title) { option in
-                            Button(option.title) { connections.select(option.action, from: setup) }
-                                .accessibilityIdentifier(alternativeID(option.action))
+                    if setup.usesOptionsMenu {
+                        Menu("More options") {
+                            ForEach(setup.menuOptions, id: \.title) { option in
+                                Button(option.title) { connections.select(option.action, from: setup) }
+                                    .accessibilityIdentifier(alternativeID(option.action))
+                            }
                         }
+                        .menuStyle(.borderlessButton).fixedSize()
+                        .accessibilityIdentifier("provider-more-options")
                     }
-                    .menuStyle(.borderlessButton).fixedSize()
-                    .accessibilityIdentifier("provider-more-options")
-                }
-            } else if !setup.alternatives.isEmpty {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 16) { alternatives(setup) }.fixedSize(horizontal: true, vertical: false)
-                    VStack(alignment: .leading, spacing: 9) { alternatives(setup) }
+                    if let rescan = setup.rescan {
+                        Button(rescan.title) { connections.select(rescan.action, from: setup) }
+                            .buttonStyle(.link)
+                            .accessibilityIdentifier("provider-check-again")
+                    }
                 }
             }
             if let cancel = setup.cancel {
@@ -109,18 +121,16 @@ struct ProviderSetupControls: View {
 
     private func alternativeID(_ action: ProviderSetup.Action) -> String {
         switch action {
+        case .changePackage: "provider-change-release"
+        case .keepPackage: "provider-keep-release"
+        case .review: "provider-review-release"
+        case .check: "provider-check-again"
+        case .useCLI(.choose): "provider-choose-cli"
+        case .useCLI(.download): "provider-download-cli"
         case .use(.choose): "provider-choose-existing"
         case .use(.download): "provider-download"
         case .useCLI: "provider-cli-sign-in"
         default: "provider-private-sign-in"
-        }
-    }
-
-    private func alternatives(_ setup: ProviderSetup) -> some View {
-        ForEach(setup.alternatives, id: \.title) { option in
-            Button(option.title) { connections.select(option.action, from: setup) }
-                .buttonStyle(.link)
-                .accessibilityIdentifier(alternativeID(option.action))
         }
     }
 }
@@ -140,10 +150,10 @@ struct ProviderSetupPrimary: View {
     }
 
     private func identifier(_ action: ProviderSetup.Action) -> String {
+        if action == .differentClaudeAccount { return "provider-switch-claude-account" }
         if action == .approvePlan { return "provider-cursor-plan-on" }
         if action == .check { return "provider-check-again" }
         if action == .open { return "provider-open-login" }
-        if action == .use(.choose), setup.harness == .codex { return "provider-choose-existing" }
         return settings ? "models-provider-" + setup.harness.rawValue : "chat-connect"
     }
 }

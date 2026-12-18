@@ -71,16 +71,8 @@ fn explicit_model(model: &str) -> bool {
 }
 
 pub fn new(config: &Config) -> Result<Adapter, Error> {
-    let parts: Vec<_> = config.version.split('.').collect();
-    let legacy = config.version == agent::RELEASE;
-    if config.provider != "cursor"
-        || !legacy
-            && (parts.len() != 3
-                || parts[0] != "2"
-                || parts
-                    .iter()
-                    .any(|p| p.parse::<u32>().is_err() || !p.bytes().all(|b| b.is_ascii_digit())))
-    {
+    let legacy = super::version::supported("cursor", &config.version);
+    if config.provider != "cursor" || !legacy && !super::version::generic_acp(&config.version) {
         return Err(Error::Unsupported);
     }
     if config.full_access && !legacy {

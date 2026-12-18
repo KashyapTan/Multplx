@@ -105,7 +105,7 @@ import Testing
     #expect(await peer.changes == ["sign_out"])
     #expect(connections.status(.codex) == .installed && connections.models(.codex).isEmpty)
     #expect(connections.reviewSignOut() == nil)
-    #expect(connections.setup.primary?.title == "Connect Codex")
+    #expect(connections.setup.primary?.title == "Sign in to Codex")
     connections.connect(.codex)
     try await waitForSettings { connections.active == nil }
     #expect(await peer.changes == ["sign_out", "connect"])
@@ -190,7 +190,7 @@ import Testing
 
 @Test func codexPackageOriginAndDigestArePinned() throws {
     let package = try ProviderDownload.codex
-    #expect(package.url.absoluteString == "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-package-aarch64-apple-darwin.tar.gz")
-    #expect(package.size == 170_807_262)
-    #expect(package.digest == "3bde8796924a26ba7a424aca76c739634bad495517d605b712dbf0a1c565c32c")
+    #expect(package.url.absoluteString == "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-package-aarch64-apple-darwin.tar.gz")
+    #expect(package.size == 175_895_402)
+    #expect(package.digest == "f5ddaf7d46079c0129c96a7f338aaa45720dc01ff0c27354c211e7beeecc9333")
 }

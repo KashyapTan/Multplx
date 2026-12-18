@@ -16,7 +16,7 @@ use super::common::{Config, Error};
 use crate::protocol::{ProviderInfo, Target};
 use crate::store::private_directory;
 use crate::upgrade::Installation;
-use package::{Installed, Release};
+use package::{Installed, Package, Release};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -27,6 +27,7 @@ type Slot = Result<Option<Installed>, Error>;
 #[derive(Default, Clone)]
 pub struct Registry {
     root: PathBuf,
+    profile_home: Option<PathBuf>,
     slots: Arc<RwLock<BTreeMap<&'static str, Slot>>>,
     importing: Arc<Mutex<()>>,
 }
@@ -52,6 +53,9 @@ impl Registry {
         Self {
             root,
             slots: Arc::new(RwLock::new(slots)),
+            // Resolve the home once. Routine snapshots only stat the profile
+            // directory, never the credential store or a CLI process.
+            profile_home: profile::standard_home().ok(),
             ..Self::default()
         }
     }
@@ -103,7 +107,7 @@ impl Registry {
 
     pub fn digest(&self, provider: &str) -> Result<String, Error> {
         let installed = self.selected(provider)?.ok_or(Error::Unsupported)?;
-        Ok(installed.release.sha256.into())
+        Ok(installed.release.identity().to_owned())
     }
 
     pub fn info(&self) -> Vec<ProviderInfo> {
@@ -137,8 +141,14 @@ impl Registry {
         ProviderInfo {
             auth_source: None,
             personal_instructions_approved: false,
+            manual_approvals_unavailable: false,
             supports_cli_login: Self::supports_cli_login(id),
+            cli_profile: version
+                .as_ref()
+                .and(self.profile_home.as_deref())
+                .and_then(|home| package::discovery::profile_hint(id, home)),
             supports_private_login: Self::supports_private_login(id),
+            can_retry_private_login: false,
             roles: vec![],
             requires_plan_consent: false,
             plan_approved: false,
@@ -168,6 +178,17 @@ impl Registry {
         path: &Path,
         expected_version: Option<&str>,
     ) -> Result<(), Error> {
+        self.adopt_checked(provider, path, expected_version, true, false)
+    }
+
+    pub(crate) fn adopt_checked(
+        &self,
+        provider: &str,
+        path: &Path,
+        expected_version: Option<&str>,
+        allow_replacement: bool,
+        allow_downgrade: bool,
+    ) -> Result<(), Error> {
         let _guard = self.importing.try_lock().map_err(|_| Error::Busy)?;
         let id = PROVIDERS
             .into_iter()
@@ -178,7 +199,7 @@ impl Registry {
         }
         let recheck = || {
             if let Some(version) = expected_version
-                && !detect(id).is_some_and(|candidate| candidate.matches(path, version))
+                && !detect(id).matches(path, version)
             {
                 return Err(Error::Stale);
             }
@@ -188,15 +209,9 @@ impl Registry {
         let base = location(&self.root, id);
         let previous = self.selected(id)?;
         let source = path.canonicalize().map_err(|_| Error::InvalidConfig)?;
-        let release = Release::identify(id, &source)?;
+        let release = Package::resolve(id, &source)?;
         if expected_version.is_some_and(|version| source != path || release.version != version) {
             return Err(Error::Stale);
-        }
-        if previous
-            .as_ref()
-            .is_some_and(|old| old.release.order > release.order)
-        {
-            return Err(Error::Policy);
         }
         for directory in [
             self.root.join("artifacts"),
@@ -206,19 +221,23 @@ impl Registry {
             private_directory(&directory).map_err(|_| Error::InvalidConfig)?;
         }
         let staged = release.stage(&base, &source)?;
+        if !allow_downgrade
+            && previous.as_ref().is_some_and(|old| {
+                super::version::compare(id, &old.release.version, &staged.release.version).is_gt()
+            })
+        {
+            return Err(Error::Policy);
+        }
         recheck()?;
         let mut slots = self.slots.write().map_err(|_| Error::Uncertain)?;
         // Do not overwrite a concurrent or out-of-band change during staging.
         if let Some(old) = &previous {
             old.check()?;
-            // Claude and Cursor have no qualified upgrade pairs. Reverify
-            // identical imports without replacing a saved session's package.
-            if matches!(id, "claude" | "cursor") {
-                return if old.release == release {
-                    Ok(())
-                } else {
-                    Err(Error::Policy)
-                };
+            if matches!(id, "claude" | "cursor") && old.release == staged.release {
+                return Ok(());
+            }
+            if !allow_replacement {
+                return Err(Error::Resume);
             }
         } else if base.join("current.json").symlink_metadata().is_ok() {
             return Err(Error::Stale);
@@ -254,8 +273,12 @@ impl Registry {
         Ok(Config {
             provider: provider.into(),
             executable: installed.executable(),
-            version: installed.release.version.into(),
-            sha256: installed.release.sha256.into(),
+            version: installed.release.version.clone(),
+            sha256: installed.release.identity().to_owned(),
+            executable_sha256: installed
+                .release
+                .external
+                .then(|| installed.release.sha256.clone()),
             role: role.into(),
             instructions: instructions.into(),
             cwd,
@@ -273,12 +296,12 @@ fn location(root: &Path, id: &str) -> PathBuf {
 }
 
 fn identity(id: &str, installed: &Installed) -> Installation {
-    let release = installed.release;
+    let release = &installed.release;
     Installation {
         path: installed.executable(),
         resolved: installed.executable(),
-        version: release.version.into(),
-        sha256: release.sha256.into(),
+        version: release.version.clone(),
+        sha256: release.identity().to_owned(),
         origin: if release.order == 0 {
             "controlled-peer"
         } else {

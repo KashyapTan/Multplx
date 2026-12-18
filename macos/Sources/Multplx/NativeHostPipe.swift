@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import HostBridge
 
 enum NativeHostChange: Sendable {
     case changed(owner: String, cursor: UInt64)
@@ -49,9 +50,10 @@ final class NativeHostPipe: NativeHostTransport, @unchecked Sendable {
                     return
                 }
                 do {
+                    struct Operation: Decodable { let op: String }
+                    let operation = try JSONDecoder().decode(Operation.self, from: request).op
                     if reader == nil {
-                        struct Operation: Decodable { let op: String }
-                        guard try JSONDecoder().decode(Operation.self, from: request).op == "hello" else {
+                        guard operation == "hello" else {
                             throw NativeHostError.disconnected
                         }
                         try launch()
@@ -63,7 +65,8 @@ final class NativeHostPipe: NativeHostTransport, @unchecked Sendable {
                     outgoing.append(request)
                     outgoing.append(10)
                     flush()
-                    io.asyncAfter(deadline: .now() + timeout) { [weak self] in
+                    let delay = hostRequestTimeout(operation, ordinary: timeout)
+                    io.asyncAfter(deadline: .now() + delay) { [weak self] in
                         guard let self, self.pending[id]?.token == token else { return }
                         self.disconnect(.timedOut)
                     }
@@ -97,6 +100,8 @@ final class NativeHostPipe: NativeHostTransport, @unchecked Sendable {
         process.environment = ["HOME": FileManager.default.homeDirectoryForCurrentUser.path,
                                "TMPDIR": FileManager.default.temporaryDirectory.path, "LANG": "en_US.UTF-8"]
         process.currentDirectoryURL = executable.deletingLastPathComponent()
+        // Discovery reads this as data only. Never set the host’s executable search path.
+        process.environment?["MULTPLX_DISCOVERY_PATH"] = ProcessInfo.processInfo.environment["PATH"]
         process.standardInput = toHost
         process.standardOutput = fromHost
         process.standardError = FileHandle.nullDevice

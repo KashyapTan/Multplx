@@ -54,20 +54,29 @@ pub(super) fn profile(
         return Err(Error::Policy);
     }
     crate::providers::personal::check(&dir, approved)?;
-    for name in ["hooks", "managed_config.toml", "requirements.toml"] {
+    for name in ["managed_config.toml", "requirements.toml"] {
         if !absent(&dir, name) {
-            return Err(Error::Policy);
+            return Err(Error::CodexManagedProfile);
         }
     }
-    // Both pinned releases ignore the user hook file when hooks and
-    // plugins are disabled. Permit its presence, never read its contents.
+    // A script directory is not a registration. Never enumerate its contents.
+    // Codex reports effective handlers and trust through hooks/list.
+    if !absent(&dir, "hooks") {
+        let scripts = File::from(
+            openat(&dir, "hooks", FLAGS | OFlags::DIRECTORY, Mode::empty())
+                .map_err(|_| Error::CodexHooksDirectory)?,
+        );
+        if !scripts.metadata().is_ok_and(|m| owned(&m)) {
+            return Err(Error::CodexHooksDirectory);
+        }
+    }
     if !absent(&dir, "hooks.json") {
         let hooks = File::from(
-            openat(&dir, "hooks.json", FLAGS, Mode::empty()).map_err(|_| Error::Policy)?,
+            openat(&dir, "hooks.json", FLAGS, Mode::empty()).map_err(|_| Error::CodexHooks)?,
         );
-        let info = hooks.metadata().map_err(|_| Error::Policy)?;
+        let info = hooks.metadata().map_err(|_| Error::CodexHooks)?;
         if !info.is_file() || !owned(&info) || info.nlink() != 1 {
-            return Err(Error::Policy);
+            return Err(Error::CodexHooks);
         }
     }
     let file = match openat(&dir, "config.toml", FLAGS, Mode::empty()) {
@@ -86,7 +95,7 @@ pub(super) fn profile(
     if text.len() as u64 != info.len() {
         return Err(Error::Policy);
     }
-    Ok((meta, allowed(&text, cwd, home).ok_or(Error::Policy)?))
+    Ok((meta, allowed(&text, cwd, home)?))
 }
 
 fn simple(value: &Item) -> bool {
@@ -143,11 +152,32 @@ fn marketplace(value: &Item) -> bool {
         })
 }
 
-fn allowed(text: &str, cwd: &Path, home: &Path) -> Option<String> {
-    let config = text.parse::<DocumentMut>().ok()?;
+fn allowed(text: &str, cwd: &Path, home: &Path) -> Result<String, Error> {
+    let config = text.parse::<DocumentMut>().map_err(|_| Error::Policy)?;
+    if config.contains_key("forced_login_method")
+        || config.contains_key("forced_chatgpt_workspace_id")
+    {
+        return Err(Error::CodexLoginPolicy);
+    }
+    if let Some(notify) = config.get("notify")
+        && !notify
+            .as_array()
+            .is_some_and(|a| a.iter().all(|item| item.is_str()))
+    {
+        return Err(Error::CodexNotify);
+    }
+    if config.contains_key("apps") {
+        let parsed = toml_edit::de::from_document::<serde_json::Value>(config.clone())
+            .map_err(|_| Error::CodexApps)?;
+        if !crate::providers::codex::app_preferences(&parsed["apps"]) {
+            return Err(Error::CodexApps);
+        }
+    }
     config
         .iter()
         .all(|(key, value)| match key {
+            // Disabled for this process and verified on effective config readback.
+            "apps" | "notify" => true,
             "model"
             | "review_model"
             | "model_reasoning_effort"
@@ -246,6 +276,7 @@ fn allowed(text: &str, cwd: &Path, home: &Path) -> Option<String> {
                 .unwrap_or("file")
                 .to_owned()
         })
+        .ok_or(Error::Policy)
 }
 
 #[cfg(test)]
@@ -262,7 +293,7 @@ mod tests {
                 Path::new("/sandbox/work"),
                 Path::new("/workspace/cli-process"),
             )
-            .is_some()
+            .is_ok()
         };
         assert!(accepts(
             r#"model="gpt-6.1"
@@ -309,7 +340,7 @@ hide_full_access_warning=true
                     Path::new("/workspace/cli-process")
                 )
                 .as_deref(),
-                Some(mode)
+                Ok(mode)
             );
         }
         for blocked in [
@@ -327,7 +358,7 @@ hide_full_access_warning=true
             "plugins.test.command='other'",
             "marketplaces.test={source_type='git',source='https://user@github.com/owner/repo'}",
             "mcp_servers.docs.command='other'",
-            "notify=['other']",
+            "notify='other'",
             "developer_instructions='other'",
             "projects.'/sandbox'.trust_level='trusted'",
             "projects.'/workspace'.trust_level='trusted'",
@@ -404,5 +435,52 @@ hide_full_access_warning=true
         fs::remove_dir(&dir).unwrap();
         symlink(root.join("other"), &dir).unwrap();
         assert!(check().is_err());
+    }
+
+    #[test]
+    fn notification_and_connector_preferences_never_grant_execution() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let dir = root.join(".codex");
+        fs::create_dir(&dir).unwrap();
+        let check = || profile(&dir, &root.join("work"), &root.join("home"), false).map(|(_, s)| s);
+        let scripts = dir.join("hooks");
+        let config = dir.join("config.toml");
+        for prefs in [
+            "notify=['private-notifier']",
+            "apps._default.enabled=true",
+            "apps.foo.tools.bar.approval_mode='prompt'",
+        ] {
+            fs::write(&config, prefs).unwrap();
+            assert_eq!(check(), Ok("file".into()));
+        }
+        fs::remove_file(&config).unwrap();
+        fs::create_dir(&scripts).unwrap();
+        assert!(check().is_ok());
+        fs::write(
+            &config,
+            "notify=['private-notifier']\n[apps.foo]\nenabled=true",
+        )
+        .unwrap();
+        assert!(check().is_ok());
+        fs::set_permissions(&scripts, fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(check(), Err(Error::CodexHooksDirectory));
+        fs::remove_dir(&scripts).unwrap();
+        symlink(&root, &scripts).unwrap();
+        assert_eq!(check(), Err(Error::CodexHooksDirectory));
+        fs::remove_file(&scripts).unwrap();
+        for (prefs, error) in [
+            ("apps.foo.command='private'", Error::CodexApps),
+            ("notify=[{command='private'}]", Error::CodexNotify),
+            ("forced_login_method='chatgpt'", Error::CodexLoginPolicy),
+            (
+                "forced_chatgpt_workspace_id='private'",
+                Error::CodexLoginPolicy,
+            ),
+        ] {
+            fs::write(&config, prefs).unwrap();
+            assert_eq!(check(), Err(error));
+            assert!(!error.to_string().contains("private"));
+        }
     }
 }

@@ -347,13 +347,18 @@ extension MultplxUITests {
         }
         let window = app.windows["Multplx"]
         let welcome = element("workspace-first-setup", app)
-        let choose = try existingCodexAction(app)
+        try requireForeground()
+        try inspectCodexOptions(app)
         XCTAssertTrue(welcome.exists)
         XCTAssertTrue(element("provider-setup", app).exists)
-        XCTAssertTrue(choose.isEnabled)
         let status = element("provider-setup-status", app)
         XCTAssertEqual(status.value as? String ?? status.label, "Choose Codex for this workspace")
-        XCTAssertFalse(window.buttons["provider-check-again"].exists)
+        let check = window.links["provider-check-again"]
+        try requireSetup(check.wait(for: \.isHittable, toEqual: true, timeout: 8), "Missing installation rescan")
+        XCTAssertEqual(check.label.isEmpty ? check.title : check.label, "Check again")
+        try requireForeground()
+        check.click()
+        XCTAssertTrue(try codexOptions(app).isEnabled)
         XCTAssertTrue(window.buttons["provider-setup-later"].isEnabled)
         XCTAssertFalse(window.sheets.firstMatch.exists)
         XCTAssertFalse(window.buttons["provider-open-login"].exists)
@@ -370,7 +375,7 @@ extension MultplxUITests {
         #if arch(arm64)
         let connect = button("chat-connect", app)
         #else
-        let connect = try existingCodexAction(app)
+        let connect = try codexOptions(app)
         #endif
         XCTAssertTrue(connect.isEnabled)
         XCTAssertTrue(element("orbit-home-chat", app).existsOrWait(timeout: 5))

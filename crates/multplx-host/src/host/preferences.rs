@@ -261,10 +261,10 @@ impl Account {
     ) -> Result<bool, Fault> {
         use crate::providers::{Error, Event, Observation};
         let drift = match observation {
-            Observation::Failure(Error::Auth | Error::Billing)
-            | Observation::Event(Event::Blocked(Error::Auth | Error::Billing) | Event::SignedOut) => {
-                true
-            }
+            Observation::Failure(Error::Auth | Error::Billing | Error::ClaudePlan)
+            | Observation::Event(
+                Event::Blocked(Error::Auth | Error::Billing | Error::ClaudePlan) | Event::SignedOut,
+            ) => true,
             Observation::Event(Event::Account(value)) => value != &self.identity,
             Observation::Event(Event::Ready { .. }) => seen != Some(&self.identity),
             _ => false,
@@ -308,12 +308,9 @@ impl State {
             && p.efforts == account.efforts
             && account.check_usage().is_ok()
             && self.require_plan(&p.id).is_ok()
-            && matches!(
-                (p.id.as_str(), p.version.as_deref()),
-                ("codex", Some("0.174.0" | "0.177.4"))
-                    | ("claude", Some("2.1.332"))
-                    | ("cursor", Some("2026.10.01-e373342"))
-            )
+            && p.version
+                .as_deref()
+                .is_some_and(|v| crate::providers::version::supported(&p.id, v))
     }
 
     fn role_support(&self, p: &ProviderInfo) -> bool {

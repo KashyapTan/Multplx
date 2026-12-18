@@ -105,14 +105,16 @@ fn stop(turn: &str) -> Input {
 
 #[test]
 fn versions_and_permissions_fail_closed() {
-    for v in [
-        "2026.10.01-e373343",
-        "1.9.0",
-        "2.x.y",
-        "2.1",
-        "2.3.0+new",
-        "3.0.0",
-    ] {
+    for v in ["2.3.0+new", "3.0.0"] {
+        assert!(
+            cursor::new(&Config {
+                version: v.into(),
+                ..config()
+            })
+            .is_ok()
+        );
+    }
+    for v in ["2026.10.01-", "2.x.y", "2.1", "3.0.0/invalid"] {
         assert_eq!(
             cursor::new(&Config {
                 version: v.into(),

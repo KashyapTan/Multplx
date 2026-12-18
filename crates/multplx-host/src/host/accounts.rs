@@ -79,8 +79,12 @@ impl Account {
         let invalid = match event {
             // A turn blocked for unknown allowance (including an unavailable
             // quota RPC) is not evidence that the account changed.
-            Observation::Failure(Error::Auth | Error::Billing)
-            | Observation::Event(Event::Blocked(Error::Auth) | Event::SignedOut) => true,
+            Observation::Failure(
+                Error::Auth | Error::Billing | Error::ClaudePlan | Error::CodexWorkspace,
+            )
+            | Observation::Event(
+                Event::Blocked(Error::Auth | Error::ClaudePlan) | Event::SignedOut,
+            ) => true,
             Observation::Event(Event::Account(id)) => id != &self.identity,
             _ => false,
         };

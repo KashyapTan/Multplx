@@ -7,6 +7,7 @@ private actor MultiPeer: NativeHostTransport {
     var changes: [String] = []
     var selections: [String] = []
     var sources: [String] = []
+    var loginRetries: [Bool?] = []
     private var nextCLIFailure: String?
     func refuseNextCLI(_ message: String) { nextCLIFailure = message }
     var hold = false
@@ -46,6 +47,7 @@ private actor MultiPeer: NativeHostTransport {
             var providers = try #require(data["providers"] as? [[String: Any]])
             for index in providers.indices {
                 providers[index]["connect_id"] = installed[index].connectID
+                if installed[index].canRetryPrivateLogin { providers[index]["can_retry_private_login"] = true }
                 providers[index]["account_display"] = installed[index].accountDisplay
             }
             data["providers"] = providers
@@ -73,6 +75,7 @@ private actor MultiPeer: NativeHostTransport {
             case "connect":
                 let source = try #require(fields["auth_source"] as? String)
                 sources.append(source)
+                loginRetries.append(fields["retry_private_login"] as? Bool)
                 if source == "cli", let reason = nextCLIFailure {
                     nextCLIFailure = nil
                     installed[index] = NativeProviderInfo(id: selected, state: "failed", reason: reason,
@@ -223,7 +226,7 @@ struct MultiProviderTests {
         try await waitForSettings { connections.setup(for: .claude).phase == .package }
         let setup = connections.setup(for: .claude)
         #expect(setup.primary?.action == .useCLI(.detected))
-        #expect(setup.detail.contains("384 MB") && setup.detail.contains("Pro, Max or Ultra"))
+        #expect(setup.detail.contains("private copy") && setup.detail.contains("Pro, Max or Ultra"))
         #expect(setup.detail.contains("Claude history") && setup.detail.contains("extra usage off"))
         #expect(!setup.detail.contains("fixture") && !setup.offers(.use(.download)))
         connections.select(.use(.detected), from: setup)
@@ -242,7 +245,7 @@ struct MultiProviderTests {
     }
 
     @Test func multiProviderClaudeFailedCLILeavesPrivateSignInAnExplicitChoice() async throws {
-        let installed = NativeProviderInfo(id: "claude", state: "installed", version: ProviderCandidate.claudeVersion,
+        let installed = NativeProviderInfo(id: "claude", state: "installed", version: ProviderDownload.claudeVersion,
                                            supportsCLILogin: true, supportsPrivateLogin: true)
         let peer = MultiPeer([installed], main: "claude")
         let refusal = "Turn off extra usage before connecting."
@@ -287,6 +290,53 @@ struct MultiProviderTests {
         #expect(await peer.sources == ["cli", "private", "cli"])
     }
 
+    @Test func multiProviderClaudeAlternativeNeedsLiveOfferAndExplicitChoice() async throws {
+        let failed = NativeProviderInfo(id: "claude", state: "failed", reason: "Unsupported personal plan.",
+                                        version: "2.1.352", supportsPrivateLogin: true, canRetryPrivateLogin: true)
+        let cached = try JSONDecoder().decode(NativeProviderInfo.self, from: JSONEncoder().encode(failed))
+        #expect(!cached.canRetryPrivateLogin)
+        let peer = MultiPeer([failed], main: "claude")
+        let host = await start(peer)
+        let connections = ProviderConnections(open: { _ in Issue.record("Unexpected browser launch"); return false })
+        connections.bind(host: host)
+        let offer = connections.setup(for: .claude)
+        #expect(offer.primary?.action == .differentClaudeAccount)
+        #expect(!offer.offers(.use(.connect)) && !offer.offers(.useCLI(.connect)))
+        #expect(offer.detail.contains("private sign-in") && offer.detail.contains("won’t undo"))
+        #expect(await peer.changes.isEmpty)
+        for invalid in [cached, claude, cursor,
+                        NativeProviderInfo(id: "claude", state: "failed", account: "pinned", version: "2.1.352",
+                                           supportsPrivateLogin: true, canRetryPrivateLogin: true),
+                        NativeProviderInfo(id: "claude", state: "failed", version: "2.1.352", authSource: "cli",
+                                           supportsPrivateLogin: true, canRetryPrivateLogin: true)] {
+            await peer.revise([invalid])
+            await host.refresh()
+            #expect(!connections.setup(for: .claude).offers(.differentClaudeAccount))
+            connections.select(.differentClaudeAccount, from: offer)
+            #expect(connections.active == nil)
+        }
+        #expect(await peer.changes.isEmpty)
+        await peer.revise([failed])
+        await peer.holdConnection()
+        await host.refresh()
+        let current = connections.setup(for: .claude)
+        connections.select(.differentClaudeAccount, from: current)
+        connections.select(.differentClaudeAccount, from: current)
+        try await waitForSettings { host.snapshot?.providers.first?.connectID != nil }
+        #expect(await peer.loginRetries == [true])
+        let pending = connections.setup(for: .claude)
+        connections.select(.cancel, from: pending)
+        try await waitForSettings { connections.active == nil }
+        #expect(await peer.changes == ["connect", "cancel_login"])
+        let ordinary = connections.setup(for: .claude)
+        #expect(!ordinary.offers(.differentClaudeAccount))
+        connections.select(.use(.connect), from: ordinary)
+        try await waitForSettings { connections.active == nil }
+        #expect(await peer.loginRetries == [true, nil])
+        #expect(await peer.sources == ["private", "private"])
+        #expect(connections.status(.claude) == .connected)
+    }
+
     @Test func multiProviderClaudeDriftDoesNotStartAnotherLoginAfterFailedVerification() async throws {
         let held = NativeProviderInfo(id: "claude", state: "verification_required", account: claude.account,
                                       version: claude.version, accountDisplay: claude.accountDisplay, authSource: "cli",
@@ -314,7 +364,7 @@ struct MultiProviderTests {
     }
 
     @Test func multiProviderClaudeUnownedLoginAndChangedPackageBlockStaleActions() async throws {
-        let installed = NativeProviderInfo(id: "claude", state: "installed", version: ProviderCandidate.claudeVersion,
+        let installed = NativeProviderInfo(id: "claude", state: "installed", version: ProviderDownload.claudeVersion,
                                            supportsCLILogin: true, supportsPrivateLogin: true)
         let peer = MultiPeer([installed])
         let host = await start(peer)
@@ -346,9 +396,9 @@ struct MultiProviderTests {
 
     @Test func multiProviderPrivateCursorCancellationAndRetryCannotRetarget() async throws {
         let peer = MultiPeer([
-            NativeProviderInfo(id: "cursor", state: "installed", version: ProviderCandidate.cursorVersion,
+            NativeProviderInfo(id: "cursor", state: "installed", version: ProviderDownload.cursorVersion,
                                supportsPrivateLogin: true),
-            NativeProviderInfo(id: "claude", state: "installed", version: ProviderCandidate.claudeVersion,
+            NativeProviderInfo(id: "claude", state: "installed", version: ProviderDownload.claudeVersion,
                                supportsCLILogin: true)
         ])
         await peer.holdConnection()
@@ -358,7 +408,8 @@ struct MultiProviderTests {
         let cursor = connections.setup(for: .cursor)
         let claude = connections.setup(for: .claude)
         #expect(cursor.primary?.action == .use(.connect))
-        #expect(cursor.primary?.title == "Connect Cursor Agent")
+        #expect(cursor.primary?.title == "Continue with Cursor")
+        #expect(!cursor.offers(.useCLI(.connect)))
         #expect(cursor.detail.contains("private sign-in") && cursor.detail.contains("expires"))
         #expect(cursor.detail.contains("browser") && cursor.detail.contains("choose whether to allow plan charges"))
         #expect(!cursor.offers(.useCLI(.connect)))
@@ -488,8 +539,8 @@ struct MultiProviderTests {
     }
 
     @Test func multiProviderUnknownOrIncorrectPackageCannotBeOffered() {
-        let path = "/fixture/.local/share/cursor-agent/versions/2026.10.01-e373342/cursor-agent"
-        let build = ProviderCandidate.cursorVersion
+        let path = "/fixture/.local/share/cursor-agent/versions/\(ProviderDownload.cursorVersion)/cursor-agent"
+        let build = ProviderDownload.cursorVersion
         let cursor = ProviderCandidate(origin: "vendor", path: path, version: build)
         #expect(cursor.matches(.cursor))
         #expect(!cursor.matches(.claude))

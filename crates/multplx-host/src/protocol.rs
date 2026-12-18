@@ -180,6 +180,12 @@ pub enum Command {
         auth_source: Option<AuthSource>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         inherit_personal_instructions: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        approve_codex_hooks: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        approve_codex_workspace: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        retry_private_login: bool,
     },
     ApprovePlan {
         target: Target,
@@ -431,9 +437,20 @@ pub enum SettingsAction {
 pub enum UpdateAction {
     Status,
     Recheck,
-    Defer { component: String, expected: String },
-    Recover { component: String, expected: String },
-    Rollback { component: String, expected: String },
+    Defer {
+        component: String,
+        expected: String,
+    },
+    Recover {
+        component: String,
+        expected: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        approve_codex_hooks: bool,
+    },
+    Rollback {
+        component: String,
+        expected: String,
+    },
 }
 
 impl SettingsAction {
@@ -875,9 +892,16 @@ pub struct ProviderInfo {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub personal_instructions_approved: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manual_approvals_unavailable: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_cli_login: bool,
+    /// A UID-owned profile directory exists. Authentication is unverified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_profile: Option<bool>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_private_login: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_retry_private_login: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub requires_plan_consent: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1101,6 +1125,32 @@ impl Request {
             Command::Connect {
                 provider,
                 auth_source,
+                retry_private_login: true,
+                ..
+            } if provider != "claude" || *auth_source != Some(AuthSource::Private) => {
+                return Err(
+                    "Changing accounts requires an explicit private Claude sign-in.".into(),
+                );
+            }
+            Command::Connect {
+                provider,
+                auth_source,
+                approve_codex_workspace: true,
+                ..
+            } if provider != "codex" || *auth_source != Some(AuthSource::Cli) => {
+                return Err("workspace consent requires an explicit Codex CLI profile".into());
+            }
+            Command::Connect {
+                provider,
+                auth_source,
+                approve_codex_hooks: true,
+                ..
+            } if provider != "codex" || auth_source.is_none() => {
+                return Err("hook consent requires an explicit Codex profile".into());
+            }
+            Command::Connect {
+                provider,
+                auth_source,
                 inherit_personal_instructions: true,
                 ..
             } if provider != "codex" || auth_source.is_none() => {
@@ -1162,6 +1212,15 @@ impl Request {
                 if target.task_id != "main" {
                     return Err("updates require the main conversation".into());
                 }
+                if let UpdateAction::Recover {
+                    component,
+                    approve_codex_hooks: true,
+                    ..
+                } = action
+                    && component != "codex"
+                {
+                    return Err("hook consent requires Codex recovery".into());
+                }
                 if let UpdateAction::Defer {
                     component,
                     expected,
@@ -1169,6 +1228,7 @@ impl Request {
                 | UpdateAction::Recover {
                     component,
                     expected,
+                    ..
                 }
                 | UpdateAction::Rollback {
                     component,

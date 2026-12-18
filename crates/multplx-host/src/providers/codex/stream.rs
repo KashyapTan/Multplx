@@ -129,9 +129,8 @@ impl Adapter {
         }
         let running = matches!(self.phase, Phase::Active | Phase::Stopping);
         match method {
-            "hook/started" | "hook/completed" if self.config.existing_codex.is_some() => {
-                return Err(Error::Policy);
-            }
+            "hook/started" | "hook/completed" => self.hooks.observe(&p["run"])?,
+
             "remoteControl/status/changed"
                 if self.config.existing_codex.is_some() && p["status"] != "disabled" =>
             {

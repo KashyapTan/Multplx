@@ -2,7 +2,7 @@
 //! performs the ID-only inspection and resume. There is no Start control on
 //! this path. A missing callback never authorizes a replacement or retry.
 use super::*;
-use crate::providers::{Event, Execution, Observation};
+use crate::providers::{Error, Event, Execution, Observation};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
@@ -61,7 +61,8 @@ impl Host {
                 || session.is_empty()
                 || !sessions.insert(session)
                 || !exit.output_closed
-                || exit.process.executable != prior.resolved
+                || (exit.process.executable != prior.resolved
+                    && !state.upgrades.inspected_on_current(provider, t))
                 || exit.process.launch_id.is_empty()
                 || !matches!(
                     (exit.code, exit.signal),
@@ -154,6 +155,7 @@ impl Host {
         req: &Request,
         provider: &str,
         expected: &str,
+        approve_codex_hooks: bool,
     ) -> Result<Reply, Fault> {
         let mut state = self.store.state().clone();
         if self.runs.values().any(|r| r.provider == provider)
@@ -163,6 +165,33 @@ impl Host {
             return Err(UNSAFE.to_owned().into());
         }
         self.can_upgrade(&state, provider)?;
+        if provider == "codex" {
+            // can_upgrade establishes a single private account across all
+            // saved threads. Bind this recovery notice to that owner and
+            // prior package only, before journaling or launching anything.
+            let account = state
+                .chats
+                .values()
+                .find(|chat| {
+                    chat.agent.provider == provider && chat.agent.target.session_id.is_some()
+                })
+                .and_then(|chat| chat.account.clone())
+                .ok_or(UNSAFE.to_owned())?;
+            let prior = state
+                .upgrades
+                .prior_installation(provider)
+                .ok_or(UNSAFE.to_owned())?;
+            let binding = (account, prior.sha256.clone());
+            if !approve_codex_hooks && state.upgrades.retry_pending() {
+                return Err("Review managed Codex hooks again before retrying recovery."
+                    .to_owned()
+                    .into());
+            }
+            if !approve_codex_hooks && state.hooks_upgrade.as_ref() != Some(&binding) {
+                return Err("Review managed Codex hooks before recovering saved conversations. You can still roll back.".to_owned().into());
+            }
+            state.hooks_upgrade = Some(binding);
+        }
         state
             .upgrades
             .reserve(provider, expected, &state.inventory(), &req.id)?;
@@ -248,17 +277,17 @@ impl Host {
         config.verify_checkpoint = true;
         // This recovery route is private-profile only. Preserve explicit
         // consent only for the saved account being verified.
-        config.personal_instructions_approved = config.provider == "codex"
-            && state
-                .guidance_upgrade
-                .as_ref()
-                .is_some_and(|(identity, digest)| {
-                    Some(identity) == chat.account.as_ref()
-                        && state
-                            .upgrades
-                            .prior_installation("codex")
-                            .is_some_and(|prior| prior.sha256 == *digest)
-                });
+        let consent = |(identity, digest): &(String, String)| {
+            Some(identity) == chat.account.as_ref()
+                && state
+                    .upgrades
+                    .prior_installation("codex")
+                    .is_some_and(|prior| prior.sha256 == *digest)
+        };
+        config.codex_hooks_approved =
+            config.provider == "codex" && state.hooks_upgrade.as_ref().is_some_and(consent);
+        config.personal_instructions_approved =
+            config.provider == "codex" && state.guidance_upgrade.as_ref().is_some_and(consent);
         if config.provider == "codex"
             && let Some(checkout) = &checkout
         {
@@ -336,6 +365,7 @@ impl Host {
         let mut control = None;
         if self.quitting
             || r.failure.is_some()
+            || (r.preflight.is_some() && !matches!(observation, Observation::Exited(_)))
             || run.target != r.execution()
             || &chat.agent.target != r.target()
             || self.registry.installation(&r.provider).as_ref() != Some(&r.candidate)
@@ -385,11 +415,40 @@ impl Host {
                     r.ready = true;
                     control = Some(Control::Shutdown);
                 }
+                // These typed failures originate exclusively from Codex
+                // configuration or hook admission before account/thread RPCs.
+                // The driver closes stdin and reports its own exit next.
+                Observation::Failure(
+                    e @ (Error::CodexPermissionHook
+                    | Error::CodexHookConsent
+                    | Error::CodexLoginPolicy
+                    | Error::CodexLocalPolicy),
+                ) if r.provider == "codex"
+                    && r.verified.is_empty()
+                    && !r.ready
+                    && r.proof.is_some()
+                    && run.seen_account.is_none() =>
+                {
+                    r.preflight = Some(e.to_string());
+                }
                 Observation::Exited(exit) => {
                     self.runs.remove(id);
                     let provider = r.provider.clone();
+                    let preflight = r.preflight.clone();
                     if self.can_upgrade(&next, &provider).is_err() {
                         return self.fail_upgrade(UNSAFE.into());
+                    }
+                    if let Some(failure) = preflight {
+                        let Some(message) = next.upgrades.preflight_exit(exit, &next.inventory())
+                        else {
+                            return self.fail_upgrade(format!("{failure} {DISCONNECTED}"));
+                        };
+                        next.hooks_upgrade = None;
+                        let op = next.operations.get_mut(&request).ok_or(UNSAFE.to_owned())?;
+                        op.failed = Some(message);
+                        op.completed = true;
+                        self.store.commit(next)?;
+                        return Ok(());
                     }
                     let done = match next.upgrades.verified_exit(exit) {
                         Ok(done) => done,
@@ -400,6 +459,7 @@ impl Host {
                         // reverified account can retain its existing login.
                         if provider == "codex" {
                             next.guidance_upgrade = None;
+                            next.hooks_upgrade = None;
                         }
                         if provider != "cursor" {
                             next.providers.remove(&provider);

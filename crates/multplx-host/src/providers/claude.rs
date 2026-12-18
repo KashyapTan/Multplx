@@ -112,9 +112,9 @@ fn event(e: Event) -> Output {
 }
 
 pub fn new(config: &Config) -> Result<Adapter, Error> {
-    // Changes to the binary require requalification of the lifecycle wire contract.
+    // The initialization and stream must report this verified build.
     if config.provider != "claude"
-        || config.version != "2.1.332"
+        || !super::version::supported("claude", &config.version)
         || config.bridge.is_some()
         || config.logout
         || !config.mcp_servers.is_empty()
@@ -122,6 +122,10 @@ pub fn new(config: &Config) -> Result<Adapter, Error> {
         || config.existing_codex.is_some()
         || config.cursor_home.is_some()
         || config.usage_only && (!config.probe || config.account.is_none())
+        || config.retry_private_login
+            && (!config.private_login
+                || config.account.is_some()
+                || config.existing_native.is_some())
         || config.private_login
             && (!config.probe || config.claude_home.is_some() || config.usage_only)
     {
@@ -239,10 +243,17 @@ impl AdapterProtocol for Adapter {
         }
         let allow_login = self.phase == Phase::New;
         self.phase = Phase::Finished;
-        match account::Identity::read(&self.config, code, &v)? {
-            None if allow_login => self.phase = Phase::SigningIn,
-            None => return Err(Error::Auth),
-            Some(identity) => {
+        match account::Identity::read(&self.config, code, &v) {
+            // An explicit retry must first reconfirm the rejected private
+            // plan. Never launch again on the post-login status check.
+            Err(Error::ClaudePlan) if allow_login && self.config.retry_private_login => {
+                self.phase = Phase::SigningIn;
+            }
+            Err(e) => return Err(e),
+            Ok(_) if allow_login && self.config.retry_private_login => return Err(Error::Stale),
+            Ok(None) if allow_login => self.phase = Phase::SigningIn,
+            Ok(None) => return Err(Error::Auth),
+            Ok(Some(identity)) => {
                 self.identity = Some(identity);
                 self.phase = Phase::New;
             }
@@ -507,11 +518,9 @@ impl Adapter {
         {
             return Err(Error::Model);
         }
-        let expected = self.launch_settings();
+        profile::managed::effective(r, self.launch_settings())?;
         if applied["outsideFileToolReadsBlocked"] != !self.full_access()
             || applied["outsideFileToolWritesBlocked"] != !self.full_access()
-            || r["effective"] != expected
-            || r["sources"] != json!([{"source":"flagSettings","settings":expected}])
         {
             return Err(Error::Policy);
         }

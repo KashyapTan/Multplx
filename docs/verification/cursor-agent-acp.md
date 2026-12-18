@@ -1,8 +1,14 @@
 # Cursor Agent in the native host
 
-The native host targets **Cursor Agent 2026.10.01-e373342** on Apple silicon.
-The December 14, 2026 checks used a static review of the installed distribution and synthetic peers.
-No login, account inspection, or inference request was made against a real provider.
+The native host uses the Cursor Agent CLI on Apple silicon.
+See [Packages and sign-in](../mac-app.md#packages-and-sign-in) for current compatibility and download options.
+
+The December 14, 2026 checks used a static review of **Cursor Agent 2026.10.01-e373342** and synthetic peers.
+Those checks made no login, account inspection or inference request against a real provider.
+
+On December 18, 2026, the [2026.12.15-99da7c2 release](https://downloads.cursor.com/lab/2026.12.15-99da7c2/darwin/arm64/agent-cli-package.tar.gz) ran offline with a temporary home and file credential store.
+`status --format json` reported an unauthenticated user.
+With `--sandbox enabled acp`, the `initialize` response advertised protocol version 1 and `cursor_login`.
 Live subscription access and production tool discovery remain unverified.
 
 ## Choosing a connection
@@ -22,7 +28,7 @@ The adapter supplies no usage allowance, account plan, or spending-cap receipt.
 
 ### Why the external login is unavailable
 
-The [Cursor release archive](https://downloads.cursor.com/lab/2026.10.01-e373342/darwin/arm64/agent-cli-package.tar.gz) has SHA-256 `629e51de43a0b7fb3b86f5ebc7e579f7df7df941b39f29e82945cde750145afc`.
+The [2026.10.01-e373342 release archive](https://downloads.cursor.com/lab/2026.10.01-e373342/darwin/arm64/agent-cli-package.tar.gz) has SHA-256 `629e51de43a0b7fb3b86f5ebc7e579f7df7df941b39f29e82945cde750145afc`.
 The executable names `agent` and `cursor-agent` can point to the same installation.
 The package identity matters because newer CLIs may use the same names.
 
@@ -30,12 +36,14 @@ The package identity matters because newer CLIs may use the same names.
   The login check in `index.js` can clear saved authentication when an API key is present.
 - The supported `status --format json` and `about --format json` commands in `8657.index.js` and `1390.index.js` omit the credential source.
   Neither can rule out that mutation.
+- In 2026.12.15-99da7c2, `6661.index.js` still checks login at startup and `index.js` can still clear authentication.
+  The status command in `3023.index.js` omits the credential source.
   The adapter refuses borrowed profiles before launching a child and never reads their credential stores.
 - The private process uses the package's Node entrypoint with an isolated HOME, CURSOR_CONFIG_DIR, and file credential store.
   It receives no inherited API keys or auth tokens.
   Cursor writes its own credential files.
   A display label derives from a masked email only.
-- Discovery checks the pinned `cursor-agent` installation and ignores the generic `agent` alias.
+- Discovery can follow an `agent` alias to a `cursor-agent` installation, but the alias alone cannot establish the package identity.
   The alternative SDK uses a different authentication contract, so its login cannot establish the required Cursor identity.
   A unified 2.x cached-token probe cannot qualify a Cursor account.
   The adapter never switches to SDK billing, API keys or cloud execution on failure.

@@ -1,5 +1,6 @@
 //! Reuse the UID owner's default profile only after the registry has
 //! selected it. Never read or copy the user's settings or credentials.
+pub(super) mod managed;
 use super::*;
 use std::{fs, io::ErrorKind, os::unix::fs::MetadataExt, path::Path};
 
@@ -75,23 +76,21 @@ fn profile_digest(config: &Config, profile: &Path) -> Result<String, Error> {
 // Safe mode preserves endpoint-managed hooks and forced plugins. Reject
 // known sources before launch, then check effective policy in-process.
 #[cfg(any(test, target_os = "macos"))]
-fn unmanaged(library: &Path, user: &str, profile: &Path) -> Result<(), Error> {
+fn check_management(library: &Path, user: &str, profile: &Path) -> Result<(), Error> {
     let dir = library.join("Application Support/ClaudeCode");
     let prefs = library.join("Managed Preferences");
     let plist = "com.anthropic.claudecode.plist";
     for path in [
-        dir.join("managed-settings.json"),
-        dir.join("managed-settings.d"),
         dir.join("managed-mcp.json"),
         prefs.join(plist),
         prefs.join(user).join(plist),
-        profile.join("remote-settings.json"),
     ] {
-        if exists(&path)? {
-            return Err(Error::Policy);
+        if exists(&path).map_err(|_| Error::ClaudePolicy)? {
+            return Err(Error::ClaudePolicy);
         }
     }
-    Ok(())
+    managed::check_cached(profile).map_err(|_| Error::ClaudePolicy)?;
+    managed::check(&dir).map_err(|_| Error::ClaudePolicy)
 }
 
 pub(crate) fn use_cli_profile(config: &mut Config, profile: &Path) -> Result<String, Error> {
@@ -115,7 +114,7 @@ pub(crate) fn check_cli_launch(config: &Config) -> Result<(), Error> {
         let user = User::from_uid(Uid::effective())
             .map_err(|_| Error::Policy)?
             .ok_or(Error::Policy)?;
-        unmanaged(Path::new("/Library"), &user.name, profile)?;
+        check_management(Path::new("/Library"), &user.name, profile)?;
     }
     #[cfg(not(target_os = "macos"))]
     let _ = profile;
@@ -151,11 +150,14 @@ mod tests {
         assert_ne!(profile_digest(&c, &profile).unwrap(), digest);
         std::os::unix::fs::symlink(root.join("old"), profile.join("projects")).unwrap();
         assert_eq!(profile_digest(&c, &profile), Err(Error::Policy));
-        assert_eq!(unmanaged(&root, "fixture", &profile), Ok(()));
+        assert_eq!(check_management(&root, "fixture", &profile), Ok(()));
         let managed = root.join("Managed Preferences/fixture");
         fs::create_dir_all(&managed).unwrap();
         fs::write(managed.join("com.anthropic.claudecode.plist"), b"fixture").unwrap();
-        assert_eq!(unmanaged(&root, "fixture", &profile), Err(Error::Policy));
+        assert_eq!(
+            check_management(&root, "fixture", &profile),
+            Err(Error::ClaudePolicy)
+        );
     }
     #[test]
     #[cfg(target_os = "macos")]

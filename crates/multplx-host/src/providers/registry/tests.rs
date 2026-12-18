@@ -227,3 +227,29 @@ fn a_missing_detected_package_does_not_fall_back_to_a_manual_import() {
     registry.adopt("codex", &candidate).unwrap();
     assert_eq!(registry.digest("codex").unwrap(), PIN);
 }
+
+#[test]
+fn installed_profile_hint_refreshes_without_opening_login_files_or_following_redirects() {
+    let (temp, mut registry, source) = setup();
+    registry.profile_home = Some(temp.path().to_owned());
+    assert_eq!(registry.info()[0].cli_profile, None);
+    registry.adopt("codex", &source).unwrap();
+    assert_eq!(registry.info()[0].cli_profile, Some(false));
+    let path = temp.path().join(".codex");
+    symlink(&registry.root, &path).unwrap();
+    assert_eq!(registry.info()[0].cli_profile, Some(false));
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    let info = registry.info();
+    assert_eq!(info[0].cli_profile, Some(true));
+    assert_eq!(info[0].auth_source, None);
+    assert_eq!(info[0].state, "installed");
+    assert_eq!(
+        package::discovery::profile_hint("cursor", temp.path()),
+        None
+    );
+    assert_eq!(
+        package::discovery::profile_hint("claude", temp.path()),
+        Some(false)
+    );
+}

@@ -22,7 +22,10 @@ pub struct McpStatus {
 pub struct Config {
     pub provider: String,
     pub executable: PathBuf,
+    /// Package identity bound to the account and session.
     pub sha256: String,
+    /// A shared runtime can load different verified script trees.
+    pub executable_sha256: Option<String>,
     pub version: String,
     pub cwd: PathBuf,
     pub git_scope: Option<super::policy::GitScope>,
@@ -30,6 +33,9 @@ pub struct Config {
     /// The source profile digest, never a credential or account locator.
     pub existing_codex: Option<String>,
     pub personal_instructions_approved: bool,
+    /// Acknowledged that vendor-approved command hooks can see this agent's activity.
+    pub codex_hooks_approved: bool,
+    pub codex_workspace_approved: bool,
     /// Only CODEX_HOME may use the selected CLI profile. HOME and startup
     /// cwd remain private to this workspace.
     pub codex_home: Option<PathBuf>,
@@ -39,6 +45,8 @@ pub struct Config {
     pub existing_native: Option<String>,
     /// Explicit request to sign in with an app-owned profile.
     pub private_login: bool,
+    /// Single-use authorization to replace an unsupported private Claude sign-in.
+    pub retry_private_login: bool,
     pub claude_home: Option<PathBuf>,
     pub cursor_home: Option<PathBuf>,
     /// Driver-issued MCP launch configuration, never accepted from callers.
@@ -64,6 +72,11 @@ pub struct Config {
     /// Check a saved session for an upgrade without applying next-turn choices.
     pub verify_checkpoint: bool,
     pub bridge: Option<PathBuf>, // scoped bundled MCP executable
+}
+impl Config {
+    pub(super) fn launch_sha256(&self) -> &str {
+        self.executable_sha256.as_deref().unwrap_or(&self.sha256)
+    }
 }
 #[derive(Clone, PartialEq)]
 pub enum Input {
@@ -122,8 +135,9 @@ pub enum Event {
         primary_minutes: Option<u64>,
         secondary_minutes: Option<u64>,
     },
+    AutomaticApproval, // Display only. The adapter checks every session independently.
     AccountDisplay(String), // masked display only, never an identity key
-    LoggedOut,              // terminal explicit logout confirmed by the provider
+    LoggedOut,         // terminal explicit logout confirmed by the provider
     Models(Vec<String>),
     McpStatus(Vec<McpStatus>),
     Efforts {
@@ -208,6 +222,56 @@ pub enum Error {
         "The provider could not confirm the requested permissions. Check its policy or choose a more restricted mode."
     )]
     Policy,
+    #[error(
+        "Codex could not verify managed command hooks. Ask your administrator to check the required hooks and Codex policy."
+    )]
+    ManagedHooks,
+    #[error(
+        "A Codex PermissionRequest hook can approve actions automatically. This session requires manual approvals. Review the policy with your administrator."
+    )]
+    CodexPermissionHook,
+    #[error(
+        "Codex could not verify its command hooks. Review hooks in Codex. For personal hooks, you can also use a separate sign-in."
+    )]
+    CodexHooks,
+    #[error(
+        "Review Codex hooks before continuing. Sign out of private Codex or disconnect the shared CLI profile, then reconnect and review the notice."
+    )]
+    CodexHookConsent,
+    #[error(
+        "Review the active work account and its usage policy, then reconnect the Codex CLI profile."
+    )]
+    CodexWorkspace,
+    #[error(
+        "Multplx cannot use the notify command in this Codex CLI profile. Choose a separate sign-in."
+    )]
+    CodexNotify,
+    #[error(
+        "Multplx cannot verify the [apps] settings in this Codex CLI profile. Choose a separate sign-in."
+    )]
+    CodexApps,
+    #[error(
+        "The Codex CLI hooks directory is not a safe, user-owned directory. Choose a separate sign-in."
+    )]
+    CodexHooksDirectory,
+    #[error(
+        "The managed Codex policy is incompatible with CLI profile sharing. Choose a separate sign-in if your organization allows it."
+    )]
+    CodexManagedProfile,
+    #[error(
+        "Codex requires a specific login or workspace. Check with your administrator before connecting."
+    )]
+    CodexLoginPolicy,
+    #[error("Codex policy does not permit local use. Check with your administrator.")]
+    CodexLocalPolicy,
+    #[error(
+        "Claude Code has managed settings that Multplx cannot safely verify. Check with your administrator about required hooks, plugins and server policies."
+    )]
+    ClaudePolicy,
+    #[error(
+        "Multplx cannot verify included usage and policy for this Claude plan. If permitted, choose a Claude CLI profile signed in with Pro, Max or Ultra."
+    )]
+    ClaudePlan,
     #[error("The saved conversation needs recovery")]
     Resume,
     #[error("Unexpected response from the provider")]

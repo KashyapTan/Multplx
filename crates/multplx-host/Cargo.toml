@@ -13,6 +13,9 @@ host-fixtures = []
 multplx-core = { path = "../multplx-core" }
 multplx-domain = { path = "../multplx-domain" }
 rustix = { workspace = true, features = ["rand", "event"] }
+semver = "1"
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

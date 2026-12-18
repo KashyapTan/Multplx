@@ -14,6 +14,12 @@ pub(super) struct Account {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub personal_instructions_approved: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manual_approvals_unavailable: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub codex_hooks_approved: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub codex_workspace_approved: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub verification_required: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli_profile: Option<String>,
@@ -31,10 +37,16 @@ pub(super) struct Account {
 pub(super) struct Operation {
     provider: String,
     proof: Option<ProcessProof>,
-    // Only a successful byte-identical native re-verification can restore
-    // the prior binding. An interrupted import requires a fresh connection.
+    // A no-op or rejected import can restore the exact verified binding.
+    // An interrupted import still requires a fresh connection.
     #[serde(skip)]
     previous: Option<Box<(Account, crate::upgrade::Installation)>>,
+    // Only a live, explicit selection can finish first-time setup without
+    // a separate recovery action. Never infer consent after an interruption.
+    #[serde(skip)]
+    unused_adoption: bool,
+    #[serde(skip)]
+    private_claude_first_use: bool,
     pub(super) completed: bool,
     pub(super) failed: Option<String>,
 }
@@ -68,7 +80,84 @@ pub(super) struct Finished {
     result: Result<(), String>,
 }
 
+impl State {
+    fn provider_unused(&self, provider: &str) -> bool {
+        self.chats
+            .values()
+            .filter(|c| c.agent.provider == provider)
+            .all(|c| {
+                c.agent.target.session_id.is_none()
+                    && c.no_execution_effects()
+                    && !self.timing.active(&c.agent.target)
+                    && !c.queue.has_pending()
+                    && c.awaiting_model.is_none()
+            })
+    }
+}
+
+fn adoption_error(
+    provider: &str,
+    expected: Option<&str>,
+    error: crate::providers::Error,
+) -> String {
+    use crate::providers::{Error, version};
+    let name = match provider {
+        "codex" => "Codex",
+        "claude" => "Claude Code",
+        "cursor" => "Cursor Agent",
+        _ => "Provider",
+    };
+    let selection = match expected.filter(|v| version::supported(provider, v)) {
+        Some(v) => format!("{name} {v}"),
+        None => name.to_owned(),
+    };
+    let reason = match error {
+        Error::Resume => {
+            "A replacement cannot verify the saved sessions. Keep the current installation."
+        }
+        Error::Stale => "The selected installation changed during verification. Select it again.",
+        Error::Unsupported => {
+            "The package or version is unsupported. Choose a compatible installation."
+        }
+        Error::InvalidConfig => {
+            "Multplx could not verify the package or its private copy. Check the installation."
+        }
+        Error::Policy => {
+            "Saved sessions or pending work prevent a downgrade. Keep the current version or choose a newer one."
+        }
+        Error::Protocol => {
+            "The signed command reported a different product or version. Choose its original installation."
+        }
+        Error::Transport if provider == "cursor" => {
+            "Multplx could not retrieve the matching package from Cursor for verification. Check your connection or try a different installation."
+        }
+        Error::Transport => {
+            "Package verification could not finish. Check the installation and try again."
+        }
+        _ => return format!("Could not import {selection}. {error}"),
+    };
+    format!("Could not import {selection}. {reason}")
+}
+
 impl Host {
+    fn unused_claude(&self, state: &State) -> bool {
+        !state.providers.contains_key("claude")
+            && state.provider_unused("claude")
+            && !state
+                .chats
+                .values()
+                .any(|c| c.agent.provider == "claude" && c.account.is_some())
+            && state.upgrades.blocked("claude").is_none()
+            && self.require_idle(state, "claude", false).is_ok()
+    }
+
+    fn can_retry_private_login(&self, state: &State) -> bool {
+        state.claude_retry_digest.as_ref().is_some_and(|digest| {
+            self.unused_claude(state)
+                && self.registry.digest("claude").as_ref().ok() == Some(digest)
+        })
+    }
+
     pub(super) fn provider_info(&self) -> Vec<ProviderInfo> {
         let mut info = self.registry.info();
         for p in &mut info {
@@ -106,6 +195,8 @@ impl Host {
                 p.reason = Some(accounts::VERIFY.into());
             } else if let Some(error) = self.diagnostics.get(&p.id) {
                 p.state = "failed".into();
+                p.can_retry_private_login =
+                    p.id == "claude" && self.can_retry_private_login(self.store.state());
                 p.reason = Some(error.clone());
             } else if let Some(account) = self.store.state().verified_account(&p.id)
                 && self.registry.digest(&p.id).ok().as_ref() == Some(&account.digest)
@@ -113,6 +204,8 @@ impl Host {
                 p.auth_source = Some(account.source());
                 p.personal_instructions_approved =
                     p.id == "codex" && account.personal_instructions_approved;
+                p.manual_approvals_unavailable =
+                    p.id == "codex" && account.manual_approvals_unavailable;
                 p.requires_plan_consent = p.id == "cursor";
                 p.plan_approved = p.requires_plan_consent && account.plan_allowed(&p.id);
                 p.state = "connected".into();
@@ -287,6 +380,48 @@ impl Host {
             | Command::RefreshUsage { provider, .. } => {
                 let refresh = matches!(req.command, Command::RefreshUsage { .. });
                 self.require_idle(state, provider, refresh)?;
+                if let Command::Connect {
+                    auth_source,
+                    retry_private_login,
+                    ..
+                } = &req.command
+                {
+                    operation.private_claude_first_use = provider == "claude"
+                        && *auth_source == Some(AuthSource::Private)
+                        && self.unused_claude(state);
+                    if *retry_private_login
+                        && !(operation.private_claude_first_use
+                            && self.can_retry_private_login(state))
+                    {
+                        return Err(Fault(
+                            "stale_target",
+                            "Check the private Claude account again before changing it.".into(),
+                        ));
+                    }
+                }
+                if provider == "claude" {
+                    // Consume the offer on any accepted setup attempt, before
+                    // launching a child. Cancellation cannot replay a login.
+                    state.claude_retry_digest = None;
+                }
+                // Disconnecting only removes the live binding. The private
+                // recovery probe can never inspect a borrowed CLI session.
+                if matches!(req.command, Command::AdoptProvider { .. })
+                    && provider == "codex"
+                    && state.chats.values().any(|chat| {
+                        chat.agent.provider == *provider
+                            && chat.agent.target.session_id.is_some()
+                            && chat
+                                .account
+                                .as_deref()
+                                .is_some_and(|a| a.starts_with("cli:"))
+                    })
+                {
+                    return Err(Fault(
+                        "blocked",
+                        "Saved Codex CLI sessions need the original Multplx copy and CLI profile. You can update the external CLI separately. Disconnecting cannot replace the Multplx copy.".into(),
+                    ));
+                }
                 if state
                     .providers
                     .get(provider)
@@ -347,8 +482,9 @@ impl Host {
                 if matches!(req.command, Command::AdoptProvider { .. }) {
                     state.upgrades.can_adopt(provider, &state.inventory())?;
                     self.can_upgrade(state, provider)?;
-                    if matches!(provider.as_str(), "claude" | "cursor")
-                        && let Some(account) = state.verified_account(provider)
+                    operation.unused_adoption =
+                        current.is_none() && state.provider_unused(provider);
+                    if let Some(account) = state.verified_account(provider)
                         && let Some(installation) = self.registry.installation(provider)
                         && account.digest == installation.sha256
                     {
@@ -363,6 +499,14 @@ impl Host {
                     }
                 } else {
                     if provider == "codex" {
+                        state.hooks_upgrade = state
+                            .verified_account(provider)
+                            .filter(|a| {
+                                matches!(req.command, Command::AdoptProvider { .. })
+                                    && a.cli_profile.is_none()
+                                    && a.codex_hooks_approved
+                            })
+                            .map(|a| (a.identity.clone(), a.digest.clone()));
                         state.guidance_upgrade = state
                             .verified_account(provider)
                             .filter(|a| {
@@ -426,20 +570,27 @@ impl Host {
                 expected_version,
                 ..
             } => {
+                let state = self.store.state();
+                let allow_replacement = provider == "codex"
+                    || !state.chats.values().any(|chat| {
+                        chat.agent.provider == *provider && chat.agent.target.session_id.is_some()
+                    });
+                let allow_downgrade = state.provider_unused(provider);
                 let expected = expected_version.clone();
                 let provider = provider.clone();
                 let path = PathBuf::from(path);
                 let registry = self.registry.clone();
                 let tx = self.updates.clone();
                 thread::spawn(move || {
-                    let result = registry.adopt_expected(&provider, &path, expected.as_deref())
-                        .map_err(|e| match (expected.is_some(), e) {
-                            (true, crate::providers::Error::InvalidConfig
-                                | crate::providers::Error::Unsupported
-                                | crate::providers::Error::Stale) =>
-                                format!("The detected {} installation changed or failed verification. Select it again.",match provider.as_str(){"codex"=>"Codex","claude"=>"Claude","cursor"=>"Cursor",_=>"provider"}),
-                            _ => e.to_string(),
-                        });
+                    let result = registry
+                        .adopt_checked(
+                            &provider,
+                            &path,
+                            expected.as_deref(),
+                            allow_replacement,
+                            allow_downgrade,
+                        )
+                        .map_err(|e| adoption_error(&provider, expected.as_deref(), e));
                     let _ = tx.send(Update::Setup(Finished { id, result }));
                 });
                 return Ok(());
@@ -534,7 +685,19 @@ impl Host {
     ) -> Result<(), String> {
         use crate::providers::Error;
         if let Err(error) = self.registry.use_cli_profile(config, Some(profile)) {
-            if matches!(error, Error::Auth | Error::Policy | Error::Stale) {
+            if matches!(
+                error,
+                Error::Auth
+                    | Error::Policy
+                    | Error::Stale
+                    | Error::CodexNotify
+                    | Error::CodexApps
+                    | Error::CodexHooksDirectory
+                    | Error::CodexHooks
+                    | Error::CodexManagedProfile
+                    | Error::CodexLoginPolicy
+                    | Error::ClaudePolicy
+            ) {
                 let mut next = self.store.state().clone();
                 if let Some(account) = next.providers.get_mut(&config.provider)
                     && account.cli_profile.as_deref() == Some(profile)
@@ -560,19 +723,23 @@ impl Host {
         config.logout = matches!(req.command, Command::SignOut { .. });
         config.usage_only = matches!(req.command, Command::RefreshUsage { .. });
         let verify = matches!(req.command, Command::VerifyAccount { .. });
-        config.personal_instructions_approved = provider == "codex"
-            && match &req.command {
-                Command::Connect {
-                    inherit_personal_instructions,
-                    ..
-                } => *inherit_personal_instructions,
-                _ => self
-                    .store
-                    .state()
-                    .providers
-                    .get(provider)
-                    .is_some_and(|a| a.personal_instructions_approved),
-            };
+        if provider == "codex" {
+            if let Command::Connect {
+                approve_codex_workspace,
+                approve_codex_hooks,
+                inherit_personal_instructions,
+                ..
+            } = &req.command
+            {
+                config.codex_workspace_approved = *approve_codex_workspace;
+                config.codex_hooks_approved = *approve_codex_hooks;
+                config.personal_instructions_approved = *inherit_personal_instructions;
+            } else if let Some(account) = self.store.state().providers.get(provider) {
+                config.codex_workspace_approved = account.codex_workspace_approved;
+                config.codex_hooks_approved = account.codex_hooks_approved;
+                config.personal_instructions_approved = account.personal_instructions_approved;
+            }
+        }
         config.account = match &req.command {
             Command::VerifyAccount { account, .. } => Some(account.clone()),
             Command::SignOut { account, .. } | Command::RefreshUsage { account, .. } => {
@@ -628,6 +795,13 @@ impl Host {
                     ..
                 }
             );
+        config.retry_private_login = matches!(
+            req.command,
+            Command::Connect {
+                retry_private_login: true,
+                ..
+            }
+        );
         let probe = Probe {
             login_allowed: config.private_login
                 || provider == "codex"
@@ -655,6 +829,8 @@ impl Host {
                         .and_then(|a| a.connection_id.clone())
                 },
                 personal_instructions_approved: config.personal_instructions_approved,
+                codex_hooks_approved: config.codex_hooks_approved,
+                codex_workspace_approved: config.codex_workspace_approved,
                 digest: config.sha256.clone(),
                 cli_profile: config
                     .existing_codex
@@ -676,7 +852,6 @@ impl Host {
         op.failed = done.result.err();
         op.completed = true;
         if let Some(previous) = op.previous.take()
-            && op.failed.is_none()
             && self.registry.installation(&op.provider).as_ref() == Some(&previous.1)
         {
             next.providers.insert(op.provider.clone(), previous.0);
@@ -686,6 +861,15 @@ impl Host {
             if let Some(message) = op.failed.clone() {
                 self.diagnostics.insert(op.provider.clone(), message);
             }
+        }
+        let confirmed = (op.unused_adoption && op.failed.is_none()).then(|| op.provider.clone());
+        if let Some(provider) = confirmed
+            && !next.providers.contains_key(&provider)
+            && next.provider_unused(&provider)
+        {
+            let agents = next.inventory();
+            next.upgrades.verify(&self.runtime, &self.registry, &agents);
+            next.upgrades.confirm_unused_selection(&provider, &agents);
         }
         self.store.commit(next)?;
         self.recheck()?;
@@ -711,6 +895,19 @@ impl Host {
         let mut control = None;
         let mut cancel_verified = false;
         let mut uncertain = false;
+        if matches!(
+            event,
+            Observation::Failure(crate::providers::Error::ClaudePlan)
+        ) && op.private_claude_first_use
+            && op.failed.is_none()
+            && op.proof.is_none()
+            && probe.login_allowed
+            && probe.cancel_id.is_none()
+            && probe.account.source() == AuthSource::Private
+            && !self.quitting
+        {
+            next.claude_retry_digest = Some(probe.account.digest.clone());
+        }
         match event {
             // The vendor may use a short-lived process to open its browser
             // before launching the account probe. Never let a replacement
@@ -756,6 +953,11 @@ impl Host {
                     Err(reason) if probe.usage_only => op.failed = Some(reason),
                     Err(_) => {}
                 }
+            }
+            Observation::Event(Event::AutomaticApproval)
+                if provider == "codex" && !probe.logout =>
+            {
+                probe.account.manual_approvals_unavailable = true;
             }
             Observation::Event(Event::AccountDisplay(display)) if !probe.logout => {
                 probe.account.display = Some(display)

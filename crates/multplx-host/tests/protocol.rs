@@ -320,6 +320,10 @@ fn settings_require_main_and_validate_paths_and_digest() {
 #[test]
 fn update_is_scoped_to_known_components() {
     let mut input = request("update");
+    input["action"] = json!({"kind":"recover","component":"codex","expected":"snapshot-01","approve_codex_hooks":true});
+    decode(input.clone()).unwrap();
+    input["action"]["component"] = json!("runtime");
+    assert!(decode(input.clone()).is_err());
     for kind in ["defer", "recover", "rollback"] {
         input["action"] = json!({"kind":kind,"component":"runtime"});
         assert!(decode(input.clone()).is_err());
@@ -390,4 +394,41 @@ fn history_truncation_is_explicit_and_legacy_snapshots_decode() {
     assert_eq!(wire["history_truncated"], true);
     assert_eq!(wire["has_pending_effects"], false);
     assert_eq!(serde_json::from_value::<Agent>(wire).unwrap(), agent);
+}
+
+#[test]
+fn codex_consents_are_scoped_to_explicit_profile_connections() {
+    for key in ["approve_codex_workspace", "approve_codex_hooks"] {
+        let mut connect = request("connect");
+        connect["provider"] = json!("codex");
+        connect[key] = json!(true);
+        connect.as_object_mut().unwrap().remove("auth_source");
+        assert!(decode(connect.clone()).is_err());
+        connect["auth_source"] = json!("private");
+        assert_eq!(
+            decode(connect.clone()).is_ok(),
+            key == "approve_codex_hooks"
+        );
+        connect["auth_source"] = json!("cli");
+        assert!(decode(connect.clone()).is_ok());
+        connect["provider"] = json!("claude");
+        assert!(decode(connect).is_err());
+    }
+}
+
+#[test]
+fn claude_retry_requires_explicit_private_source() {
+    let mut connect = request("connect");
+    connect["provider"] = json!("claude");
+    connect["retry_private_login"] = json!(true);
+    connect.as_object_mut().unwrap().remove("auth_source");
+    assert!(decode(connect.clone()).is_err());
+    connect["auth_source"] = json!("cli");
+    assert!(decode(connect.clone()).is_err());
+    connect["auth_source"] = json!("private");
+    assert!(decode(connect.clone()).is_ok());
+    for id in ["cursor", "codex"] {
+        connect["provider"] = json!(id);
+        assert!(decode(connect.clone()).is_err());
+    }
 }

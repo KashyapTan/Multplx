@@ -30,9 +30,9 @@ impl Settings {
     ) -> Result<serde_json::Value, String> {
         use SettingsAction::*;
         match action {
-            DetectProvider { provider } => Ok(serde_json::json!({
-                "candidate": crate::providers::registry::detect(provider)
-            })),
+            DetectProvider { provider } => Ok(serde_json::json!(
+                crate::providers::registry::detect(provider)
+            )),
             InspectLegacy { .. }
             | LegacyStatus { .. }
             | ImportLegacy { .. }
@@ -50,6 +50,16 @@ impl Settings {
 impl Host {
     pub(super) fn inspect(&mut self, req: &Request, target: &Target) -> Result<Reply, Fault> {
         let changes = matches!(req.command, Command::ReadChanges { .. });
+        // A cold Models & accounts sheet asks about all three providers.
+        // Keep Git changes capped at two and retain the four-reader total.
+        let bounded = changes
+            || matches!(
+                req.command,
+                Command::Settings {
+                    action: SettingsAction::DetectProvider { .. },
+                    ..
+                }
+            );
         let deadline = Instant::now() + Duration::from_secs(10);
         if self.readers.len() >= 4
             || self.readers.contains_key(&req.id)
@@ -120,7 +130,7 @@ impl Host {
                 let _ = tx.send(Update::Inspection(id, mcp, read()));
             })
             .map_err(|_| Fault("busy", "Could not start inspection.".into()))?;
-        if changes {
+        if bounded {
             self.change_deadlines.insert(req.id.clone(), Some(deadline));
         }
         self.readers.insert(req.id.clone(), target.clone());
@@ -163,7 +173,7 @@ impl Host {
                 self.results.push(Reply::Error {
                     id: id.clone(),
                     code: "inspection_timeout".into(),
-                    message: "Git inspection timed out. Review the checkout locally.".into(),
+                    message: "Local inspection timed out. Check access to the requested files and try again.".into(),
                     retryable: true,
                 });
             }
@@ -257,4 +267,40 @@ fn widget_changes_timeout_retains_reader_and_discards_late_result() {
     assert!(host.change_deadlines.is_empty());
     assert_eq!(host.readers.len(), 1);
     assert!(host.readers.contains_key("settings"));
+}
+
+#[test]
+fn cold_start_and_refresh_accept_all_three_detections_before_any_reply() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut host = Host::open(&tmp.path().join("workspace")).unwrap();
+    let target = host.store.state().chats[MAIN].agent.target.clone();
+    for batch in ["cold", "refresh"] {
+        for name in ["codex", "claude", "cursor"] {
+            let request = Request {
+                v: VERSION,
+                id: format!("{batch}-{name}"),
+                command: Command::Settings {
+                    target: target.clone(),
+                    action: SettingsAction::DetectProvider {
+                        provider: name.into(),
+                    },
+                },
+            };
+            assert!(
+                matches!(host.inspect(&request,&target),Ok(Reply::Receipt {status,..}) if status=="pending")
+            );
+        }
+        assert_eq!(host.readers.len(), 3);
+        for _ in 0..3 {
+            let Update::Inspection(id, mcp, reply) =
+                host.inbox.recv_timeout(Duration::from_secs(5)).unwrap()
+            else {
+                panic!()
+            };
+            assert!(matches!(&reply,Ok(Reply::Settings {id:actual,..}) if *actual==id));
+            assert!(host.finish_inspection(id, mcp, reply).is_ok());
+        }
+        assert!(host.readers.is_empty() && host.change_deadlines.is_empty());
+    }
+    assert_eq!(host.results.len(), 6);
 }

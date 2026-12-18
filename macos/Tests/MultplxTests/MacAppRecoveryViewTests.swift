@@ -47,6 +47,8 @@ private actor RecoveryPeer: NativeHostTransport {
         #expect((input["target"] as? NSDictionary)?.isEqual(to: target) == true)
         let action = try #require(input["action"] as? [String: Any])
         let kind = try #require(action["kind"] as? String)
+        #expect(action["approve_codex_hooks"] as? Bool == (kind == "recover" ? true : nil))
+        #expect(action["approve_codex_workspace"] == nil)
         actions.append(kind)
         if kind == "status" {
             let codex: [String: Any] = ["component": "codex", "expected": Self.digest,
@@ -183,6 +185,37 @@ struct MacAppRecoveryViewTests {
 }
 
 extension MacAppRecoveryViewTests {
+    @Test func codexRecoveryRequiresHookNoticeAndCancelLeavesChangesUnsubmitted() async throws {
+        let action = UpdateRequest.Action(kind: "recover", component: "codex", expected: RecoveryPeer.digest)
+        #expect(action.approveCodexHooks == nil && action.confirmation.contains(ProviderSetup.hookNotice))
+        #expect(action.confirmed().approveCodexHooks == true)
+        for other in [UpdateRequest.Action(kind: "rollback", component: "codex"),
+                      UpdateRequest.Action(kind: "recover", component: "app")] {
+            #expect(!other.confirmation.contains(ProviderSetup.hookNotice))
+            #expect(other.confirmed().approveCodexHooks == nil)
+        }
+
+        let peer = RecoveryPeer("recover")
+        let host = await connection(peer)
+        let view = panel(host)
+        defer { view.close() }
+        try await clickOffer(view)
+        try await view.wait(for: "Codex approval sheet") { view.window.attachedSheet != nil }
+        let sheet = try #require(view.window.attachedSheet)
+        func cancel(in node: NSView) -> NSButton? {
+            if let button = node as? NSButton, button.title == "Cancel" { return button }
+            for child in node.subviews {
+                if let button = cancel(in: child) { return button }
+            }
+            return nil
+        }
+        let content = try #require(sheet.contentView)
+        let button = try #require(cancel(in: content))
+        button.performClick(nil)
+        try await view.wait(for: "cancelled recovery") { view.window.attachedSheet == nil }
+        #expect(await peer.actions == ["status"])
+    }
+
     @Test(arguments: ["recover", "rollback"])
     func confirmationBindsTheExactVersionAndNeverSendsAChat(_ kind: String) async throws {
         let peer = RecoveryPeer(kind)

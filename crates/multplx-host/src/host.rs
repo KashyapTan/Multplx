@@ -75,6 +75,12 @@ struct State {
     // original checkpoints with the same personal instructions consent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     guidance_upgrade: Option<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hooks_upgrade: Option<(String, String)>,
+    // Ephemeral eligibility from a rejected first-time private Claude
+    // sign-in. Never reconstruct it from a diagnostic or after a restart.
+    #[serde(skip)]
+    claude_retry_digest: Option<String>,
     operations: BTreeMap<String, setup::Operation>,
     #[serde(default)]
     pending_quits: std::collections::BTreeSet<String>,
@@ -184,6 +190,8 @@ impl State {
             attachments: Attachments::default(),
             providers: BTreeMap::new(),
             guidance_upgrade: None,
+            hooks_upgrade: None,
+            claude_retry_digest: None,
             operations: BTreeMap::new(),
             pending_quits: Default::default(),
             chats: BTreeMap::from([(
@@ -643,8 +651,9 @@ impl Host {
                     UpdateAction::Recover {
                         component,
                         expected,
+                        approve_codex_hooks,
                     } if next.upgrades.requires_resume(component) => {
-                        return self.start_upgrade(req, component, expected);
+                        return self.start_upgrade(req, component, expected, *approve_codex_hooks);
                     }
                     _ => message = next.upgrades.apply(action, &agents)?,
                 }

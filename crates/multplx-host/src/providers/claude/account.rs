@@ -66,7 +66,7 @@ impl Identity {
         // initialize. Do not start a session under an unqualified plan.
         let plan = text(&v["subscriptionType"]).map_err(|_| Error::Billing)?;
         if !matches!(plan, "pro" | "max" | "ultra") {
-            return Err(Error::Billing);
+            return Err(Error::ClaudePlan);
         }
         let email = text(&v["email"])?;
         if !email

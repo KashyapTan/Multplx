@@ -5,7 +5,6 @@ use super::*;
 use crate::{projects::Checkout, protocol::Target, providers::Config};
 use std::{os::unix::fs::MetadataExt, path::Path};
 
-pub(super) const VERSION: &str = "2026.10.01-e373342";
 const STALE_PROFILE: &str = "Cursor’s saved profile, workspace or permissions could not be verified. Restore the previous installation. Messages remain paused.";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -43,7 +42,10 @@ fn assignment(t: &Target, session: &str, model: &str) -> String {
 
 impl CursorProfile {
     pub(crate) fn capture(config: &Config, checkout: Option<&Checkout>) -> Option<Self> {
-        if config.provider != "cursor" || config.version != VERSION || config.probe {
+        if config.provider != "cursor"
+            || !crate::providers::version::supported("cursor", &config.version)
+            || config.probe
+        {
             return None;
         }
         let account = config.account.as_deref()?;
@@ -129,7 +131,10 @@ impl Upgrades {
             .get(&agent.target.conversation_id)
             .filter(|p| p.matches(agent))
             .ok_or(STALE_PROFILE)?;
-        if config.resume != agent.target.session_id
+        if !self
+            .prior_installation("cursor")
+            .is_some_and(|prior| prior.version == config.version && prior.sha256 == config.sha256)
+            || config.resume != agent.target.session_id
             || config.model != agent.actual_model
             || config.apply_preferences
             || !config.tools.is_empty()

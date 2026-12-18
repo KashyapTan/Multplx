@@ -234,14 +234,19 @@ fn cannot_inherit_a_different_backend_policy_or_external_tool() {
         let mut p = init(existing());
         let mut cfg = policy();
         cfg["config"][name] = value;
-        assert_eq!(p.result(cfg), Err(Error::Policy));
+        let expected = if name.starts_with("forced_") {
+            Error::CodexLoginPolicy
+        } else {
+            Error::Policy
+        };
+        assert_eq!(p.result(cfg), Err(expected));
         assert_eq!(p.method(), "config/read");
     }
     let mut p = init(existing());
     p.result(policy()).unwrap();
     assert_eq!(
         p.result(json!({"requirements":{"cliAuthCredentialsStore":"keyring"}})),
-        Err(Error::Policy)
+        Err(Error::CodexManagedProfile)
     );
     let mut c = existing();
     c.account = Some(binding(c.clone()));
@@ -267,8 +272,13 @@ fn personal_membership_must_be_fresh_and_unambiguous() {
     ] {
         let mut p = account(existing());
         let mut details = session();
+        let error = if workspaces[0]["kind"] == "workspace" {
+            Error::CodexWorkspace
+        } else {
+            Error::Auth
+        };
         details["sessions"][0]["workspaces"] = workspaces;
-        assert_eq!(p.result(details), Err(Error::Auth));
+        assert_eq!(p.result(details), Err(error));
         assert_eq!(p.method(), "accountSession/list");
         assert!(p.events.is_empty());
     }
@@ -357,7 +367,12 @@ fn message_waits_for_same_personal_owner_before_submission() {
                     );
                     continue;
                 }
-                assert_eq!(p.result(details), Err(Error::Auth));
+                let error = if case == "organization" {
+                    Error::CodexWorkspace
+                } else {
+                    Error::Auth
+                };
+                assert_eq!(p.result(details), Err(error));
             }
         }
         assert!(!p.events.iter().any(|e| matches!(e, Event::Ready { .. })));
@@ -460,11 +475,11 @@ fn disabled_extensions_keep_only_inert_desktop_preferences() {
     assert_eq!(p.method(), "configRequirements/read");
     assert_eq!(
         p.result(json!({"requirements":{"hooks":{"PreToolUse":[{}]}}})),
-        Err(Error::Policy)
+        Err(Error::ManagedHooks)
     );
     for (pointer, value) in [
         ("/config/features/plugins", json!(true)),
-        ("/config/features/hooks", json!(true)),
+        ("/config/features/hooks", json!("invalid")),
         (
             "/config/hooks/SessionStart",
             json!([{"command":"unexpected"}]),
@@ -475,7 +490,12 @@ fn disabled_extensions_keep_only_inert_desktop_preferences() {
         let mut bad = cfg.clone();
         *bad.pointer_mut(pointer).unwrap() = value;
         let mut p = init(existing());
-        assert_eq!(p.result(bad), Err(Error::Policy));
+        let expected = if pointer == "/config/features/hooks" {
+            Error::CodexHooks
+        } else {
+            Error::Policy
+        };
+        assert_eq!(p.result(bad), Err(expected));
     }
     for method in [
         "remoteControl/status/changed",
@@ -485,7 +505,368 @@ fn disabled_extensions_keep_only_inert_desktop_preferences() {
         let mut p = open(existing());
         assert_eq!(
             p.notify(method, json!({"status":"connected"})),
-            Err(Error::Policy)
+            Err(if method.starts_with("hook/") {
+                Error::CodexHooks
+            } else {
+                Error::Policy
+            })
         );
     }
+}
+
+fn inventory() -> Value {
+    json!({"data":[{"cwd":"/checkout","errors":[],"hooks":[{
+        "source":"mdm","eventName":"preToolUse","enabled":true,
+        "isManaged":true,"trustStatus":"managed","handlerType":"command"
+    }]}]})
+}
+
+fn required() -> Value {
+    json!({"requirements":{
+        "allowedLoginMethods":["chatgpt"],"allowManagedHooksOnly":true,"allowLocal":true,
+        "featureRequirements":{"hooks":true},
+        "hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"not-displayed"}]}]}
+    }})
+}
+
+#[test]
+fn managed_command_hooks_precede_private_and_shared_account_access() {
+    for shared in [false, true] {
+        for version in ["0.174.0", "0.177.4"] {
+            let mut c = if shared { existing() } else { config() };
+            c.probe = true;
+            c.codex_hooks_approved = true;
+            c.version = version.into();
+            let mut p = Peer::new(c);
+            assert!(
+                !p.adapter
+                    .args()
+                    .iter()
+                    .any(|s| s.starts_with("features.hooks="))
+            );
+            let home = if shared {
+                "/synthetic/cli"
+            } else {
+                "/provider"
+            };
+            p.result(json!({"userAgent":format!("multplx/{version} (test)"),"codexHome":home}))
+                .unwrap();
+            let mut cfg = if shared {
+                policy()
+            } else {
+                defaults("config/read", false)
+            };
+            cfg["config"]["features"]["hooks"] = json!(true);
+            p.result(cfg).unwrap();
+            p.result(required()).unwrap();
+            assert_eq!(p.method(), "hooks/list");
+            assert_eq!(p.current()["params"], json!({"cwds":["/checkout"]}));
+            p.result(inventory()).unwrap();
+            assert_eq!(p.method(), "account/read");
+            assert_eq!(p.current()["params"], json!({"refreshToken":false}));
+            p.result(auth()).unwrap();
+            if shared {
+                p.result(session()).unwrap();
+            }
+            p.until("account/rateLimits/read");
+            p.result(defaults("account/rateLimits/read", false))
+                .unwrap();
+            assert!(p.events.iter().any(
+                |e| matches!(e,Event::AccountDisplay(label) if label.ends_with(" · Managed hooks"))
+            ));
+            assert!(matches!(p.events.last(), Some(Event::Probed)));
+            assert!(
+                p.sent
+                    .iter()
+                    .all(|msg| !msg.to_string().contains("not-displayed"))
+            );
+        }
+    }
+}
+
+#[test]
+fn incompatible_or_unconfirmed_hooks_stop_before_account_access() {
+    let mut cfg = policy();
+    cfg["config"]["features"]["hooks"] = json!(true);
+    let mut c = existing();
+    for (pointer, bad) in [
+        ("/data/0/hooks", json!([])),
+        ("/data/0/errors", json!([{"message":"not-displayed"}])),
+        ("/data/0/cwd", json!("/other")),
+        ("/data/0/hooks/0/isManaged", json!(false)),
+        ("/data/0/hooks/0/trustStatus", json!("untrusted")),
+        ("/data/0/hooks/0/source", json!("project")),
+        ("/data/0/hooks/0/handlerType", json!("agent")),
+        ("/data/0/hooks/0/eventName", json!("sessionStart")),
+        ("/data/0/hooks/0/enabled", json!(false)),
+    ] {
+        let mut approved = c.clone();
+        approved.codex_hooks_approved = true;
+        let mut p = init(approved);
+        p.result(cfg.clone()).unwrap();
+        p.result(required()).unwrap();
+        let mut list = inventory();
+        *list.pointer_mut(pointer).unwrap() = bad;
+        assert_eq!(p.result(list), Err(Error::ManagedHooks));
+        assert_eq!(p.method(), "hooks/list");
+    }
+    let mut denied = init(c.clone());
+    denied.result(cfg.clone()).unwrap();
+    assert_eq!(
+        denied.result(json!({"requirements":{"allowLocal":false}})),
+        Err(Error::CodexLocalPolicy)
+    );
+    assert_eq!(denied.method(), "configRequirements/read");
+    let mut legacy = init(c.clone());
+    legacy.result(cfg.clone()).unwrap();
+    legacy.result(required()).unwrap();
+    assert_eq!(legacy.result(inventory()), Err(Error::CodexHookConsent));
+    c.codex_hooks_approved = true;
+    let mut disabled = init(c);
+    disabled.result(policy()).unwrap();
+    assert_eq!(disabled.result(required()), Err(Error::ManagedHooks));
+}
+
+#[test]
+fn active_cli_workspace_requires_consent_and_is_bound_before_every_submission() {
+    let mut c = existing();
+    let personal = binding(c.clone());
+    let mut org = session();
+    org["sessions"][0]["workspaces"][0]["kind"] = json!("workspace");
+    assert_eq!(
+        account(c.clone()).result(org.clone()),
+        Err(Error::CodexWorkspace)
+    );
+    c.codex_workspace_approved = true;
+    let mut setup = account(c.clone());
+    setup.result(org.clone()).unwrap();
+    let Event::Account(id) = &setup.events[0] else {
+        panic!()
+    };
+    assert_ne!(id, &personal);
+    c.account = Some(personal);
+    assert_eq!(account(c.clone()).result(org.clone()), Err(Error::Auth));
+    c.probe = false;
+    c.codex_hooks_approved = true;
+    c.account = Some(id.clone());
+    for change in ["none", "user", "workspace", "kind"] {
+        let mut p = init(c.clone());
+        let mut cfg = policy();
+        cfg["config"]["features"]
+            .as_object_mut()
+            .unwrap()
+            .remove("hooks");
+        p.result(cfg).unwrap();
+        p.result(required()).unwrap();
+        p.result(inventory()).unwrap();
+        p.result(auth()).unwrap();
+        p.result(org.clone()).unwrap();
+        p.until("thread/start");
+        p.result(defaults("thread/start", true)).unwrap();
+        assert_eq!(p.method(), "account/read");
+        let mut info = auth();
+        let mut details = org.clone();
+        match change {
+            "user" => {
+                info["userId"] = json!("new");
+                details["sessions"][0]["userId"] = json!("new");
+            }
+            "workspace" => {
+                info["workspaceRouting"]["chatgptAccountId"] = json!("new");
+                details["sessions"][0]["selectedWorkspaceAccountId"] = json!("new");
+                details["sessions"][0]["workspaces"][0]["accountId"] = json!("new");
+            }
+            "kind" => details = session(),
+            _ => {}
+        }
+        p.result(info).unwrap();
+        assert_eq!(p.current()["params"]["refreshWorkspaceMetadata"], true);
+        if change != "none" {
+            assert_eq!(p.result(details), Err(Error::Auth));
+            assert!(p.apply(start()).is_err());
+            assert!(p.sent.iter().all(|m| m["method"] != "turn/start"));
+            continue;
+        }
+        p.result(details).unwrap();
+        p.apply(start()).unwrap();
+        assert_eq!(p.method(), "turn/start");
+        let mut run = json!({"threadId":"thread","run":{"source":"mdm","eventName":"preToolUse","handlerType":"command"}});
+        p.notify("hook/started", run.clone()).unwrap();
+        p.notify("hook/completed", run.clone()).unwrap();
+        run["run"]["source"] = json!("user");
+        assert_eq!(p.notify("hook/started", run), Err(Error::ManagedHooks));
+    }
+}
+
+#[test]
+fn vendor_trust_and_shared_consent_gate_personal_hooks() {
+    let mut cfg = policy();
+    cfg["config"]["features"]["hooks"] = json!(true);
+    cfg["config"]["apps"] =
+        json!({"synthetic":{"enabled":true,"destructive_enabled":false,"links":null,"tools":null}});
+    cfg["config"]["notify"] = json!([]);
+    for (trust, consent, accepted) in [
+        ("untrusted", false, true),
+        ("modified", false, true),
+        ("trusted", false, false),
+        ("trusted", true, true),
+        ("managed", true, false),
+        ("unknown", true, false),
+    ] {
+        let mut c = existing();
+        c.codex_hooks_approved = consent;
+        let mut p = init(c);
+        assert!(p.adapter.args().contains(&"notify=[]".to_string()));
+        p.result(cfg.clone()).unwrap();
+        p.result(json!({"requirements":null})).unwrap();
+        let mut list = inventory();
+        let hook = &mut list["data"][0]["hooks"][0];
+        hook["isManaged"] = json!(false);
+        hook["trustStatus"] = json!(trust);
+        hook["source"] = json!("user");
+        assert_eq!(p.result(list).is_ok(), accepted);
+        if !accepted {
+            assert_eq!(p.method(), "hooks/list");
+            continue;
+        }
+        assert_eq!(p.method(), "account/read");
+        let observed = p.notify(
+            "hook/started",
+            json!({"run":{"handlerType":"command","source":"user","eventName":"preToolUse"}}),
+        );
+        assert_eq!(observed.is_ok(), trust == "trusted");
+    }
+    for (pointer, value, error) in [
+        ("/config/features/apps", json!(true), Error::CodexApps),
+        (
+            "/config/apps",
+            json!({"unsafe":{"command":"not-displayed"}}),
+            Error::CodexApps,
+        ),
+        (
+            "/config/notify",
+            json!(["not-displayed"]),
+            Error::CodexNotify,
+        ),
+    ] {
+        let mut changed = cfg.clone();
+        *changed.pointer_mut(pointer).unwrap() = value;
+        assert_eq!(init(existing()).result(changed), Err(error));
+    }
+}
+
+#[test]
+fn old_private_account_can_sign_out_without_granting_hook_authority() {
+    let mut login = Peer::new(config());
+    login.until("model/list");
+    let Event::Account(pin) = &login.events[0] else {
+        panic!()
+    };
+    let mut p = Peer::new(Config {
+        logout: true,
+        probe: true,
+        account: Some(pin.clone()),
+        ..config()
+    });
+    p.until("config/read");
+    let mut cfg = defaults("config/read", false);
+    cfg["config"]["features"]["hooks"] = json!(true);
+    p.result(cfg).unwrap();
+    p.result(required()).unwrap();
+    p.result(inventory()).unwrap();
+    p.result(auth()).unwrap();
+    assert_eq!(p.method(), "account/logout");
+    p.result(json!({})).unwrap();
+    p.result(json!({"account":null})).unwrap();
+    assert_eq!(p.events, [Event::LoggedOut]);
+    assert!(!p.sent.iter().any(|m| matches!(
+        m["method"].as_str(),
+        Some("thread/start" | "turn/start" | "account/login/start")
+    )));
+}
+
+#[test]
+fn permission_hooks_are_incompatible_with_interactive_approval() {
+    for full_access in [false, true] {
+        for managed in [false, true] {
+            let mut c = existing();
+            c.account = Some(binding(c.clone()));
+            c.probe = false;
+            c.full_access = full_access;
+            c.codex_hooks_approved = true;
+            let mut cfg = policy();
+            if full_access {
+                for key in [
+                    "default_permissions",
+                    "permissions",
+                    "approval_policy",
+                    "approvals_reviewer",
+                ] {
+                    cfg["config"][key] = Value::Null;
+                }
+            }
+            cfg["config"]["features"]["hooks"] = json!(true);
+            for event in ["permissionRequest", "preToolUse", "newApprovalEvent"] {
+                let mut p = init(c.clone());
+                p.result(cfg.clone()).unwrap();
+                p.result(json!({"requirements":null})).unwrap();
+                let mut list = inventory();
+                let hook = &mut list["data"][0]["hooks"][0];
+                hook["eventName"] = json!(event);
+                if !managed {
+                    hook["isManaged"] = json!(false);
+                    hook["source"] = json!("user");
+                    hook["trustStatus"] = json!("trusted");
+                }
+                let result = p.result(list);
+                if event == "preToolUse" || (full_access && event == "permissionRequest") {
+                    result.unwrap();
+                    assert_eq!(p.method(), "account/read");
+                    continue;
+                }
+                let error = match (event, managed) {
+                    ("permissionRequest", _) => Error::CodexPermissionHook,
+                    (_, true) => Error::ManagedHooks,
+                    (_, false) => Error::CodexHooks,
+                };
+                assert_eq!(result, Err(error));
+                assert_eq!(p.method(), "hooks/list");
+                assert!(p.events.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn permission_hooks_are_disclosed_at_sign_in_without_opening_threads() {
+    let mut c = existing();
+    c.codex_hooks_approved = true;
+    let mut p = init(c);
+    let mut cfg = policy();
+    cfg["config"]["features"]["hooks"] = json!(true);
+    p.result(cfg).unwrap();
+    p.result(
+        json!({"requirements":{"hooks":{"PermissionRequest":[{"hooks":[{"type":"command"}]}]}}}),
+    )
+    .unwrap();
+    let mut list = inventory();
+    list["data"][0]["hooks"][0]["eventName"] = json!("permissionRequest");
+    p.result(list).unwrap();
+    p.result(auth()).unwrap();
+    p.result(session()).unwrap();
+    p.until("account/rateLimits/read");
+    p.result(defaults("account/rateLimits/read", false))
+        .unwrap();
+    assert!(
+        p.events.iter().any(
+            |e| matches!(e,Event::AccountDisplay(label) if label.ends_with(" · Managed hooks"))
+        )
+    );
+    assert!(p.events.contains(&Event::AutomaticApproval));
+    assert!(matches!(p.events.last(), Some(Event::Probed)));
+    assert!(
+        !p.sent
+            .iter()
+            .any(|msg| matches!(msg["method"].as_str(), Some("thread/start" | "turn/start")))
+    );
 }

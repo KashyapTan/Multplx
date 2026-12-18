@@ -456,3 +456,161 @@ fn claude_nested_question_and_answer() {
 fn cursor_nested_question_and_answer() {
     nested("cursor");
 }
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn native_reimport_leaves_the_connected_session_and_consent_unchanged() {
+    for (name, variable) in [
+        ("claude", "MULTPLX_TEST_CLAUDE_PEER"),
+        ("cursor", "MULTPLX_TEST_CURSOR_PEER"),
+    ] {
+        let lab = Lab::new();
+        let mut host = conversation(&lab, name);
+        host.queue("wait");
+        host.busy();
+        host.queue("saved");
+        let before = paused_with_queue(&mut host);
+        let path = std::env::var(variable).unwrap();
+        host.main(json!({"op":"adopt_provider","provider":name,"path":path}));
+        let after = host.read("snapshot");
+        let connected = provider(&after, name);
+        assert_eq!(connected["state"], "connected");
+        for field in ["account", "plan_approved", "models"] {
+            assert_eq!(connected[field], provider(&before, name)[field]);
+        }
+        assert_eq!(main_target(&after), main_target(&before));
+        for field in ["preferences", "messages", "queue", "paused"] {
+            assert_eq!(agent(&after, "main")[field], agent(&before, "main")[field]);
+        }
+        assert_eq!(lab.inputs(), ["wait"]);
+        host.main(json!({"op":"resume"}));
+        assert_eq!(
+            main_target(&host.idle())["session_id"],
+            main_target(&before)["session_id"]
+        );
+        assert_eq!(lab.inputs(), ["wait", "saved"]);
+        host.quit();
+        lab.no_children();
+    }
+}
+
+fn private_retry(s: &Value) -> Value {
+    json!({"op":"connect","target":main_target(s),"provider":"claude","auth_source":"private","retry_private_login":true})
+}
+
+fn wrong_private_plan(h: &mut Host) -> Value {
+    h.main(json!({"op":"connect","provider":"claude","auth_source":"private"}));
+    h.until(|s| provider(s, "claude")["state"] == "failed")
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn claude_retry_is_explicit_and_cannot_change_an_existing_session() {
+    let lab = Lab::new();
+    let mut h = adopt(&lab, "claude");
+    lab.mark("unsupported-plan");
+    let initial = h.read("snapshot");
+    h.reject(private_retry(&initial));
+    let rejected = wrong_private_plan(&mut h);
+    assert_eq!(
+        provider(&rejected, "claude")["can_retry_private_login"],
+        true
+    );
+    assert!(lab.events().iter().all(|e| e["event"] == "status"));
+    // Only one login per explicit request, including when the browser
+    // returns the same unsupported plan a second time.
+    lab.mark("keep-plan");
+    h.accept(private_retry(&rejected));
+    let rejected = h.until(|s| provider(s, "claude")["can_retry_private_login"] == true);
+    assert_eq!(
+        lab.events()
+            .iter()
+            .filter(|e| e["event"] == "login")
+            .count(),
+        1
+    );
+    fs::remove_file(lab.controls.join("keep-plan")).unwrap();
+    h.accept(private_retry(&rejected));
+    let connected = h.until(|s| provider(s, "claude")["state"] == "connected");
+    let info = provider(&connected, "claude");
+    assert_eq!(info["auth_source"], "private");
+    assert_ne!(info["can_retry_private_login"], true);
+    assert_eq!(
+        lab.events()
+            .iter()
+            .filter(|e| e["event"] == "login")
+            .count(),
+        2
+    );
+    assert!(lab.events().iter().all(|e| e["data"]["borrowed"] != true));
+    assert!(lab.inputs().is_empty());
+    h.reject(private_retry(&connected));
+    h.accept(batch_for(&connected, "claude", "fixture"));
+    let done = h.until(|s| agent(s, "child")["state"] == "idle");
+    let session = &agent(&done, "child")["target"]["session_id"];
+    assert!(session.is_string());
+    h.main(json!({"op":"disconnect","provider":"claude","account":info["account"]}));
+    lab.mark("unsupported-plan");
+    let retained = wrong_private_plan(&mut h);
+    assert_ne!(
+        provider(&retained, "claude")["can_retry_private_login"],
+        true
+    );
+    h.reject(private_retry(&retained));
+    assert_eq!(&agent(&retained, "child")["target"]["session_id"], session);
+    assert_eq!(
+        lab.events()
+            .iter()
+            .filter(|e| e["event"] == "login")
+            .count(),
+        2
+    );
+    h.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn claude_retry_cancellation_consumes_consent_and_requires_a_new_check() {
+    let lab = Lab::new();
+    let mut h = adopt(&lab, "claude");
+    lab.mark("unsupported-plan");
+    lab.mark("pause-login");
+    let failed = wrong_private_plan(&mut h);
+    h.accept(private_retry(&failed));
+    let active = h.until(|s| {
+        provider(s, "claude")["connect_id"].is_string()
+            && lab.events().iter().any(|e| e["event"] == "login")
+    });
+    h.reject(private_retry(&active));
+    // Claude can stop its local process, but cannot confirm that a
+    // browser handoff was cancelled remotely.
+    let cancellation=h.reject(json!({"op":"cancel_login","target":main_target(&active),"provider":"claude","connect_id":provider(&active,"claude")["connect_id"]}));
+    assert_eq!(cancellation["code"], "invalid_state");
+    assert!(
+        cancellation["message"]
+            .as_str()
+            .unwrap()
+            .contains("cancellation could not be verified")
+    );
+    let cancelled = h.until(|s| provider(s, "claude")["connect_id"].is_null());
+    assert_ne!(
+        provider(&cancelled, "claude")["can_retry_private_login"],
+        true
+    );
+    h.reject(private_retry(&cancelled));
+    fs::remove_file(lab.controls.join("pause-login")).unwrap();
+    let failed = wrong_private_plan(&mut h);
+    assert_eq!(provider(&failed, "claude")["can_retry_private_login"], true);
+    assert_eq!(
+        lab.events()
+            .iter()
+            .filter(|e| e["event"] == "login")
+            .count(),
+        1
+    );
+    h.accept(private_retry(&failed));
+    h.until(|s| provider(s, "claude")["state"] == "connected");
+    h.quit();
+    lab.no_children();
+}

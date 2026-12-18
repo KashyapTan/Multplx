@@ -170,7 +170,25 @@ fn fail_closed_on_updates_billing_and_account_changes() {
         a.env(),
         [("CLAUDE_CONFIG_DIR".into(), "/home/example".into())]
     );
-    c.version = "2.1.333".into();
+    c.version = "2.1.352".into();
+    assert!(new(&c).is_ok());
+    for v in ["2.1.352", "3.0.0-rc.1"] {
+        c.version = v.into();
+        let mut a = signed(&c);
+        a.handle(Input::Open).unwrap();
+        let mut response = init();
+        response["claude_code_version"] = json!(v);
+        assert!(frame(&mut a, reply("init", response)).is_ok());
+        let mut a = signed(&c);
+        a.handle(Input::Open).unwrap();
+        assert_eq!(
+            frame(&mut a, reply("init", init())).err(),
+            Some(Error::Unsupported)
+        );
+    }
+    c.version = "2.1.331".into();
+    assert!(matches!(new(&c), Err(Error::Unsupported)));
+    c.version = "2.1.bad".into();
     assert!(matches!(new(&c), Err(Error::Unsupported)));
     c = config();
     c.resume = Some("latest".into());
@@ -1082,7 +1100,9 @@ fn reject_drift_expiry_external_billing_and_managed_accounts_before_launch() {
         ("authMethod", json!("api_key"), Error::Billing),
         ("authMethod", json!("oauth_token"), Error::Billing),
         ("apiKeySource", json!("ANTHROPIC_API_KEY"), Error::Billing),
-        ("subscriptionType", json!("enterprise"), Error::Billing),
+        ("subscriptionType", json!("enterprise"), Error::ClaudePlan),
+        ("subscriptionType", json!("team"), Error::ClaudePlan),
+        ("subscriptionType", Value::Null, Error::Billing),
     ] {
         let mut a = new(&c).unwrap();
         let mut account = status(&c.home);
@@ -1224,7 +1244,7 @@ fn full_access_verifies_actual_mode_settings_and_status_even_during_compaction()
     managed["sources"][0] = json!({"source":"policySettings","settings":{"permissions":{"disableBypassPermissionsMode":"disable"}}});
     assert_eq!(
         frame(&mut opened(c.clone()), reply("settings", managed)),
-        Err(Error::Policy)
+        Err(Error::ClaudePolicy)
     );
     let mut a = opened(c);
     qualify_settings(&mut a, full_settings());
@@ -1260,4 +1280,35 @@ fn full_checkpoint_reopens_without_tools_or_permission_to_start() {
     assert!(args.windows(2).any(|pair| pair == ["--tools", ""]));
     qualify_settings(&mut a, settings(true));
     assert_eq!(a.handle(start()), Err(Error::Policy));
+}
+
+#[test]
+fn claude_retry_rechecks_the_current_plan_and_never_loops() {
+    let mut c = probe_config();
+    c.private_login = true;
+    c.retry_private_login = true;
+    let mut invalid = status(&c.home);
+    invalid["subscriptionType"] = json!("team");
+    let mut adapter = new(&c).unwrap();
+    adapter.status(0, invalid.clone()).unwrap();
+    assert!(adapter.login_args().is_some());
+    assert_eq!(adapter.status(0, invalid.clone()), Err(Error::ClaudePlan));
+    assert!(adapter.login_args().is_none());
+    for (code, v) in [
+        (0, status(&c.home)),
+        (
+            1,
+            json!({"loggedIn":false,"authMethod":"none","configDirectory":c.home}),
+        ),
+        (0, json!({})),
+    ] {
+        let mut a = new(&c).unwrap();
+        assert!(a.status(code, v).is_err());
+        assert!(a.login_args().is_none());
+    }
+    c.private_login = false;
+    assert!(matches!(new(&c), Err(Error::Unsupported)));
+    c.private_login = true;
+    c.account = Some("existing".into());
+    assert!(matches!(new(&c), Err(Error::Unsupported)));
 }

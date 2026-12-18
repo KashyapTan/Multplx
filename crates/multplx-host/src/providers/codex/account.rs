@@ -10,6 +10,7 @@ pub(super) struct Identity {
     email: Option<String>,
     label: Option<String>,
     plan: String,
+    organization: bool,
 }
 
 fn id(value: &Value) -> Result<Option<String>> {
@@ -87,6 +88,7 @@ impl Identity {
             email: email(&account["email"]),
             label: account["workspaceName"].as_str().and_then(|w| masked(w, 4)),
             plan,
+            organization: false,
         })
     }
 
@@ -94,7 +96,7 @@ impl Identity {
         self.existing.is_some() || self.user.is_none() || self.workspace.is_none()
     }
 
-    pub(super) fn session(&mut self, v: &Value) -> Result<()> {
+    pub(super) fn session(&mut self, v: &Value, allow_organization: bool) -> Result<()> {
         let active = id(&v["activeSessionId"])?.ok_or(Error::Auth)?;
         let sessions = v["sessions"].as_array().ok_or(Error::Auth)?;
         let mut selected = sessions.iter().filter(|s| s["isActive"] == true);
@@ -119,10 +121,16 @@ impl Identity {
             .flatten()
             .filter(|w| w["accountId"] == workspace);
         let meta = matching.next();
-        if self.existing.is_some()
-            && (meta.is_none_or(|m| m["kind"] != "personal") || matching.next().is_some())
-        {
-            return Err(Error::Auth);
+        if self.existing.is_some() {
+            if matching.next().is_some() {
+                return Err(Error::Auth);
+            }
+            match meta.and_then(|m| m["kind"].as_str()) {
+                Some("personal") => {}
+                Some("workspace") if allow_organization => self.organization = true,
+                Some("workspace") => return Err(Error::CodexWorkspace),
+                _ => return Err(Error::Auth),
+            }
         }
         if let Some(meta) = meta {
             if meta["kind"] == "personal" {
@@ -140,7 +148,17 @@ impl Identity {
         if let Some(profile) = &self.existing {
             let digest = Sha256::digest(
                 json!([
-                    "codex", "openai", "chatgpt", "cli", profile, user, workspace
+                    "codex",
+                    "openai",
+                    "chatgpt",
+                    if self.organization {
+                        "cli-organization"
+                    } else {
+                        "cli"
+                    },
+                    profile,
+                    user,
+                    workspace
                 ])
                 .to_string(),
             );

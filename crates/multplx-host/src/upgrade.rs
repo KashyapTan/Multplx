@@ -67,6 +67,8 @@ struct Component {
     binding: String,
     #[serde(default)]
     resume: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    policy_retry: Option<continuity::PolicyRetry>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -160,6 +162,7 @@ impl Component {
         self.active = self.observed.clone();
         self.phase = Phase::Current;
         self.resume = false;
+        self.policy_retry = None;
         self.binding.clear();
         self.reason = None;
     }
@@ -209,7 +212,17 @@ impl Component {
         } else {
             None
         };
-        if let Some(reason) = issue {
+        if let Some(retry) = &self.policy_retry {
+            // A started candidate cannot be rolled back, even if it failed
+            // before the first thread read. Never silently retarget a retry.
+            if issue.is_none() && self.resume && retry.matches(self, agents) {
+                self.phase = Phase::Deferred;
+                self.reason = Some(retry.reason.clone());
+            } else {
+                self.phase = Phase::Blocked;
+                self.reason = Some(issue.unwrap_or(STALE).into());
+            }
+        } else if let Some(reason) = issue {
             self.phase = Phase::Blocked;
             self.reason = Some(reason.into());
         } else if changed || self.phase != Phase::Deferred {
@@ -228,6 +241,7 @@ impl Component {
     fn can_rollback(&self, id: &str) -> bool {
         PROVIDERS.contains(&id)
             && self.pending()
+            && self.policy_retry.is_none()
             && self.active.is_some()
             && self.observed.is_some()
             && self.active != self.observed
@@ -378,6 +392,25 @@ impl Upgrades {
         drain(provider, agents)
     }
 
+    /// A successful explicit selection with no connected account or work
+    /// can proceed directly to its first handshake. An out-of-band change
+    /// or a deferred, interrupted or blocked update still requires review.
+    pub(crate) fn confirm_unused_selection(&mut self, id: &str, agents: &[Agent]) {
+        if PROVIDERS.contains(&id)
+            && self
+                .components
+                .get(id)
+                .is_some_and(|c| c.phase == Phase::Changed && !c.resume)
+            && !affected(id, agents).any(|a| a.target.session_id.is_some() || !a.queue.is_empty())
+            && self.check(id, &self.expected(id), agents).is_ok()
+        {
+            self.components
+                .get_mut(id)
+                .expect("checked provider")
+                .activate();
+        }
+    }
+
     fn expected(&self, id: &str) -> String {
         if BUNDLE.contains(&id) {
             digest(BUNDLE.map(|key| self.components.get(key)))
@@ -442,6 +475,7 @@ impl Upgrades {
             UpdateAction::Recover {
                 component,
                 expected,
+                ..
             } => (component, expected, false),
             _ => return Err(STALE.into()),
         };
