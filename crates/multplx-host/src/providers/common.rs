@@ -30,6 +30,9 @@ pub struct Config {
     /// The source profile digest, never a credential or account locator.
     pub existing_codex: Option<String>,
     pub personal_instructions_approved: bool,
+    /// Acknowledged that vendor-approved command hooks can see this agent's activity.
+    pub codex_hooks_approved: bool,
+    pub codex_workspace_approved: bool,
     /// Only CODEX_HOME may use the selected CLI profile. HOME and startup
     /// cwd remain private to this workspace.
     pub codex_home: Option<PathBuf>,
@@ -208,6 +211,48 @@ pub enum Error {
         "The provider could not confirm the requested permissions. Check its policy or choose a more restricted mode."
     )]
     Policy,
+    #[error(
+        "Codex could not verify managed command hooks. Ask your administrator to check the required hooks and Codex policy."
+    )]
+    ManagedHooks,
+    #[error(
+        "Codex could not verify its command hooks. Review hooks in Codex. For personal hooks, you can also use a separate sign-in."
+    )]
+    CodexHooks,
+    #[error(
+        "Codex hooks need your review. Disconnect this account locally and reconnect after reviewing the hook notice."
+    )]
+    CodexHookConsent,
+    #[error(
+        "Review the active work account and its usage policy, then reconnect the Codex CLI profile."
+    )]
+    CodexWorkspace,
+    #[error(
+        "Multplx cannot use the notify command in this Codex CLI profile. Choose a separate sign-in."
+    )]
+    CodexNotify,
+    #[error(
+        "Multplx cannot verify the [apps] settings in this Codex CLI profile. Choose a separate sign-in."
+    )]
+    CodexApps,
+    #[error(
+        "The Codex CLI hooks directory is not a safe, user-owned directory. Choose a separate sign-in."
+    )]
+    CodexHooksDirectory,
+    #[error(
+        "The managed Codex policy is incompatible with CLI profile sharing. Choose a separate sign-in if your organization allows it."
+    )]
+    CodexManagedProfile,
+    #[error(
+        "Codex requires a specific login or workspace. Check with your administrator before connecting."
+    )]
+    CodexLoginPolicy,
+    #[error("Codex policy does not permit local use. Check with your administrator.")]
+    CodexLocalPolicy,
+    #[error(
+        "Claude Code has managed settings that Multplx cannot safely verify. Check with your administrator about required hooks, plugins and server policies."
+    )]
+    ClaudePolicy,
     #[error("The saved conversation needs recovery")]
     Resume,
     #[error("Unexpected response from the provider")]

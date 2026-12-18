@@ -14,6 +14,10 @@ pub(super) struct Account {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub personal_instructions_approved: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub codex_hooks_approved: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub codex_workspace_approved: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub verification_required: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli_profile: Option<String>,
@@ -363,6 +367,14 @@ impl Host {
                     }
                 } else {
                     if provider == "codex" {
+                        state.hooks_upgrade = state
+                            .verified_account(provider)
+                            .filter(|a| {
+                                matches!(req.command, Command::AdoptProvider { .. })
+                                    && a.cli_profile.is_none()
+                                    && a.codex_hooks_approved
+                            })
+                            .map(|a| (a.identity.clone(), a.digest.clone()));
                         state.guidance_upgrade = state
                             .verified_account(provider)
                             .filter(|a| {
@@ -534,7 +546,19 @@ impl Host {
     ) -> Result<(), String> {
         use crate::providers::Error;
         if let Err(error) = self.registry.use_cli_profile(config, Some(profile)) {
-            if matches!(error, Error::Auth | Error::Policy | Error::Stale) {
+            if matches!(
+                error,
+                Error::Auth
+                    | Error::Policy
+                    | Error::Stale
+                    | Error::CodexNotify
+                    | Error::CodexApps
+                    | Error::CodexHooksDirectory
+                    | Error::CodexHooks
+                    | Error::CodexManagedProfile
+                    | Error::CodexLoginPolicy
+                    | Error::ClaudePolicy
+            ) {
                 let mut next = self.store.state().clone();
                 if let Some(account) = next.providers.get_mut(&config.provider)
                     && account.cli_profile.as_deref() == Some(profile)
@@ -560,19 +584,23 @@ impl Host {
         config.logout = matches!(req.command, Command::SignOut { .. });
         config.usage_only = matches!(req.command, Command::RefreshUsage { .. });
         let verify = matches!(req.command, Command::VerifyAccount { .. });
-        config.personal_instructions_approved = provider == "codex"
-            && match &req.command {
-                Command::Connect {
-                    inherit_personal_instructions,
-                    ..
-                } => *inherit_personal_instructions,
-                _ => self
-                    .store
-                    .state()
-                    .providers
-                    .get(provider)
-                    .is_some_and(|a| a.personal_instructions_approved),
-            };
+        if provider == "codex" {
+            if let Command::Connect {
+                approve_codex_workspace,
+                approve_codex_hooks,
+                inherit_personal_instructions,
+                ..
+            } = &req.command
+            {
+                config.codex_workspace_approved = *approve_codex_workspace;
+                config.codex_hooks_approved = *approve_codex_hooks;
+                config.personal_instructions_approved = *inherit_personal_instructions;
+            } else if let Some(account) = self.store.state().providers.get(provider) {
+                config.codex_workspace_approved = account.codex_workspace_approved;
+                config.codex_hooks_approved = account.codex_hooks_approved;
+                config.personal_instructions_approved = account.personal_instructions_approved;
+            }
+        }
         config.account = match &req.command {
             Command::VerifyAccount { account, .. } => Some(account.clone()),
             Command::SignOut { account, .. } | Command::RefreshUsage { account, .. } => {
@@ -655,6 +683,8 @@ impl Host {
                         .and_then(|a| a.connection_id.clone())
                 },
                 personal_instructions_approved: config.personal_instructions_approved,
+                codex_hooks_approved: config.codex_hooks_approved,
+                codex_workspace_approved: config.codex_workspace_approved,
                 digest: config.sha256.clone(),
                 cli_profile: config
                     .existing_codex

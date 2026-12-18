@@ -180,6 +180,10 @@ pub enum Command {
         auth_source: Option<AuthSource>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         inherit_personal_instructions: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        approve_codex_hooks: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        approve_codex_workspace: bool,
     },
     ApprovePlan {
         target: Target,
@@ -1097,6 +1101,22 @@ impl Request {
                 if target.task_id != "main" || target.conversation_id != "main" =>
             {
                 return Err("quit requires the main conversation".into());
+            }
+            Command::Connect {
+                provider,
+                auth_source,
+                approve_codex_workspace: true,
+                ..
+            } if provider != "codex" || *auth_source != Some(AuthSource::Cli) => {
+                return Err("workspace consent requires an explicit Codex CLI profile".into());
+            }
+            Command::Connect {
+                provider,
+                auth_source,
+                approve_codex_hooks: true,
+                ..
+            } if provider != "codex" || auth_source.is_none() => {
+                return Err("hook consent requires an explicit Codex profile".into());
             }
             Command::Connect {
                 provider,

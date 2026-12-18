@@ -391,3 +391,23 @@ fn history_truncation_is_explicit_and_legacy_snapshots_decode() {
     assert_eq!(wire["has_pending_effects"], false);
     assert_eq!(serde_json::from_value::<Agent>(wire).unwrap(), agent);
 }
+
+#[test]
+fn codex_consents_are_scoped_to_explicit_profile_connections() {
+    for key in ["approve_codex_workspace", "approve_codex_hooks"] {
+        let mut connect = request("connect");
+        connect["provider"] = json!("codex");
+        connect[key] = json!(true);
+        connect.as_object_mut().unwrap().remove("auth_source");
+        assert!(decode(connect.clone()).is_err());
+        connect["auth_source"] = json!("private");
+        assert_eq!(
+            decode(connect.clone()).is_ok(),
+            key == "approve_codex_hooks"
+        );
+        connect["auth_source"] = json!("cli");
+        assert!(decode(connect.clone()).is_ok());
+        connect["provider"] = json!("claude");
+        assert!(decode(connect).is_err());
+    }
+}

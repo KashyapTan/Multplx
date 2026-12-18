@@ -7,6 +7,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod account;
+mod hooks;
+pub(crate) use setup::app_preferences;
 mod mcp;
 mod patch;
 mod requests;
@@ -59,6 +61,7 @@ enum Rpc {
     Init,
     ConfigRead,
     Requirements,
+    Hooks,
     Account,
     Sessions,
     Logout,
@@ -83,6 +86,7 @@ impl Rpc {
         match self {
             Self::Init => "initialize",
             Self::ConfigRead => "config/read",
+            Self::Hooks => "hooks/list",
             Self::Requirements => "configRequirements/read",
             Self::Account | Self::ConfirmLogout => "account/read",
             Self::Sessions => "accountSession/list",
@@ -112,6 +116,7 @@ pub struct Adapter {
     waiting: BTreeMap<u64, Rpc>,
     login: Option<String>,
     identity: account::Identity,
+    hooks: hooks::Policy,
     session: String,
     mcp: Vec<McpStatus>,
     model: String,
@@ -136,6 +141,7 @@ pub fn new(config: &Config) -> Result<Adapter> {
         waiting: BTreeMap::new(),
         login: None,
         identity: Default::default(),
+        hooks: Default::default(),
         session: config.resume.clone().unwrap_or_default(),
         mcp: vec![],
         model: config.model.clone().unwrap_or_default(),
@@ -249,6 +255,7 @@ impl Adapter {
                 }
                 Rpc::Login | Rpc::Account | Rpc::Cancel | Rpc::Sessions => Error::Auth,
                 Rpc::Logout | Rpc::ConfirmLogout => Error::Uncertain,
+                Rpc::Hooks => self.hooks.failure(),
                 Rpc::Models => Error::Model,
                 Rpc::Resume | Rpc::Interrupt | Rpc::Turn => Error::Uncertain,
                 _ if self.phase == Phase::Resuming => Error::Resume,
@@ -264,6 +271,7 @@ impl Adapter {
             Rpc::Init
             | Rpc::ConfigRead
             | Rpc::Requirements
+            | Rpc::Hooks
             | Rpc::Login
             | Rpc::Cancel
             | Rpc::Account

@@ -248,17 +248,17 @@ impl Host {
         config.verify_checkpoint = true;
         // This recovery route is private-profile only. Preserve explicit
         // consent only for the saved account being verified.
-        config.personal_instructions_approved = config.provider == "codex"
-            && state
-                .guidance_upgrade
-                .as_ref()
-                .is_some_and(|(identity, digest)| {
-                    Some(identity) == chat.account.as_ref()
-                        && state
-                            .upgrades
-                            .prior_installation("codex")
-                            .is_some_and(|prior| prior.sha256 == *digest)
-                });
+        let consent = |(identity, digest): &(String, String)| {
+            Some(identity) == chat.account.as_ref()
+                && state
+                    .upgrades
+                    .prior_installation("codex")
+                    .is_some_and(|prior| prior.sha256 == *digest)
+        };
+        config.codex_hooks_approved =
+            config.provider == "codex" && state.hooks_upgrade.as_ref().is_some_and(consent);
+        config.personal_instructions_approved =
+            config.provider == "codex" && state.guidance_upgrade.as_ref().is_some_and(consent);
         if config.provider == "codex"
             && let Some(checkout) = &checkout
         {
@@ -400,6 +400,7 @@ impl Host {
                         // reverified account can retain its existing login.
                         if provider == "codex" {
                             next.guidance_upgrade = None;
+                            next.hooks_upgrade = None;
                         }
                         if provider != "cursor" {
                             next.providers.remove(&provider);

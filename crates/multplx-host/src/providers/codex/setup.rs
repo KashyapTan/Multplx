@@ -116,7 +116,6 @@ pub(super) fn args(c: &Config) -> Vec<String> {
         "agents.enabled=false",
         "features.multi_agent=false",
         "features.multi_agent_v2=false",
-        "features.hooks=false",
         "features.apps=false",
         "features.plugins=false",
         "features.goals=false",
@@ -144,6 +143,9 @@ pub(super) fn args(c: &Config) -> Vec<String> {
         args.extend(["-c".into(), "forced_login_method=\"chatgpt\"".into()]);
         args.extend(["-c".into(), "cli_auth_credentials_store=\"file\"".into()]);
     } else {
+        // A personal notifier is independent of Codex's trusted hook system.
+        // Suppress it inside this process without changing the CLI profile.
+        args.extend(["-c".into(), "notify=[]".into()]);
         args.extend(["-c".into(), "skills.include_instructions=false".into()]);
         for feature in SHARED_DISABLED {
             args.extend(["-c".into(), format!("features.{feature}=false")]);
@@ -164,9 +166,8 @@ pub(super) fn args(c: &Config) -> Vec<String> {
     args
 }
 
-// Both reviewed releases retain plugin selection and hook trust records in
-// config/read even when feature execution is disabled. Accept only the
-// inert records the registry admitted. Never inherit handlers or tool policy.
+// Selection metadata persists in config/read even for disabled connectors.
+// No plugin, notification command or external MCP server may be inherited.
 fn records(value: &Value, allowed: impl Fn(&str, &Value) -> bool) -> bool {
     value.is_null()
         || value.as_object().is_some_and(|entries| {
@@ -175,6 +176,33 @@ fn records(value: &Value, allowed: impl Fn(&str, &Value) -> bool) -> bool {
                     .is_some_and(|fields| fields.iter().all(|(key, value)| allowed(key, value)))
             })
         })
+}
+
+// App settings are inert when features.apps is false. Check the same closed
+// schema before launch and after the vendor has expanded defaults.
+pub(crate) fn app_preferences(apps: &Value) -> bool {
+    records(apps, |key, value| match key {
+        "enabled" | "destructive_enabled" | "open_world_enabled" | "default_tools_enabled" => {
+            value.is_null() || value.is_boolean()
+        }
+        "default_tools_approval_mode" | "approvals_reviewer" => {
+            value.is_null() || value.is_string()
+        }
+        "omit_tools_from" => {
+            value.is_null()
+                || value
+                    .as_array()
+                    .is_some_and(|a| a.iter().all(Value::is_string))
+        }
+        "tools" | "links" => records(value, |key, item| match key {
+            "enabled" => item.is_null() || item.is_boolean(),
+            "approval_mode" | "default_tools_approval_mode" | "approvals_reviewer" => {
+                item.is_null() || item.is_string()
+            }
+            _ => false,
+        }),
+        _ => false,
+    })
 }
 
 fn inactive_extensions(v: &Value) -> bool {
@@ -201,19 +229,19 @@ fn inactive_extensions(v: &Value) -> bool {
 }
 
 fn policy(c: &Config, v: &Value) -> Result<()> {
-    let blocked = [
-        "hooks",
-        "apps",
-        "plugins",
-        "goals",
-        "multi_agent",
-        "multi_agent_v2",
-    ];
+    let blocked = ["apps", "plugins", "goals", "multi_agent", "multi_agent_v2"];
     if c.existing_codex.is_some() {
-        let inherited = ["profiles", "model_providers", "apps"];
-        if !v["forced_login_method"].is_null()
-            || !v["forced_chatgpt_workspace_id"].is_null()
-            || !v["profile"].is_null()
+        let inherited = ["profiles", "model_providers"];
+        if !v["forced_login_method"].is_null() || !v["forced_chatgpt_workspace_id"].is_null() {
+            return Err(Error::CodexLoginPolicy);
+        }
+        if !app_preferences(&v["apps"]) || v["features"]["apps"] != false {
+            return Err(Error::CodexApps);
+        }
+        if !v["notify"].is_null() && v["notify"] != json!([]) {
+            return Err(Error::CodexNotify);
+        }
+        if !v["profile"].is_null()
             || !inactive_extensions(v)
             || v["skills"]["include_instructions"] != false
             || SHARED_DISABLED.iter().any(|f| v["features"][f] != false)
@@ -245,7 +273,7 @@ fn policy(c: &Config, v: &Value) -> Result<()> {
         || v["cli_auth_credentials_store"] != c.codex_store.as_deref().unwrap_or("file")
         || !crate::providers::policy::effective(c, v)
         || v["projects"][c.cwd.to_str().ok_or(Error::InvalidConfig)?]["trust_level"] != "untrusted"
-        || !v["notify"].is_null()
+        || (c.existing_codex.is_none() && !v["notify"].is_null())
         || !v["openai_base_url"].is_null()
         || (!v["chatgpt_base_url"].is_null()
             && v["chatgpt_base_url"] != "https://chatgpt.com/backend-api/")
@@ -253,6 +281,26 @@ fn policy(c: &Config, v: &Value) -> Result<()> {
         return Err(Error::Policy);
     }
     Ok(())
+}
+
+// A shared credential must never be reconfigured by a managed endpoint,
+// login or store override. Only accept requirements checked by this adapter.
+fn shared_requirements(r: &Value) -> bool {
+    r.is_null()
+        || r.as_object().is_some_and(|fields| {
+            fields.iter().all(|(key, value)| {
+                value.is_null()
+                    || match key.as_str() {
+                        "hooks" | "allowedLoginMethods" | "allowLocal" => true,
+                        "allowManagedHooksOnly" => value.is_boolean(),
+                        "featureRequirements" => value.as_object().is_some_and(|m| {
+                            m.iter()
+                                .all(|(key, value)| key == "hooks" && value.is_boolean())
+                        }),
+                        _ => false,
+                    }
+            })
+        })
 }
 
 pub(super) fn quota(v: &Value) -> Result<()> {
@@ -339,6 +387,11 @@ impl Adapter {
             }
             Rpc::ConfigRead => {
                 policy(&self.config, &v["config"])?;
+                self.hooks.enabled = match &v["config"]["features"]["hooks"] {
+                    Value::Null => true, // default in the supported Codex releases
+                    Value::Bool(enabled) => *enabled,
+                    _ => return Err(Error::CodexHooks),
+                };
                 if !mcp::effective(&self.config, &v["config"]) {
                     return self.mcp_changed();
                 }
@@ -346,19 +399,34 @@ impl Adapter {
             }
             Rpc::Requirements => {
                 let r = v.get("requirements").ok_or(Error::Policy)?;
-                if (self.config.existing_codex.is_some()
-                    && r.as_object()
-                        .is_some_and(|m| m.values().any(|v| !v.is_null())))
-                    || (!r.is_null() && !r.is_object())
+                if (!r.is_null() && !r.is_object())
                     || (self.config.full_access
                         && !crate::providers::policy::permits_full_access(&self.config, r))
-                    || !r["hooks"].is_null()
-                    || r["allowedLoginMethods"]
-                        .as_array()
-                        .is_some_and(|a| !a.iter().any(|m| m == "chatgpt"))
                 {
                     return Err(Error::Policy);
                 }
+                if !r["allowLocal"].is_null() && r["allowLocal"] != true {
+                    return Err(Error::CodexLocalPolicy);
+                }
+                if !r["allowedLoginMethods"].is_null()
+                    && !r["allowedLoginMethods"]
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|m| m == "chatgpt"))
+                {
+                    return Err(Error::CodexLoginPolicy);
+                }
+                self.hooks.requirements(r)?;
+                if self.config.existing_codex.is_some() && !shared_requirements(r) {
+                    return Err(Error::CodexManagedProfile);
+                }
+                if self.hooks.enabled {
+                    self.request(Rpc::Hooks, json!({"cwds":[self.config.cwd]}))
+                } else {
+                    self.request(Rpc::Account, json!({"refreshToken":false}))
+                }
+            }
+            Rpc::Hooks => {
+                self.hooks.inspect(&self.config, v)?;
                 self.request(Rpc::Account, json!({"refreshToken":false}))
             }
             Rpc::Account if v.get("account") == Some(&Value::Null) && !self.config.logout => {
@@ -383,7 +451,8 @@ impl Adapter {
                 )
             }
             Rpc::Sessions => {
-                self.identity.session(v)?;
+                self.identity
+                    .session(v, self.config.codex_workspace_approved)?;
                 return self.authenticated();
             }
             Rpc::Logout => self.request(Rpc::ConfirmLogout, json!({"refreshToken":false})),
@@ -421,7 +490,11 @@ impl Adapter {
                 if self.config.probe {
                     self.phase = Phase::Done;
                     if !self.config.usage_only {
-                        out.push(event(Event::AccountDisplay(self.identity.display())));
+                        let mut label = self.identity.display();
+                        if self.hooks.managed {
+                            label.push_str(" · Managed hooks");
+                        }
+                        out.push(event(Event::AccountDisplay(label)));
                     }
                     out.push(event(Event::Probed));
                 } else if allowed == Some(true) {

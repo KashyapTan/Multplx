@@ -640,6 +640,8 @@ impl Host {
         config.full_access = chat.permission() == FileAccess::FullAccess;
         config.account = Some(account.identity.clone());
         config.personal_instructions_approved = account.personal_instructions_approved;
+        config.codex_hooks_approved = account.codex_hooks_approved;
+        config.codex_workspace_approved = account.codex_workspace_approved;
         let profile = account.cli_profile.clone();
         if config.provider == "codex"
             && let Some(checkout) = &checkout

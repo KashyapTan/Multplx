@@ -174,12 +174,12 @@ fn probe_login_correlates_and_never_submits() {
     assert_eq!(&flags[..3], ["app-server", "--listen", "stdio://"]);
     for f in [
         "agents.enabled=false",
-        "features.hooks=false",
         "features.goals=false",
         "forced_login_method=\"chatgpt\"",
     ] {
         assert!(flags.contains(&f.into()));
     }
+    assert!(!flags.iter().any(|f| f.starts_with("features.hooks=")));
     p.until("account/read");
     assert_eq!(p.sent[1]["method"], "initialized");
     p.result(json!({"account":null})).unwrap();
@@ -307,7 +307,7 @@ fn fail_closed_on_policy_auth_model_and_binding_mismatch() {
             "configRequirements/read",
             "/requirements/allowedLoginMethods",
             json!(["apiKey"]),
-            Error::Policy,
+            Error::CodexLoginPolicy,
         ),
         (
             "account/read",
