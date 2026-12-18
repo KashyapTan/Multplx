@@ -164,6 +164,10 @@ import Testing
     for build in ["2026.12.15-99da7c2", "2027.01.03-abc-def"] {
         let path = "/opt/homebrew/Caskroom/cursor-agent/" + build + "/cursor-agent"
         #expect(ProviderCandidate(origin: "homebrew", path: path, version: build).matches(.cursor))
+        let cask = "/Caskroom/cursor-cli/" + build + "/dist-package/cursor-agent"
+        #expect(ProviderCandidate(origin: "homebrew", path: "/opt/homebrew" + cask, version: build).matches(.cursor))
+        #expect(ProviderCandidate(origin: "path", path: "/custom" + cask, version: build).matches(.cursor))
+        #expect(!ProviderCandidate(origin: "homebrew", path: "/custom" + cask, version: build).matches(.cursor))
     }
     let standalone = ProviderCandidate(origin: "path", path: "/fixture/bin/claude", version: "unversioned")
     #expect(standalone.matches(.claude) && !standalone.matches(.codex) && standalone.build == nil)

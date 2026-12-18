@@ -52,7 +52,9 @@ struct ProviderCandidate: Decodable, Hashable, Sendable {
             switch harness {
             case .codex: return path.hasSuffix("/bin/codex")
             case .claude: return path.hasSuffix("/\(version)/claude") || path.hasSuffix("/versions/\(version)")
-            case .cursor: return path.hasSuffix("/\(version)/cursor-agent")
+            case .cursor:
+                return path.hasSuffix("/\(version)/cursor-agent") ||
+                    path.hasSuffix("/cursor-cli/\(version)/dist-package/cursor-agent")
             }
         }
         switch harness {
@@ -62,6 +64,7 @@ struct ProviderCandidate: Decodable, Hashable, Sendable {
             return packaged("claude-code/\(version)/claude") || vendor("claude/versions/\(version)")
         case .cursor:
             return packaged("cursor-agent/\(version)/cursor-agent") ||
+                packaged("cursor-cli/\(version)/dist-package/cursor-agent") ||
                 vendor("cursor-agent/versions/\(version)/cursor-agent")
         }
     }

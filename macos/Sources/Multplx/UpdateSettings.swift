@@ -32,7 +32,20 @@ struct UpdateRequest: Encodable, Sendable {
         let kind: String
         var component: String?
         var expected: String?
+        private(set) var approveCodexHooks: Bool?
         var id: String { kind }
+        var isCodexRecovery: Bool { kind == "recover" && component == "codex" }
+        var confirmation: String {
+            let base = "Multplx checks this version and any unfinished work before making changes. Saved messages stay in place."
+            guard isCodexRecovery else { return base }
+            return base + "\n\nRecovering allows managed Codex hooks. " + ProviderSetup.hookNotice
+        }
+        func confirmed() -> Self {
+            var result = self
+            if isCodexRecovery { result.approveCodexHooks = true }
+            return result
+        }
+
         var title: String {
             switch kind {
             case "defer": "Later"
@@ -89,8 +102,8 @@ struct UpdateSettings: View {
         .task { await check(.init(kind: "status")) }
         .alert(item: $confirm) { action in
             Alert(title: Text("\(action.title) \(action.component?.capitalized ?? "component")?"),
-                  message: Text("Multplx checks this version and any unfinished work before making changes. Saved messages stay in place."),
-                  primaryButton: .default(Text(action.title)) { Task { await check(action) } },
+                  message: Text(verbatim: action.confirmation),
+                  primaryButton: .default(Text(action.title)) { Task { await check(action.confirmed()) } },
                   secondaryButton: .cancel())
         }
     }

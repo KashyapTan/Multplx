@@ -257,7 +257,7 @@ struct ModelsPane: View {
                     }
                     if provider == .codex, ProviderDownload.canUpdate(account.version), [.installed, .signedOut, .connected].contains(status) {
                         if status == .connected && info?.accountSource == .cli {
-                            Text("Updates are unavailable with saved CLI chats. If you have no saved CLI chats, disconnect before updating.")
+                            Text("You can update your own Codex CLI. Saved CLI chats prevent replacing Multplx’s private copy, even after disconnecting. If you have no saved CLI chats, disconnect before updating this copy.")
                         } else {
                             Button("Update Codex…") { connections.updateCodex() }
                                 .disabled(!canConnect)

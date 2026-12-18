@@ -61,7 +61,7 @@ struct ProviderSetup: Equatable {
         primary?.action == action || cancel?.action == action || alternatives.contains { $0.action == action }
     }
 
-    private static let hookNotice = "Managed Codex hooks can run local commands for all agents, see prompts and tool activity, and change or block actions."
+    static let hookNotice = "Managed Codex hooks can run local commands for all agents, see prompts and tool activity, and change or block actions."
     static let privateGuidance = "Private sign-in uses this app’s current and future AGENTS.md for the orchestrator and workers across projects. " + hookNotice
     private static let terms = "Plan limits and charges apply. " + privateGuidance
     private static let cliTerms = """
