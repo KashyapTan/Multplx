@@ -9,11 +9,18 @@ You can try it without a project or any terminal setup.
 
 1. Open **Multplx.app** in Finder on an Apple silicon Mac running macOS 14 or later.
    See [availability and installation](mac-app.md#availability-and-installation) if you need a build.
-2. Choose a [supported provider](mac-app.md#packages-and-sign-in) and follow the sign-in prompts.
-   A private sign-in keeps your app profile separate.
-   To explore first, choose **Set up later** and return through **Workspace settings → Models & accounts**.
-3. Check your account and [plan limits](mac-app.md#costs-and-limits).
+2. Choose a [provider](mac-app.md#packages-and-sign-in) and review what it will share.
+   - If you already use Codex or Claude Code, choose **Use Codex CLI profile** or **Use Claude CLI profile** to reuse your login.
+     The provider can refresh that login and save chats in your CLI history.
+     Choose **Use a private sign-in** to keep your login and history separate.
+   - For **Grok Build (Cursor)**, choose **Connect Cursor Agent** to use this workspace's private Cursor sign-in.
+   - If Multplx can't find a local installation, use the download offered for your sign-in method.
+     Multplx verifies the package and keeps a private copy.
+3. Complete any browser prompts and check your account and [plan limits](mac-app.md#costs-and-limits).
+   For Cursor, choose **Use my Cursor plan** only if you accept possible charges.
    If prompted, choose a model for **Current chat**.
+
+To explore first, choose **Set up later** and return through **Workspace settings → Models & accounts**.
 
 New sessions request **Full access** by default.
 Agents can run commands, edit files outside a project and use the network without asking first, subject to provider and macOS restrictions.
