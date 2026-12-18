@@ -189,7 +189,7 @@ impl Registry {
         }
         let recheck = || {
             if let Some(version) = expected_version
-                && !detect(id).is_some_and(|candidate| candidate.matches(path, version))
+                && !detect(id).matches(path, version)
             {
                 return Err(Error::Stale);
             }

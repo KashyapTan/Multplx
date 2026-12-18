@@ -73,14 +73,20 @@ pub(super) fn status(
         .finish_probe(Duration::from_secs(15), || false)
         .map_err(|_| Error::Transport)?;
     let code = proof.code.ok_or(Error::Transport)?;
-    if code != 0 && !(c.provider == "claude" && code == 1) {
-        return Err(Error::Auth);
+    adapter.status(code, status_value(&c.provider, code, &bytes)?)
+}
+
+fn status_value(provider: &str, code: i32, bytes: &[u8]) -> Result<serde_json::Value, Error> {
+    // Claude uses exit 1 for a signed-out JSON status. Other nonzero
+    // exits are failed probes and cannot justify opening a browser.
+    if code != 0 && !(provider == "claude" && code == 1) {
+        return Err(Error::Transport);
     }
-    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| Error::Protocol)?;
+    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| Error::Protocol)?;
     if !value.is_object() {
         return Err(Error::Protocol);
     }
-    adapter.status(code, value)
+    Ok(value)
 }
 
 fn interrupted(worker: &Worker, target: &Target) -> bool {
@@ -97,7 +103,7 @@ pub(super) fn prepare(
     // native status command and cannot launch with role tools or write access.
     if c.provider == "codex"
         || (c.provider == "cursor"
-            && c.version.starts_with("2.")
+            && crate::providers::version::generic_acp(&c.version)
             && c.tools.is_empty()
             && !c.writable
             && !c.full_access
@@ -164,6 +170,18 @@ pub(super) fn prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn failed_probes_are_not_a_sign_in_request() {
+        let signed_out = br#"{"loggedIn":false,"authMethod":"none"}"#;
+        assert!(status_value("claude", 1, signed_out).is_ok());
+        assert!(status_value("claude", 0, br#"{"loggedIn":true}"#).is_ok());
+        assert_eq!(
+            status_value("claude", 1, b"unexpected output"),
+            Err(Error::Protocol)
+        );
+        assert_eq!(status_value("claude", 2, signed_out), Err(Error::Transport));
+        assert_eq!(status_value("cursor", 1, b"{}"), Err(Error::Transport));
+    }
     #[test]
     fn preflight_accepts_no_prompt_login_or_script_substitution() {
         let mut c = Config {

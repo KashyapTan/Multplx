@@ -30,9 +30,9 @@ impl Settings {
     ) -> Result<serde_json::Value, String> {
         use SettingsAction::*;
         match action {
-            DetectProvider { provider } => Ok(serde_json::json!({
-                "candidate": crate::providers::registry::detect(provider)
-            })),
+            DetectProvider { provider } => Ok(serde_json::json!(
+                crate::providers::registry::detect(provider)
+            )),
             InspectLegacy { .. }
             | LegacyStatus { .. }
             | ImportLegacy { .. }
@@ -49,11 +49,18 @@ impl Settings {
 
 impl Host {
     pub(super) fn inspect(&mut self, req: &Request, target: &Target) -> Result<Reply, Fault> {
-        let changes = matches!(req.command, Command::ReadChanges { .. });
+        let bounded = matches!(
+            req.command,
+            Command::ReadChanges { .. }
+                | Command::Settings {
+                    action: SettingsAction::DetectProvider { .. },
+                    ..
+                }
+        );
         let deadline = Instant::now() + Duration::from_secs(10);
         if self.readers.len() >= 4
             || self.readers.contains_key(&req.id)
-            || (changes && self.change_deadlines.len() >= 2)
+            || (bounded && self.change_deadlines.len() >= 2)
         {
             return Err(Fault(
                 "busy",
@@ -120,7 +127,7 @@ impl Host {
                 let _ = tx.send(Update::Inspection(id, mcp, read()));
             })
             .map_err(|_| Fault("busy", "Could not start inspection.".into()))?;
-        if changes {
+        if bounded {
             self.change_deadlines.insert(req.id.clone(), Some(deadline));
         }
         self.readers.insert(req.id.clone(), target.clone());
@@ -163,7 +170,7 @@ impl Host {
                 self.results.push(Reply::Error {
                     id: id.clone(),
                     code: "inspection_timeout".into(),
-                    message: "Git inspection timed out. Review the checkout locally.".into(),
+                    message: "Local inspection timed out. Check access to the requested files and try again.".into(),
                     retryable: true,
                 });
             }

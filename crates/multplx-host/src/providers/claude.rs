@@ -507,11 +507,9 @@ impl Adapter {
         {
             return Err(Error::Model);
         }
-        let expected = self.launch_settings();
+        profile::managed::effective(r, self.launch_settings())?;
         if applied["outsideFileToolReadsBlocked"] != !self.full_access()
             || applied["outsideFileToolWritesBlocked"] != !self.full_access()
-            || r["effective"] != expected
-            || r["sources"] != json!([{"source":"flagSettings","settings":expected}])
         {
             return Err(Error::Policy);
         }

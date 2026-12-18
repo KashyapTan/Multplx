@@ -1,344 +1,333 @@
-//! Passive hints for the Connect sheet. The active link is only a name to
-//! compare against known targets, never a path to follow. Read the small
-//! release descriptor and stat the fixed package layout. Full content and
-//! signature checks still run on the private staged copy after consent.
+//! Passive Connect hints. Discovery never starts a shell, wrapper, provider
+//! or login. Only the staged package can pass verification after consent.
+mod pins;
+#[cfg(test)]
+mod tests;
+
 use super::super::profile::standard_home;
-use super::{CLAUDE, CODEX, CURSOR, LAUNCHER_SIZE, Layout, Release};
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, openat, readlinkat, statat};
+use super::Release;
+use crate::providers::version;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
-use std::fs::File;
-use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    env, fs,
+    os::unix::fs::MetadataExt,
+    path::{Component, Path, PathBuf},
+};
 
 #[derive(Serialize)]
-pub(crate) struct Candidate {
+struct Candidate {
     path: PathBuf,
-    version: &'static str,
+    version: String,
     origin: &'static str,
 }
 
-impl Candidate {
+#[derive(Serialize, PartialEq)]
+struct Rejected {
+    origin: &'static str,
+    version: String,
+    reason: &'static str,
+}
+
+#[derive(Default, Serialize)]
+pub(crate) struct Detection {
+    candidate: Option<Candidate>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    alternatives: Vec<Candidate>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    rejected: Vec<Rejected>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cli_profile: Option<bool>,
+}
+
+impl Detection {
     pub(crate) fn matches(&self, path: &Path, version: &str) -> bool {
-        self.path == path && self.version == version
+        self.candidate
+            .iter()
+            .chain(&self.alternatives)
+            .any(|c| c.path == path && c.version == version)
     }
 }
 
-pub(crate) fn detect(provider: &str) -> Option<Candidate> {
+pub(crate) fn detect(provider: &str) -> Detection {
     if !cfg!(all(
         target_os = "macos",
         target_arch = "aarch64",
         not(test),
         not(feature = "host-fixtures")
     )) {
-        return None;
+        return Detection::default();
     }
-    let prefixes = ["/opt/homebrew", "/usr/local"].map(Path::new);
-    match provider {
-        "codex" => prefixes.into_iter().find_map(at),
-        "claude" => prefixes
-            .into_iter()
-            .find_map(claude_cask)
-            .or_else(|| native(&standard_home().ok()?, CLAUDE)),
-        "cursor" => native(&standard_home().ok()?, CURSOR),
-        _ => None,
-    }
+    let home = standard_home().ok();
+    // HostRelay forwards only a discovery hint. It is never a child PATH.
+    let path = env::var_os("MULTPLX_DISCOVERY_PATH")
+        .or_else(|| env::var_os("PATH"))
+        .unwrap_or_default();
+    discover(
+        provider,
+        home.as_deref(),
+        &["/opt/homebrew", "/usr/local"].map(Path::new),
+        env::split_paths(&path),
+        Some(Path::new("/Applications")),
+    )
 }
 
-const READ: OFlags = OFlags::RDONLY
-    .union(OFlags::CLOEXEC)
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::NONBLOCK);
+const MAX_RESULTS: usize = 16;
+const MAX_ENTRIES: usize = 128;
 
-fn directory(base: &File, relative: &Path) -> Option<File> {
-    let mut dir = base.try_clone().ok()?;
-    for name in relative.components() {
-        let std::path::Component::Normal(name) = name else {
-            return None;
-        };
-        dir = openat(&dir, name, READ | OFlags::DIRECTORY, Mode::empty())
-            .ok()?
-            .into();
-    }
-    Some(dir)
-}
-
-/// Match the active alias without following it, then walk the *expected*
-/// target by directory handle. A shell script, shim or newer generation
-/// elsewhere on the machine cannot nominate a different package.
-fn linked(prefix: &Path, alias: &str, target: &Path) -> Option<File> {
-    let base = directory(&File::open("/").ok()?, prefix.strip_prefix("/").ok()?)?;
-    let bin = directory(&base, Path::new("bin"))?;
-    let link = readlinkat(&bin, alias, Vec::new()).ok()?;
-    if link.as_bytes() != prefix.join(target).as_os_str().as_encoded_bytes()
-        && link.as_bytes() != Path::new("..").join(target).as_os_str().as_encoded_bytes()
-    {
-        return None;
-    }
-    directory(&base, target.parent()?)
-}
-
-fn regular(dir: &File, name: &str, size: u64, executable: bool) -> Option<()> {
-    let meta = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
-    (FileType::from_raw_mode(meta.st_mode) == FileType::RegularFile
-        && meta.st_size == size as i64
-        && (!executable || meta.st_mode & 0o111 != 0))
-        .then_some(())
-}
-
-fn claude_cask(prefix: &Path) -> Option<Candidate> {
-    let target = Path::new("Caskroom/claude-code")
-        .join(CLAUDE.version)
-        .join("claude");
-    let dir = linked(prefix, "claude", &target)?;
-    regular(&dir, "claude", CLAUDE.entry_size, true)?;
-    Some(Candidate {
-        path: prefix.join(target),
-        version: CLAUDE.version,
-        origin: "homebrew",
-    })
-}
-
-fn native(home: &Path, release: Release) -> Option<Candidate> {
-    let prefix = home.join(".local");
-    let target = match release.layout {
-        Layout::Claude => {
-            let target = Path::new("share/claude/versions").join(release.version);
-            let dir = linked(&prefix, "claude", &target)?;
-            regular(&dir, release.version, release.entry_size, true)?;
-            target
-        }
-        Layout::Cursor => {
-            // Never follow a generic 'agent' link, which may point at Grok.
-            let target = Path::new("share/cursor-agent/versions")
-                .join(release.version)
-                .join("cursor-agent");
-            let dir = linked(&prefix, "cursor-agent", &target)?;
-            regular(&dir, "node", release.entry_size, true)?;
-            regular(&dir, "index.js", 8200126, false)?;
-            regular(&dir, "cursor-agent-worker-sea", 161835888, true)?;
-            regular(&dir, "cursor-agent", LAUNCHER_SIZE, true)?;
-            let launcher = File::from(openat(&dir, "cursor-agent", READ, Mode::empty()).ok()?);
-            let mut bytes = Vec::new();
-            launcher
-                .take(LAUNCHER_SIZE + 1)
-                .read_to_end(&mut bytes)
-                .ok()?;
-            if format!("{:x}", Sha256::digest(&bytes)) != release.metadata_sha256 {
-                return None;
-            }
-            target
-        }
-        _ => return None,
+fn discover(
+    provider: &str,
+    home: Option<&Path>,
+    prefixes: &[&Path],
+    path: impl Iterator<Item = PathBuf>,
+    applications: Option<&Path>,
+) -> Detection {
+    let (name, cask) = match provider {
+        "claude" => ("claude", "claude-code"),
+        "codex" => ("codex", "codex"),
+        "cursor" => ("cursor-agent", "cursor-agent"),
+        _ => return Detection::default(),
     };
-    Some(Candidate {
-        path: prefix.join(target),
-        version: release.version,
-        origin: "vendor",
-    })
+    let mut scan = Scan {
+        provider,
+        seen: BTreeSet::new(),
+        result: Detection::default(),
+    };
+    for prefix in prefixes {
+        scan.alias(&prefix.join("bin").join(name));
+        scan.versions(
+            &prefix.join("Caskroom").join(cask),
+            if provider == "codex" {
+                "bin/codex"
+            } else {
+                name
+            },
+        );
+    }
+    if let Some(home) = home {
+        if matches!(provider, "claude" | "codex") {
+            // Existence is not proof of authentication. Never open a
+            // credential file or consult Keychain to populate the sheet.
+            scan.result.cli_profile = Some(
+                home.join(format!(".{provider}"))
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_dir() && m.uid() == rustix::process::geteuid().as_raw()),
+            );
+        }
+        for dir in [
+            ".local/bin",
+            "bin",
+            ".npm-global/bin",
+            ".volta/bin",
+            ".bun/bin",
+            ".asdf/shims",
+            ".local/share/mise/shims",
+            "Library/pnpm",
+        ] {
+            scan.alias(&home.join(dir).join(name));
+        }
+        // Both 'agent' and 'cursor-agent' can now be Grok dispatchers.
+        // Inspect the fixed vendor tree even when the links are shadowed.
+        if provider == "cursor" {
+            scan.alias(&home.join(".local/bin/agent"));
+            scan.versions(&home.join(".local/share/cursor-agent/versions"), name);
+        } else if provider == "claude" {
+            scan.versions(&home.join(".local/share/claude/versions"), "");
+        }
+    }
+    if provider == "codex" {
+        for root in home
+            .map(|h| h.join("Applications"))
+            .into_iter()
+            .chain(applications.map(Path::to_path_buf))
+        {
+            for file in [
+                "Codex.app/Contents/Resources/codex/bin/codex",
+                "Codex.app/Contents/Resources/codex",
+                "ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+            ] {
+                scan.alias(&root.join(file));
+            }
+        }
+    }
+    for dir in path.take(MAX_ENTRIES).filter(|dir| safe_path(dir)) {
+        scan.alias(&dir.join(name));
+        if provider == "cursor" {
+            scan.alias(&dir.join("agent"));
+        }
+    }
+    let result = &mut scan.result;
+    result
+        .alternatives
+        .sort_by(|a, b| version::compare(provider, &b.version, &a.version));
+    result.alternatives.truncate(MAX_RESULTS);
+    if !result.alternatives.is_empty() {
+        result.candidate = Some(result.alternatives.remove(0));
+    }
+    scan.result
 }
 
-fn at(prefix: &Path) -> Option<Candidate> {
-    let base = directory(&File::open("/").ok()?, prefix.strip_prefix("/").ok()?)?;
-    let bin = directory(&base, Path::new("bin"))?;
-    let link = readlinkat(&bin, "codex", Vec::new()).ok()?;
-    for release in CODEX {
-        let package = Path::new("Caskroom/codex").join(release.version);
-        let entry = package.join("bin/codex");
-        let path = prefix.join(&entry);
-        if link.as_bytes() != path.as_os_str().as_encoded_bytes()
-            && link.as_bytes() != Path::new("..").join(&entry).as_os_str().as_encoded_bytes()
-        {
-            continue;
+fn safe_path(path: &Path) -> bool {
+    path.is_absolute()
+        && path
+            .components()
+            .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
+        && path
+            .to_str()
+            .is_some_and(|s| s.len() <= 4096 && !s.chars().any(char::is_control))
+        && !["/dev", "/Volumes", "/Network", "/net", "/proc", "/sys"]
+            .iter()
+            .any(|root| path.starts_with(root))
+}
+
+// Follow only the alias itself, never a redirected directory within the
+// package. Normalize relative links before touching their destination.
+fn alias_target(alias: &Path) -> Option<PathBuf> {
+    let mut current = alias.to_owned();
+    for _ in 0..8 {
+        if !safe_path(&current) {
+            return None;
         }
-        let dir = directory(&base, &package)?;
-        inspect(&dir, release)?;
-        return Some(Candidate {
-            path,
-            version: release.version,
-            origin: "homebrew",
-        });
+        let meta = current.symlink_metadata().ok()?;
+        if !meta.is_symlink() {
+            return (meta.is_file() && current.canonicalize().ok()? == current).then_some(current);
+        }
+        let target = current.parent()?.join(fs::read_link(&current).ok()?);
+        current.clear();
+        for part in target.components() {
+            match part {
+                Component::ParentDir => {
+                    if !current.pop() {
+                        return None;
+                    }
+                }
+                Component::CurDir => (),
+                _ => current.push(part.as_os_str()),
+            }
+        }
     }
     None
 }
 
-fn inspect(dir: &File, release: Release) -> Option<()> {
-    for name in release.files().lines() {
-        let file = Path::new(name);
-        let parent = directory(dir, file.parent()?)?;
-        let meta = statat(&parent, file.file_name()?, AtFlags::SYMLINK_NOFOLLOW).ok()?;
-        if FileType::from_raw_mode(meta.st_mode) != FileType::RegularFile
-            || meta.st_size <= 0
-            || (name == "bin/codex"
-                && (meta.st_size as u64 != release.entry_size || meta.st_mode & 0o111 == 0))
-        {
-            return None;
-        }
-    }
-    let manifest = File::from(openat(dir, "codex-package.json", READ, Mode::empty()).ok()?);
-    let mut bytes = Vec::new();
-    manifest.take(1025).read_to_end(&mut bytes).ok()?;
-    (format!("{:x}", Sha256::digest(&bytes)) == release.metadata_sha256).then_some(())
+struct Scan<'a> {
+    provider: &'a str,
+    seen: BTreeSet<PathBuf>,
+    result: Detection,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-    use std::os::unix::fs::{PermissionsExt, symlink};
-    use tempfile::tempdir;
-
-    // Sparse, inert stand-ins reproduce the published layout and descriptor,
-    // not a trusted binary. No global installation or account is inspected.
-    fn package(prefix: &Path, release: Release) -> PathBuf {
-        let root = prefix.join("Caskroom/codex").join(release.version);
-        for name in release.files().lines() {
-            let path = root.join(name);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, b"sample").unwrap();
+impl Scan<'_> {
+    fn versions(&mut self, root: &Path, entry: &str) {
+        if root.canonicalize().as_deref().ok() != Some(root) {
+            return;
         }
-        let entry = root.join("bin/codex");
-        File::create(&entry)
-            .unwrap()
-            .set_len(release.entry_size)
-            .unwrap();
-        fs::set_permissions(&entry, fs::Permissions::from_mode(0o755)).unwrap();
-        let manifest = serde_json::json!({
-            "layoutVersion":1, "version":release.version, "target":"aarch64-apple-darwin",
-            "variant":"codex","entrypoint":"bin/codex","execServer":"bin/codex-exec-server",
-            "resourcesDir":"codex-resources","pathDir":"codex-path"
-        });
-        fs::write(root.join("codex-package.json"), format!("{manifest:#}\n")).unwrap();
-        entry
-    }
-
-    #[test]
-    fn only_the_linked_version_is_offered_and_never_silently_retargeted() {
-        let temp = tempdir().unwrap();
-        let prefix = temp.path().canonicalize().unwrap();
-        let alias = prefix.join("bin/codex");
-        assert!(at(&prefix).is_none());
-        fs::create_dir(prefix.join("bin")).unwrap();
-        let original = package(&prefix, CODEX[0]);
-        let next = package(&prefix, CODEX[1]);
-        assert!(at(&prefix).is_none());
-        symlink(&original, &alias).unwrap();
-        let candidate = at(&prefix).unwrap();
-        assert!(candidate.matches(&original, "0.174.0"));
-        assert!(!candidate.matches(&original, "0.177.4"));
-        assert_eq!(
-            serde_json::to_value(&candidate).unwrap(),
-            serde_json::json!({
-                "origin":"homebrew","version":"0.174.0","path":original,
-            })
-        );
-        fs::remove_file(&alias).unwrap();
-        symlink("../Caskroom/codex/0.177.4/bin/codex", &alias).unwrap();
-        let replacement = at(&prefix).unwrap();
-        assert!(!replacement.matches(&original, "0.174.0"));
-        assert!(replacement.matches(&next, "0.177.4"));
-        fs::write(&next, b"#!/bin/sh").unwrap();
-        assert!(at(&prefix).is_none());
-    }
-
-    #[test]
-    fn altered_metadata_missing_files_and_redirects_do_not_match() {
-        let temp = tempdir().unwrap();
-        let prefix = temp.path().canonicalize().unwrap();
-        let alias = prefix.join("bin/codex");
-        fs::create_dir(prefix.join("bin")).unwrap();
-        let entry = package(&prefix, CODEX[1]);
-        symlink(&entry, &alias).unwrap();
-        let base = entry.parent().unwrap().parent().unwrap();
-        let manifest = base.join("codex-package.json");
-        let descriptor = fs::read(&manifest).unwrap();
-        fs::write(&manifest, b"{}").unwrap();
-        assert!(at(&prefix).is_none());
-        fs::write(&manifest, descriptor).unwrap();
-        let helper = base.join("bin/codex-code-mode-host");
-        fs::remove_file(&helper).unwrap();
-        assert!(at(&prefix).is_none());
-        symlink(&entry, &helper).unwrap();
-        assert!(at(&prefix).is_none());
-        fs::remove_file(&helper).unwrap();
-        fs::write(helper, b"sample").unwrap();
-        let other = prefix.join("other");
-        fs::rename(base, &other).unwrap();
-        symlink(&other, base).unwrap();
-        assert!(at(&prefix).is_none());
-        fs::remove_file(&alias).unwrap();
-        symlink(other.join("bin/codex"), &alias).unwrap();
-        assert!(at(&prefix).is_none());
-    }
-
-    fn sparse(path: &Path, size: u64) {
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        File::create(path).unwrap().set_len(size).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
-    }
-
-    #[test]
-    fn claude_hints_require_a_pinned_active_cask_or_native_alias() {
-        let temp = tempdir().unwrap();
-        let home = temp.path().canonicalize().unwrap();
-        let cask = home.join("Caskroom/claude-code/2.1.332/claude");
-        let user = home.join(".local/share/claude/versions/2.1.332");
-        sparse(&cask, CLAUDE.entry_size);
-        sparse(&user, CLAUDE.entry_size);
-        fs::create_dir(home.join("bin")).unwrap();
-        fs::create_dir(home.join(".local/bin")).unwrap();
-        assert!(claude_cask(&home).is_none() && native(&home, CLAUDE).is_none());
-        symlink(
-            "../Caskroom/claude-code/2.1.332/claude",
-            home.join("bin/claude"),
-        )
-        .unwrap();
-        symlink(&user, home.join(".local/bin/claude")).unwrap();
-        assert!(claude_cask(&home).unwrap().matches(&cask, "2.1.332"));
-        assert!(native(&home, CLAUDE).unwrap().matches(&user, "2.1.332"));
-        fs::write(cask, b"#!/bin/sh").unwrap();
-        fs::remove_file(&user).unwrap();
-        symlink("/dev/null", user).unwrap();
-        assert!(claude_cask(&home).is_none() && native(&home, CLAUDE).is_none());
-    }
-
-    #[test]
-    fn cursor_requires_native_layout_and_ignores_generic_agent_and_grok() {
-        let temp = tempdir().unwrap();
-        let home = temp.path().canonicalize().unwrap();
-        let bin = home.join(".local/bin");
-        let root = home.join(".local/share/cursor-agent/versions/2026.10.01-e373342");
-        let launcher = root.join("cursor-agent");
-        let alias = bin.join("cursor-agent");
-        fs::create_dir_all(&bin).unwrap();
-        sparse(&launcher, LAUNCHER_SIZE);
-        sparse(&root.join("node"), CURSOR.entry_size);
-        sparse(&root.join("cursor-agent-worker-sea"), 161835888);
-        sparse(&root.join("index.js"), 8200126);
-        // Only this synthetic pin recognizes the inert launcher.
-        let fixture = Release {
-            metadata_sha256: "5eebf4d5a9061c19c2ff04fa54c5bab61039354420847de2548a93fea74c458c",
-            ..CURSOR
+        let Ok(entries) = fs::read_dir(root) else {
+            return;
         };
-        symlink(&launcher, bin.join("agent")).unwrap();
-        assert!(native(&home, fixture).is_none());
-        symlink("../share/grok/versions/2.0.0/agent", &alias).unwrap();
-        assert!(native(&home, fixture).is_none());
-        fs::remove_file(&alias).unwrap();
-        symlink(&launcher, &alias).unwrap();
-        assert!(native(&home, CURSOR).is_none());
-        let candidate = native(&home, fixture).unwrap();
-        assert!(candidate.matches(&launcher, CURSOR.version));
-        assert!(!candidate.matches(&launcher, "2.0.0"));
-        assert_eq!(candidate.origin, "vendor");
-        fs::remove_file(root.join("node")).unwrap();
-        symlink(&launcher, root.join("node")).unwrap();
-        assert!(native(&home, fixture).is_none());
-        let redirected = home.join("elsewhere");
-        fs::rename(&root, &redirected).unwrap();
-        fs::remove_file(redirected.join("node")).unwrap();
-        sparse(&redirected.join("node"), CURSOR.entry_size);
-        symlink(redirected, root).unwrap();
-        assert!(native(&home, fixture).is_none());
+        for item in entries.take(MAX_ENTRIES).flatten() {
+            if !item
+                .file_name()
+                .to_str()
+                .is_some_and(|v| version::recognized(self.provider, v))
+            {
+                continue;
+            }
+            let mut file = item.path();
+            if !entry.is_empty() {
+                file.push(entry);
+            }
+            if file.canonicalize().as_deref().ok() == Some(&file) {
+                self.consider(file);
+            }
+        }
+    }
+
+    fn alias(&mut self, alias: &Path) {
+        let Some(file) = alias_target(alias) else {
+            return;
+        };
+        if self.provider == "codex" && file.ends_with("@openai/codex/bin/codex.js") {
+            let root = file.parent().unwrap().parent().unwrap();
+            // Native optional dependency may be nested or hoisted. Never
+            // execute the JS shim or resolve arbitrary package metadata.
+            for dir in [
+                root.join("node_modules/@openai/codex-darwin-arm64"),
+                root.with_file_name("codex-darwin-arm64"),
+                root.to_owned(),
+            ] {
+                let native = dir.join("vendor/aarch64-apple-darwin/bin/codex");
+                if let Ok(path) = native.canonicalize()
+                    && safe_path(&path)
+                {
+                    self.consider(path);
+                    return;
+                }
+            }
+        }
+        if self.provider == "cursor" && !file.ends_with("cursor-agent") {
+            if alias.ends_with("cursor-agent") {
+                self.reject("path", None, "unsupported");
+            }
+            return;
+        }
+        self.consider(file);
+    }
+
+    fn reject(&mut self, origin: &'static str, version: Option<&str>, reason: &'static str) {
+        let rejected = Rejected {
+            origin,
+            version: version.unwrap_or("unknown").to_owned(),
+            reason,
+        };
+        if self.result.rejected.len() < MAX_RESULTS && !self.result.rejected.contains(&rejected) {
+            self.result.rejected.push(rejected);
+        }
+    }
+
+    fn consider(&mut self, path: PathBuf) {
+        if !self.seen.insert(path.clone()) {
+            return;
+        }
+        let origin = if path.starts_with("/opt/homebrew/Caskroom")
+            || path.starts_with("/usr/local/Caskroom")
+        {
+            "homebrew"
+        } else if path.to_str().is_some_and(|s| {
+            s.contains("/.local/share/claude/versions/")
+                || s.contains("/.local/share/cursor-agent/versions/")
+        }) {
+            "vendor"
+        } else if path.to_str().is_some_and(|s| s.contains(".app/Contents/")) {
+            "application"
+        } else {
+            "path"
+        };
+        let Ok(meta) = path.symlink_metadata() else {
+            return;
+        };
+        if !meta.is_file() {
+            return;
+        }
+        if meta.len() == 0 || meta.mode() & 0o111 == 0 {
+            return self.reject(origin, None, "layout");
+        }
+        let Some(version) = Release::hint(self.provider, &path) else {
+            let ver = path
+                .ancestors()
+                .take(3)
+                .filter_map(|part| part.file_name()?.to_str())
+                .find(|v| version::recognized(self.provider, v));
+            return self.reject(origin, ver, if ver.is_some() { "layout" } else { "shim" });
+        };
+        if !version::supported(self.provider, &version) {
+            return self.reject(origin, Some(&version), "too_old");
+        }
+        if pins::valid(self.provider, &path, &version).is_none() {
+            return self.reject(origin, Some(&version), "layout");
+        }
+        self.result.alternatives.push(Candidate {
+            path,
+            version,
+            origin,
+        });
     }
 }
