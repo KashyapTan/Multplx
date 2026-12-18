@@ -175,7 +175,13 @@ fn account_drift_holds_the_queued_turn_until_explicit_resume() {
     let account = &codex(&idle)["account"];
     let adopt = json!({"op":"adopt_provider","provider":"codex","target":main_target(&idle),
         "path":std::env::var("MULTPLX_TEST_CODEX_PEER").unwrap()});
-    h.reject(adopt.clone());
+    let denied = h.reject(adopt.clone());
+    let reason = denied["message"].as_str().unwrap();
+    assert!(
+        reason.contains("original installation and CLI profile"),
+        "{reason}"
+    );
+    assert_eq!(codex(&h.read("snapshot"))["account"], *account);
     lab.mark("preferences-account");
     h.queue("held");
     let blocked = h.until(|s| agent(s, "main")["paused"] == true);
@@ -187,7 +193,7 @@ fn account_drift_holds_the_queued_turn_until_explicit_resume() {
     h.main(json!({"op":"disconnect","provider":"codex","account":account}));
     let mut retry = adopt;
     retry["target"] = main_target(&h.read("snapshot")).clone();
-    h.reject(retry);
+    assert_eq!(h.reject(retry)["message"], reason);
     fs::remove_file(lab.controls.join("preferences-account")).unwrap();
     connect(&mut h);
     let restored = h.until(|s| codex(s)["state"] == "connected");

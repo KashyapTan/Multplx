@@ -358,6 +358,24 @@ impl Host {
             | Command::RefreshUsage { provider, .. } => {
                 let refresh = matches!(req.command, Command::RefreshUsage { .. });
                 self.require_idle(state, provider, refresh)?;
+                // Disconnecting only removes the live binding. The private
+                // recovery probe can never inspect a borrowed CLI session.
+                if matches!(req.command, Command::AdoptProvider { .. })
+                    && provider == "codex"
+                    && state.chats.values().any(|chat| {
+                        chat.agent.provider == *provider
+                            && chat.agent.target.session_id.is_some()
+                            && chat
+                                .account
+                                .as_deref()
+                                .is_some_and(|a| a.starts_with("cli:"))
+                    })
+                {
+                    return Err(Fault(
+                        "blocked",
+                        "Saved Codex CLI sessions need the original installation and CLI profile. Disconnecting cannot enable this update.".into(),
+                    ));
+                }
                 if state
                     .providers
                     .get(provider)
