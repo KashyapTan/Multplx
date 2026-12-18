@@ -545,6 +545,25 @@ fn codex_recovery_accepts_verified_forward_versions_only_with_matching_identity(
     assert!(!eligible(&candidate));
 }
 
+fn probe_exit(new: &Installation, i: usize) -> crate::owner::ExitProof {
+    crate::owner::ExitProof {
+        process: crate::owner::ProcessProof {
+            executable: new.resolved.clone(),
+            launch_id: format!("launch-{i}"),
+            guard_pid: 10,
+            child_pid: 11,
+            group: 11,
+            session: 10,
+            guard_lifetime: "guard".into(),
+            child_lifetime: "child".into(),
+        },
+        output_closed: true,
+        code: Some(0),
+        signal: None,
+        escalated: false,
+    }
+}
+
 #[test]
 fn a_second_upgrade_requires_the_completed_check_for_the_same_idle_thread() {
     let mut old = identity("old");
@@ -566,22 +585,7 @@ fn a_second_upgrade_requires_the_completed_check_for_the_same_idle_thread() {
         .unwrap();
     for i in 0..2 {
         assert!(!state.inspected_on_current("codex", &work[0].target));
-        let exit = crate::owner::ExitProof {
-            process: crate::owner::ProcessProof {
-                executable: new.resolved.clone(),
-                launch_id: format!("launch-{i}"),
-                guard_pid: 10,
-                child_pid: 11,
-                group: 11,
-                session: 10,
-                guard_lifetime: "guard".into(),
-                child_lifetime: "child".into(),
-            },
-            output_closed: true,
-            code: Some(0),
-            signal: None,
-            escalated: false,
-        };
+        let exit = probe_exit(&new, i);
         let r = state.recovery.as_mut().unwrap();
         r.proof = Some(exit.process.clone());
         r.ready = true;
@@ -607,4 +611,55 @@ fn a_second_upgrade_requires_the_completed_check_for_the_same_idle_thread() {
     let target = r.targets[0].clone();
     r.verified[0].output_closed = false;
     assert!(!damaged.inspected_on_current("codex", &target));
+}
+
+#[test]
+fn a_policy_retry_requires_a_clean_exact_first_exit_and_unchanged_work() {
+    let mut old = identity("old");
+    old.version = "0.177.4".into();
+    old.protocol = "app-server-v2".into();
+    let mut new = identity("new");
+    new.version = "0.180.1".into();
+    new.protocol = old.protocol.clone();
+    let mut state = Upgrades::default();
+    observe(&mut state, "codex", Some(old), &[]);
+    let mut work = [agent("codex")];
+    work[0].target.session_id = Some("thread".into());
+    observe(&mut state, "codex", Some(new.clone()), &work);
+    state
+        .reserve("codex", &state.expected("codex"), &work, "check")
+        .unwrap();
+    let exit = probe_exit(&new, 0);
+    let r = state.recovery.as_mut().unwrap();
+    r.proof = Some(exit.process.clone());
+    r.preflight = Some("Policy refused.".into());
+    for fault in 0..8 {
+        let mut invalid = restart(&state);
+        let r = invalid.recovery.as_mut().unwrap();
+        let mut other = exit.clone();
+        match fault {
+            0 => other.code = Some(1),
+            1 => other.signal = Some(9),
+            2 => other.escalated = true,
+            3 => other.output_closed = false,
+            4 => other.process.launch_id = "other".into(),
+            5 => r.ready = true,
+            6 => r.preflight = None,
+            _ => r.verified.push(exit.clone()),
+        }
+        assert!(invalid.preflight_exit(other, &work).is_none());
+        assert!(!invalid.retry_pending());
+        assert!(invalid.hold_required("codex"));
+    }
+    state.preflight_exit(exit, &work).unwrap();
+    let mut after = restart(&state);
+    work[0].target.session_id = Some("other-thread".into());
+    observe(&mut after, "codex", Some(new), &work);
+    assert_eq!(after.components["codex"].phase, Phase::Blocked);
+    assert!(!after.components["codex"].can_rollback("codex"));
+    assert!(
+        after
+            .reserve("codex", &after.expected("codex"), &work, "retry")
+            .is_err()
+    );
 }

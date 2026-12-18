@@ -260,3 +260,61 @@ fn an_earlier_verified_version_requires_an_unused_profile() {
         host.quit();
     }
 }
+
+#[test]
+#[ignore = "requires both build-time pins from host_e2e.sh"]
+fn preflight_policy_retry_needs_a_new_request_and_fresh_consent() {
+    for fixed in [true, false] {
+        let lab = Lab::new();
+        let (mut host, before, mut retry) = prepare(&lab);
+        let accounts = count(&lab, "account/read");
+        let reads = count(&lab, "thread/read");
+        lab.mark("deny-chatgpt");
+        let error = host.reject(retry.clone());
+        assert!(
+            error["message"].as_str().unwrap().contains("retrying"),
+            "{error}"
+        );
+        host.reject(retry.clone());
+        assert_eq!(count(&lab, "account/read"), accounts);
+        assert_eq!(count(&lab, "thread/read"), reads);
+        assert_eq!(count(&lab, "thread/resume"), 0);
+        host.quit();
+        lab.no_children();
+        let mut host = lab.launch();
+        let after = host.read("hello");
+        assert_eq!(
+            agent(&after, "main")["queue"],
+            agent(&before, "main")["queue"]
+        );
+        let row = status(&mut host);
+        assert_eq!(row["can_recover"], true, "{row}");
+        assert_eq!(row["can_rollback"], false);
+        retry["id"] = json!("retry");
+        retry["target"] = main_target(&after).clone();
+        retry["action"]["expected"] = row["expected"].clone();
+        let mut denied = retry.clone();
+        denied["id"] = json!("without-consent");
+        denied["action"]
+            .as_object_mut()
+            .unwrap()
+            .remove("approve_codex_hooks");
+        host.reject(denied);
+        assert_eq!(count(&lab, "account/read"), accounts);
+        if fixed {
+            fs::remove_file(lab.controls.join("deny-chatgpt")).unwrap();
+            host.accept(retry);
+            assert_eq!(status(&mut host)["state"], "current");
+            preserved(&lab, &mut host, &before);
+        } else {
+            host.reject(retry);
+            let row = status(&mut host);
+            assert_eq!(row["can_recover"], false);
+            assert_eq!(row["can_rollback"], false);
+            assert_eq!(count(&lab, "thread/read"), reads);
+            assert_eq!(count(&lab, "thread/resume"), 0);
+        }
+        host.quit();
+        lab.no_children();
+    }
+}

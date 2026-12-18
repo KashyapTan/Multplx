@@ -2,7 +2,7 @@
 //! performs the ID-only inspection and resume. There is no Start control on
 //! this path. A missing callback never authorizes a replacement or retry.
 use super::*;
-use crate::providers::{Event, Execution, Observation};
+use crate::providers::{Error, Event, Execution, Observation};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
@@ -182,6 +182,11 @@ impl Host {
                 .prior_installation(provider)
                 .ok_or(UNSAFE.to_owned())?;
             let binding = (account, prior.sha256.clone());
+            if !approve_codex_hooks && state.upgrades.retry_pending() {
+                return Err("Review managed Codex hooks again before retrying recovery."
+                    .to_owned()
+                    .into());
+            }
             if !approve_codex_hooks && state.hooks_upgrade.as_ref() != Some(&binding) {
                 return Err("Review managed Codex hooks before recovering saved conversations. You can still roll back.".to_owned().into());
             }
@@ -360,6 +365,7 @@ impl Host {
         let mut control = None;
         if self.quitting
             || r.failure.is_some()
+            || (r.preflight.is_some() && !matches!(observation, Observation::Exited(_)))
             || run.target != r.execution()
             || &chat.agent.target != r.target()
             || self.registry.installation(&r.provider).as_ref() != Some(&r.candidate)
@@ -409,11 +415,40 @@ impl Host {
                     r.ready = true;
                     control = Some(Control::Shutdown);
                 }
+                // These typed failures originate exclusively from Codex
+                // configuration or hook admission before account/thread RPCs.
+                // The driver closes stdin and reports its own exit next.
+                Observation::Failure(
+                    e @ (Error::CodexPermissionHook
+                    | Error::CodexHookConsent
+                    | Error::CodexLoginPolicy
+                    | Error::CodexLocalPolicy),
+                ) if r.provider == "codex"
+                    && r.verified.is_empty()
+                    && !r.ready
+                    && r.proof.is_some()
+                    && run.seen_account.is_none() =>
+                {
+                    r.preflight = Some(e.to_string());
+                }
                 Observation::Exited(exit) => {
                     self.runs.remove(id);
                     let provider = r.provider.clone();
+                    let preflight = r.preflight.clone();
                     if self.can_upgrade(&next, &provider).is_err() {
                         return self.fail_upgrade(UNSAFE.into());
+                    }
+                    if let Some(failure) = preflight {
+                        let Some(message) = next.upgrades.preflight_exit(exit, &next.inventory())
+                        else {
+                            return self.fail_upgrade(format!("{failure} {DISCONNECTED}"));
+                        };
+                        next.hooks_upgrade = None;
+                        let op = next.operations.get_mut(&request).ok_or(UNSAFE.to_owned())?;
+                        op.failed = Some(message);
+                        op.completed = true;
+                        self.store.commit(next)?;
+                        return Ok(());
                     }
                     let done = match next.upgrades.verified_exit(exit) {
                         Ok(done) => done,

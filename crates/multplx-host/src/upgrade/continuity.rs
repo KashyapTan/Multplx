@@ -68,6 +68,42 @@ pub(crate) struct Recovery {
     pub proof: Option<ProcessProof>,
     pub ready: bool,
     pub failure: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preflight: Option<String>,
+}
+
+/// Only an explicit second recovery may use this receipt. The candidate
+/// already ran, so no automatic rollback or profile replacement is safe.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub(super) struct PolicyRetry {
+    candidate: Installation,
+    binding: String,
+    exit: ExitProof,
+    pub(super) reason: String,
+}
+
+impl PolicyRetry {
+    fn binding(agents: &[Agent]) -> String {
+        // A clean restart rotates the writer lease. can_upgrade rechecks
+        // that lease, workspace, private account, prior exits and policy.
+        let mut saved: Vec<_> = affected("codex", agents).cloned().collect();
+        for agent in &mut saved {
+            agent.target.owner_id.clear();
+            agent.target.epoch = 0;
+        }
+        digest(saved)
+    }
+
+    pub(super) fn matches(&self, c: &Component, agents: &[Agent]) -> bool {
+        c.observed.as_ref() == Some(&self.candidate)
+            && self.binding == Self::binding(agents)
+            && self.exit.process.executable == self.candidate.resolved
+            && !self.exit.process.launch_id.is_empty()
+            && self.exit.output_closed
+            && !self.exit.escalated
+            && self.exit.code == Some(0)
+            && self.exit.signal.is_none()
+    }
 }
 
 impl Recovery {
@@ -155,6 +191,7 @@ impl Upgrades {
             proof: None,
             ready: false,
             failure: None,
+            preflight: None,
         });
         self.fence_recovery();
         Ok(())
@@ -181,6 +218,44 @@ impl Upgrades {
             r.failure.get_or_insert(error);
         }
         self.fence_recovery();
+    }
+    pub(crate) fn retry_pending(&self) -> bool {
+        self.components
+            .get("codex")
+            .is_some_and(|c| c.policy_retry.is_some())
+    }
+
+    pub(crate) fn preflight_exit(&mut self, exit: ExitProof, agents: &[Agent]) -> Option<String> {
+        let r = self.recovery.as_ref()?;
+        if self.bundle_block().is_some()
+            || r.provider != "codex"
+            || r.failure.is_some()
+            || r.ready
+            || !r.verified.is_empty()
+            || r.proof.as_ref() != Some(&exit.process)
+            || self.retry_pending()
+        {
+            return None;
+        }
+        let retry = PolicyRetry {
+            candidate: r.candidate.clone(),
+            binding: PolicyRetry::binding(agents),
+            exit,
+            reason: format!(
+                "{} Resolve the policy issue before retrying recovery once. Messages stay paused.",
+                r.preflight.as_ref()?
+            ),
+        };
+        let c = self.components.get_mut("codex")?;
+        if c.binding != binding("codex", agents) || !c.resume || !retry.matches(c, agents) {
+            return None;
+        }
+        let reason = retry.reason.clone();
+        c.policy_retry = Some(retry);
+        c.phase = Phase::Deferred;
+        c.reason = Some(reason.clone());
+        self.recovery = None;
+        Some(reason)
     }
     pub(crate) fn verified_exit(&mut self, exit: ExitProof) -> Result<bool, String> {
         if self.bundle_block().is_some() {

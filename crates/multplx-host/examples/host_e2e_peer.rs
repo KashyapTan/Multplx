@@ -226,6 +226,9 @@ impl Peer {
             {
                 json!({"requirements":{"allowedSandboxModes":["read-only","workspace-write"]}})
             }
+            "configRequirements/read" if self.controls.join("deny-chatgpt").exists() => {
+                json!({"requirements":{"allowedLoginMethods":["apiKey"]}})
+            }
             "configRequirements/read" => json!({"requirements":null}),
             "account/read" if self.controls.join("hold-account-read").exists() => return,
             "account/read" if self.controls.join("signed-out").exists() => {
