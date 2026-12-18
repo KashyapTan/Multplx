@@ -89,6 +89,7 @@ fn exact_prior_exit_required_before_switch_even_after_image_disappears() {
     record.inspect(newer.observe(), |_| None, &[]);
     assert_eq!(record.components["runtime"].phase, Phase::Blocked);
     let stale = UpdateAction::Recover {
+        approve_codex_hooks: false,
         component: "app".into(),
         expected: record.expected("app"),
     };
@@ -106,6 +107,7 @@ fn exact_prior_exit_required_before_switch_even_after_image_disappears() {
     record.inspect(newer.observe(), |_| None, &[]);
     assert!(record.apply(&stale, &[]).is_err());
     let approve = UpdateAction::Recover {
+        approve_codex_hooks: false,
         component: "runtime".into(),
         expected: record.expected("runtime"),
     };

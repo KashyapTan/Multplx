@@ -461,6 +461,7 @@ impl Upgrades {
             UpdateAction::Recover {
                 component,
                 expected,
+                ..
             } => (component, expected, false),
             _ => return Err(STALE.into()),
         };

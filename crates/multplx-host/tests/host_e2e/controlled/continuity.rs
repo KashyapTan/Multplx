@@ -45,7 +45,7 @@ fn prepare(lab: &Lab) -> (Host, Value, Value) {
     assert_eq!(entry["candidate"], "0.177.4", "{entry}");
     assert_eq!(entry["can_recover"], true, "{entry}");
     assert_eq!(entry["can_rollback"], true, "{entry}");
-    let request = json!({"op":"update","id":"recover-pair","target":main_target(&before),"action":{"kind":"recover","component":"codex","expected":entry["expected"]}});
+    let request = json!({"op":"update","id":"recover-pair","target":main_target(&before),"action":{"kind":"recover","component":"codex","expected":entry["expected"],"approve_codex_hooks":true}});
     (host, before, request)
 }
 
@@ -108,6 +108,19 @@ fn verify_saved_session_without_a_model_turn() {
 fn rollback_before_recovery_never_loads_a_thread() {
     let lab = Lab::new();
     let (mut host, before, mut request) = prepare(&lab);
+    request["action"]
+        .as_object_mut()
+        .unwrap()
+        .remove("approve_codex_hooks");
+    let mut unapproved = request.clone();
+    unapproved["id"] = json!("without-hook-consent");
+    assert!(
+        host.reject(unapproved)
+            .to_string()
+            .contains("Review managed Codex hooks")
+    );
+    assert_eq!(status(&mut host)["can_rollback"], true);
+    assert_eq!(count(&lab, "thread/resume"), 0);
     request["action"]["kind"] = json!("rollback");
     host.accept(request);
     assert_eq!(status(&mut host)["version"], "0.174.0");

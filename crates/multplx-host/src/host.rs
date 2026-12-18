@@ -646,8 +646,9 @@ impl Host {
                     UpdateAction::Recover {
                         component,
                         expected,
+                        approve_codex_hooks,
                     } if next.upgrades.requires_resume(component) => {
-                        return self.start_upgrade(req, component, expected);
+                        return self.start_upgrade(req, component, expected, *approve_codex_hooks);
                     }
                     _ => message = next.upgrades.apply(action, &agents)?,
                 }

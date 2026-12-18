@@ -155,6 +155,7 @@ impl Host {
         req: &Request,
         provider: &str,
         expected: &str,
+        approve_codex_hooks: bool,
     ) -> Result<Reply, Fault> {
         let mut state = self.store.state().clone();
         if self.runs.values().any(|r| r.provider == provider)
@@ -164,6 +165,28 @@ impl Host {
             return Err(UNSAFE.to_owned().into());
         }
         self.can_upgrade(&state, provider)?;
+        if provider == "codex" {
+            // can_upgrade establishes a single private account across all
+            // saved threads. Bind this recovery notice to that owner and
+            // prior package only, before journaling or launching anything.
+            let account = state
+                .chats
+                .values()
+                .find(|chat| {
+                    chat.agent.provider == provider && chat.agent.target.session_id.is_some()
+                })
+                .and_then(|chat| chat.account.clone())
+                .ok_or(UNSAFE.to_owned())?;
+            let prior = state
+                .upgrades
+                .prior_installation(provider)
+                .ok_or(UNSAFE.to_owned())?;
+            let binding = (account, prior.sha256.clone());
+            if !approve_codex_hooks && state.hooks_upgrade.as_ref() != Some(&binding) {
+                return Err("Review managed Codex hooks before recovering saved conversations. You can still roll back.".to_owned().into());
+            }
+            state.hooks_upgrade = Some(binding);
+        }
         state
             .upgrades
             .reserve(provider, expected, &state.inventory(), &req.id)?;

@@ -435,9 +435,20 @@ pub enum SettingsAction {
 pub enum UpdateAction {
     Status,
     Recheck,
-    Defer { component: String, expected: String },
-    Recover { component: String, expected: String },
-    Rollback { component: String, expected: String },
+    Defer {
+        component: String,
+        expected: String,
+    },
+    Recover {
+        component: String,
+        expected: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        approve_codex_hooks: bool,
+    },
+    Rollback {
+        component: String,
+        expected: String,
+    },
 }
 
 impl SettingsAction {
@@ -1184,6 +1195,15 @@ impl Request {
                 if target.task_id != "main" {
                     return Err("updates require the main conversation".into());
                 }
+                if let UpdateAction::Recover {
+                    component,
+                    approve_codex_hooks: true,
+                    ..
+                } = action
+                    && component != "codex"
+                {
+                    return Err("hook consent requires Codex recovery".into());
+                }
                 if let UpdateAction::Defer {
                     component,
                     expected,
@@ -1191,6 +1211,7 @@ impl Request {
                 | UpdateAction::Recover {
                     component,
                     expected,
+                    ..
                 }
                 | UpdateAction::Rollback {
                     component,

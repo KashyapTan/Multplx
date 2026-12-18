@@ -320,6 +320,10 @@ fn settings_require_main_and_validate_paths_and_digest() {
 #[test]
 fn update_is_scoped_to_known_components() {
     let mut input = request("update");
+    input["action"] = json!({"kind":"recover","component":"codex","expected":"snapshot-01","approve_codex_hooks":true});
+    decode(input.clone()).unwrap();
+    input["action"]["component"] = json!("runtime");
+    assert!(decode(input.clone()).is_err());
     for kind in ["defer", "recover", "rollback"] {
         input["action"] = json!({"kind":kind,"component":"runtime"});
         assert!(decode(input.clone()).is_err());

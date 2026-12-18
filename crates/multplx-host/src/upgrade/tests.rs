@@ -68,6 +68,7 @@ fn provider_updates_preserve_pending_work_and_exclude_only_the_changed_provider(
         assert!(!observe(&mut s, id, Some(replacement.clone()), &work));
         assert_eq!(s.components[id].phase, Phase::Deferred);
         let recover = UpdateAction::Recover {
+            approve_codex_hooks: false,
             component: id.into(),
             expected: s.expected(id),
         };
@@ -77,6 +78,7 @@ fn provider_updates_preserve_pending_work_and_exclude_only_the_changed_provider(
         assert!(
             s.apply(
                 &UpdateAction::Recover {
+                    approve_codex_hooks: false,
                     component: id.into(),
                     expected: version
                 },
@@ -125,6 +127,7 @@ fn any_unverified_effect_or_session_prevents_takeover() {
                 }
             );
             let update = UpdateAction::Recover {
+                approve_codex_hooks: false,
                 component: id.into(),
                 expected: state.expected(id),
             };
@@ -165,6 +168,7 @@ fn changed_binary_digest_origin_path_and_protocol_invalidate_confirmations() {
             state
                 .apply(
                     &UpdateAction::Recover {
+                        approve_codex_hooks: false,
                         component: id.into(),
                         expected: prior
                     },
@@ -230,6 +234,7 @@ fn settled_turn_does_not_release_queued_work_during_recovery() {
         state
             .apply(
                 &UpdateAction::Recover {
+                    approve_codex_hooks: false,
                     component: "codex".into(),
                     expected: old
                 },
@@ -274,6 +279,7 @@ fn saved_sessions_require_qualified_pairs_and_a_dedicated_no_turn_probe() {
             state
                 .apply(
                     &UpdateAction::Recover {
+                        approve_codex_hooks: false,
                         component: provider.into(),
                         expected: expected.clone()
                     },
@@ -426,6 +432,7 @@ fn cursor_private_checkpoint_binds_the_original_scope_and_effective_settings() {
         state
             .apply(
                 &UpdateAction::Recover {
+                    approve_codex_hooks: false,
                     component: "cursor".into(),
                     expected: expected.clone()
                 },
