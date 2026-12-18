@@ -373,7 +373,7 @@ impl Host {
                 {
                     return Err(Fault(
                         "blocked",
-                        "Saved Codex CLI sessions need the original installation and CLI profile. Disconnecting cannot enable this update.".into(),
+                        "Saved Codex CLI sessions need the original Multplx copy and CLI profile. You can update the external CLI separately. Disconnecting cannot replace the Multplx copy.".into(),
                     ));
                 }
                 if state

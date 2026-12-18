@@ -178,7 +178,7 @@ fn account_drift_holds_the_queued_turn_until_explicit_resume() {
     let denied = h.reject(adopt.clone());
     let reason = denied["message"].as_str().unwrap();
     assert!(
-        reason.contains("original installation and CLI profile"),
+        reason.contains("original Multplx copy and CLI profile"),
         "{reason}"
     );
     assert_eq!(codex(&h.read("snapshot"))["account"], *account);
@@ -233,6 +233,38 @@ fn backend_mode_is_verified_and_not_silently_switched() {
     h.reject(json!({"op":"refresh_usage","target":main_target(&before),"provider":"codex","account":codex(&before)["account"]}));
     assert_eq!(lab.events().len(), events);
     h.quit();
+    no_auth_changes(&lab);
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn external_cli_upgrade_does_not_replace_the_private_copy() {
+    let lab = Lab::new();
+    let source = lab.controls.join("external-codex");
+    fs::copy(std::env::var("MULTPLX_TEST_CODEX_PEER").unwrap(), &source).unwrap();
+    let mut host = lab.launch();
+    host.read("hello");
+    host.main(json!({"op":"adopt_provider","provider":"codex","path":source}));
+    connect(&mut host);
+    host.select_model();
+    host.queue("first");
+    let before = host.idle();
+    host.quit();
+    fs::copy(std::env::var("MULTPLX_TEST_CODEX_NEXT").unwrap(), &source).unwrap();
+    let mut host = lab.launch();
+    let after = host.read("hello");
+    assert_eq!(codex(&after)["state"], "connected");
+    assert_eq!(codex(&after)["version"], "0.174.0");
+    assert_eq!(codex(&after)["account"], codex(&before)["account"]);
+    host.queue("second");
+    let resumed = host.idle();
+    assert_eq!(
+        main_target(&resumed)["session_id"],
+        main_target(&before)["session_id"]
+    );
+    assert_eq!(lab.inputs(), ["first", "second"]);
+    host.quit();
     no_auth_changes(&lab);
     lab.no_children();
 }
