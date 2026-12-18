@@ -21,9 +21,9 @@ private func candidate(_ version: String = "0.174.0", prefix: String = "/opt/hom
         #expect(prompt.detail.contains("verify") && prompt.detail.contains("Plan limits and charges apply"))
         #expect(!prompt.detail.contains("/opt/"))
         #if arch(arm64)
-        #expect(prompt.choices.map(\.consent) == [.detected, .download, .choose, .cancel])
+        #expect(prompt.choices.map(\.consent) == [.detected, .download, .cancel])
         #expect(prompt.choice(for: .alertSecondButtonReturn) == .download)
-        #expect(prompt.choice(for: .alertThirdButtonReturn) == .choose)
+        #expect(prompt.choice(for: .alertThirdButtonReturn) == .cancel)
         #expect(prompt.choice(for: .init(rawValue: 1003)) == .cancel)
         #expect(prompt.detail.contains("176 MB"))
         #endif
@@ -111,11 +111,15 @@ private func candidate(_ version: String = "0.174.0", prefix: String = "/opt/hom
             #expect(prompt.lookupFailed == (field != "valid"))
             #expect(!prompt.detail.contains("untrusted"))
             #expect(prompt.choices.contains { $0.consent == .detected } == (field == "valid"))
-            #expect(prompt.choices.contains { $0.consent == .choose })
+            #expect(!prompt.choices.contains { $0.consent == .choose })
             return .existing(URL(fileURLWithPath: "/fixture/codex"))
         }, open: { _ in Issue.record("Unexpected browser"); return false })
         connections.bind(host: host)
-        connections.connect(.codex)
+        try await waitForSettings { connections.setup.phase == .package }
+        let setup = connections.setup
+        #expect(setup.menuOptions.contains { $0.action == .use(.choose) })
+        #expect(setup.primary?.action != .use(.choose))
+        connections.select(.use(.choose), from: setup)
         try await waitForSettings { connections.active == nil }
         #expect(await peer.changes == ["adopt_provider", "connect"])
         let calls = await peer.adoptions
@@ -294,6 +298,8 @@ private func candidate(_ version: String = "0.174.0", prefix: String = "/opt/hom
     #expect(empty.primary?.title == "Download and Connect")
     #endif
     #expect(empty.offers(.check) && empty.offers(.use(.choose)))
+    #expect(empty.usesOptionsMenu && empty.menuOptions.contains { $0.action == .use(.choose) })
+    #expect(empty.rescan?.title == "Check again" && !empty.menuOptions.contains { $0.action == .check })
     #expect(await peer.detections == 1)
     await peer.setCandidate(candidate("0.179.0"))
     await peer.setScan(alternatives: [], rejected: [], profile: true)
@@ -307,4 +313,19 @@ private func candidate(_ version: String = "0.174.0", prefix: String = "/opt/hom
     #expect(await peer.detections == 2)
     #expect(await peer.adoptions.isEmpty)
     #expect(await peer.changes.isEmpty)
+}
+
+@Test func providerDiscoveryLegacyPromptNeverOffersAnImplicitFileChooser() {
+    for failure in [false, true] {
+        let prompt = ProviderPrompt(provider: .codex, acquire: true, update: false,
+                                    candidate: nil, lookupFailed: failure)
+        #if arch(arm64)
+        #expect(prompt.choices.map(\.consent) == [.download, .cancel])
+        #expect(prompt.choice(for: .alertFirstButtonReturn) == .download)
+        #else
+        #expect(prompt.choices.map(\.consent) == [.cancel])
+        #endif
+        #expect(prompt.choice(for: .alertSecondButtonReturn) == .cancel)
+        #expect(prompt.choice(for: .alertThirdButtonReturn) == .cancel)
+    }
 }

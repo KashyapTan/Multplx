@@ -67,8 +67,7 @@ It verifies the package and checks the provider features, account, model and [ag
 Verifying a local Cursor Agent installation can require downloading the matching release from Cursor.
 
 If you install a CLI while setup is open, choose **Check again** to rescan this Mac.
-Look under **More options** if the action is hidden.
-You can also select a package yourself with **Choose Existing…** or the chooser for your sign-in method.
+To select a package yourself, open **More options** and choose **Choose Existing…** or the chooser for your sign-in method.
 Select `bin/codex` from an extracted Codex package, the native Claude executable or `cursor-agent` from its dated release folder.
 For Codex 0.174.0, 0.177.4 and 0.179.0 you can also select the official Apple silicon package archive directly.
 For a standalone Claude executable, Multplx can confirm the version after you select it and the app verifies its signature.

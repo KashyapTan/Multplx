@@ -58,7 +58,9 @@ struct ProviderSetup: Equatable {
     private(set) var cancel: Option?
     private(set) var working = false
     private var offersCLI = false
-    var usesOptionsMenu: Bool { (offersCLI || harness != .codex) && !alternatives.isEmpty }
+    var menuOptions: [Option] { alternatives.filter { $0.action != .check } }
+    var rescan: Option? { alternatives.first { $0.action == .check } }
+    var usesOptionsMenu: Bool { !menuOptions.isEmpty }
 
     func offers(_ action: Action) -> Bool {
         primary?.action == action || cancel?.action == action || alternatives.contains { $0.action == action }
@@ -300,13 +302,11 @@ struct ProviderSetup: Equatable {
         if harness == .cursor, choice != .download {
             detail += " Checking a new release may download about 170 MB from Cursor."
         }
-        if choice != .choose {
-            if offersCLI && provider.canUsePrivate {
-                alternatives.append(Option("Choose for CLI profile…", .useCLI(.choose)))
-            }
-            alternatives.append(Option(offersCLI && provider.canUsePrivate ? "Choose for private sign-in…" : "Choose Existing…",
-                                       provider.canUsePrivate ? .use(.choose) : .useCLI(.choose)))
+        if offersCLI && provider.canUsePrivate {
+            alternatives.append(Option("Choose for CLI profile…", .useCLI(.choose)))
         }
+        alternatives.append(Option(offersCLI && provider.canUsePrivate ? "Choose for private sign-in…" : "Choose Existing…",
+                                   provider.canUsePrivate ? .use(.choose) : .useCLI(.choose)))
         alternatives.append(Option("Check again", .check))
     }
 
@@ -324,13 +324,15 @@ struct ProviderSetup: Equatable {
         case .cursor:
             detail = "Cursor Agent checks this workspace’s private sign-in. If it’s missing or expires, Cursor opens your browser. You’ll choose whether to allow plan charges after sign-in."
         }
+        // A manual file selection is available only from More options,
+        // even if this architecture cannot download a provider.
+        guard choice != .choose else { return }
         let signIn = switch choice {
         case .download: "Download and Connect"
-        case .choose: "Choose Existing…"
         default: harness == .cursor ? "Continue with Cursor" : "Sign in to " + name
         }
         if offersCLI && (!preferPrivate || !provider.canUsePrivate) {
-            primary = Option(choice == .choose ? "Choose \(name)…" : "Continue with " + name, .useCLI(choice))
+            primary = Option("Continue with " + name, .useCLI(choice))
             if provider.canUsePrivate { alternatives = [Option("Use a separate account", .use(choice))] }
         } else if offersCLI {
             let alternate = "Check \(name) CLI profile"

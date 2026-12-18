@@ -143,6 +143,9 @@ import Testing
         #expect(setup.detail.contains(ProviderDownload.version(for: harness)))
         #endif
         #expect(setup.offers(.use(.choose)) && setup.offers(.check))
+        #expect(setup.usesOptionsMenu && setup.menuOptions.contains { $0.action == .use(.choose) })
+        #expect(setup.rescan?.title == "Check again")
+        #expect(!setup.menuOptions.contains { $0.action == .check })
         #expect(setup.diagnostics.contains { $0.contains(harness.minimumRelease) })
         #expect(!setup.diagnostics.joined().contains("secret"))
         let package = try ProviderDownload.package(for: harness)

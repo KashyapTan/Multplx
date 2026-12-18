@@ -162,7 +162,6 @@ struct ProviderPrompt {
             #if arch(arm64)
             result.append(("Download and Connect", .download))
             #endif
-            result.append(("Choose Existing…", .choose))
         } else {
             result.append(("Connect", .connect))
         }
@@ -187,12 +186,10 @@ struct ProviderPrompt {
             if option.consent == .cancel { button.keyEquivalent = "\u{1b}" }
         }
         let response = await alert.beginSheetModal(for: window)
-        let choice = choice(for: response)
-        guard choice == .choose else { return choice }
-        return await Self.pickPackage()
+        return choice(for: response)
     }
 
-    @MainActor static func pickPackage(_ provider: ChatHarness = .codex) async -> Consent {
+    @MainActor static func pickPackage(_ provider: ChatHarness) async -> Consent {
         guard let window = NSApp.keyWindow else { return .cancel }
         let panel = NSOpenPanel()
         panel.title = "Choose " + provider.displayName

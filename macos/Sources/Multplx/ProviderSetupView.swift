@@ -88,19 +88,23 @@ struct ProviderSetupControls: View {
             if context != .settings {
                 ProviderSetupPrimary(connections: connections, setup: setup)
             }
-            if setup.usesOptionsMenu {
-                Menu("More options") {
-                    ForEach(setup.alternatives, id: \.title) { option in
-                        Button(option.title) { connections.select(option.action, from: setup) }
-                            .accessibilityIdentifier(alternativeID(option.action))
+            if setup.usesOptionsMenu || setup.rescan != nil {
+                HStack(spacing: 16) {
+                    if setup.usesOptionsMenu {
+                        Menu("More options") {
+                            ForEach(setup.menuOptions, id: \.title) { option in
+                                Button(option.title) { connections.select(option.action, from: setup) }
+                                    .accessibilityIdentifier(alternativeID(option.action))
+                            }
+                        }
+                        .menuStyle(.borderlessButton).fixedSize()
+                        .accessibilityIdentifier("provider-more-options")
                     }
-                }
-                .menuStyle(.borderlessButton).fixedSize()
-                .accessibilityIdentifier("provider-more-options")
-            } else if !setup.alternatives.isEmpty {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 16) { alternatives(setup) }.fixedSize(horizontal: true, vertical: false)
-                    VStack(alignment: .leading, spacing: 9) { alternatives(setup) }
+                    if let rescan = setup.rescan {
+                        Button(rescan.title) { connections.select(rescan.action, from: setup) }
+                            .buttonStyle(.link)
+                            .accessibilityIdentifier("provider-check-again")
+                    }
                 }
             }
             if let cancel = setup.cancel {
@@ -129,14 +133,6 @@ struct ProviderSetupControls: View {
         default: "provider-private-sign-in"
         }
     }
-
-    private func alternatives(_ setup: ProviderSetup) -> some View {
-        ForEach(setup.alternatives, id: \.title) { option in
-            Button(option.title) { connections.select(option.action, from: setup) }
-                .buttonStyle(.link)
-                .accessibilityIdentifier(alternativeID(option.action))
-        }
-    }
 }
 
 struct ProviderSetupPrimary: View {
@@ -158,7 +154,6 @@ struct ProviderSetupPrimary: View {
         if action == .approvePlan { return "provider-cursor-plan-on" }
         if action == .check { return "provider-check-again" }
         if action == .open { return "provider-open-login" }
-        if action == .use(.choose), setup.harness == .codex { return "provider-choose-existing" }
         return settings ? "models-provider-" + setup.harness.rawValue : "chat-connect"
     }
 }
