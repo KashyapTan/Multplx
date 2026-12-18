@@ -1,9 +1,7 @@
-//! Cursor Agent 2026.10.01 ACP. The vendored node and entrypoint are pinned
+//! Date-stamped Cursor Agent ACP. The vendored node and entrypoint are pinned
 //! as one package. No shell, global profile, SDK key or user PATH is used.
 use super::*;
 use std::{collections::BTreeSet, path::Path};
-
-pub(super) const RELEASE: &str = "2026.10.01-e373342";
 
 // This release checks for LOGIN during ACP startup. A previously saved API
 // key can cause the CLI to clear authentication, even before initialize.
@@ -27,7 +25,7 @@ pub(crate) fn check_cli_launch(config: &Config) -> Result<(), Error> {
     {
         return Err(Error::Unsupported);
     }
-    if config.version != RELEASE {
+    if !crate::providers::version::cursor_agent(&config.version) {
         if config.cursor_mcp.is_some() {
             return Err(Error::Policy);
         }

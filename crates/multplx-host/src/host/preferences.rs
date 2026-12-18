@@ -308,12 +308,9 @@ impl State {
             && p.efforts == account.efforts
             && account.check_usage().is_ok()
             && self.require_plan(&p.id).is_ok()
-            && matches!(
-                (p.id.as_str(), p.version.as_deref()),
-                ("codex", Some("0.174.0" | "0.177.4"))
-                    | ("claude", Some("2.1.332"))
-                    | ("cursor", Some("2026.10.01-e373342"))
-            )
+            && p.version
+                .as_deref()
+                .is_some_and(|v| crate::providers::version::supported(&p.id, v))
     }
 
     fn role_support(&self, p: &ProviderInfo) -> bool {

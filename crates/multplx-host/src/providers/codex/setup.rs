@@ -16,7 +16,7 @@ pub(super) fn profile_home(c: &Config) -> &std::path::Path {
 
 pub(super) fn validate(c: &Config) -> Result<()> {
     if c.provider != "codex"
-        || !matches!(c.version.as_str(), "0.174.0" | "0.177.4")
+        || !crate::providers::version::supported("codex", &c.version)
         || c.bridge.is_some()
     {
         return Err(Error::Unsupported);

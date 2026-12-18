@@ -170,7 +170,9 @@ fn fail_closed_on_updates_billing_and_account_changes() {
         a.env(),
         [("CLAUDE_CONFIG_DIR".into(), "/home/example".into())]
     );
-    c.version = "2.1.333".into();
+    c.version = "2.1.352".into();
+    assert!(new(&c).is_ok());
+    c.version = "2.1.bad".into();
     assert!(matches!(new(&c), Err(Error::Unsupported)));
     c = config();
     c.resume = Some("latest".into());

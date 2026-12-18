@@ -112,9 +112,9 @@ fn event(e: Event) -> Output {
 }
 
 pub fn new(config: &Config) -> Result<Adapter, Error> {
-    // Changes to the binary require requalification of the lifecycle wire contract.
+    // The initialization and stream must report this verified build.
     if config.provider != "claude"
-        || config.version != "2.1.332"
+        || !super::version::supported("claude", &config.version)
         || config.bridge.is_some()
         || config.logout
         || !config.mcp_servers.is_empty()
