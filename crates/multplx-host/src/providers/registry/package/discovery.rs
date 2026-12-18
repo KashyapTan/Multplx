@@ -157,9 +157,11 @@ fn discover(
         }
     }
     let result = &mut scan.result;
-    result
-        .alternatives
-        .sort_by(|a, b| version::compare(provider, &b.version, &a.version));
+    result.alternatives.sort_by(|a, b| {
+        (a.version == "unversioned")
+            .cmp(&(b.version == "unversioned"))
+            .then_with(|| version::compare(provider, &b.version, &a.version))
+    });
     result.alternatives.truncate(MAX_RESULTS);
     if !result.alternatives.is_empty() {
         result.candidate = Some(result.alternatives.remove(0));
@@ -318,6 +320,14 @@ impl Scan<'_> {
                 .find(|v| version::recognized(self.provider, v));
             return self.reject(origin, ver, if ver.is_some() { "layout" } else { "shim" });
         };
+        if self.provider == "claude" && version == "unversioned" {
+            self.result.alternatives.push(Candidate {
+                path,
+                version,
+                origin: "path",
+            });
+            return;
+        }
         if !version::supported(self.provider, &version) {
             return self.reject(origin, Some(&version), "too_old");
         }

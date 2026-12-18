@@ -286,3 +286,31 @@ fn verify_discovery_report_installations() {
         assert_eq!(choices.candidate.unwrap().version, version);
     }
 }
+
+#[test]
+fn unversioned_claude_requires_native_metadata_and_ranks_after_identified_candidates() {
+    let temp = tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let binary = home.join("bin/claude");
+    sparse(&binary, 1);
+    let id = b"<string>com.anthropic.claude-code</string>";
+    let mut header = vec![
+        0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0, 0, 1, 0, 0, 0, 0, 2, 0, 0, 0,
+    ];
+    for bytes in [id.as_slice(), header.as_slice()] {
+        fs::write(&binary, bytes).unwrap();
+        assert!(local(&home, "claude").candidate.is_none());
+    }
+    header.extend_from_slice(id);
+    fs::write(&binary, &header).unwrap();
+    let found = local(&home, "claude");
+    assert!(found.matches(&binary, "unversioned"));
+    assert_eq!(found.candidate.unwrap().origin, "path");
+    let known = home.join(".local/share/claude/versions/2.1.352");
+    sparse(&known, 1024);
+    let choices = local(&home, "claude");
+    assert_eq!(choices.candidate.unwrap().path, known);
+    assert_eq!(choices.alternatives[0].path, binary);
+    fs::write(&binary, b"#!/bin/sh").unwrap();
+    assert!(!local(&home, "claude").matches(&binary, "unversioned"));
+}

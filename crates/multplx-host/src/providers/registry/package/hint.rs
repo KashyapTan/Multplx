@@ -9,6 +9,24 @@ fn regular(path: &Path, executable: bool) -> Option<()> {
     ((1..=LIMIT).contains(&meta.len()) && (!executable || meta.mode() & 0o111 != 0)).then_some(())
 }
 
+// A standalone Claude binary can be installed without a versioned
+// directory. Recognize the arm64 Mach-O executable and its embedded
+// bundle identifier without invoking codesign or running the candidate.
+// Neither is trusted until the staged signature and version checks.
+fn standalone_claude(path: &Path) -> Option<String> {
+    let mut header = Vec::new();
+    checked_file(path)
+        .ok()?
+        .take(64 * 1024)
+        .read_to_end(&mut header)
+        .ok()?;
+    let identifier = b"<string>com.anthropic.claude-code</string>";
+    (header.starts_with(&[0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01])
+        && header.get(12..16) == Some(&[2, 0, 0, 0])
+        && header.windows(identifier.len()).any(|s| s == identifier))
+    .then(|| "unversioned".into())
+}
+
 impl Release {
     pub(in crate::providers::registry) fn hint(id: &str, source: &Path) -> Option<String> {
         regular(source, true)?;
@@ -33,7 +51,13 @@ impl Release {
                 }
                 json["version"].as_str()?.to_owned()
             }
-            "claude" if name == "claude" => dir.file_name()?.to_str()?.to_owned(),
+            "claude" if name == "claude" => {
+                let parent = dir.file_name()?.to_str()?;
+                if !version::recognized("claude", parent) {
+                    return standalone_claude(source);
+                }
+                parent.to_owned()
+            }
             "claude" if dir.ends_with("versions") => name.to_owned(),
             "cursor" if name == "cursor-agent" => {
                 regular(&dir.join("node"), true)?;
