@@ -1,13 +1,37 @@
 import Foundation
 
+extension ChatHarness {
+    var minimumRelease: String {
+        switch self {
+        case .codex: "0.174.0"
+        case .claude: "2.1.332"
+        case .cursor: "2026.10.01"
+        }
+    }
+
+    var packageName: String {
+        switch self {
+        case .codex: "Codex"
+        case .claude: "Claude Code"
+        case .cursor: "Grok Build (Cursor)"
+        }
+    }
+}
+
 extension NativeProviderInfo {
     var needsPackage: Bool { state == "missing" || (state == "failed" && version == nil) }
+    var canReplaceFailedPackage: Bool { state == "failed" && version != nil && account == nil }
+    func reviewingPackage(_ recovery: ProviderConnections.Recovery?) -> Bool {
+        needsPackage || (canReplaceFailedPackage && recovery?.replacing == version)
+    }
 }
 
 /// An action belongs to the workspace, package and login the user saw.
 /// No provider credentials or authorization URLs enter the presentation.
 struct ProviderSetup: Equatable {
     enum Action: Equatable {
+        case changePackage, keepPackage
+        case review(ProviderCandidate)
         case use(ProviderPrompt.Consent)
         case useCLI(ProviderPrompt.Consent)
         case open, cancel, check, approvePlan, verifyAccount
@@ -26,6 +50,8 @@ struct ProviderSetup: Equatable {
     private(set) var phase: Phase = .checking
     private(set) var title = "Checking Codex…"
     private(set) var detail = ""
+    private(set) var diagnostics: [String] = []
+    private(set) var detectedVersion: String?
     private(set) var primary: Option?
     private(set) var alternatives: [Option] = []
     private(set) var cancel: Option?
@@ -35,20 +61,21 @@ struct ProviderSetup: Equatable {
         primary?.action == action || cancel?.action == action || alternatives.contains { $0.action == action }
     }
 
-    static let privateGuidance = "Private sign-in uses this app’s current and future AGENTS.md preferences for the orchestrator and workers across projects."
-    private static let terms = "Use your ChatGPT account. Plan limits and charges apply. " + privateGuidance
+    private static let hookNotice = "Managed Codex hooks can run local commands for all agents, see prompts and tool activity, and change or block actions."
+    static let privateGuidance = "Private sign-in uses this app’s current and future AGENTS.md for the orchestrator and workers across projects. " + hookNotice
+    private static let terms = "Plan limits and charges apply. " + privateGuidance
     private static let cliTerms = """
-    Using your CLI profile lets the orchestrator and workers across projects follow your current and future Codex AGENTS.md. Private sign-in uses a separate app-only file. Edit it in Settings → User Preferences.
+    Reuse your CLI profile’s active ChatGPT sign-in and workspace. Organization policies, plan limits and charges apply. Codex can refresh your login and save chats in Codex history. Multplx shows only its own chats.
 
-    Requires a personal ChatGPT workspace. Codex can refresh your sign-in and save new chats in Codex history. Multplx shows only its own chats. Plan limits and charges apply.
+    Your CLI profile gives the orchestrator and workers across projects your current and future personal AGENTS.md. Private sign-in uses an app-only AGENTS.md in Settings → User Preferences.
+
+    Managed Codex hooks and, for the CLI profile, trusted personal command hooks can run local commands for all agents, see prompts and tool activity, and change or block actions.
     """
-    private static let installation = "Multplx verifies Codex and keeps a private copy for this workspace."
-    private static let download = "Codex \(ProviderDownload.version) from OpenAI on GitHub (171 MB)."
 
     init(target: NativeTarget?, provider: NativeProviderInfo?, discovery: ProviderConnections.Discovery,
          browser: ProviderConnections.Browser?, active: Bool, interrupted: Bool, cancelling: Bool,
          notice: String?, hostError: String?, attemptedSource: ProviderSignIn?,
-         harness: ChatHarness = .codex, blocked: Bool = false) {
+         harness: ChatHarness = .codex, blocked: Bool = false, recovery: ProviderConnections.Recovery? = nil) {
         self.harness = harness
         title = "Checking " + harness.displayName + "…"
         self.target = target
@@ -56,7 +83,7 @@ struct ProviderSetup: Equatable {
         version = provider?.version
         request = provider?.connectID
         reviewedAccount = provider?.account
-        guard target != nil, let provider else {
+        guard let target, let provider else {
             if let hostError {
                 phase = .unavailable
                 title = "Workspace unavailable"
@@ -76,8 +103,32 @@ struct ProviderSetup: Equatable {
             primary = Option("Verify", .verifyAccount)
             return
         }
+        if !active, provider.reviewingPackage(recovery) {
+            let issue = notice ?? (provider.state == "failed" ? provider.reason : nil)
+            configurePackage(provider, notice: issue, recovery: recovery ?? .init(target: target))
+            return
+        }
+        defer {
+            if !active, phase == .account, provider.canReplaceFailedPackage {
+                alternatives.append(Option("Try another version…", .changePackage))
+            }
+        }
+        let failures = recovery?.accounts ?? [:]
+        if !active, !failures.isEmpty || provider.state == "failed" {
+            let build = provider.version.map { " " + $0 } ?? ""
+            for source in [ProviderSignIn.cli, .workspace] {
+                if let reason = failures[source] {
+                    let method = source == .cli ? "CLI profile" : "Private sign-in"
+                    let prefix = "\(harness.packageName)\(build) · \(method)"
+                    let headline = notice ?? attemptedSource.flatMap { failures[$0] } ?? provider.reason
+                    diagnostics.append(reason == headline ? prefix : prefix + " — " + reason)
+                }
+            }
+            if diagnostics.isEmpty { diagnostics.append(harness.packageName + build) }
+        }
         if harness != .codex {
-            configureVendor(provider, active: active, cancelling: cancelling, notice: notice, attemptedSource: attemptedSource)
+            let issue = active ? notice : notice ?? attemptedSource.flatMap { failures[$0] }
+            configureVendor(provider, active: active, cancelling: cancelling, notice: issue, attemptedSource: attemptedSource)
             return
         }
         if active {
@@ -92,58 +143,17 @@ struct ProviderSetup: Equatable {
             }
             return
         }
-        if provider.needsPackage {
-            guard discovery != .checking else {
-                title = "Looking for Codex on this Mac…"
-                working = true
-                return
-            }
-            phase = .package
-            detail = Self.installation + " " + Self.terms
-            switch discovery {
-            case .detected(let copy):
-                title = notice ?? "Codex \(copy.version) detected"
-                if provider.canUseCLI {
-                    primary = Option("Use Codex CLI profile", .useCLI(.detected))
-                    detail = Self.installation + "\n\n" + Self.cliTerms
-                    alternatives.append(Option("Use a private sign-in", .use(.detected)))
-                } else {
-                    primary = Option("Use detected Codex \(copy.version)", .use(.detected))
-                }
-            case .missing: title = notice ?? "Choose Codex for this workspace"
-            case .failed:
-                title = notice ?? "Couldn’t check for a local copy"
-                primary = Option("Retry detection", .check)
-            case .checking: break
-            }
-            #if arch(arm64)
-            if primary == nil {
-                if provider.canUseCLI {
-                    primary = Option("Download for private sign-in", .use(.download))
-                    detail = Self.download + " " + Self.installation + "\n\n" + Self.cliTerms
-                    alternatives.append(Option("Download for CLI profile", .useCLI(.download)))
-                } else {
-                    primary = Option("Download and Connect", .use(.download))
-                    detail = Self.download + " " + detail
-                }
-            } else {
-                alternatives.append(Option("Download \(ProviderDownload.version) and Connect (171 MB)", .use(.download)))
-            }
-            #endif
-            let choose = Option("Choose Existing…", .use(.choose))
-            if primary == nil { primary = choose } else { alternatives.append(choose) }
-            return
-        }
         let account = ProviderAccount(provider)
         if account.status == .connected {
             phase = .ready
-            title = "Codex connected"
-            detail = account.display
+            title = provider.approvalWarning == nil ? "Codex connected" : "Codex signed in · Limited"
+            detail = [account.display, provider.approvalWarning].compactMap { $0 }.joined(separator: "\n")
         } else if ["signed_out", "installed", "failed"].contains(provider.state) {
             phase = .account
-            let retry = interrupted || provider.state == "failed"
+            let retry = interrupted || provider.state == "failed" || !failures.isEmpty
             let installed = provider.version.map { "Codex \($0) in this workspace" } ?? "Codex is installed"
-            title = notice ?? (retry ? provider.reason : nil) ?? (provider.state == "signed_out" ? "Signed out of Codex" : installed)
+            let reason = attemptedSource.flatMap { failures[$0] } ?? provider.reason
+            title = notice ?? (retry ? reason : nil) ?? (provider.state == "signed_out" ? "Signed out of Codex" : installed)
             detail = "Check your account and models. " + Self.terms
             primary = Option(retry ? "Start again" : "Connect Codex", .use(.connect))
             if attemptedSource == .cli && retry && !provider.canUseCLI {
@@ -154,7 +164,6 @@ struct ProviderSetup: Equatable {
                 let check = Option("Use Codex CLI profile", .useCLI(.connect))
                 detail = Self.cliTerms
                 if retry {
-                    detail = "A private sign-in keeps your CLI profile separate.\n\n" + Self.cliTerms
                     if attemptedSource != .workspace { primary = privateLogin }
                     alternatives = [check]
                 } else {
@@ -172,7 +181,7 @@ struct ProviderSetup: Equatable {
 
     private mutating func configureVendor(_ provider: NativeProviderInfo, active: Bool, cancelling: Bool,
                                           notice: String?, attemptedSource: ProviderSignIn?) {
-        let name = harness == .claude ? "Claude Code" : "Cursor Agent"
+        let name = harness.packageName
         guard provider.supportsSetup, !["unavailable", "changed"].contains(provider.state) else {
             phase = .unavailable
             title = name + " unavailable"
@@ -203,66 +212,132 @@ struct ProviderSetup: Equatable {
             detail = account.display
             return
         }
-        guard provider.needsPackage || ["installed", "signed_out", "failed"].contains(provider.state) else {
+        guard ["installed", "signed_out", "failed"].contains(provider.state) else {
             phase = .unavailable
             title = provider.state == "connecting" ? "Sign-in in progress" : name + " unavailable"
             detail = notice ?? account.detail ?? "Check the connection again."
             primary = Option("Check again", .check)
             return
         }
-        var choice = ProviderPrompt.Consent.connect
-        var lines: [String] = []
-        if provider.needsPackage {
-            let build = harness == .claude ? ProviderCandidate.claudeVersion : ProviderCandidate.cursorVersion
-            let size = harness == .claude ? "384 MB" : "619 MB"
-            switch discovery {
-            case .checking:
-                working = true
-                title = "Looking for " + name + " on this Mac…"
-                return
-            case .detected(let candidate):
-                title = notice ?? "\(name) \(candidate.version) detected"
-                choice = .detected
-            case .missing, .failed:
-                title = notice ?? (discovery == .failed ? "Couldn’t check for a local copy" : "Choose \(name) \(build)")
-                choice = .choose
+        phase = .account
+        title = notice ?? provider.reason ?? "\(name) in this workspace"
+        configureSignIn(provider, choice: .connect, preferPrivate: attemptedSource == .cli && provider.state == "failed")
+    }
+
+    private mutating func configurePackage(_ provider: NativeProviderInfo, notice: String?,
+                                           recovery: ProviderConnections.Recovery) {
+        let name = harness.packageName
+        guard discovery != .checking else {
+            title = "Looking for " + name + " on this Mac…"
+            working = true
+            return
+        }
+        phase = .package
+        let scan = discovery.scan
+        let selected = recovery.selection(in: scan)
+        diagnostics = (scan?.rejected ?? []).map { $0.explanation(for: harness) }
+        for copy in scan?.copies ?? [] {
+            if let failure = recovery.rejected[copy] {
+                diagnostics.append(copy.label + " — " + failure)
             }
-            phase = .package
-            let package = choice == .choose ? "\(name) \(build)" : "the package"
-            lines.append("Multplx verifies \(package) and stores a private copy (\(size)).")
+        }
+        let choice: ProviderPrompt.Consent
+        let download = ProviderDownload.version(for: harness)
+        let size = harness == .codex ? "176 MB" : (harness == .claude ? "333 MB" : "170 MB")
+        let publisher = harness == .codex ? "OpenAI on GitHub" : (harness == .claude ? "Anthropic" : "Cursor")
+        if let selected {
+            detectedVersion = selected.build
+            title = selected.build.map { "\(name) \($0) detected" } ?? "\(name) detected · Version checked on connection"
+            choice = .detected
         } else {
-            phase = .account
-            title = notice ?? provider.reason ?? "\(name) in this workspace"
+            title = discovery == .failed ? "Couldn’t check for a local copy" : "Choose \(name) for this workspace"
+            #if arch(arm64)
+            choice = .download
+            #else
+            choice = .choose
+            #endif
         }
-        if harness == .cursor {
-            lines.append("Cursor reuses this workspace’s private sign-in. On first use or if it expires, Cursor may open your browser. You’ll choose whether to allow plan charges after sign-in.")
-            primary = Option(choice == .choose ? "Choose Cursor Agent…" : "Connect Cursor Agent", .use(choice))
+        if let notice, !recovery.rejected.values.contains(notice) {
+            diagnostics.insert(notice, at: 0)
+        }
+        let preferPrivate = scan?.cliProfile == false || (scan?.cliProfile == nil && selected == nil)
+        configureSignIn(provider, choice: choice, preferPrivate: preferPrivate, selected: selected)
+        let installation: String
+        if let installed = recovery.replacing {
+            installation = "Connecting replaces \(name) \(installed) in this workspace. Saved sessions or active work can prevent replacement."
+            alternatives.append(Option("Keep \(installed)", .keepPackage))
         } else {
-            let terms = "Personal Pro, Max or Ultra required. Keep extra usage off. Claude checks before each turn."
-            if lines.isEmpty { lines.append(terms) } else { lines[0] += " " + terms }
+            installation = "Multplx verifies \(name) and keeps a private copy for this workspace."
         }
-        if provider.canUseCLI {
-            lines.append("The CLI can refresh your login and save chats in Claude history. Multplx shows only its own chats.")
-            primary = Option(choice == .choose ? "Choose Claude Code…" : "Use Claude CLI profile", .useCLI(choice))
+        let origin = choice == .download ? "\(download) from \(publisher) (\(size)). " : ""
+        let profile = provider.canUseCLI && scan?.cliProfile == true ? " CLI profile found." : ""
+        detail = origin + installation + profile + "\n\n" + detail
+        let copies = scan?.copies ?? []
+        for (index, copy) in copies.enumerated() where copy != selected {
+            let duplicate = copies.contains { $0 != copy && $0.label == copy.label }
+            let label = duplicate ? "\(copy.label) (\(index + 1))" : copy.label
+            alternatives.append(Option("Review " + label, .review(copy)))
         }
-        if provider.canUsePrivate && harness == .claude {
-            lines.append("Private sign-in keeps history separate and may open your browser.")
-            let option = Option(choice == .choose ? "Choose for private sign-in…" : "Use a private sign-in", .use(choice))
-            if let existing = primary {
-                if attemptedSource == .cli && provider.state == "failed" {
-                    primary = option
-                    alternatives.append(existing)
-                } else {
-                    alternatives.append(option)
-                }
-            } else { primary = option }
+        #if arch(arm64)
+        if selected != nil {
+            if provider.canUsePrivate {
+                alternatives.append(Option("Download \(download) for private sign-in (\(size))", .use(.download)))
+            } else if provider.canUseCLI {
+                alternatives.append(Option("Download \(download) for CLI profile (\(size))", .useCLI(.download)))
+            }
         }
-        if choice == .detected {
-            alternatives.append(Option(provider.canUseCLI ? "Choose another CLI…" : "Choose Existing…",
-                                       provider.canUseCLI ? .useCLI(.choose) : .use(.choose)))
-        } else if choice == .choose {
+        #endif
+        if harness == .cursor, choice != .download {
+            detail += " Checking a new release may download about 170 MB from Cursor."
+        }
+        if choice != .choose {
+            if provider.canUseCLI && provider.canUsePrivate {
+                alternatives.append(Option("Choose for CLI profile…", .useCLI(.choose)))
+            }
+            alternatives.append(Option(provider.canUseCLI && provider.canUsePrivate ? "Choose for private sign-in…" : "Choose Existing…",
+                                       provider.canUsePrivate ? .use(.choose) : .useCLI(.choose)))
+        }
+        if discovery == .failed || !diagnostics.isEmpty || harness != .codex {
             alternatives.append(Option("Check again", .check))
         }
-        detail = lines.joined(separator: "\n\n")
+    }
+
+    private mutating func configureSignIn(_ provider: NativeProviderInfo, choice: ProviderPrompt.Consent,
+                                          preferPrivate: Bool, selected: ProviderCandidate? = nil) {
+        let name = harness.displayName
+        switch harness {
+        case .codex:
+            detail = provider.canUseCLI ? Self.cliTerms : Self.terms
+        case .cursor:
+            detail = "Cursor Agent reuses this workspace’s private sign-in. On first use or if it expires, Cursor may open your browser. You’ll choose whether to allow plan charges after sign-in."
+        case .claude:
+            detail = ProviderAccount.claudeTerms
+            if provider.canUseCLI {
+                detail += "\n\nReuse your Claude CLI sign-in. Claude can refresh your login and save chats in Claude history. Multplx shows only its own chats."
+            }
+            if provider.canUsePrivate { detail += " Private sign-in keeps history separate and may open your browser." }
+        }
+        var options: [Option] = []
+        if provider.canUseCLI {
+            let label = switch choice {
+            case .download: "Download for CLI profile"
+            case .choose: "Choose for CLI profile…"
+            default: "Use \(name) CLI profile"
+            }
+            options.append(Option(label, .useCLI(choice)))
+        }
+        if provider.canUsePrivate {
+            let label = switch choice {
+            case .download: provider.canUseCLI ? "Download for private sign-in" : "Download and Connect"
+            case .choose: "Choose Existing…"
+            case .detected where harness == .codex && !provider.canUseCLI:
+                "Use detected Codex " + (selected?.version ?? "")
+            default: harness == .cursor ? "Connect Cursor Agent" : "Use a private sign-in"
+            }
+            options.append(Option(label, .use(choice)))
+        }
+        if preferPrivate { options.reverse() }
+        primary = options.first
+        alternatives = Array(options.dropFirst())
     }
 }

@@ -111,7 +111,7 @@ import Testing
     let original = connections.setup
     #if arch(arm64)
     #expect(original.primary?.title == "Download and Connect")
-    #expect(original.detail.contains("171 MB") && original.detail.contains("charges apply"))
+    #expect(original.detail.contains("176 MB") && original.detail.contains("charges apply"))
     #endif
     await peer.revise()
     await host.refresh()
@@ -121,4 +121,72 @@ import Testing
     #expect(connections.active == nil)
     #expect(await peer.detections == 2)
     #expect(await peer.changes.isEmpty)
+}
+
+@MainActor @Test func providerSetupDownloadsOnlyVerifiedPublisherPackagesWhenMissing() async throws {
+    let target = NativeTarget(homeID: "root", ownerID: "owner", epoch: 1, conversationID: "main", taskID: "main",
+                              attemptID: "attempt", generation: 1, revision: 1, executionID: "exec", sessionID: nil, turnID: nil)
+    for harness in [ChatHarness.claude, .cursor] {
+        let provider = NativeProviderInfo(id: harness.rawValue, state: "missing", supportsCLILogin: harness == .claude,
+                                          supportsPrivateLogin: true)
+        let scan = ProviderScan(candidate: nil, rejected: [
+            .init(origin: "vendor", version: harness == .claude ? "2.1.330" : "2026.09.26-abc", reason: "too_old"),
+            .init(origin: "path", version: "secret", reason: "shim")
+        ], cliProfile: false)
+        let setup = ProviderSetup(target: target, provider: provider, discovery: .complete(scan), browser: nil,
+                                  active: false, interrupted: false, cancelling: false, notice: nil, hostError: nil,
+                                  attemptedSource: nil, harness: harness)
+        #if arch(arm64)
+        #expect(setup.primary?.action == .use(.download))
+        #expect(setup.offers(.useCLI(.download)) == (harness == .claude))
+        #expect(setup.detail.contains(ProviderDownload.version(for: harness)))
+        #endif
+        #expect(setup.offers(.use(.choose)) && setup.offers(.check))
+        #expect(setup.diagnostics.contains { $0.contains(harness.minimumRelease) })
+        #expect(!setup.diagnostics.joined().contains("secret"))
+        let package = try ProviderDownload.package(for: harness)
+        #expect(package.url.scheme == "https")
+        #expect(package.digest.count == 64)
+        if harness == .claude {
+            #expect(package.url.host == "downloads.claude.ai" && package.size == 332_306_800)
+        } else {
+            #expect(package.url.host == "downloads.cursor.com" && package.size == 169_836_000)
+            #expect(setup.title.contains("Grok Build") && setup.detail.contains("Cursor Agent"))
+        }
+    }
+}
+
+@Test func providerSetupAdmitsNewVersionShapesWithoutTrustingArbitraryPaths() {
+    for build in ["2.1.352", "2.2.0", "3.0.0-rc.1+arm"] {
+        let path = "/fixture/.local/share/claude/versions/" + build
+        #expect(ProviderCandidate(origin: "vendor", path: path, version: build).matches(.claude))
+    }
+    for build in ["2026.12.15-99da7c2", "2027.01.03-abc-def"] {
+        let path = "/opt/homebrew/Caskroom/cursor-agent/" + build + "/cursor-agent"
+        #expect(ProviderCandidate(origin: "homebrew", path: path, version: build).matches(.cursor))
+    }
+    let standalone = ProviderCandidate(origin: "path", path: "/fixture/bin/claude", version: "unversioned")
+    #expect(standalone.matches(.claude) && !standalone.matches(.codex) && standalone.build == nil)
+    #expect(!ProviderCandidate(origin: "vendor", path: "/fixture/bin/claude", version: "unversioned").matches(.claude))
+    let codex = "/Applications/Codex.app/Contents/Resources/codex/bin/codex"
+    #expect(ProviderCandidate(origin: "application", path: codex, version: "0.180.0").matches(.codex))
+    #expect(!ProviderCandidate(origin: "path", path: "/fixture/bin/grok", version: "2.1.0").matches(.cursor))
+    #expect(!ProviderCandidate(origin: "path", path: "/fixture/bin/codex", version: "0.180.0\n").matches(.codex))
+    #expect(ProviderDownload.canUpdate("0.177.4") && !ProviderDownload.canUpdate("0.180.0"))
+    let account = "te…@ex… · Acme… · team · Managed hooks"
+    #expect(ProviderAccount.maskedLabel(account)?.hasSuffix(" · Managed hooks") == true)
+    #expect(ProviderAccount.maskedLabel(account + " · secret") == nil)
+}
+
+@Test func providerSetupManualApprovalRestrictionIsSeparateFromLoginAndAccountLabel() throws {
+    let info = try JSONDecoder().decode(NativeProviderInfo.self, from: Data("""
+    {"id":"codex","state":"connected","account":"binding","version":"0.179.0","models":["base"],
+     "account_display":"te…@ex… · Acme… · team","manual_approvals_unavailable":true}
+    """.utf8))
+    #expect(ProviderAccount(info).status == .connected)
+    #expect(info.approvalWarning?.contains("MCP servers") == true)
+    #expect(info.approvalWarning?.contains("PermissionRequest") == true)
+    var regular = info
+    regular.manualApprovalsUnavailable = false
+    #expect(regular.approvalWarning == nil)
 }

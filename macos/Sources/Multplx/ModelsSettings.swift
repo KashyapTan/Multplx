@@ -62,7 +62,7 @@ struct ModelsPane: View {
             HStack {
                 Text("Models").font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button { Task { await refresh() } } label: {
+                Button { Task { await refresh(rescan: true) } } label: {
                     AstraLabel(refreshing ? "Checking…" : "Check again", icon: "rotate-cw")
                 }
                 .disabled(refreshing)
@@ -167,7 +167,9 @@ struct ModelsPane: View {
         let source: String? = if identified, let method = info?.accountSource {
             method == .cli ? provider.displayName + " CLI profile" : method.label
         } else { nil }
-        let statusParts: [String?] = [status.label, source, identified ? account.display : nil,
+        let setup = connections.setup(for: provider)
+        let summary = info?.approvalWarning != nil ? "Signed in · Limited" : setup.detectedVersion.map { "Detected " + $0 } ?? status.label
+        let statusParts: [String?] = [summary, source, identified ? account.display : nil,
                                       details ? "Expanded" : "Collapsed"]
         let spokenStatus = statusParts.compactMap { $0 }.joined(separator: " · ")
         let pending = connections.active == provider || connections.pendingSignOut?.provider == provider
@@ -185,8 +187,8 @@ struct ModelsPane: View {
                         AstraIcon(details ? "chevron-down" : "chevron-right", size: 14)
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
-                                Text(provider.displayName).font(.system(size: 14, weight: .medium))
-                                AstraLabel(status.label, icon: status.icon).foregroundStyle(AstraStyle.muted)
+                                Text(provider == .cursor ? provider.packageName : provider.displayName).font(.system(size: 14, weight: .medium))
+                                AstraLabel(summary, icon: info?.approvalWarning == nil ? status.icon : "triangle-alert").foregroundStyle(AstraStyle.muted)
                             }
                             if identified {
                                 if let source { Text(verbatim: source).foregroundStyle(AstraStyle.muted) }
@@ -202,7 +204,7 @@ struct ModelsPane: View {
                 .accessibilityValue(spokenStatus)
                 .accessibilityIdentifier("models-details-\(provider.rawValue)")
                 if guided {
-                    ProviderSetupPrimary(connections: connections, setup: connections.setup(for: provider), settings: true)
+                    ProviderSetupPrimary(connections: connections, setup: setup, settings: true)
                 } else if info?.supportsSetup == true, !identified, !pending, status != .unavailable {
                     Button("Set up…") { expanded.insert(provider) }
                         .disabled(!canConnect)
@@ -216,6 +218,10 @@ struct ModelsPane: View {
             } else if let reason, details || important {
                 Text(verbatim: reason).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     .foregroundStyle(AstraStyle.muted).padding(.leading, 22)
+            }
+            if let warning = info?.approvalWarning {
+                Text(verbatim: warning).fixedSize(horizontal: false, vertical: true).padding(.leading, 22)
+                    .accessibilityIdentifier("models-approval-warning")
             }
             if status == .connected && provider == .codex {
                 if let issue = connections.usageMessage(provider) {
@@ -249,9 +255,9 @@ struct ModelsPane: View {
                             .accessibilityLabel(review.disconnect ? "Disconnect \(provider.displayName) from Multplx" : "Sign Out of Codex")
                             .accessibilityIdentifier(review.disconnect ? "models-disconnect-" + provider.rawValue : "models-sign-out-codex")
                     }
-                    if provider == .codex, account.version == "0.174.0", [.installed, .signedOut, .connected].contains(status) {
+                    if provider == .codex, ProviderDownload.canUpdate(account.version), [.installed, .signedOut, .connected].contains(status) {
                         if status == .connected && info?.accountSource == .cli {
-                            Text("Disconnect from Multplx before updating Codex.")
+                            Text("Updates are unavailable with saved CLI chats. If you have no saved CLI chats, disconnect before updating.")
                         } else {
                             Button("Update Codex…") { connections.updateCodex() }
                                 .disabled(!canConnect)
@@ -288,11 +294,11 @@ struct ModelsPane: View {
         }
     }
 
-    private func refresh() async {
+    private func refresh(rescan: Bool = false) async {
         guard !refreshing else { return }
         refreshing = true
         defer { refreshing = false }
-        await connections.refresh()
+        await connections.refresh(rescan: rescan)
         error = nil
         do {
             guard let target = host.snapshot?.main?.target else { throw host.problem ?? NativeHostError.disconnected }

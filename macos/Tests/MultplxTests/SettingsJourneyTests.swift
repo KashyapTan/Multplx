@@ -54,6 +54,14 @@ actor SettingsPeer: NativeHostTransport {
     func onDetection(_ action: @escaping @MainActor @Sendable () -> Void) { onDetect = action }
 
     private var candidate: [String: String]?
+    private var alternatives: [[String: String]] = []
+    private var rejected: [[String: String]] = []
+    private var profileHint: Bool?
+    func setScan(alternatives: [[String: String]], rejected: [[String: String]], profile: Bool) {
+        self.alternatives = alternatives
+        self.rejected = rejected
+        profileHint = profile
+    }
     private var adoption = "saved"
     private(set) var detections = 0
     private(set) var adoptions: [(path: String, expected: String?)] = []
@@ -129,18 +137,25 @@ actor SettingsPeer: NativeHostTransport {
             if cliSupport {
                 #expect(authSource == "cli" || authSource == "private")
                 #expect(body["inherit_personal_instructions"] as? Bool == true)
+                #expect(body["approve_codex_hooks"] as? Bool == true)
+                #expect(body["approve_codex_workspace"] as? Bool == (authSource == "cli" ? true : nil))
             } else {
                 #expect(authSource == nil)
                 #expect(body["inherit_personal_instructions"] == nil)
+                #expect(body["approve_codex_hooks"] == nil && body["approve_codex_workspace"] == nil)
             }
             connectSources.append(authSource ?? "legacy")
+            if authSource == "private", cliMode == "policy" {
+                return try reply("error", ["code": "invalid_state", "message": "Managed hooks require permission."])
+            }
+            if authSource == "cli", cliMode == "rejected" {
+                return try reply("error", ["code": "invalid_state", "message": "A personal ChatGPT workspace is required."])
+            }
             state = loginURL == nil ? "connected" : "connecting"
             if cliMode == "wrong-account" { binding = "replacement" }
             if authSource == "cli" {
                 switch cliMode {
                 case "failed": state = "failed"
-                case "rejected":
-                    return try reply("error", ["code": "invalid_state", "message": "A personal ChatGPT workspace is required."])
                 case "wrong-source": authSource = "private"
                 case "unexpected-browser": break
                 default: state = "connected"
@@ -189,7 +204,8 @@ actor SettingsPeer: NativeHostTransport {
             let expected = body["expected_version"] as? String
             adoptions.append((path, expected))
             if let expected {
-                #expect(path == candidate?["path"] && expected == candidate?["version"])
+                let eligible = [candidate].compactMap { $0 } + alternatives
+                #expect(eligible.contains { path == $0["path"] && expected == $0["version"] })
                 if adoption == "changed" {
                     return try reply("error", ["code": "invalid_state", "message": "The detected installation changed."])
                 }
@@ -232,9 +248,17 @@ actor SettingsPeer: NativeHostTransport {
             if action["kind"] as? String == "detect_provider" {
                 #expect(action["provider"] as? String == "codex")
                 detections += 1
+                if detections == 1 && adoption == "busy" {
+                    return try reply("error", ["code": "busy", "message": "Other reads pending."])
+                }
                 await onDetect?()
                 #expect(!Task.isCancelled)
-                let value: [String: Any] = ["candidate": candidate as Any? ?? NSNull()]
+                var value: [String: Any] = ["candidate": candidate as Any? ?? NSNull()]
+                if let profileHint {
+                    value["cli_profile"] = profileHint
+                    value["alternatives"] = alternatives
+                    value["rejected"] = rejected
+                }
                 return try reply("settings", ["value": value])
             }
             if action["kind"] as? String == "models" { return try reply("settings", ["value": defaults]) }

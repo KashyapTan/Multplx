@@ -1,10 +1,10 @@
 import AppKit
 
 /// A passive hint from the workspace host. Only adoption can verify a package.
-struct ProviderCandidate: Decodable, Equatable, Sendable {
+struct ProviderCandidate: Decodable, Hashable, Sendable {
     let origin, path, version: String
 
-    @MainActor static func detect(_ harness: ChatHarness, host: NativeHostStore, target: NativeTarget) async throws -> Self? {
+    @MainActor static func detect(_ harness: ChatHarness, host: NativeHostStore, target: NativeTarget) async throws -> ProviderScan {
         struct Lookup: Encodable, Sendable {
             struct Action: Encodable, Sendable {
                 let kind = "detect_provider"
@@ -14,14 +14,24 @@ struct ProviderCandidate: Decodable, Equatable, Sendable {
             let action: Action
         }
         struct Reply: Decodable, Sendable {
-            struct Result: Decodable, Sendable { let candidate: ProviderCandidate? }
-            let value: Result
+            let value: ProviderScan
         }
-        let reply: Reply = try await host.request("settings", Lookup(target: target, action: .init(provider: harness.rawValue)))
-        guard let candidate = reply.value.candidate else { return nil }
+        let lookup = Lookup(target: target, action: .init(provider: harness.rawValue))
+        let reply: Reply
+        do {
+            reply = try await host.request("settings", lookup)
+        } catch let error as NativeHostError where error.code == "busy" {
+            // This passive read can race other settings reads on first launch.
+            // Never replay adoption, login or another mutation.
+            try await Task.sleep(for: .milliseconds(250))
+            reply = try await host.request("settings", lookup)
+        }
         // Do not offer an arbitrary path, origin or version from an incompatible host.
-        guard candidate.matches(harness) else { throw NativeHostError.invalidFrame }
-        return candidate
+        let candidates = reply.value.copies
+        let eligible = candidates.filter { $0.matches(harness) }
+        guard !eligible.isEmpty || candidates.isEmpty else { throw NativeHostError.invalidFrame }
+        return ProviderScan(candidate: eligible.first, alternatives: Array(eligible.dropFirst()),
+                            rejected: reply.value.rejected, cliProfile: reply.value.cliProfile)
     }
 
     func matches(_ harness: ChatHarness) -> Bool {
@@ -34,19 +44,77 @@ struct ProviderCandidate: Decodable, Equatable, Sendable {
             let suffix = "/.local/share/" + file
             return origin == "vendor" && path.count > suffix.count && path.hasSuffix(suffix)
         }
+        if version == "unversioned" {
+            return harness == .claude && origin == "path" && path.hasSuffix("/claude")
+        }
+        guard Self.valid(version, for: harness) else { return false }
+        if origin == "path" || origin == "application" {
+            switch harness {
+            case .codex: return path.hasSuffix("/bin/codex")
+            case .claude: return path.hasSuffix("/\(version)/claude") || path.hasSuffix("/versions/\(version)")
+            case .cursor: return path.hasSuffix("/\(version)/cursor-agent")
+            }
+        }
         switch harness {
         case .codex:
-            return ["0.174.0", ProviderDownload.version].contains(version) && packaged("codex/\(version)/bin/codex")
+            return packaged("codex/\(version)/bin/codex")
         case .claude:
-            return version == Self.claudeVersion &&
-                (packaged("claude-code/\(version)/claude") || vendor("claude/versions/\(version)"))
+            return packaged("claude-code/\(version)/claude") || vendor("claude/versions/\(version)")
         case .cursor:
-            return version == Self.cursorVersion && vendor("cursor-agent/versions/\(version)/cursor-agent")
+            return packaged("cursor-agent/\(version)/cursor-agent") ||
+                vendor("cursor-agent/versions/\(version)/cursor-agent")
         }
     }
 
-    static let claudeVersion = "2.1.332"
-    static let cursorVersion = "2026.10.01-e373342"
+    // Only check the wire format. The host owns compatibility, provenance and ordering.
+    static func valid(_ version: String, for harness: ChatHarness) -> Bool {
+        guard version.utf8.count <= 96 else { return false }
+        let pattern = harness == .cursor
+            ? #"^[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[a-zA-Z0-9-]{1,64}$"#
+            : #"^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?(\+[a-zA-Z0-9.-]+)?$"#
+        return version.range(of: pattern, options: .regularExpression) == version.startIndex..<version.endIndex
+    }
+
+    var build: String? { version == "unversioned" ? nil : version }
+    var label: String { (build ?? "Version pending") + " · " + ProviderScan.location(origin) }
+}
+
+struct ProviderScan: Decodable, Equatable, Sendable {
+    struct Rejection: Decodable, Equatable, Sendable {
+        let origin, version, reason: String
+
+        func explanation(for harness: ChatHarness) -> String {
+            let release = ProviderCandidate.valid(version, for: harness) ? " " + version : ""
+            let issue = switch reason {
+            case "layout": "Incomplete package. Reinstall from the publisher."
+            case "shim": "Launcher only. Choose the original executable."
+            case "too_old": "Update to \(harness.minimumRelease) or later."
+            default: harness == .cursor
+                    ? "Choose the Cursor Agent CLI. The separate grok CLI is unsupported."
+                    : "Unsupported build. Try a verified download."
+            }
+            return ProviderScan.location(origin) + release + " — " + issue
+        }
+    }
+
+    let candidate: ProviderCandidate?
+    var alternatives: [ProviderCandidate]?
+    var rejected: [Rejection]?
+    var cliProfile: Bool?
+    enum CodingKeys: String, CodingKey {
+        case candidate, alternatives, rejected, cliProfile = "cli_profile"
+    }
+    var copies: [ProviderCandidate] { [candidate].compactMap { $0 } + (alternatives ?? []) }
+
+    static func location(_ origin: String) -> String {
+        switch origin {
+        case "vendor": "Local install"
+        case "homebrew": "Cask"
+        case "application": "Mac app"
+        case "path": "Command-line install"
+        default: "Local package"
+        }
+    }
 }
 
 struct ProviderPrompt {
@@ -66,7 +134,7 @@ struct ProviderPrompt {
             if candidate != nil { text = "A local Codex package was detected. " }
             text += "Multplx will verify your choice and keep a private copy for this workspace.\n\n"
             #if arch(arm64)
-            text += "The optional download is Codex \(ProviderDownload.version) for Apple silicon from OpenAI on GitHub (171 MB).\n\n"
+            text += "The optional download is Codex \(ProviderDownload.version) for Apple silicon from OpenAI on GitHub (176 MB).\n\n"
             #endif
         }
         if update { text += "Replacing this copy may require session recovery.\n\n" }
@@ -116,9 +184,9 @@ struct ProviderPrompt {
         let panel = NSOpenPanel()
         panel.title = "Choose " + provider.displayName
         panel.message = switch provider {
-        case .codex: "Select an official macOS release archive or the codex executable inside its package. Multplx checks the package before connecting."
-        case .claude: "Choose the installed Claude Code executable, version " + ProviderCandidate.claudeVersion + "."
-        case .cursor: "Choose cursor-agent from Cursor Agent " + ProviderCandidate.cursorVersion + "."
+        case .codex: "Choose bin/codex inside a macOS package (\(provider.minimumRelease) or later). For an official archive, extract it first unless it’s 0.174.0, 0.177.4 or \(ProviderDownload.version)."
+        case .claude: "Choose the native Claude Code executable (\(provider.minimumRelease) or later). Multplx verifies its signature and version."
+        case .cursor: "Choose cursor-agent inside its version folder (\(provider.minimumRelease) or later). The separate grok CLI is unsupported. Verifying a new release may download about 170 MB from Cursor."
         }
         panel.prompt = "Verify and Connect"
         panel.canCreateDirectories = false

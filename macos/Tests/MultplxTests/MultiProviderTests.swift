@@ -223,7 +223,7 @@ struct MultiProviderTests {
         try await waitForSettings { connections.setup(for: .claude).phase == .package }
         let setup = connections.setup(for: .claude)
         #expect(setup.primary?.action == .useCLI(.detected))
-        #expect(setup.detail.contains("384 MB") && setup.detail.contains("Pro, Max or Ultra"))
+        #expect(setup.detail.contains("private copy") && setup.detail.contains("Pro, Max or Ultra"))
         #expect(setup.detail.contains("Claude history") && setup.detail.contains("extra usage off"))
         #expect(!setup.detail.contains("fixture") && !setup.offers(.use(.download)))
         connections.select(.use(.detected), from: setup)
@@ -242,7 +242,7 @@ struct MultiProviderTests {
     }
 
     @Test func multiProviderClaudeFailedCLILeavesPrivateSignInAnExplicitChoice() async throws {
-        let installed = NativeProviderInfo(id: "claude", state: "installed", version: ProviderCandidate.claudeVersion,
+        let installed = NativeProviderInfo(id: "claude", state: "installed", version: ProviderDownload.claudeVersion,
                                            supportsCLILogin: true, supportsPrivateLogin: true)
         let peer = MultiPeer([installed], main: "claude")
         let refusal = "Turn off extra usage before connecting."
@@ -314,7 +314,7 @@ struct MultiProviderTests {
     }
 
     @Test func multiProviderClaudeUnownedLoginAndChangedPackageBlockStaleActions() async throws {
-        let installed = NativeProviderInfo(id: "claude", state: "installed", version: ProviderCandidate.claudeVersion,
+        let installed = NativeProviderInfo(id: "claude", state: "installed", version: ProviderDownload.claudeVersion,
                                            supportsCLILogin: true, supportsPrivateLogin: true)
         let peer = MultiPeer([installed])
         let host = await start(peer)
@@ -346,9 +346,9 @@ struct MultiProviderTests {
 
     @Test func multiProviderPrivateCursorCancellationAndRetryCannotRetarget() async throws {
         let peer = MultiPeer([
-            NativeProviderInfo(id: "cursor", state: "installed", version: ProviderCandidate.cursorVersion,
+            NativeProviderInfo(id: "cursor", state: "installed", version: ProviderDownload.cursorVersion,
                                supportsPrivateLogin: true),
-            NativeProviderInfo(id: "claude", state: "installed", version: ProviderCandidate.claudeVersion,
+            NativeProviderInfo(id: "claude", state: "installed", version: ProviderDownload.claudeVersion,
                                supportsCLILogin: true)
         ])
         await peer.holdConnection()
@@ -488,8 +488,8 @@ struct MultiProviderTests {
     }
 
     @Test func multiProviderUnknownOrIncorrectPackageCannotBeOffered() {
-        let path = "/fixture/.local/share/cursor-agent/versions/2026.10.01-e373342/cursor-agent"
-        let build = ProviderCandidate.cursorVersion
+        let path = "/fixture/.local/share/cursor-agent/versions/\(ProviderDownload.cursorVersion)/cursor-agent"
+        let build = ProviderDownload.cursorVersion
         let cursor = ProviderCandidate(origin: "vendor", path: path, version: build)
         #expect(cursor.matches(.cursor))
         #expect(!cursor.matches(.claude))

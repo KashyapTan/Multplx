@@ -234,12 +234,15 @@ import HostBridge
     /// A connect receipt only starts a probe. Hold its reviewed source and
     /// prior account until a terminal snapshot, including across pipe resets.
     func connect(_ provider: NativeProviderInfo, target: NativeTarget, source: ProviderSignIn,
-                 priorAccount: String?, id: String, inheritPersonalInstructions: Bool = false) async throws -> NativeReceipt {
+                 priorAccount: String?, id: String, inheritPersonalInstructions: Bool = false,
+                 approveCodexHooks: Bool = false, approveCodexWorkspace: Bool = false) async throws -> NativeReceipt {
         struct Payload: Encodable, Sendable {
             let target: NativeTarget
             let provider: String
             let authSource: String?
             let inheritPersonalInstructions: Bool?
+            let approveCodexHooks: Bool?
+            let approveCodexWorkspace: Bool?
         }
         guard isReady, snapshot?.main?.target == target,
               snapshot?.providers.first(where: { $0.id == provider.id }) == provider,
@@ -249,7 +252,9 @@ import HostBridge
         let inherit = provider.id == "codex" && provider.explicitSource && inheritPersonalInstructions
         let payload = Payload(target: target, provider: provider.id,
                               authSource: provider.explicitSource ? source.rawValue : nil,
-                              inheritPersonalInstructions: inherit ? true : nil)
+                              inheritPersonalInstructions: inherit ? true : nil,
+                              approveCodexHooks: inherit && approveCodexHooks ? true : nil,
+                              approveCodexWorkspace: inherit && approveCodexWorkspace && source == .cli ? true : nil)
         do {
             let receipt: NativeReceipt = try await request("connect", payload, id: id)
             if let problem { throw problem }

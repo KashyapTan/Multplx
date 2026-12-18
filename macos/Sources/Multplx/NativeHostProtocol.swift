@@ -203,6 +203,7 @@ struct NativeProviderInfo: Codable, Equatable, Sendable, Identifiable {
     var supportsCLILogin = false
     var supportsPrivateLogin = false
     var personalInstructionsApproved = false
+    var manualApprovalsUnavailable = false
     var requiresPlanConsent = false
     var planApproved = false
     var roles: [String]?
@@ -214,6 +215,7 @@ struct NativeProviderInfo: Codable, Equatable, Sendable, Identifiable {
         case authSource = "auth_source", supportsCLILogin = "supports_cli_login"
         case requiresPlanConsent = "requires_plan_consent", planApproved = "plan_approved"
         case personalInstructionsApproved = "personal_instructions_approved"
+        case manualApprovalsUnavailable = "manual_approvals_unavailable"
         case supportsPrivateLogin = "supports_private_login", roles
     }
 }
@@ -230,6 +232,7 @@ extension NativeProviderInfo {
         supportsCLILogin = try fields.decodeIfPresent(Bool.self, forKey: .supportsCLILogin) ?? false
         supportsPrivateLogin = try fields.decodeIfPresent(Bool.self, forKey: .supportsPrivateLogin) ?? false
         personalInstructionsApproved = try fields.decodeIfPresent(Bool.self, forKey: .personalInstructionsApproved) ?? false
+        manualApprovalsUnavailable = try fields.decodeIfPresent(Bool.self, forKey: .manualApprovalsUnavailable) ?? false
         requiresPlanConsent = try fields.decodeIfPresent(Bool.self, forKey: .requiresPlanConsent) ?? false
         planApproved = try fields.decodeIfPresent(Bool.self, forKey: .planApproved) ?? false
         roles = try fields.decodeIfPresent([String].self, forKey: .roles)
@@ -251,6 +254,7 @@ extension NativeProviderInfo {
         try fields.encodeIfPresent(authSource, forKey: .authSource)
         if supportsCLILogin { try fields.encode(true, forKey: .supportsCLILogin) }
         if supportsPrivateLogin { try fields.encode(true, forKey: .supportsPrivateLogin) }
+        if manualApprovalsUnavailable { try fields.encode(true, forKey: .manualApprovalsUnavailable) }
         if requiresPlanConsent { try fields.encode(true, forKey: .requiresPlanConsent) }
         if planApproved { try fields.encode(true, forKey: .planApproved) }
         try fields.encodeIfPresent(roles, forKey: .roles)

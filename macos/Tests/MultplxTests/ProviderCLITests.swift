@@ -112,7 +112,7 @@ struct ProviderCLITests {
         let plan = connections.setup
         #if arch(arm64)
         #expect(plan.offers(.useCLI(.download)) && plan.offers(.use(.download)))
-        #expect(plan.detail.contains("171 MB") && plan.detail.contains("Codex history"))
+        #expect(plan.detail.contains("176 MB") && plan.detail.contains("Codex history"))
         #endif
         #expect(plan.offers(.use(.choose)))
         #expect(host.isReady)

@@ -13,6 +13,11 @@ enum ProviderSignIn: String, Sendable {
 }
 
 extension NativeProviderInfo {
+    var approvalWarning: String? {
+        guard id == "codex", state == "connected", manualApprovalsUnavailable else { return nil }
+        return "A Codex hook can approve actions automatically. Sessions requiring manual approvals are blocked, including sessions with MCP servers. Review PermissionRequest hooks with your administrator."
+    }
+
     var canUseCLI: Bool { (id == "codex" || id == "claude") && supportsCLILogin }
     var explicitSource: Bool { supportsCLILogin || supportsPrivateLogin }
     var canUsePrivate: Bool { id == "codex" || (["claude", "cursor"].contains(id) && supportsPrivateLogin) }
@@ -65,7 +70,8 @@ struct ProviderAccount: Equatable, Sendable {
                   ["pro", "max", "ultra"].contains(plan) else { return nil }
             return (maskedEmail ? parts[0] + " · " : "") + "Claude " + plan.capitalized
         }
-        guard provider == "codex", parts.count == 3 else { return nil }
+        let managed = parts.count == 4 && parts.last == "Managed hooks"
+        guard provider == "codex", parts.count == 3 || managed else { return nil }
         guard parts[0] == "ChatGPT" || maskedEmail,
               ["Personal", "Workspace"].contains(parts[1]) || masked(parts[1], limit: 4) else { return nil }
         let plans = ["free", "go", "plus", "pro", "prolite", "promax", "team", "self serve business prolite",
@@ -74,7 +80,7 @@ struct ProviderAccount: Equatable, Sendable {
                      "edu pro", "sci", "sci plus"]
         let plan = plans.contains(parts[2]) ? parts[2].capitalized : "Unknown"
         let workspace = parts[1] == "Workspace" ? "Unavailable" : parts[1]
-        return "\(parts[0]) · Workspace \(workspace) · Plan \(plan)"
+        return "\(parts[0]) · Workspace \(workspace) · Plan \(plan)" + (managed ? " · Managed hooks" : "")
     }
 
     init(_ info: NativeProviderInfo?) {

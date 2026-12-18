@@ -25,7 +25,7 @@ private func candidate(_ version: String = "0.174.0", prefix: String = "/opt/hom
         #expect(prompt.choice(for: .alertSecondButtonReturn) == .download)
         #expect(prompt.choice(for: .alertThirdButtonReturn) == .choose)
         #expect(prompt.choice(for: .init(rawValue: 1003)) == .cancel)
-        #expect(prompt.detail.contains("171 MB"))
+        #expect(prompt.detail.contains("176 MB"))
         #endif
         return .cancel
     }, open: { _ in Issue.record("Unexpected browser"); return false })
@@ -155,4 +155,114 @@ private func candidate(_ version: String = "0.174.0", prefix: String = "/opt/hom
             #expect(connections.status(.codex) == .connected)
         }
     }
+}
+
+@MainActor @Test func providerDiscoveryOffersEarlierBuildOnlyAfterReviewAndShowsFailures() async throws {
+    let peer = SettingsPeer("missing")
+    await peer.supportsCLI(true)
+    await peer.setCandidate(candidate("0.199.0"), adoption: "changed")
+    await peer.setScan(alternatives: [candidate("0.177.4"), candidate("0.179.0", prefix: "/untrusted")],
+                       rejected: [["origin": "homebrew", "version": "0.173.1", "reason": "too_old"]], profile: true)
+    let host = await settingsHost(peer)
+    let connections = ProviderConnections()
+    connections.bind(host: host)
+    try await waitForSettings { connections.setup.phase == .package }
+    let original = connections.setup
+    #expect(original.title.contains("0.199.0"))
+    #expect(original.primary?.action == .useCLI(.detected))
+    #expect(original.diagnostics.contains { $0.contains("0.173.1") && $0.contains("0.174.0") })
+    let earlier = ProviderCandidate(origin: "homebrew", path: candidate("0.177.4")["path"]!, version: "0.177.4")
+    #expect(original.offers(.review(earlier)))
+    connections.select(.useCLI(.detected), from: original)
+    try await waitForSettings { connections.active == nil && connections.setup.phase == .package }
+    let retry = connections.setup
+    #expect(retry.title.contains("0.177.4"))
+    #expect(retry.diagnostics.contains { $0.contains("0.199.0") && $0.contains("changed") })
+    #expect(await peer.adoptions.count == 1 && connections.active == nil)
+    connections.select(.useCLI(.detected), from: original)
+    #expect(connections.active == nil)
+    #expect(await peer.connectSources.isEmpty)
+    await peer.setCandidate(candidate("0.199.0"))
+    connections.select(.useCLI(.detected), from: retry)
+    try await waitForSettings { connections.active == nil }
+    #expect(await peer.adoptions.last?.expected == "0.177.4")
+    #expect(await peer.connectSources == ["cli"])
+}
+
+@MainActor @Test func providerDiscoveryProfilePresenceGuidesSetupWithoutImplyingSignIn() async throws {
+    for present in [false, true] {
+        let peer = SettingsPeer("missing")
+        await peer.supportsCLI(true)
+        await peer.setCandidate(candidate("0.179.0"))
+        await peer.setScan(alternatives: [candidate()], rejected: [], profile: present)
+        let host = await settingsHost(peer)
+        let connections = ProviderConnections()
+        connections.bind(host: host)
+        try await waitForSettings { connections.setup.phase == .package }
+        let setup = connections.setup
+        #expect(setup.primary?.action == (present ? .useCLI(.detected) : .use(.detected)))
+        #expect(setup.offers(.useCLI(.detected)) && setup.offers(.use(.detected)))
+        #expect(setup.detail.contains("active ChatGPT") && setup.detail.contains("Organization policies"))
+        #expect(setup.detail.contains("Managed Codex hooks") && setup.detail.contains("trusted personal command hooks"))
+        #expect(setup.detail.contains("prompts and tool activity") && setup.detail.contains("AGENTS.md"))
+        let older = ProviderCandidate(origin: "homebrew", path: candidate()["path"]!, version: "0.174.0")
+        connections.select(.review(older), from: setup)
+        #expect(connections.setup.title.contains("0.174.0"))
+        #expect(await peer.changes.isEmpty)
+    }
+}
+
+@MainActor @Test func providerLoginKeepsAccountAndPolicyReasonsSeparateAfterRefresh() async throws {
+    let peer = SettingsPeer("installed")
+    await peer.supportsCLI(true, mode: "rejected")
+    let host = await settingsHost(peer)
+    let connections = ProviderConnections()
+    connections.bind(host: host)
+    connections.select(.useCLI(.connect), from: connections.setup)
+    try await waitForSettings { connections.active == nil }
+    await peer.supportsCLI(true, mode: "policy")
+    connections.select(.use(.connect), from: connections.setup)
+    try await waitForSettings { connections.active == nil }
+    await connections.refresh()
+    let setup = connections.setup
+    let summary = ([setup.title] + setup.diagnostics).joined(separator: " ")
+    #expect(summary.contains("personal ChatGPT workspace") && summary.contains("Managed hooks"))
+    #expect(summary.contains("CLI profile") && summary.contains("Private sign-in"))
+    #expect(await peer.connectSources == ["cli", "private"])
+}
+
+@MainActor @Test func providerDiscoveryEarlierReleaseAfterFailedSetupIsAnExplicitChoice() async throws {
+    let peer = SettingsPeer("failed", version: "0.181.0")
+    await peer.setCandidate(candidate("0.181.0"))
+    await peer.setScan(alternatives: [candidate("0.180.0")], rejected: [], profile: false)
+    let host = await settingsHost(peer)
+    let connections = ProviderConnections()
+    connections.bind(host: host)
+    #expect(await peer.detections == 0)
+    connections.select(.changePackage, from: connections.setup)
+    try await waitForSettings { connections.setup.phase == .package }
+    let review = connections.setup
+    #expect(review.title.contains("0.180.0") && review.detail.contains("replaces Codex 0.181.0"))
+    connections.select(.keepPackage, from: review)
+    connections.select(.use(.detected), from: review)
+    #expect(connections.setup.phase == .account && connections.active == nil)
+    #expect(await peer.changes.isEmpty)
+    connections.select(.changePackage, from: connections.setup)
+    try await waitForSettings { connections.setup.phase == .package }
+    connections.select(.use(.detected), from: connections.setup)
+    try await waitForSettings { connections.active == nil }
+    #expect(await peer.adoptions.first?.expected == "0.180.0")
+    #expect(connections.setup.phase == .ready && !connections.setup.offers(.changePackage))
+}
+
+@MainActor @Test func providerDiscoveryRetriesBusyMetadataOnceWithoutStartingSetup() async throws {
+    let peer = SettingsPeer("missing")
+    await peer.setCandidate(candidate(), adoption: "busy")
+    let host = await settingsHost(peer)
+    let connections = ProviderConnections()
+    connections.bind(host: host)
+    try await waitForSettings { connections.setup.phase == .package }
+    #expect(connections.setup.detectedVersion == "0.174.0")
+    #expect(await peer.detections == 2)
+    #expect(await peer.changes.isEmpty)
 }

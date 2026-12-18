@@ -1,5 +1,11 @@
 import Foundation
 
+// Package adoption may include a vendor comparison (55s network budget),
+// signature checks and a local copy. Only this operation gets extra time.
+public func hostRequestTimeout(_ operation: String?, ordinary: TimeInterval) -> TimeInterval {
+    operation == "adopt_provider" ? 120 : ordinary
+}
+
 private final class ResultSlot<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var reply: CheckedContinuation<Value, Error>?
@@ -44,11 +50,11 @@ private actor Connection {
         if report { notices.lock.withLock { notices.lost }?() }
     }
 
-    private func request<T: Sendable>(_ connection: NSXPCConnection,
+    private func request<T: Sendable>(_ connection: NSXPCConnection, operation: String? = nil,
                                      _ send: (HostRPC, ResultSlot<T>) -> Void) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
             let slot = ResultSlot(continuation)
-            DispatchQueue.global().asyncAfter(deadline: .now() + 20) {
+            DispatchQueue.global().asyncAfter(deadline: .now() + hostRequestTimeout(operation, ordinary: 20)) {
                 slot.finish(.failure(BridgeFailure.interrupted))
             }
             guard let proxy = connection.remoteObjectProxyWithErrorHandler({ _ in
@@ -93,7 +99,7 @@ private actor Connection {
         let nonce = token
         do {
             try Task.checkCancellation()
-            let result: Data = try await request(session) { proxy, slot in
+            let result: Data = try await request(session, operation: frame.op) { proxy, slot in
                 proxy.exchange(bytes) { response in
                     if let response { slot.finish(.success(response)) }
                     else { slot.finish(.failure(BridgeFailure.interrupted)) }
