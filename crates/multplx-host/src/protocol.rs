@@ -895,6 +895,9 @@ pub struct ProviderInfo {
     pub manual_approvals_unavailable: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_cli_login: bool,
+    /// A UID-owned profile directory exists. Authentication is unverified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_profile: Option<bool>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_private_login: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

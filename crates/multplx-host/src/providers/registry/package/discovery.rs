@@ -75,6 +75,16 @@ pub(crate) fn detect(provider: &str) -> Detection {
 const MAX_RESULTS: usize = 16;
 const MAX_ENTRIES: usize = 128;
 
+// Existence is not proof of authentication. Never open a credential file
+// or consult Keychain to populate a discovery result or installed snapshot.
+pub(in crate::providers::registry) fn profile_hint(provider: &str, home: &Path) -> Option<bool> {
+    matches!(provider, "codex" | "claude").then(|| {
+        home.join(format!(".{provider}"))
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_dir() && m.uid() == rustix::process::geteuid().as_raw())
+    })
+}
+
 fn discover(
     provider: &str,
     home: Option<&Path>,
@@ -111,15 +121,7 @@ fn discover(
         );
     }
     if let Some(home) = home {
-        if matches!(provider, "claude" | "codex") {
-            // Existence is not proof of authentication. Never open a
-            // credential file or consult Keychain to populate the sheet.
-            scan.result.cli_profile = Some(
-                home.join(format!(".{provider}"))
-                    .symlink_metadata()
-                    .is_ok_and(|m| m.is_dir() && m.uid() == rustix::process::geteuid().as_raw()),
-            );
-        }
+        scan.result.cli_profile = profile_hint(provider, home);
         for dir in [
             ".local/bin",
             "bin",

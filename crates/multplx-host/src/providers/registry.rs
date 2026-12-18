@@ -27,6 +27,7 @@ type Slot = Result<Option<Installed>, Error>;
 #[derive(Default, Clone)]
 pub struct Registry {
     root: PathBuf,
+    profile_home: Option<PathBuf>,
     slots: Arc<RwLock<BTreeMap<&'static str, Slot>>>,
     importing: Arc<Mutex<()>>,
 }
@@ -52,6 +53,9 @@ impl Registry {
         Self {
             root,
             slots: Arc::new(RwLock::new(slots)),
+            // Resolve the home once. Routine snapshots only stat the profile
+            // directory, never the credential store or a CLI process.
+            profile_home: profile::standard_home().ok(),
             ..Self::default()
         }
     }
@@ -139,6 +143,10 @@ impl Registry {
             personal_instructions_approved: false,
             manual_approvals_unavailable: false,
             supports_cli_login: Self::supports_cli_login(id),
+            cli_profile: version
+                .as_ref()
+                .and(self.profile_home.as_deref())
+                .and_then(|home| package::discovery::profile_hint(id, home)),
             supports_private_login: Self::supports_private_login(id),
             can_retry_private_login: false,
             roles: vec![],
