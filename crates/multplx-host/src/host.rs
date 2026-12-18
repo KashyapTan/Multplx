@@ -77,6 +77,10 @@ struct State {
     guidance_upgrade: Option<(String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hooks_upgrade: Option<(String, String)>,
+    // Ephemeral eligibility from a rejected first-time private Claude
+    // sign-in. Never reconstruct it from a diagnostic or after a restart.
+    #[serde(skip)]
+    claude_retry_digest: Option<String>,
     operations: BTreeMap<String, setup::Operation>,
     #[serde(default)]
     pending_quits: std::collections::BTreeSet<String>,
@@ -187,6 +191,7 @@ impl State {
             providers: BTreeMap::new(),
             guidance_upgrade: None,
             hooks_upgrade: None,
+            claude_retry_digest: None,
             operations: BTreeMap::new(),
             pending_quits: Default::default(),
             chats: BTreeMap::from([(

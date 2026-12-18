@@ -1102,7 +1102,7 @@ fn reject_drift_expiry_external_billing_and_managed_accounts_before_launch() {
         ("apiKeySource", json!("ANTHROPIC_API_KEY"), Error::Billing),
         ("subscriptionType", json!("enterprise"), Error::ClaudePlan),
         ("subscriptionType", json!("team"), Error::ClaudePlan),
-        ("subscriptionType", Value::Null, Error::ClaudePlan),
+        ("subscriptionType", Value::Null, Error::Billing),
     ] {
         let mut a = new(&c).unwrap();
         let mut account = status(&c.home);
@@ -1280,4 +1280,35 @@ fn full_checkpoint_reopens_without_tools_or_permission_to_start() {
     assert!(args.windows(2).any(|pair| pair == ["--tools", ""]));
     qualify_settings(&mut a, settings(true));
     assert_eq!(a.handle(start()), Err(Error::Policy));
+}
+
+#[test]
+fn claude_retry_rechecks_the_current_plan_and_never_loops() {
+    let mut c = probe_config();
+    c.private_login = true;
+    c.retry_private_login = true;
+    let mut invalid = status(&c.home);
+    invalid["subscriptionType"] = json!("team");
+    let mut adapter = new(&c).unwrap();
+    adapter.status(0, invalid.clone()).unwrap();
+    assert!(adapter.login_args().is_some());
+    assert_eq!(adapter.status(0, invalid.clone()), Err(Error::ClaudePlan));
+    assert!(adapter.login_args().is_none());
+    for (code, v) in [
+        (0, status(&c.home)),
+        (
+            1,
+            json!({"loggedIn":false,"authMethod":"none","configDirectory":c.home}),
+        ),
+        (0, json!({})),
+    ] {
+        let mut a = new(&c).unwrap();
+        assert!(a.status(code, v).is_err());
+        assert!(a.login_args().is_none());
+    }
+    c.private_login = false;
+    assert!(matches!(new(&c), Err(Error::Unsupported)));
+    c.private_login = true;
+    c.account = Some("existing".into());
+    assert!(matches!(new(&c), Err(Error::Unsupported)));
 }

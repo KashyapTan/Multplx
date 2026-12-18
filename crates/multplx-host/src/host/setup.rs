@@ -45,6 +45,8 @@ pub(super) struct Operation {
     // a separate recovery action. Never infer consent after an interruption.
     #[serde(skip)]
     unused_adoption: bool,
+    #[serde(skip)]
+    private_claude_first_use: bool,
     pub(super) completed: bool,
     pub(super) failed: Option<String>,
 }
@@ -138,6 +140,24 @@ fn adoption_error(
 }
 
 impl Host {
+    fn unused_claude(&self, state: &State) -> bool {
+        !state.providers.contains_key("claude")
+            && state.provider_unused("claude")
+            && !state
+                .chats
+                .values()
+                .any(|c| c.agent.provider == "claude" && c.account.is_some())
+            && state.upgrades.blocked("claude").is_none()
+            && self.require_idle(state, "claude", false).is_ok()
+    }
+
+    fn can_retry_private_login(&self, state: &State) -> bool {
+        state.claude_retry_digest.as_ref().is_some_and(|digest| {
+            self.unused_claude(state)
+                && self.registry.digest("claude").as_ref().ok() == Some(digest)
+        })
+    }
+
     pub(super) fn provider_info(&self) -> Vec<ProviderInfo> {
         let mut info = self.registry.info();
         for p in &mut info {
@@ -175,6 +195,8 @@ impl Host {
                 p.reason = Some(accounts::VERIFY.into());
             } else if let Some(error) = self.diagnostics.get(&p.id) {
                 p.state = "failed".into();
+                p.can_retry_private_login =
+                    p.id == "claude" && self.can_retry_private_login(self.store.state());
                 p.reason = Some(error.clone());
             } else if let Some(account) = self.store.state().verified_account(&p.id)
                 && self.registry.digest(&p.id).ok().as_ref() == Some(&account.digest)
@@ -358,6 +380,30 @@ impl Host {
             | Command::RefreshUsage { provider, .. } => {
                 let refresh = matches!(req.command, Command::RefreshUsage { .. });
                 self.require_idle(state, provider, refresh)?;
+                if let Command::Connect {
+                    auth_source,
+                    retry_private_login,
+                    ..
+                } = &req.command
+                {
+                    operation.private_claude_first_use = provider == "claude"
+                        && *auth_source == Some(AuthSource::Private)
+                        && self.unused_claude(state);
+                    if *retry_private_login
+                        && !(operation.private_claude_first_use
+                            && self.can_retry_private_login(state))
+                    {
+                        return Err(Fault(
+                            "stale_target",
+                            "Check the private Claude account again before changing it.".into(),
+                        ));
+                    }
+                }
+                if provider == "claude" {
+                    // Consume the offer on any accepted setup attempt, before
+                    // launching a child. Cancellation cannot replay a login.
+                    state.claude_retry_digest = None;
+                }
                 // Disconnecting only removes the live binding. The private
                 // recovery probe can never inspect a borrowed CLI session.
                 if matches!(req.command, Command::AdoptProvider { .. })
@@ -749,6 +795,13 @@ impl Host {
                     ..
                 }
             );
+        config.retry_private_login = matches!(
+            req.command,
+            Command::Connect {
+                retry_private_login: true,
+                ..
+            }
+        );
         let probe = Probe {
             login_allowed: config.private_login
                 || provider == "codex"
@@ -842,6 +895,19 @@ impl Host {
         let mut control = None;
         let mut cancel_verified = false;
         let mut uncertain = false;
+        if matches!(
+            event,
+            Observation::Failure(crate::providers::Error::ClaudePlan)
+        ) && op.private_claude_first_use
+            && op.failed.is_none()
+            && op.proof.is_none()
+            && probe.login_allowed
+            && probe.cancel_id.is_none()
+            && probe.account.source() == AuthSource::Private
+            && !self.quitting
+        {
+            next.claude_retry_digest = Some(probe.account.digest.clone());
+        }
         match event {
             // The vendor may use a short-lived process to open its browser
             // before launching the account probe. Never let a replacement

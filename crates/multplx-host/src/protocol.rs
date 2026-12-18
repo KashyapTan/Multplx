@@ -184,6 +184,8 @@ pub enum Command {
         approve_codex_hooks: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         approve_codex_workspace: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        retry_private_login: bool,
     },
     ApprovePlan {
         target: Target,
@@ -896,6 +898,8 @@ pub struct ProviderInfo {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_private_login: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_retry_private_login: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub requires_plan_consent: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plan_approved: bool,
@@ -1114,6 +1118,16 @@ impl Request {
                 if target.task_id != "main" || target.conversation_id != "main" =>
             {
                 return Err("quit requires the main conversation".into());
+            }
+            Command::Connect {
+                provider,
+                auth_source,
+                retry_private_login: true,
+                ..
+            } if provider != "claude" || *auth_source != Some(AuthSource::Private) => {
+                return Err(
+                    "Changing accounts requires an explicit private Claude sign-in.".into(),
+                );
             }
             Command::Connect {
                 provider,

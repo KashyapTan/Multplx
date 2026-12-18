@@ -415,3 +415,20 @@ fn codex_consents_are_scoped_to_explicit_profile_connections() {
         assert!(decode(connect).is_err());
     }
 }
+
+#[test]
+fn claude_retry_requires_explicit_private_source() {
+    let mut connect = request("connect");
+    connect["provider"] = json!("claude");
+    connect["retry_private_login"] = json!(true);
+    connect.as_object_mut().unwrap().remove("auth_source");
+    assert!(decode(connect.clone()).is_err());
+    connect["auth_source"] = json!("cli");
+    assert!(decode(connect.clone()).is_err());
+    connect["auth_source"] = json!("private");
+    assert!(decode(connect.clone()).is_ok());
+    for id in ["cursor", "codex"] {
+        connect["provider"] = json!(id);
+        assert!(decode(connect.clone()).is_err());
+    }
+}

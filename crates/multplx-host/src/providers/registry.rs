@@ -140,6 +140,7 @@ impl Registry {
             manual_approvals_unavailable: false,
             supports_cli_login: Self::supports_cli_login(id),
             supports_private_login: Self::supports_private_login(id),
+            can_retry_private_login: false,
             roles: vec![],
             requires_plan_consent: false,
             plan_approved: false,

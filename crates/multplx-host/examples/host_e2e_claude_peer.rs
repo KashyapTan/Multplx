@@ -21,6 +21,7 @@ fn main() {
         home
     };
     let signed_out = trace.controls.join("signed-out");
+    let wrong_plan = trace.controls.join("unsupported-plan");
     if args
         == [
             "--safe-mode",
@@ -43,7 +44,7 @@ fn main() {
         println!(
             "{}",
             json!({"loggedIn":true,"configDirectory":profile,"apiProvider":"firstParty",
-            "authMethod":"claude.ai","email":trace.email(),"orgId":"org001","orgName":"fixture","subscriptionType":"max"})
+            "authMethod":"claude.ai","email":trace.email(),"orgId":"org001","orgName":"fixture","subscriptionType":if wrong_plan.exists(){"team"}else{"max"}})
         );
         return;
     }
@@ -60,7 +61,17 @@ fn main() {
         assert!(!borrowed);
         account::expect_probe_eof();
         trace.record("login", json!(true));
-        fs::remove_file(signed_out).unwrap();
+        if wrong_plan.exists() {
+            if trace.controls.join("pause-login").exists() {
+                std::thread::sleep(std::time::Duration::from_secs(30));
+            }
+            if !trace.controls.join("keep-plan").exists() {
+                fs::remove_file(wrong_plan).unwrap();
+                fs::write(trace.controls.join("changed-account"), []).unwrap();
+            }
+        } else {
+            fs::remove_file(signed_out).unwrap();
+        }
         return;
     }
     assert_eq!(&args[..2], ["--safe-mode", "-p"]);

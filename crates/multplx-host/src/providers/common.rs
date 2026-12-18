@@ -45,6 +45,8 @@ pub struct Config {
     pub existing_native: Option<String>,
     /// Explicit request to sign in with an app-owned profile.
     pub private_login: bool,
+    /// Single-use authorization to replace an unsupported private Claude sign-in.
+    pub retry_private_login: bool,
     pub claude_home: Option<PathBuf>,
     pub cursor_home: Option<PathBuf>,
     /// Driver-issued MCP launch configuration, never accepted from callers.
