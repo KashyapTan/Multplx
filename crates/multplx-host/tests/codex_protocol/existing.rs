@@ -754,3 +754,33 @@ fn vendor_trust_and_shared_consent_gate_personal_hooks() {
         assert_eq!(init(existing()).result(changed), Err(error));
     }
 }
+
+#[test]
+fn old_private_account_can_sign_out_without_granting_hook_authority() {
+    let mut login = Peer::new(config());
+    login.until("model/list");
+    let Event::Account(pin) = &login.events[0] else {
+        panic!()
+    };
+    let mut p = Peer::new(Config {
+        logout: true,
+        probe: true,
+        account: Some(pin.clone()),
+        ..config()
+    });
+    p.until("config/read");
+    let mut cfg = defaults("config/read", false);
+    cfg["config"]["features"]["hooks"] = json!(true);
+    p.result(cfg).unwrap();
+    p.result(required()).unwrap();
+    p.result(inventory()).unwrap();
+    p.result(auth()).unwrap();
+    assert_eq!(p.method(), "account/logout");
+    p.result(json!({})).unwrap();
+    p.result(json!({"account":null})).unwrap();
+    assert_eq!(p.events, [Event::LoggedOut]);
+    assert!(!p.sent.iter().any(|m| matches!(
+        m["method"].as_str(),
+        Some("thread/start" | "turn/start" | "account/login/start")
+    )));
+}

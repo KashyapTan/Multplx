@@ -220,7 +220,7 @@ pub enum Error {
     )]
     CodexHooks,
     #[error(
-        "Codex hooks need your review. Disconnect this account locally and reconnect after reviewing the hook notice."
+        "Review Codex hooks before continuing. Sign out of private Codex or disconnect the shared CLI profile, then reconnect and review the notice."
     )]
     CodexHookConsent,
     #[error(

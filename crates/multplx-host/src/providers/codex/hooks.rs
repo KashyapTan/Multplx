@@ -97,6 +97,11 @@ impl Policy {
                     return Err(self.failure());
                 }
             }
+            // A private sign-out never opens a thread. Older connections
+            // must be able to leave without granting new hook authority.
+            if c.logout {
+                continue;
+            }
             if !c.codex_hooks_approved {
                 return Err(Error::CodexHookConsent);
             }
