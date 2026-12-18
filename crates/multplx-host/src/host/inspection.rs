@@ -49,18 +49,21 @@ impl Settings {
 
 impl Host {
     pub(super) fn inspect(&mut self, req: &Request, target: &Target) -> Result<Reply, Fault> {
-        let bounded = matches!(
-            req.command,
-            Command::ReadChanges { .. }
-                | Command::Settings {
+        let changes = matches!(req.command, Command::ReadChanges { .. });
+        // A cold Models & accounts sheet asks about all three providers.
+        // Keep Git changes capped at two and retain the four-reader total.
+        let bounded = changes
+            || matches!(
+                req.command,
+                Command::Settings {
                     action: SettingsAction::DetectProvider { .. },
                     ..
                 }
-        );
+            );
         let deadline = Instant::now() + Duration::from_secs(10);
         if self.readers.len() >= 4
             || self.readers.contains_key(&req.id)
-            || (bounded && self.change_deadlines.len() >= 2)
+            || (changes && self.change_deadlines.len() >= 2)
         {
             return Err(Fault(
                 "busy",
@@ -264,4 +267,40 @@ fn widget_changes_timeout_retains_reader_and_discards_late_result() {
     assert!(host.change_deadlines.is_empty());
     assert_eq!(host.readers.len(), 1);
     assert!(host.readers.contains_key("settings"));
+}
+
+#[test]
+fn cold_start_and_refresh_accept_all_three_detections_before_any_reply() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut host = Host::open(&tmp.path().join("workspace")).unwrap();
+    let target = host.store.state().chats[MAIN].agent.target.clone();
+    for batch in ["cold", "refresh"] {
+        for name in ["codex", "claude", "cursor"] {
+            let request = Request {
+                v: VERSION,
+                id: format!("{batch}-{name}"),
+                command: Command::Settings {
+                    target: target.clone(),
+                    action: SettingsAction::DetectProvider {
+                        provider: name.into(),
+                    },
+                },
+            };
+            assert!(
+                matches!(host.inspect(&request,&target),Ok(Reply::Receipt {status,..}) if status=="pending")
+            );
+        }
+        assert_eq!(host.readers.len(), 3);
+        for _ in 0..3 {
+            let Update::Inspection(id, mcp, reply) =
+                host.inbox.recv_timeout(Duration::from_secs(5)).unwrap()
+            else {
+                panic!()
+            };
+            assert!(matches!(&reply,Ok(Reply::Settings {id:actual,..}) if *actual==id));
+            assert!(host.finish_inspection(id, mcp, reply).is_ok());
+        }
+        assert!(host.readers.is_empty() && host.change_deadlines.is_empty());
+    }
+    assert_eq!(host.results.len(), 6);
 }

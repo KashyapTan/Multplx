@@ -22,7 +22,10 @@ pub struct McpStatus {
 pub struct Config {
     pub provider: String,
     pub executable: PathBuf,
+    /// Package identity bound to the account and session.
     pub sha256: String,
+    /// A shared runtime can load different verified script trees.
+    pub executable_sha256: Option<String>,
     pub version: String,
     pub cwd: PathBuf,
     pub git_scope: Option<super::policy::GitScope>,
@@ -67,6 +70,11 @@ pub struct Config {
     /// Check a saved session for an upgrade without applying next-turn choices.
     pub verify_checkpoint: bool,
     pub bridge: Option<PathBuf>, // scoped bundled MCP executable
+}
+impl Config {
+    pub(super) fn launch_sha256(&self) -> &str {
+        self.executable_sha256.as_deref().unwrap_or(&self.sha256)
+    }
 }
 #[derive(Clone, PartialEq)]
 pub enum Input {

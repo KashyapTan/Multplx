@@ -30,9 +30,9 @@ fn spawn(
     let mut cmd = command_base(c, adapter)?;
     cmd.current_dir(&c.home).args(args);
     if input_free(c, args) {
-        Guard::spawn_verified_probe(guard, cmd, &c.sha256)
+        Guard::spawn_verified_probe(guard, cmd, c.launch_sha256())
     } else {
-        Guard::spawn_verified(guard, cmd, &c.sha256)
+        Guard::spawn_verified(guard, cmd, c.launch_sha256())
     }
     .map_err(|_| Error::Transport)
 }

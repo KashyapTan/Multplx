@@ -108,7 +108,8 @@ impl Registry {
         }
         let id = &config.provider;
         let installed = self.selected(id)?.ok_or(Error::Unsupported)?;
-        if installed.release.sha256 != config.sha256
+        if installed.release.identity() != config.sha256
+            || installed.release.sha256 != config.launch_sha256()
             || installed.executable() != config.executable
             || installed.profile() != config.home
         {

@@ -102,6 +102,12 @@ fn adoption_error(
         Error::Policy => {
             "Saved sessions or pending work prevent a downgrade. Keep the current version or choose a newer one."
         }
+        Error::Protocol => {
+            "The signed command reported a different product or version. Choose its original installation."
+        }
+        Error::Transport if provider == "cursor" => {
+            "Multplx could not retrieve the matching package from Cursor for verification. Check your connection or try a different installation."
+        }
         Error::Transport => {
             "Package verification could not finish. Check the installation and try again."
         }

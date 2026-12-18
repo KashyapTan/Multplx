@@ -496,7 +496,7 @@ impl Driver {
         } else if git_identity.is_some() {
             return Err(Error::Policy);
         }
-        let guard = Guard::spawn_verified(guard_exe, command, &config.sha256)
+        let guard = Guard::spawn_verified(guard_exe, command, config.launch_sha256())
             .map_err(|_| Error::Transport)?;
         Ok(Self {
             guard,

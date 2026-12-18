@@ -259,6 +259,8 @@ impl Package {
         }
         let stamp = scan(dir, &self, true)?;
         self.verify_signature(dir)?;
+        ensure(scan(dir, &self, false)? == stamp)?;
+        self.confirm_version(dir)?;
         Ok(Staged {
             stage,
             stamp,
@@ -283,8 +285,7 @@ fn copy(path: &Path, out: &mut File, limit: u64) -> Result<u64, Error> {
     Ok(size)
 }
 
-/// Only fixed system binaries and arguments. No provider, shell or package
-/// manager executes during adoption. Bound slow system policy checks.
+/// Bound fixed system tools for copying and authenticating packages.
 fn run(command: &mut Command) -> Result<(), Error> {
     run_with_output(command, Stdio::null())
 }

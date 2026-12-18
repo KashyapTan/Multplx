@@ -21,7 +21,7 @@ pub(in crate::providers::registry) struct Package {
     pub sha256: String,
     pub(super) tree: String,
     files: String,
-    pub(super) external: bool,
+    pub(in crate::providers::registry) external: bool,
 }
 
 impl Deref for Package {
@@ -45,6 +45,17 @@ impl From<Release> for Package {
 }
 
 impl Package {
+    /// Expanding beyond the legacy reviewed releases, two packages may
+    /// ship identical entry executables with different JS or helper tools.
+    /// Compare the full tree to the durable upgrade and account records.
+    pub(in crate::providers::registry) fn identity(&self) -> &str {
+        if self.external {
+            &self.tree
+        } else {
+            &self.sha256
+        }
+    }
+
     pub(super) fn files(&self) -> &str {
         &self.files
     }
@@ -59,6 +70,37 @@ impl Package {
         self.template.verify_signature(dir)?;
         if self.external && self.layout == Layout::Codex {
             super::vendor::verify_helpers(dir)?;
+        }
+        Ok(())
+    }
+
+    /// Never run an unverified candidate. The signed, staged copy may
+    /// report its own version only after an explicit import, in a disposable
+    /// profile with no inherited credentials, startup files or user PATH.
+    /// Cursor and reviewed packages already have complete vendor tree pins.
+    pub(super) fn confirm_version(&self, dir: &Path) -> Result<(), Error> {
+        if !self.external || !matches!(self.layout, Layout::Codex | Layout::Claude) {
+            return Ok(());
+        }
+        let scratch = tempfile::tempdir().map_err(io_error)?;
+        let home = scratch.path().canonicalize().map_err(io_error)?;
+        let mut command = Command::new(dir.join(self.entry()));
+        command.arg("--version").env_clear().current_dir(&home);
+        for key in ["HOME", "TMPDIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME"] {
+            command.env(key, &home);
+        }
+        #[cfg(not(test))]
+        let guard = std::env::current_exe().map_err(io_error)?;
+        #[cfg(test)]
+        let guard = std::path::PathBuf::from(
+            std::env::var_os("MULTPLX_VERIFY_GUARD").ok_or(Error::InvalidConfig)?,
+        );
+        let (proof, bytes) =
+            crate::owner::Guard::spawn_verified_probe(&guard, command, &self.sha256)
+                .and_then(|mut child| child.finish_probe(Duration::from_secs(10), || false))
+                .map_err(|_| Error::Transport)?;
+        if proof.code != Some(0) || !agrees(self.layout, &self.version, &bytes) {
+            return Err(Error::Protocol);
         }
         Ok(())
     }
@@ -108,11 +150,16 @@ impl Package {
         }
         // An invalid copy of a reviewed build must fail its reviewed digest,
         // even when a launcher's byte count or package metadata changed.
-        ensure(
-            !Release::candidates(id)
-                .iter()
-                .any(|r| r.order > 0 && r.version == v),
-        )?;
+        if let Some(pin) = Release::candidates(id)
+            .iter()
+            .find(|r| r.order > 0 && r.version == v)
+        {
+            // An app update may introduce an offline pin for a previously
+            // verified native install. Preserve its authenticated subset.
+            ensure(receipt.is_some_and(|(sha, tree)| {
+                sha == pin.sha256 && (id == "codex" || tree == pin.tree)
+            }))?;
+        }
         let (template, files) = match id {
             "claude" => (CLAUDE, "claude".to_owned()),
             "codex" => (CODEX[0], CODEX_TOOLS.to_owned()),
@@ -158,6 +205,18 @@ impl Package {
             files,
             external: true,
         })
+    }
+}
+
+fn agrees(layout: Layout, version: &str, bytes: &[u8]) -> bool {
+    let Ok(line) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let line = line.trim();
+    match layout {
+        Layout::Claude => line.strip_suffix(" (Claude Code)") == Some(version),
+        Layout::Codex => line.strip_prefix("codex-cli ") == Some(version),
+        _ => false,
     }
 }
 
@@ -296,6 +355,62 @@ mod tests {
     }
 
     #[test]
+    fn executable_must_confirm_product_and_exact_release() {
+        for (product, v, text) in [
+            (Layout::Claude, "2.1.352", "2.1.352 (Claude Code)\n"),
+            (Layout::Codex, "0.179.0", "codex-cli 0.179.0\n"),
+        ] {
+            assert!(agrees(product, v, text.as_bytes()));
+            assert!(!agrees(product, "9.9.9", text.as_bytes()));
+            assert!(!agrees(product, v, format!("other {v}").as_bytes()));
+            assert!(!agrees(product, v, format!("{text}more").as_bytes()));
+            assert!(!agrees(product, v, &[0xff]));
+        }
+    }
+
+    #[test]
+    fn identical_node_does_not_reauthorize_a_changed_script_or_receipt() {
+        let mut package = Package::from(CURSOR);
+        let node = package.sha256.clone();
+        assert_eq!(package.identity(), node);
+        package.external = true;
+        let prior = package.identity().to_owned();
+        assert_eq!(prior, CURSOR.tree);
+        package.tree = format!("{:x}", Sha256::digest(b"different scripts"));
+        assert_ne!(package.identity(), prior);
+        assert_eq!(package.sha256, node);
+        let config = crate::providers::Config {
+            executable_sha256: Some(node.clone()),
+            sha256: package.identity().into(),
+            ..Default::default()
+        };
+        assert_eq!(config.launch_sha256(), node);
+        assert_ne!(config.sha256, node);
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn earlier_verified_codex_subset_survives_a_new_offline_pin() {
+        let pin = CODEX[2];
+        let subset = "a".repeat(64);
+        let dir = tempfile::tempdir().unwrap();
+        let retained =
+            Package::restore("codex", pin.version, pin.sha256, Some(&subset), dir.path()).unwrap();
+        assert_eq!(retained.identity(), subset);
+        assert_eq!(retained.files(), CODEX_TOOLS);
+        assert!(
+            Package::restore(
+                "codex",
+                pin.version,
+                CODEX[0].sha256,
+                Some(&subset),
+                dir.path()
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn vendor_comparison_covers_scripts_and_rejects_ambiguous_archive_entries() {
         use tar::EntryType::{Regular, Symlink};
         let script = ("dist-package/index.js", Regular);
@@ -383,7 +498,7 @@ mod tests {
         not(feature = "host-fixtures")
     ))]
     #[test]
-    #[ignore = "Requires public, signed downloads in disposable directories. No login or execution."]
+    #[ignore = "Requires signed public downloads, disposable directories and a built host guard. Only --version, no login."]
     fn verify_installers_and_private_receipts() {
         use crate::providers::Registry;
         let archive =
@@ -406,6 +521,13 @@ mod tests {
                 Registry::load(&root).installation(id).as_ref(),
                 Some(&installed)
             );
+            if id == "claude" {
+                let wrong = temp.path().join("2.1.999/claude");
+                fs::create_dir(wrong.parent().unwrap()).unwrap();
+                fs::copy(&path, &wrong).unwrap();
+                assert_eq!(registry.adopt(id, &wrong), Err(Error::Protocol));
+                assert_eq!(registry.installation(id).as_ref(), Some(&installed));
+            }
             fs::remove_file(&installed.path).unwrap();
             assert!(registry.installation(id).is_none());
             assert!(Registry::load(&root).installation(id).is_none());

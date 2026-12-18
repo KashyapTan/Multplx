@@ -103,7 +103,7 @@ impl Registry {
 
     pub fn digest(&self, provider: &str) -> Result<String, Error> {
         let installed = self.selected(provider)?.ok_or(Error::Unsupported)?;
-        Ok(installed.release.sha256.clone())
+        Ok(installed.release.identity().to_owned())
     }
 
     pub fn info(&self) -> Vec<ProviderInfo> {
@@ -264,7 +264,11 @@ impl Registry {
             provider: provider.into(),
             executable: installed.executable(),
             version: installed.release.version.clone(),
-            sha256: installed.release.sha256.clone(),
+            sha256: installed.release.identity().to_owned(),
+            executable_sha256: installed
+                .release
+                .external
+                .then(|| installed.release.sha256.clone()),
             role: role.into(),
             instructions: instructions.into(),
             cwd,
@@ -287,7 +291,7 @@ fn identity(id: &str, installed: &Installed) -> Installation {
         path: installed.executable(),
         resolved: installed.executable(),
         version: release.version.clone(),
-        sha256: release.sha256.clone(),
+        sha256: release.identity().to_owned(),
         origin: if release.order == 0 {
             "controlled-peer"
         } else {
