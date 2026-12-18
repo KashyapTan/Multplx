@@ -137,6 +137,7 @@ impl Registry {
         ProviderInfo {
             auth_source: None,
             personal_instructions_approved: false,
+            manual_approvals_unavailable: false,
             supports_cli_login: Self::supports_cli_login(id),
             supports_private_login: Self::supports_private_login(id),
             roles: vec![],

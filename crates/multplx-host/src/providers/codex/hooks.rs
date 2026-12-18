@@ -7,6 +7,7 @@ use super::*;
 pub(super) struct Policy {
     pub enabled: bool,
     pub managed: bool,
+    pub automatic_approval: bool,
     managed_only: bool,
     required: BTreeMap<String, usize>,
     active: BTreeSet<(String, String)>,
@@ -101,6 +102,23 @@ impl Policy {
             // must be able to leave without granting new hook authority.
             if c.logout {
                 continue;
+            }
+            // PermissionRequest can grant an escalation before Codex asks
+            // the host. Even full access retains user-owned MCP decisions.
+            // New events must be reviewed before they can run in a thread.
+            match event {
+                "permissionRequest" => {
+                    self.automatic_approval = true;
+                    // Sign-in and account checks send no tools or prompts.
+                    // Full access without MCP has no interactive policy gates.
+                    if !c.probe && (!c.full_access || !c.mcp_servers.is_empty()) {
+                        return Err(Error::CodexPermissionHook);
+                    }
+                }
+                "preModelRequest" | "postModelRequest" | "preToolUse" | "postToolUse"
+                | "preCompact" | "postCompact" | "sessionStart" | "sessionEnd"
+                | "userPromptSubmit" | "subagentStart" | "subagentStop" | "stop" | "interrupt" => {}
+                _ => return Err(self.failure()),
             }
             if !c.codex_hooks_approved {
                 return Err(Error::CodexHookConsent);

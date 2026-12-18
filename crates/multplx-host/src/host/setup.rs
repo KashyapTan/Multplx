@@ -14,6 +14,8 @@ pub(super) struct Account {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub personal_instructions_approved: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manual_approvals_unavailable: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub codex_hooks_approved: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub codex_workspace_approved: bool,
@@ -161,6 +163,8 @@ impl Host {
                 p.auth_source = Some(account.source());
                 p.personal_instructions_approved =
                     p.id == "codex" && account.personal_instructions_approved;
+                p.manual_approvals_unavailable =
+                    p.id == "codex" && account.manual_approvals_unavailable;
                 p.requires_plan_consent = p.id == "cursor";
                 p.plan_approved = p.requires_plan_consent && account.plan_allowed(&p.id);
                 p.state = "connected".into();
@@ -843,6 +847,11 @@ impl Host {
                     Err(reason) if probe.usage_only => op.failed = Some(reason),
                     Err(_) => {}
                 }
+            }
+            Observation::Event(Event::AutomaticApproval)
+                if provider == "codex" && !probe.logout =>
+            {
+                probe.account.manual_approvals_unavailable = true;
             }
             Observation::Event(Event::AccountDisplay(display)) if !probe.logout => {
                 probe.account.display = Some(display)

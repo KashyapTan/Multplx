@@ -307,6 +307,12 @@ impl Session {
                 && !self.config.logout
                 && *observed_at_ms > 0
                 && self.account.as_ref() == Some(account) => {}
+            Event::AutomaticApproval
+                if opening
+                    && self.config.provider == "codex"
+                    && self.config.probe
+                    && !self.config.logout
+                    && self.account.is_some() => {}
             Event::AccountDisplay(label)
                 if opening
                     && self.config.probe

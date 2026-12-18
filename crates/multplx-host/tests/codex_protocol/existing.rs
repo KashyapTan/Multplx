@@ -784,3 +784,89 @@ fn old_private_account_can_sign_out_without_granting_hook_authority() {
         Some("thread/start" | "turn/start" | "account/login/start")
     )));
 }
+
+#[test]
+fn permission_hooks_are_incompatible_with_interactive_approval() {
+    for full_access in [false, true] {
+        for managed in [false, true] {
+            let mut c = existing();
+            c.account = Some(binding(c.clone()));
+            c.probe = false;
+            c.full_access = full_access;
+            c.codex_hooks_approved = true;
+            let mut cfg = policy();
+            if full_access {
+                for key in [
+                    "default_permissions",
+                    "permissions",
+                    "approval_policy",
+                    "approvals_reviewer",
+                ] {
+                    cfg["config"][key] = Value::Null;
+                }
+            }
+            cfg["config"]["features"]["hooks"] = json!(true);
+            for event in ["permissionRequest", "preToolUse", "newApprovalEvent"] {
+                let mut p = init(c.clone());
+                p.result(cfg.clone()).unwrap();
+                p.result(json!({"requirements":null})).unwrap();
+                let mut list = inventory();
+                let hook = &mut list["data"][0]["hooks"][0];
+                hook["eventName"] = json!(event);
+                if !managed {
+                    hook["isManaged"] = json!(false);
+                    hook["source"] = json!("user");
+                    hook["trustStatus"] = json!("trusted");
+                }
+                let result = p.result(list);
+                if event == "preToolUse" || (full_access && event == "permissionRequest") {
+                    result.unwrap();
+                    assert_eq!(p.method(), "account/read");
+                    continue;
+                }
+                let error = match (event, managed) {
+                    ("permissionRequest", _) => Error::CodexPermissionHook,
+                    (_, true) => Error::ManagedHooks,
+                    (_, false) => Error::CodexHooks,
+                };
+                assert_eq!(result, Err(error));
+                assert_eq!(p.method(), "hooks/list");
+                assert!(p.events.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn permission_hooks_are_disclosed_at_sign_in_without_opening_threads() {
+    let mut c = existing();
+    c.codex_hooks_approved = true;
+    let mut p = init(c);
+    let mut cfg = policy();
+    cfg["config"]["features"]["hooks"] = json!(true);
+    p.result(cfg).unwrap();
+    p.result(
+        json!({"requirements":{"hooks":{"PermissionRequest":[{"hooks":[{"type":"command"}]}]}}}),
+    )
+    .unwrap();
+    let mut list = inventory();
+    list["data"][0]["hooks"][0]["eventName"] = json!("permissionRequest");
+    p.result(list).unwrap();
+    p.result(auth()).unwrap();
+    p.result(session()).unwrap();
+    p.until("account/rateLimits/read");
+    p.result(defaults("account/rateLimits/read", false))
+        .unwrap();
+    assert!(
+        p.events.iter().any(
+            |e| matches!(e,Event::AccountDisplay(label) if label.ends_with(" · Managed hooks"))
+        )
+    );
+    assert!(p.events.contains(&Event::AutomaticApproval));
+    assert!(matches!(p.events.last(), Some(Event::Probed)));
+    assert!(
+        !p.sent
+            .iter()
+            .any(|msg| matches!(msg["method"].as_str(), Some("thread/start" | "turn/start")))
+    );
+}

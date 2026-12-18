@@ -246,3 +246,33 @@ fn mcp_activity_is_bound_to_the_observed_server_and_catalog() {
     item["item"]["server"] = json!("other");
     assert_eq!(p.notify("item/completed", item), Err(Error::Policy));
 }
+
+#[test]
+fn full_access_with_mcp_still_requires_user_owned_approvals() {
+    let mut c = approved();
+    c.full_access = true;
+    c.codex_hooks_approved = true;
+    let mut v = effective(&c);
+    for key in [
+        "default_permissions",
+        "permissions",
+        "approval_policy",
+        "approvals_reviewer",
+    ] {
+        v["config"][key] = Value::Null;
+    }
+    v["config"]["features"]["hooks"] = json!(true);
+    let mut p = Peer::new(c);
+    p.until("config/read");
+    p.result(v).unwrap();
+    p.result(json!({"requirements":null})).unwrap();
+    assert_eq!(
+        p.result(json!({"data":[{"cwd":"/checkout","errors":[],"hooks":[{
+            "source":"mdm","eventName":"permissionRequest","enabled":true,
+            "isManaged":true,"trustStatus":"managed","handlerType":"command"
+        }]}]})),
+        Err(Error::CodexPermissionHook)
+    );
+    assert_eq!(p.method(), "hooks/list");
+    assert!(p.events.is_empty());
+}

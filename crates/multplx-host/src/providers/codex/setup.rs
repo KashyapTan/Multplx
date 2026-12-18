@@ -494,6 +494,9 @@ impl Adapter {
                         if self.hooks.managed {
                             label.push_str(" · Managed hooks");
                         }
+                        if self.hooks.automatic_approval {
+                            out.push(event(Event::AutomaticApproval));
+                        }
                         out.push(event(Event::AccountDisplay(label)));
                     }
                     out.push(event(Event::Probed));

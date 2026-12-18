@@ -133,8 +133,9 @@ pub enum Event {
         primary_minutes: Option<u64>,
         secondary_minutes: Option<u64>,
     },
+    AutomaticApproval, // Display only. The adapter checks every session independently.
     AccountDisplay(String), // masked display only, never an identity key
-    LoggedOut,              // terminal explicit logout confirmed by the provider
+    LoggedOut,         // terminal explicit logout confirmed by the provider
     Models(Vec<String>),
     McpStatus(Vec<McpStatus>),
     Efforts {
@@ -223,6 +224,10 @@ pub enum Error {
         "Codex could not verify managed command hooks. Ask your administrator to check the required hooks and Codex policy."
     )]
     ManagedHooks,
+    #[error(
+        "A Codex PermissionRequest hook can approve actions automatically. This session requires manual approvals. Review the policy with your administrator."
+    )]
+    CodexPermissionHook,
     #[error(
         "Codex could not verify its command hooks. Review hooks in Codex. For personal hooks, you can also use a separate sign-in."
     )]

@@ -879,6 +879,8 @@ pub struct ProviderInfo {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub personal_instructions_approved: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manual_approvals_unavailable: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_cli_login: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_private_login: bool,
