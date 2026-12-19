@@ -9,6 +9,7 @@ private actor ReviewPeer: NativeHostTransport {
     private var offline = false
 
     func disconnect() { offline = true }
+    func reconnect() { offline = false }
 
     func exchange(_ data: Data, id: String, observe: @escaping @Sendable (NativeHostChange) -> Void) async throws -> Data {
         if offline { throw NativeHostError.disconnected }
@@ -72,8 +73,10 @@ struct SettingsSurfaceTests {
                           width: 1080, height: 760)
     }
 
-    @Test func modelsShareWorkspaceFailuresAcrossProviderRows() async throws {
+    @Test(arguments: [false, true])
+    func modelsShareWorkspaceFailuresAcrossProviderRows(previouslyConnected: Bool) async throws {
         let peer = ReviewPeer()
+        if !previouslyConnected { await peer.disconnect() }
         let host = await peer.connectedHost()
         await peer.disconnect()
         let connections = ProviderConnections()
@@ -81,12 +84,22 @@ struct SettingsSurfaceTests {
         let view = HostedView(ModelsPane(host: host, connections: connections)
             .environment(\.accessibilityEnabled, true), width: 620, height: 720)
         defer { view.close() }
-        try await view.wait(for: "workspace warning") {
-            view.displayedText(NativeHostError.disconnected.message) != nil
+        try await view.wait(for: "workspace warning and available refresh") {
+            view.displayedText(NativeHostError.disconnected.message) != nil &&
+                view.widgetElements().contains { $0.id == "models-refresh" && $0.isEnabled }
         }
         let elements = view.widgetElements()
-        #expect(elements.contains { $0.id == "models-refresh" && $0.isEnabled })
-        #expect(elements.allSatisfy { $0.id != "provider-check-again" })
+        let recovery = elements.filter { $0.id == "provider-check-again" }
+        try #require(recovery.count == 1)
+        let check = try #require(recovery.first)
+        #expect(check.role == .button && check.label == "Check again" && check.isEnabled)
+        #expect(elements.allSatisfy { $0.id != "provider-open-login" && $0.id != "provider-choose-existing" })
+        await peer.reconnect()
+        try check.press()
+        try await view.wait(for: "provider recovery") {
+            host.hasLiveSnapshot && host.problem == nil && view.displayedText(NativeHostError.disconnected.message) == nil
+        }
+        #expect(await peer.workspace.changes.isEmpty)
     }
 
     @Test func modelsRefreshReplacesTheFriendlyFailureWithoutLeakingDetails() async throws {

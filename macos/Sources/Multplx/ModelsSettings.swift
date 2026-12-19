@@ -55,7 +55,7 @@ struct ModelsPane: View {
     @ObservedObject var connections: ProviderConnections
     var selected: NativeTarget? = nil
     @State private var defaults: ModelDefaults?
-    @State private var error: String?
+    @State private var modelLoadFailed = false
     @State private var refreshing = false
     @State private var editing: Edit?
     @State private var signOut: ProviderConnections.AccountReview?
@@ -114,8 +114,9 @@ struct ModelsPane: View {
                             }
                         }.astraCard().disabled(!host.hasLiveSnapshot)
                     }
-                    if let error, error != host.problem?.message {
-                        AstraLabel(error, icon: "circle-alert").textSelection(.enabled)
+                    if modelLoadFailed && host.problem == nil {
+                        AstraLabel("Couldn’t load model defaults. Check again to retry.", icon: "circle-alert")
+                            .textSelection(.enabled)
                     } else if refreshing && defaults == nil { ProgressView().controlSize(.small) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -219,9 +220,7 @@ struct ModelsPane: View {
                 .accessibilityValue(spokenStatus)
                 .accessibilityIdentifier("models-details-\(provider.rawValue)")
                 if guided {
-                    if !sharedError || details {
-                        ProviderSetupPrimary(connections: connections, setup: setup, settings: true)
-                    }
+                    ProviderSetupPrimary(connections: connections, setup: setup, settings: true)
                 } else if info?.supportsSetup == true, !identified, !pending, status != .unavailable {
                     Button("Set up…") { expanded.insert(provider) }
                         .disabled(!canConnect)
@@ -316,13 +315,13 @@ struct ModelsPane: View {
         refreshing = true
         defer { refreshing = false }
         await connections.refresh(rescan: rescan)
-        error = nil
+        modelLoadFailed = false
         do {
             guard let target = host.snapshot?.main?.target else { throw host.problem ?? NativeHostError.disconnected }
             defaults = try await ModelDefaults.load(host: host, target: target)
         } catch {
             defaults = nil
-            self.error = host.problem?.message ?? "Couldn’t load model defaults. Check again to retry."
+            modelLoadFailed = true
         }
     }
 }
