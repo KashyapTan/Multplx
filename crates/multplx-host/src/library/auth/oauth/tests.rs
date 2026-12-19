@@ -208,3 +208,205 @@ fn skip_during_ready_reply_discards_unconfirmed_grant() {
     assert!(bearer(dir.path(), "skip", "revision", RESOURCE).is_err());
     forget(dir.path(), "skip");
 }
+
+// Stop at the ureq middleware boundary, before DNS, sockets or TLS. This still
+// exercises the actual adapter's request construction and bounded body reads.
+fn offline(reply: impl Fn(&str, &str) -> (u16, String) + Send + Sync + 'static) -> ureq::Agent {
+    use std::io::Read;
+    use ureq::{Body, SendBody, middleware::MiddlewareNext};
+
+    ureq::Agent::config_builder()
+        .https_only(true)
+        .proxy(None)
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .middleware(move |request: http::Request<SendBody>, _: MiddlewareNext| {
+            let (parts, body) = request.into_parts();
+            assert_eq!(parts.uri.authority().unwrap(), "files.example");
+            assert!(parts.uri.query().is_none());
+            assert!(!parts.headers.contains_key("authorization"));
+            assert_eq!(parts.headers["accept"], "application/json");
+            let mut text = String::new();
+            body.into_reader().read_to_string(&mut text).unwrap();
+            if text.is_empty() {
+                assert_eq!(parts.method, http::Method::GET);
+            } else {
+                assert_eq!(parts.method, http::Method::POST);
+                let mime = if parts.uri.path() == "/register" {
+                    "application/json"
+                } else {
+                    "application/x-www-form-urlencoded"
+                };
+                assert_eq!(parts.headers["content-type"], mime);
+            }
+            let (status, data) = reply(parts.uri.path(), &text);
+            Ok(http::Response::builder()
+                .status(status)
+                .body(Body::builder().data(data))
+                .unwrap())
+        })
+        .build()
+        .into()
+}
+
+#[test]
+fn ambiguous_challenges_fail_before_contacting_the_service() {
+    let agent = offline(|_, _| panic!("invalid challenge reached discovery"));
+    for header in [
+        r#"Bearer scope="sample/credential""#,
+        r#"Bearer scope="sample\/credential""#,
+    ] {
+        let challenge = Challenge::for_rejection(Some(header), "sample/credential");
+        assert!(challenge.scopes.is_none() && challenge.metadata.is_none());
+        assert_eq!(
+            discover(&agent, RESOURCE, &challenge, || true).err(),
+            Some(CHALLENGE)
+        );
+    }
+    for header in [
+        "",
+        "Bearer scope",
+        r#"Bearer realm="files", Bearer scope="read""#,
+        r#"Bearer scope="read", Basic realm="other""#,
+        r#"Bearer scope="read" error="missing-comma""#,
+        r#"Bearer realm="unfinished"#,
+        r#"Bearer error=invalid_token, error=invalid_request"#,
+        "Bearer",
+        "Bearer scope=read write",
+        r#"Bearer scope="read\""#,
+        "Bearer scope=\"réad\"",
+        "Bearer scope=\"read\", SCOPE=\"write\"",
+        "Bearer resource_metadata=\"https://files.example/a\", resource_metadata=\"https://files.example/b\"",
+        &format!("Bearer scope=\"{}\"", "x".repeat(4096)),
+    ] {
+        let challenge = Challenge::parse(Some(header));
+        assert_eq!(
+            discover(&agent, RESOURCE, &challenge, || true).err(),
+            Some(CHALLENGE)
+        );
+    }
+}
+
+#[test]
+fn bearer_challenge_pins_metadata_and_limits_browser_consent() {
+    for header in ["Bearer scope=Read", r#"Bearer scope="R\ead""#] {
+        let challenge = Challenge::parse(Some(header));
+        let config = discover(&Mock::default(), RESOURCE, &challenge, || true).unwrap();
+        assert_eq!(config.scopes, ["Read"]);
+    }
+    let agent = offline(|path, _| match path {
+        "/resource" => (
+            200,
+            json!({"resource":RESOURCE,"authorization_servers":["https://files.example/team"],
+            "scopes_supported":["read","write"]})
+            .to_string(),
+        ),
+        "/.well-known/oauth-authorization-server/team" => (404, String::new()),
+        "/.well-known/openid-configuration/team" => (410, String::new()),
+        "/team/.well-known/openid-configuration" => {
+            let mut meta = Mock::default().issuer;
+            meta["issuer"] = json!("https://files.example/team");
+            (200, meta.to_string())
+        }
+        _ => panic!("unexpected discovery URL"),
+    });
+    let challenge = Challenge::parse(Some(
+        r#"bEaReR realm="files, tasks", error=invalid_token, error_description="\"retry\", now\, please", RESOURCE_METADATA="https://files.example/resource", scope="read read""#,
+    ));
+    let config = discover(&agent, RESOURCE, &challenge, || true).unwrap();
+    assert_eq!(config.scopes, ["read"]);
+    let request = Exchange {
+        resource: RESOURCE,
+        redirect: "http://127.0.0.1:4000/callback",
+        client: "desktop",
+        verifier: "fixture",
+    };
+    let browser = request.url(&config, "state");
+    assert_eq!(
+        browser
+            .query_pairs()
+            .filter(|(key, _)| key == "scope")
+            .map(|(_, value)| value)
+            .collect::<Vec<_>>(),
+        ["read"]
+    );
+}
+
+#[test]
+fn discovery_refuses_missing_mismatched_and_oversize_documents() {
+    for (status, body, reason) in [
+        (404, String::new(), UNSUPPORTED),
+        (302, "private redirect".into(), REFUSED),
+        (403, "private error".into(), REFUSED),
+        (200, "x".repeat(65537), FAILED),
+        (
+            200,
+            json!({"resource":RESOURCE,"authorization_servers":[ORIGIN,ORIGIN]}).to_string(),
+            UNSUPPORTED,
+        ),
+        (
+            200,
+            json!({"resource":ORIGIN,"authorization_servers":[ORIGIN]}).to_string(),
+            UNSUPPORTED,
+        ),
+    ] {
+        let agent = offline(move |_, _| (status, body.clone()));
+        assert_eq!(
+            discover(&agent, RESOURCE, &Challenge::parse(None), || true).err(),
+            Some(reason)
+        );
+    }
+}
+
+#[test]
+fn registration_and_token_refusals_never_expose_response_details() {
+    let mut config = discover(&Mock::default(), RESOURCE, &Challenge::default(), || true).unwrap();
+    config.registration = Some(format!("{ORIGIN}/register"));
+    const REDIRECT: &str = "http://127.0.0.1:4000/callback";
+    for change in [
+        json!({"client_secret":"private"}),
+        json!({"redirect_uris":["http://127.0.0.1:4000/other"]}),
+        json!({"token_endpoint_auth_method":"client_secret_post"}),
+        json!({"client_id":"sk-private"}),
+    ] {
+        let agent = offline(move |path, body| {
+            assert_eq!(path, "/register");
+            let mut request: Value = serde_json::from_str(body).unwrap();
+            assert_eq!(request["redirect_uris"], json!([REDIRECT]));
+            assert_eq!(request["token_endpoint_auth_method"], "none");
+            request["client_id"] = json!("desktop");
+            request
+                .as_object_mut()
+                .unwrap()
+                .extend(change.as_object().unwrap().clone());
+            (201, request.to_string())
+        });
+        assert_eq!(
+            client_id(&agent, &config, None, REDIRECT).unwrap_err(),
+            CLIENT
+        );
+    }
+    let request = Exchange {
+        resource: RESOURCE,
+        redirect: REDIRECT,
+        client: "desktop",
+        verifier: "fixture",
+    };
+    for status in [200, 400] {
+        let agent = offline(move |path, body| {
+            assert_eq!(path, "/token");
+            let form = form_urlencoded::parse(body.as_bytes()).collect::<BTreeMap<_, _>>();
+            assert_eq!(form["code"], "code+&=");
+            assert_eq!(form["resource"], RESOURCE);
+            assert_eq!(form["redirect_uri"], REDIRECT);
+            (
+                status,
+                json!({"error":"access_denied","error_description":"private details"}).to_string(),
+            )
+        });
+        assert_eq!(
+            request.exchange(&agent, &config, "code+&=").err(),
+            Some(REFUSED)
+        );
+    }
+}

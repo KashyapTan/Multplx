@@ -1,3 +1,5 @@
+mod validation;
+
 use super::*;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -25,6 +27,9 @@ for line in sys.stdin:
             print('a' * (1024*1024), flush=True)
         if '--error' in sys.argv:
             send(dict(id=req['id'], error=dict(code=1,message='private-debug-data')))
+        if '--incompatible' in sys.argv:
+            reply(dict(protocolVersion='unknown', capabilities=dict(tools={})))
+            continue
         send(dict(id='ping',method='ping'))
         assert json.loads(sys.stdin.readline())['id'] == 'ping'
         reply(dict(protocolVersion='2025-06-18', capabilities=dict(tools={}),
@@ -33,6 +38,16 @@ for line in sys.stdin:
         initialized = True
     elif method == 'tools/list':
         assert initialized
+        if '--endless' in sys.argv:
+            reply(dict(tools=[], nextCursor='more'))
+            continue
+        if '--duplicates' in sys.argv:
+            reply(dict(tools=[dict(name='duplicate',inputSchema=dict(type='object'))] * 2))
+            continue
+        if '--tasks' in sys.argv:
+            send(dict(method='notifications/progress', params=dict(progress=1)))
+            reply(dict(tools=[dict(name='export',execution=dict(taskSupport='required'))]))
+            continue
         if 'cursor' in req['params']:
             assert req['params']['cursor'] == "page2"
             if '--delay' in sys.argv:

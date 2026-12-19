@@ -9,6 +9,7 @@ use url::{Url, form_urlencoded};
 use zeroize::{Zeroize, Zeroizing};
 
 type Outcome<T> = Result<T, &'static str>;
+const CHALLENGE: &str = "The service sent invalid or conflicting sign-in details. Check that it sends one Bearer challenge, then disable and re-enable the server.";
 const SCOPE: &str = "The service requested unsupported permissions. Review its access settings.";
 const CLIENT: &str =
     "Provide a public desktop client ID registered for this service’s loopback callback.";
@@ -22,50 +23,93 @@ pub(super) struct Challenge {
 }
 
 impl Challenge {
-    // Retain only the relevant quoted parameters of one Bearer challenge.
-    // A malformed or ambiguous hint must never silently broaden the request.
+    // One Bearer challenge only. Commas inside a quoted realm or error
+    // description must not split the parameter list or introduce a scope.
     pub(super) fn parse(header: Option<&str>) -> Self {
         let Some(header) = header else {
             return Self::default();
         };
-        let invalid = Self {
+        Self::bearer(header).unwrap_or_else(Self::invalid)
+    }
+
+    pub(super) fn for_rejection(header: Option<&str>, credential: &str) -> Self {
+        let parsed = Self::parse(header);
+        // Check the quoted-pair decoded hints too. A slash in a reflected
+        // bearer can be escaped on the wire and reappear in the consent UI.
+        if header
+            .into_iter()
+            .chain(parsed.metadata.as_deref())
+            .chain(parsed.scopes.iter().flatten().map(String::as_str))
+            .any(|value| value.contains(credential))
+        {
+            return Self::invalid();
+        }
+        parsed
+    }
+
+    fn invalid() -> Self {
+        Self {
             invalid: true,
             ..Self::default()
-        };
-        if header.len() > 4096 || !header.is_ascii() {
-            return invalid;
         }
-        let (scheme, params) = header.split_once(' ').unwrap_or((header, ""));
-        if !scheme.eq_ignore_ascii_case("Bearer") {
-            return invalid;
+    }
+
+    fn bearer(header: &str) -> Option<Self> {
+        if header.len() > 4096
+            || !header
+                .bytes()
+                .all(|c| c == b'\t' || (32..=126).contains(&c))
+        {
+            return None;
+        }
+        let header = header.trim();
+        let (scheme, mut params) = header.split_once(' ').unwrap_or((header, ""));
+        if !scheme.eq_ignore_ascii_case("Bearer") || params.is_empty() {
+            return None;
         }
         let mut result = Self::default();
-        for part in params.split(',').filter(|s| !s.is_empty()) {
-            let Some((key, value)) = part.trim().split_once('=') else {
-                return invalid;
-            };
-            let Some(value) = value
-                .trim()
-                .strip_prefix('"')
-                .and_then(|s| s.strip_suffix('"'))
-            else {
-                return invalid;
-            };
-            if value.contains(['"', '\\']) {
-                return invalid;
+        let mut seen = std::collections::BTreeSet::new();
+        while !params.is_empty() {
+            let (key, raw) = params.split_once('=')?;
+            // Parameter names use HTTP token syntax. In particular, a second
+            // "Bearer scope" cannot masquerade as an unknown extension.
+            let key = http::HeaderName::from_bytes(key.trim().as_bytes()).ok()?;
+            if !seen.insert(key.as_str().to_owned()) {
+                return None;
             }
-            match key.trim().to_ascii_lowercase().as_str() {
-                "resource_metadata" if result.metadata.is_none() => {
-                    result.metadata = Some(value.into())
+            let raw = raw.trim_start();
+            let (value, rest) = if let Some(quoted) = raw.strip_prefix('"') {
+                let mut chars = quoted.chars();
+                let mut value = String::new();
+                loop {
+                    match chars.next()? {
+                        '"' => break,
+                        // RFC 9110 §5.6.4. The field was already limited to
+                        // visible ASCII, horizontal tabs and spaces above.
+                        '\\' => value.push(chars.next()?),
+                        c => value.push(c),
+                    }
                 }
-                "scope" if result.scopes.is_none() => {
-                    result.scopes = Some(value.split(' ').map(String::from).collect())
-                }
-                "scope" | "resource_metadata" => return invalid,
+                (value, chars.as_str().trim_start())
+            } else {
+                // RFC 9110 §11.2 allows a single token without quotes.
+                // Validate its syntax without lowercasing case-sensitive scopes.
+                let end = raw.find(',').unwrap_or(raw.len());
+                let token = raw[..end].trim();
+                http::HeaderName::from_bytes(token.as_bytes()).ok()?;
+                (token.to_owned(), &raw[end..])
+            };
+            match key.as_str() {
+                "resource_metadata" => result.metadata = Some(value),
+                "scope" => result.scopes = Some(value.split(' ').map(String::from).collect()),
                 _ => (),
             }
+            if rest.is_empty() {
+                break;
+            }
+            params = rest.strip_prefix(',')?.trim_start();
         }
-        result
+        Some(result)
     }
 }
 
@@ -211,7 +255,7 @@ pub(super) fn discover(
     active: impl Fn() -> bool,
 ) -> Outcome<Metadata> {
     if challenge.invalid {
-        return Err(UNSUPPORTED);
+        return Err(CHALLENGE);
     }
     let origin = Url::parse(resource)
         .map_err(|_| UNSUPPORTED)?

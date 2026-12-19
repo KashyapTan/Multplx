@@ -152,17 +152,15 @@ pub(crate) fn reject(home: &Path, id: &str, revision: &str, url: &str, challenge
     }
     // A malicious resource may echo the submitted bearer in its challenge.
     // Never retain such a hint or include it in a subsequent consent sheet.
-    let challenge = challenge.filter(|value| {
-        !entries.get(&key).is_some_and(|e| {
-            matches!(&e.phase,
-            Phase::Connected(grant) if value.contains(&grant.access))
-        })
-    });
+    let challenge = match entries.get(&key).map(|entry| &entry.phase) {
+        Some(Phase::Connected(grant)) => Challenge::for_rejection(challenge, &grant.access),
+        _ => Challenge::parse(challenge),
+    };
     entries.insert(
         key,
         Session {
             attempt: String::new(),
-            challenge: Challenge::parse(challenge),
+            challenge,
             required: true,
             phase: Phase::Required,
             deadline: Instant::now(),

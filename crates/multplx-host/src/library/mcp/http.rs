@@ -125,6 +125,17 @@ fn header(value: &str) -> Result<HeaderValue, String> {
     Ok(header)
 }
 
+// Missing and invalid are different states to OAuth. Only a missing
+// challenge permits default discovery. Never pick one of several scopes.
+fn challenge(headers: &ureq::http::HeaderMap) -> Option<String> {
+    let mut challenges = headers.get_all("www-authenticate").iter();
+    let first = challenges.next()?;
+    if challenges.next().is_some() {
+        return Some(String::new());
+    }
+    Some(first.to_str().unwrap_or_default().to_owned())
+}
+
 impl<'a> Session<'a> {
     pub fn new(url: &'a str, token: Option<&str>) -> Result<Self, String> {
         validate_url(url)?;
@@ -161,11 +172,12 @@ impl<'a> Session<'a> {
         match reply.status().as_u16() {
             401 | 403 => {
                 self.rejected = true;
-                self.challenge = reply
-                    .headers()
-                    .get("www-authenticate")
-                    .and_then(|v| v.to_str().ok())
-                    .map(str::to_owned);
+                self.challenge = challenge(reply.headers());
+                if self.challenge.as_deref() == Some("") {
+                    return Err(
+                        "The service returned an ambiguous or malformed sign-in challenge.".into(),
+                    );
+                }
                 if self.url.starts_with("http://") {
                     return Err("The local service requires sign-in or additional access. Configure the service and retry.".into());
                 }
@@ -308,6 +320,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn malformed_challenges_are_distinct_from_missing_headers() {
+        let mut fields = ureq::http::HeaderMap::new();
+        assert_eq!(challenge(&fields), None);
+        fields.insert("www-authenticate", HeaderValue::from_static("Bearer"));
+        assert_eq!(challenge(&fields).as_deref(), Some("Bearer"));
+        fields.insert(
+            "www-authenticate",
+            HeaderValue::from_bytes(b"Bearer \xff").unwrap(),
+        );
+        assert_eq!(challenge(&fields).as_deref(), Some(""));
+    }
+
+    #[test]
     fn https_never_uses_private_or_mapped_destinations() {
         for ip in [
             "127.0.0.1",
@@ -324,6 +349,8 @@ mod tests {
             "fc00::1",
             "fe80::2",
             "2002:7f00:1::1",
+            "2001:db8::1",
+            "3fff:1::1",
         ] {
             assert!(!public(ip.parse().unwrap()));
         }
