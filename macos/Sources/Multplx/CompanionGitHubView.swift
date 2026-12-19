@@ -174,6 +174,17 @@ struct CompanionGitHubCards: View {
     }
 }
 
+private struct GitHubAlertNotice: View {
+    @ObservedObject var notices: Notices
+
+    var body: some View {
+        if !notices.enabled {
+            Text("Also enables workspace alerts for questions and pull requests. Alerts include task titles.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 private struct GitHubCard: View {
     let workspace: Workspace
     let pull: GitHubPull
@@ -207,6 +218,8 @@ private struct GitHubCard: View {
                         .help("Check for changes while this pull request is visible")
                         if reader.watching(pull) {
                             Text("Checks for changes while visible.").font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            GitHubAlertNotice(notices: workspace.notices)
                         }
                     }
                 }

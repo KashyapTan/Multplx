@@ -8,6 +8,18 @@ struct FollowUpSetting: View {
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            controls
+            if mode == "steer" {
+                Text("Steer stops this chat’s current turn before sending.")
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 14).padding(.bottom, 12)
+                    .accessibilityIdentifier("settings-busy-interruption")
+            }
+        }
+    }
+
+    private var controls: some View {
         HStack {
             AstraIcon("clock-3").foregroundStyle(AstraStyle.muted)
             Text("When busy").fontWeight(.medium)
