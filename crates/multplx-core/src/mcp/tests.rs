@@ -321,3 +321,56 @@ fn transport_requires_the_provider_fields() {
         "http"
     );
 }
+
+#[test]
+fn cursor_desktop_isolation_preserves_ownership_and_recovers_after_rename() {
+    for interrupted in [false, true] {
+        let mut f = Fixture::new();
+        let removal = removal(&f.call("add", request()).unwrap());
+        let old = f.paths[&Provider::Cursor].clone();
+        let new = f.receipt.with_file_name("cursor-mcp.json");
+        let retained = fs::read(&old).unwrap();
+        if interrupted {
+            fs::rename(&old, &new).unwrap();
+        }
+        cursor::isolate_profile(&f.receipt, &old, &new).unwrap();
+        cursor::isolate_profile(&f.receipt, &old, &new).unwrap();
+        assert!(!old.exists());
+        assert_eq!(fs::read(&new).unwrap(), retained);
+        f.paths.insert(Provider::Cursor, new);
+        f.call("remove", removal).unwrap();
+        assert_eq!(f.list()["servers"], json!([]));
+    }
+}
+
+#[test]
+fn cursor_desktop_isolation_only_moves_proven_legacy_files() {
+    let f = Fixture::new();
+    let old = &f.paths[&Provider::Cursor];
+    let new = f.receipt.with_file_name("cursor-mcp.json");
+    let isolate = || cursor::isolate_profile(&f.receipt, old, &new);
+    isolate().unwrap();
+    assert!(!f.receipt.exists());
+    let removal = removal(&f.call("add", request()).unwrap());
+    let retained = f.read(Provider::Cursor);
+    fs::write(&new, "do not replace").unwrap();
+    assert!(isolate().is_err());
+    assert_eq!(fs::read_to_string(&new).unwrap(), "do not replace");
+    fs::remove_file(&new).unwrap();
+    for text in [
+        retained.replace("literal", "changed"),
+        retained.replacen('{', "{\"other\":true,", 1),
+        "{\"mcpServers\":{}}".into(),
+        "broken".into(),
+    ] {
+        f.write(Provider::Cursor, &text);
+        assert!(isolate().is_err());
+        assert_eq!(f.read(Provider::Cursor), text);
+        assert!(!new.exists());
+    }
+    f.write(Provider::Cursor, &retained);
+    f.call("remove", removal).unwrap();
+    isolate().unwrap();
+    assert!(!old.exists());
+    assert!(new.exists());
+}

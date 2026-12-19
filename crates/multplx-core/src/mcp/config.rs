@@ -73,7 +73,7 @@ enum Format {
 
 pub(super) struct Config {
     path: PathBuf,
-    before: Option<Vec<u8>>,
+    pub(super) before: Option<Vec<u8>>,
     format: Format,
     pub entries: BTreeMap<String, Value>,
 }

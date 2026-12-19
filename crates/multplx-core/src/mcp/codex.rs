@@ -139,6 +139,26 @@ pub fn set_enabled(receipt: &Path, path: &Path, name: &str, id: &str, enabled: b
     }])
 }
 
+/// A native approval reserves the name and definition even if the executable
+/// temporarily disappears. Discovery never opens an executable to check this.
+pub fn reserved(receipt: &Path, path: &Path) -> Result<BTreeMap<String, Value>> {
+    let records = decode(read(receipt)?.as_deref())?;
+    let mut approvals = BTreeMap::new();
+    if records
+        .values()
+        .any(|record| record.codex_approval.is_some())
+    {
+        let config = Config::load(Provider::Codex, path)?;
+        for (name, record) in records {
+            if record.codex_approval.is_some() {
+                let entry = verified(path, &config, &name, &record)?;
+                approvals.insert(name, entry.clone());
+            }
+        }
+    }
+    Ok(approvals)
+}
+
 pub struct Enabled {
     pub name: String,
     pub revision: String,
