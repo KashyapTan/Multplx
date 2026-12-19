@@ -184,7 +184,7 @@ impl Slot {
     fn reserve() -> Result<Self, String> {
         use std::sync::atomic::Ordering::Relaxed;
         WORKERS
-            .fetch_update(Relaxed, Relaxed, |n| (n < 4).then_some(n + 1))
+            .try_update(Relaxed, Relaxed, |n| (n < 4).then_some(n + 1))
             .map(|_| Self)
             .map_err(|_| "Finish a pending sign-in before starting another.".into())
     }
