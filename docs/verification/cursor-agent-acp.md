@@ -9,6 +9,9 @@ Those checks made no login, account inspection or inference request against a re
 On December 18, 2026, the [2026.12.15-99da7c2 release](https://downloads.cursor.com/lab/2026.12.15-99da7c2/darwin/arm64/agent-cli-package.tar.gz) ran offline with a temporary home and file credential store.
 `status --format json` reported an unauthenticated user.
 With `--sandbox enabled acp`, the `initialize` response advertised protocol version 1 and `cursor_login`.
+On December 19, the same version initialized with a disposable signed-out profile and rejected both `session/new` and `session/load` with code `-32000` before the test MCP command ran.
+In a separate check, `mcp list` did run a personal server command.
+Use [local library discovery](../mac-app.md#skills-and-mcp) to inspect definitions without starting a server.
 Live subscription access and production tool discovery remain unverified.
 
 ## Choosing a connection
