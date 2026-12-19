@@ -279,6 +279,11 @@ struct NativeChatConversation: View {
                             .disabled((!writable || !controller.isReady) && question.status != "uncertain")
                     }
                 }
+                // Measure actual content before the viewport adds blank space.
+                // Pending questions and cards also need to stay clear of the tray.
+                .transformAnchorPreference(key: ChatTrayAnchor.self, value: .bottom) { item, bottom in
+                    if item?.id == messages.last?.id { item?.transcriptEnd = bottom }
+                }
                 .chatConversationColumn()
                 .padding(.vertical, 30)
                 .frame(minHeight: geometry.size.height, alignment: messages.isEmpty ? .center : .top)

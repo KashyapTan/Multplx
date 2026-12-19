@@ -58,6 +58,16 @@ import Testing
                 == CGPoint(x: 137, y: -42))
     }
 
+    @Test func finalReplyUsesEmptySpaceBelowTheTranscriptWhenItsTrayFits() {
+        let reply = CGRect(x: 24, y: 184, width: 330, height: 40)
+        let tray = CGSize(width: 240, height: 38)
+        let layout = ChatTrayLayout(row: reply, compact: false, trailing: false, transcriptEnd: reply.maxY)
+        let roomy = CGRect(x: 0, y: 0, width: 400, height: 320)
+        let tight = CGRect(x: 0, y: 0, width: 400, height: 242)
+        #expect(layout.origin(in: roomy, size: tray).y == reply.maxY + 6)
+        #expect(layout.origin(in: tight, size: tray).y + tray.height == reply.minY - 6)
+    }
+
     @Test func homeMountsOnlyRecentMainMessagesAndKeepsTheHeldEditInFullChat() async throws {
         var main = ChatFixture.agent()
         let held = NativeQueueItem(id: "held", text: "Editing pending input", held: true)

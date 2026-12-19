@@ -25,7 +25,7 @@ struct CompanionBrowserView: View {
                 if enabled { content(page) } else { Color.clear }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(.black.opacity(0.4))
+            .background(AstraStyle.base)
             footer(page).padding(.horizontal, 16).padding(.vertical, 6)
         }
         .frame(minWidth: 320, minHeight: 240)
@@ -97,10 +97,15 @@ struct CompanionBrowserView: View {
                     AstraIconButton("Reload", icon: "refresh") { page.view?.reload() }
                         .disabled(page.view == nil).accessibilityIdentifier("companion.browser.reload")
                 }
-                TextField("HTTPS or localhost URL", text: $page.input)
+                TextField("HTTPS or localhost URL", text: $page.input, prompt: Text("Address"))
                     .textFieldStyle(.plain)
                     .padding(.horizontal, 12).padding(.vertical, 8)
-                    .background(.black.opacity(0.4), in: RoundedRectangle(cornerRadius: 9))
+                    .background(AstraStyle.base, in: RoundedRectangle(cornerRadius: 9))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 9)
+                            .strokeBorder(editing ? AstraStyle.text : AstraStyle.muted, lineWidth: 1)
+                            .allowsHitTesting(false)
+                    }
                     .focused($editing)
                     .onSubmit { editing = false; page.visit() }
                     .accessibilityIdentifier("companion.browser.address")
@@ -128,10 +133,10 @@ struct CompanionBrowserView: View {
             ProgressView()
         } else {
             VStack(spacing: 8) {
-                AstraIcon("browser", size: 30).foregroundStyle(.secondary)
+                AstraIcon("browser", size: 30).foregroundStyle(AstraStyle.muted)
                 Text("Open a site or local preview").font(.headline)
-                Text("Use HTTPS or a local address like http://localhost:3000.")
-                    .foregroundStyle(.secondary).font(.callout).multilineTextAlignment(.center)
+                Text(verbatim: "Use HTTPS or try a local address like\nhttp://localhost:3000")
+                    .foregroundStyle(AstraStyle.muted).font(.callout).multilineTextAlignment(.center)
                     .frame(maxWidth: 340)
             }
             .padding()

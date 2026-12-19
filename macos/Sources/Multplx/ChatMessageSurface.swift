@@ -20,6 +20,7 @@ struct ChatTrayAnchor: PreferenceKey {
         let trailing: Bool
         let body: AnyView
         var viewport: Anchor<CGRect>?
+        var transcriptEnd: Anchor<CGPoint>?
     }
 
     static var defaultValue: Item? { nil }
@@ -32,6 +33,7 @@ struct ChatTrayLayout: Layout {
     let row: CGRect
     let compact: Bool
     let trailing: Bool
+    var transcriptEnd: CGFloat?
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         proposal.replacingUnspecifiedDimensions()
@@ -48,8 +50,16 @@ struct ChatTrayLayout: Layout {
         let preferredX = trailing ? row.maxX - size.width : row.minX
         let x = min(max(0, preferredX), max(0, bounds.width - size.width))
         let above = row.minY - size.height - 6
-        let y = above >= 0 ? above : min(row.maxY + 6, max(0, bounds.height - size.height))
-        return CGPoint(x: bounds.minX + x, y: bounds.minY + (compact ? -size.height - 6 : y))
+        let y: CGFloat
+        if compact {
+            y = -size.height - 6
+        } else if let transcriptEnd, transcriptEnd + 6 + size.height <= bounds.height {
+            // Prefer free space under the last message to covering the preceding prompt.
+            y = transcriptEnd + 6
+        } else {
+            y = above >= 0 ? above : min(row.maxY + 6, max(0, bounds.height - size.height))
+        }
+        return CGPoint(x: bounds.minX + x, y: bounds.minY + y)
     }
 }
 
@@ -67,7 +77,8 @@ private struct ChatMessageSurface: ViewModifier {
                         let row = proxy[anchor.bounds]
                         let viewport = anchor.viewport.map { proxy[$0] } ?? CGRect(origin: .zero, size: proxy.size)
                         if row.intersects(viewport) {
-                            ChatTrayLayout(row: row, compact: compact, trailing: anchor.trailing) {
+                            ChatTrayLayout(row: row, compact: compact, trailing: anchor.trailing,
+                                           transcriptEnd: anchor.transcriptEnd.map { proxy[$0].y }) {
                                 anchor.body.id(anchor.id)
                                     #if MULTPLX_UI_TESTS
                                     .onAppear { ChatClickDiagnostics.record(.shown) }
