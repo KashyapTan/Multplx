@@ -179,7 +179,9 @@ struct ProjectSettings: View {
                     if let target { Task { await model.use(project, target: target, review: true) } }
                 }
                 Button("Locate moved folder…") { model.begin(.locate(project)) }
-            } label: { Image(systemName: "ellipsis") }
+            } label: {
+                Image(systemName: "ellipsis").accessibilityLabel("Manage \(name)")
+            }
             .menuStyle(.borderlessButton).menuIndicator(.hidden)
             .frame(width: 28, height: 28).contentShape(Rectangle())
             .accessibilityLabel("Manage \(name)").help("Manage \(name)").disabled(target == nil)

@@ -107,6 +107,7 @@ private struct HostedBoard: View {
         func showing(_ label: String) -> Bool { view.widgetElements().contains { $0.label == label } }
 
         try await view.wait(for: "Widget information") { showing("About Tasks") }
+        #expect(view.widgetElements().contains { $0.menuName == "Arrange Tasks" })
         if width >= 600 {
             // The enabled row's native menu must not stretch its height to the source SVG's 96 pt.
             let elements = view.widgetElements()

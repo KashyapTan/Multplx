@@ -102,16 +102,13 @@ struct ProviderSetupControls: View {
             if setup.usesOptionsMenu || setup.rescan != nil {
                 HStack(spacing: 16) {
                     if setup.usesOptionsMenu {
-                        Menu {
+                        Menu("More options") {
                             ForEach(setup.menuOptions, id: \.title) { option in
                                 Button(option.title) { connections.select(option.action, from: setup) }
                                     .accessibilityIdentifier(alternativeID(option.action))
                             }
-                        } label: {
-                            Label("More options", systemImage: "ellipsis")
                         }
-                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                        .accessibilityLabel("More options").help("More installation and sign-in options")
+                        .menuStyle(.borderlessButton).fixedSize()
                         .accessibilityIdentifier("provider-more-options")
                     }
                     if let rescan = setup.rescan {

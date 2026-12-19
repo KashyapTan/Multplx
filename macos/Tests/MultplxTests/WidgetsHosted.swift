@@ -12,6 +12,11 @@ import Testing
     var isEnabled: Bool { node.isAccessibilityEnabled?() == true }
     var help: String { node.accessibilityHelp?() ?? "" }
     var label: String { node.accessibilityLabel?() ?? node.accessibilityTitle?() ?? "" }
+    // AppKit can report the name of an icon-only menu as a title and an empty label.
+    var menuName: String? {
+        guard role == .menuButton else { return nil }
+        return label.isEmpty ? node.accessibilityTitle?() : label
+    }
     var value: String { (node.accessibilityValue?() as Any?) as? String ?? "" }
 
     func press() throws {

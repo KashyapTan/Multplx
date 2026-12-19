@@ -102,7 +102,7 @@ struct WidgetSettings: View {
                     }
                     Button("Reset position and size") { layout.place(kind, at: kind.initial) }
                 } label: {
-                    Image(systemName: "ellipsis")
+                    Image(systemName: "ellipsis").accessibilityLabel("Arrange " + kind.title)
                 }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden)
                 .frame(width: 28, height: 28).contentShape(Rectangle())
