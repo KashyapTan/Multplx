@@ -22,6 +22,7 @@ struct MCPServerCard: View {
 
     private var details: some View {
         let server = row.server
+        let tools = row.tools
         return VStack(alignment: .leading, spacing: 10) {
             Text(verbatim: row.source).foregroundStyle(AstraStyle.muted)
             ForEach(server.harnesses, id: \.harness) { provider in
@@ -39,10 +40,16 @@ struct MCPServerCard: View {
                     VStack(alignment: .leading) { controls }
                 }.disabled(busy)
             }
-            if !row.tools.isEmpty {
-                Text("Tools (\(row.tools.count))").fontWeight(.medium)
-                ExtensionDetailText(text: row.tools.joined(separator: "   ·   "), subject: "tool list")
+            if !tools.isEmpty {
+                let list = Text(verbatim: tools.joined(separator: "   ·   ")).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
                     .font(.system(.callout, design: .monospaced))
+                if tools.count <= 3 {
+                    Text("Tools").fontWeight(.medium)
+                    list
+                } else {
+                    AstraDisclosure("Tools · \(tools.count)") { list }
+                }
             } else if let hint = row.emptyToolsHint {
                 Text(verbatim: hint).foregroundStyle(AstraStyle.muted)
             }
@@ -56,7 +63,6 @@ struct MCPServerCard: View {
                 .accessibilityLabel("\(enabled ? "Disable" : "Enable") \(server.name) in Codex")
                 .accessibilityIdentifier("mcp-change-codex-" + server.name)
         }
-        Button("Remove server…") { remove(server) }
-            .accessibilityLabel("Remove \(server.name)")
+        AstraIconButton("Remove \(server.name)", icon: "trash") { remove(server) }
     }
 }

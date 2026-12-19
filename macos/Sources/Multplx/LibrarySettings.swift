@@ -4,18 +4,18 @@ struct LibraryInvitation: View {
     let workspace: Workspace
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "square.stack.3d.up").accessibilityHidden(true)
+        HStack(spacing: 8) {
+            AstraIcon("library", size: 18)
             ViewThatFits(in: .horizontal) {
-                Text("Ready to chat. Add skills and MCP servers from your other apps?").fixedSize()
-                Text("Add skills and MCP servers?").fixedSize()
-                Color.clear.frame(width: 0, height: 0)
+                Text("Find skills and MCP servers from your other apps").fixedSize()
+                Text("Skills and MCP").fontWeight(.medium)
             }
             Spacer(minLength: 0)
             Button("Skip") { workspace.finishLibraryOffer(open: false) }
                 .buttonStyle(.plain).fixedSize().accessibilityIdentifier("library-skip")
-            Button("Bring my tools") { workspace.finishLibraryOffer(open: true) }
+            Button("Browse") { workspace.finishLibraryOffer(open: true) }
                 .buttonStyle(AstraButtonStyle(primary: true)).fixedSize()
+                .accessibilityLabel("Browse local skills and MCP servers")
                 .accessibilityIdentifier("library-invite")
         }
         .font(.system(size: 13)).padding(.horizontal, 14).padding(.vertical, 9)
@@ -50,7 +50,7 @@ struct LibrarySettings: View {
                 rescan()
             }
         } else {
-            Text("Connect a workspace to bring your tools into Multplx.").foregroundStyle(AstraStyle.muted)
+            Text("Connect a workspace to browse tools.").foregroundStyle(AstraStyle.muted)
         }
     }
 
@@ -63,11 +63,24 @@ struct LibrarySettings: View {
         HStack(spacing: 10) {
             Text(model.reviewing ? "Review tools" : model.removing != nil ? "Remove tool?" : "Skills and MCP")
                 .font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            if model.removing == nil && !model.reviewing {
+                AstraInfoButton("About local scans") {
+                    Text("Multplx checks Codex, Claude Code, Cursor Agent and shared folders on this Mac. Scanning never starts tools or connects to servers.")
+                    if !projects.isEmpty {
+                        Text("Choose a project to include its tools. They stay in that project.")
+                    }
+                }
+            }
             Spacer(minLength: 0)
             if model.busy { ProgressView().controlSize(.small) }
             if model.removing == nil && !model.reviewing {
-                Button(action: rescan) { AstraLabel("Rescan", icon: "rotate-cw") }
-                    .disabled(model.busy).fixedSize().accessibilityIdentifier("library-scan")
+                Group {
+                    if model.error != nil {
+                        Button(action: rescan) { AstraLabel("Rescan", icon: "refresh") }
+                    } else {
+                        AstraIconButton("Rescan local tools", icon: "refresh") { rescan() }
+                    }
+                }.disabled(model.busy).fixedSize().accessibilityIdentifier("library-scan")
             }
         }
     }
@@ -85,8 +98,6 @@ struct LibrarySettings: View {
                 filters(catalog)
                 AstraScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
-                        Text("Scans Codex, Claude Code, Cursor Agent and shared folders locally. Nothing starts or connects during a scan.")
-                            .foregroundStyle(AstraStyle.muted).font(.callout)
                         ForEach(catalog.warnings.indices, id: \.self) { index in
                             AstraLabel(catalog.warnings[index], icon: "circle-alert").font(.callout)
                         }
@@ -100,7 +111,7 @@ struct LibrarySettings: View {
                     }.padding(.trailing, 4)
                 }.scrollBounceBehavior(.basedOnSize)
             } else if model.busy {
-                Text("Checking local skills and MCP servers…").foregroundStyle(AstraStyle.muted)
+                Text("Scanning local tools…").foregroundStyle(AstraStyle.muted)
             }
             footer
         }
@@ -126,8 +137,7 @@ struct LibrarySettings: View {
             AstraIcon("search", size: 14)
             TextField("Search tools", text: $model.query).textFieldStyle(.plain).accessibilityIdentifier("library-search")
             if !model.query.isEmpty {
-                Button { model.query = "" } label: { Image(systemName: "xmark.circle.fill") }
-                    .buttonStyle(.plain).accessibilityLabel("Clear search")
+                AstraIconButton("Clear search", icon: "circle-x") { model.query = "" }
             }
         }.padding(.horizontal, 11).frame(height: 32).astraCard()
     }
@@ -154,7 +164,7 @@ struct LibrarySettings: View {
 
     private func empty(_ unfiltered: Bool) -> some View {
         VStack(spacing: 8) {
-            Image(systemName: "square.stack.3d.up").font(.title2)
+            AstraIcon("library", size: 26)
             Text(unfiltered ? "No local tools found" : "No matching tools").fontWeight(.medium)
             Text(unfiltered ? "Add a skill or server in your CLI, then rescan." : "Try another source or search term.")
                 .font(.callout).foregroundStyle(AstraStyle.muted)
@@ -164,11 +174,15 @@ struct LibrarySettings: View {
     private var selection: some View {
         ViewThatFits(in: .horizontal) {
             HStack {
-                selectAll.fixedSize()
+                selectAll(compact: false).fixedSize()
                 Spacer(minLength: 0)
                 audience.fixedSize()
             }
-            VStack(alignment: .leading, spacing: 8) { selectAll; audience }
+            HStack {
+                selectAll(compact: true)
+                Spacer(minLength: 0)
+                audience
+            }
         }.disabled(!editable)
     }
 
@@ -176,11 +190,17 @@ struct LibrarySettings: View {
         LibraryMenus(audience: model.audience) { model.customize($0) }
     }
 
-    private var selectAll: some View {
-        Button("Select all compatible") { model.selectCompatible() }
-            .disabled(!model.visible.contains { !$0.imported && !model.audience.destinations.isDisjoint(with: $0.compatible) })
-            .accessibilityIdentifier("library-select-all")
-            .help("Select compatible new items matching this search. Disabled items stay off.")
+    private func selectAll(compact: Bool) -> some View {
+        Group {
+            if compact {
+                AstraIconButton("Select all compatible tools", icon: "list-checks") { model.selectCompatible() }
+            } else {
+                Button("Select all compatible") { model.selectCompatible() }
+            }
+        }
+        .disabled(!model.visible.contains { !$0.imported && !model.audience.destinations.isDisjoint(with: $0.compatible) })
+        .accessibilityIdentifier("library-select-all")
+        .help("Select compatible new items matching this search. Disabled items stay off.")
     }
 
     @ViewBuilder private func group(_ title: String, _ items: [LibraryItem]) -> some View {
@@ -225,33 +245,31 @@ struct LibrarySettings: View {
         return VStack(alignment: .leading, spacing: 12) {
             AstraScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
-                    Text("Multplx saves a copy. Your original files stay in place.")
+                    AstraLabel("Multplx saves copies. Originals stay in place.", icon: "copy")
+                        .foregroundStyle(AstraStyle.muted)
                     if let common {
-                        DisclosureGroup {
-                            VStack(alignment: .leading, spacing: 6) {
-                                accessDetails(common)
-                            }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
-                        } label: {
-                            Text(common.accessSummary).font(.headline)
+                        AstraDisclosure(common.accessSummary) {
+                            accessDetails(common)
                         }.accessibilityIdentifier("library-common-access")
                     }
                     if let notice = model.serverPermissions {
-                        Text(notice)
+                        AstraLabel(notice, icon: "shield-check")
                     }
                     if entries.contains(where: { $0.choice.providers.contains("cursor") }) {
-                        Text("Cursor Agent’s private profile can still load project skills and organization policies, including team hooks.")
+                        Text("Cursor Agent’s private profile can load project skills and organization policies, including team hooks.")
                     }
                     ForEach(entries, id: \.item.id) { item, choice in
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(verbatim: item.name).font(.headline)
+                            AstraLabel(item.name, icon: item.kind == "mcp" ? "server" : "skill").font(.headline)
                             Text("\(LibraryAudience.label(item.source)) · \(scope(item)) · \(choice.enabled ? "Enable" : "Keep off")")
                             if common == nil { accessDetails(choice) }
                             LibraryDetails(item: item)
                             if !item.environment.isEmpty && choice.enabled {
-                                Toggle("Allow this server to use \(item.environment.joined(separator: ", "))", isOn: Binding(
+                                Toggle("Allow \(item.name) to use \(item.environment.joined(separator: ", "))", isOn: Binding(
                                     get: { model.approvals.contains(item.id) },
                                     set: { if $0 { model.approvals.insert(item.id) } else { model.approvals.remove(item.id) } }
-                                )).toggleStyle(.checkbox).accessibilityIdentifier("library-environment-" + item.name)
+                                )).toggleStyle(.checkbox).fixedSize(horizontal: false, vertical: true)
+                                    .accessibilityIdentifier("library-environment-" + item.name)
                             }
                         }.padding(14).frame(maxWidth: .infinity, alignment: .leading).astraCard()
                     }
@@ -274,7 +292,7 @@ struct LibrarySettings: View {
 
     private func removal(_ item: LibraryItem) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Remove the Multplx copy of \(item.name)? The original stays in \(LibraryAudience.label(item.source)) and can appear in future scans.")
+            Text("Remove the Multplx copy of \(item.name)? The original stays in \(LibraryAudience.label(item.source)) and may appear in future scans.")
             HStack {
                 Button("Cancel") { model.back() }.accessibilityIdentifier("library-cancel")
                 Spacer()

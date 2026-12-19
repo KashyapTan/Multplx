@@ -148,8 +148,16 @@ extension MultplxUITests {
         }
         try librarySearch("archive", in: app)
         try libraryStatus("archive", "Available", in: app)
+        let details = app.buttons["library-details-archive"]
+        let command = app.staticTexts["Local command"]
+        XCTAssertEqual(details.value as? String, "Collapsed")
+        XCTAssertFalse(command.exists)
         try libraryClick("library-details-archive", in: app)
-        XCTAssertTrue(app.staticTexts["Local command"].existsOrWait(timeout: 5))
+        XCTAssertTrue(command.existsOrWait(timeout: 5))
+        XCTAssertEqual(details.value as? String, "Expanded")
+        try libraryClick("library-details-archive", in: app)
+        XCTAssertTrue(command.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(details.value as? String, "Collapsed")
         try libraryClick("library-select-archive", in: app)
         try libraryOption("Claude Code", from: "library-destinations", in: app)
         try libraryOption("Reviewer", from: "library-roles", in: app)

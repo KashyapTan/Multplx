@@ -6,11 +6,11 @@ struct HistoryImportButton: View {
     @State private var model: HistoryImportModel?
 
     var body: some View {
-        Button("Imported chats…") {
+        Button {
             if let target = ExtensionSettings.current(workspace.host) {
                 model = HistoryImportModel(host: workspace.host, target: target)
             }
-        }
+        } label: { AstraLabel("Imported chats…", icon: "history") }
         .disabled(ExtensionSettings.current(workspace.host) == nil)
         .accessibilityIdentifier("history-import-open")
         .sheet(item: $model) { HistorySheet(model: $0) }
@@ -27,7 +27,7 @@ private struct HistorySheet: View {
         guard panel == nil else { return }
         let picker = NSOpenPanel()
         picker.title = "Review local chats"
-        picker.message = "Choose up to 16 JSONL files. Multplx reads only the files you select. Review messages for sensitive text before importing."
+        picker.message = "Select up to 16 JSONL files. Multplx reads only your selection. Check for sensitive text before importing."
         picker.prompt = "Review"
         picker.allowsMultipleSelection = true
         picker.canCreateDirectories = false
@@ -63,7 +63,9 @@ private struct HistorySheet: View {
                 }
             }
             if model.reviewing {
-                Text("Check each chat you want to keep. Review the text for secrets the filter may have missed.")
+                AstraLabel("Select chats to keep. Check for secrets the filter missed.", icon: "shield-check")
+                Text("Multplx saves read-only copies here. Chats won’t resume.")
+                    .font(.callout).foregroundStyle(AstraStyle.muted)
             } else {
                 controls
             }
@@ -102,11 +104,14 @@ private struct HistorySheet: View {
                     .buttonStyle(AstraButtonStyle(primary: true)).accessibilityIdentifier("history-choose")
             }
             .disabled(!model.current || model.busy || panel != nil)
-            let location = model.folderHint.map { " in ~/\($0)" } ?? ""
-            Text(model.provider == .cursor
-                 ? "Choose a JSONL chat\(location) or a saved stream-json transcript. Databases aren’t supported."
-                 : "Choose JSONL chats\(location) or another folder. Only the selected files are read.")
-                .font(.callout).foregroundStyle(AstraStyle.muted)
+            HStack(spacing: 6) {
+                Text(model.provider == .cursor
+                     ? "JSONL or saved stream-json files. Databases aren’t supported."
+                     : "Multplx reads only the JSONL files you select.")
+                if let folder = model.folderHint {
+                    AstraInfoButton("Where to find chats", detail: "Start in ~/\(folder) or choose another folder.")
+                }
+            }.font(.callout).foregroundStyle(AstraStyle.muted)
         }
     }
 
@@ -117,9 +122,8 @@ private struct HistorySheet: View {
                     TextField("Search chats", text: $model.search)
                         .textFieldStyle(.plain).accessibilityIdentifier("history-search")
                         .onSubmit { Task { await model.refresh() } }
-                    Button { Task { await model.refresh() } } label: { AstraIcon("search") }
-                        .buttonStyle(.plain).accessibilityLabel("Search")
-                }.padding(9).astraCard()
+                    AstraIconButton("Search chats", icon: "search") { Task { await model.refresh() } }
+                }.padding(.leading, 9).padding(.trailing, 3).frame(minHeight: 36).astraCard()
             }
             AstraScrollView {
                 LazyVStack(alignment: .leading, spacing: 6) {
@@ -170,7 +174,11 @@ private struct HistorySheet: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(LibraryAudience.label(chat.provider.rawValue)).font(.headline)
                         Text(verbatim: chat.project ?? "Unknown project")
-                        if let source = model.source { Text(verbatim: source.path) }
+                        if let source = model.source {
+                            AstraDisclosure("Source file") {
+                                Text(verbatim: source.path)
+                            }
+                        }
                     }.font(.callout).foregroundStyle(AstraStyle.muted)
                     Divider()
                     ForEach(chat.messages.indices, id: \.self) { index in
@@ -202,11 +210,11 @@ private struct HistorySheet: View {
                     .buttonStyle(AstraButtonStyle(primary: true)).accessibilityIdentifier("history-save")
                     .disabled(!model.choices.contains(where: \.selected))
             } else {
-                Text("Read-only copies stay in this workspace. Importing never resumes a chat.")
+                Text("Read-only copies stay in this workspace. Chats won’t resume.")
                     .font(.callout).foregroundStyle(AstraStyle.muted)
                 Spacer()
                 if let digest = model.active {
-                    Button("Remove…") { confirming = true }
+                    AstraIconButton("Remove chat copy", icon: "trash") { confirming = true }
                         .accessibilityIdentifier("history-remove")
                         .alert("Remove this copy?", isPresented: $confirming) {
                             Button("Cancel", role: .cancel) {}

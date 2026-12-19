@@ -23,11 +23,11 @@ struct MCPServerForm: View {
                 } else {
                     command
                 }
-                Text("Keep secrets out of these fields. Multplx stores server settings on disk.")
+                Text("Settings are saved on disk. Never enter secrets here.")
                     .font(.system(size: 13)).foregroundStyle(AstraStyle.muted)
             }
             VStack(alignment: .leading, spacing: 10) {
-                Text("Share with providers").fontWeight(.medium)
+                Text("Providers · This workspace only").fontWeight(.medium)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), alignment: .leading)], spacing: 10) {
                     ForEach(ChatHarness.allCases) { provider in
                         Toggle(provider.displayName, isOn: Binding(get: {
@@ -46,12 +46,11 @@ struct MCPServerForm: View {
                     Toggle("Enable in new Codex sessions", isOn: $draft.enableCodex)
                         .toggleStyle(.checkbox).accessibilityIdentifier("mcp-enable-codex")
                     Text(draft.remote
-                         ? "This lets Codex contact the server and share data when using its tools."
-                         : "This lets Codex start this executable with your account’s access.")
+                         ? "If enabled, Codex can contact the server and send it data when using tools."
+                         : "If enabled, Codex can run this program with your account’s access.")
                         .font(.callout).foregroundStyle(AstraStyle.muted)
                 }
-                Text("This workspace only. Claude and Cursor save the configuration without starting the server.")
-                    .font(.system(size: 13)).foregroundStyle(AstraStyle.muted)
+                MCPConfigurationNote(draft: draft)
             }.padding(16).astraCard()
         }.autocorrectionDisabled()
     }
@@ -90,12 +89,25 @@ struct MCPServerForm: View {
                         }
                     }
                 )).accessibilityIdentifier("mcp-argument-\(index + 1)")
-                Button { draft.arguments.removeAll { $0.id == argument.id } } label: { AstraIcon("minus") }
-                    .accessibilityLabel("Remove argument \(index + 1)")
+                AstraIconButton("Remove argument \(index + 1)", icon: "minus") {
+                    draft.arguments.removeAll { $0.id == argument.id }
+                }
             }
         }
         Button { draft.arguments.append(.init()) } label: { AstraLabel("Add argument", icon: "plus") }
             .disabled(draft.arguments.count >= 64)
+    }
+}
+
+struct MCPConfigurationNote: View {
+    let draft: MCPDraft
+
+    var body: some View {
+        let names = draft.providers.filter { $0 != .codex }.map(\.displayName)
+        if !names.isEmpty {
+            Text("For \(names.formatted()), Multplx saves settings without starting the server.")
+                .font(.callout).foregroundStyle(AstraStyle.muted)
+        }
     }
 }
 
@@ -112,8 +124,7 @@ private struct MCPLiteralInput: View {
                 Text(verbatim: (value as NSString).lastPathComponent).lineLimit(1)
                 WorkspacePathButton(path: value, actionLabel: "Copy \(title.lowercased())")
                 Spacer()
-                Button { value = "" } label: { AstraIcon("circle-x") }
-                    .buttonStyle(.plain).accessibilityLabel("Clear \(title.lowercased())")
+                AstraIconButton("Clear \(title.lowercased())", icon: "circle-x") { value = "" }
             }.padding(.horizontal, 10).frame(height: 38).astraCard(radius: 9)
         } else {
             TextField(prompt, text: $value).focused($focused).astraField().accessibilityLabel(title)

@@ -173,6 +173,40 @@ extension ExtensionSettingsTests {
 }
 
 extension ExtensionSettingsTests {
+    @Test func librarySelectionDisclosesIndividualAccessWithoutChangingIt() async throws {
+        let peer = ExtensionSettingsPeer([try libraryScan([libraryRow("team-docs", kind: "mcp")])])
+        let host = await peer.connect()
+        let domain = "LibraryAccess." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer {
+            defaults.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: host.home)
+        }
+        let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults)
+        let model = LibraryModel()
+        await model.scan(host: host)
+        let item = try #require(model.visible.first)
+        model.select(item, true)
+        let view = HostedView(LibraryRow(workspace: workspace, model: model, item: item, scope: "Workspace", rescan: {})
+            .environment(\.accessibilityEnabled, true).defaultAppStorage(defaults).astraPanel(), width: 320, height: 300)
+        defer { view.close() }
+        func showsControls() -> Bool {
+            let ids = Set(view.widgetElements().map(\.id))
+            return ids.contains("library-destinations-team-docs") && ids.contains("library-roles-team-docs")
+        }
+        let summary = "All 3 providers · All roles"
+        try await view.wait(for: "access summary") { view.widgetElements().contains { $0.label == summary } }
+        #expect(!showsControls())
+        try await view.pressWidget(summary)
+        try await view.wait(for: "individual access controls") { showsControls() }
+        let access = LibraryAudience(destinations: ["codex"], recipients: ["reviewer"])
+        model.customize(access, item: item)
+        try await view.pressWidget("Codex · Reviewer")
+        try await view.wait(for: "collapsed access controls") { !showsControls() }
+        #expect(model.selected[item.id] == access)
+        #expect(await peer.kinds == ["library_scan"])
+    }
+
     @Test func libraryLayout() async throws {
         var service = libraryRow("team-docs", source: "claude", kind: "mcp")
         service["summary"] = "HTTPS server"

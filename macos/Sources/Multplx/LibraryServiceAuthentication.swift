@@ -45,12 +45,12 @@ struct LibraryServiceAuthentication: View {
             } else if running {
                 HStack {
                     ProgressView().controlSize(.small)
-                    Text(waiting ? "Complete sign-in in your browser." : "Contacting the service…")
+                    Text(waiting ? "Finish signing in with your browser." : "Contacting the service…")
                     if attempt != nil { Button("Skip") { cancel() } }
                 }
             } else if item.serviceAuth == "connected" {
                 HStack {
-                    Text("Signed in for this session")
+                    AstraLabel("Signed in for this session", icon: "credentials")
                     Button("Disconnect") { start("disconnect") }
                 }
             } else {
@@ -58,7 +58,7 @@ struct LibraryServiceAuthentication: View {
                     Button(message == nil ? (item.serviceAuth == "required" ? "Reconnect" : "Sign in") : "Retry") {
                         start("review")
                     }
-                    Text("Check sign-in options at \(item.detail).")
+                    Text(verbatim: item.detail).textSelection(.enabled)
                 }
             }
             if let message { Text(verbatim: message).textSelection(.enabled) }
@@ -74,15 +74,19 @@ struct LibraryServiceAuthentication: View {
             Text("Sign in with \(issuer)").textSelection(.enabled)
             Text(scopes.isEmpty ? "Review the service’s default permissions in your browser."
                  : "Requested permissions · " + scopes.joined(separator: ", ")).textSelection(.enabled)
-            Text("Access ends when the workspace host stops or the token expires, within 24 hours. The host can run in the background.")
+            Text("Access ends when the host stops or the token expires (within 24 hours). The host can run in the background.")
             if details.registration == true {
-                Text("Multplx will register a public desktop client unless you supply an existing client ID.")
+                Text("Leave blank to register a new public desktop client.")
             } else {
-                Text("Use a public desktop client registered for the loopback callback.")
+                Text("Use a public desktop client registered for the local callback.")
             }
-            TextField("Public client ID only", text: $clientID)
-                .textFieldStyle(.roundedBorder)
-                .help("Use a desktop client with http://127.0.0.1:<port>/callback. Never enter a token or client secret.")
+            HStack {
+                TextField("Public client ID", text: $clientID).textFieldStyle(.roundedBorder)
+                AstraInfoButton("Local callback URL") {
+                    Text(verbatim: "http://127.0.0.1:<port>/callback").textSelection(.enabled)
+                }
+            }
+            Text("Never enter a token or client secret.").foregroundStyle(AstraStyle.muted)
             HStack {
                 Button("Continue in browser") { start("authorize") }
                     .disabled(details.registration != true && clientID.isEmpty)

@@ -177,6 +177,29 @@ extension ExtensionSettingsTests {
 }
 
 extension ExtensionSettingsTests {
+    @Test func serverToolDisclosureKeepsManagementAvailable() async throws {
+        let inventory = try JSONDecoder().decode(MCPInventory.self, from: Data(LayoutSample.mcp().utf8))
+        let row = try #require(inventory.rows.first)
+        var removal: MCPInventory.Server?
+        let card = MCPServerCard(row: row, expanded: true, busy: false, toggle: {}, changeCodex: { _ in },
+                                 remove: { removal = $0 })
+        let view = HostedView(card.environment(\.accessibilityEnabled, true).astraPanel(), width: 360, height: 820)
+        defer { view.close() }
+        let label = "Tools · \(row.tools.count)"
+        func showsTools() -> Bool {
+            view.widgetElements().contains { ($0.value + $0.label).contains("get_document_revision_30") }
+        }
+        try await view.wait(for: "tool count") { view.widgetElements().contains { $0.label == label } }
+        #expect(!showsTools())
+        try await view.pressWidget(label)
+        try await view.wait(for: "full tool list") { showsTools() }
+        #expect(removal == nil)
+        try await view.pressWidget(label)
+        try await view.wait(for: "collapsed tool list") { !showsTools() }
+        try await view.pressWidget("Remove team-docs")
+        try await view.wait(for: "server removal requested") { removal == row.server }
+    }
+
     @Test func compactHeadersAndUnboundedDetails() throws {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }

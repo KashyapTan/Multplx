@@ -81,10 +81,10 @@ struct LibrarySkillUse: View {
         let eligible = recipients
         VStack(alignment: .leading, spacing: 4) {
             if eligible.isEmpty {
-                Text("No eligible chats available.").font(.callout).foregroundStyle(AstraStyle.muted)
+                Text("No eligible chats").font(.callout).foregroundStyle(AstraStyle.muted)
             } else {
                 Menu("Add to draft") {
-                    Text("Includes reviewed text files. Project access is checked when you send.")
+                    Text("Includes reviewed text files. Multplx checks project access on send.")
                     Divider()
                     ForEach(eligible) { agent in
                         Button(agent.id == "main" ? "Main chat" : "\(agent.name) · \(agent.role) · \(agent.id)") {
@@ -93,7 +93,8 @@ struct LibrarySkillUse: View {
                     }
                 }
                 .fixedSize()
-                .help("Add the approved instructions and text references to one draft without sending it.")
+                .help("Add approved instructions and text references without sending")
+                .accessibilityHint("Adds approved text to one draft without sending it.")
                 .accessibilityIdentifier("library-skill-use-" + item.id)
             }
             if let issue { Text(verbatim: issue).font(.callout) }
