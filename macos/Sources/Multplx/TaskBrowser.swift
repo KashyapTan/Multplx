@@ -191,6 +191,7 @@ struct TaskBrowser: View {
                     }.padding(10).contentShape(Rectangle())
                 }
                 .astraSelection(false)
+                .help("Filter tasks by project · \(projectName)")
                 .accessibilityIdentifier("task-project-picker")
                 .popover(isPresented: $picking) {
                     ProjectChooser(projects: snapshot.projects, selection: $filter.project, readOnly: actionsDisabled) {
@@ -229,6 +230,7 @@ struct TaskBrowser: View {
                                 }.font(.system(size: 14, weight: .medium)).padding(10).contentShape(Rectangle())
                             }
                             .astraSelection(false)
+                            .help(history ? "Hide completed and archived tasks" : "Show completed and archived tasks")
                             .accessibilityIdentifier("task-history-heading")
                             .accessibilityValue(history ? "Expanded" : "Collapsed")
                             if history && !loading { rows(sections.archived, current) }
@@ -296,7 +298,8 @@ struct TaskBrowser: View {
                     Spacer(minLength: 0)
                 }.padding(11).contentShape(Rectangle())
             }
-            .astraSelection(chosen).help(task.title)
+            .astraSelection(chosen)
+            .help("\(task.title)\n\(task.project.name) · \(task.statusLabel) · \(task.role.capitalized)")
             .accessibilityAddTraits(chosen ? .isSelected : [])
             .accessibilityIdentifier("task-row-\(task.id)")
         }

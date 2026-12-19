@@ -502,8 +502,12 @@ struct WorkspaceView: View {
                 WorkspaceLoading("Opening workspace…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ContentUnavailableView("Workspace unavailable", systemImage: "network",
-                    description: Text("Open Settings to check the workspace connection."))
+                ContentUnavailableView {
+                    AstraIcon("network", size: 34)
+                    Text("Workspace unavailable")
+                } description: {
+                    Text("Check the connection in Settings.")
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -578,7 +582,7 @@ struct WorkspaceView: View {
         if let problem = workspace.navigationProblem {
             HStack {
                 Text(problem).textSelection(.enabled)
-                Button("Dismiss") { workspace.navigationProblem = nil }
+                AstraIconButton("Dismiss", icon: "x") { workspace.navigationProblem = nil }
             }.buttonStyle(AstraButtonStyle())
         }
         if workspace.demo {
@@ -586,7 +590,7 @@ struct WorkspaceView: View {
         }
         if let error = workspace.startupError ?? workspace.store.error {
             HStack {
-                AstraLabel(error, icon: "triangle-alert").lineLimit(3).textSelection(.enabled)
+                AstraLabel(error, icon: "triangle-alert").lineLimit(3).textSelection(.enabled).help(error)
                 Spacer()
                 Button("Retry") { Task { await workspace.reconcile() } }
                     .disabled(workspace.opening)
@@ -597,8 +601,6 @@ struct WorkspaceView: View {
 
 struct OrbitHeader: View {
     let workspace: Workspace
-    @State private var browserHovered = false
-    @FocusState private var browserFocused: Bool
 
     var body: some View {
         ZStack {
@@ -630,7 +632,8 @@ struct OrbitHeader: View {
     }
 
     private func navigation(_ snapshot: PortfolioSnapshot) -> some View {
-        HStack(spacing: 5) {
+        let hint = workspace.demo ? "Open the orchestrator or tasks" : "Open the orchestrator, tasks or conversation history"
+        return HStack(spacing: 5) {
             // Native menus reinterpret template images as untinted menu art.
             AstraIcon("workflow", size: 14)
             Menu(Self.agentCount(snapshot)) {
@@ -649,7 +652,8 @@ struct OrbitHeader: View {
             .menuStyle(.borderlessButton).menuIndicator(.visible).fixedSize()
             .font(.system(size: 13))
             .accessibilityIdentifier("workspace-agent-menu")
-            .accessibilityHint("Open the orchestrator, tasks or conversation history")
+            .help(hint)
+            .accessibilityHint(hint)
         }.foregroundStyle(.primary.opacity(0.82))
     }
 
@@ -664,23 +668,9 @@ struct OrbitHeader: View {
                 WorkspaceToolbarButton(symbol: "square-terminal", label: "Terminal") {
                     workspace.showTool(.terminal)
                 }.accessibilityIdentifier("workspace-terminal")
-                Button { workspace.showTool(.browser) } label: {
-                    Image(systemName: "globe")
-                        .font(.system(size: 16))
-                        .frame(width: WorkspaceToolbarLayout.actionWidth, height: WorkspaceToolbarLayout.actionHeight)
-                        .background {
-                            if browserHovered || browserFocused {
-                                RoundedRectangle(cornerRadius: WorkspaceToolbarLayout.cornerRadius)
-                                    .fill(.primary.opacity(0.10))
-                            }
-                        }
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).help("Browser")
-                .focused($browserFocused)
-                .onHover { browserHovered = $0 }
-                .accessibilityLabel("Browser")
-                .accessibilityIdentifier("workspace-browser")
+                WorkspaceToolbarButton(symbol: "browser", label: "Browser") {
+                    workspace.showTool(.browser)
+                }.accessibilityIdentifier("workspace-browser")
                 WorkspaceToolbarButton(symbol: "settings", label: "Workspace settings") {
                     workspace.sheet = .setup
                 }.accessibilityIdentifier("workspace-setup")

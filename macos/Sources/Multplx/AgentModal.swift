@@ -107,6 +107,7 @@ struct AgentModal: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Inspect \(OrbitCatalog.name(index: avatarIndex))")
+        .help("Inspect \(OrbitCatalog.name(index: avatarIndex))")
         .disabled(!OrbitCatalog.names.indices.contains(avatarIndex))
     }
 
@@ -170,7 +171,7 @@ struct AgentModal: View {
 
     @ViewBuilder private var chat: some View {
         if node.native != nil {
-            empty("No direct message connection", detail: "The provider supplied only a status for this subagent.")
+            empty("Direct messages unavailable", detail: "The provider reported only this agent’s status.")
         } else if let agent = node.hostAgent, !changed, host.home.path == snapshot.home {
             NativeChatConversation(controller: controller, agent: agent,
                 writable: sameWorkspace && !stale && agent.allowsConversation && host.isReady)

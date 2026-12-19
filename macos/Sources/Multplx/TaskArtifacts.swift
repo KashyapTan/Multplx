@@ -83,6 +83,7 @@ struct ArtifactList: View {
             }
             TaskSearchField(prompt: "Search artifacts", text: $search, id: "artifact-search")
             Text(project).font(.system(size: 12, weight: .medium)).lineLimit(1).foregroundStyle(AstraStyle.muted)
+                .help(project)
             AstraScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if let result, result.query.filter == query.filter {
@@ -134,11 +135,16 @@ struct ArtifactReader: View {
             HStack(spacing: 9) {
                 AstraIcon(artifact.format.icon, size: 19)
                 Text(verbatim: artifact.displayTitle).font(.system(size: 18, weight: .semibold)).lineLimit(1)
+                    .truncationMode(.middle).help(artifact.displayTitle)
                 if let path = artifact.sourcePath { WorkspacePathButton(path: path, actionLabel: "Copy artifact path") }
                 Spacer()
                 if case .text(let text) = preview, (isHTML && !htmlFailed) || canRenderMarkdown(text) {
-                    Button(source ? "Preview" : "View source") { source.toggle() }
-                        .buttonStyle(AstraButtonStyle())
+                    Button { source.toggle() } label: {
+                        AstraLabel(source ? "Preview" : "View source", icon: source ? "inspect" : "file-code")
+                    }
+                    .buttonStyle(AstraButtonStyle())
+                    .accessibilityLabel(source ? "Preview" : "View source")
+                    .help(source ? "Show the rendered preview" : "Show the original text")
                 }
                 WorkspaceToolbarButton(symbol: "x", label: "Close preview") { dismiss() }
             }
@@ -183,8 +189,12 @@ struct ArtifactReader: View {
             Divider()
             HStack {
                 if case .text = preview, isHTML && (!source || htmlFailed) {
-                    Text(htmlFailed ? "Preview unavailable. Showing HTML source." : "Static preview · Scripts and external resources are disabled.")
-                        .font(.callout).foregroundStyle(AstraStyle.muted)
+                    if htmlFailed {
+                        AstraLabel("Preview unavailable. Showing HTML source.", icon: "circle-alert")
+                    } else {
+                        Text("Static preview").font(.callout).foregroundStyle(AstraStyle.muted)
+                        AstraInfoButton("About HTML previews", detail: "Scripts and external resources are disabled.")
+                    }
                 }
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(AstraButtonStyle(primary: true))

@@ -29,7 +29,7 @@ struct TaskBlockerReport: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
+                AstraIcon("circle-alert")
                 Text("Latest report · Blocked").font(.headline)
                 if let date = report.agentDate {
                     Text(date, format: .dateTime.month().day().hour().minute())

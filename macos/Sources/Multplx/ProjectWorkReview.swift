@@ -105,7 +105,7 @@ private struct ProjectWorkSheet: View {
                 Text("Review work").font(.headline)
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
-                Button("Refresh") { Task { await load() } }.disabled(!current || busy)
+                AstraIconButton("Refresh", icon: "refresh") { Task { await load() } }.disabled(!current || busy)
                 Button("Keep") { dismiss() }.keyboardShortcut(.defaultAction)
             }
             if !current {
@@ -113,21 +113,25 @@ private struct ProjectWorkSheet: View {
             } else {
                 if let work {
                     HStack {
-                        Text(work.directory.lastPathComponent).lineLimit(1)
+                        Text(work.directory.lastPathComponent).lineLimit(1).truncationMode(.middle)
+                            .help(work.directory.lastPathComponent)
                         WorkspacePathButton(path: work.directory.path)
                         Spacer()
-                        Button("Reveal work") { Task { await load(reveal: true) } }
+                        AstraIconButton("Reveal work in Finder", icon: "reveal") { Task { await load(reveal: true) } }
                         if !retired {
+                            let available = ProjectWorkSnapshot.canReviewCleanup(target, host: host)
                             Button("Review cleanup") { Task { await cleanup() } }
-                                .disabled(!ProjectWorkSnapshot.canReviewCleanup(target, host: host))
-                                .help("Finish pending work before reviewing cleanup.")
+                                .disabled(!available)
+                                .help(available ? "Review cleanup without deleting files" : "Finish pending work before reviewing cleanup.")
                         }
                     }.disabled(busy)
                     if !retired {
-                        Text("Cleanup review keeps all files. The diff excludes submodules and the contents of untracked files.")
+                        Text("Cleanup review keeps all files. The diff omits submodules and untracked file contents.")
                             .foregroundStyle(AstraStyle.muted)
                     }
-                    if work.truncated { Text("Only part of the diff fits here. Reveal the folder to inspect the full changes.") }
+                    if work.truncated {
+                        AstraLabel("Partial diff. Reveal the folder in Finder for all changes.", icon: "circle-alert")
+                    }
                     AstraScrollView([.horizontal, .vertical]) {
                         Text(verbatim: work.summary).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                             .fixedSize().padding(12)
