@@ -593,6 +593,11 @@ impl Driver {
     fn exchange(&mut self, input: Input) -> Result<Vec<Event>, Error> {
         let mut events = Vec::new();
         if let Some(bridge) = &mut self.bridge
+            && let Input::Decide { id, allow } = &input
+        {
+            bridge.decide(id, *allow)?;
+        }
+        if let Some(bridge) = &mut self.bridge
             && let Input::ToolResult { id, result, error } = &input
             && id.starts_with("mcp.")
         {

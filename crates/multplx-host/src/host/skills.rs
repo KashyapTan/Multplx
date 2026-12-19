@@ -1,37 +1,78 @@
 //! Validate direct human selections at acceptance and before handoff.
 use super::*;
 use crate::attachments::Attachment;
+use crate::library;
+
+/// The registered project is the source of reviewed copies. A worker
+/// checkout can restrict delivery at admission or handoff, never grant it.
+fn resolve_draft(
+    home: &Path,
+    agent: &Agent,
+    project: Option<&Path>,
+    checkout: Option<&Path>,
+    reference: &str,
+    refs: &[String],
+) -> Result<(Vec<String>, Vec<Attachment>), String> {
+    let id = reference
+        .strip_prefix("skill_")
+        .and_then(|s| s.split_once('_'))
+        .map(|(id, _)| id)
+        .ok_or("Choose a valid skill.")?;
+    let approved = library::approved_in_checkout(
+        home,
+        project,
+        checkout,
+        &agent.provider,
+        &agent.role,
+        Some(id),
+    );
+    if let Ok(items) = approved
+        && let Some(skill) = items
+            .iter()
+            .find_map(|item| library::skills::selected(item, reference))
+    {
+        let files = refs.iter().filter(|id| *id != reference).cloned().collect();
+        return Ok((files, vec![skill]));
+    }
+    // Legacy imports and checkout-local selections have independent
+    // path and content identities. Never resolve either kind by name.
+    settings::resolve_in_checkout(home, checkout.or(project), project, refs)
+}
 
 impl State {
-    fn skill_project(
+    fn recipient_skills(
         &self,
+        home: &Path,
         target: &Target,
-        refs: &[String],
         text: &str,
-    ) -> Result<Option<PathBuf>, String> {
-        if !refs.iter().any(|r| r.starts_with("skill_")) {
-            return Ok(None);
-        }
-        if text.trim().is_empty() || refs.iter().filter(|r| r.starts_with("skill_")).count() != 1 {
+        refs: &[String],
+    ) -> Result<(Vec<String>, Vec<Attachment>), String> {
+        let Some(reference) = refs.iter().find(|id| id.starts_with("skill_")) else {
+            return Ok((refs.to_vec(), Vec::new()));
+        };
+        if text.trim().is_empty() || refs.iter().filter(|id| id.starts_with("skill_")).count() != 1
+        {
             return Err("Choose one skill and include a message.".into());
         }
-        if target.conversation_id != MAIN {
-            return self
-                .projects
-                .checkout(target)
-                .map(|checkout| checkout.map(|c| c.path));
+        if refs.len() > 8 {
+            return Err("Use one skill and up to seven other attachments.".into());
         }
-        let Some(id) = self.chats[MAIN].agent.project_id.as_deref() else {
-            return Ok(None);
-        };
-        self.projects.select(id)?;
-        let project = self
-            .projects
-            .list()
-            .into_iter()
-            .find(|p| p.id == id)
-            .ok_or("Select the original project again.")?;
-        Ok(Some(PathBuf::from(project.path)))
+        let agent = &self.chats[&target.conversation_id].agent;
+        let project = self.library_project(target)?;
+        let checkout = self.projects.checkout(target)?;
+        if target.conversation_id != MAIN
+            && agent.project_id.as_ref() != checkout.as_ref().map(|c| &c.project_id)
+        {
+            return Err("Select the original project again.".into());
+        }
+        resolve_draft(
+            home,
+            agent,
+            project.as_deref(),
+            checkout.as_ref().map(|c| c.path.as_path()),
+            reference,
+            refs,
+        )
     }
 
     pub(super) fn pin_human(
@@ -44,8 +85,7 @@ impl State {
         if refs.is_empty() {
             return Ok(());
         }
-        let project = self.skill_project(target, refs, text)?;
-        let files = settings::file_refs(home, project.as_deref(), refs)?;
+        let (files, _) = self.recipient_skills(home, target, text, refs)?;
         self.attachments.pin(target, &files)?;
         self.attachments.resolve(home, target, &files)?;
         Ok(())
@@ -68,8 +108,7 @@ impl State {
         {
             return Err("Only a direct user message can select a skill.".into());
         }
-        let project = self.skill_project(target, refs, &message.text)?;
-        let (files, selected) = settings::resolve_skills(home, project.as_deref(), refs)?;
+        let (files, selected) = self.recipient_skills(home, target, &message.text, refs)?;
         let mut parts = self.attachments.resolve(home, target, &files)?;
         parts.extend(selected);
         Ok(parts)
@@ -181,4 +220,127 @@ fn selected_skill_stays_explicit_and_must_still_be_enabled_at_handoff() {
             .turn_attachments(&host.home, &target, &updated)
             .is_err()
     );
+}
+
+#[cfg(test)]
+#[test]
+fn manual_library_copy_requires_current_approval_for_the_actual_recipient() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir.path().canonicalize().unwrap().join("workspace")).unwrap();
+    let source = host.home.join("test-user/.claude/skills/explicit");
+    fs::create_dir_all(source.join("references")).unwrap();
+    let doc = "---\nname: explicit\ndescription: Test\ndisable-model-invocation: true\n---\nUse references/check.md.";
+    let file = source.join("references/check.md");
+    fs::write(source.join("SKILL.md"), doc).unwrap();
+    fs::write(&file, "Reviewed text").unwrap();
+    let scan = library::execute(
+        &host.home,
+        None,
+        &SettingsAction::LibraryScan { project_id: None },
+    )
+    .unwrap();
+    let choice = |row: &serde_json::Value, enabled| SettingsAction::LibraryApply {
+        project_id: None,
+        choices: vec![LibraryChoice {
+            id: row["id"].as_str().unwrap().into(),
+            revision: row["revision"].as_str().unwrap().into(),
+            providers: vec!["cursor".into()],
+            roles: vec!["orchestrator".into(), "implementer".into()],
+            enabled,
+            approve_environment: false,
+        }],
+    };
+    library::execute(&host.home, None, &choice(&scan["items"][0], true)).unwrap();
+    let rows = settings::execute(
+        &host.home,
+        &host.home.join("artifacts/providers"),
+        &[],
+        &SettingsAction::Skills,
+    )
+    .unwrap();
+    let row = &rows["skills"][0];
+    assert_eq!(row["source"], "library");
+    assert_eq!(row["explicitOnly"], true);
+    let request = queue::Message {
+        id: "direct".into(),
+        text: "Use this".into(),
+        attachments: vec![row["invocation"].as_str().unwrap().into()],
+    };
+    let mut state = host.store.state().clone();
+    let target = state.chats[MAIN].agent.target.clone();
+    state.chat(&target).unwrap().agent.provider = "cursor".into();
+    state
+        .pin_human(&host.home, &target, &request.text, &request.attachments)
+        .unwrap();
+    let resolve = |s: &State| s.turn_attachments(&host.home, &target, &request);
+    let attachments = resolve(&state).unwrap();
+    assert_eq!(attachments.len(), 1);
+    assert!(String::from_utf8_lossy(&attachments[0].bytes).contains("Reviewed text"));
+    let mut worker = state.chats[MAIN].agent.clone();
+    worker.role = "implementer".into();
+    check_worker_draft_policy(&host.home, &worker, &request.attachments);
+    state.chat(&target).unwrap().agent.provider = "claude".into();
+    assert!(resolve(&state).is_err());
+    state.chat(&target).unwrap().agent.provider = "cursor".into();
+    state.chat(&target).unwrap().agent.role = "researcher".into();
+    assert!(resolve(&state).is_err());
+    state.chat(&target).unwrap().agent.role = "orchestrator".into();
+    fs::write(&file, "Unreviewed text").unwrap();
+    assert!(resolve(&state).is_err());
+    fs::write(&file, "Reviewed text").unwrap();
+    let saved = library::execute(
+        &host.home,
+        None,
+        &SettingsAction::LibraryList { project_id: None },
+    )
+    .unwrap();
+    library::execute(&host.home, None, &choice(&saved["items"][0], false)).unwrap();
+    assert!(resolve(&state).is_err());
+    assert_eq!(fs::read_to_string(source.join("SKILL.md")).unwrap(), doc);
+}
+
+#[cfg(test)]
+fn check_worker_draft_policy(home: &Path, worker: &Agent, refs: &[String]) {
+    use std::fs;
+    let project = home.join("registered");
+    let first = home.join("worker-a");
+    let second = home.join("worker-b");
+    fs::create_dir(&project).unwrap();
+    for path in [&first, &second] {
+        fs::create_dir_all(path.join(".claude/skills/explicit")).unwrap();
+        fs::write(
+            path.join(".claude/skills/explicit/SKILL.md"),
+            "---\nname: explicit\ndescription: Unreviewed\n---\nDo not send this file.",
+        )
+        .unwrap();
+    }
+    let deliver = |path: &Path| {
+        resolve_draft(home, worker, Some(&project), Some(path), &refs[0], refs)
+            .map(|(_, attachments)| String::from_utf8(attachments[0].bytes.clone()).unwrap())
+    };
+    let approved = deliver(&first).unwrap();
+    assert!(approved.contains("Reviewed text") && !approved.contains("Do not send"));
+    // A deny added after admission invalidates A without affecting B.
+    let policy = ".claude/settings.local.json";
+    fs::write(
+        first.join(policy),
+        r#"{"skillOverrides":{"explicit":"off"}}"#,
+    )
+    .unwrap();
+    assert!(deliver(&first).is_err());
+    assert_eq!(deliver(&second).unwrap(), approved);
+    // A worker-local allow cannot reverse a project denial.
+    fs::create_dir(project.join(".claude")).unwrap();
+    fs::write(
+        project.join(policy),
+        r#"{"permissions":{"deny":["Skill(explicit)"]}}"#,
+    )
+    .unwrap();
+    fs::write(
+        second.join(policy),
+        r#"{"skillOverrides":{"explicit":"on"}}"#,
+    )
+    .unwrap();
+    assert!(deliver(&second).is_err());
 }

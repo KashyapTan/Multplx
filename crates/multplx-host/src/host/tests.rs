@@ -959,3 +959,74 @@ fn read_performance_is_owner_bound_and_stateless() {
     assert!(matches!(host.handle(&req), Err(Fault("stale_target", _))));
     assert_eq!(host.store.cursor(), cursor);
 }
+
+#[test]
+fn library_settings_review_reopen_revoke_and_remove() {
+    use serde_json::json;
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().join("workspace");
+    let mut host = Host::open(&home).unwrap();
+    let target = connect(&mut host).target;
+    let skill = host.home.join("artifacts/test-user/.agents/skills/brief");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: brief\ndescription: Concise\n---\nWrite briefly.",
+    )
+    .unwrap();
+    let read = |host: &Host, action| {
+        inspection::Settings::capture(host)
+            .execute(&action, "read")
+            .unwrap()["items"][0]
+            .clone()
+    };
+    let row = read(&host, SettingsAction::LibraryScan { project_id: None });
+    let save = |target: &Target, id: &str, row: &serde_json::Value, enabled: bool| {
+        let req = concurrency_request(
+            target,
+            id,
+            serde_json::from_value(json!({
+                "kind":"library_apply","choices":[{"id":row["id"],"revision":row["revision"],
+                "enabled":enabled,"providers":["codex"],"roles":["orchestrator"]}]
+            }))
+            .unwrap(),
+        );
+        Request::decode(&serde_json::to_vec(&req).unwrap()).unwrap()
+    };
+    let req = save(&target, "approve", &row, true);
+    let mut forged = serde_json::to_value(&req).unwrap();
+    forged["action"]["choices"][0]["roles"] = json!(["invalid"]);
+    assert!(Request::decode(&serde_json::to_vec(&forged).unwrap()).is_err());
+    let receipt = host
+        .handle(&req)
+        .unwrap_or_else(|fault| panic!("{}", fault.1));
+    assert!(matches!(&receipt,Reply::Receipt{status,..} if status=="saved"));
+    drop(host);
+    let mut host = Host::open(&home).unwrap();
+    let target = connect(&mut host).target;
+    let list = |host: &Host| read(host, SettingsAction::LibraryList { project_id: None });
+    let saved = list(&host);
+    assert_eq!(saved["enabled"], true);
+    std::fs::remove_dir_all(&skill).unwrap();
+    assert_eq!(host.handle(&req).ok(), Some(receipt.clone()));
+    assert_eq!(list(&host)["changed"], true);
+    assert!(host.handle(&save(&target, "revoke", &saved, false)).is_ok());
+    drop(host);
+    let mut host = Host::open(&home).unwrap();
+    let target = connect(&mut host).target;
+    let disabled = list(&host);
+    assert_eq!(disabled["saved_enabled"], false);
+    assert!(disabled["blocked"].is_string());
+    let remove = concurrency_request(
+        &target,
+        "remove",
+        SettingsAction::LibraryRemove {
+            id: disabled["id"].as_str().unwrap().into(),
+            revision: disabled["revision"].as_str().unwrap().into(),
+            project_id: None,
+        },
+    );
+    assert!(host.handle(&remove).is_ok());
+    assert_eq!(host.handle(&req).ok(), Some(receipt));
+    assert!(list(&host).is_null());
+}

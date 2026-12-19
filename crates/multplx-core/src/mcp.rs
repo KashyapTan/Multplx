@@ -2,8 +2,8 @@
 //! provider, opens a URL or treats an allowlist as a live tool inventory.
 
 pub mod codex;
-pub mod cursor;
 mod config;
+pub mod cursor;
 mod storage;
 
 use std::collections::{BTreeMap, BTreeSet};

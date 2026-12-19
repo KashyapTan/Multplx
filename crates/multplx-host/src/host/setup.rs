@@ -647,6 +647,12 @@ impl Host {
                 return Ok(());
             }
             Command::Settings { action, .. } => {
+                if matches!(
+                    action,
+                    SettingsAction::LibraryApply { .. } | SettingsAction::LibraryRemove { .. }
+                ) {
+                    self.interrupt_library_io(action);
+                }
                 let prepared = inspection::Settings::capture(self);
                 if matches!(
                     action,
@@ -690,6 +696,9 @@ impl Host {
                 Error::Auth
                     | Error::Policy
                     | Error::Stale
+                    | Error::CodexPreference(_)
+                    | Error::CodexMcpIsolation
+                    | Error::CodexSkillIsolation
                     | Error::CodexNotify
                     | Error::CodexApps
                     | Error::CodexHooksDirectory

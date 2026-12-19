@@ -19,6 +19,8 @@ struct Request {
 pub(super) struct Calls {
     // ACP notifications and the private stream can arrive in either order.
     observed: HashMap<String, [u8; 32]>,
+    permissions: HashMap<String, String>,
+    denied: HashSet<String>,
     waiting: Vec<Request>,
     replies: HashMap<String, Value>,
     routed: HashSet<String>,
@@ -35,7 +37,30 @@ fn intent(name: &str, mut args: Value) -> Result<[u8; 32], Error> {
 }
 
 impl Calls {
+    // ACP permission decisions are independent of the MCP stream. A
+    // matching tool_call observation must never override a user's refusal.
+    pub(super) fn decide(&mut self, id: &str, allow: bool) -> Result<(), Error> {
+        let tool = self.permissions.remove(id).ok_or(Error::Stale)?;
+        if !allow {
+            self.denied.insert(tool);
+        }
+        Ok(())
+    }
+
     pub(super) fn observe(&mut self, frame: &Value) -> Result<(), Error> {
+        if let Some(rpc) = frame.get("id")
+            && frame["method"] == "session/request_permission"
+        {
+            let id = frame["params"]["toolCall"]["toolCallId"]
+                .as_str()
+                .ok_or(Error::Protocol)?;
+            let key = crate::providers::cursor::permission_id(rpc);
+            let tool = format!("mcp.{id}");
+            if self.routed.contains(&tool) || self.permissions.insert(key, tool).is_some() {
+                return Err(Error::Stale);
+            }
+            return Ok(());
+        }
         let update = &frame["params"]["update"];
         if frame.get("id").is_some()
             || frame["method"] != "session/update"
@@ -131,6 +156,12 @@ impl Calls {
             let Some((id, _)) = matches.next() else {
                 continue;
             };
+            if self.denied.contains(id) {
+                return Err(Error::Policy);
+            }
+            if self.permissions.values().any(|pending| pending == id) {
+                continue;
+            }
             // Identical concurrent actions lack an unambiguous reply route.
             if matches.next().is_some() {
                 return Err(Error::Uncertain);

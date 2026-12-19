@@ -89,8 +89,59 @@ impl Adapter {
             self.phase = Phase::Resuming;
             return Ok(vec![self.request(Rpc::Inventory, json!({}))]);
         }
+        Ok(vec![self.skill_inventory()])
+    }
+
+    fn skill_inventory(&mut self) -> Output {
+        self.request(
+            Rpc::Skills,
+            json!({"cwds":[self.config.cwd],"forceReload":true}),
+        )
+    }
+
+    // Hiding skill descriptions alone still lets a literal $name in user
+    // text or an attachment inject a native skill. Suppress every discovered
+    // path for this thread only, without rewriting text or the CLI profile.
+    // Never override a managed skill or proceed with a partial inventory.
+    fn load_thread(&mut self, v: &Value) -> Outputs {
+        let error = Error::CodexSkillIsolation;
+        let [inventory] = v["data"].as_array().ok_or(error)?.as_slice() else {
+            return Err(error);
+        };
+        if inventory["cwd"] != json!(self.config.cwd)
+            || inventory["errors"] != json!([])
+            || !v["nextCursor"].is_null()
+        {
+            return Err(error);
+        }
+        let mut paths = BTreeSet::new();
+        for skill in inventory["skills"].as_array().ok_or(error)? {
+            let path = skill["path"].as_str().ok_or(error)?;
+            if !Path::new(path).is_absolute()
+                || path.contains(char::is_control)
+                || !matches!(skill["scope"].as_str(), Some("user" | "repo" | "system"))
+                || !skill["enabled"].is_boolean()
+            {
+                return Err(error);
+            }
+            paths.insert(path);
+        }
         if !self.mcp_current() {
             return self.mcp_changed();
+        }
+        let mut config = json!({});
+        if !paths.is_empty() {
+            let disabled = paths
+                .into_iter()
+                .map(|path| json!({"path":path,"enabled":false}))
+                .collect();
+            config["skills"]["config"] = Value::Array(disabled);
+        }
+        if let Some(effort) = &self.config.effort {
+            config["model_reasoning_effort"] = json!(effort);
+        }
+        if self.config.resume.is_some() {
+            return Ok(vec![self.resume_verified(config)]);
         }
         let mut p = json!({
             "cwd":self.config.cwd,"model":self.model,"modelProvider":"openai",
@@ -98,8 +149,8 @@ impl Adapter {
             "dynamicTools":self.config.tools
         });
         self.thread_policy(&mut p);
-        if let Some(effort) = &self.config.effort {
-            p["config"] = json!({"model_reasoning_effort":effort})
+        if config != json!({}) {
+            p["config"] = config;
         }
         Ok(vec![self.request(Rpc::NewThread, p)])
     }
@@ -173,7 +224,7 @@ impl Adapter {
         self.request(rpc, json!({"threadId":self.session}))
     }
 
-    fn resume_verified(&mut self) -> Output {
+    fn resume_verified(&mut self, config: Value) -> Output {
         // A saved thread can retain a prior profile, model and effort despite
         // launch defaults. Only the reviewed conversation may override those
         // settings. Never accept a caller-supplied path, cwd or history.
@@ -189,8 +240,8 @@ impl Adapter {
         if self.config.apply_preferences {
             params["model"] = json!(self.model);
         }
-        if let Some(effort) = &self.config.effort {
-            params["config"] = json!({"model_reasoning_effort":effort});
+        if config != json!({}) {
+            params["config"] = config;
         }
         self.request(Rpc::Resume, params)
     }
@@ -202,6 +253,7 @@ impl Adapter {
     pub(super) fn session_response(&mut self, rpc: Rpc, v: &Value) -> Outputs {
         let settling = self.phase == Phase::Settling;
         let next = match rpc {
+            Rpc::Skills => return self.load_thread(v),
             Rpc::NewThread => {
                 self.session = key(&v["thread"]["id"])?;
                 self.verify(v)?;
@@ -251,10 +303,7 @@ impl Adapter {
                 if settling || self.history.loaded {
                     self.check_thread(Rpc::Background)
                 } else {
-                    if !self.mcp_current() {
-                        return self.mcp_changed();
-                    }
-                    self.resume_verified()
+                    self.skill_inventory()
                 }
             }
             Rpc::Resume => {

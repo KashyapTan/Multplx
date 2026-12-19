@@ -78,6 +78,10 @@ impl Bridge {
         self.calls.observe(frame)
     }
 
+    pub(super) fn decide(&mut self, id: &str, allow: bool) -> Result<(), Error> {
+        self.calls.decide(id, allow)
+    }
+
     pub(super) fn poll(
         &mut self,
         active: bool,

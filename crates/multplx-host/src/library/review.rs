@@ -1,0 +1,442 @@
+//! A review contains display metadata and opaque comparisons only. Rebuild the
+//! exact selection inside the host before committing the entire batch.
+use super::*;
+use std::collections::BTreeSet;
+mod apply;
+pub(crate) use apply::{execute, validate_choices};
+
+struct Source<'a> {
+    id: String,
+    candidate: Candidate,
+    prior: Option<&'a Record>,
+}
+
+struct Choice {
+    row: LibraryItem,
+    candidate: Candidate,
+}
+
+struct Review {
+    choices: Vec<Choice>,
+    warnings: Vec<String>,
+}
+
+fn conflicts(first: &Candidate, second: &Candidate) -> bool {
+    if first.kind != second.kind {
+        return false;
+    }
+    match (first.server(), second.server()) {
+        (Some(a), Some(b)) => {
+            settings::same_server(&first.name, &a.entry(), &second.name, &b.entry())
+        }
+        _ => first.name.eq_ignore_ascii_case(&second.name),
+    }
+}
+
+fn destinations(
+    root: &Path,
+    catalog: &Catalog,
+    id: &str,
+    source: &Candidate,
+    scope: Option<&Scope>,
+) -> BTreeMap<String, String> {
+    let mut reasons = BTreeMap::new();
+    for (other, existing) in &catalog.saved {
+        if other == id
+            || !existing.enabled
+            || (source.project && existing.project.is_some() && existing.project.as_ref() != scope)
+            || !conflicts(source, &existing.copy)
+        {
+            continue;
+        }
+        for provider in &existing.providers {
+            reasons.insert(
+                provider.clone(),
+                "Disable the conflicting library item first.".into(),
+            );
+        }
+    }
+    if source.native_conflict(root) {
+        reasons.insert(
+            "codex".into(),
+            "Review the existing private Codex server in MCP settings first.".into(),
+        );
+    }
+    reasons
+}
+
+impl<'a> Source<'a> {
+    fn collect(
+        root: &Path,
+        scope: Option<&Scope>,
+        catalog: &'a Catalog,
+        action: &SettingsAction,
+    ) -> LibraryResult<(Vec<Self>, Vec<String>)> {
+        use SettingsAction::*;
+        let discover = matches!(action, LibraryScan { .. });
+        let mut requested = BTreeSet::new();
+        match action {
+            LibraryApply { choices, .. } => {
+                validate_choices(choices)?;
+                for c in choices {
+                    if c.enabled
+                        || catalog
+                            .saved
+                            .get(&c.id)
+                            .is_none_or(|r| r.revision != c.revision)
+                    {
+                        requested.insert(&c.id);
+                    }
+                }
+            }
+            LibraryRemove { id, revision, .. }
+                if catalog
+                    .saved
+                    .get(id)
+                    .is_none_or(|r| r.revision != *revision) =>
+            {
+                requested.insert(id);
+            }
+            _ => {}
+        }
+        let mutation = !action.is_read();
+        let project = scope
+            .filter(|s| s.identity.is_some())
+            .map(|s| s.path.as_path());
+        let visible = |r: &Record| {
+            r.project
+                .as_ref()
+                .is_none_or(|s| s.same_registration(scope))
+        };
+        let selected = catalog
+            .saved
+            .values()
+            .filter(|r| r.project.is_none() || r.project.as_ref() == scope)
+            .map(|r| &r.copy)
+            .collect::<Vec<_>>();
+        let Scan {
+            items,
+            mut warnings,
+        } = if discover {
+            discovery::scan(&user_home(root)?, project)
+        } else if mutation {
+            // The main handler serializes commits. Only re-open the reviewed
+            // origins; ordinary revocation needs no mutable source at all.
+            if requested.is_empty() {
+                return Ok((vec![], vec![]));
+            }
+            discovery::review(
+                &user_home(root)?,
+                project,
+                &|source, origin, kind, local| {
+                    catalog
+                        .origin(source, origin, kind, scope.filter(|_| local))
+                        .is_ok_and(|id| requested.contains(&id))
+                },
+            )
+        } else {
+            catalog.refresh(root, project, &selected)?
+        };
+        let mut candidates = BTreeMap::new();
+        for item in items {
+            if candidates.insert(catalog.id(&item, scope)?, item).is_some() {
+                return Err(
+                    "Two tools have the same source identity. Check the source settings.".into(),
+                );
+            }
+        }
+        if discover {
+            // An earlier unselected entry may exhaust the broad scan budget.
+            // Check missing approved origins independently before marking them stale.
+            let missing = catalog
+                .saved
+                .iter()
+                .filter(|(id, r)| {
+                    !candidates.contains_key(*id)
+                        && (r.project.is_none() || r.project.as_ref() == scope)
+                })
+                .map(|(_, r)| &r.copy)
+                .collect::<Vec<_>>();
+            let refreshed = catalog.refresh(root, project, &missing)?;
+            for item in refreshed.items {
+                candidates.insert(catalog.id(&item, scope)?, item);
+            }
+        }
+        // Always prioritize the reviewed origin over an identical alternative.
+        let mut rows = Vec::new();
+        for (id, old) in &catalog.saved {
+            if !visible(old) || (mutation && !requested.contains(id)) {
+                continue;
+            }
+            let source = candidates.remove(id).unwrap_or_else(|| {
+                let mut unavailable = old.copy.clone();
+                unavailable.blocked = Some(if old.project.is_some() && old.project.as_ref()!=scope {
+                    "The original project folder moved or is unavailable. Review its new location before importing again.".into()
+                } else {
+                    "Source unavailable. Restore it and find tools again, or remove this copy.".into()
+                });
+                unavailable.payload = None;
+                unavailable
+            });
+            rows.push(Self {
+                id: id.clone(),
+                candidate: source,
+                prior: Some(old),
+            });
+        }
+        if discover || mutation {
+            rows.extend(candidates.into_iter().map(|(id, candidate)| Self {
+                id,
+                candidate,
+                prior: None,
+            }));
+        }
+        if scope.is_some() && project.is_none() {
+            warnings
+                .push("The project folder is unavailable. Locate it before enabling tools.".into());
+        }
+        Ok((rows, warnings))
+    }
+
+    fn choice(
+        self,
+        root: &Path,
+        scope: Option<&Scope>,
+        catalog: &Catalog,
+        mutation: bool,
+    ) -> LibraryResult<Choice> {
+        let Self {
+            id,
+            candidate,
+            prior,
+        } = self;
+        let changed = if let Some(r) = prior {
+            digest(&r.copy)? != digest(&candidate)?
+        } else {
+            false
+        };
+        let revision = match prior {
+            Some(r) if !changed || candidate.blocked.is_some() => r.revision.clone(),
+            _ => digest(&(&id, &candidate, prior.map(|r| &r.revision)))?,
+        };
+        let enabled = !changed && prior.is_some_and(|r| r.enabled);
+        let server = candidate.server().filter(|_| enabled && !mutation);
+        let mut row = LibraryItem {
+            revision: revision.clone(),
+            source: candidate.source.clone(),
+            kind: candidate.kind.clone(),
+            project_id: scope.filter(|_| candidate.project).map(|s| s.id.clone()),
+            name: candidate.name.clone(),
+            summary: candidate.summary.clone(),
+            detail: candidate.detail.clone(),
+            warnings: candidate.warnings.clone(),
+            blocked: candidate.blocked.clone(),
+            conflicts: vec![],
+            incompatible: destinations(root, catalog, &id, &candidate, scope),
+            disabled: candidate.disabled,
+            manual: candidate.manual,
+            environment: candidate.environment(),
+            authentication: server.and_then(|s| mcp::auth_ready(root, &id, &revision, s).err()),
+            service_auth: server.and_then(|s| auth::status(root, &id, &revision, s)),
+            saved_enabled: prior.is_some_and(|r| r.enabled),
+            imported: prior.is_some(),
+            changed,
+            providers: prior.map(|r| r.providers.clone()).unwrap_or_default(),
+            roles: prior.map(|r| r.roles.clone()).unwrap_or_default(),
+            enabled,
+            id,
+        };
+
+        if scope.is_some_and(|s| s.identity.is_none()) {
+            row.enabled = false;
+            row.blocked
+                .get_or_insert_with(|| "Locate the original project folder first.".into());
+        }
+        Ok(Choice { row, candidate })
+    }
+}
+
+impl Candidate {
+    fn duplicate_key(&self) -> LibraryResult<String> {
+        digest(&(
+            self.project,
+            self.disabled,
+            self.manual,
+            (self.kind == "skill").then_some((&self.name, &self.summary)),
+            &self.payload,
+        ))
+    }
+}
+
+impl Review {
+    fn build(
+        root: &Path,
+        scope: Option<&Scope>,
+        catalog: &Catalog,
+        action: &SettingsAction,
+    ) -> LibraryResult<Self> {
+        let (rows, mut warnings) = Source::collect(root, scope, catalog, action)?;
+        let mut seen = BTreeSet::new();
+        let mut choices = Vec::new();
+        let mut duplicates = 0;
+        // A stale or unavailable copy cannot stand in for a matching
+        // candidate. Compare live origins only. Apply independently checks
+        // destination conflicts against the saved approvals.
+        for source in rows {
+            if source.candidate.payload.is_some()
+                && source.candidate.blocked.is_none()
+                && !seen.insert(source.candidate.duplicate_key()?)
+                && source.prior.is_none()
+            {
+                duplicates += 1;
+                continue;
+            }
+            choices.push(source.choice(root, scope, catalog, !action.is_read())?);
+        }
+        if duplicates > 0 {
+            warnings.push(format!("Skipped {duplicates} identical copies."));
+        }
+        Ok(Self { choices, warnings })
+    }
+
+    fn view(mut self) -> LibraryResult<Value> {
+        let choices = &mut self.choices;
+        for index in 0..choices.len() {
+            let conflicts = choices
+                .iter()
+                .enumerate()
+                .filter(|(other, c)| {
+                    index != *other && conflicts(&choices[index].candidate, &c.candidate)
+                })
+                .map(|(_, c)| c.row.id.clone())
+                .take(16)
+                .collect::<Vec<_>>();
+            if !conflicts.is_empty() {
+                choices[index].row.conflicts = conflicts;
+                choices[index].row.warnings.push(
+                    "Another source has the same name or server. Choose one per destination."
+                        .into(),
+                );
+            }
+        }
+        let mut view = LibraryView {
+            items: vec![],
+            warnings: self.warnings,
+        };
+        let mut size = serde_json::to_vec(&view).map_err(|_| UNSAFE)?.len();
+        let mut saved = self.choices.iter().filter(|c| c.row.imported).count();
+        for Choice { mut row, candidate } in self.choices {
+            let mut bytes = serde_json::to_vec(&row).map_err(|_| UNSAFE)?.len() + 1;
+            let available = (crate::protocol::MAX_FRAME_BYTES - 4096).saturating_sub(size);
+            // A long bundle inventory must never hide a different item's
+            // revoke/remove controls. Keep the command, consent and status.
+            if row.imported {
+                if bytes > available / saved {
+                    row.conflicts.clear();
+                    if let Some(Payload::Skill(skill)) = &candidate.payload {
+                        row.summary = row.summary.chars().take(160).collect();
+                        row.detail =
+                            format!("SKILL.md and {} reference files", skill.references.len());
+                        row.warnings
+                            .push("Some descriptions and file names were shortened to fit.".into());
+                    } else if candidate.kind == "skill" {
+                        row.summary.clear();
+                        row.detail.clear();
+                    }
+                    bytes = serde_json::to_vec(&row).map_err(|_| UNSAFE)?.len() + 1;
+                }
+                saved -= 1;
+            }
+            if bytes > available {
+                view.warnings
+                    .push("Some tools are too large to display together.".into());
+                break;
+            }
+            size += bytes;
+            view.items.push(row);
+        }
+        serde_json::to_value(view).map_err(|_| UNSAFE.into())
+    }
+
+    fn check_saved(
+        &self,
+        id: &str,
+        revision: &str,
+        saved: &Record,
+        scope: Option<&Scope>,
+    ) -> LibraryResult<()> {
+        if saved
+            .project
+            .as_ref()
+            .is_some_and(|s| !s.same_registration(scope))
+        {
+            return Err(STALE.into());
+        }
+        if saved.revision != revision {
+            self.find(id, revision)?;
+        }
+        Ok(())
+    }
+
+    fn find(&self, id: &str, revision: &str) -> LibraryResult<&Choice> {
+        self.choices
+            .iter()
+            .find(|c| c.row.id == id && c.row.revision == revision)
+            .ok_or_else(|| STALE.into())
+    }
+}
+
+#[test]
+fn long_descriptions_and_reference_lists_preserve_every_revoke_control() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let catalog = Catalog {
+        workspace: "test".into(),
+        saved: BTreeMap::new(),
+    };
+    let mut choices = vec![];
+    for i in 0..LIMIT {
+        let candidate = Candidate {
+            source: "shared".into(),
+            kind: "skill".into(),
+            name: format!("docs-{i}"),
+            summary: "文".repeat(1300),
+            detail: "reference-name.md, ".repeat(500),
+            payload: Some(Payload::Skill(Skill {
+                instructions: "Read".into(),
+                references: BTreeMap::new(),
+            })),
+            ..Default::default()
+        };
+        let record = Record {
+            project: None,
+            copy: candidate.clone(),
+            enabled: true,
+            providers: vec!["codex".into()],
+            roles: vec!["reviewer".into()],
+            nonce: String::new(),
+            revision: digest(&i).unwrap(),
+        };
+        let row = Source {
+            id: digest(&i).unwrap(),
+            candidate,
+            prior: Some(&record),
+        };
+        choices.push(row.choice(root, None, &catalog, false).unwrap());
+    }
+    let reply = Review {
+        choices,
+        warnings: vec![],
+    }
+    .view()
+    .unwrap();
+    let rows = reply["items"].as_array().unwrap();
+    assert_eq!(rows.len(), LIMIT);
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(row["id"], digest(&i).unwrap());
+        assert_eq!(row["saved_enabled"], true);
+        assert_eq!(row["enabled"], true);
+        assert!(row["blocked"].is_null());
+    }
+    assert!(serde_json::to_vec(&reply).unwrap().len() < crate::protocol::MAX_FRAME_BYTES - 4096);
+}

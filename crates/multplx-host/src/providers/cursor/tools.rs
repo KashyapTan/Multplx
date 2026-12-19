@@ -32,6 +32,14 @@ fn label(value: &Value) -> Result<&str, Error> {
         .ok_or(Error::Protocol)
 }
 
+pub(crate) fn permission_id(id: &Value) -> String {
+    if let Some(s) = id.as_str() {
+        format!("str-{s}")
+    } else {
+        format!("num-{id}")
+    }
+}
+
 impl Activity {
     pub(super) fn settled(&self) -> bool {
         // Cursor also asks standalone decisions without announcing a tool.
@@ -111,11 +119,7 @@ impl Activity {
     }
 
     fn request(&mut self, id: &Value, params: &Value) -> Result<Event, Error> {
-        let key = if let Some(s) = id.as_str() {
-            format!("str-{s}")
-        } else {
-            format!("num-{id}")
-        };
+        let key = permission_id(id);
         let call = &params["toolCall"];
         let tool_id = field(call, "toolCallId")?;
         if self.permissions.len() >= 48 || self.seen.len() >= 4096 {

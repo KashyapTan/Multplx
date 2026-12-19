@@ -45,6 +45,10 @@ impl Adapter {
     }
 
     pub(super) fn open_session(&mut self) -> Result<Output, Error> {
+        if self.agent.is_some() {
+            // The checkout may have changed during status or session/list.
+            check_cli_launch(&self.config)?;
+        }
         let servers = if self.agent.is_some() && !self.config.tools.is_empty() {
             crate::providers::cursor_bridge::mcp_servers(&self.config)?
         } else {
@@ -222,6 +226,9 @@ impl Adapter {
         }
         if self.phase != Phase::Ready {
             return Err(Error::Busy);
+        }
+        if self.agent.is_some() {
+            check_cli_launch(&self.config)?;
         }
         if !identifier(&id) || text.is_empty() && files.is_empty() {
             return Err(Error::InvalidConfig);

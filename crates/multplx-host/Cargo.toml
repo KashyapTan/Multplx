@@ -12,18 +12,24 @@ host-fixtures = []
 [dependencies]
 multplx-core = { path = "../multplx-core" }
 multplx-domain = { path = "../multplx-domain" }
+base64 = "0.23"
+flate2 = "1"
+http = "1.5"
 rustix = { workspace = true, features = ["rand", "event"] }
 semver = "1"
-flate2 = "1"
-tar = { version = "0.4", default-features = false }
+serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 signal-hook.workspace = true
+tar = { version = "0.4", default-features = false }
 tempfile.workspace = true
 thiserror.workspace = true
 time.workspace = true
 toml_edit.workspace = true
+ureq = { version = "3.6", default-features = false, features = ["rustls"] }
+url = "2"
+zeroize = "1"
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 nix = { version = "0.32.0", features = ["socket", "time", "user"] }

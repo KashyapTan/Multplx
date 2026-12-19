@@ -118,6 +118,8 @@ pub(super) fn args(c: &Config) -> Vec<String> {
         "features.multi_agent_v2=false",
         "features.apps=false",
         "features.plugins=false",
+        "features.skill_mcp_dependency_install=false",
+        "skills.include_instructions=false",
         "features.goals=false",
         "features.shell_snapshot=false",
         "features.in_app_browser=false",
@@ -146,7 +148,6 @@ pub(super) fn args(c: &Config) -> Vec<String> {
         // A personal notifier is independent of Codex's trusted hook system.
         // Suppress it inside this process without changing the CLI profile.
         args.extend(["-c".into(), "notify=[]".into()]);
-        args.extend(["-c".into(), "skills.include_instructions=false".into()]);
         for feature in SHARED_DISABLED {
             args.extend(["-c".into(), format!("features.{feature}=false")]);
         }
@@ -205,6 +206,35 @@ pub(crate) fn app_preferences(apps: &Value) -> bool {
     })
 }
 
+// Skill opt-outs and bundled selection may be retained by Codex, but the
+// personal catalog must not be automatically added to model instructions.
+pub(crate) fn skill_preferences(skills: &Value) -> bool {
+    skills.as_object().is_some_and(|settings| {
+        settings.iter().all(|(key, value)| match key.as_str() {
+            "include_instructions" => value.is_boolean(),
+            "bundled" => value
+                .as_object()
+                .is_some_and(|fields| fields.iter().all(|(k, v)| k == "enabled" && v.is_boolean())),
+            "config" => value.as_array().is_some_and(|rows| {
+                rows.iter().all(|row| {
+                    row["enabled"].is_boolean()
+                        && (row["path"].is_string() || row["name"].is_string())
+                        && row.as_object().is_some_and(|r| {
+                            r.iter().all(|(key, value)| match key.as_str() {
+                                "path" | "name" => value.as_str().is_some_and(|s| {
+                                    !s.is_empty() && !s.contains(char::is_control)
+                                }),
+                                "enabled" => true,
+                                _ => false,
+                            })
+                        })
+                })
+            }),
+            _ => false,
+        })
+    })
+}
+
 fn inactive_extensions(v: &Value) -> bool {
     let plugins = records(&v["plugins"], |key, value| match key {
         "enabled" | "auto_provision" => value.is_boolean(),
@@ -230,6 +260,12 @@ fn inactive_extensions(v: &Value) -> bool {
 
 fn policy(c: &Config, v: &Value) -> Result<()> {
     let blocked = ["apps", "plugins", "goals", "multi_agent", "multi_agent_v2"];
+    if !skill_preferences(&v["skills"])
+        || v["skills"]["include_instructions"] != false
+        || v["features"]["skill_mcp_dependency_install"] != false
+    {
+        return Err(Error::CodexSkillIsolation);
+    }
     if c.existing_codex.is_some() {
         let inherited = ["profiles", "model_providers"];
         if !v["forced_login_method"].is_null() || !v["forced_chatgpt_workspace_id"].is_null() {
@@ -243,7 +279,6 @@ fn policy(c: &Config, v: &Value) -> Result<()> {
         }
         if !v["profile"].is_null()
             || !inactive_extensions(v)
-            || v["skills"]["include_instructions"] != false
             || SHARED_DISABLED.iter().any(|f| v["features"][f] != false)
             || [
                 "instructions",

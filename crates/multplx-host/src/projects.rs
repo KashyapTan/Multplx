@@ -304,6 +304,10 @@ fn check_sources<'a>(sources: &[(&'a str, &Source)]) -> R<BTreeMap<&'a str, Proj
 }
 
 impl Projects {
+    pub(crate) fn bindings(&self) -> Vec<ProjectBinding> {
+        self.sources.values().map(|s| s.binding.clone()).collect()
+    }
+
     pub fn list(&self) -> Vec<Project> {
         self.sources.values().map(Source::project).collect()
     }

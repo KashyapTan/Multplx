@@ -488,6 +488,7 @@ impl State {
                 evidence_id,
             } => return Ok(json!({"artifact": self.ledger.read(&target,&evidence_id)?})),
             Action::Inspect(value) => return Ok(value),
+            Action::Library(_) => return Err("Library operations require a live host.".into()),
             Action::Batch(items) => {
                 let targets =
                     self.create_batch(home, actor, id, &items, BatchSource::Agent(&[]))?;
@@ -699,7 +700,7 @@ impl Host {
         call: &str,
         name: &str,
         args: Value,
-    ) -> Result<Value, Fault> {
+    ) -> Result<Option<Value>, Fault> {
         self.store.verify()?;
         self.store.state().check(actor)?;
         if self.quitting
@@ -717,7 +718,14 @@ impl Host {
         let key = format!("tool:{id}");
         let intent = (name, &args);
         if let Some(saved) = self.store.lookup(&key, &intent)? {
+            if saved.status == "library" {
+                return Err(Fault(
+                    "duplicate",
+                    "Already requested. Check any external effect before retrying.".into(),
+                ));
+            }
             return serde_json::from_str(&saved.message)
+                .map(Some)
                 .map_err(|_| Fault("storage", "Invalid saved result".into()));
         }
         let mut snapshot = self.snapshot();
@@ -739,6 +747,12 @@ impl Host {
                     .resolve_review_repair(actor, &snapshot, binding, text)
             },
         )?;
+        if matches!(invocation.action, Action::Report { .. }) && self.has_library_io(Some(actor)) {
+            return Err(Fault(
+                "busy",
+                "Wait for the library operation to finish before reporting.".into(),
+            ));
+        }
         if let Action::Inspect(view) = &mut invocation.action {
             if let Some(routes) = self.store.state().task_routes(actor) {
                 view["task_routes"] = routes;
@@ -782,6 +796,10 @@ impl Host {
                 "Authenticated action received",
             )?;
         }
+        if let Action::Library(action) = invocation.action {
+            self.request_library(state, actor, call, &intent, action)?;
+            return Ok(None);
+        }
         let value = state.perform(&self.home, actor, &invocation.id, invocation.action)?;
         state.check_space()?;
         self.store
@@ -790,7 +808,7 @@ impl Host {
         if let Some(child) = cancel {
             self.submit(&child, Control::Interrupt)?;
         }
-        Ok(value)
+        Ok(Some(value))
     }
 
     pub(super) fn timers(&mut self) -> Result<(), Fault> {
