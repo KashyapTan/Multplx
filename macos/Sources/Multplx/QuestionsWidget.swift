@@ -103,7 +103,7 @@ import SwiftUI
             HStack {
                 Text("Questions").font(.headline)
                 Spacer()
-                Button("Close", action: close).accessibilityLabel("Close questions")
+                AstraIconButton("Close questions", icon: "x", action: close)
             }
             AstraScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -206,7 +206,7 @@ import SwiftUI
                     .foregroundStyle(.orange).textSelection(.enabled)
                     .accessibilityIdentifier("widget-question-account-review")
             }
-            DisclosureGroup("Recipient details") {
+            AstraDisclosure("Recipient details") {
                 VStack(alignment: .leading) {
                     Text(verbatim: "Task \(target.taskID), brief \(target.revision)")
                     Text(verbatim: "Conversation \(target.conversationID)")

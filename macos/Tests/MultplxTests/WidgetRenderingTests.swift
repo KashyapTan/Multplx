@@ -88,6 +88,43 @@ private struct HostedBoard: View {
 }
 
 @Suite(.serialized) @MainActor struct WidgetRenderingTests {
+    @Test(arguments: [CGFloat(300), CGFloat(600)])
+    func settingsKeepVisibilityAndFoldingIndependent(width: CGFloat) async throws {
+        let name = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let host = NativeHostStore(home: FileManager.default.temporaryDirectory.appending(path: name),
+                                   transport: WidgetBoardPeer())
+        await host.refresh()
+        let key = WidgetPreferences.key(try #require(host.snapshot).homeID)
+        let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults)
+        let view = HostedView(VStack(alignment: .leading) { WidgetSettings(workspace: workspace) }
+            .defaultAppStorage(defaults)
+            .environment(\.accessibilityEnabled, true), width: width, height: 1300)
+        defer { view.close() }
+
+        func saved() -> WidgetItem { WidgetLayout(data: defaults.data(forKey: key) ?? Data())[.tasks] }
+        func showing(_ label: String) -> Bool { view.widgetElements().contains { $0.label == label } }
+
+        try await view.wait(for: "Widget information") { showing("About Tasks") }
+        #expect(!showing("Hide Dependencies"))
+        #expect(view.widgetElements().allSatisfy { $0.value != WidgetKind.tasks.detail })
+        try await view.pressWidget("Arrange widgets")
+        try await view.wait(for: "Arrangement help") {
+            view.widgetElements().contains { $0.value.contains("Drag a title") }
+        }
+        try await view.pressWidget("Collapse Tasks")
+        try await view.wait(for: "Folded task widget") { showing("Expand Tasks") && saved().collapsed }
+        try await view.pressWidget("Hide Tasks")
+        try await view.wait(for: "Hidden task widget") { showing("Show Tasks") && saved().hidden }
+        #expect(saved().enabled && !showing("Expand Tasks"))
+        try await view.pressWidget("Show Tasks")
+        try await view.wait(for: "Restored task widget") { showing("Expand Tasks") && saved().visible }
+        #expect(saved().collapsed)
+        try await view.pressWidget("Expand Tasks")
+        try await view.wait(for: "Expanded task widget") { saved() == WidgetItem(.tasks) }
+    }
+
     @Test(arguments: WidgetKind.allCases)
     func compactEnlargedAndFolded(_ kind: WidgetKind) async throws {
         let name = UUID().uuidString

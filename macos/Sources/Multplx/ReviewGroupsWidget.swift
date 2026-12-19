@@ -23,7 +23,7 @@ import SwiftUI
                 AstraScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         if store.groups.isEmpty {
-                            Text("Choose tasks to compare. Get one alert when all results arrive.")
+                            Text("Get one alert when all results arrive.")
                                 .foregroundStyle(.secondary)
                         }
                         ForEach(store.groups) { group in
@@ -107,7 +107,7 @@ import SwiftUI
             HStack {
                 Text(group.map { "Review group " + $0.code } ?? "New review group").font(.headline)
                 Spacer()
-                Button("Close", action: close)
+                AstraIconButton("Close review group", icon: "x", action: close)
             }
             AstraScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -127,14 +127,14 @@ import SwiftUI
                                     .foregroundStyle(.secondary)
                             } else { Text("Checking deliveries…") }
                             Divider()
-                            Button("Change tasks") {
-                                selection = Set(group.pins)
-                                editing = true
+                            HStack(spacing: 8) {
+                                Button("Change tasks") {
+                                    selection = Set(group.pins)
+                                    editing = true
+                                }
+                                AstraIconButton("Refresh group delivery status", icon: "refresh") { store.refresh() }
+                                AstraIconButton("Open Inbox", icon: "inbox") { close(); workspace.showInbox() }
                             }
-                            Button("Check again") { store.refresh() }
-                                .help("Refresh delivery status for this group")
-                                .accessibilityLabel("Refresh group delivery status")
-                            Button("Open Inbox") { close(); workspace.showInbox() }
                             Button("Remove group", role: .destructive) { store.remove(group); close() }
                                 .help("Remove the group and keep its tasks")
                                 .accessibilityLabel("Remove review group \(group.code)")
@@ -163,7 +163,11 @@ import SwiftUI
         let reserved = Set(store.groups.filter { $0.id != group?.id }.flatMap(\.pins).map(\.conversationID))
         let options = snapshot.agents.filter { ReviewMember.selectable($0, in: snapshot) && !reserved.contains($0.id) }
         let valid = selection.intersection(options.map { ReviewPin($0.target) })
-        Text("Select at least two tasks. Each can be in one group. Questions, approvals and failures stay separate.")
+        HStack(spacing: 6) {
+            Text("Select at least two tasks.")
+            AstraInfoButton("About review groups",
+                            detail: "Each task can be in one group. Questions, approvals and failures stay separate.")
+        }
         if valid != selection || problem {
             Text("The selection changed. Check the current revisions and select again.")
         }

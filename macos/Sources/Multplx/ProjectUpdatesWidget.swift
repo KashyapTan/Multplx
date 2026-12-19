@@ -166,9 +166,7 @@ extension NativeEvent {
             HStack {
                 Text("Project update").font(.headline)
                 Spacer()
-                Button("Close", action: close)
-                    .help("Close the project update.")
-                    .accessibilityLabel("Close project update")
+                AstraIconButton("Close project update", icon: "x", action: close)
             }
             if let current = feed.rows.first(where: { $0.id == event.id && $0.origin == event.origin }),
                let state = workspace.host.snapshot, feed.isCurrent {

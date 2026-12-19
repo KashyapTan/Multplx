@@ -119,7 +119,7 @@ struct ProjectsWidgetRow: Identifiable {
                 Text(verbatim: row.project.path).textSelection(.enabled).foregroundStyle(.secondary)
                 if stale { Text("Last known. Reconnect to make changes.") }
                 if current.isDefault {
-                    Label("Default for new work", systemImage: "checkmark")
+                    AstraLabel("Default for new work", icon: "check")
                         .help("New assignments use this project by default.")
                         .accessibilityLabel("Default for new work")
                         .accessibilityValue(Text(verbatim: current.label))
@@ -133,7 +133,7 @@ struct ProjectsWidgetRow: Identifiable {
                     .help("Make this project the default for new work. Existing assignments keep their project.")
                     .accessibilityValue(Text(verbatim: current.label))
                     .disabled(stale || model.busy || model.target != target)
-                    Text("Existing assignments keep their project.").foregroundStyle(.secondary)
+                    .accessibilityHint("Existing assignments keep their project.")
                 }
                 if let error = model.error { Text(verbatim: error) }
                 Divider()
