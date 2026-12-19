@@ -33,7 +33,7 @@ struct ChatSessionControls: View {
             .font(.callout).lineLimit(3).textSelection(.enabled)
             Spacer(minLength: 0)
             if warning != nil || controller.outcome(for: agent) != nil {
-                Button("Check delivery") { Task { await controller.refresh() } }
+                AstraIconButton("Check delivery", icon: "refresh") { Task { await controller.refresh() } }
                     .accessibilityIdentifier("chat-check-delivery")
             }
             if agent.state == "uncertain" && writable {
@@ -41,19 +41,25 @@ struct ChatSessionControls: View {
                     .disabled(!controller.canReconcile(agent.target))
                     .accessibilityIdentifier("chat-recover")
             } else if agent.canInterrupt {
-                Button("Stop turn") { Task { try? await controller.stop(agent.target) } }
-                    .disabled(!writable || !controller.canManageQueue(agent.target))
-                    .help("Stop this turn and pause this conversation’s queue. Other agents continue.")
-                    .accessibilityIdentifier("chat-stop")
+                Button {
+                    Task { try? await controller.stop(agent.target) }
+                } label: {
+                    AstraLabel("Stop turn", icon: "stop")
+                }
+                .disabled(!writable || !controller.canManageQueue(agent.target))
+                .help("Stop this turn and pause this conversation’s queue. Other agents continue.")
+                .accessibilityIdentifier("chat-stop")
             } else if agent.canResumeQueue {
                 let intent = AgentResume(agent.target, in: controller.snapshot)
-                Button("Resume queue") {
+                Button {
                     guard let intent else { return }
                     if intent.review != nil { resumeReview = intent }
                     else { Task { try? await controller.resume(intent.target, reviewed: intent) } }
+                } label: {
+                    AstraLabel("Resume queue", icon: "play")
                 }
-                    .disabled(!writable || intent == nil || !controller.canManageQueue(agent.target))
-                    .accessibilityIdentifier("chat-resume")
+                .disabled(!writable || intent == nil || !controller.canManageQueue(agent.target))
+                .accessibilityIdentifier("chat-resume")
             }
         }
         .buttonStyle(AstraButtonStyle())

@@ -109,7 +109,7 @@ private struct InboxResponseStatus: View {
         case .failed(let reason): Text(verbatim: reason).foregroundStyle(.orange).textSelection(.enabled)
         case .check(let reason):
             Text(verbatim: reason).textSelection(.enabled)
-            Button("Check delivery") {
+            AstraIconButton("Check delivery", icon: "refresh") {
                 Task { await controller.inboxDecisions.reconcile(question, via: controller) }
             }
         case nil: EmptyView()
@@ -165,17 +165,18 @@ struct OrbitInboxReply: View {
                         let choice = question.choices[index]
                         Button { setDraft(choice) } label: {
                             HStack {
-                                Image(systemName: draft == choice ? "circle.inset.filled" : "circle")
+                                AstraIcon(draft == choice ? "circle-dot" : "circle", size: 15)
                                 Text(verbatim: choice).multilineTextAlignment(.leading)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                         .buttonStyle(.plain)
+                        .astraSelection(draft == choice)
                         .accessibilityAddTraits(draft == choice ? .isSelected : [])
                         .accessibilityIdentifier("chat-choice-\(index)")
                     }
                     HStack(alignment: .bottom) {
-                        TextField(question.choices.isEmpty ? "Your answer" : "Choose or write your own answer",
+                        TextField(question.choices.isEmpty ? "Your answer" : "Choose or type an answer",
                                   text: Binding(get: { draft }, set: { setDraft($0) }), axis: .vertical)
                             .lineLimit(1...6).textFieldStyle(.roundedBorder)
                             .accessibilityIdentifier("chat-answer-field")

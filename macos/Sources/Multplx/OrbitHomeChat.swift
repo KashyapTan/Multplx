@@ -49,8 +49,12 @@ struct OrbitHomeChat: View {
                         ModelRequestButton(request: request, controller: controller, compact: true)
                             .disabled(!writable)
                     } else {
-                        Button("Choose models for \(requests.count) requests in Inbox") { workspace.showInbox() }
-                            .buttonStyle(AstraButtonStyle())
+                        Button { workspace.showInbox() } label: {
+                            AstraLabel("Choose models · \(requests.count) requests", icon: "inbox")
+                        }
+                        .buttonStyle(AstraButtonStyle())
+                        .accessibilityLabel("Choose models for \(requests.count) requests in Inbox")
+                        .help("Open model requests in Inbox")
                     }
                 }
                 if !controller.providerReady(main) {
@@ -74,7 +78,7 @@ struct OrbitHomeChat: View {
                 }
             } else if let problem = controller.problem {
                 Text(verbatim: problem).foregroundStyle(.orange).textSelection(.enabled)
-                Button("Check again") { Task { await controller.refresh() } }
+                AstraIconButton("Check again", icon: "refresh") { Task { await controller.refresh() } }
             } else {
                 WorkspaceLoading("Opening workspace")
             }

@@ -154,12 +154,16 @@ struct ChatPendingMessages: View {
 
     @ViewBuilder private func attachments(skill: String?, total: Int) -> some View {
         if let skill {
-            Label(skill, systemImage: "book.closed")
+            AstraLabel(skill, icon: "skill")
                 .font(.caption).lineLimit(1).frame(maxWidth: 120)
                 .accessibilityLabel("Skill \(skill)")
         }
         let files = total - (skill == nil ? 0 : 1)
-        if files > 0 { Label("\(files)", systemImage: "paperclip") }
+        if files > 0 {
+            AstraLabel("\(files)", icon: "paperclip")
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(files == 1 ? "1 file" : "\(files) files")
+        }
     }
 
     private func queue(_ agent: NativeAgent, drafts: ChatDrafts, allowed: Bool) -> some View {
@@ -169,8 +173,7 @@ struct ChatPendingMessages: View {
                 drafts.expanded.toggle()
             } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: drafts.expanded ? "chevron.down" : "chevron.right")
-                        .font(.caption.bold()).frame(width: 12)
+                    AstraIcon(drafts.expanded ? "chevron-down" : "chevron-right", size: 12)
                     Text("Queued · \(agent.queue.count)").fontWeight(.medium)
                     if held > 0 { Text("· \(held) held for editing").foregroundStyle(.secondary) }
                     Spacer()
@@ -178,6 +181,8 @@ struct ChatPendingMessages: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .astraSelection(false)
+            .help(drafts.expanded ? "Hide queued messages" : "Show queued messages")
             .accessibilityValue(drafts.expanded ? "Expanded" : "Collapsed")
             .accessibilityIdentifier("queue-toggle")
             if drafts.expanded {
@@ -195,17 +200,24 @@ struct ChatPendingMessages: View {
                                     if drafts.heldID == item.id {
                                         Text("Editing").foregroundStyle(.secondary)
                                     } else {
-                                        Button(item.held ? "Resume edit" : "Edit") {
+                                        Button {
                                             QueueChange.hold.perform(item, for: agent, controller: controller, drafts: drafts)
+                                        } label: {
+                                            if item.held { Text("Resume edit") }
+                                            else { AstraIcon("pencil", size: 14).frame(width: 28) }
                                         }
                                         .disabled(!allowed || drafts.edit != nil)
+                                        .help(item.held ? "Resume editing message \(index + 1)" : "Edit message \(index + 1)")
                                         .accessibilityLabel("Edit message \(index + 1)")
                                         .accessibilityIdentifier("queue-edit-\(index + 1)")
                                     }
-                                    Button("Delete", role: .destructive) {
+                                    Button(role: .destructive) {
                                         QueueChange.delete.perform(item, for: agent, controller: controller, drafts: drafts)
+                                    } label: {
+                                        AstraIcon("trash", size: 14).frame(width: 34)
                                     }
                                     .disabled(!allowed)
+                                    .help("Delete message \(index + 1)")
                                     .accessibilityLabel("Delete message \(index + 1)")
                                     .accessibilityIdentifier("queue-delete-\(index + 1)")
                                 } else {

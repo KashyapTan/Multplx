@@ -326,20 +326,19 @@ struct ChatMessageDetails<Actions: View>: View {
                     copied = group.copy(to: pasteboard)
                     copyFailed = !copied
                 } label: {
-                    HStack(spacing: 4) {
-                        AstraIcon(copied ? "check" : "copy", size: 13)
-                        Text(copied ? "Copied" : "Copy")
-                    }.padding(.horizontal, 5).frame(minHeight: 26).contentShape(Rectangle())
+                    AstraIcon(copied ? "check" : "copy", size: 14)
+                        .frame(width: 40, height: 26).contentShape(Rectangle())
                 }
+                .astraSelection(false)
                 .help("Copy full message")
                 .accessibilityLabel(copied ? "Message copied" : "Copy full message")
                 .accessibilityIdentifier("chat-message-copy")
             }
             if let openConversation {
-                Button { close(); openConversation() } label: {
-                    AstraIcon("history", size: 14).frame(width: 26, height: 26).contentShape(Rectangle())
+                AstraIconButton("Open conversation", icon: "history", size: 14) {
+                    close()
+                    openConversation()
                 }
-                .accessibilityLabel("Open conversation").help("Open conversation")
                 .accessibilityIdentifier("chat-message-open")
             }
             if isUser { actions() }

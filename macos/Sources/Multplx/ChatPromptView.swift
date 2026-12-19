@@ -30,7 +30,7 @@ struct ChatPromptView: View {
             if question.status != "pending" {
                 HStack {
                     Text(verbatim: question.status.capitalized)
-                    Button("Check delivery") { Task { await controller.refresh() } }
+                    AstraIconButton("Check delivery", icon: "refresh") { Task { await controller.refresh() } }
                 }
             } else if question.kind == "permission" {
                 OrbitInboxPermission(question: question, controller: controller)
@@ -65,7 +65,7 @@ struct HistoricalChatRequest: View {
                 .fixedSize(horizontal: false, vertical: true)
             Text("This request is read-only. Its outcome is unknown.")
                 .font(.callout).foregroundStyle(.secondary)
-            DisclosureGroup("Original request details") {
+            AstraDisclosure("Original request details") {
                 Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 4) {
                     identity("Workspace", target.homeID)
                     identity("Conversation", target.conversationID)

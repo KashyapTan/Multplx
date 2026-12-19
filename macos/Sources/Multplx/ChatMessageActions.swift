@@ -12,7 +12,7 @@ struct ChatMessageActions: View {
 
         var title: String { self == .edit ? "Edit message" : "Retry message" }
         var button: String { self == .edit ? "Send edited message" : "Send again" }
-        var symbol: String { self == .edit ? "pencil" : "rotate-cw" }
+        var symbol: String { self == .edit ? "pencil" : "retry" }
         var identifier: String { self == .edit ? "chat-message-edit" : "chat-message-retry" }
     }
 
@@ -43,6 +43,7 @@ struct ChatMessageActions: View {
                 .frame(width: 24, height: 24)
                 .contentShape(Rectangle())
         }
+        .astraSelection(false)
         .help(unavailable ?? action.title)
         .disabled(unavailable != nil)
         .accessibilityLabel(action.title)
@@ -94,10 +95,11 @@ struct ChatMessageActions: View {
                         .accessibilityLabel("Edited message")
                         .accessibilityIdentifier("chat-message-edit-draft")
                 } else if !request.message.text.isEmpty {
-                    Text(request.message.text)
-                        .font(.system(size: textSize))
-                        .lineLimit(4)
-                        .textSelection(.enabled)
+                    ViewThatFits(in: .vertical) {
+                        retryText.fixedSize(horizontal: false, vertical: true)
+                        AstraScrollView { retryText }
+                    }
+                    .frame(maxHeight: 160)
                 }
                 if !request.message.attachments.isEmpty {
                     AttachmentRow(attachments: request.message.attachments)
@@ -133,6 +135,13 @@ struct ChatMessageActions: View {
             .astraPanel()
             .interactiveDismissDisabled(sending)
             .onAppear { editing = request.action == .edit }
+        }
+
+        private var retryText: some View {
+            Text(verbatim: request.message.text)
+                .font(.system(size: textSize))
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
 
         private func submit() {

@@ -48,7 +48,7 @@ struct GraphInlineAnswer: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             if submissions.status[key] == .submitted {
-                Label("Answer saved", systemImage: "checkmark.circle")
+                AstraLabel("Answer saved", icon: "circle-check")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
             } else if !isReadOnly {
@@ -63,9 +63,7 @@ struct GraphInlineAnswer: View {
                 HStack {
                     Spacer()
                     if sending { ProgressView().controlSize(.small) }
-                    Button("Send answer", action: send)
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
+                    AstraIconButton("Send answer", icon: "arrow-up", action: send)
                         .disabled(sending || draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }

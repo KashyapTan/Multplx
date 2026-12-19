@@ -23,9 +23,9 @@ struct OrbitInboxButton: View {
             workspace.showInbox()
         } label: {
             HStack(spacing: 2) {
-                symbol("questionmark.bubble", count: counts.questions)
-                symbol("checkmark.shield", count: counts.approvals)
-                symbol("checkmark.circle", count: counts.results)
+                symbol("circle-question-mark", count: counts.questions)
+                symbol("shield-check", count: counts.approvals)
+                symbol("circle-check", count: counts.results)
             }
             .padding(.horizontal, 7).frame(height: 32)
             .background(hovering ? AstraStyle.selection : AstraStyle.hover, in: RoundedRectangle(cornerRadius: 12))
@@ -39,7 +39,7 @@ struct OrbitInboxButton: View {
     }
 
     private func symbol(_ name: String, count: Int) -> some View {
-        Image(systemName: name).font(.system(size: 14))
+        AstraIcon(name, size: 16)
             .frame(width: 31, height: 25)
             .overlay(alignment: .topTrailing) {
                 if count > 0 {
@@ -70,19 +70,15 @@ struct OrbitInbox: View {
         VStack(spacing: 0) {
             HStack {
                 if selection != nil {
-                    Button { leaveDetail() } label: { Image(systemName: "chevron.backward") }
-                        .buttonStyle(.plain).accessibilityLabel("Back to Inbox")
+                    AstraIconButton("Back to Inbox", icon: "chevron-left") { leaveDetail() }
                         .accessibilityIdentifier("orbit-inbox-back")
                 }
                 Text("Inbox").font(.system(size: 18, weight: .semibold))
                 Spacer()
                 if feed.isLoading && !feed.hasPage { ProgressView().controlSize(.small) }
-                Button { dismiss() } label: {
-                    Image(systemName: "xmark").frame(width: 32, height: 32)
-                        .background(AstraStyle.hover, in: Circle())
-                }
-                .buttonStyle(.plain).keyboardShortcut(.cancelAction)
-                .accessibilityLabel("Close Inbox").accessibilityIdentifier("orbit-inbox-close")
+                AstraIconButton("Close Inbox", icon: "x") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("orbit-inbox-close")
             }
             .padding(.horizontal, 24).frame(height: 64)
             Divider()
@@ -91,7 +87,7 @@ struct OrbitInbox: View {
                     if let problem = workspace.host.problem ?? feed.problem {
                         HStack {
                             Text(verbatim: problem.message).foregroundStyle(.secondary).textSelection(.enabled)
-                            Button("Retry") {
+                            AstraIconButton("Retry", icon: "retry") {
                                 Task {
                                     if !workspace.host.isReady { await workspace.host.refresh() }
                                     await feed.refresh(category: category.filter)
@@ -314,27 +310,27 @@ private struct InboxRow: View {
                         if compact { timestamp }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     if !compact { timestamp }
-                    if event.category != "update" {
+                    if actionable {
                         Text(verb).font(.system(size: 13)).frame(width: 72, height: 30)
                             .background(AstraStyle.hover, in: RoundedRectangle(cornerRadius: 9))
+                    } else if event.category != "update" {
+                        AstraIcon("chevron-right", size: 14).foregroundStyle(AstraStyle.muted)
+                            .frame(width: 28)
                     }
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain).multilineTextAlignment(.leading)
+            .help("\(verb) · \(source)")
+            .accessibilityHint(verb)
             .accessibilityIdentifier("orbit-inbox-row-\(event.category)-\(event.id)")
             if event.category == "update" {
                 if event.acknowledged {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.secondary)
-                        .accessibilityLabel("Acknowledged").frame(width: 32, height: 32)
+                    AstraIcon("check").foregroundStyle(.secondary).frame(width: 28, height: 28)
                 } else {
-                    Button(action: acknowledge) {
-                        Image(systemName: "checkmark.circle").frame(width: 32, height: 32)
-                            .background(AstraStyle.hover, in: Circle())
-                    }
-                    .buttonStyle(.plain).disabled(!mayMark)
-                    .accessibilityLabel("Acknowledge update from \(source)")
-                    .accessibilityIdentifier("orbit-inbox-ack-\(event.id)").help("Acknowledge update")
+                    AstraIconButton("Acknowledge update from \(source)", icon: "circle-check", action: acknowledge)
+                        .disabled(!mayMark)
+                        .accessibilityIdentifier("orbit-inbox-ack-\(event.id)")
                 }
             }
         }

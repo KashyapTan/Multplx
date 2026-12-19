@@ -48,8 +48,9 @@ struct OrbitGraph: View {
             .overlay(alignment: .top) {
                 if let id = filters.scope ?? filters.revealed, let node = model.byID[id] {
                     Button { filters.clearFocus() } label: {
-                        Label(node.title, systemImage: "xmark.circle").lineLimit(1)
+                        AstraLabel(node.title, icon: "circle-x").lineLimit(1)
                     }
+                    .buttonStyle(AstraButtonStyle())
                     .help("Show full graph")
                     .accessibilityLabel("Show full graph")
                 }
@@ -184,8 +185,8 @@ struct OrbitFinder: View {
             HStack {
                 Text("Find agent").font(.headline)
                 Spacer()
-                Button("Close", systemImage: "xmark") { presented = false }
-                    .labelStyle(.iconOnly).buttonStyle(.plain).keyboardShortcut(.cancelAction)
+                AstraIconButton("Close", icon: "x") { presented = false }
+                    .keyboardShortcut(.cancelAction)
             }
             TextField("Name, task, role or space object", text: $query)
                 .textFieldStyle(.roundedBorder)
@@ -202,7 +203,7 @@ struct OrbitFinder: View {
                         Button {
                             showPrevious.toggle()
                         } label: {
-                            Label("Previous agents · \(previous.count)", systemImage: showPrevious ? "chevron.down" : "chevron.right")
+                            AstraLabel("Previous agents · \(previous.count)", icon: showPrevious ? "chevron-down" : "chevron-right")
                                 .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity, alignment: .leading).frame(minHeight: 32)
                                 .contentShape(Rectangle())
@@ -224,6 +225,8 @@ struct OrbitFinder: View {
                     .onChange(of: filters.includeHistory) { filters.clearFocus() }
                 Spacer()
                 Button("Show all") { filters = OrbitFilters(includeHistory: true) }
+                    .buttonStyle(AstraButtonStyle())
+                    .help("Show all agents and expand every branch")
             }
         }
         .padding(18)
@@ -252,22 +255,16 @@ struct OrbitFinder: View {
             .accessibilityIdentifier("orbit-open-\(node.id)")
             if hasReports {
                 let hidden = filters.collapsed.contains(node.id)
-                Button {
+                AstraIconButton(hidden ? "Expand branch" : "Collapse branch", icon: hidden ? "plus" : "minus") {
                     _ = GraphLayout.setCollapsed(!hidden, branch: node.id, in: &filters.collapsed)
                     filters.clearFocus()
-                } label: {
-                    Label(hidden ? "Expand branch" : "Collapse branch", systemImage: hidden ? "plus.circle" : "minus.circle")
-                        .labelStyle(.iconOnly)
                 }
                 .accessibilityIdentifier("agent-branch-\(node.id)")
-                .help(hidden ? "Expand branch" : "Collapse branch")
-                Button("Focus branch", systemImage: "scope") {
+                AstraIconButton("Focus branch", icon: "scan") {
                     filters.focusBranch(node, in: model)
                     presented = false
                 }
-                .labelStyle(.iconOnly)
                 .accessibilityIdentifier("orbit-scope-\(node.id)")
-                .help("Focus branch")
             }
         }
         .buttonStyle(.plain)
