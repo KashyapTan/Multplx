@@ -22,6 +22,19 @@ struct VerifyNativeUITestHome {
             NativeUITestHome.validate(candidate, temporary: directory)?.path == candidate
         }
         precondition(accepted(path, in: base) && accepted(path))
+        let profile = owner.appending(path: "user")
+        func libraryProfile() -> String? {
+            NativeUITestHome.libraryProfile(path, for: leaf.resolvingSymlinksInPath(), temporary: service)
+        }
+        precondition(libraryProfile() == nil)
+        try manager.createSymbolicLink(at: profile, withDestinationURL: leaf)
+        precondition(libraryProfile() == nil)
+        try manager.removeItem(at: profile)
+        try manager.createDirectory(at: profile, withIntermediateDirectories: false, attributes: privateMode)
+        precondition(libraryProfile() == String(path.dropLast("Workspace".count)) + "user")
+        precondition(NativeUITestHome.libraryProfile(path, for: profile, temporary: service) == nil)
+        try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: profile.path)
+        precondition(libraryProfile() == nil)
         precondition(!accepted(path, in: base.appending(path: "another-service")))
         precondition(!accepted(path.replacingOccurrences(of: "multplx-ui.", with: "other-app.")))
         precondition(!accepted(path.replacingOccurrences(of: uuid, with: "unbound")))

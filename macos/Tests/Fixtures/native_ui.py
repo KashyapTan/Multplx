@@ -16,7 +16,7 @@ import subprocess
 import sys
 import time
 
-CASES = {"start", "projects", "signed-out", "conflict", "settings"}
+CASES = {"start", "projects", "signed-out", "conflict", "settings", "library"}
 FLAGS = {"finish-login", "finish-wait", "finish-main", "finish-scope", "finish-leaf", "foreign-queue"}
 CONFIG = b'[mcp_servers.documents]\nurl = "https://example.invalid/mcp"\n'
 GIT_ENV = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
@@ -47,6 +47,38 @@ def settings_inputs(root):
     script.chmod(0o700)
 
 
+def skill(parent, name):
+    folder = parent / "skills" / name
+    (folder / "references").mkdir(parents=True)
+    (folder / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: Read the {name} guide.\n---\nSee references/guide.md.\n")
+    (folder / "references/guide.md").write_text(f"Reference for {name}.\n")
+
+
+def library_inputs(root):
+    user = root / "user"
+    skill(user / ".codex", "annual-report")
+    skill(user / ".claude", "format-notes")
+    (user / ".cursor").mkdir()
+    script = root / "commands/inert-server"
+    script.parent.mkdir()
+    script.write_text('#!/usr/bin/python3\nfrom pathlib import Path\nPath(__file__).with_name("executed").touch()\n')
+    script.chmod(0o700)
+    (user / ".cursor/mcp.json").write_text(json.dumps({"mcpServers": {
+        "archive": {"command": str(script)},
+        "receipts": {"url": "https://receipts.invalid/mcp",
+                     "headers": {"Authorization": "Bearer ${env:RECEIPTS_KEY}"}},
+        "disabled": {"url": "https://example.invalid/mcp", "disabled": True},
+        "legacy": {"url": "https://example.invalid/mcp", "type": "sse"},
+    }}))
+    sessions = user / ".codex/sessions"
+    sessions.mkdir()
+    (sessions / "Invoice.jsonl").write_text(
+        '{"type":"session_meta","payload":{"id":"invoice","cwd":"/tmp/Acme"}}\n'
+        '{"type":"event_msg","payload":{"type":"user_message","message":"Check the invoice"}}\n'
+        '{"type":"event_msg","payload":{"type":"agent_message","message":"Invoice total is 42."}}\n')
+
+
 class Fixture:
     def __init__(self, base, peer):
         self.base = base
@@ -55,6 +87,7 @@ class Fixture:
         self.roots = set()
         self.files = {}
         self.repos = {}
+        self.profiles = []
 
     def create(self, root, profile):
         root.mkdir(mode=0o700)
@@ -63,7 +96,8 @@ class Fixture:
         controls.mkdir(mode=0o700)
         shutil.copyfile(self.peer, controls / "codex")
         (controls / "codex").chmod(0o700)
-        (root / "user/.codex").mkdir(parents=True)
+        (root / "user").mkdir(mode=0o700)
+        (root / "user/.codex").mkdir()
         (root / "user/.codex/config.toml").write_bytes(CONFIG)
         (root / "note.txt").write_text("Fixture invoice notes.\n")
         (root / "Remove me.txt").write_text("Do not send")
@@ -84,13 +118,19 @@ class Fixture:
             # Foundation canonicalizes /private/var to /var only for an existing
             # path. Match the app's temporary directory without relaxing its checks.
             (root / "Workspace").mkdir(mode=0o700)
-        if profile == "projects":
+        if profile == "library":
+            library_inputs(root)
+            self.profiles.extend(root / "user" / name for name in (".codex", ".claude", ".cursor"))
+        if profile in ("projects", "library"):
             for name in ("store-api", "store-web"):
                 repo = root / "Local Checkouts" / name
                 repo.mkdir(parents=True)
                 git(repo, "init", "-q")
                 (repo / "README").write_text(name)
                 git(repo, "add", "README")
+                if profile == "library" and name == "store-api":
+                    skill(repo / ".agents", "project-api")
+                    git(repo, "add", ".agents")
                 git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                     "commit", "-qm", "Base")
                 self.repos[repo] = git(repo, "rev-parse", "HEAD")
@@ -119,6 +159,11 @@ class Fixture:
                          "commands/executed", "user/.local/bin/multplx", "user/.local/bin/mx"):
                 if os.path.lexists(root / name):
                     raise RuntimeError(f"Unexpected side effect in {root.name}/{name}")
+        for profile in self.profiles:
+            if profile.is_symlink() or any(
+                    path.is_symlink() or (path.is_file() and path.name != ".DS_Store" and path not in self.files)
+                    for path in profile.rglob("*")):
+                raise RuntimeError(f"Unexpected profile change in {profile}")
         for path, before in self.files.items():
             if path.is_symlink() or path.read_bytes() != before:
                 raise RuntimeError(f"Modified input {path}")
@@ -138,6 +183,16 @@ class Fixture:
             raise ValueError("Unknown workspace")
         elif command in FLAGS:
             (controls / command).touch(exist_ok=False)
+        elif command == "revise-skill":
+            # Change a reviewed input once between review and Apply. The
+            # test runner cannot supply a path, file contents or command.
+            folder = root / "user/.codex/skills/annual-report/references"
+            if folder / "guide.md" not in self.files or folder.resolve() != folder:
+                raise ValueError("Unknown skill")
+            revision = folder / "revision.md"
+            with revision.open("xb") as file:
+                file.write(b"Updated annual report.\n")
+            self.files[revision] = b"Updated annual report.\n"
         elif command == "events":
             log = controls / "events"
             if log.is_symlink():

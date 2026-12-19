@@ -94,7 +94,7 @@ struct ChatSettings: View {
                 PermissionSettings(host: host, target: main.target).id(main.target)
             }
             VStack(spacing: 0) {
-                ForEach([SetupSection.models, .skills, .mcp, .github, .usage]) { section in
+                ForEach([SetupSection.models, .library, .skills, .mcp, .github, .usage]) { section in
                     if section != .models { Divider().padding(.leading, 14) }
                     Button { navigate(section) } label: {
                         HStack(spacing: 12) {
@@ -127,6 +127,7 @@ struct ChatSettings: View {
                   let harness = ChatHarness(rawValue: provider.id) else { return nil }
             return harness.displayName + " · " + ProviderAccount(provider).status.label
         case .usage: return "Limits and activity"
+        case .library: return "Bring my tools"
         case .skills: return "Installed skills"
         case .mcp: return "Server access"
         default: return nil

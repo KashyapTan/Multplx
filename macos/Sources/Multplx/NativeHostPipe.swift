@@ -102,6 +102,10 @@ final class NativeHostPipe: NativeHostTransport, @unchecked Sendable {
         process.currentDirectoryURL = executable.deletingLastPathComponent()
         // Discovery reads this as data only. Never set the host’s executable search path.
         process.environment?["MULTPLX_DISCOVERY_PATH"] = ProcessInfo.processInfo.environment["PATH"]
+        process.environment?["MULTPLX_DISCOVERY_PROFILES"] = DiscoveryProfiles.hints()
+        #if MULTPLX_UI_TESTS
+        process.environment?["MULTPLX_LIBRARY_FIXTURE_HOME"] = NativeUITestHome.libraryProfile(for: home)
+        #endif
         process.standardInput = toHost
         process.standardOutput = fromHost
         process.standardError = FileHandle.nullDevice

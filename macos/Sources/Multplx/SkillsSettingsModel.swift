@@ -49,7 +49,7 @@ struct SkillCatalog: Decodable, Sendable {
         let revision: String?
 
         var usableInvocation: String? {
-            guard available, enabled, source == "project" || source == "custom",
+            guard available, enabled, ["project", "custom", "library"].contains(source),
                   let invocation, ChatAttachment.skillName(invocation) == name else { return nil }
             return invocation
         }
@@ -60,6 +60,7 @@ struct SkillCatalog: Decodable, Sendable {
             case "home": "Workspace"
             case "global": "Global"
             case "custom": "Imported"
+            case "library": "Library"
             default: ChatHarness(rawValue: source)?.displayName ?? source.capitalized
             }
         }
@@ -190,6 +191,7 @@ struct SkillCatalog: Decodable, Sendable {
         result = nil
         do {
             guard let expected, target == expected, expected == ExtensionSettings.current(host),
+                  skill.source != "library" || skill.providers.contains(host.snapshot?.main?.provider ?? ""),
                   let invocation = skill.usableInvocation,
                   catalog?.skills.contains(where: { $0.id == skill.id && $0.usableInvocation == invocation }) == true else {
                 throw NativeHostError.stale
@@ -257,7 +259,7 @@ struct SkillCatalog: Decodable, Sendable {
             switch change {
             case .setSkill(let id, let enabled):
                 guard review == nil else { return }
-                guard catalog.skills.contains(where: { $0.id == id && $0.available && $0.enabled != enabled }) else {
+                guard catalog.skills.contains(where: { $0.id == id && $0.source != "library" && $0.available && $0.enabled != enabled }) else {
                     throw NativeHostError.stale
                 }
             case .importSkill: guard review == nil else { return }

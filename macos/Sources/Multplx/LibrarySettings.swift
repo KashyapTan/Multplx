@@ -1,0 +1,286 @@
+import SwiftUI
+
+struct LibraryInvitation: View {
+    let workspace: Workspace
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "square.stack.3d.up").accessibilityHidden(true)
+            ViewThatFits(in: .horizontal) {
+                Text("Ready to chat. Add skills and MCP servers from your other apps?").fixedSize()
+                Text("Add skills and MCP servers?").fixedSize()
+                Color.clear.frame(width: 0, height: 0)
+            }
+            Spacer(minLength: 0)
+            Button("Skip") { workspace.finishLibraryOffer(open: false) }
+                .buttonStyle(.plain).fixedSize().accessibilityIdentifier("library-skip")
+            Button("Bring my tools") { workspace.finishLibraryOffer(open: true) }
+                .buttonStyle(AstraButtonStyle(primary: true)).fixedSize()
+                .accessibilityIdentifier("library-invite")
+        }
+        .font(.system(size: 13)).padding(.horizontal, 14).padding(.vertical, 9)
+        .frame(maxWidth: 764).astraCard().padding(.horizontal, 16)
+    }
+}
+
+struct LibrarySettings: View {
+    let workspace: Workspace
+    @State var model = LibraryModel()
+    private var host: NativeHostStore { workspace.host }
+    private var projects: [NativeProject] { host.snapshot?.projects ?? [] }
+    private var ready: Bool { !workspace.demo && workspace.home == host.home }
+    private var editable: Bool { !model.busy && model.target != nil && model.target == ExtensionSettings.current(host) }
+
+    var body: some View {
+        if ready {
+            VStack(alignment: .leading, spacing: 12) {
+                header
+                if let item = model.removing {
+                    removal(item)
+                } else if model.reviewing {
+                    review
+                } else {
+                    browse
+                }
+            }
+            .frame(maxWidth: RuntimeSetup.optionsWidth, maxHeight: .infinity, alignment: .topLeading)
+            .frame(maxWidth: .infinity)
+            .task(id: host.snapshot?.main?.target) {
+                // Don't cancel a settings exchange already on the host pipe.
+                rescan()
+            }
+        } else {
+            Text("Connect a workspace to bring your tools into Multplx.").foregroundStyle(AstraStyle.muted)
+        }
+    }
+
+    private func rescan() {
+        let project = projects.first { $0.id == model.projectID }?.id
+        Task { await model.scan(host: host, project: project) }
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Text(model.reviewing ? "Review tools" : model.removing != nil ? "Remove tool?" : "Skills and MCP")
+                .font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            if model.busy { ProgressView().controlSize(.small) }
+            if model.removing == nil && !model.reviewing {
+                Button(action: rescan) { AstraLabel("Rescan", icon: "rotate-cw") }
+                    .disabled(model.busy).fixedSize().accessibilityIdentifier("library-scan")
+            }
+        }
+    }
+
+    private var browse: some View {
+        let items = model.visible
+        return VStack(alignment: .leading, spacing: 10) {
+            if let error = model.error {
+                AstraLabel(error, icon: "circle-alert").textSelection(.enabled)
+                    .accessibilityIdentifier("library-error")
+            } else if let result = model.result {
+                AstraLabel(result, icon: "circle-check").accessibilityIdentifier("library-result")
+            }
+            if let catalog = model.catalog {
+                filters(catalog)
+                AstraScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        Text("Scans Codex, Claude Code, Cursor Agent and shared folders locally. Nothing starts or connects during a scan.")
+                            .foregroundStyle(AstraStyle.muted).font(.callout)
+                        ForEach(catalog.warnings.indices, id: \.self) { index in
+                            AstraLabel(catalog.warnings[index], icon: "circle-alert").font(.callout)
+                        }
+                        if items.isEmpty {
+                            empty(catalog.items.isEmpty)
+                        } else {
+                            selection
+                            group("In Multplx", items.filter(\.imported))
+                            group("Found locally", items.filter { !$0.imported })
+                        }
+                    }.padding(.trailing, 4)
+                }.scrollBounceBehavior(.basedOnSize)
+            } else if model.busy {
+                Text("Checking local skills and MCP servers…").foregroundStyle(AstraStyle.muted)
+            }
+            footer
+        }
+    }
+
+    private func filters(_ catalog: LibraryCatalog) -> some View {
+        let sources = Set(catalog.items.map(\.source)).sorted()
+        return ViewThatFits(in: .horizontal) {
+            HStack {
+                search.frame(minWidth: 130)
+                sourceControls(sources).fixedSize()
+            }
+            VStack(alignment: .leading) {
+                search
+                sourceControls(sources)
+            }
+        }
+    }
+
+    private var search: some View {
+        @Bindable var model = model
+        return HStack(spacing: 8) {
+            AstraIcon("search", size: 14)
+            TextField("Search tools", text: $model.query).textFieldStyle(.plain).accessibilityIdentifier("library-search")
+            if !model.query.isEmpty {
+                Button { model.query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.plain).accessibilityLabel("Clear search")
+            }
+        }.padding(.horizontal, 11).frame(height: 32).astraCard()
+    }
+
+    private func sourceControls(_ sources: [String]) -> some View {
+        @Bindable var model = model
+        return HStack {
+            Picker("Source", selection: $model.source) {
+                Text("All sources").tag("")
+                ForEach(sources, id: \.self) { Text(LibraryAudience.label($0)).tag($0) }
+            }.labelsHidden().accessibilityIdentifier("library-source")
+            if !projects.isEmpty {
+                Picker("Include project", selection: Binding(get: { model.projectID }, set: { project in
+                    Task { await model.scan(host: host, project: project) }
+                })) {
+                    Text("Workspace").tag(String?.none)
+                    ForEach(projects) { Text($0.name).tag(Optional($0.id)) }
+                }.labelsHidden().frame(maxWidth: 190)
+                    .accessibilityIdentifier("library-project")
+                    .help("Scan a project in addition to your personal folders. Project tools stay in that project.")
+            }
+        }
+    }
+
+    private func empty(_ unfiltered: Bool) -> some View {
+        VStack(spacing: 8) {
+            Image(systemName: "square.stack.3d.up").font(.title2)
+            Text(unfiltered ? "No local tools found" : "No matching tools").fontWeight(.medium)
+            Text(unfiltered ? "Add a skill or server in your CLI, then rescan." : "Try another source or search term.")
+                .font(.callout).foregroundStyle(AstraStyle.muted)
+        }.padding(22).frame(maxWidth: .infinity).astraCard()
+    }
+
+    private var selection: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                selectAll.fixedSize()
+                Spacer(minLength: 0)
+                audience.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 8) { selectAll; audience }
+        }.disabled(!editable)
+    }
+
+    private var audience: some View {
+        LibraryMenus(audience: model.audience) { model.customize($0) }
+    }
+
+    private var selectAll: some View {
+        Button("Select all compatible") { model.selectCompatible() }
+            .disabled(!model.visible.contains { !$0.imported && !model.audience.destinations.isDisjoint(with: $0.compatible) })
+            .accessibilityIdentifier("library-select-all")
+            .help("Select compatible new items matching this search. Disabled items stay off.")
+    }
+
+    @ViewBuilder private func group(_ title: String, _ items: [LibraryItem]) -> some View {
+        if !items.isEmpty {
+            Text("\(title) · \(items.count)").font(.callout.weight(.medium))
+                .foregroundStyle(AstraStyle.muted).padding(.top, 4).accessibilityAddTraits(.isHeader)
+            ForEach(items) { item in
+                LibraryRow(workspace: workspace, model: model, item: item, scope: scope(item), rescan: rescan)
+                    .disabled(!editable)
+            }
+        }
+    }
+
+    private func scope(_ item: LibraryItem) -> String {
+        guard let id = item.projectID else { return "Workspace" }
+        return (projects.first(where: { $0.id == id })?.name ?? "Project") + " only"
+    }
+
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let issue = model.issue { Text(issue).font(.callout) }
+            HStack {
+                if model.selected.isEmpty {
+                    HistoryImportButton(workspace: workspace)
+                } else {
+                    Text("\(model.selected.count) selected").monospacedDigit()
+                }
+                Spacer(minLength: 0)
+                if !model.selected.isEmpty {
+                    Button("Clear") { model.back(clear: true) }.accessibilityIdentifier("library-clear")
+                }
+                Button("Review") { model.beginReview() }.buttonStyle(AstraButtonStyle(primary: true))
+                    .disabled(!editable || model.issue != nil || model.selected.isEmpty)
+                    .accessibilityIdentifier("library-review")
+            }
+        }
+    }
+
+    private var review: some View {
+        let entries = model.review
+        let common = model.commonAccess
+        return VStack(alignment: .leading, spacing: 12) {
+            AstraScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    Text("Multplx saves a copy. Your original files stay in place.")
+                    if let common {
+                        DisclosureGroup {
+                            VStack(alignment: .leading, spacing: 6) {
+                                accessDetails(common)
+                            }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
+                        } label: {
+                            Text(common.accessSummary).font(.headline)
+                        }.accessibilityIdentifier("library-common-access")
+                    }
+                    if let notice = model.serverPermissions {
+                        Text(notice)
+                    }
+                    if entries.contains(where: { $0.choice.providers.contains("cursor") }) {
+                        Text("Cursor Agent’s private profile can still load project skills and organization policies, including team hooks.")
+                    }
+                    ForEach(entries, id: \.item.id) { item, choice in
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(verbatim: item.name).font(.headline)
+                            Text("\(LibraryAudience.label(item.source)) · \(scope(item)) · \(choice.enabled ? "Enable" : "Keep off")")
+                            if common == nil { accessDetails(choice) }
+                            LibraryDetails(item: item)
+                            if !item.environment.isEmpty && choice.enabled {
+                                Toggle("Allow this server to use \(item.environment.joined(separator: ", "))", isOn: Binding(
+                                    get: { model.approvals.contains(item.id) },
+                                    set: { if $0 { model.approvals.insert(item.id) } else { model.approvals.remove(item.id) } }
+                                )).toggleStyle(.checkbox).accessibilityIdentifier("library-environment-" + item.name)
+                            }
+                        }.padding(14).frame(maxWidth: .infinity, alignment: .leading).astraCard()
+                    }
+                }.font(.callout).padding(.trailing, 4)
+            }
+            HStack {
+                Button("Back") { model.back() }.accessibilityIdentifier("library-cancel")
+                Spacer()
+                Button("Apply") { Task { await model.apply(host: host) } }
+                    .buttonStyle(AstraButtonStyle(primary: true)).disabled(!model.canApply)
+                    .accessibilityIdentifier("library-apply")
+            }
+        }.disabled(!editable)
+    }
+
+    @ViewBuilder private func accessDetails(_ choice: LibraryChoice) -> some View {
+        Text("For \(LibraryAudience.names(choice.providers))").fontWeight(.medium)
+        Text(LibraryAudience.names(choice.roles)).foregroundStyle(AstraStyle.muted)
+    }
+
+    private func removal(_ item: LibraryItem) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Remove the Multplx copy of \(item.name)? The original stays in \(LibraryAudience.label(item.source)) and can appear in future scans.")
+            HStack {
+                Button("Cancel") { model.back() }.accessibilityIdentifier("library-cancel")
+                Spacer()
+                Button("Remove", role: .destructive) { Task { await model.remove(host: host) } }
+                    .buttonStyle(AstraButtonStyle(primary: true)).accessibilityIdentifier("library-confirm-remove")
+            }
+        }.padding(14).astraCard().disabled(!editable)
+    }
+}

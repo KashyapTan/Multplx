@@ -6,7 +6,7 @@ import Combine
 enum SectionTab { case chat, agents, tasks }
 
 enum WorkspaceSheet: Identifiable {
-    case setup, modelSetup, activity, conversations(ChatHarness)
+    case setup, modelSetup, librarySetup, activity, conversations(ChatHarness)
     case tasks, companion, agent(GraphAgentSelection)
     case reviewGroup(ReviewGroup, String, String)
 
@@ -14,6 +14,7 @@ enum WorkspaceSheet: Identifiable {
         switch self {
         case .setup: "workspace-setup"
         case .modelSetup: "model-setup"
+        case .librarySetup: "library-setup"
         case .activity: "workspace-activity"
         case .reviewGroup(_, _, let route): route
         case .conversations(let harness): "conversations-\(harness.rawValue)"
@@ -30,7 +31,7 @@ enum WorkspaceSheet: Identifiable {
 
     var isSettings: Bool {
         switch self {
-        case .setup, .modelSetup: true
+        case .setup, .modelSetup, .librarySetup: true
         default: false
         }
     }
@@ -60,6 +61,8 @@ extension PortfolioSnapshot {
     @ObservationIgnored private let welcomeDefaults: UserDefaults
     @ObservationIgnored private var welcomeSettled = false
     private(set) var setupHomeID: String?
+    @ObservationIgnored private var awaitingConnection: String?
+    private(set) var offeringLibrary = false
     let chat: ChatController
     let notices = Notices()
     var tab = SectionTab.chat
@@ -143,6 +146,7 @@ extension PortfolioSnapshot {
                 self.home = self.host.home
                 self.updateWidgets(in: snapshot.homeID)
                 self.reviewWelcome(snapshot)
+                self.reviewLibraryOffer(snapshot)
             }
             providerConnections.bind(host: host)
             chat.bind(host: host)
@@ -176,6 +180,27 @@ extension PortfolioSnapshot {
         } else if setupHomeID == nil {
             setupHomeID = snapshot.homeID
         }
+    }
+
+    // Offer a local scan only after a verified connection transition. The
+    // composer stays available, including when the user ignores this invitation.
+    private func reviewLibraryOffer(_ snapshot: NativeHostSnapshot) {
+        guard host.isReady, !store.isStale else { return }
+        let key = "orbit.library.offered." + snapshot.homeID
+        if !snapshot.providers.contains(where: { ProviderAccount($0).status == .connected }) {
+            awaitingConnection = snapshot.homeID
+            offeringLibrary = false
+        } else if awaitingConnection == snapshot.homeID {
+            awaitingConnection = nil
+            guard !welcomeDefaults.bool(forKey: key) else { return }
+            welcomeDefaults.set(true, forKey: key)
+            offeringLibrary = true
+        }
+    }
+
+    func finishLibraryOffer(open: Bool) {
+        offeringLibrary = false
+        if open { sheet = .librarySetup }
     }
 
     private func welcomeKey(_ homeID: String) -> String { "orbit.welcome.completed." + homeID }
@@ -446,6 +471,9 @@ struct WorkspaceView: View {
             Group {
                 OrbitHeader(workspace: workspace)
                 connectionStatus
+                if workspace.offeringLibrary, workspace.setupHomeID == nil, workspace.host.isReady {
+                    LibraryInvitation(workspace: workspace)
+                }
             }
             .disabled(expandedWidget != nil)
             .accessibilityHidden(expandedWidget != nil)
@@ -682,6 +710,9 @@ struct OrbitSheet: View {
                 switch sheet {
                 case .setup:
                     RuntimeSetup(workspace: workspace, restoreStatusItem: restoreStatusItem, displayLimit: viewport)
+                case .librarySetup:
+                    RuntimeSetup(workspace: workspace, restoreStatusItem: restoreStatusItem,
+                                 section: .library, displayLimit: viewport)
                 case .modelSetup:
                     RuntimeSetup(workspace: workspace, restoreStatusItem: restoreStatusItem,
                                  section: .models, displayLimit: viewport)
@@ -725,7 +756,7 @@ struct OrbitSheet: View {
                            send: workspace.send, answer: workspace.answer,
                            focus: { workspace.centerAgent(selection.node.id) }, openTask: workspace.showTask)
             } else { unavailable() }
-        case .setup, .modelSetup:
+        case .setup, .modelSetup, .librarySetup:
             EmptyView()
         }
     }
