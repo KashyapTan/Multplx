@@ -59,7 +59,14 @@ struct AstraInfoButton<Content: View>: View {
     var body: some View {
         AstraIconButton(title, icon: "info", selected: presented) { presented.toggle() }
             .accessibilityHint("Opens information")
-            .popover(isPresented: $presented) { information }
+            .background {
+                if presented {
+                    AstraInfoDismissal { presented = false }.allowsHitTesting(false)
+                }
+            }
+            .popover(isPresented: $presented) {
+                information.onExitCommand { presented = false }
+            }
     }
 
     var information: some View {
@@ -79,6 +86,36 @@ struct AstraInfoButton<Content: View>: View {
         .multilineTextAlignment(.leading)
         .frame(width: 280, alignment: .leading)
         .padding(16)
+    }
+}
+
+/// AppKit can deliver Escape to the presenting sheet's Cancel shortcut while
+/// the popover is open. Consume that key only in this help button's window.
+struct AstraInfoDismissal: NSViewRepresentable {
+    let dismiss: () -> Void
+
+    final class Coordinator {
+        var monitor: Any?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSView {
+        let anchor = NSView()
+        context.coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak anchor] event in
+            guard event.keyCode == 53, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+                  let window = anchor?.window, event.window === window, window.attachedSheet == nil
+            else { return event }
+            dismiss()
+            return nil
+        }
+        return anchor
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }
     }
 }
 
