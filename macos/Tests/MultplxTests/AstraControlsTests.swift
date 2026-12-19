@@ -87,3 +87,37 @@ import Testing
     try await notice.wait(for: "scrollable notice") { !notice.views(NSScrollView.self).isEmpty }
     #expect(notice.host.fittingSize.height < 400)
 }
+
+@Test @MainActor func helpConsumesOnlyPlainEscapeInThePresentingWindow() throws {
+    _ = NSApplication.shared
+    let rect = NSRect(x: 0, y: 0, width: 100, height: 100)
+    let owner = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+    let other = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+    var dismissed = 0
+    var forwarded = 0
+    // This earlier monitor catches events that pass the newer popover handler
+    // and keeps the synthetic key inside these two private windows.
+    let observer = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+        guard event.window === owner || event.window === other else { return event }
+        forwarded += 1
+        return nil
+    }
+    defer { if let observer { NSEvent.removeMonitor(observer) } }
+    owner.contentView = NSHostingView(rootView: AstraInfoDismissal { dismissed += 1 })
+    owner.contentView?.layoutSubtreeIfNeeded()
+    func escape(in window: NSWindow, modifiers: NSEvent.ModifierFlags = []) throws {
+        let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+            characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        try #require(event.window === window)
+        NSApplication.shared.sendEvent(event)
+    }
+    try escape(in: other)
+    try escape(in: owner, modifiers: .shift)
+    #expect(dismissed == 0 && forwarded == 2)
+    try escape(in: owner)
+    #expect(dismissed == 1 && forwarded == 2)
+    owner.contentView = nil
+    try escape(in: owner)
+    #expect(dismissed == 1 && forwarded == 3)
+}
