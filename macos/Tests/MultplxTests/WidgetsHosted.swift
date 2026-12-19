@@ -7,6 +7,7 @@ import Testing
     fileprivate let node: AnyObject
 
     var id: String { node.accessibilityIdentifier?() ?? "" }
+    var frame: CGRect? { node.accessibilityFrame?() }
     var role: NSAccessibility.Role? { node.accessibilityRole?() }
     var isEnabled: Bool { node.isAccessibilityEnabled?() == true }
     var help: String { node.accessibilityHelp?() ?? "" }

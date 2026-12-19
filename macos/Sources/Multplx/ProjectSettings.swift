@@ -179,8 +179,9 @@ struct ProjectSettings: View {
                     if let target { Task { await model.use(project, target: target, review: true) } }
                 }
                 Button("Locate moved folder…") { model.begin(.locate(project)) }
-            } label: { AstraIcon("more").frame(width: 28, height: 28).contentShape(Rectangle()) }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            } label: { AstraResources.moreMenuIcon }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden)
+            .frame(width: 28, height: 28).contentShape(Rectangle())
             .accessibilityLabel("Manage \(name)").help("Manage \(name)").disabled(target == nil)
         }.padding(.vertical, 14).padding(.trailing, 6)
     }

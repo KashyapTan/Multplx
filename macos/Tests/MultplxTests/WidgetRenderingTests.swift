@@ -107,6 +107,14 @@ private struct HostedBoard: View {
         func showing(_ label: String) -> Bool { view.widgetElements().contains { $0.label == label } }
 
         try await view.wait(for: "Widget information") { showing("About Tasks") }
+        if width >= 600 {
+            // The enabled row's native menu must not stretch its height to the source SVG's 96 pt.
+            let elements = view.widgetElements()
+            let first = try #require(elements.first { $0.label == "About Tasks" }?.frame)
+            let next = try #require(elements.first { $0.label == "About Dependencies" }?.frame)
+            let pitch = abs(first.midY - next.midY)
+            #expect(pitch >= 28 && pitch <= 50)
+        }
         #expect(!showing("Hide Dependencies"))
         #expect(view.widgetElements().allSatisfy { $0.value != WidgetKind.tasks.detail })
         try await view.pressWidget("Arrange widgets")

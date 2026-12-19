@@ -102,9 +102,10 @@ struct WidgetSettings: View {
                     }
                     Button("Reset position and size") { layout.place(kind, at: kind.initial) }
                 } label: {
-                    AstraIcon("more").frame(width: 28, height: 28).contentShape(Rectangle())
+                    AstraResources.moreMenuIcon
                 }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .menuStyle(.borderlessButton).menuIndicator(.hidden)
+                .frame(width: 28, height: 28).contentShape(Rectangle())
                 .help("Move or reset " + kind.title)
                 .accessibilityLabel("Arrange " + kind.title)
             }
