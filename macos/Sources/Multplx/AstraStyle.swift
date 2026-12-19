@@ -27,12 +27,29 @@ enum AstraResources {
 
     static func image(_ path: String) -> NSImage? {
         if let cached = cache.object(forKey: path as NSString) { return cached }
-        let resource = "NativeKit/" + path
-        let url = Bundle.main.url(forResource: resource, withExtension: nil)
-            ?? Bundle.module.url(forResource: resource, withExtension: nil)
-        guard let url, let image = NSImage(contentsOf: url) else { return nil }
+        guard let url = resourceURL(path), let image = NSImage(contentsOf: url) else { return nil }
         cache.setObject(image, forKey: path as NSString)
         return image
+    }
+
+    private static func resourceURL(_ path: String) -> URL? {
+        let resource = "NativeKit/" + path
+        if let url = Bundle.main.url(forResource: resource, withExtension: nil) { return url }
+        // Distribution builds copy NativeKit directly and omit SwiftPM's module bundle.
+        guard Bundle.main.bundleURL.pathExtension != "app" else { return nil }
+        return Bundle.module.url(forResource: resource, withExtension: nil)
+    }
+
+    /// AppKit uses an image's intrinsic point size. Size a separate template so
+    /// SwiftUI and the graph can keep sharing the unmodified vector source.
+    static func icon(_ name: String, size: CGFloat = 16) -> NSImage? {
+        let key = "Template/\(name)@\(size)" as NSString
+        if let cached = cache.object(forKey: key) { return cached }
+        guard let template = image("Icons/\(name).svg")?.copy() as? NSImage else { return nil }
+        template.size = NSSize(width: size, height: size)
+        template.isTemplate = true
+        cache.setObject(template, forKey: key)
+        return template
     }
 }
 
