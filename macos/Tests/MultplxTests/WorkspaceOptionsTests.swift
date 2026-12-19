@@ -135,7 +135,8 @@ struct WorkspaceOptionsTests {
         try fixture.view.click(CGPoint(x: fixture.pane.maxX - 27, y: control.midY))
         try await fixture.view.wait(for: "obsolete proposal removed") { fixture.stepper() == nil }
         #expect(await fixture.peer.actions == ["concurrency"])
-        try await fixture.view.clickButton("Check again")
+        // Both status and the rejected proposal offer a retry. Select the stepper's row.
+        try await fixture.view.clickButton("Check again", nearY: control.midY)
         try await fixture.view.wait(for: "reloaded concurrency control") { fixture.stepper() != nil }
         #expect(await fixture.peer.actions == ["concurrency", "concurrency"])
     }

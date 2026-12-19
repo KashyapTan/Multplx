@@ -53,9 +53,13 @@ extension HostedView {
     }
 
     /// Exercise the pointer target even when an icon or a shorter title changes the row layout.
-    func clickButton(_ label: String) async throws {
+    func clickButton(_ label: String, nearY: CGFloat? = nil) async throws {
         func target() -> CGRect? {
-            widgetElements().first { $0.role == .button && $0.label == label && $0.isEnabled }?.frame
+            let buttons = widgetElements().filter { $0.role == .button && $0.label == label && $0.isEnabled }
+            guard let nearY else { return buttons.first?.frame }
+            let point = host.convert(CGPoint(x: 0, y: nearY), to: nil)
+            let row = window.convertPoint(toScreen: point).y
+            return buttons.compactMap(\.frame).min { abs($0.midY - row) < abs($1.midY - row) }
         }
         try await wait(for: "enabled button " + label) { target() != nil }
         let frame = host.convert(window.convertFromScreen(try #require(target())), from: nil)

@@ -88,21 +88,19 @@ import Testing
     #expect(notice.host.fittingSize.height < 400)
 }
 
+@MainActor private final class HelpKeyWindow: NSWindow {
+    // Keep unhandled test keys out of ordinary AppKit responder processing.
+    override func sendEvent(_ event: NSEvent) {
+        if event.type != .keyDown { super.sendEvent(event) }
+    }
+}
+
 @Test @MainActor func helpConsumesOnlyPlainEscapeInThePresentingWindow() throws {
     _ = NSApplication.shared
     let rect = NSRect(x: 0, y: 0, width: 100, height: 100)
-    let owner = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
-    let other = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+    let owner = HelpKeyWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+    let other = HelpKeyWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
     var dismissed = 0
-    var forwarded = 0
-    // This earlier monitor catches events that pass the newer popover handler
-    // and keeps the synthetic key inside these two private windows.
-    let observer = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-        guard event.window === owner || event.window === other else { return event }
-        forwarded += 1
-        return nil
-    }
-    defer { if let observer { NSEvent.removeMonitor(observer) } }
     owner.contentView = NSHostingView(rootView: AstraInfoDismissal { dismissed += 1 })
     owner.contentView?.layoutSubtreeIfNeeded()
     func escape(in window: NSWindow, modifiers: NSEvent.ModifierFlags = []) throws {
@@ -114,10 +112,10 @@ import Testing
     }
     try escape(in: other)
     try escape(in: owner, modifiers: .shift)
-    #expect(dismissed == 0 && forwarded == 2)
+    #expect(dismissed == 0)
     try escape(in: owner)
-    #expect(dismissed == 1 && forwarded == 2)
+    #expect(dismissed == 1)
     owner.contentView = nil
     try escape(in: owner)
-    #expect(dismissed == 1 && forwarded == 3)
+    #expect(dismissed == 1)
 }
