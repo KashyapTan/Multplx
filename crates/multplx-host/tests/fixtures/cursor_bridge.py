@@ -108,6 +108,7 @@ if case == "undiscovered":
     sys.exit(0)
 listed = mcp('tools/list', {}, 1)['result']['tools']
 assert {'mx_ask','mx_delegate','mx_report_status'} <= {tool['name'] for tool in listed}
+assert {'mx_list_capabilities', 'mx_read_skill', 'mx_list_mcp_tools', 'mx_call_mcp'} <= {tool['name'] for tool in listed}
 assert "error" in mcp("tools/call", dict(name="unknown", arguments={}), 2)
 assert not os.path.exists(env["MX_CURSOR_SOCKET"])
 if case == 'early':
@@ -138,17 +139,40 @@ def update(**fields):
     send(method="session/update", params=dict(sessionId="saved", update=fields))
 
 
+if case == 'denied':
+    # A later stdio request from the provider cannot overrule a denied ACP grant.
+    args = dict(id="b"*64)
+    call = dict(toolCallId="read", kind="other", title="multplx: mx_read_skill",
+                rawInput=dict(providerIdentifier="multplx", toolName="mx_read_skill", args=args))
+    update(sessionUpdate="tool_call", status="pending", **call)
+    send(id=42, method="session/request_permission", params=dict(
+         sessionId="saved", toolCall=call, options=[
+             dict(optionId="yes", kind="allow_once", name="Allow"),
+             dict(optionId="no", kind="reject_once", name="Reject")]))
+    decision = json.loads(input())
+    assert decision["id"] == 42 and decision["result"]["outcome"]["optionId"] == "no"
+    helper.stdin.write(rpc(method="tools/call", params=dict(name="mx_read_skill", arguments=args), id=3))
+    helper.stdin.flush()
+    assert not sys.stdin.read()
+    sys.exit(0)
+
+
 for i, (name, args) in enumerate([
         ("mx_delegate", dict(items=[dict(id="nested", name="N", role="reviewer", text=case)])),
         ("mx_ask", dict(text=case)),
         ("mx_report_status", dict(status="progress", text=case)),
-        ("mx_send", dict(binding='a'*64, text=case))], start=3):
+        ("mx_send", dict(binding='a'*64, text=case)),
+        ("mx_list_capabilities", {}),
+        ("mx_read_skill", dict(id='b'*64, reference=case)),
+        ("mx_list_mcp_tools", dict(id='c'*64)),
+        ("mx_call_mcp", dict(id='c'*64, tool="fixture", arguments=json.dumps(dict(text=case)),
+                             schema_digest='d'*64))], start=3):
     call = f'{turn["id"]}-{i}'
     update(sessionUpdate="tool_call", toolCallId=call, kind="other", status="pending",
            title="multplx: " + name,
            rawInput=dict(providerIdentifier="multplx", toolName=name, args=args))
     response = mcp("tools/call", dict(name=name, arguments=args), i)["result"]
-    assert response["isError"] == (name == "mx_send")
+    assert response["isError"] == (name in ("mx_send", "mx_call_mcp"))
     assert json.loads(response["content"][0]["text"]) == dict(source=case, index=i)
     update(sessionUpdate="tool_call_update", toolCallId=call, status="completed")
 send(id=turn["id"], result=dict(stopReason="end_turn"))

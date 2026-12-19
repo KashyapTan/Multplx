@@ -35,7 +35,8 @@ fn defaults(method: &str, loaded: bool) -> Value {
     match method {
         "initialize" => json!({"userAgent":"multplx/0.174.0 (test)","codexHome":"/provider"}),
         "config/read" => json!({"config":{"model_provider":"openai","agents":{"enabled":false},
-            "features":{"multi_agent":false,"multi_agent_v2":false,"apps":false,"plugins":false,"hooks":false,"goals":false},
+            "features":{"multi_agent":false,"multi_agent_v2":false,"apps":false,"plugins":false,"hooks":false,"goals":false,"skill_mcp_dependency_install":false},
+            "skills":{"include_instructions":false},
             "forced_login_method":"chatgpt","cli_auth_credentials_store":"file",
             "approval_policy":"on-request","approvals_reviewer":"user","sandbox_mode":null,"default_permissions":"multplx-workspace-write",
             "permissions":{"multplx-workspace-write":{"network":{"enabled":false},"filesystem":{
@@ -51,6 +52,7 @@ fn defaults(method: &str, loaded: bool) -> Value {
             json!({"data":[{"model":"fixture","inputModalities":["image"],"isDefault":true,
             "supportedReasoningEfforts":[{"reasoningEffort":"high"},{"reasoningEffort":"ultra"}]}],"nextCursor":null})
         }
+        "skills/list" => json!({"data":[{"cwd":"/checkout","errors":[],"skills":[]}]}),
         "thread/start" | "thread/resume" => {
             json!({"thread":thread(true),"modelProvider":"openai","model":"fixture","approvalPolicy":"on-request",
             "approvalsReviewer":"user","runtimeWorkspaceRoots":["/checkout"],"cwd":"/checkout","instructionSources":["/checkout/AGENTS.md"],

@@ -77,7 +77,7 @@ fn managed_servers_are_private_and_removals_are_revision_bound() {
     for name in [
         "../settings/config/codex-mcp.toml",
         "claude/profile/.claude.json",
-        "cursor/profile/.cursor/mcp.json",
+        "../settings/config/cursor-mcp.json",
     ] {
         assert!(
             fs::read_to_string(f.profiles.join(name))
@@ -86,10 +86,12 @@ fn managed_servers_are_private_and_removals_are_revision_bound() {
         );
     }
     assert!(!f.profiles.join("codex/profile/config.toml").exists());
+    assert!(!f.profiles.join("cursor/profile/.cursor/mcp.json").exists());
     assert!(settings::codex_servers(&f.root).unwrap().is_empty());
     let remove =
         json!({"kind":"remove_mcp","name":"docs","revision":result["servers"][0]["revision"]});
     f.run(remove.clone()).unwrap();
+    assert!(!f.profiles.join("cursor/profile/.cursor/mcp.json").exists());
     add("/private/other").unwrap();
     assert!(f.run(remove).is_err());
     assert_eq!(f.read("mcp")["servers"].as_array().unwrap().len(), 1);

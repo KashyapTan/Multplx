@@ -967,6 +967,7 @@ fn library_settings_review_reopen_revoke_and_remove() {
     let home = dir.path().join("workspace");
     let mut host = Host::open(&home).unwrap();
     let target = connect(&mut host).target;
+    crate::store::private_directory(&host.home.join("artifacts")).unwrap();
     let skill = host.home.join("artifacts/test-user/.agents/skills/brief");
     std::fs::create_dir_all(&skill).unwrap();
     std::fs::write(

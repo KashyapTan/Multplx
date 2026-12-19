@@ -2,6 +2,9 @@
 #[path = "host_e2e/account.rs"]
 mod account;
 
+#[path = "host_e2e/library.rs"]
+mod library;
+
 use account::{Trace, read, tool};
 use serde_json::{Value, json};
 use std::{env, fs, path::PathBuf, process};
@@ -103,6 +106,7 @@ fn main() {
         assert!(!full_access && tools.is_empty());
     }
     let mut mcp = false;
+    let mut inventory = vec![];
     while let Some(v) = read() {
         let req = &v["request"];
         if v["type"] == "user" {
@@ -129,17 +133,25 @@ fn main() {
             if text == "wait" {
                 continue;
             }
+            let mut sequence = 1;
+            let answer = library::run(text, |name, args| {
+                assert!(mcp);
+                sequence += 1;
+                let result = use_tool(&trace, name, args, !full_access, sequence);
+                (
+                    result["isError"] == false,
+                    serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap(),
+                )
+            })
+            .unwrap_or_else(|| format!("Received: {text}"));
             if let Some((name, args)) = tool(text) {
                 assert!(mcp);
-                use_tool(&trace, name, args, !full_access);
+                let result = use_tool(&trace, name, args, !full_access, 2);
+                assert_eq!(result["isError"], false, "{result}");
             } else if text == "permission" {
-                use_tool(&trace, "Read", json!({"file_path":"fixture.txt"}), true);
+                use_tool(&trace, "Read", json!({"file_path":"fixture.txt"}), true, 2);
             }
-            assistant(
-                &trace,
-                "reply",
-                json!({"type":"text","text":format!("Received: {text}")}),
-            );
+            assistant(&trace, "reply", json!({"type":"text","text":answer}));
             finish(&trace, false);
             continue;
         }
@@ -173,8 +185,24 @@ fn main() {
                         "ready",
                         json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
                     );
+                    let listed = rpc(
+                        &trace,
+                        "listed",
+                        json!({"id":1,"jsonrpc":"2.0","method":"tools/list","params":{}}),
+                    );
+                    library::check_tools(&listed["result"]["tools"]);
+                    inventory = listed["result"]["tools"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|tool| json!({"name":tool["name"]}))
+                        .collect();
                 }
                 json!({"subscription_type":"max","rate_limits_available":true,"rate_limits":{"extra_usage":{"is_enabled":false}},"behaviors":null})
+            }
+            "mcp_status" => {
+                assert!(mcp && !inventory.is_empty());
+                json!({"mcpServers":[{"name":"multplx","source":"sdk","transport":"sdk","status":"connected","tools":inventory}]})
             }
             "interrupt" => {
                 trace.record("interrupt", json!(true));
@@ -249,8 +277,8 @@ fn rpc(trace: &Trace, id: &str, message: Value) -> Value {
         .clone()
 }
 
-fn use_tool(trace: &Trace, name: &str, args: Value, ask: bool) {
-    let id = format!("tool-{}", trace.turn);
+fn use_tool(trace: &Trace, name: &str, args: Value, ask: bool, sequence: u32) -> Value {
+    let id = format!("tool-{}-{sequence}", trace.turn);
     let tool_name = if name == "Read" {
         name.to_owned()
     } else {
@@ -258,13 +286,13 @@ fn use_tool(trace: &Trace, name: &str, args: Value, ask: bool) {
     };
     assistant(
         trace,
-        "tool",
+        &id,
         json!({"type":"tool_use","name":tool_name,"id":id,"input":args}),
     );
     if ask {
         let approval = control(
             trace,
-            &format!("approve-{}", trace.turn),
+            &format!("approve-{id}"),
             json!({"subtype":"can_use_tool","tool_name":tool_name,
         "tool_use_id":id,"input":args}),
         );
@@ -274,18 +302,21 @@ fn use_tool(trace: &Trace, name: &str, args: Value, ask: bool) {
             assert_eq!(approval["updatedInput"], args);
         }
     }
-    if name != "Read" {
+    let result = if name != "Read" {
         let reply = rpc(
             trace,
-            "call",
-            json!({"jsonrpc":"2.0","method":"tools/call","id":2,"params":{
+            &format!("call-{id}"),
+            json!({"jsonrpc":"2.0","method":"tools/call","id":sequence,"params":{
             "name":name,"arguments":args,"_meta":{"claudecode/toolUseId":id}}}),
         );
-        assert_eq!(reply["result"]["isError"], false, "{reply}");
         trace.record("call", json!(name));
-    }
+        reply["result"].clone()
+    } else {
+        Value::Null
+    };
     frame(
         trace,
         json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":id}]}}),
     );
+    result
 }

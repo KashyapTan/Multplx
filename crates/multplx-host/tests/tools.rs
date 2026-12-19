@@ -794,3 +794,89 @@ fn intentional_no_change_keeps_the_existing_record_format() {
         .is_err()
     );
 }
+
+#[test]
+fn library_operations_have_closed_schemas_for_every_role() {
+    use multplx_host::tools::LibraryAction;
+    let mut s = fixture();
+    let id = "a".repeat(64);
+    let digest = "b".repeat(64);
+    let request =
+        json!({"id":id, "tool":"query","arguments":"{\"limit\":1}", "schema_digest":digest});
+    for role in [
+        "orchestrator",
+        "coordinator",
+        "sub-orchestrator",
+        "implementer",
+        "reviewer",
+        "researcher",
+    ] {
+        let actor = usize::from(role != "orchestrator");
+        s.agents[actor].role = role.to_owned();
+        assert_eq!(
+            call(&s, actor, "mx_list_capabilities", json!({})).unwrap(),
+            Action::Library(LibraryAction::Inventory)
+        );
+        assert_eq!(
+            call(
+                &s,
+                actor,
+                "mx_read_skill",
+                json!({"id":id,"reference":"guides/notes.md"})
+            )
+            .unwrap(),
+            Action::Library(LibraryAction::Read {
+                id: id.clone(),
+                reference: Some("guides/notes.md".into())
+            })
+        );
+        assert_eq!(
+            call(&s, actor, "mx_list_mcp_tools", json!({"id":id})).unwrap(),
+            Action::Library(LibraryAction::List { id: id.clone() })
+        );
+        assert_eq!(
+            call(&s, actor, "mx_call_mcp", request.clone()).unwrap(),
+            Action::Library(LibraryAction::Call {
+                id: id.clone(),
+                tool: "query".into(),
+                arguments: json!({"limit":1}),
+                schema_digest: digest.clone()
+            })
+        );
+        for invalid in [
+            json!("[]"),
+            json!("[{}]"),
+            json!("null"),
+            json!("invalid"),
+            json!({"limit":1}),
+            json!("a".repeat(4097)),
+        ] {
+            let mut input = request.clone();
+            input["arguments"] = invalid;
+            assert!(call(&s, actor, "mx_call_mcp", input).is_err());
+        }
+        for field in [
+            "approval",
+            "url",
+            "command",
+            "token",
+            "env",
+            "server",
+            "project_id",
+        ] {
+            let mut input = request.clone();
+            input[field] = json!("unexpected");
+            assert!(call(&s, actor, "mx_call_mcp", input).is_err());
+        }
+        assert!(call(&s, actor, "mx_read_skill", json!({"id":"name"})).is_err());
+        assert!(
+            call(
+                &s,
+                actor,
+                "mx_list_mcp_tools",
+                json!({"id":id,"allow":true})
+            )
+            .is_err()
+        );
+    }
+}

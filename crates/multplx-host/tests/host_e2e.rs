@@ -52,6 +52,7 @@ impl Lab {
             // home is removed. Do not inherit provider or account settings.
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
             .env("HOME", self.path.join("home"))
+            .env("MULTPLX_LIBRARY_FIXTURE_HOME", self.path.join("home"))
             .env("PATH", self.tool_dir())
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .current_dir(&self.path)

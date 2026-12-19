@@ -13,7 +13,7 @@ fn provider<'a>(snapshot: &'a Value, name: &str) -> &'a Value {
         .unwrap()
 }
 
-fn adopt(lab: &Lab, name: &str) -> Host {
+pub(super) fn adopt(lab: &Lab, name: &str) -> Host {
     let var = match name {
         "claude" => "MULTPLX_TEST_CLAUDE_PEER",
         "cursor" => "MULTPLX_TEST_CURSOR_PEER",
@@ -32,7 +32,7 @@ fn adopt(lab: &Lab, name: &str) -> Host {
     h
 }
 
-fn connect(h: &mut Host, lab: &Lab, name: &str, source: &str) -> Value {
+pub(super) fn connect(h: &mut Host, lab: &Lab, name: &str, source: &str) -> Value {
     h.main(json!({"op":"connect","provider":name,"auth_source":source}));
     let s = h.until(|s| {
         let info = provider(s, name);
@@ -226,13 +226,13 @@ fn consent(s: &Value, approved: bool) -> Value {
         "auth_source":"private","approved":approved})
 }
 
-fn select(s: &Value, name: &str) -> Value {
+pub(super) fn select(s: &Value, name: &str) -> Value {
     let account = provider(s, name);
     json!({"op":"set_preferences","target":main_target(s),"provider":name,"account":account["account"],
         "revision":agent(s,"main")["preferences"]["revision"],"permission":"read_only","model":account["models"][0]})
 }
 
-fn verified(h: &mut Host, lab: &Lab, name: &str) -> Value {
+pub(super) fn verified(h: &mut Host, lab: &Lab, name: &str) -> Value {
     let mut s = connect(h, lab, name, "private");
     if name == "cursor" {
         assert_eq!(provider(&s, name)["requires_plan_consent"], true);

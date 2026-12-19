@@ -314,6 +314,7 @@ fn message_waits_for_same_personal_owner_before_submission() {
         }
         p.result(defaults("account/rateLimits/read", false))
             .unwrap();
+        p.until("thread/start");
         p.result(defaults("thread/start", true)).unwrap();
         assert!(!p.events.iter().any(|e| matches!(e, Event::Ready { .. })));
         assert_eq!(p.apply(start()), Err(Error::Busy));
@@ -419,9 +420,17 @@ fn home_and_effective_controls_must_survive_initialization() {
         } else {
             v["config"][key.trim_start_matches('/')] = json!("override");
         }
-        assert_eq!(p.result(v), Err(Error::Policy));
+        let error = if key.starts_with("/skills/") {
+            Error::CodexSkillIsolation
+        } else {
+            Error::Policy
+        };
+        assert_eq!(p.result(v), Err(error));
     }
 }
+
+#[path = "shared_tools.rs"]
+mod shared_tools;
 
 #[test]
 fn selected_credential_policy_is_verified_without_overriding_the_store() {

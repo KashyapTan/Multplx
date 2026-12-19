@@ -4,6 +4,9 @@ use std::fs::File;
 #[path = "controlled/accounts.rs"]
 mod accounts;
 
+#[path = "controlled/library.rs"]
+mod library;
+
 #[path = "controlled/cli.rs"]
 mod cli;
 

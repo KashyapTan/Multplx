@@ -1,6 +1,9 @@
 //! Synthetic Cursor status + ACP. Only the host's own scoped MCP helper runs.
 #[path = "host_e2e/account.rs"]
 mod account;
+#[path = "host_e2e/library.rs"]
+mod library;
+
 use account::{Trace, read, tool};
 use serde_json::{Value, json};
 use std::{
@@ -44,7 +47,7 @@ impl Bridge {
         bridge.send(json!({"jsonrpc":"2.0","method":"notifications/initialized","params":{}}));
         let listing =
             bridge.request(json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}));
-        assert!(listing["tools"].as_array().is_some_and(|a| !a.is_empty()));
+        library::check_tools(&listing["tools"]);
         bridge
     }
     fn send(&mut self, v: Value) {
@@ -188,15 +191,10 @@ fn main() {
                     .unwrap();
                 trace.record("full_access", json!(full_access));
                 trace.record("input", json!(text));
-                update(
-                    &trace,
-                    json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":format!("Received: {text}")}}),
-                );
-                if text == "wait" {
-                    continue;
-                }
-                if let Some((name, args)) = tool(text) {
-                    let key = format!("tool-{}", trace.turn);
+                let mut sequence = 1;
+                let mut invoke = |name: &str, args: Value| {
+                    sequence += 1;
+                    let key = format!("tool-{}-{sequence}", trace.turn);
                     update(
                         &trace,
                         json!({"sessionUpdate":"tool_call","toolCallId":key,"kind":"other","status":"pending",
@@ -205,14 +203,34 @@ fn main() {
                     let result = bridge
                         .as_mut()
                         .unwrap()
-                        .request(json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+                        .request(json!({"jsonrpc":"2.0","id":sequence,"method":"tools/call",
                         "params":{"name":name,"arguments":args}}));
-                    assert_eq!(result["isError"], false, "{result}");
                     trace.record("call", json!(name));
                     update(
                         &trace,
                         json!({"sessionUpdate":"tool_call_update","toolCallId":key,"status":"completed"}),
                     );
+                    result
+                };
+                let answer = library::run(text, |name, args| {
+                    let result = invoke(name, args);
+                    (
+                        result["isError"] == false,
+                        serde_json::from_str(result["content"][0]["text"].as_str().unwrap())
+                            .unwrap(),
+                    )
+                })
+                .unwrap_or_else(|| format!("Received: {text}"));
+                update(
+                    &trace,
+                    json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":answer}}),
+                );
+                if text == "wait" {
+                    continue;
+                }
+                if let Some((name, args)) = tool(text) {
+                    let result = invoke(name, args);
+                    assert_eq!(result["isError"], false, "{result}");
                 } else if text == "permission" {
                     permission(&trace);
                 }

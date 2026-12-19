@@ -64,8 +64,10 @@ if [[ $mode == --build-only ]]; then
   printf '%s\n' "$host" "$peer"
 else
   unset MX_CAPACITY_CASE MX_CAPACITY_COUNT
+  shared_providers=1
+  if [[ $(uname -s) == Darwin ]]; then shared_providers=2; fi
   "${runner[@]}" -p multplx-host --features host-fixtures --test host_e2e -- \
-    --include-ignored --test-threads=1 --color=never --format=pretty | awk '
+    --include-ignored --test-threads=1 --color=never --format=pretty | awk -v shared_providers="$shared_providers" '
       { print }
       /^test controlled::accounts::claude_private_login .* ok$/ { claude = 1 }
       /^test controlled::accounts::cursor_private_login .* ok$/ { cursor = 1 }
@@ -74,6 +76,9 @@ else
       /^test controlled::accounts::recovery::cursor_(replaced_profile|requires_current_consent).* ok$/ { consent++ }
       /^test controlled::accounts::borrowed_profiles_never_fall_back_to_private_login .* ok$/ { borrowed = 1 }
       /^test controlled::cli::disconnect_is_local_after_restart_and_preserves_the_thread_binding .* ok$/ { cli = 1 }
+      /^test controlled::library::(codex|claude|cursor)_private .* ok$/ { matrix++ }
+      /^test controlled::library::(codex|claude)_cli .* ok$/ { shared++ }
+      /^test controlled::library::(skip_|denied_|project_|checkout_).* ok$/ { controls++ }
       /^test controlled::personal::.* ok$/ { personal++ }
       /^test controlled::capacity::probe .* ok$/ { capacity = 1 }
       /^test controlled::failed_target_.* ok$/ { stale = 1 }
@@ -82,6 +87,7 @@ else
       /^test controlled::external_provider_loss_.* ok$/ { update = 1 }
       /^test controlled::continuity::.* ok$/ { continuity++ }
       END {
+        if (!(matrix == 3 && shared == shared_providers && controls == 4)) exit 1
         if (!(claude && cursor && borrowed && cli && sessions == 6 && recovery == 4 && consent == 2)) exit 1
         if (!(personal >= 4 && capacity && stale && nested && crash && update && continuity >= 4)) exit 1
       }
