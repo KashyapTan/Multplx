@@ -2,6 +2,9 @@
 //! dispatch, never a writer lease or the provider execution capability.
 use super::*;
 
+#[cfg(test)]
+mod library_tests;
+
 pub(super) struct Settings {
     home: PathBuf,
     projects: Vec<multplx_domain::project_registry::ProjectBinding>,
@@ -437,6 +440,9 @@ fn credential_requests_avoid_journal() {
     assert!(matches!(&reply, Ok(Reply::Settings {value,..}) if value == &json!({"supplied":true})));
     assert!(host.finish_inspection(id, mcp, reply).is_ok());
     assert!(scan()["authentication"].is_null());
+    // An already supplied session cannot be silently replaced or replayed.
+    assert!(host.handle(&submit).is_err());
+    assert!(host.readers.is_empty());
     let forget = request(
         "forget",
         json!({"kind":"library_forget_environment","id":item["id"],

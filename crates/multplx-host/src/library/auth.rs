@@ -417,3 +417,20 @@ pub(crate) fn cancel(
     entry.attempt.clear();
     Ok(json!({"status":entry.status()}))
 }
+
+/// Represent a reviewed, pending sign-in without opening a browser or socket.
+#[cfg(test)]
+pub(crate) fn pending_fixture(home: &Path, id: &str, revision: &str, attempt: &str) {
+    let server = auth_target(home, id, revision).unwrap();
+    let key = Binding::new(home, id, revision, endpoint(&server).unwrap());
+    sessions().insert(
+        key,
+        Session {
+            attempt: attempt.into(),
+            challenge: Challenge::default(),
+            required: true,
+            phase: Phase::Browser(None),
+            deadline: Instant::now() + Duration::from_secs(60),
+        },
+    );
+}

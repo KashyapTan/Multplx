@@ -1,3 +1,5 @@
+mod edge_cases;
+
 use super::super::{Payload, Server};
 use super::*;
 use serde_json::json;

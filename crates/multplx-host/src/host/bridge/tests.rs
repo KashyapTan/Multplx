@@ -254,3 +254,163 @@ fn rejected_grants_request_sign_in_and_never_forward_the_previous_accounts_resul
         .unwrap_err();
     assert!(message.contains("may have run") && !message.contains("old-account"));
 }
+
+// Real assignment, queue and permission owners. The synthetic provider turns
+// share a server and call name so only the exact target can distinguish them.
+fn two_turns() -> (tempfile::TempDir, Host, Target, Target) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(&dir.path().join("workspace")).unwrap();
+    let mut state = host.store.state().clone();
+    let main = state.chats[MAIN].agent.target.clone();
+    let items = ["first", "second"].map(|name| BatchItem {
+        id: name.into(),
+        name: name.into(),
+        role: "researcher".into(),
+        text: "Look up one entry".into(),
+        project_id: None,
+        provider: "fixture".into(),
+        model: "test".into(),
+        hold_seconds: 0,
+    });
+    let mut targets = state.batch(&host.home, &main, "readers", &items).unwrap();
+    for target in &mut targets {
+        assert!(state.tree.admit(target, now()).unwrap());
+        let chat = state.chat(target).unwrap();
+        let Some(QueueEffect::Start { turn_id, .. }) = chat.queue.release().unwrap() else {
+            panic!()
+        };
+        let provider_turn_id = format!("turn-{turn_id}");
+        chat.queue
+            .observe(
+                &turn_id,
+                TurnEvent::Started {
+                    provider_turn_id: provider_turn_id.clone(),
+                },
+            )
+            .unwrap();
+        target.turn_id = Some(provider_turn_id);
+        target.session_id = Some(format!("session-{}", target.task_id));
+        target.execution_id = format!("execution-{turn_id}");
+        chat.agent.target = target.clone();
+        chat.execution = Some(provider::Dispatch {
+            submitted: true,
+            ..Default::default()
+        });
+        state.tree.update_target(target).unwrap();
+    }
+    host.store.commit(state).unwrap();
+    (dir, host, targets.remove(0), targets.remove(0))
+}
+
+fn running_lookup(host: &mut Host, target: &Target) -> Arc<AtomicBool> {
+    let cancelled = Arc::new(AtomicBool::new(false));
+    host.bridge.running.insert(
+        tools::request_id(target, "lookup"),
+        Job {
+            target: target.clone(),
+            call: "lookup".into(),
+            item: Some("directory".into()),
+            listing: None,
+            grant: None,
+            cancelled: cancelled.clone(),
+        },
+    );
+    cancelled
+}
+
+#[test]
+fn stop_library_expires_the_pending_review_without_granting_permission() {
+    let (_dir, mut host, target, other) = two_turns();
+    let neighbor = running_lookup(&mut host, &other);
+    let id = format!("{PREFIX}{}", tools::request_id(&target, "lookup"));
+    let mut state = host.store.state().clone();
+    assert!(
+        state
+            .request_permission(Question {
+                id: id.clone(),
+                target: target.clone(),
+                kind: "permission".into(),
+                choices: vec![],
+                status: "pending".into(),
+                text: "One MCP tool call".into(),
+            })
+            .unwrap()
+    );
+    let queue = &mut state.chat(&target).unwrap().queue;
+    assert_eq!(queue.state(), "blocked");
+    assert!(matches!(
+        queue
+            .apply(
+                "stop",
+                QueueCommand::Stop {
+                    turn_id: target.turn_id.clone()
+                }
+            )
+            .unwrap(),
+        Some(QueueEffect::Interrupt { .. })
+    ));
+    host.store.commit(state).unwrap();
+    host.bridge.reviews.insert(
+        id.clone(),
+        Review {
+            target: target.clone(),
+            call: "lookup".into(),
+            grant: Grant::default(),
+            preview: "Lookup preview".into(),
+            action: LibraryAction::Call {
+                id: "directory".into(),
+                tool: "lookup".into(),
+                arguments: json!({}),
+                schema_digest: "schema".into(),
+            },
+        },
+    );
+    host.stop_library(&target)
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    assert!(!host.bridge.reviews.contains_key(&id));
+    let mut state = host.store.state().clone();
+    let chat = state.chat(&target).unwrap();
+    assert!(chat.permissions.is_empty());
+    assert_eq!(chat.queue.state(), "stopping");
+    assert!(state.history.decision(&target, &id, true).is_err());
+    assert!(host.library_decision(&target, &id, true).is_err());
+    assert!(!host.has_library_io(Some(&target)));
+    assert!(!neighbor.load(Ordering::Acquire));
+    assert_eq!(state.chat(&other).unwrap().queue.state(), "busy");
+    let cursor = host.store.cursor();
+    host.stop_library(&target)
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    assert_eq!(host.store.cursor(), cursor);
+}
+
+#[test]
+fn stop_library_cancels_only_the_exact_job_and_suppresses_late_results() {
+    let (_dir, mut host, target, other) = two_turns();
+    let cancelled = running_lookup(&mut host, &target);
+    let neighbor = running_lookup(&mut host, &other);
+    let mut stale = target.clone();
+    stale.turn_id = Some("prior-turn".into());
+    host.stop_library(&stale)
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    assert!(!cancelled.load(Ordering::Acquire));
+    host.stop_library(&target)
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    assert!(cancelled.load(Ordering::Acquire));
+    assert!(!neighbor.load(Ordering::Acquire));
+    let result = |actor: &Target| {
+        host.bridge.running[&tools::request_id(actor, "lookup")].result(
+            &host.home,
+            true,
+            Ok(json!("result")),
+        )
+    };
+    assert!(matches!(result(&target), Err(Fault("interrupted", _))));
+    assert_eq!(result(&other).ok(), Some(json!("result")));
+    // Keep the cancelled job visible until its I/O callback settles.
+    assert!(host.has_library_io(Some(&target)));
+    host.finish_library(&tools::request_id(&target, "lookup"), Ok(json!("late")))
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    assert!(!host.has_library_io(Some(&target)));
+    assert!(host.has_library_io(Some(&other)));
+    assert!(!neighbor.load(Ordering::Acquire));
+}

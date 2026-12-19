@@ -353,4 +353,47 @@ mod tests {
         );
         assert!(!conflicts_native_codex(&root, "other", &definition).unwrap());
     }
+
+    #[test]
+    fn native_and_library_approvals_cannot_race_to_claim_the_same_codex_transport() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("home");
+        crate::store::private_directory(&root).unwrap();
+        let home = workspace(&root, true).unwrap();
+        let source = root.join("test-user/.codex");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(
+            source.join("config.toml"),
+            "[mcp_servers.alias]\nurl='https://example.org:443/mcp'\n",
+        )
+        .unwrap();
+        let library = |v| crate::library::execute(&root, None, &serde_json::from_value(v).unwrap());
+        let scan = || library(json!({"kind":"library_scan"})).unwrap()["items"][0].clone();
+        let approve = |row: &Value| {
+            library(json!({"kind":"library_apply","choices":[{
+                "id":row["id"], "revision":row["revision"], "enabled":true,
+                "providers":["codex"], "roles":["reviewer"]
+            }]}))
+        };
+        let prior = scan();
+        let native = json!({
+            "name":"docs", "url":"https://example.org/mcp", "transport":"http",
+            "targets":["codex"], "enable_codex":true
+        });
+        inventory(&root, &home, mcp::Action::Add, &native).unwrap();
+        assert!(approve(&prior).is_err());
+        let incompatible = &scan()["incompatible"];
+        assert!(incompatible["codex"].is_string());
+        assert!(incompatible["claude"].is_null());
+        let revision = &codex_servers(&root).unwrap()[0].revision;
+        activate(&root, &home, "docs", revision, false).unwrap();
+        approve(&scan()).unwrap();
+        let mut duplicate = native;
+        duplicate["name"] = json!("third");
+        let error = inventory(&root, &home, mcp::Action::Add, &duplicate).unwrap_err();
+        assert!(error.contains("library"));
+        assert!(codex_servers(&root).unwrap().is_empty());
+        let list = inventory(&root, &home, mcp::Action::List, &Value::Null).unwrap();
+        assert_eq!(list["servers"].as_array().unwrap().len(), 1);
+    }
 }
