@@ -666,8 +666,20 @@ class WorkspaceUITestCase: XCTestCase {
         }
         try requireSetup(open.exists, "File chooser closed before navigation")
         app.typeKey("g", modifierFlags: [.command, .shift])
-        app.typeText(directory)
-        app.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
+        // Go to Folder can restore the previous path over early keystrokes.
+        // A matching filename behind this sheet is not yet selectable.
+        let goTo = app.sheets["GoToWindow"]
+        let path = goTo.textFields["PathTextField"]
+        try requireSetup(path.wait(for: \.isHittable, toEqual: true, timeout: 8), "Missing Go to Folder field")
+        try requireSetup(ownsForeground(app), "File chooser lost foreground access")
+        path.typeKey("a", modifierFlags: .command)
+        path.typeText(directory)
+        let entered = goTo.textFields.matching(identifier: "PathTextField")
+            .matching(NSPredicate(format: "value == %@", directory)).firstMatch
+        try requireSetup(entered.waitForExistence(timeout: 5), "Go to Folder did not receive the fixture directory")
+        try requireSetup(ownsForeground(app), "File chooser lost foreground access")
+        path.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
+        try requireSetup(goTo.waitForNonExistence(timeout: 8), "Go to Folder remained open")
         let file = panel.descendants(matching: .any).matching(
             NSPredicate(format: "label == %@ OR value == %@", name, name)
         ).firstMatch
