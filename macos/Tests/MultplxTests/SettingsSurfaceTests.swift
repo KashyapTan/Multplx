@@ -6,8 +6,12 @@ import Testing
 private actor ReviewPeer: NativeHostTransport {
     let workspace = SettingsPeer("connected")
     private(set) var operations: [String] = []
+    private var offline = false
+
+    func disconnect() { offline = true }
 
     func exchange(_ data: Data, id: String, observe: @escaping @Sendable (NativeHostChange) -> Void) async throws -> Data {
+        if offline { throw NativeHostError.disconnected }
         let request = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         guard request["op"] as? String == "settings", let action = request["action"] as? [String: Any],
               let kind = action["kind"] as? String else {
@@ -54,6 +58,7 @@ struct SettingsSurfaceTests {
         #expect(SetupSection.appearance.identifier == "settings-messages-square")
         #expect(SetupSection.projects.identifier == "settings-folders")
         #expect(SetupSection.library.identifier == "settings-library")
+        #expect(SetupSection.library.label == "Tool library")
         let roles = ModelRole.allCases.map(\.settingsIcon)
         #expect(Set(roles).count == roles.count)
         for name in roles + sections.map(\.icon) {
@@ -65,6 +70,23 @@ struct SettingsSurfaceTests {
         connections.bind(host: host)
         return HostedView(ModelsPane(host: host, connections: connections).buttonStyle(AstraButtonStyle()),
                           width: 1080, height: 760)
+    }
+
+    @Test func modelsShareWorkspaceFailuresAcrossProviderRows() async throws {
+        let peer = ReviewPeer()
+        let host = await peer.connectedHost()
+        await peer.disconnect()
+        let connections = ProviderConnections()
+        connections.bind(host: host)
+        let view = HostedView(ModelsPane(host: host, connections: connections)
+            .environment(\.accessibilityEnabled, true), width: 620, height: 720)
+        defer { view.close() }
+        try await view.wait(for: "workspace warning") {
+            view.displayedText(NativeHostError.disconnected.message) != nil
+        }
+        let elements = view.widgetElements()
+        #expect(elements.contains { $0.id == "models-refresh" && $0.isEnabled })
+        #expect(elements.allSatisfy { $0.id != "provider-check-again" })
     }
 
     @Test func modelsRefreshReplacesTheFriendlyFailureWithoutLeakingDetails() async throws {

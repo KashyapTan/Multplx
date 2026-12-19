@@ -190,19 +190,39 @@ extension ExtensionSettingsTests {
         let view = HostedView(LibraryRow(workspace: workspace, model: model, item: item, scope: "Workspace", rescan: {})
             .environment(\.accessibilityEnabled, true).defaultAppStorage(defaults).astraPanel(), width: 320, height: 300)
         defer { view.close() }
-        func showsControls() -> Bool {
-            let ids = Set(view.widgetElements().map(\.id))
-            return ids.contains("library-destinations-team-docs") && ids.contains("library-roles-team-docs")
+        // AppKit exposes the popup cells as named AXMenuButtons without the
+        // SwiftUI identifier. Exercise the same enabled targets VoiceOver sees.
+        func visibleControls() -> [String] {
+            view.widgetElements().filter { $0.role == .menuButton && $0.isEnabled }.map(\.label).sorted()
         }
+        let menus = ["Destinations", "Roles"]
         let summary = "All 3 providers · All roles"
         try await view.wait(for: "access summary") { view.widgetElements().contains { $0.label == summary } }
-        #expect(!showsControls())
+        #expect(visibleControls().isEmpty)
         try await view.pressWidget(summary)
-        try await view.wait(for: "individual access controls") { showsControls() }
+        try await view.wait(for: "expanded access summary") {
+            view.widgetElements().contains { $0.label == summary && $0.value == "Expanded" }
+        }
+        try await captureLayout(view.host, name: "library-access-320")
+        try await view.wait(for: "individual access controls") { visibleControls() == menus }
+        let popups = view.views(NSPopUpButton.self)
+        #expect(popups.count == menus.count)
+        for popup in popups {
+            let frame = popup.convert(popup.bounds, to: view.host)
+            #expect(!frame.isEmpty && view.host.bounds.contains(frame))
+            let point = view.host.convert(CGPoint(x: frame.midX, y: frame.midY), to: nil)
+            let hit = view.host.accessibilityHitTest(view.window.convertPoint(toScreen: point)) as AnyObject
+            #expect(hit.accessibilityRole?() == .menuButton)
+            #expect(hit.isAccessibilityEnabled?() == true)
+            #expect(hit.accessibilityLabel?() == popup.accessibilityLabel())
+        }
         let access = LibraryAudience(destinations: ["codex"], recipients: ["reviewer"])
         model.customize(access, item: item)
         try await view.pressWidget("Codex · Reviewer")
-        try await view.wait(for: "collapsed access controls") { !showsControls() }
+        try await view.wait(for: "collapsed access controls") {
+            view.widgetElements().contains { $0.label == "Codex · Reviewer" && $0.value == "Collapsed" }
+                && visibleControls().isEmpty
+        }
         #expect(model.selected[item.id] == access)
         #expect(await peer.kinds == ["library_scan"])
     }

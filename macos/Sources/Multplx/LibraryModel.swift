@@ -146,12 +146,12 @@ private struct LibraryRequest: Encodable, Sendable {
     var serverPermissions: String? {
         let servers = review.filter { $0.item.kind == "mcp" && $0.choice.enabled }
         guard !servers.isEmpty else { return nil }
-        var notice = "Agents can start approved servers and list tools on demand. Every tool call needs separate permission."
+        var notice = "Agents can start these servers and list tools on demand. Each tool call needs approval."
         if servers.contains(where: { !["HTTPS server", "Loopback HTTP server"].contains($0.item.summary) }) {
-            notice += " Local commands require Full Access."
+            notice += " Local commands need Full Access."
         }
         if servers.contains(where: { $0.item.summary != "Local command" }) {
-            notice += " HTTP servers require Workspace Edit or Full Access."
+            notice += " HTTP servers need Workspace Edit or Full Access."
         }
         return notice
     }

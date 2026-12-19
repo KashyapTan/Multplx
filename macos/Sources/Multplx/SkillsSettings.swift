@@ -101,7 +101,8 @@ struct SkillsSettingsPane: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            Text("Skills").font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            Text("Skills").font(.system(size: 22, weight: .semibold)).fixedSize()
+                .accessibilityAddTraits(.isHeader)
             if let catalog = model.catalog {
                 scope(catalog)
                 ViewThatFits(in: .horizontal) {
@@ -273,7 +274,7 @@ struct SkillSettingsRow: View {
             } else {
                 useButton.disabled(busy)
                 if skill.source == "library" {
-                    Text("Choose a chat or manage access in Skills and MCP. Drafts include approved text references.")
+                    Text("Choose a chat or manage access in Tool library. Drafts include approved text references.")
                     if let project = skill.project { Text("Project · " + project) }
                 } else if skill.source == "custom" {
                     Text("Only verified imports can be edited or removed here.")

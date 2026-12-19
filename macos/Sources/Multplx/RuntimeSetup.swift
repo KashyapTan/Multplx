@@ -12,7 +12,7 @@ enum SetupSection: String, CaseIterable, Identifiable {
     case projects = "Projects"
     case models = "Models"
     case usage = "Usage"
-    case library = "Skills and MCP"
+    case library = "Tool library"
     case mcp = "MCP"
     case skills = "Skills"
     case tools = "Updates & recovery"
@@ -164,7 +164,7 @@ struct RuntimeSetup: View {
             VStack(alignment: .leading, spacing: 12) {
                 if !workspace.demo {
                     Button { select(.library) } label: {
-                        AstraLabel("Bring my tools", icon: "library")
+                        AstraLabel("Open Tool library", icon: "library")
                     }.accessibilityIdentifier("library-open")
                 }
                 if section == .mcp { MCPSettings(workspace: workspace).id(workspace.home) }
@@ -240,7 +240,7 @@ struct RuntimeSetup: View {
                 }
                 .padding(compact ? 6 : 12)
             }
-            .frame(width: compact ? 52 : 224)
+            .frame(width: compact ? 52 : 232)
             .background(AstraStyle.rail)
             .accessibilityLabel("Settings sections")
             .onChange(of: section, initial: true) { _, item in proxy.scrollTo(item) }
@@ -253,7 +253,7 @@ struct RuntimeSetup: View {
         let key = String((ordinal + 1) % 10)
         let hasShortcut = item != .widgets && ordinal < 10 && !item.isLink
         return Button { select(item) } label: {
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 item.artwork.frame(width: 19)
                 if !compact {
                     Text(item.label).fontWeight(section == item ? .semibold : .regular)
@@ -263,7 +263,7 @@ struct RuntimeSetup: View {
                     }
                 }
             }
-            .padding(.horizontal, compact ? 8 : 12)
+            .padding(.horizontal, compact ? 8 : 9)
             .frame(maxWidth: .infinity, minHeight: compact ? 33 : 36, alignment: compact ? .center : .leading)
             .contentShape(Rectangle())
         }
@@ -279,8 +279,8 @@ struct RuntimeSetup: View {
             if !destination.isLink { select(destination) }
             focusedSection = destination
         }
-        .help(hasShortcut ? "\(item.label)  ⌥⌘\(key)" : item.label)
-        .accessibilityLabel(item.rawValue)
+        .help(item == .library ? "Import skills and MCP servers" : hasShortcut ? "\(item.label)  ⌥⌘\(key)" : item.label)
+        .accessibilityLabel(item == .library ? "Tool library, import skills and MCP servers" : item.rawValue)
         .accessibilityIdentifier(item.identifier)
         .accessibilityAddTraits(section == item ? .isSelected : [])
     }

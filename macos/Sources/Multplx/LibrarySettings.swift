@@ -256,7 +256,7 @@ struct LibrarySettings: View {
                         AstraLabel(notice, icon: "shield-check")
                     }
                     if entries.contains(where: { $0.choice.providers.contains("cursor") }) {
-                        Text("Cursor Agent’s private profile can load project skills and organization policies, including team hooks.")
+                        Text("Cursor’s private profile can load project skills, organization policies and team hooks.")
                     }
                     ForEach(entries, id: \.item.id) { item, choice in
                         VStack(alignment: .leading, spacing: 8) {

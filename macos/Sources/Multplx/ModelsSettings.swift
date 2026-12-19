@@ -81,6 +81,10 @@ struct ModelsPane: View {
             }
             AstraScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    if let problem = host.problem {
+                        AstraLabel(problem.message, icon: "circle-alert").textSelection(.enabled)
+                            .accessibilityIdentifier("models-workspace-error")
+                    }
                     heading("Providers")
                     VStack(spacing: 0) {
                         ForEach(ChatHarness.allCases) { provider in
@@ -110,7 +114,7 @@ struct ModelsPane: View {
                             }
                         }.astraCard().disabled(!host.hasLiveSnapshot)
                     }
-                    if let error {
+                    if let error, error != host.problem?.message {
                         AstraLabel(error, icon: "circle-alert").textSelection(.enabled)
                     } else if refreshing && defaults == nil { ProgressView().controlSize(.small) }
                 }
@@ -186,6 +190,7 @@ struct ModelsPane: View {
         let guided = !connections.signingOut && connections.pendingSignOut == nil &&
             ((!identified && showSetup) || status == .planReview)
         let reason = connections.message(provider) ?? account.detail
+        let sharedError = setup.phase == .unavailable && setup.detail == host.problem?.message
         let important = pending || connections.notice(provider) != nil || status == .unknown || status == .verificationRequired || info?.state == "changed"
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
@@ -214,7 +219,9 @@ struct ModelsPane: View {
                 .accessibilityValue(spokenStatus)
                 .accessibilityIdentifier("models-details-\(provider.rawValue)")
                 if guided {
-                    ProviderSetupPrimary(connections: connections, setup: setup, settings: true)
+                    if !sharedError || details {
+                        ProviderSetupPrimary(connections: connections, setup: setup, settings: true)
+                    }
                 } else if info?.supportsSetup == true, !identified, !pending, status != .unavailable {
                     Button("Set up…") { expanded.insert(provider) }
                         .disabled(!canConnect)
@@ -223,9 +230,9 @@ struct ModelsPane: View {
                     providerAction(provider, status: status)
                 }
             }
-            if guided {
+            if guided && !sharedError {
                 ProviderSetupControls(connections: connections, context: .settings, provider: provider).padding(.leading, 22)
-            } else if let reason, details || important {
+            } else if let reason, reason != host.problem?.message, details || important {
                 Text(verbatim: reason).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     .foregroundStyle(AstraStyle.muted).padding(.leading, 22)
             }

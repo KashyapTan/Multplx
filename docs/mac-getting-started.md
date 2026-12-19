@@ -20,8 +20,8 @@ You can try it without a project or any terminal setup.
 3. Complete any browser prompts and check your account and [plan limits](mac-app.md#costs-and-limits).
    For Cursor, choose **Use my Cursor plan** only if you accept possible charges.
    If prompted, choose a model for **Current chat**.
-4. If offered, choose **Skip** to start chatting or **Bring my tools** to [review skills and MCP servers](mac-app.md#skills-and-mcp).
-   You can do this later in **Workspace settings → Skills and MCP**.
+4. If offered, choose **Skip** to start chatting or **Browse** to [review skills and MCP servers](mac-app.md#skills-and-mcp).
+   You can do this later in **Workspace settings → Tool library**.
    Sign-in leaves your old CLI chats where they are.
    [Import read-only copies](mac-app.md#imported-chats) separately if you want them.
 
