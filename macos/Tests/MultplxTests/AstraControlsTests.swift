@@ -4,7 +4,7 @@ import Testing
 
 @Test @MainActor func astraControlsHaveDistinctTintableVectors() throws {
     let names = ["agent", "browser", "credentials", "details", "duplicate", "export", "eye", "eye-off",
-                 "import", "info", "inspect", "keyboard", "library", "more", "open-external", "refresh",
+                 "import", "info", "inspect", "keyboard", "library", "open-external", "refresh",
                  "rename", "reset", "retry", "reveal", "server", "skill", "stop", "trash"]
     for size in [12, 16, 20] {
         var artwork = Set<Data>()

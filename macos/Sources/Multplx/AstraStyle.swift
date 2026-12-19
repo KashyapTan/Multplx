@@ -40,12 +40,6 @@ enum AstraResources {
         return Bundle.module.url(forResource: resource, withExtension: nil)
     }
 
-    // A native menu reads the image's intrinsic size before SwiftUI frames its label.
-    static var moreMenuIcon: Image {
-        if let image = icon("more", size: 16) { return Image(nsImage: image) }
-        return Image(systemName: "ellipsis")
-    }
-
     /// AppKit uses an image's intrinsic point size. Size a separate template so
     /// SwiftUI and the graph can keep sharing the unmodified vector source.
     static func icon(_ name: String, size: CGFloat = 16) -> NSImage? {

@@ -102,7 +102,7 @@ struct WidgetSettings: View {
                     }
                     Button("Reset position and size") { layout.place(kind, at: kind.initial) }
                 } label: {
-                    AstraResources.moreMenuIcon
+                    Image(systemName: "ellipsis")
                 }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden)
                 .frame(width: 28, height: 28).contentShape(Rectangle())

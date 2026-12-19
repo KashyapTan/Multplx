@@ -108,7 +108,7 @@ struct ProviderSetupControls: View {
                                     .accessibilityIdentifier(alternativeID(option.action))
                             }
                         } label: {
-                            Label { Text("More options") } icon: { AstraResources.moreMenuIcon }
+                            Label("More options", systemImage: "ellipsis")
                         }
                         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                         .accessibilityLabel("More options").help("More installation and sign-in options")
