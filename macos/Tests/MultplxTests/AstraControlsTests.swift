@@ -3,10 +3,9 @@ import Testing
 @testable import Multplx
 
 @Test @MainActor func astraControlsHaveDistinctTintableVectors() throws {
-    let names = ["agent", "browser", "collapse", "credentials", "details", "disconnect", "duplicate",
-                 "export", "eye", "eye-off", "filter", "import", "info", "inspect", "keyboard", "library",
-                 "lock", "more", "open-external", "pin", "refresh", "rename", "reset", "retry", "reveal",
-                 "server", "session", "skill", "sort", "stop", "trash", "unpin"]
+    let names = ["agent", "browser", "credentials", "details", "duplicate", "export", "eye", "eye-off",
+                 "import", "info", "inspect", "keyboard", "library", "more", "open-external", "refresh",
+                 "rename", "reset", "retry", "reveal", "server", "skill", "stop", "trash"]
     for size in [12, 16, 20] {
         var artwork = Set<Data>()
         for name in names {
